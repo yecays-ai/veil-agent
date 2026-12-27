@@ -17,7 +17,10 @@ from veil.chat.interactions import (
     autonomy_message_note, is_interaction_states_note, private_note_replies, private_note_sources,
     project_open_state, recall_context,
 )
-from veil.core.agent_types import QQ_CHANNEL_TAG, SubagentResult, TooLong, UserError, character_chat_batch_text, character_chat_text, identity_names, identity_text
+from veil.core.agent_types import (
+    QQ_CHANNEL_TAG, SubagentResult, TooLong, UserError, character_chat_batch_text,
+    character_chat_text, identity_names, identity_text, is_shared_chat_message,
+)
 from veil.core.facts import (
     MIN_PLAUSIBLE_USAGE_RATIO, MIN_TOKEN_CALIBRATION_BYTES, conservative_token_ratio,
     estimate_message_tokens, estimate_request_tokens, image_tokens_for_provider,
@@ -118,12 +121,15 @@ def with_timeline(content, previous, current):
 def autonomy_message_facts(rows, id_for=None):
     facts, seen_runs, last_user, wakes = {}, set(), None, set()
     for row in rows:
-        if not isinstance(row, dict):
+        if not is_shared_chat_message(row):
             continue
         when = row.get('time') if isinstance(row.get('time'), str) else ''
-        if row.get('role') == 'user' and not row.get('recalled') and not row.get('delivery_rejected'):
+        if row.get('role') == 'user':
             last_user, wakes = when or None, set()
-        elif row.get('role') == 'assistant' and not row.get('delivery_rejected') and row.get('autonomy_run_id') and (run := str(row['autonomy_run_id'])) not in seen_runs:
+        elif row.get('role') == 'assistant' and row.get('autonomy_run_id'):
+            run = str(row['autonomy_run_id'])
+            if run in seen_runs:
+                continue
             seen_runs.add(run)
             if when:
                 wakes.add(run)

@@ -744,12 +744,14 @@ def finish_message_recall(chat, message_id, role, *, qq_message_id=None):
 
 def recall_context(chat):
     now_ts = datetime.now(timezone.utc).timestamp()
-    cands = [r for r in reversed(chat.history_events)
+    cands = [r for r in reversed(chat.model_history_events)
              if r.get('role') == 'assistant' and not r.get('recalled') and not is_replaced_reply(chat, r)
              and (dt := _parse_iso(r.get('time'))) is not None and 0 <= now_ts - dt.timestamp() <= 120]
     if not cands:
         return None
-    lines = '\n'.join(f"- message_id={r['message_id']}: {r['content'][:300]}" for r in cands)
+    lines = '\n'.join(
+        f"- message_id={r['message_id']}: {character_chat_text(r['content'], r['message_id'])[:300]}"
+        for r in cands)
     return ('Internal recall candidates for your unsend tool only. Never show these IDs to the user. '
             'You may decide to retract your own eligible recent message without waiting for user approval. '
             'Use the tool only when you personally decide to withdraw that message.\n' + lines)

@@ -28,22 +28,22 @@ from veil.brain.consolidation_state import (
     load_state, parse_consolidation_output as parse_consolidation_output,
     record_failure, settings_from, settings_snapshot, update_settings,
 )
-from veil.brain.content_safety import contains_secret as _contains_secret
+from veil.brain.content_safety import contains_secret as _contains_secret, redact_text
 from veil.brain.event_story import preview
 from veil.brain.learned_evidence import _EvidenceBudget, current_chat_evidence
 from veil.brain.profile_maintenance import ongoing_entries, relationship_entries
 from veil.brain.recall.brain_retrieval import dream_anchors
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import read_dream_memories
-from veil.core.agent_types import BudgetExceeded, UserError, format_cny, identity_text
+from veil.core.agent_types import BudgetExceeded, RequestNotSent, UserError, format_cny, identity_text
+from veil.core.budget import MILLION, UsageUnavailable
 from veil.core.facts import (
-    autonomy_tool_refs, conservative_token_ratio, estimate_request_tokens,
+    CacheUsage, autonomy_tool_refs, conservative_token_ratio, estimate_request_tokens,
     native_token_limits, request_byte_size,
 )
 from veil.core.model_settings import SettingsError, request_config
 
 COST_CATEGORY = 'cognitive_consolidation'
-COST_ACCOUNTING = 'cognitive_consolidation'
 PROMPT_ID = 'memory.consolidation.prompt'
 TICK_SECONDS = 300
 MAX_OUTPUT_TOKENS = 2_048
@@ -136,16 +136,22 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             state = self._load_state()
             in_flight = state.get('in_flight')
             if not isinstance(in_flight, dict):
-                return False
+                in_flight = {}
             req_id, phase = str(in_flight.get('request_id') or '').strip(), str(in_flight.get('phase') or '').strip()
             has_pending = isinstance(state.get('pending_commit'), dict)
-            if self.budget is not None and (not has_pending or phase == 'dispatched'):
+            if self.budget is not None and (not in_flight or not has_pending or phase == 'dispatched'):
                 try:
-                    self.budget.reconcile_unsettled({COST_ACCOUNTING}, character=self.cfg.id,
+                    if phase == 'not_sent' and req_id:
+                        self.budget.release_not_sent(req_id)
+                    self.budget.reconcile_unsettled({COST_CATEGORY}, character=self.cfg.id,
                                                     request_ids={req_id} if req_id else None)
+                    if phase == 'dispatched' and req_id and self.budget.confirmed_not_sent(req_id):
+                        phase = 'not_sent'
                 except (OSError, UserError) as exc:
                     logging.getLogger(__name__).warning('Dream billing recovery blocked (%s)', type(exc).__name__)
                     return False
+            if not in_flight:
+                return False
             stamp = self._now()
             if phase in ('dispatched', 'applying', 'apply_failed') and not in_flight.get('counted_run'):
                 count_dispatch(state, stamp[:10])
@@ -211,7 +217,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         return {'day': stamp[:10], 'daily_cap_cny': format_cny(cap), 'spent_cny': format_cny(used),
                 'pending_cny': format_cny(pending), 'remaining_cny': format_cny(max(Decimal('0'), cap - used - pending))}
 
-    def _budget_limits_snapshot(self, values, *, day=''):
+    def _budget_limits_snapshot(self, values):
         shared = {}
         for key, attr in (('shared_daily', 'daily_limit'), ('shared_monthly', 'monthly_limit')):
             try:
@@ -219,7 +225,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 shared[key] = str(fn()) if callable(fn) else None
             except Exception:
                 shared[key] = None
-        return {'day': day or self._now()[:10], 'cap': str(Decimal(str(values['daily_budget_cny']))), **shared}
+        return {'day': self._now()[:10], 'cap': str(Decimal(str(values['daily_budget_cny']))), **shared}
 
     def _free_model(self):
         try:
@@ -509,106 +515,124 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         return dict(receipt, batch_key=self._batch_key(selected), batch_refs=sorted(refs),
                     existing_cognition={k: selected['existing_cognition'][k] for k in ('facts', 'growth')}, inputs_summary=summary)
 
-    @staticmethod
-    def _normalize_cache_usage(cached_tok):
-        if cached_tok is None:
-            return None, 'unreported'
-        if hasattr(cached_tok, 'tokens'):
-            toks = cached_tok.tokens
-            status = str(getattr(cached_tok, 'status', '') or ('reported' if toks is not None else 'unreported'))
-            return (toks if type(toks) is int and toks >= 0 else None), status
-        return (cached_tok, 'reported') if (type(cached_tok) is int and cached_tok >= 0) else (None, 'unreported')
-
-    def _call_model(self, batch, cap, timeout, stopped):
-        from veil.brain.content_safety import redact_text
-        from veil.core.agent_types import RequestNotSent
-        from veil.core.budget import UsageUnavailable
-
-        result = dict(ok=False, status='failed', dispatched=False, sent_batch=batch)
-        if self.model is None:
-            return dict(result, reason='model_unavailable')
-        system = identity_text(prompts.text(PROMPT_ID), self.cfg)
-        try:
-            request_cfg = request_config(self.cfg, 'background', MAX_OUTPUT_TOKENS)
-        except SettingsError:
-            return dict(result, reason='model_unavailable')
-        provider = request_cfg.provider
+    def _prepare_messages(self, cfg, batch, cap):
+        provider = cfg.provider
         max_input = provider['max_input_tokens']
-        _, context_window = native_token_limits(provider)
-        if context_window:
-            max_input = min(max_input, context_window - 1)
-        in_rate, out_rate = Decimal(str(provider.get('input_cny_per_million', 0) or 0)), Decimal(str(provider.get('output_cny_per_million', 0) or 0))
-        available = cap - Decimal(request_cfg.max_output_tokens) * out_rate / Decimal(1_000_000)
-        if cap > 0 and in_rate > 0 and available > 0:
-            max_input = min(max_input, int(available * Decimal(1_000_000) / in_rate))
-        calibration = conservative_token_ratio(self.budget.input_token_ratio(request_cfg))
-        messages, input_tokens, input_bytes, fit_err, sent_batch = self._fit_messages(system, batch, max_input, calibration=calibration)
-        if fit_err or sent_batch is None:
-            return dict(result, reason=fit_err or 'payload_too_large')
-        result['sent_batch'] = sent_batch
+        _, window = native_token_limits(provider)
+        if window:
+            max_input = min(max_input, window - 1)
+        rate = provider['input_cny_per_million']
+        if rate > 0:
+            available = Decimal(str(cap)) - self.budget.usage_amount(provider, 0, cfg.max_output_tokens)
+            if available > 0:
+                max_input = min(max_input, int(available * MILLION / rate))
+        system = identity_text(prompts.text(PROMPT_ID), self.cfg)
+        calibration = conservative_token_ratio(self.budget.input_token_ratio(cfg))
+        return self._fit_messages(system, batch, max_input, calibration=calibration)
+
+    def _request_dream(self, batch, values, stopped, *, trigger, force):
+        if self.model is None:
+            return batch, dict(reason='model_unavailable')
+        try:
+            cfg = request_config(self.cfg, 'background', MAX_OUTPUT_TOKENS)
+        except SettingsError:
+            return batch, dict(reason='model_unavailable')
+
+        messages, tokens, size, error, prepared = self._prepare_messages(cfg, batch, values['daily_budget_cny'])
+        if error:
+            return batch, dict(reason=error)
         if stopped():
-            return dict(result, status='skipped', reason='stopped')
-        try:
-            request_cfg, input_tokens = self.budget.fit_background(request_cfg, messages, COST_CATEGORY, cap, input_tokens=input_tokens)
-            request_id, reserved = self.budget.reserve(request_cfg, estimated_input_tokens=input_tokens, category=COST_CATEGORY,
-                                                       accounting=COST_ACCOUNTING, category_daily=cap)
-        except BudgetExceeded:
-            return dict(result, status='budget_exhausted', reason='budget_exhausted')
-        except UserError:
-            return dict(result, reason='ledger_unavailable')
+            return prepared, dict(status='skipped', reason='stopped')
 
-        ready = False
-        try:
-            if stopped():
-                return dict(result, status='skipped', reason='stopped')
-            with self.mutex:
-                state = self._load_state()
-                if isinstance(state.get('in_flight'), dict):
-                    inputs = sent_batch['inputs_summary']
-                    state['in_flight'].update(request_id=request_id, phase='dispatched', batch_key=sent_batch['batch_key'],
-                                              inputs={k: inputs[k] for k in ('new_memory_ids', 'anchor_memory_ids', 'autonomy_ids')})
+        with self.mutex:
+            state = self._load_state()
+            current = self.settings()
+            if current != values:
+                due, reason = self._due_check(state, current, trigger=trigger, force=force)
+                if not due:
+                    return prepared, dict(status='skipped', reason=reason)
+            cap = current['daily_budget_cny']
+            try:
+                cfg, tokens = self.budget.fit_background(cfg, messages, COST_CATEGORY, cap, input_tokens=tokens)
+                reservation = self.budget.reserve(cfg, estimated_input_tokens=tokens, category_daily=cap,
+                                                  category=COST_CATEGORY, accounting=COST_CATEGORY)
+            except BudgetExceeded:
+                return prepared, dict(status='budget_exhausted', reason='budget_exhausted',
+                                      limits=self._budget_limits_snapshot(current))
+            except UserError:
+                return prepared, dict(reason='ledger_unavailable')
+
+            ready = False
+            try:
+                if stopped():
+                    return prepared, dict(status='skipped', reason='stopped')
+                inputs = prepared['inputs_summary']
+                state['in_flight'].update(
+                    request_id=reservation[0], phase='dispatched', batch_key=prepared['batch_key'],
+                    inputs={k: inputs[k] for k in ('new_memory_ids', 'anchor_memory_ids', 'autonomy_ids')})
+                self._save_state(state)
+                ready = True
+            finally:
+                if not ready:
+                    self.budget.release_not_sent(reservation[0])
+
+        response = self._dispatch_reserved(cfg, messages, reservation, input_bytes=size,
+                                           timeout=current['timeout_seconds'], stopped=stopped)
+        if response.get('reason') == 'request_not_sent':
+            try:
+                self.budget.release_not_sent(reservation[0])
+            except (OSError, UserError):
+                # Keep the known unsent outcome until its reservation can be released.
+                with self.mutex:
+                    state = self._load_state()
+                    state['in_flight']['phase'] = 'not_sent'
                     self._save_state(state)
-            ready = True
-        finally:
-            if not ready:
-                self.budget.release_not_sent(request_id)
+                raise
+        elif not response.get('ok') and response.get('dispatched'):
+            self.budget.settle_upper_bound(reservation[0], accounting=f'{COST_CATEGORY}-recovered')
+        return prepared, response
 
+    def _dispatch_reserved(self, cfg, messages, reservation, *, input_bytes, timeout, stopped):
+        request_id, reserved = reservation
         start = time.monotonic()
         try:
             response, settled = self.budget.dispatch_reserved_model(
-                request_id, request_cfg, self.model, messages, role='background',
-                accounting=COST_ACCOUNTING, category=COST_CATEGORY, input_bytes=input_bytes,
+                request_id, cfg, self.model, messages, role='background',
+                accounting=COST_CATEGORY, category=COST_CATEGORY, input_bytes=input_bytes,
                 accept_unknown_usage=False, json_output=True, thinking='prefer_disabled', detail=True, request_timeout=timeout)
-            output, prompt_tok, completion_tok, cached_tok, stop_reason = response
+            output, prompt, completion, cache, stop_reason = response
         except RequestNotSent:
-            return dict(result, reason='request_not_sent', cost_cny=0.0)
+            return dict(reason='request_not_sent')
         except UsageUnavailable:
-            return dict(result, reason='invalid_usage', dispatched=True, cost_cny=float(reserved))
+            return dict(reason='invalid_usage', dispatched=True, cost_cny=float(reserved))
         except Exception as exc:
-            prefix, kind = ('timeout' if isinstance(exc, (TimeoutError, APITimeoutError)) else 'provider_error'), type(exc).__name__
+            prefix = 'timeout' if isinstance(exc, (TimeoutError, APITimeoutError)) else 'provider_error'
+            kind = type(exc).__name__
             try:
-                detail = redact_text(str(exc or '')).strip()
+                detail = redact_text(exc).strip()
             except Exception:
                 detail = ''
-            reason = f'{prefix}: {kind}: {detail}'[:240] if (detail and detail != kind) else f'{prefix}: {kind}'
-            return dict(result, reason=reason, dispatched=True, cost_cny=float(reserved))
+            reason = f'{prefix}: {kind}: {detail}'[:240] if detail and detail != kind else f'{prefix}: {kind}'
+            return dict(reason=reason, dispatched=True, cost_cny=float(reserved))
 
-        late = time.monotonic() - start > timeout
-        cached, cache_status = self._normalize_cache_usage(cached_tok)
-        result.update(dispatched=True, prompt_tokens=prompt_tok, completion_tokens=completion_tok, cached_tokens=cached, cache_status=cache_status)
+        if not isinstance(cache, CacheUsage):
+            cache = CacheUsage(cache, 'reported' if cache is not None else 'unreported')
+        usage = dict(dispatched=True, prompt_tokens=prompt, completion_tokens=completion,
+                     cached_tokens=cache.tokens, cache_status=cache.status)
         if settled is False:
-            return dict(result, reason='settlement_conflict', cost_cny=float(reserved))
-        result['cost_cny'] = float(self.budget.usage_amount(request_cfg.provider, prompt_tok, completion_tok, cached or 0))
-        if late or stopped():
-            return dict(result, reason='timeout' if late else 'stopped')
+            return dict(usage, reason='settlement_conflict', cost_cny=float(reserved))
+        usage['cost_cny'] = float(self.budget.usage_amount(cfg.provider, prompt, completion, cache.tokens or 0))
+        if time.monotonic() - start > timeout:
+            return dict(usage, reason='timeout')
+        if stopped():
+            return dict(usage, reason='stopped')
         if stop_reason != 'stop':
-            return dict(result, reason='invalid_response', stop_reason=str(stop_reason))
+            return dict(usage, reason='invalid_response', stop_reason=str(stop_reason))
         try:
             parsed = parse_consolidation_output(output)
         except (ValueError, RecursionError):
-            return dict(result, reason='invalid_response')
-        result.pop('status')
-        return dict(result, ok=True, parsed=parsed)
+            return dict(usage, reason='invalid_response')
+        return dict(usage, ok=True, parsed=parsed)
 
     def run_once(self, *, trigger='manual', force=False, stopped=lambda: False):
         if not self._run_lock.acquire(blocking=False):
@@ -667,10 +691,9 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 state['in_flight'] = dict(run, phase='starting', counted_run=False, inputs=inputs_summary_for(batch))
                 self._save_state(state)
 
-            response = self._call_model(batch, Decimal(str(values['daily_budget_cny'])), int(values['timeout_seconds']), stopped)
-            sent = response.get('sent_batch') or batch
-            run['batch_key'] = sent['batch_key']
-            inputs = sent.get('inputs_summary') or inputs_summary_for(sent)
+            prepared, response = self._request_dream(batch, values, stopped, trigger=trigger, force=force)
+            run['batch_key'] = prepared['batch_key']
+            inputs = prepared.get('inputs_summary') or inputs_summary_for(prepared)
             finished_at, duration_ms = self._now(), int((time.monotonic() - start) * 1000)
             today = finished_at[:10]
             usage = {k: response.get(k) for k in ('prompt_tokens', 'completion_tokens', 'cached_tokens', 'cache_status')}
@@ -678,10 +701,10 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
 
             with self.mutex:
                 state = self._load_state()
-                if response.get('dispatched') or response.get('ok'):
+                if response.get('dispatched'):
                     count_dispatch(state, today)
                 if response.get('ok'):
-                    state['pending_commit'] = dict(run, **usage, parsed=response['parsed'], sent_batch=sent, attempts=0)
+                    state['pending_commit'] = dict(run, **usage, parsed=response['parsed'], sent_batch=prepared, attempts=0)
                     if isinstance(state.get('in_flight'), dict):
                         state['in_flight'].update(phase='applying', counted_run=True, batch_key=run['batch_key'], inputs=inputs)
                     self._save_state(state)
@@ -692,7 +715,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                     if status == 'budget_exhausted':
                         state['totals']['budget_exhausted'] += 1
                         record_failure(state, 'budget_backoff_streak', finished_at)
-                        state['budget_exhausted_snapshot'] = self._budget_limits_snapshot(values, day=today)
+                        state['budget_exhausted_snapshot'] = response['limits']
                     elif status == 'skipped':
                         state['totals']['skipped'] += 1
                     else:

@@ -740,7 +740,11 @@ class Chat:
 
 
 def load_chat_profile(root, store, character, *, acceptance_limits=None, **overrides):
-    budget, cfg = Budget(store), load_character(root, character)
+    from veil.brain.cognitive_consolidation import COST_CATEGORY
+    cfg = load_character(root, character)
+    # The active Dream owns its unfinished request, including a known not-sent outcome.
+    budget = Budget(store, recovery_matches=lambda row: not (
+        row.get('character') == cfg.id and row.get('accounting') == COST_CATEGORY))
     cfg = replace(cfg, **overrides) if overrides else cfg
     budget.autonomy_daily = cfg.autonomy['daily_budget_cny']
     if cfg.glance:
