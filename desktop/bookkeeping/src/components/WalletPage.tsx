@@ -23,14 +23,13 @@ import {
 import { WarmCategoryIcon } from './HandDrawnIcons';
 import {
   PeterActionSheet,
-  PeterReceiptEditSheet,
   PeterSheetActionMode, receiptLabel,
 } from './PeterWalletSheets';
 import { MinimalSpiderMark, SilkHeartMark } from './SpiderMotifs';
 
 interface WalletPageProps {
   activeMember: MemberId;
-  onChangeMember: (member: MemberId) => void;
+  onChangeMember?: (member: MemberId) => void;
   lanWallet: WalletProfile;
   accounts: RealAccount[];
   peterWalletState: PeterWalletState;
@@ -41,12 +40,10 @@ interface WalletPageProps {
     amount: number;
     title: string;
   }) => Promise<boolean>;
-  onEditPeterReceipt: (updated: PeterReceiptItem) => Promise<boolean>;
-  onDeletePeterReceipt: (receipt: PeterReceiptItem) => Promise<boolean>;
+  onSelectReceipt: (receipt: PeterReceiptItem) => void;
   onAddAccount: (account: RealAccount) => Promise<boolean>;
   onDeleteAccount:(account: RealAccount)=>Promise<boolean>;
   onOpenApiBudget: () => void;
-  embedded?: boolean;
 }
 
 export const WalletPage: React.FC<WalletPageProps> = ({
@@ -58,16 +55,13 @@ export const WalletPage: React.FC<WalletPageProps> = ({
   todayApiCost,
   dailyApiLimit,
   onPeterAction,
-  onEditPeterReceipt,
-  onDeletePeterReceipt,
+  onSelectReceipt,
   onAddAccount,
   onDeleteAccount,
   onOpenApiBudget,
-  embedded = false,
 }) => {
   const [peterActionMode, setPeterActionMode] = useState<PeterSheetActionMode | null>(null);
   const names = useMemberNames();
-  const [editingReceipt, setEditingReceipt] = useState<PeterReceiptItem | null>(null);
   const [editingAccount, setEditingAccount] = useState<RealAccount | null>(null);
   const [accountBalanceText, setAccountBalanceText] = useState('');
   const [saving,setSaving]=useState(false);
@@ -105,9 +99,8 @@ export const WalletPage: React.FC<WalletPageProps> = ({
     setSaving(true);try{if(await onAddAccount({...editingAccount,balance}))setEditingAccount(null)}finally{setSaving(false)}
   };
   return (
-    <div className={embedded ? 'space-y-4' : 'px-4 pt-2 pb-6 space-y-4'}>
-      {/* Top Dual Member Switcher (hidden when embedded separately on desktop) */}
-      {!embedded && (
+    <div className={onChangeMember ? 'px-4 pt-2 pb-6 space-y-4' : 'space-y-4'}>
+      {onChangeMember && (
         <Segmented label="钱包成员" className="grid grid-cols-2 gap-1 p-1 rounded-[14px] bg-ledger-surface-muted" buttonClass="h-9 rounded-[11px] text-[12.5px] inline-flex items-center justify-center gap-1.5" value={activeMember}
           options={[{id:'peter',label:<><MinimalSpiderMark className="w-3.5 h-3.5 text-[#537391]"/>{names.peter} 的小钱包</>},{id:'lan',label:<><SilkHeartMark className="w-3.5 h-3.5 text-[#C8645E]"/>{names.lan} 的账户</>}]} onChange={onChangeMember}/>
 
@@ -263,7 +256,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                     <button
                       key={item.id}
                       type="button"
-                      onClick={() => setEditingReceipt(item)}
+                      onClick={() => onSelectReceipt(item)}
                       className="w-full py-3.5 flex items-start justify-between gap-3 text-left hover:bg-ledger-shell-solid/70 active:bg-[#F4EDE3] rounded-lg px-1 -mx-1 transition-colors"
                     >
                       <div className="min-w-0 flex-1">
@@ -378,7 +371,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
           </section>
 
           {/* Quick Jump to API Cost (shown on mobile wallet tab; desktop already has top live API bar) */}
-          {!embedded && (
+          {onChangeMember && (
             <button
               type="button"
               onClick={onOpenApiBudget}
@@ -412,14 +405,6 @@ export const WalletPage: React.FC<WalletPageProps> = ({
         piggyBalance={peterWalletState.piggyBalance}
         onClose={() => setPeterActionMode(null)}
         onConfirm={onPeterAction}
-      />
-
-      {/* Peter Receipt Edit Bottom Sheet */}
-      <PeterReceiptEditSheet
-        receipt={editingReceipt}
-        onClose={() => setEditingReceipt(null)}
-        onSave={onEditPeterReceipt}
-        onDelete={onDeletePeterReceipt}
       />
 
       {editingAccount&&(

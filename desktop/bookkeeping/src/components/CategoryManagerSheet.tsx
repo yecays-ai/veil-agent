@@ -3,15 +3,15 @@ import {BottomSheet,SheetClose} from './BottomSheet';
 import React, { useState, useRef } from 'react';
 import { Check, Pencil, Plus, Trash2 } from 'lucide-react';
 import {newId, CATEGORY_COLOR_SWATCHES } from '../ledger/ledger';
-import { CategoryIconId, CategoryMeta } from '../types/ledger';
+import { CategoryMeta } from '../types/ledger';
 import { CATEGORY_ICON_OPTIONS, WarmCategoryIcon } from './HandDrawnIcons';
 
 interface CategoryManagerSheetProps {
   initialType: 'expense' | 'income';
   categories: CategoryMeta[];
   onClose: () => void;
-  onSaveCategory: (cat: CategoryMeta) => Promise<boolean>;
-  onDeleteCategory: (catId: string) => Promise<boolean>;
+  onSaveCategory: (cat: CategoryMeta, original: CategoryMeta | null) => Promise<boolean>;
+  onDeleteCategory: (cat: CategoryMeta) => Promise<boolean>;
 }
 
 export const CategoryManagerSheet: React.FC<CategoryManagerSheetProps> = ({
@@ -22,41 +22,30 @@ export const CategoryManagerSheet: React.FC<CategoryManagerSheetProps> = ({
   onDeleteCategory,
 }) => {
   const [activeType, setActiveType] = useState<'expense' | 'income'>(initialType);
-  const saving=useRef(false);
-  const newCategoryId=useRef('');
-  const [editingId, setEditingId] = useState<string | 'new' | null>(null);
-  const [draftName, setDraftName] = useState('');
-  const [draftIcon, setDraftIcon] = useState<CategoryIconId>('coffee');
-  const [draftSwatchIdx, setDraftSwatchIdx] = useState<number>(0);
+  const saving = useRef(false);
+  const [draft, setDraft] = useState<CategoryMeta | null>(null);
+  const [original, setOriginal] = useState<CategoryMeta | null>(null);
+  const list = categories.filter(c => c.type === activeType);
 
-  const list = categories.filter((c) => c.type === activeType);
-
-  const openCreateForm = () => {
-    newCategoryId.current=newId();
-    setEditingId('new');
-    setDraftName('');
-    setDraftIcon(activeType === 'expense' ? 'coffee' : 'pouch');
-    setDraftSwatchIdx(activeType === 'expense' ? 2 : 0);
-  };
-
-  const openEditForm = (cat: CategoryMeta) => {
-    setEditingId(cat.id);
-    setDraftName(cat.label);
-    setDraftIcon(cat.iconId);
-    const foundIdx = CATEGORY_COLOR_SWATCHES.findIndex((s) => s.color === cat.barColor);
-    setDraftSwatchIdx(foundIdx >= 0 ? foundIdx : 0);
+  const openForm = (cat: CategoryMeta | null) => {
+    setOriginal(cat);
+    const expense = activeType === 'expense';
+    const swatch = CATEGORY_COLOR_SWATCHES[expense ? 2 : 0];
+    setDraft(cat ?? {
+      id: newId(), label: '', type: activeType, iconId: expense ? 'coffee' : 'pouch',
+      barColor: swatch.color, tintBg: swatch.tintBg,
+    });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = draftName.trim();
-    if (!trimmed) return;
-    const swatch = CATEGORY_COLOR_SWATCHES[draftSwatchIdx] ?? CATEGORY_COLOR_SWATCHES[0];
-
-    if(!editingId||saving.current)return;
-    saving.current=true;
-    try{if(await onSaveCategory({id:editingId==='new'?newCategoryId.current:editingId,label:trimmed,type:activeType,iconId:draftIcon,barColor:swatch.color,tintBg:swatch.tintBg}))setEditingId(null)}finally{saving.current=false}
-
+    if (!draft?.label.trim() || saving.current) return;
+    saving.current = true;
+    try {
+      if (await onSaveCategory({...draft, label: draft.label.trim()}, original)) setDraft(null);
+    } finally {
+      saving.current = false;
+    }
   };
 
   return (
@@ -68,50 +57,41 @@ export const CategoryManagerSheet: React.FC<CategoryManagerSheetProps> = ({
         {/* Header */}
         <div className="flex items-center justify-between mb-3.5 shrink-0">
           <h3 className="text-[15.5px] font-semibold text-ledger-ink">
-            {editingId === 'new'
-              ? `新增${activeType === 'expense' ? '支出' : '收入'}分类`
-              : editingId
-              ? '编辑分类'
-              : '分类管理'}
+            {!draft ? '分类管理' : original ? '编辑分类' : `新增${activeType === 'expense' ? '支出' : '收入'}分类`}
           </h3>
-          <SheetClose onClose={editingId ? () => setEditingId(null) : onClose} />
+          <SheetClose onClose={draft ? () => setDraft(null) : onClose} />
         </div>
 
-        {/* Mode 1: Create / Edit Category Form */}
-        {editingId ? (
+        {draft ? (
           <form onSubmit={handleSubmit} className="overflow-y-auto no-scrollbar space-y-4 pb-1">
-            {/* Live Preview + Name Input */}
             <div className="flex items-center gap-3">
               <div
-                className={`w-12 h-12 rounded-[15px] ${
-                  CATEGORY_COLOR_SWATCHES[draftSwatchIdx]?.tintBg ?? 'bg-ledger-surface-muted'
-                } flex items-center justify-center shrink-0 ring-1 ring-ledger-ink/[0.06]`}
+                className={`w-12 h-12 rounded-[15px] ${draft.tintBg} flex items-center justify-center shrink-0 ring-1 ring-ledger-ink/[0.06]`}
               >
-                <WarmCategoryIcon iconId={draftIcon} className="w-7 h-7" />
+                <WarmCategoryIcon iconId={draft.iconId} className="w-7 h-7" />
               </div>
 
               <input
                 type="text"
                 maxLength={8}
-                value={draftName}
-                onChange={(e) => setDraftName(e.target.value)}
+                value={draft.label}
+                onChange={(e) => setDraft({...draft, label: e.target.value})}
                 autoFocus
                 placeholder="输入分类名，如：奶茶、制品"
                 className="flex-1 h-11 px-3.5 rounded-[13px] bg-ledger-surface-muted border border-[#E7DDD0] text-[14px] text-ledger-ink placeholder:text-ledger-ink-faint focus:outline-none focus:ring-2 focus:ring-[#C8645E]/25"
               />
             </div>
 
-            {/* 12 Hand-Drawn Icon Picker */}
             <div>
               <div className="text-[11.5px] text-ledger-ink-muted mb-2">选择图标</div>
               <div className="grid grid-cols-6 gap-2">
                 {CATEGORY_ICON_OPTIONS.map((opt) => {
-                  const isPicked = draftIcon === opt.id;
+                  const isPicked = draft.iconId === opt.id;
                   return (
                     <button
                       key={opt.id}
                       type="button"
-                      onClick={() => setDraftIcon(opt.id)}
+                      onClick={() => setDraft({...draft, iconId: opt.id})}
                       aria-label={opt.name}
                       className={`h-11 rounded-[12px] flex items-center justify-center transition-all ${
                         isPicked
@@ -126,17 +106,16 @@ export const CategoryManagerSheet: React.FC<CategoryManagerSheetProps> = ({
               </div>
             </div>
 
-            {/* 6 Warm Color Swatches */}
             <div>
               <div className="text-[11.5px] text-ledger-ink-muted mb-2">选择配色</div>
               <div className="flex items-center gap-2.5">
-                {CATEGORY_COLOR_SWATCHES.map((sw, idx) => {
-                  const isPicked = draftSwatchIdx === idx;
+                {CATEGORY_COLOR_SWATCHES.map((sw) => {
+                  const isPicked = draft.barColor === sw.color;
                   return (
                     <button
                       key={sw.color}
                       type="button"
-                      onClick={() => setDraftSwatchIdx(idx)}
+                      onClick={() => setDraft({...draft, barColor: sw.color, tintBg: sw.tintBg})}
                       aria-label={sw.name}
                       className={`w-8 h-8 rounded-full flex items-center justify-center transition-transform ${
                         isPicked
@@ -152,18 +131,17 @@ export const CategoryManagerSheet: React.FC<CategoryManagerSheetProps> = ({
               </div>
             </div>
 
-            {/* Actions */}
             <div className="flex items-center gap-2.5 pt-2">
               <button
                 type="button"
-                onClick={() => setEditingId(null)}
+                onClick={() => setDraft(null)}
                 className="flex-1 h-11 rounded-[14px] bg-ledger-surface-muted text-ledger-ink-secondary text-[13px] font-medium hover:bg-ledger-border transition-colors"
               >
                 取消
               </button>
               <button
                 type="submit"
-                disabled={!draftName.trim()}
+                disabled={!draft.label.trim()}
                 className="flex-[1.6] h-11 rounded-[14px] bg-ledger-ink text-ledger-surface-strong text-[13.5px] font-medium hover:bg-ledger-ink-secondary active:scale-[0.99] transition-all disabled:opacity-40"
               >
                 保存分类
@@ -171,7 +149,6 @@ export const CategoryManagerSheet: React.FC<CategoryManagerSheetProps> = ({
             </div>
           </form>
         ) : (
-          /* Mode 2: Category List */
           <>
             {/* Type Switcher */}
             <div className="mb-3.5 flex items-center justify-between gap-2 shrink-0">
@@ -179,7 +156,7 @@ export const CategoryManagerSheet: React.FC<CategoryManagerSheetProps> = ({
                  options={[{id:'expense',label:'支出分类'},{id:'income',label:'收入分类'}]} onChange={setActiveType}/>
               <button
                 type="button"
-                onClick={openCreateForm}
+                onClick={() => openForm(null)}
                 className="h-8 px-3 rounded-[10px] bg-ledger-ink text-ledger-surface-strong text-[11.5px] font-medium inline-flex items-center gap-1 hover:bg-ledger-ink-secondary active:scale-95 transition-all whitespace-nowrap"
               >
                 <Plus className="w-3.5 h-3.5 stroke-[2.2]" />
@@ -196,7 +173,7 @@ export const CategoryManagerSheet: React.FC<CategoryManagerSheetProps> = ({
                 >
                   <button
                     type="button"
-                    onClick={() => openEditForm(cat)}
+                    onClick={() => openForm(cat)}
                     className="flex-1 min-w-0 flex items-center gap-3 text-left py-0.5 rounded-lg hover:opacity-80 transition-opacity"
                   >
                     <div
@@ -218,7 +195,7 @@ export const CategoryManagerSheet: React.FC<CategoryManagerSheetProps> = ({
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
-                      onClick={() => openEditForm(cat)}
+                      onClick={() => openForm(cat)}
                       aria-label={`编辑 ${cat.label}`}
                       className="w-8 h-8 rounded-full flex items-center justify-center text-ledger-ink-muted hover:bg-ledger-surface-muted hover:text-ledger-ink transition-colors"
                     >
@@ -228,7 +205,7 @@ export const CategoryManagerSheet: React.FC<CategoryManagerSheetProps> = ({
                     <button
                       type="button"
                       disabled={list.length <= 1}
-                      onClick={() => onDeleteCategory(cat.id)}
+                      onClick={() => onDeleteCategory(cat)}
                       aria-label={`删除 ${cat.label}`}
                       className="w-8 h-8 rounded-full flex items-center justify-center text-[#A89E94] hover:bg-[#FAEEEE] hover:text-[#C8645E] disabled:opacity-25 transition-colors"
                     >

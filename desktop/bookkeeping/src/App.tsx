@@ -9,7 +9,7 @@ import { BudgetEditSheet } from './components/BudgetEditSheet';
 import { CategoryManagerSheet } from './components/CategoryManagerSheet';
 import { DesktopWorkspace } from './components/DesktopWorkspace';
 import { HomePage } from './components/HomePage';
-import { PeterSheetActionMode } from './components/PeterWalletSheets';
+import { PeterReceiptEditSheet, PeterSheetActionMode } from './components/PeterWalletSheets';
 import { RecordsPage } from './components/RecordsPage';
 import { ReportsPage } from './components/ReportsPage';
 import { SettingsPage } from './components/SettingsPage';
@@ -58,13 +58,12 @@ export default function App() {
   const [bgPickerTarget, setBgPickerTarget] = useState<MemberId | null>(null);
   const [budgetEditorTarget, setBudgetEditorTarget] = useState<MemberId | null>(null);
   const [categoryManagerType, setCategoryManagerType] = useState<'expense' | 'income' | null>(null);
-  const [selectedTransaction, setSelectedTransaction] = useState<TransactionItem | null>(
-    null
-  );
-  const [toastText, setToastText] = useState<string | null>(null);
+  const [selectedTransaction, setSelectedTransaction] = useState<TransactionItem | null>(null);
+  const [editingReceipt, setEditingReceipt] = useState<PeterReceiptItem | null>(null);
+  const [toast, setToast] = useState<{text: string; target: Element} | null>(null);
 
   const [recordsFilter, setRecordsFilter] = useState<RecordsFilterState>({
-    monthKey: currentMonthKey(),
+    monthKey: 'current',
     member: 'all',
     type: 'all',
     category: 'all',
@@ -93,27 +92,36 @@ export default function App() {
     };
   }, []);
 
-  const showToast = (msg: string) => {
-    setToastText(msg);
+  const showToast = (text: string, target: Element = document.body) => {
+    setToast({text, target});
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => {
-      setToastText(null);
+      setToast(null);
     }, 2200);
   };
+  const showError = (error: unknown) => showToast(String(error), document.querySelector('dialog[open]') ?? document.body);
 
   const requestVersion=useRef(0);
   const walletRevision=useRef(-1);
   const pendingWallet=useRef(new Map<string,string>());
   const applyWallet=(raw:any)=>{if(raw.revision>=walletRevision.current){walletRevision.current=raw.revision;setPeterWalletState(walletToView(raw))}};
   const applySnapshot = (raw:any) => {
-    const previousMonth = currentMonthKey();
-    const view = snapshotToView(raw);
+    setSnapshot(snapshotToView(raw));
     applyWallet(raw.wallet);
-    if(previousMonth!==currentMonthKey())setRecordsFilter(f=>f.monthKey===previousMonth?{...f,monthKey:currentMonthKey()}:f);
-    setSnapshot(view);
   };
-  const budgetVersion=useRef(0);
-  const refreshBudget=async()=>{const version=++budgetVersion.current;const data=await request('/api/budget/summary');if(data?.schema_version!==1||!data.daily||!data.monthly||!Array.isArray(data.categories))throw Error('预算账本不可用');if(version===budgetVersion.current)setApiBudget(data);return data};
+  const budgetVersion = useRef(0);
+  const refreshBudget = async () => {
+    const version = ++budgetVersion.current;
+    try {
+      const data = await request('/api/budget/summary');
+      if (data?.schema_version !== 1 || !data.daily || !data.monthly || !Array.isArray(data.categories))
+        throw Error('预算账本不可用');
+      if (version === budgetVersion.current) setApiBudget(data);
+    } catch (error) {
+      if (version === budgetVersion.current) setApiBudget(previous => previous && {...previous, stale: true});
+      throw error;
+    }
+  };
   const refresh = async () => {
     void refreshBudget().catch(()=>{});
     const version=++requestVersion.current;
@@ -158,16 +166,18 @@ export default function App() {
     window.addEventListener('focus',onFocus);window.addEventListener('message',onMessage);
     return()=>{window.removeEventListener('focus',onFocus);window.removeEventListener('message',onMessage)};
   },[]);
-  const mutate = async (action: string, data?: unknown, options?: {id?: string; token?: string; expected?: object | null}) => {
+  const mutate = async (action: string, data: unknown = {},
+    {success, ...options}: {id?: string; token?: string; expected?: object | null; success?: string} = {}) => {
     const version = ++requestVersion.current;
     try {
       const raw = await request('/api/bookkeeping', {action, data, ...options});
       if (version === requestVersion.current) applySnapshot(raw);
       else void refresh();
+      if (raw.warning || success) showToast(raw.warning || success);
       return true;
     } catch (e) {
-      showToast(String(e));
-      if (options?.expected) void refresh();
+      showError(e);
+      if ('expected' in options) void refresh();
       return false;
     }
   };
@@ -183,13 +193,14 @@ export default function App() {
       void refresh();
       return true;
     } catch (e) {
-      showToast(String(e));
+      showError(e);
       if (data.target_id) void refresh();
       return false;
     }
   };
-  const todayApiCost=Number(apiBudget?.daily.spent_cny??NaN);
-  const dailyApiLimit=Number(apiBudget?.daily.limit_cny??NaN);
+  const daily = apiBudget?.stale ? null : apiBudget?.daily;
+  const todayApiCost = Number(daily?.spent_cny ?? NaN);
+  const dailyApiLimit = Number(daily?.limit_cny ?? NaN);
   const month = currentMonthKey();
   const wallets = useMemo<Record<MemberId, WalletProfile>>(() => {
     if (!snapshot) return INITIAL_WALLETS;
@@ -247,8 +258,10 @@ export default function App() {
   const savePrefs=(data:any)=>mutate('save_prefs',data);
   const handleUpdateBackground=(side:MemberId,bg:CardBackgroundPreset)=>savePrefs({walletPrefs:{[side]:{background:bg.kind==='custom'?bg:{id:bg.id}}}});
   const handleSaveBudget=(side:MemberId,monthlyBudget:number)=>savePrefs({walletPrefs:{[side]:{monthlyBudget_cents:Math.round(monthlyBudget*100)}}});
-  const handleAddCategory=(cat:CategoryMeta)=>mutate('save_category',cat);
-  const handleDeleteCategory=(id:string)=>mutate('delete_category', undefined, {id});
+  const handleSaveCategory = (cat: CategoryMeta, expected: CategoryMeta | null) =>
+    mutate('save_category', cat, {expected});
+  const handleDeleteCategory = (cat: CategoryMeta) =>
+    mutate('delete_category', undefined, {id: cat.id, expected: cat});
   const handlePeterAction = ({mode, amount, title}: {mode: PeterSheetActionMode; amount: number; title: string}) =>
     walletAction({action: mode, amount_cents: Math.round(amount * 100), reason: title});
   const handleEditPeterReceipt = (r: PeterReceiptItem) => walletAction({
@@ -281,7 +294,7 @@ export default function App() {
       link.click();
       URL.revokeObjectURL(link.href);
     } catch (e) {
-      showToast(String(e));
+      showError(e);
     }
   };
   const handleImportData=()=>{
@@ -296,7 +309,7 @@ export default function App() {
         const summary = `新增账单 ${counts.transactions} 笔、账户 ${counts.accounts} 个、分类 ${counts.categories} 个。`;
         if (window.confirm(`导入账本备份？\n${summary}\n${mode}\n聊天转账小票由 ${memberNames.peter} 钱包保留，不重复导入。`))
           await mutate('import_commit', data, {token});
-      } catch (e) { showToast(String(e)); }
+      } catch (e) { showError(e); }
     };
     input.click();
   };
@@ -305,10 +318,11 @@ export default function App() {
     amount_cents: Math.round(t.amount * 100), dateKey: t.dateKey, timeLabel: t.timeLabel,
     note: t.note, accountId: t.accountId, isShared: t.isShared,
   });
-  const handleAddRecord=async(t:TransactionDraft)=>{
-    if(!await mutate('add_transaction',recordData(t)))return false;
-    setActiveCardSide(t.memberId);if(!isWideScreen||forcePhonePreview)setActiveTab('home');
-    showToast('已记账 · ¥'+formatCurrency(t.amount));return true;
+  const handleAddRecord = async (t: TransactionDraft) => {
+    if (!await mutate('add_transaction', recordData(t), {success: '已记账 · ¥' + formatCurrency(t.amount)})) return false;
+    setActiveCardSide(t.memberId);
+    if (!isWideScreen || forcePhonePreview) setActiveTab('home');
+    return true;
   };
   const handleEditTransaction = async (t: TransactionDraft) => {
     if (selectedTransaction && await mutate('edit_transaction', recordData(t), {expected: selectedTransaction.original}))
@@ -318,7 +332,7 @@ export default function App() {
     if (selectedTransaction && await mutate('delete_transaction', undefined, {id, expected: selectedTransaction.original}))
       setSelectedTransaction(null);
   };
-  const openRecords = (monthKey = currentMonthKey(), category: TransactionCategory = 'all', type: RecordsFilterState['type'] = 'all') => {
+  const openRecords = (monthKey = 'current', category: TransactionCategory = 'all', type: RecordsFilterState['type'] = 'all') => {
     setRecordsFilter({monthKey, member: 'all', type, category});
     setActiveTab('records');
   };
@@ -352,8 +366,7 @@ export default function App() {
   const walletProps = {
     lanWallet: wallets.lan, accounts, peterWalletState, todayApiCost, dailyApiLimit,
     onPeterAction: handlePeterAction,
-    onEditPeterReceipt: handleEditPeterReceipt,
-    onDeletePeterReceipt: handleDeletePeterReceipt,
+    onSelectReceipt: setEditingReceipt,
     onAddAccount: handleAddAccount,
     onDeleteAccount: handleDeleteAccount,
   };
@@ -361,14 +374,14 @@ export default function App() {
   const sharedOverlays = (
     <>
       {loadError && <button onClick={refresh} className="absolute z-[70] top-2 left-2 rounded-lg p-2 text-xs bg-[#FAEEEE] text-[#C8645E]">账本未刷新 · 重试</button>}
-      {toastText && createPortal(
+      {toast && createPortal(
         <div
           role="status"
           aria-live="polite"
           className="pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 z-[60] px-3.5 py-2 rounded-full bg-ledger-ink/92 text-ledger-surface-strong text-[12px] font-medium max-w-[90vw] w-max shadow-lg animate-sheet-up"
         >
-          {toastText}
-        </div>, document.querySelector('dialog[open]') ?? document.body
+          {toast.text}
+        </div>, toast.target
       )}
 
       {bgPickerTarget && <BackgroundPickerSheet
@@ -385,11 +398,17 @@ export default function App() {
         onSaveBudget={(amount)=>handleSaveBudget(budgetEditorTarget,amount)}
       />}
 
+      <PeterReceiptEditSheet
+        receipt={editingReceipt}
+        onClose={() => setEditingReceipt(null)}
+        onSave={handleEditPeterReceipt}
+        onDelete={handleDeletePeterReceipt}
+      />
       {categoryManagerType && <CategoryManagerSheet
         initialType={categoryManagerType}
         categories={categories}
         onClose={() => setCategoryManagerType(null)}
-        onSaveCategory={handleAddCategory}
+        onSaveCategory={handleSaveCategory}
         onDeleteCategory={handleDeleteCategory}
       />}
 
@@ -400,7 +419,15 @@ export default function App() {
         accounts={accounts}
         onSave={handleEditTransaction}
         onDelete={handleDeleteTransaction}
-        onOpenWallet={()=>{setSelectedTransaction(null);handleOpenWalletDetail("peter")}}
+        onOpenReceipt={id => {
+          const receipt = peterWalletState.receipts.find(r => r.id === id);
+          setSelectedTransaction(null);
+          if (receipt) setEditingReceipt(receipt);
+          else {
+            showToast('小票已变更，请重新打开后再操作。');
+            void refresh();
+          }
+        }}
         onClose={() => setSelectedTransaction(null)}
       />
     </>

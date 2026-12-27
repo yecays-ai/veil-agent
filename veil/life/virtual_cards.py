@@ -8,7 +8,7 @@ import json
 import re
 import unicodedata
 from veil.core.agent_types import character_can_read_chat, semantic_role
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation
 
 
 class VirtualCardError(ValueError):
@@ -57,25 +57,20 @@ def normalize_amount(value):
             if not re.fullmatch(r'(?:0|[1-9]\d{0,12})(?:\.\d{1,2})?', raw):
                 raise InvalidOperation
             number = Decimal(raw)
-        elif isinstance(value, int):
-            number = Decimal(value)
-        elif isinstance(value, float):
-            if number_is_bad(value):
-                raise InvalidOperation
+        elif isinstance(value, (int, float)):
             number = Decimal(str(value))
         else:
             raise InvalidOperation
-        number = number.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        if not number.is_finite():
+            raise InvalidOperation
     except (InvalidOperation, ValueError):
         raise VirtualCardError('金额无效。', 'The amount is invalid.') from None
     if number <= 0 or number > AMOUNT_LIMIT:
         raise VirtualCardError('金额需要大于 0，且不超过 1,000,000,000,000。',
                                 'Enter an amount greater than 0 and no more than 1,000,000,000,000.')
+    if number != number.quantize(Decimal('0.01')):
+        raise VirtualCardError('转账金额最多保留两位小数。', 'Use at most two decimal places for a transfer.')
     return f'{number:.2f}'
-
-
-def number_is_bad(value):
-    return value != value or value in (float('inf'), float('-inf'))
 
 
 def normalize_note(value):

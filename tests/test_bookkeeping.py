@@ -40,6 +40,17 @@ class BookkeepingTests(unittest.TestCase):
         self.api('delete_transaction', id=tx['id'], expected=original, status=400)
         self.assertEqual(self.api(), newer)
 
+    def test_stale_category_cannot_overwrite_delete_or_restore_a_newer_version(self):
+        original = next(c for c in self.api()['categories'] if c['id'] == 'daily')
+        renamed = dict(original, label='Meals')
+        saved = self.api('save_category', renamed, expected=original)
+        self.api('save_category', dict(original, label='Other'), expected=original, status=400)
+        self.api('delete_category', id='daily', expected=original, status=400)
+        self.assertEqual(self.api(), saved)
+        deleted = self.api('delete_category', id='daily', expected=renamed)
+        self.api('save_category', original, expected=renamed, status=400)
+        self.assertEqual(self.api(), deleted)
+
     def test_export_restores_category_deletion_and_reimports_without_recalibrating(self):
         self.api('delete_category', id='transport')
         self.api('save_account', dict(id='alipay',name='Pay',kind='alipay',balance_cents=10000))
@@ -191,6 +202,7 @@ class BookkeepingTests(unittest.TestCase):
             state = self.api('add_transaction', dict(id='saved', title='Lunch', category='daily',
                 memberId='lan', type='expense', amount_cents=100, dateKey='2026-12-24', timeLabel='11:10', note=''))
         self.assertEqual(state['accounts'][0]['balance_cents'], -100)
+        self.assertIn('已保存', state['warning'])
         self.assertEqual(self.api()['transactions'][0]['id'], 'saved')
         reward = dict(action='reward', id='retry-reward', amount_cents=100, reason='Surprise')
         with patch.object(chat.user_notices, 'add', side_effect=OSError('notice unavailable')), \
@@ -295,7 +307,8 @@ class BookkeepingTests(unittest.TestCase):
             self.assertEqual(self.api()['accounts'][0]['balance_cents'], -500)
             self.assertEqual(sum(r.get('virtual_card_event', {}).get('card_id') == mid for r in chat.history_events), 1)
 
-    def test_settled_card_outside_recent_chat_recovers_once(self):
+    def test_archived_transfers_search_settle_and_recover_once(self):
+        import re
         from unittest.mock import patch
 
         from veil.server.chat_timeline import restore_chat_timeline
@@ -309,17 +322,19 @@ class BookkeepingTests(unittest.TestCase):
             call = SimpleNamespace(id=name, function=SimpleNamespace(name=name, arguments=json.dumps(args)))
             return _execute_tool_call(chat, call, 'request', name, False, offered=tool_schemas(chat, full=True))
 
+        incoming = dict(amount='1.25', note='oldincoming', client_id='oldincoming')
+        self.assertEqual(f.call('/api/message/action', dict(action='create_transfer', card=incoming))[0], 200)
         sent = tool('bubble_up', transfer={'amount': 5.05, 'note': 'Window test'})
         self.assertEqual(sent.state, '成功', sent.result)
-        mid = f.call('/api/chat/search?kind=keepsakes')[1]['items'][0]['id']
-        self.assertIn('message_id=' + mid, sent.result)
-        for i in range(chat.cfg.history_rounds - 1):
+        for i in range(chat.cfg.history_rounds + 1):
             f.store.append(chat.path, dict(role='user', content=f'Message {i}'))
         chat.history, chat.rounds = chat.recent()
+        mid = f.call('/api/chat/search?kind=keepsakes')[1]['items'][0]['id']
+        self.assertIn('message_id=' + mid, sent.result)
+        self.assertNotIn(mid, {r['message_id'] for r in chat.history_events})
         receive = dict(action='card_receive', message_id=mid)
         with patch.object(f.store, 'update_record', side_effect=OSError('interrupted')):
             self.assertIn('已入账', f.call('/api/message/action', receive)[1]['message'])
-        f.store.append(chat.path, dict(role='user', content='One more turn'))
 
         for _ in range(2):
             chat = f.hub.chat = Chat(chat.cfg, f.store, Budget(f.store), f.model, output=f.hub.output)
@@ -333,6 +348,14 @@ class BookkeepingTests(unittest.TestCase):
             self.assertEqual(state['wallet']['pocket_cents'], 295)
             self.assertEqual(state['accounts'][0]['balance_cents'], 505)
         self.assertIn('状态：已接收', tool('dig_back', message_id='chat:' + mid).result)
+
+        found = tool('dig_back', keywords=['oldincoming'])
+        incoming_id = re.search(r'\[\*\].*?\[chat:(\w+)\]', found.result).group(1)
+        self.assertNotIn(incoming_id, {r['message_id'] for r in chat.history_events})
+        self.assertEqual(tool('card_action', message_id=incoming_id, action='receive').state, '成功')
+        self.assertEqual(tool('card_action', message_id=incoming_id, action='receive').state, '被拒绝')
+        self.assertEqual(json.loads(tool('pocket', action='view').result)['pocket_cents'], 420)
+        self.assertEqual(self.api()['accounts'][0]['balance_cents'], 380)
 
     def test_chat_transfer_projects_each_direction_once(self):
         from veil.life.wallet import settle_transfer, update
@@ -403,6 +426,8 @@ class BookkeepingTests(unittest.TestCase):
         self.assertFalse(self.api()['transactions'])
 
     def test_character_records_through_tool(self):
+        from unittest.mock import patch
+
         chat = self.fixture.hub.chat
         tx = dict(title='Gift to friend',category='daily',memberId='lan',type='expense',
                   amount_cents=250,dateKey='2026-12-24',timeLabel='05:30',note='')
@@ -412,7 +437,12 @@ class BookkeepingTests(unittest.TestCase):
         self.assertIn('YYYY-MM', tool(dict(action='view', month='2026-13'), 'month').result)
         invalid = dict(action='add_transaction', data=dict(tx, dateKey='2026-02-30'))
         self.assertIn('dateKey', tool(invalid, 'invalid').result)
-        tool({'action':'add_transaction','data':tx},'abc')
+        with patch('veil.chat.interactions._append_event', side_effect=OSError), self.assertLogs('veil.life.bookkeeping'):
+            result = tool({'action':'add_transaction','data':tx},'abc')
+        self.assertEqual(result.state, '成功')
+        receipt = json.loads(result.result)
+        self.assertIn('已保存', receipt['warning'])
+        self.assertEqual(receipt['transaction']['amount_cents'], 250)
         tool({'action':'add_transaction','data':tx},'abc')
         self.assertEqual(len(self.api()['transactions']),1)
         self.assertEqual(self.api()['transactions'][0]['memberId'],'lan')

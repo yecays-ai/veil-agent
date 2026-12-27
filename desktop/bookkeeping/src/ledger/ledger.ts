@@ -150,7 +150,7 @@ export function categoryTotals(categories:CategoryMeta[],rows:TransactionItem[])
   const total=Array.from(counts.values()).reduce((sum,c)=>sum+c.lan+c.peter,0);
   return Array.from(counts,([category,c])=>{
     const meta=getCategoryMeta(categories,category),amount=c.lan+c.peter;
-    return {...meta,category,count:c.count,amount:amount/100,lanAmount:c.lan/100,peterAmount:c.peter/100,percent:total?amount/total*100:0,color:meta.barColor};
+    return {...meta,count:c.count,amount:amount/100,lanAmount:c.lan/100,peterAmount:c.peter/100,percent:total?amount/total*100:0};
   }).sort((a,b)=>b.amount-a.amount);
 }
 

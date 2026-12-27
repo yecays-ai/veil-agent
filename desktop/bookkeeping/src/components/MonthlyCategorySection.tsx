@@ -50,9 +50,9 @@ export const MonthlyCategorySection: React.FC<MonthlyCategorySectionProps> = ({
         <div className="divide-y divide-ledger-surface-muted">
           {rows.map((row, index) => (
             <button
-              key={row.category}
+              key={row.id}
               type="button"
-              onClick={() => onDrillDownCategory(row.category, 'expense')}
+              onClick={() => onDrillDownCategory(row.id, 'expense')}
               className="w-full py-3 flex items-center gap-3 text-left hover:bg-ledger-shell-solid active:bg-ledger-surface-muted -mx-2 px-2 rounded-[14px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C8645E]/25"
             >
               <span className="w-3.5 text-[11px] text-ledger-ink-faint tabular-nums text-center shrink-0">
@@ -100,9 +100,9 @@ export const MonthlyCategorySection: React.FC<MonthlyCategorySectionProps> = ({
         <div className="divide-y divide-ledger-surface-muted">
           {rows.map((row) => (
             <button
-              key={row.category}
+              key={row.id}
               type="button"
-              onClick={() => onDrillDownCategory(row.category, 'income')}
+              onClick={() => onDrillDownCategory(row.id, 'income')}
               className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-ledger-shell-solid active:bg-ledger-surface-muted -mx-2 px-2 rounded-[14px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C8645E]/25"
             >
               <div className="flex items-center gap-3 min-w-0">
