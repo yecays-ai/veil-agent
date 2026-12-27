@@ -18,7 +18,7 @@ _MODEL_GRANT_PROCESS = f"model:{uuid.uuid4().hex}:"
 _TERMINAL_DECISIONS = (approvals.STATUS_APPROVED, approvals.STATUS_DENIED, approvals.STATUS_REVOKED)
 SCREEN_SHARE_TOOL = {'type': 'function', 'function': {
     'name': 'ask_phone_screen',
-    'description': 'Ask the user to share one phone screenshot voluntarily. No capture or viewing happens until they select and share an image.',
+    'description': 'Ask the user to share one phone screenshot voluntarily. Only the user can initiate capture and confirm sending the image.',
     'parameters': {'type': 'object', 'properties': {'reason': {'type': 'string', 'maxLength': 200}}, 'required': ['reason']},
 }}
 
@@ -367,7 +367,8 @@ class PendingApprovals:
                  if decision else identity_text('{character_name} 申请', self.cfg))
         return {'role': 'system', 'origin': 'approval_receipt', 'time': item.get('decided_at' if decision else 'created_at'),
                 'message_id': 'approval:' + item['id'] + (':decision' if decision else ':request'),
-                'content': f"{label}：{item['prompt']}"}
+                'content': f"{label}：{item['prompt']}",
+                **({'screen_share': True} if is_screen_share(item) and not decision else {})}
 
     def timeline(self, after):
         try:
@@ -473,10 +474,10 @@ def request_screen_share(chat, args):
     with pending.request_guard:
         if pending.screen_share_request():
             return 'A screenshot request is already waiting for the user.', '成功', name
-        item = pending.add('手机截图分享申请：' + reason.strip() + '。由你主动分享一张图片，或拒绝。',
+        item = pending.add('手机截图分享申请：' + reason.strip() + '。由你在控制中心主动同意查岗并确认截图，或拒绝。',
                            getattr(chat.bg, 'run_id', '') if chat.bg else '',
                            kind='action', target={'screen_share': True}, scope={'op': 'phone_screen_share'})
-    return ('Screenshot request sent; wait for the user to choose and share an image.' if item else 'Request unavailable.',
+    return ('Screenshot request sent; wait for the user to initiate and confirm one screenshot.' if item else 'Request unavailable.',
             '成功' if item else '出错', name)
 
 

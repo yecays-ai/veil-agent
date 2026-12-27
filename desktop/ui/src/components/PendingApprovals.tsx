@@ -53,7 +53,7 @@ export function PendingApprovalCards({
           </div>
           <p className="text-sm mt-1 whitespace-pre-wrap">{approval.prompt}</p>
           <div className="flex justify-end gap-2 mt-2">
-            {approval.target?.screen_share && <p className="text-xs my-auto mr-auto" style={VEIL_MUTED}>截图后在系统分享菜单选择 VEIL 截图分享</p>}
+            {approval.target?.screen_share && <p className="text-xs my-auto mr-auto" style={VEIL_MUTED}>在要展示的 App 中打开控制中心，点「同意查岗」并确认</p>}
             {(["denied", "approved"] as const).filter((decision) => decision === "denied" || !approval.target?.screen_share).map((decision) => (
               <button
                 key={decision}

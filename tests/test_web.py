@@ -3331,11 +3331,13 @@ output_cny_per_million = "8"
 
         image = BytesIO()
         Image.new('RGB', (24, 24), 'blue').save(image, 'JPEG')
-        picture = base64.b64encode(image.getvalue()).decode()
+        picture = base64.encodebytes(image.getvalue()).decode()
         self.assertEqual(share(token=phone_token)[0], 403)
         self.assertEqual(share()[1]['request_id'], '')
         self.assertEqual(share({'request_id': 'none', 'data': picture})[0], 409)
-        self.assertEqual(request_screen_share(chat, {'reason': 'How are you?'})[1], '成功')
+        with patch('veil.server.settings_notices.phone_push.notify') as notify:
+            self.assertEqual(request_screen_share(chat, {'reason': 'How are you?'})[1], '成功')
+        self.assertIn('同意查岗', notify.call_args.kwargs['body'])
         request_id = share()[1]['request_id']
         self.assertTrue(request_id)
         request_screen_share(chat, {'reason': 'Again'})

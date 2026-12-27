@@ -186,7 +186,7 @@ class ChatRoutes:
                     return http_response(409, {'error': '截图申请已处理或过期'})
                 if set(body) != {'request_id', 'data'} or not isinstance(body['data'], str):
                     raise ValueError
-                raw = base64.b64decode(body['data'], validate=True)
+                raw = base64.b64decode(body['data'].replace('\r', '').replace('\n', ''), validate=True)
                 if not 0 < len(raw) <= MAX_PHOTO_BYTES:
                     raise ValueError
                 request_id = 'phone-screen-' + current['id']
