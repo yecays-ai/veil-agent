@@ -1,6 +1,7 @@
 import json
 import os
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -9,6 +10,7 @@ from threading import Thread
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
+from veil.phone_activity import phone_context, query_history
 from veil.server.mobile_gateway import create_server
 
 
@@ -108,8 +110,6 @@ class MobileLanTest(TestCase):
             connection.close()
 
     def test_shortcuts_observations_are_scoped_and_revocable(self):
-        from datetime import datetime, timedelta, timezone
-        from veil.phone_activity import phone_context
         with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
             admin, report = '/api/mobile/activity', '/api/mobile/report'
             root = Path(folder) / 'fixture'
@@ -147,8 +147,6 @@ class MobileLanTest(TestCase):
             self.assertEqual(calls, [])
 
     def test_phone_days_switches_backfill_and_recovery(self):
-        from datetime import datetime, timedelta
-        from veil.phone_activity import phone_context, query_history
         now = datetime(2026, 12, 27, 12)
         admin, report = '/api/mobile/activity', '/api/mobile/report'
         with TemporaryDirectory() as folder, self.phone(folder) as (port, _), patch(
