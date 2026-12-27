@@ -18,7 +18,7 @@ from veil.brain.recall.recall_lifecycle import RecallLifecycle
 from veil.brain.recent_experiences import chat_source_guard
 from veil.brain.storage import brain_events, brain_writer
 from veil.brain.storage.brain_authority import Sidecar, attach_authority, prepare_write_receipts
-from veil.brain.storage.brain_lock import write_lock
+from veil.brain.storage.brain_lock import event_write_lock, write_lock
 from veil.brain.storage.brain_migrate import migrate_role
 from veil.brain.storage.brain_read import BrainRead
 from veil.brain.storage.primitives import recall_visible
@@ -346,10 +346,14 @@ class Memory(RecallLifecycle):
 
     def erase(self, memory_id):
         from veil.brain.recent_experiences import erase_experience_drafts
-        with write_lock(self.store, self.cfg.id), closing(brain_writer.connect_write(self.brain_authority.db_path)) as conn:
+        with (
+            event_write_lock(self.cfg.id),
+            write_lock(self.store, self.cfg.id),
+            closing(brain_writer.connect_write(self.brain_authority.db_path)) as conn,
+        ):
             if not brain_writer.confirm_delete_pending(conn, memory_id):
                 return False
-            erase_experience_drafts(self.store, self.cfg.id, memory_id)
+            erase_experience_drafts(self.store, self.cfg.id, memory_id, conn)
             brain_writer.hard_delete(conn, memory_id, 'erase after confirmed delete')
         self.release_recall((memory_id,))
         if self.reverify_relationship_evidence:

@@ -754,7 +754,7 @@ class ToolTurn:
         call_id = f'{self.request_id}:{call_tag}'
         args, summary, cp_name, classified = self._preview_call(call, canonical_name)
         private_browser = private_browser_tool(self.mcp_services, cp_name)
-        phone_lookup = cp_name == 'footprints'
+        phone_lookup = cp_name == 'check_phone'
         if private_browser or phone_lookup:
             summary = cp_name
         if refusal:
@@ -847,8 +847,6 @@ class ToolTurn:
             ),
             canonical_name=canonical_name)
         self.summaries[-1].update(autonomy_tool_refs(meta))
-        if self.autonomy and cp_name == 'bubble_up' and state == '已暂缓':
-            self.summaries[-1]['queued_call_id'] = call_id
         if not overflow:
             self.context.results[id(self.messages[-1])] = self.summaries[-1], call_id
         if state == '成功' and (canonical_name in ('stay_silent', 'reply_later') or (canonical_name == 'bubble_up' and args.get('done') is True)):

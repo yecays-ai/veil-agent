@@ -152,7 +152,7 @@ export default function PhoneActivity({ userName, onBack, revision }: Props) {
           <section className={panel}>
             <h2 className="font-semibold text-[16px]">连接快捷指令</h2>
             {state.damaged ? <p role="alert">记录损坏，请重新配对或停用并清空。</p> :
-              <p>打开 App、充电等动态会出现在交互通知中，每 10 分钟折成一组。角色正常醒来或聊天时可见，不额外唤醒。</p>}
+              <p>打开 App、充电等动态保留在这里。角色主动使用 check_phone 时可查看，不自动推送、不唤醒。</p>}
             {!paired && <button type="button" className={action} style={VEIL_ACCENT_STYLE}
               disabled={busy} onClick={() => update("pair")}>配对快捷指令</button>}
             {key && <>
@@ -184,7 +184,7 @@ export default function PhoneActivity({ userName, onBack, revision }: Props) {
                 <p>多个 App 共用一条指令时，在“获取 URL 内容”之前添加“获取当前 App”，把名称变量放在“打开 ”后面。</p>
                 <p>复制一份，改成“已关闭”时触发，event 固定填“离开 前台”。不插入变量。漏报或乱序可能影响估算。</p>
                 <p>若改用 Actions 采样，关闭 Wi-Fi 感知，将 Is Device Locked 的结果作为 locked 字段随事件上报。</p>
-                <p>“开始充电”“停止充电”“电量 35”“低电量开启”“低电量关闭”。可用获取电池电量的结果替换数字。</p>
+                <p>“开始充电”“停止充电”“电量 35”“低电量开启”“低电量关闭”。在打开 App 的下一行写“电量 ”加电量变量，可再依次加入是否正在充电、是否接入充电器两个变量（用空格分开）。</p>
                 <p>“专注开启 睡眠”“专注关闭 睡眠”“连上WiFi 家”“断开WiFi 家”“蓝牙连接 耳机”“蓝牙断开 耳机”。按系统提供的触发条件选择。</p>
                 <p>“到达 家”“离开地点 家”。要分享坐标，用“获取当前位置”的纬度和经度拼成“位置 31.23,121.47”。</p>
                 <p>仅家庭网络可达。外出时用“追加到文本文件”逐行保存，如 2026-12-27T09:10:00+08:00|到达 家。回家后分批补传今天和昨天的记录，每批最多 128 行，确认收到再清空。</p>

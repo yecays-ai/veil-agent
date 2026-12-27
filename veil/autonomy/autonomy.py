@@ -11,13 +11,13 @@ import uuid
 from veil import prompts
 from veil.autonomy import wake_context, wake_record
 from veil.chat import tool_schemas as chat_tools
-from veil.tools.tool_facts import interrupted_wake_tools, lab_files_changed, record_tool_activity
+from veil.tools.tool_facts import interrupted_wake_tools, lab_files_changed
 from veil.core.agent_types import (
     AUTONOMY_WAKE, GLANCE_WAKE, BudgetExceeded, EmptyReplyError, RequestFailed, RequestNotSent, TooLong, UserError,
     character_chat_text, identity_text, now,
 )
 from veil.core.facts import (
-    activity_view, short_activity_text as _short_context_value, tool_state,
+    activity_deliveries, activity_note, activity_view, short_activity_text as _short_context_value, tool_state, unconfirmed_step,
 )
 from veil.core.model_settings import activity_paused
 from veil.paths import atomic_write_bytes
@@ -435,11 +435,11 @@ class AutonomyController:
             pending.release_unsent_budget_grant(wake_id)
         tools = interrupted_wake_tools(self.chat.store.read_incremental(f'{character}/tools.jsonl'), wake_id)
         self._append({
-            'started_at': wake_id, 'finished_at': now(), 'decision': '服务异常停止，本次不会自动重试。', 'reason': '',
+            'started_at': wake_id, 'finished_at': now(), 'note': '', 'decision': '服务异常停止，本次不会自动重试。', 'reason': '',
             'tools': tools, 'lab_files_changed': lab_files_changed(tools),
             'result': '部分完成' if any(i['state'] in ('成功', '已降级', '部分完成', '结果未确认') for i in tools) else '失败',
-            'result_reason': '后台任务中断；存在未确认的工具结果时，必须先核实效果再继续。', 'current_focus': '',
-            'next_step': '先核实所有“结果未确认”的操作及已留存文件，再继续，勿重复写入。',
+            'result_reason': '后台任务中断。', 'current_focus': '',
+            'next_step': unconfirmed_step(tools),
             'cost_cny': str(budget.wake_cost(character, wake_id, recover_legacy=True)),
         })
         self.active_path.unlink(missing_ok=True)
@@ -617,9 +617,9 @@ class AutonomyController:
                 last_user = f'\nLast user message: {snippet(prior_user, 80)}'
         task = self.chat.long_tasks.read()
         active_task = task.get('title', '')[:80] if task and task.get('status') != 'completed' and not self._task_is_stale(task, stamp) else '(none)'
-        prev = activity_view(self.rows[-1]) if self.rows else None
-        focus = _short_context_value((prev or {}).get('current_focus'), 80) if prev else ''
-        next_step = _short_context_value((prev or {}).get('next_step'), 80) if prev else ''
+        prev = activity_view(self.rows[-1]) if self.rows else {}
+        focus = _short_context_value(prev.get('current_focus') or activity_note(prev), 80)
+        next_step = _short_context_value(prev.get('next_step'), 80)
         reason_line = f'\nWake reason: {_short_context_value(wake_reason, 100)}' if wake_reason else ''
         life_line = ''
         try:
@@ -632,11 +632,8 @@ class AutonomyController:
                     life_line = '\nDue life items: ' + '; '.join(_short_context_value(clue, 80) for clue in clues[:3])
         except (OSError, ValueError, AttributeError):
             pass
-        return (f'Recent chat:\n{recent}{last_user}{reason_line}{life_line}\nActive long task: {active_task}'
-                f'\nPrevious wake focus: {focus or "(none)"}\nPrevious wake next step: {next_step or "(none)"}')[:800]
-
-    def _threads_text(self):
-        return wake_context.threads_text(*wake_context.thread_lines(self.rows)) if self.chat.cfg.autonomy.get('threads', True) and len(self.rows) >= 2 else ''
+        return (f'Recent chat:\n{recent}{last_user}{reason_line}\nActive long task: {active_task}'
+                f'\nPrevious wake focus: {focus or "(none)"}\nPrevious wake next step: {next_step or "(none)"}{life_line}')[:800]
 
     def _reads_text(self):
         if not self.chat.cfg.autonomy.get('threads', True) or not self.rows:
@@ -703,7 +700,7 @@ class AutonomyController:
                     state.reset_claim()
             return
         started_at, self.active = now(), True
-        record = {'started_at': started_at, 'finished_at': None, 'decision': '', 'reason': '', 'tools': [],
+        record = {'started_at': started_at, 'finished_at': None, 'note': '', 'decision': '', 'reason': '', 'tools': [],
                   'lab_files_changed': [], 'result': '失败', 'result_reason': '', 'current_focus': '', 'next_step': '', 'cost_cny': '0'}
         delivery, grant, bg = ExitStack(), Decimal(0), None
         interrupted, budget_exhausted, answer = False, False, None
@@ -766,15 +763,8 @@ class AutonomyController:
         record['finished_at'] = now()
         record.update(self.chat.budget.wake_receipts(self.chat.cfg.id, [started_at]).get(started_at, {}))
 
-    def _wake_index(self, run_id):
-        return next((i for i in reversed(range(len(self.rows))) if self.rows[i].get('started_at') == run_id), None)
-
-    def _update_wake(self, index, record):
-        self.chat.store.rewrite_records(self.path, [index], lambda *_: record)
-        self.rows[index] = record
-
     def finish_resumed_wake(self, run_id, turn, answer=None, failure=None):
-        index = self._wake_index(run_id)
+        index = next((i for i in reversed(range(len(self.rows))) if self.rows[i].get('started_at') == run_id), None)
         if index is None:
             return
         previous = self.rows[index]
@@ -782,27 +772,8 @@ class AutonomyController:
         if failure is not None:
             record.update(result='失败', result_reason=str(failure), decision='本次自主请求未完成。')
         self._finish_wake(record, turn, answer, budget_exhausted=isinstance(failure, BudgetExceeded))
-        self._update_wake(index, record)
-
-    def finish_held_message(self, event, state):
-        run_id = event['autonomy_run_id']
-        index = self._wake_index(run_id)
-        if index is None:
-            return
-        call_id = f"{event['request_id']}:{event['autonomy_tool_call_id']}"
-        previous = self.rows[index]
-        tools = [dict(t) for t in previous['tools']]
-        item = next((t for t in tools if t.get('queued_call_id') == call_id), None)
-        if item is None:
-            return
-        del item['queued_call_id']
-        item['state'] = state
-        record_tool_activity(
-            self.chat.store, self.chat.cfg.id, event['request_id'], item['tool'], item['path'], state,
-            call_id=call_id, detail=None, stamp=now(), metadata={}, autonomy_run_id=run_id, autonomous=True)
-        record = {**previous, 'tools': tools}
-        wake_record.finish_delivery(record, state)
-        self._update_wake(index, record)
+        self.chat.store.rewrite_records(self.path, [index], lambda *_: record)
+        self.rows[index] = record
 
     def _append(self, record):
         self.chat.store.append(self.path, record)
@@ -813,7 +784,7 @@ def _activity_history(chat, rows):
     if not rows:
         return []
     receipts = chat.budget.wake_receipts(chat.cfg.id, (r.get('started_at') for r in rows))
-    return [{**activity_view(r), **receipts.get(r.get('started_at'), {})} for r in rows]
+    return [{**activity_view(r), **receipts.get(r.get('started_at'), {})} for r in activity_deliveries(chat.store, chat.cfg, rows)]
 
 
 def activity_command(chat, controller=None):

@@ -47,6 +47,10 @@ def sha256_hex(value):
     return hashlib.sha256(data).hexdigest()
 
 
+def json_fingerprint(payload):
+    return sha256_hex(json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(',', ':')).encode('ascii'))
+
+
 def memory_edit_revision(body, title, why_remembered):
     return 'v2:' + sha256_hex(json.dumps([body or '', title or '', why_remembered or ''],
                                          ensure_ascii=False))
@@ -149,6 +153,11 @@ def created_key(created):
 SOURCE_REF = re.compile(r'^(chat|memory|event|long_task):[A-Za-z0-9_-]{1,100}$')
 _CJK_RE = re.compile(r'[\u4e00-\u9fff]')
 _WORD_RE = re.compile(r'[a-z0-9]{2,}', re.IGNORECASE)
+
+
+def short_text(value, limit):
+    text = ' '.join(str(value or '').split())
+    return text if len(text) <= limit else text[:limit - 1] + '…'
 
 
 def norm_text(value):

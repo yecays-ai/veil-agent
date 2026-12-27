@@ -3,11 +3,19 @@ from __future__ import annotations
 
 import contextlib
 import os
+import threading
 from pathlib import Path
 
 from veil.core.runtime_env import lock_file
 
 LOCK_TIMEOUT_SECONDS = 120.0
+_EVENT_LOCKS, _EVENT_LOCKS_GUARD = {}, threading.Lock()
+
+
+def event_write_lock(role_id):
+    """Serialize event writes and experience-draft erasure in the role process."""
+    with _EVENT_LOCKS_GUARD:
+        return _EVENT_LOCKS.setdefault(role_id, threading.RLock())
 
 @contextlib.contextmanager
 def write_lock(store, role, timeout=None):

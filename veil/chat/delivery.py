@@ -114,6 +114,7 @@ class TurnState:
     next_reservation: str | None = None
     transient_image_rejected: bool = False
     tool_summaries: list = field(default_factory=list)
+    queued_message_ids: list = field(default_factory=list)
     tool_stop_reason: str = ''
     autonomy_interrupted: bool = False
     autonomy_step_limited: bool = False
@@ -485,8 +486,6 @@ def cancel_autonomy_messages(chat):
     pending.clear()
     for event, _ in events:
         _discard_prepared_message(chat, event)
-        if controller := getattr(chat, 'autonomy_controller', None):
-            controller.finish_held_message(event, '已停止')
     return True
 
 
@@ -512,15 +511,8 @@ def pop_held_autonomy_message(chat):
 def deliver_held_autonomy_message(chat, event, output):
     try:
         _save_prepared_message(chat, event, output, track=False)
-        state = '被拒绝' if event.get('delivery_rejected') else '成功'
     except (OSError, UserError):
-        state = '结果未确认'
         turn_output(chat)(ChatOutput('一条自主消息未能确认送达，请在聊天记录里核对。', request_id=event['request_id'], is_error=True))
-    if controller := getattr(chat, 'autonomy_controller', None):
-        try:
-            controller.finish_held_message(event, state)
-        except (OSError, UserError):
-            turn_output(chat)(ChatOutput('自主消息的回执未能保存，请核对聊天记录。', request_id=event['request_id'], is_error=True))
 
 
 def flush_autonomy_messages(chat, cond=None, can_deliver=None):
@@ -990,6 +982,7 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
                     if pending or (bg and callable(bg.composing_active) and bg.composing_active()):
                         chat._held_autonomy_messages = pending = {} if pending is None else pending
                         pending[key] = event, output
+                        chat.turn.queued_message_ids.append(mid)
                         return queued
                 if cond is not None:
                     chat._autonomy_delivery_committing = object()

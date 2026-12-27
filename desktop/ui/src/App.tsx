@@ -359,7 +359,6 @@ export default function App() {
     footprints: phone && <PhoneActivity userName={userName} onBack={home} revision={timeline.snapshot?.footprint_revision} />,
     activity: (
       <AutonomousActivityView
-        onFootprints={phone ? () => nav("footprints") : undefined}
         mode={mode}
         snapshot={timeline.snapshot}
         detached={detached}

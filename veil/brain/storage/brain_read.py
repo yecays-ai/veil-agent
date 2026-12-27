@@ -6,7 +6,6 @@ Depends only on storage/primitives, storage/brain_events, and content_safety.
 from __future__ import annotations
 
 from collections import Counter
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -16,7 +15,7 @@ from veil.brain.content_safety import contains_secret
 from veil.brain.storage.brain_events import STAGE_EVIDENCE, chat_revisions, event_columns, read_event, read_ledger
 from veil.brain.storage.primitives import (
     ACTIVE_BUCKETS, ACTIVE_MEMORY_SQL, LOOKUP_TYPES, SOURCE_REF, aware_record_time, created_key,
-    current_event_sql, json_load as _json, memory_edit_revision, parse_frontmatter,
+    current_event_sql, json_fingerprint, json_load as _json, memory_edit_revision, parse_frontmatter,
     public_memory_visible, recall_visible, sha256_hex, table_fingerprints,
 )
 
@@ -606,8 +605,13 @@ def query_overview_snapshot(conn, *, journal_limit=12, event_limit=6):
 
 # ---------- Dream read snapshot ----------
 
+def dream_version_fields(card, *, body_hash=None, updated_at=None):
+    """Keep the saved fingerprint order. A story write changes the body and timestamp together."""
+    return [card['id'], card['title'], body_hash, card['meaning'], card['why_remembered'],
+            card['importance'], int(card['pinned']), card['event_id'], card['stage_count'], updated_at]
+
+
 def read_dream_memories(db, memory_id=None, *, select=None):
-    fp_hash = lambda fields: hashlib.sha256(json.dumps(fields, ensure_ascii=True, sort_keys=True, separators=(',', ':')).encode('ascii')).hexdigest()
     empty = lambda: select([], lambda *a, **kw: None) if select else []
     if db is None or not db.is_file():
         return empty()
@@ -649,9 +653,6 @@ def read_dream_memories(db, memory_id=None, *, select=None):
             revision = revisions.get(ev_id or ('memory', mid), {})
             quotes = ({} if revision else user_chat_refs.get(mid, {})) | user_chat_refs.get('ev:' + ev_id, {})
             why = str(row['why_remembered'] or reasons.get(ev_id) or '')
-            fp = fp_hash([mid, str(row['title'] or ''), row['body_sha256'] or sha256_hex(row['unhashed'] or '')[:16],
-                          str(row['meaning'] or ''), why, int(row['importance'] or 5), int(bool(row['pinned'])),
-                          ev_id, sc, (row['event_updated_at'] or '') if ev_id else ''])[:16]
             through = payload.get('story_through_id')
             ref, quote = latest_user_evidence.get((ev_id, through), latest_user_evidence.get((ev_id, None), ('', None)))
             source_chat = stage_chat.get(through, (0, None))[1]
@@ -659,8 +660,8 @@ def read_dream_memories(db, memory_id=None, *, select=None):
             quotes = dict.fromkeys(revision_refs) | quotes
             if row['story_source'] == 'tidy' or payload.get('story_pending'):
                 source_chat = quote = None
-            memories.append({
-                'id': mid, 'title': str(row['title'] or mid), 'created': str(row['created'] or ''), 'last_active': str(row['last_active'] or ''),
+            card = {
+                'id': mid, 'title': str(row['title'] or ''), 'created': str(row['created'] or ''), 'last_active': str(row['last_active'] or ''),
                 'type': str(row['type'] or ''), 'bucket': str(row['bucket'] or ''), 'importance': int(row['importance'] or 5),
                 'pinned': bool(row['pinned']), 'locked': bool(row['locked']), 'links': sorted(links.get(mid, ())),
                 'meaning': str(row['meaning'] or ''), 'why_remembered': why, 'event_id': ev_id,
@@ -673,8 +674,12 @@ def read_dream_memories(db, memory_id=None, *, select=None):
                 'revision_ending': bool(revision and not revision.get('merged') and row['story_source'] == 'tidy' and not payload.get('story_pending')
                                         and revision.get('revision_id') == payload.get('revision_id')),
                 'ending_evidence': {ref: quote} if isinstance(quote, str) and quote.strip() and not contains_secret(quote) else {},
-                'fingerprint': fp,
-            })
+            }
+            body_hash = row['body_sha256'] or sha256_hex(row['unhashed'] or '')[:16]
+            version = dream_version_fields(card, body_hash=body_hash, updated_at=row['event_updated_at'] or '')
+            card['fingerprint'] = json_fingerprint(version)[:16]
+            card['title'] = card['title'] or mid
+            memories.append(card)
 
         def load(items, *, preview=False):
             if not (lookup := {m['id']: m for m in items}):

@@ -14,7 +14,7 @@ from veil.chat import delivery as chat_delivery
 from veil.chat.chat_search import project_search_history
 from veil.chat.history_compaction import compacted_history_context
 from veil.chat.interactions import (
-    autonomy_message_note, footprint_notices, is_interaction_states_note, private_note_replies, private_note_sources,
+    autonomy_message_note, is_interaction_states_note, private_note_replies, private_note_sources,
     project_open_state, quote_sources, recall_context,
 )
 from veil.core.agent_types import (
@@ -747,8 +747,8 @@ def prepare_request(chat, request, text, *, dropped, stamp, autonomy, persist_us
         note = heart_context(chat.store, chat.cfg, replies, getattr(chat, 'history_window', {}).get('cutoff'), now_stamp=stamp, autonomous=autonomy)
         request.thought_sources = private_note_sources(chat, replies)
         ch = 'glance_shown_at' if (chat.bg and chat.bg.is_glance) else 'shown_at' if autonomy else 'chat_shown_at'
-        if note or (ideas := chat.thoughts.offer(ch, request.thought_sources)):
-            ideas = chat.thoughts.offer(ch, request.thought_sources) if note else ideas
+        ideas = chat.thoughts.offer(ch, request.thought_sources)
+        if note or ideas:
             if note:
                 request.heart_time, request.projected_heart = note['time'], note['text']
             payload = {**(note or {}), **({'ideas': {k: v[1] for k, v in ideas.items()}} if ideas else {})}
@@ -795,11 +795,6 @@ def prepare_request(chat, request, text, *, dropped, stamp, autonomy, persist_us
         request.labels[id(note)] = 'interaction_states'
         request.auxiliary_context.append(note)
     project_recent_print(chat, history, events, wrap_untrusted_tool_data, request.labels)
-    # Newest first so that trimming drops older groups before recent notifications.
-    for group in reversed(footprint_notices(chat)):
-        header = identity_text('Private notification · Interaction: {user_name}’s Footprints', cfg)
-        notice = wrap_untrusted_tool_data('timeline_receipt', header, group['content'])
-        request.add(request.auxiliary_context, ('private_phone', notice))
     try:
         request.fit(history, events, hist_events, search_evidence=search_ev, degrade_photo=chat._degrade_oldest_history_photo,
                     wider_route=lambda msgs: any(

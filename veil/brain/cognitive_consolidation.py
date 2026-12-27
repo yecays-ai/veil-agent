@@ -6,41 +6,33 @@ through S3 Profile maintenance (budgets, provenance, version history, and Lan so
 """
 from __future__ import annotations
 
-import json
 import logging
 import sqlite3
 import threading
 import time
 import uuid
 from contextlib import nullcontext
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 from openai import APITimeoutError
 
 from veil import prompts
-from veil.brain import dream_profile
-from veil.tools.recorded_tools import recorded_tool_name, recorded_target
+from veil.brain import dream_batch
 from veil.brain.consolidation_state import (
-    DEFAULTS, POLICY_VERSION, _parse_dt, _redact_run_for_log, _sha,
-    build_run_record, count_dispatch, inputs_summary_for, load_persisted,
+    DEFAULTS, DREAM_WINDOW, MAX_COMMIT_ATTEMPTS, POLICY_VERSION, _parse_dt, _redact_run_for_log,
+    build_run_record, count_dispatch, finish_batch, inputs_summary_for, load_experience_settings, load_persisted,
     load_state, parse_consolidation_output as parse_consolidation_output,
-    record_failure, settings_from, settings_snapshot, update_settings,
+    record_failure, record_truncation, settings_snapshot, update_settings,
 )
 from veil.brain.content_safety import contains_secret as _contains_secret, redact_text
-from veil.brain.event_story import preview
-from veil.brain.learned_evidence import _EvidenceBudget, current_chat_evidence
-from veil.brain.profile_maintenance import ongoing_entries, relationship_entries
+from veil.brain.dream_profile import DreamProfile
 from veil.brain.recall.brain_retrieval import dream_anchors
 from veil.brain.storage.brain_lock import write_lock
-from veil.brain.storage.brain_read import read_dream_memories
 from veil.core.agent_types import BudgetExceeded, RequestNotSent, UserError, format_cny, identity_text
-from veil.core.budget import MILLION, UsageUnavailable
-from veil.core.facts import (
-    CacheUsage, autonomy_tool_refs, conservative_token_ratio, estimate_request_tokens,
-    native_token_limits, request_byte_size,
-)
+from veil.core.budget import UsageUnavailable
+from veil.core.facts import CacheUsage, conservative_token_ratio, native_token_limits
 from veil.core.model_settings import SettingsError, request_config
 
 COST_CATEGORY = 'cognitive_consolidation'
@@ -49,28 +41,23 @@ TICK_SECONDS = 300
 MAX_OUTPUT_TOKENS = 2_048
 MAX_PROCESSED_MEMORIES = 4000
 MAX_PROCESSED_AUTONOMY = 2000
-MAX_PROCESSED_BATCHES = 500
 
 
 def _now():
     return datetime.now().astimezone().isoformat(timespec='seconds')
 
 
-def _clip(text, limit=240):
-    value = ' '.join(str(text or '').split()).strip()
-    return value if len(value) <= limit else value[:max(1, limit - 1)] + '…'
-
-
-class CognitiveConsolidator(dream_profile.DreamApplyMixin):
-    """Role-scoped background cognitive consolidation with S3/S6-1/S6-2 collaboration."""
+class CognitiveConsolidator:
+    """Schedule, select, dispatch and recover one character’s Dream runs."""
 
     def __init__(self, cfg, store, budget, model, *, memory=None, profile=None, now_fn=None):
         self.cfg, self.store, self.budget, self.model = cfg, store, budget, model
-        self.memory, self.profile, self._now = memory, profile, now_fn or _now
+        self._now = now_fn or _now
+        self.evidence = DreamProfile(cfg, store, memory, profile)
         self.mutex, self._run_lock, self._scheduler = threading.RLock(), threading.Lock(), None
         self.recover_interrupted()
 
-    # ------------------------------------------------------------------ paths & settings
+    # Paths & settings
     def settings_path(self):
         return f'{self.cfg.id}/cognitive-consolidation.json'
 
@@ -80,15 +67,8 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
     def runs_path(self):
         return f'{self.cfg.id}/cognitive-consolidation-runs.jsonl'
 
-    def _db_path(self):
-        path = getattr(getattr(self.memory, 'brain_authority', None), 'db_path', None)
-        if path:
-            return Path(path)
-        root = getattr(self.store, 'root', None)
-        return Path(root) / self.cfg.id / 'brain.db' if root else None
-
     def settings(self):
-        return settings_from(load_persisted(self.store, self.cfg.id))
+        return {**DEFAULTS, **load_persisted(self.store, self.cfg.id)}
 
     def update_settings(self, values, *, expected_revision=None):
         with self.mutex, write_lock(self.store, self.cfg.id):
@@ -100,14 +80,11 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                     self._save_state(st, lock=False)
             return result
 
-    # ------------------------------------------------------------------ durable state
+    # Durable state
     def _load_state(self):
         return load_state(Path(self.store.root) / self.state_path())
 
     def _save_state(self, state, *, active_memory_ids=None, active_autonomy_ids=None, lock=True):
-        batches = state.get('processed_batches') or {}
-        if len(batches) > MAX_PROCESSED_BATCHES:
-            state['processed_batches'] = dict(list(batches.items())[-MAX_PROCESSED_BATCHES:])
         for key, cap, live in (('processed_memories', MAX_PROCESSED_MEMORIES, active_memory_ids),
                                ('processed_autonomy', MAX_PROCESSED_AUTONOMY, active_autonomy_ids)):
             entries = state.get(key) or {}
@@ -153,19 +130,21 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         """Recover cleanly from an interrupted in-flight run scoped strictly to this role."""
         with self.mutex:
             state = self._load_state()
-            in_flight = state.get('in_flight')
-            if not isinstance(in_flight, dict):
-                in_flight = {}
-            req_id, phase = str(in_flight.get('request_id') or '').strip(), str(in_flight.get('phase') or '').strip()
-            has_pending = isinstance(state.get('pending_commit'), dict)
+            in_flight = state['in_flight'] or {}
+            req_id, phase = in_flight.get('request_id'), in_flight.get('phase')
+            pending = state['pending_commit']
+            has_pending = pending is not None
+            cost = (pending or {}).get('cost_cny', 0)
             if self.budget is not None and (not in_flight or not has_pending or phase == 'dispatched'):
                 try:
                     if phase == 'not_sent' and req_id:
                         self.budget.release_not_sent(req_id)
                     self.budget.reconcile_unsettled({COST_CATEGORY}, character=self.cfg.id,
                                                     request_ids={req_id} if req_id else None)
-                    if phase == 'dispatched' and req_id and self.budget.confirmed_not_sent(req_id):
-                        phase = 'not_sent'
+                    if phase == 'dispatched' and req_id:
+                        cost, sent = self.budget.settlement(req_id)
+                        if not sent:
+                            phase = 'not_sent'
                 except (OSError, UserError) as exc:
                     logging.getLogger(__name__).warning('Dream billing recovery blocked (%s)', type(exc).__name__)
                     return False
@@ -173,18 +152,18 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 return False
             stamp = self._now()
             if phase in ('dispatched', 'applying', 'apply_failed') and not in_flight.get('counted_run'):
-                count_dispatch(state, stamp[:10])
+                count_dispatch(state, (in_flight.get('period') or in_flight.get('started_at') or stamp)[:10])
             status = 'pending_commit' if has_pending else 'interrupted'
             reason = 'interrupted_during_apply_resumable' if has_pending else f'recovered_after_restart:{phase or "unknown"}'
             self._finish_run(state,
                 run_id=str(in_flight.get('run_id') or uuid.uuid4().hex[:12]),
                 started_at=str(in_flight.get('started_at') or stamp), finished_at=stamp,
-                trigger=str(in_flight.get('trigger') or 'scheduled'), status=status, reason=reason,
+                trigger=str(in_flight.get('trigger') or 'scheduled'), status=status, reason=reason, cost_cny=float(cost),
                 batch_key=str(in_flight.get('batch_key') or ''), inputs=in_flight.get('inputs') or {},
             )
             return True
 
-    # ------------------------------------------------------------------ scheduler lifecycle
+    # Scheduler lifecycle
     def start(self):
         from veil.brain.background_tick import PeriodicBackgroundTick
         with self.mutex:
@@ -207,7 +186,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             logging.getLogger(__name__).warning('Scheduled Dream failed (%s)', type(exc).__name__)
             return None
 
-    # ------------------------------------------------------------------ budget helpers
+    # Budget helpers
     def _budget_snapshot(self, values=None):
         vals = self.settings() if values is None else values
         cap, used, pending, stamp = Decimal(str(vals['daily_budget_cny'])), Decimal('0'), Decimal('0'), self._now()
@@ -268,279 +247,166 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             )
         return False
 
-    # ------------------------------------------------------------------ step 1: incremental batch selection
-    def _read_db_memories(self, memory_id=None, *, select=None):
-        return read_dream_memories(self._db_path(), memory_id, select=select)
+    def _due_check(self, state, values, *, trigger, force):
+        if not values['enabled'] and trigger != 'manual':
+            return False, 'disabled'
+        now_stamp = self._now()
+        now_dt, today = _parse_dt(now_stamp), now_stamp[:10]
+        cooldown = None if force else _parse_dt(state.get('cooldown_until'))
+        waiting = cooldown and now_dt and now_dt < cooldown
+        if isinstance(state.get('pending_commit'), dict):
+            # Applying an already paid result needs neither a new budget nor another nightly slot.
+            return (False, 'failure_backoff') if waiting else (True, '')
+        if Decimal(str(values['daily_budget_cny'])) <= 0 and not self._free_model():
+            return False, 'budget_cap_zero'
+        runs_today = int(state.get('runs_today') or 0) if state.get('day') == today else 0
+        if runs_today >= int(values['max_runs_per_day']):
+            return False, 'daily_run_limit'
+        if waiting and not (state.get('last_status') == 'budget_exhausted' and self._budget_recovered(state, values, today)):
+            return False, 'failure_backoff'
+        if trigger == 'scheduled' and not force and now_dt is not None:
+            boundary = self._night_start(now_dt)
+            if now_dt >= boundary + DREAM_WINDOW:
+                return False, 'outside_dream_window'
+            if (last_dt := _parse_dt(state.get('last_success_at'))) is not None:
+                nights = (boundary.date() - self._night_start(last_dt.astimezone(now_dt.tzinfo)).date()).days
+                if nights * 24 < float(values['interval_hours']):
+                    return False, 'interval_not_elapsed'
+        return True, ''
 
-    def _read_autonomy_experiences(self):
-        stats = dict.fromkeys(('excluded_unclean', 'excluded_unaudited'), 0)
-        rows = self.store.read_incremental(f'{self.cfg.id}/autonomy.jsonl')
-        out = []
-        for row in rows:
-            if not isinstance(row, dict) or not (started := str(row.get('started_at') or '').strip()):
+    def _night_start(self, moment):
+        experience = (getattr(self.cfg, 'memory', None) or {}).get('experience')
+        hour, minute = map(int, load_experience_settings(experience)['day_end'].split(':'))
+        boundary = moment.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        return boundary - timedelta(days=1) if moment < boundary else boundary
+
+    def _previous_night_note(self, state, batch):
+        if (now := _parse_dt(self._now())) is None:
+            return None
+        previous = self._night_start(now) - timedelta(days=1)
+        end = previous + DREAM_WINDOW
+        dates = [it.get('created') for it in batch['new_memories']] + [it.get('started_at') for it in batch['autonomy_items']]
+        if not any(s is not None and s < end for s in map(_parse_dt, dates)):
+            return None
+        success = _parse_dt(state.get('last_success_at'))
+        if success and previous <= success < end:
+            return None
+        latest = None
+        for run in self.recent_runs(limit=30):  # Newest first.
+            started = _parse_dt(run.get('started_at'))
+            if not started or not previous <= started < end:
                 continue
-            # Exclude deleted/retracted wakes and any wake whose output audit reported issues.
-            is_retracted = bool(row.get('deleted') or row.get('withdrawn') or row.get('retracted'))
-            audit = row.get('output_audit')
-            audit_failed = isinstance(audit, dict) and (
-                audit.get('clean') is False or bool(isinstance(audit.get('issues'), list) and audit['issues'])
-            )
-            if is_retracted or audit_failed:
-                stats['excluded_unclean'] += 1
-                continue
-            decision, result = str(row.get('decision') or '').strip(), str(row.get('result') or '').strip()
-            focus, next_step = str(row.get('current_focus') or '').strip(), str(row.get('next_step') or '').strip()
-            ok_tools = [{'tool': str(recorded_tool_name(t) or ''), 'path': str(recorded_target(t, t.get('path')) or '')[:80],
-                         'state': str(t.get('state') or ''), **autonomy_tool_refs(t)}
-                        for t in (row.get('tools') or [])[:6] if isinstance(t, dict) and t.get('state') == '成功']
-            lab_changed = [str(p)[:100] for p in (row.get('lab_files_changed') or [])[:6]]
-            if not (ok_tools or lab_changed or decision or focus):
-                stats['excluded_unaudited'] += 1
-                continue
-            out.append({
-                'id': 'autonomy:' + started, 'started_at': started, 'result': result,
-                'decision': _clip(decision, 240), 'focus': _clip(focus, 140), 'next_step': _clip(next_step, 140),
-                'ok_tools': ok_tools, 'lab_files_changed': lab_changed,
-                'fingerprint': _sha([started, result, decision[:120], len(ok_tools), lab_changed])[:16],
-            })
-        return out, stats
+            if run.get('status') == 'completed':
+                return None
+            if latest is None:
+                latest = run
+        if latest is None:
+            detail = 'No Dream run was recorded. The reason is not known.'
+        elif latest.get('status') == 'budget_exhausted':
+            detail = 'A Dream run was skipped because the memory budget was unavailable.'
+        else:
+            detail = 'A Dream run did not finish successfully.'
+        return {'date': previous.date().isoformat(), 'summary': detail}
 
-    def _existing_cognition_snapshot(self):
-        snap = {'facts': '', 'growth': '', 'section_capacity': {}, 'lan_text': {}, 'relationship_items': [], 'ongoing_items': []}
-        if self.profile is None:
-            return snap
-        try:
-            status = self.profile.status(with_text=True)
-        except Exception:
-            return snap
-        if not isinstance(status, dict) or not status.get('available'):
-            return snap
-        sections, rel = status.get('sections') or {}, status.get('relationship') or {}
-        for sec in ('facts', 'growth'):
-            item = sections.get(sec) if isinstance(sections.get(sec), dict) else {}
-            snap[sec] = str(item.get('text') or '')
-            snap['lan_text'][sec] = list(item.get('lan_text') or [])
-            snap['section_capacity'][sec] = {'remaining_bytes': int(item.get('remaining_bytes') or 0), 'degraded': bool(item.get('degraded'))}
-        snap['section_capacity']['relationship'] = {'remaining_bytes': int(rel.get('remaining_bytes') or 0), 'degraded': bool(rel.get('degraded'))}
-        snap['relationship_items'] = relationship_entries(rel.get('items') or [])
-        snap['ongoing_items'] = ongoing_entries((status.get('ongoing') or {}).get('items') or [])
-        return snap
+    # Incremental batch selection
+    @staticmethod
+    def _pick_memories(changed, load, limit, now_dt):
+        """Fill half by recency, then by value. Load bodies only for candidates we actually examine."""
+        def value_rank(m):
+            score = float(m['importance']) * 2.0
+            if m['event_id']:
+                score += 4.0 + min(6.0, float(m['stage_count']) * 1.5)
+            if m['meaning'] or m['why_remembered']:
+                score += 2.0
+            if m['chat_refs']:
+                score += 2.0
+            if now_dt and (created := _parse_dt(m['created'])):
+                score += max(0.0, 3.0 - max(0.0, (now_dt - created).total_seconds() / 86400.0) * 0.2)
+            return -score, m['created'], m['id']
 
-    def _source_chats(self, memories):
-        """Only expose chat links whose stored quote still matches its visible original."""
-        ids = {ref[5:] for m in memories for ref in m.get('chat_quotes', {})}
-        saved, limit = {}, None
-        if ids and self.profile:
-            saved = self.profile.chat_index(self.profile.root / 'chat.jsonl', _EvidenceBudget(self.profile.evidence_budget_ms),
-                                            ids=ids, roles=('user', 'assistant')) or {}
-            if events := self._dream_events():
-                limit = events.settings['evidence_chars']
-        sources = {}
-        for m in memories:
-            quotes = m.pop('chat_quotes', {})
-            saved_at = m.pop('revision_at', None) or m.get('created')
-            revision_ending = m.pop('revision_ending', False)
-            if revision_ending:
-                # A missing last line cannot promote an earlier quote to closing evidence.
-                m['chat_refs'] = list(reversed(quotes))
-                m['source_chat_id'] = next((r[5:] for r in m['chat_refs']
-                                            if saved.get(r[5:], {}).get('role') != 'assistant'), None)
-            versions = {}
-            source = 'chat:' + (m.get('source_chat_id') or '')
-            ending = m.get('ending_evidence', {})
-            for ref in set(m['chat_refs']) | set(ending) | {source}:
-                row, quote = saved.get(ref[5:]), quotes.get(ref)
-                if current_chat_evidence(row, quote, saved_at, limit) and not _contains_secret(row['text']):
-                    versions[ref] = _sha(row['text'])
-            m['chat_refs'] = [ref for ref in m['chat_refs'] if ref in versions][:6]
-            if revision_ending and source in versions:
-                ending = {source: ' '.join(saved[source[5:]]['text'].split())}
-            m['ending_evidence'] = {ref: q for ref, q in ending.items()
-                                    if ref in versions and ' '.join(q.split()) == ' '.join(saved[ref[5:]]['text'].split())}
-            m['chat_versions'] = {k: versions[k] for k in set(m['chat_refs']) | set(m['ending_evidence']) | {source} if k in versions}
-            if source in versions:
-                row = saved[source[5:]]
-                sources[m['id']] = {'ref': source, 'text': _clip(row['text'], 400), 'time': row['time']}
-        return sources
+        chosen, examined = [], set()
 
-    def select_batch(self, state, values, *, min_items=0):
-        processed_mem, processed_auto, now_dt = state.get('processed_memories') or {}, state.get('processed_autonomy') or {}, _parse_dt(self._now())
+        def take(order, target):
+            while order and len(chosen) < target:
+                chunk = order[:target - len(chosen)]
+                order = order[len(chunk):]
+                load(chunk)
+                examined.update(m['id'] for m in chunk)
+                chosen.extend(m for m in chunk if not _contains_secret(m['title'], m['body'], m['event_story']))
 
-        def value_score(m):
-            score = (float(m['importance']) * 2.0 + (4.0 + min(6.0, float(m['stage_count']) * 1.5) if m['event_id'] else 0.0)
-                     + (2.0 if (m['meaning'] or m['why_remembered']) else 0.0) + (2.0 if m['chat_refs'] else 0.0))
-            if now_dt and (created_dt := _parse_dt(m['created'])):
-                score += max(0.0, 3.0 - max(0.0, (now_dt - created_dt).total_seconds() / 86400.0) * 0.2)
-            return score
+        take(sorted(changed, key=lambda m: (m['created'], m['id']), reverse=True), min(limit, max(1, limit // 2)))
+        take(sorted((m for m in changed if m['id'] not in examined), key=value_rank), limit)
+        return chosen, examined
 
-        auto_rows, auto_audit_stats = self._read_autonomy_experiences()
-        new_auto = [r for r in auto_rows if processed_auto.get(r['started_at']) != r['fingerprint']
+    def _select_anchors(self, chosen, pool, activities, sources, limit, completed):
+        while pool:
+            ranked = dream_anchors(self.evidence.db_path, chosen, pool, activities, sources, limit, completed)
+            if not ranked:
+                break
+            current = {m['id']: m for m in self.evidence.memories([m['id'] for m in ranked])}
+            anchors = [m for old in ranked if (m := current.get(old['id'])) and m['fingerprint'] == old['fingerprint']
+                       and not _contains_secret(m['title'], m['body'], m['event_story'])]
+            if len(anchors) == len(ranked):
+                return anchors
+            dropped = {m['id'] for m in ranked} - {m['id'] for m in anchors}
+            pool = [m for m in pool if m['id'] not in dropped]
+        return []
+
+    def select_batch(self, state, values, *, min_items=0, retry_id=None):
+        processed_mem = state.get('processed_memories') or {}
+        processed_auto = state.get('processed_autonomy') or {}
+        blocked = dict(state.get('batch_retry', {}).get('blocked', {}))
+        blocked.pop(retry_id, None)
+        auto_limit = values['max_autonomy_items']
+        memory_limit = values['max_new_memories']
+        anchor_limit = 0 if retry_id else int(values['max_anchor_memories'])
+        auto_rows, auto_audit_stats = self.evidence.activities()
+        new_auto = [r for r in auto_rows if auto_limit
+                    and r['fingerprint'] not in (blocked.get(r['id']), processed_auto.get(r['started_at']))
                     and not _contains_secret(r['decision'], r['focus'], r['next_step'])]
-        chosen_auto = new_auto[:int(values['max_autonomy_items'])] if int(values['max_autonomy_items']) > 0 else []
-        limit_new = int(values['max_new_memories'])
+        # A manual retry sends only the requested item. Count the whole backlog for the following night.
+        chosen_auto = [r for r in new_auto if r['id'] == retry_id] if retry_id else new_auto[:auto_limit]
 
         def select(memories, load):
-            changed, rejected = [m for m in memories if processed_mem.get(m['id']) != m['fingerprint']], set()
-
-            def take(order, count):
-                result = []
-                while order and len(result) < count:
-                    chunk = order[:count - len(result)]
-                    order = order[len(chunk):]
-                    load(chunk)
-                    rejected.update(m['id'] for m in chunk if _contains_secret(m['title'], m['body'], m['event_story']))
-                    result.extend(m for m in chunk if m['id'] not in rejected)
-                return result
-
-            chosen = take(sorted(changed, key=lambda m: (m['created'], m['id']), reverse=True), min(limit_new, max(1, limit_new // 2)))
-            excluded = rejected | {m['id'] for m in chosen}
-            chosen.extend(take(sorted((m for m in changed if m['id'] not in excluded),
-                                      key=lambda m: (-value_score(m), m['created'], m['id'])), limit_new - len(chosen)))
-            if len(chosen) + len(chosen_auto) < min_items:
-                return {'new_count': len(chosen) + len(chosen_auto)}
-            pool = [m for m in memories if m['id'] not in (rejected | {m['id'] for m in chosen})] if values['max_anchor_memories'] else []
+            eligible = [m for m in memories if blocked.get(m['id']) != m['fingerprint']] if blocked else memories
+            changed = [m for m in eligible if processed_mem.get(m['id']) != m['fingerprint']]
+            requested = [m for m in changed if m['id'] == retry_id] if retry_id else changed
+            # The minimum applies to waiting material, before either per-request limit.
+            chosen, examined = self._pick_memories(requested, load, max(memory_limit, min_items), _parse_dt(self._now()))
+            available = len(chosen) + len(chosen_auto if retry_id else new_auto)
+            if available < min_items:
+                return {'new_count': available}
+            pool = [m for m in eligible if m['id'] not in examined] if anchor_limit else []
             if pool:
                 load(pool, preview=True)
-            return chosen, pool, [m['id'] for m in memories]
+            more = len(changed) > len(examined) or len(chosen) > memory_limit
+            return chosen[:memory_limit], pool, [m['id'] for m in memories], more, available
 
-        selected = self._read_db_memories(select=select)
+        selected = self.evidence.memories(select=select)
         if isinstance(selected, dict):
             return selected
-        chosen, pool, active_ids = selected
-        anchors, sources = [], self._source_chats(chosen)
-        if limit := int(values['max_anchor_memories']):
-            while pool:
-                ranked = dream_anchors(self._db_path(), chosen, pool, chosen_auto, sources, limit,
+        chosen, pool, active_ids, more, available = selected
+        sources = self.evidence.source_chats(chosen)
+        anchors = self._select_anchors(chosen, pool, chosen_auto, sources, anchor_limit,
                                        int((state.get('totals') or {}).get('completed') or 0))
-                if not ranked:
-                    break
-                current = {m['id']: m for m in self._read_db_memories([m['id'] for m in ranked])}
-                anchors = [m for old in ranked if (m := current.get(old['id'])) and m['fingerprint'] == old['fingerprint']
-                           and not _contains_secret(m['title'], m['body'], m['event_story'])]
-                if len(anchors) == len(ranked):
-                    break
-                dropped = {m['id'] for m in ranked} - {m['id'] for m in anchors}
-                pool = [m for m in pool if m['id'] not in dropped]
-
-        self._source_chats(anchors)
+        self.evidence.source_chats(anchors)
         batch = {'new_memories': chosen, 'anchor_memories': anchors, 'autonomy_items': chosen_auto,
-                 'existing_cognition': self._existing_cognition_snapshot(), 'source_chats': sources,
+                 'existing_cognition': self.evidence.snapshot(), 'source_chats': sources,
                  'autonomy_audit_stats': auto_audit_stats, 'active_memory_ids': active_ids,
-                 'active_autonomy_ids': [a['started_at'] for a in auto_rows]}
-        return dict(batch, new_count=len(chosen) + len(chosen_auto), batch_key=self._batch_key(batch))
+                 'active_autonomy_ids': [a['started_at'] for a in auto_rows],
+                 'more': more or len(chosen_auto) < len(new_auto)}
+        return dict(batch, new_count=available, batch_key=dream_batch.batch_key(batch))
 
-    # ------------------------------------------------------------------ step 2: model analysis
-    def _build_payload(self, batch, *, excerpt_chars=260):
-        def pack_mem(m):
-            full = m['event_story'] or m['body']
-            item = {
-                'ref': 'memory:' + m['id'], 'memory_id': m['id'], 'created': m['created'][:19],
-                'importance': m['importance'], 'pinned': m['pinned'], 'title': _clip(m['title'], 100),
-                'excerpt': preview(full, excerpt_chars), 'truncated': len(full) > excerpt_chars,
-                **({'why_remembered': _clip(m['why_remembered'], 120)} if m['why_remembered'] else {}),
-                **({'meaning': _clip(m['meaning'], 120)} if m['meaning'] else {}),
-                **({'user_chat_refs': m['chat_refs']} if m['chat_refs'] else {}),
-            }
-            if m['event_id']:
-                item.update(event_ref='event:' + m['event_id'], stage_count=m['stage_count'],
-                            status=m.get('event_status'), locked=bool(m.get('locked')),
-                            **({'event_first_at': m['event_first_at']} if m.get('event_first_at') else {}),
-                            **({'ending_evidence': m['ending_evidence']} if m.get('ending_evidence') else {}))
-            return item
-
-        existing, source_chats = batch['existing_cognition'], batch.get('source_chats') or {}
-        return {
-            'as_of': self._now(),
-            **({'previous_night': batch['previous_night']} if batch.get('previous_night') else {}),
-            'existing_cognition': {
-                'facts': existing['facts'], 'growth': existing['growth'],
-                'section_capacity': existing.get('section_capacity') or {}, 'lan_text': existing.get('lan_text') or {},
-                'relationship': existing['relationship_items'], 'ongoing': existing['ongoing_items'],
-            },
-            'new_experiences': [{**pack_mem(m), **({'source_chat': source_chats[m['id']]} if m['id'] in source_chats else {})}
-                                for m in batch['new_memories']],
-            'related_past_anchors': [pack_mem(m) for m in batch['anchor_memories']],
-            'autonomous_experiences': [
-                {'ref': a['id'], 'started_at': a['started_at'][:19], 'result': a['result'], 'decision': _clip(a['decision'], 180),
-                 'focus': _clip(a['focus'], 120), 'ok_tools': a['ok_tools'][:4], 'lab_files_changed': a['lab_files_changed'][:4]}
-                for a in batch['autonomy_items']
-            ],
-        }
-
-    @staticmethod
-    def _batch_key(batch):
-        existing = batch['existing_cognition']
-        return _sha([
-            [(m['id'], m['fingerprint']) for m in batch['new_memories']],
-            [(m['id'], m['fingerprint'], m.get('ending_evidence')) for m in batch['anchor_memories']],
-            [(a['started_at'], a['fingerprint']) for a in batch['autonomy_items']],
-            _sha([existing['facts'], existing['growth'], [r['text'] for r in existing['relationship_items']]])[:12],
-        ])[:24]
-
-    def _fit_messages(self, system, batch, max_tokens, *, calibration):
-        new_n, anc_n, auto_n = len(batch['new_memories']), len(batch['anchor_memories']), len(batch['autonomy_items'])
-        for excerpt_chars in (float('inf'), 800, 260, 180, 120):
-            cur_new, cur_anc, cur_auto = new_n, anc_n, auto_n
-            for _ in range(16):
-                selected = dict(batch, new_memories=batch['new_memories'][:cur_new],
-                                anchor_memories=batch['anchor_memories'][:cur_anc],
-                                autonomy_items=batch['autonomy_items'][:cur_auto])
-                payload = self._build_payload(selected, excerpt_chars=excerpt_chars)
-                if _contains_secret(payload, system):
-                    return None, 0, 0, 'sensitive_payload', None
-                messages = [{'role': 'system', 'content': system},
-                            {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False, allow_nan=False)}]
-                input_tokens = estimate_request_tokens(messages, calibration=calibration)
-                if input_tokens <= max_tokens:
-                    sent = self._delivery_receipt(selected, payload, trimmed_new=new_n - cur_new, trimmed_auto=auto_n - cur_auto)
-                    return messages, input_tokens, request_byte_size(messages), '', sent
-                if excerpt_chars > 260:
-                    break
-                if cur_anc > 2:
-                    cur_anc = max(2, cur_anc - 2)
-                elif cur_auto > 1:
-                    cur_auto = max(1, cur_auto - 2)
-                elif cur_new > 1:
-                    cur_new = max(1, cur_new - 2)
-                elif cur_anc > 0 and excerpt_chars <= 120:
-                    cur_anc -= 1
-                elif cur_anc == 0 and cur_auto > 0 and cur_new > 0:
-                    cur_auto = 0
-                else:
-                    break
-        return None, 0, 0, 'payload_too_large', None
-
-    def _delivery_receipt(self, selected, payload, *, trimmed_new, trimmed_auto):
-        refs = {a['ref'] for a in payload['autonomous_experiences']}
-        refs.update('ongoing:' + str(x['id']).strip() for x in payload['existing_cognition']['ongoing'] if str(x.get('id') or '').strip())
-        receipt = {k: selected.get(k) or [] for k in ('autonomy_items', 'active_memory_ids', 'active_autonomy_ids')}
-        for group, wire in (('new_memories', 'new_experiences'), ('anchor_memories', 'related_past_anchors')):
-            receipt[group] = [dict(m, whole=not shown['truncated']) for m, shown in zip(selected[group], payload[wire], strict=True)]
-            for shown in payload[wire]:
-                refs.add(shown['ref'])
-                refs.update(shown.get('user_chat_refs', ()))
-                if 'event_ref' in shown:
-                    refs.add(shown['event_ref'])
-                if 'source_chat' in shown:
-                    refs.add(shown['source_chat']['ref'])
-        summary = inputs_summary_for(dict(selected, trimmed_new_count=trimmed_new, trimmed_auto_count=trimmed_auto))
-        return dict(receipt, batch_key=self._batch_key(selected), batch_refs=sorted(refs),
-                    existing_cognition={k: selected['existing_cognition'][k] for k in ('facts', 'growth')}, inputs_summary=summary)
-
-    def _prepare_messages(self, cfg, batch, cap):
+    # Model request and accounting
+    def _prepare_messages(self, cfg, batch):
         provider = cfg.provider
         max_input = provider['max_input_tokens']
         _, window = native_token_limits(provider)
         if window:
             max_input = min(max_input, window - 1)
-        rate = provider['input_cny_per_million']
-        if rate > 0:
-            available = Decimal(str(cap)) - self.budget.usage_amount(provider, 0, cfg.max_output_tokens)
-            if available > 0:
-                max_input = min(max_input, int(available * MILLION / rate))
         system = identity_text(prompts.text(PROMPT_ID), self.cfg)
         calibration = conservative_token_ratio(self.budget.input_token_ratio(cfg))
-        return self._fit_messages(system, batch, max_input, calibration=calibration)
+        return dream_batch.fit_messages(system, batch, max_input, as_of=self._now(), calibration=calibration)
 
     def _request_dream(self, batch, values, stopped, *, trigger, force):
         if self.model is None:
@@ -550,7 +416,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         except SettingsError:
             return batch, dict(reason='model_unavailable')
 
-        messages, tokens, size, error, prepared = self._prepare_messages(cfg, batch, values['daily_budget_cny'])
+        messages, tokens, size, error, prepared = self._prepare_messages(cfg, batch)
         if error:
             return batch, dict(reason=error)
         if stopped():
@@ -580,7 +446,8 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                     return prepared, dict(status='skipped', reason='stopped')
                 inputs = prepared['inputs_summary']
                 state['in_flight'].update(
-                    request_id=reservation[0], phase='dispatched', batch_key=prepared['batch_key'],
+                    request_id=reservation[0], period=self.budget.reservation_period(reservation[0]),
+                    phase='dispatched', batch_key=prepared['batch_key'],
                     inputs={k: inputs[k] for k in ('new_memory_ids', 'anchor_memory_ids', 'autonomy_ids')})
                 self._save_state(state)
                 ready = True
@@ -603,7 +470,8 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         elif response.get('dispatched'):
             if not response.get('ok'):
                 self.budget.settle_upper_bound(reservation[0], accounting=f'{COST_CATEGORY}-recovered')
-            response['cost_cny'] = float(self.budget.settled_amount(reservation[0]))
+            cost, _ = self.budget.settlement(reservation[0])
+            response['cost_cny'] = float(cost)
         return prepared, response
 
     def _dispatch_reserved(self, cfg, messages, request_id, *, input_bytes, timeout, stopped):
@@ -664,9 +532,13 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             if pending:
                 return self._commit_pending(resumed=True)
 
-            minimum = 1 if force else int(values['min_new_items'])
+            retry = state['batch_retry']
             try:
-                batch = self.select_batch(state, values, min_items=minimum)
+                paused = self._paused_ids(retry, values)
+                retry_id = paused[0] if paused and (trigger == 'manual' or force) else None
+                continuing = retry_id or retry.get('limit') or retry.get('continuation')
+                minimum = 1 if force or continuing else int(values['min_new_items'])
+                batch = self.select_batch(state, values, min_items=minimum, retry_id=retry_id)
             except (OSError, sqlite3.Error, UserError) as exc:
                 if stopped():
                     return dict(ok=False, status='skipped', reason='stopped')
@@ -675,10 +547,22 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                     return self._finish_run(self._load_state(), run_id='cons-' + uuid.uuid4().hex[:10],
                                             started_at=stamp, finished_at=stamp, trigger=trigger,
                                             status='failed', reason=f'inputs_unavailable:{type(exc).__name__}')
-            if batch['new_count'] < minimum:
-                return dict(ok=True, status='skipped', reason='no_new_material', new_count=batch['new_count'], min_required=minimum)
-            if not force and batch['batch_key'] in (state.get('processed_batches') or {}):
-                return dict(ok=True, status='skipped', reason='duplicate_batch', batch_key=batch['batch_key'])
+            count = batch['new_count']
+            if count < minimum:
+                if count:
+                    reason = 'below_minimum'
+                elif paused:
+                    reason = 'output_truncated_single'
+                else:
+                    reason = 'no_new_material'
+                    if continuing:
+                        with self.mutex:
+                            current = self._load_state()
+                            finish_batch(current)
+                            self._save_state(current)
+                return dict(ok=True, status='skipped', reason=reason, new_count=count, min_required=minimum)
+            if retry.get('limit'):
+                batch['batch_limit'] = retry['limit']
             if trigger == 'scheduled' and not force and (note := self._previous_night_note(state, batch)):
                 batch = dict(batch, previous_night=note)
 
@@ -698,19 +582,21 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         run['batch_key'] = prepared['batch_key']
         inputs = prepared.get('inputs_summary') or inputs_summary_for(prepared)
         finished_at, duration_ms = self._now(), int((time.monotonic() - start) * 1000)
-        today = finished_at[:10]
         usage = {k: response.get(k) for k in ('prompt_tokens', 'completion_tokens', 'cached_tokens', 'cache_status')}
         usage['cost_cny'] = round(float(response.get('cost_cny') or 0), 6)
 
         with self.mutex:
             state = self._load_state()
             if response.get('dispatched'):
-                count_dispatch(state, today)
+                count_dispatch(state, state['in_flight']['period'][:10])
             if not response.get('ok'):
                 status = response.get('status') or 'failed'
+                reason = response.get('reason') or 'unknown'
+                if reason == 'output_truncated':
+                    record_truncation(state, prepared)
                 if status == 'budget_exhausted':
                     state['budget_exhausted_snapshot'] = response['limits']
-                return self._finish_run(state, **run, **usage, status=status, reason=response.get('reason') or 'unknown',
+                return self._finish_run(state, **run, **usage, status=status, reason=reason,
                                         inputs=inputs, finished_at=finished_at, duration_ms=duration_ms)
             state['pending_commit'] = dict(run, **usage, parsed=response['parsed'], sent_batch=prepared, attempts=0)
             if isinstance(state.get('in_flight'), dict):
@@ -718,11 +604,58 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             self._save_state(state)
         return self._commit_pending()
 
-    # ------------------------------------------------------------------ status
+    def _commit_pending(self, *, resumed=False):
+        start_mono = time.monotonic()
+        with self.mutex:
+            state = self._load_state()
+            pending = state.get('pending_commit')
+            if not isinstance(pending, dict):
+                return {'ok': False, 'status': 'skipped', 'reason': 'no_pending_commit'}
+            attempts = int(pending.get('attempts') or 0)
+            parsed, sent_batch = pending.get('parsed') or {'cognition_updates': []}, pending.get('sent_batch') or {}
+            run_id, orig_cost = str(pending.get('run_id') or 'cons-resume'), round(float(pending.get('cost_cny') or 0.0), 6)
+            receipt = dict(
+                run_id=run_id, started_at=str(pending.get('started_at') or self._now()),
+                trigger=str(pending.get('trigger') or 'manual'), batch_key=sent_batch.get('batch_key', ''),
+                inputs=sent_batch.get('inputs_summary') or {}, cost_cny=0.0 if resumed else orig_cost,
+                original_cost_cny=orig_cost, resumed_from_pending_commit=resumed,
+                **{k: pending.get(k) for k in ('prompt_tokens', 'completion_tokens', 'cached_tokens', 'cache_status')},
+            )
+            if attempts >= MAX_COMMIT_ATTEMPTS:
+                state['pending_commit'] = None
+                return self._finish_run(state, **receipt, finished_at=self._now(),
+                                        status='apply_abandoned', reason='max_commit_attempts_exceeded')
+            pending['attempts'] = attempts + 1
+            self._save_state(state)
+            try:
+                result, profile_changed = self.evidence.apply(parsed, sent_batch, totals=state['totals'])
+            except Exception as exc:
+                return self._finish_run(self._load_state(), **receipt, status='apply_failed', reason=type(exc).__name__,
+                                        finished_at=self._now(), duration_ms=int((time.monotonic() - start_mono) * 1000))
+            else:
+                finished_at = self._now()
+                if not profile_changed:
+                    finish_batch(state, sent_batch)
+                state.update(pending_commit=None, last_success_at=receipt['started_at'], consecutive_failures=0,
+                             cooldown_until='', budget_backoff_streak=0, budget_exhausted_snapshot=None)
+                return self._finish_run(state, **receipt, status='completed', reason='', results=result, batch=sent_batch,
+                                        finished_at=finished_at, duration_ms=int((time.monotonic() - start_mono) * 1000))
+
+    # Status
+    def _paused_ids(self, retry, values):
+        if not (blocked := retry.get('blocked')):
+            return []
+        # Only count the unchanged, still visible versions. Never fetch memory bodies for the overview.
+        ids = [key for key in blocked if not key.startswith('autonomy:')]
+        memories = self.evidence.memories(ids, select=lambda rows, load: rows) if ids and values['max_new_memories'] else []
+        wakes = self.evidence.activities()[0] if len(ids) < len(blocked) and values['max_autonomy_items'] else []
+        current = {item['id'] for item in memories + wakes if blocked.get(item['id']) == item['fingerprint']}
+        return [key for key in blocked if key in current]
+
     def status(self, *, runs_limit=12, experience_page=1, experience_limit=100):
         with self.mutex:
             persisted, revision = settings_snapshot(self.store, self.cfg.id)
-            values, state = settings_from(persisted), self._load_state()
+            values, state = {**DEFAULTS, **persisted}, self._load_state()
         budget_info = self._budget_snapshot(values)
         cap, today = Decimal(budget_info['daily_cap_cny']), budget_info['day']
         remaining = None if budget_info.get('remaining_cny') is None else Decimal(budget_info['remaining_cny'])
@@ -730,15 +663,23 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         running = self._run_lock.locked()
         nights = max(1, -(-int(values['interval_hours']) // 24))
         free = self._free_model()
-        eff_code, eff_text = (
-            ('disabled', '已关闭（默认关闭）') if not values['enabled']
-            else ('paused_budget_zero', '已开启但日额度为 ¥0（暂停运行）') if cap <= 0 and not free
-            else ('budget_unavailable', '今日费用账本暂不可读（未统计为 0，发送前仍受预算上限约束）') if remaining is None
-            else ('budget_exhausted', '今日额度已用完（次日自动恢复）') if remaining <= 0 and not free
-            else ('daily_limit_reached', f"今日已达次数上限（{runs_today}/{values['max_runs_per_day']}）") if runs_today >= int(values['max_runs_per_day'])
-            else ('running', '后台巩固运行中') if running
-            else ('active', '已启用 · 每晚检查增量' if nights == 1 else f'已启用 · 每 {nights} 晚检查增量')
-        )
+        if not values['enabled']:
+            eff_code, eff_text = 'disabled', '已关闭（默认关闭）'
+        elif cap <= 0 and not free:
+            eff_code, eff_text = 'paused_budget_zero', '已开启但日额度为 ¥0（暂停运行）'
+        elif remaining is None:
+            eff_code, eff_text = 'budget_unavailable', '今日费用账本暂不可读（未统计为 0，发送前仍受预算上限约束）'
+        elif remaining <= 0 and not free:
+            eff_code, eff_text = 'budget_exhausted', '今日额度已用完（次日自动恢复）'
+        elif runs_today >= values['max_runs_per_day']:
+            eff_code, eff_text = 'daily_limit_reached', f"今日已达次数上限（{runs_today}/{values['max_runs_per_day']}）"
+        elif running:
+            eff_code, eff_text = 'running', '后台巩固运行中'
+        else:
+            eff_code = 'active'
+            eff_text = '已启用 · 每晚检查增量' if nights == 1 else f'已启用 · 每 {nights} 晚检查增量'
+        if paused := len(self._paused_ids(state['batch_retry'], values)):
+            eff_text += f' · {paused} 条材料单独整理时被截断，点「整理一次」优先重试 1 条'
         exps = [dict(r) for r in reversed(state.get('experience_candidates') or []) if isinstance(r, dict)]
         page, limit = max(1, int(experience_page or 1)), max(1, min(500, int(experience_limit or 100)))
         start = (page - 1) * limit

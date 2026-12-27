@@ -193,15 +193,10 @@ def iter_source_files():
 
 
 def modules():
-    """The fixed prompt modules plus every module that imports prompts.
-
-    Ticket 405 review: a hand-maintained list is how life_state.py escaped scanning for three
-    tickets. Anything that imports prompts is building model text, so it is scanned without
-    anyone remembering to add it here.
-    """
+    """Scan registered modules, prompt consumers and code that builds model requests directly."""
     found = set(PROMPT_MODULES)
     for path in iter_source_files():
-        if _imports_prompts(path):
+        if _imports_prompts(path) or builds_requests(path):
             found.add(path.relative_to(ROOT).as_posix())
     return sorted(found)
 

@@ -18,6 +18,7 @@ from test_native_memory import fixture_event_append
 from test_phase4_m2_memory import _ScriptedModel
 
 from tests.test_learned_context import add_note
+from veil.brain import dream_batch
 from veil.brain.cognitive_consolidation import (
     CognitiveConsolidator,
     parse_consolidation_output,
@@ -62,7 +63,7 @@ def _make_native(tmp_dir, *, now_ref):
 
 def _record_user_evidence(cons, event_id, message_id, text):
     # Synthetic input only. A real hold stores the same payload via the existing ledger route.
-    cons.memory.event_memory().append_ledger('stage-evidence', {
+    cons.evidence.events().append_ledger('stage-evidence', {
         'event_id': event_id, 'kind': 'chat', 'role': 'user',
         'message_id': message_id, 'text': text,
     })
@@ -86,7 +87,7 @@ class Phase4M3DreamTests(unittest.TestCase):
 
     def completed(self, dream):
         result = dream.run_once(trigger='scheduled')
-        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['status'], 'completed', result)
         return result
 
     def hold(self, native, title, content, **fields):
@@ -99,14 +100,14 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.hold(native, 'Monday', 'A shared fictional work session.')
         model = Mock(return_value=('{"cognition_updates":[],"event_moves":[],"event_closures":[]}', 100, 10, 0, 'stop'))
         cons = self.dream(memory, profile, model, now_fn=budget.clock)
-        fit = cons._fit_messages
+        fit = dream_batch.fit_messages
 
         def prepare(*args, **kwargs):
             messages = fit(*args, **kwargs)
             cons.update_settings(change)
             return messages
 
-        with patch.object(cons, '_fit_messages', side_effect=prepare):
+        with patch.object(dream_batch, 'fit_messages', side_effect=prepare):
             for change, reason in [({'daily_budget_cny': 0}, 'budget_cap_zero'),
                                    ({'daily_budget_cny': 0.00001}, 'budget_exhausted'),
                                    ({'enabled': False}, 'disabled')]:
@@ -117,6 +118,21 @@ class Phase4M3DreamTests(unittest.TestCase):
         restarted = self.dream(memory, profile, model, now_fn=budget.clock)
         self.assertTrue(restarted.run_once()['ok'])
         model.assert_called_once()
+
+    def test_higher_daily_cap_does_not_make_the_same_input_too_large(self):
+        limits = []
+        for cap in (0.016, 0.020):
+            store, cfg, budget, memory, profile, _ = self.brain()
+            for day in (1, 2):
+                store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=f'2026-11-0{day}T10:30:00+08:00', note='A sketch.'))
+            model = Mock(return_value=('{"cognition_updates":[]}', 100, 10, 0, 'stop'))
+            cons = self.dream(memory, profile, model, now_fn=budget.clock)
+            cons.update_settings({'enabled': True, 'daily_budget_cny': cap})
+            self.assertEqual(cons.tick()['status'], 'completed')
+            limits.append(model.call_args.kwargs['max_tokens'])
+            hold, = [r for r in store.read('costs.jsonl') if r['type'] == 'reserve' and r['category'] == 'cognitive_consolidation']
+            self.assertLessEqual(Decimal(hold['amount']), Decimal(str(cap)))
+        self.assertGreaterEqual(limits[1], limits[0])
 
     def test_dream_uses_its_own_output_budget_and_reports_truncation(self):
         from veil.core.model_settings import ModelSettings
@@ -167,6 +183,7 @@ class Phase4M3DreamTests(unittest.TestCase):
                     else:
                         cons.tick()
                     self.assertEqual(cons._load_state()['runs_today'], int(dispatched))
+                    self.assertEqual(cons.recent_runs()[0]['cost_cny'], float(amount) if dispatched else 0)
                     self.assertEqual(memory.budget.category_totals(cfg.id, category='cognitive_consolidation'),
                                      (amount if dispatched else 0, 0))
 
@@ -238,14 +255,14 @@ class Phase4M3DreamTests(unittest.TestCase):
         autonomy = memory.store.root / memory.cfg.id / 'autonomy.jsonl'
         autonomy.write_text('PRIVATE BROKEN RECORD', encoding='utf-8')
         stopped = False
-        read_autonomy = cons._read_autonomy_experiences
+        read_autonomy = cons.evidence.activities
 
         def stop_during_read():
             nonlocal stopped
             stopped = True
             return read_autonomy()
 
-        with patch.object(cons, '_read_autonomy_experiences', side_effect=stop_during_read):
+        with patch.object(cons.evidence, 'activities', side_effect=stop_during_read):
             result = cons.tick(stopped=lambda: stopped)
         self.assertEqual((result['status'], result['reason']), ('skipped', 'stopped'))
         self.assertEqual(cons.status()['recent_runs'], [])
@@ -279,13 +296,18 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.hold(native, title, detail, why_remembered='Shared work session')
 
         note = 'She often works late at night.'
+        previous = 'I have become more patient.'
+        self.assertEqual(add_note(profile, 'growth', previous)[1], '成功')
         cited = set()
 
         def dream(messages, **kwargs):
             experiences = json.loads(messages[-1]['content'])['new_experiences']
             self.assertEqual({m['title'] for m in experiences}, {'Monday', 'Friday'})
             cited.update(m['ref'] for m in experiences)
-            return json.dumps({'cognition_updates': [{
+            incomplete = {'memory_ref': experiences[0]['ref'], 'reason': 'No replacement story.'}
+            malformed = dict(kind='rewrite', section='growth', text={'growth': ['invalid']},
+                             reason='A late night.', evidence_refs=[experiences[0]['ref']])
+            return json.dumps({'event_revisions': [incomplete], 'cognition_updates': [malformed, {
                 'kind': 'rewrite', 'section': 'facts', 'text': note,
                 'reason': 'Two separate late work sessions.',
                 'evidence_refs': [m['ref'] for m in experiences],
@@ -295,6 +317,8 @@ class Phase4M3DreamTests(unittest.TestCase):
         cons = self.dream(memory, profile, dream, now_fn=budget.clock)
         cons.update_settings({'enabled': True, 'min_new_items': 1})
         result = self.completed(cons)
+        self.assertEqual(result['results']['event_revisions'][0]['outcome'], 'needs_full_revision')
+        self.assertIn(previous, profile.status()['sections']['growth']['text'])
         version = profile.read_version_history()[0]
         self.assertEqual({ref for ref in version['sources'] if ref.startswith('memory:')}, cited)
         cfg.autonomy = {'daily_max_runs': 12, 'daily_budget_cny': Decimal('3')}
@@ -311,17 +335,17 @@ class Phase4M3DreamTests(unittest.TestCase):
         for title in ('Anchor', 'New memory'):
             self.hold(native, title, title + ' fixture', why_remembered='Our project')
         cons = self.dream(memory, profile, now_fn=budget.clock)
-        old = cons._read_db_memories()[0]
+        old = cons.evidence.memories()[0]
         def rank(db, chosen, pool, *args):
             with closing(sqlite3.connect(db, timeout=0.1)) as conn, conn:
                 conn.execute("UPDATE memories SET title='Changed since selection' WHERE id=?", (old['id'],))
             return [m for m in pool if m['id'] == old['id']]
         with patch('veil.brain.cognitive_consolidation.dream_anchors', side_effect=rank), \
-             patch.object(cons, '_read_db_memories', wraps=cons._read_db_memories) as reads:
+             patch.object(cons.evidence, 'memories', wraps=cons.evidence.memories) as reads:
             batch = cons.select_batch({'processed_memories': {old['id']: old['fingerprint']}}, cons.settings())
         self.assertEqual([call.args for call in reads.call_args_list], [(), ([old['id']],)])
         self.assertEqual(batch['anchor_memories'], [])
-        sent = cons._fit_messages('dream', batch, 20000, calibration=0.4)[-1]
+        sent = dream_batch.fit_messages('dream', batch, 20000, as_of=cons._now(), calibration=0.4)[-1]
         self.assertNotIn('memory:' + old['id'], sent['batch_refs'])
 
     def test_quiet_open_event_is_a_bounded_anchor_and_silence_cannot_close_it(self):
@@ -332,7 +356,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         cons = self.dream(memory, profile, now_fn=budget.clock)
         values = cons.settings()
         _record_user_evidence(cons, old_eid, 'garden-progress', 'The garden plan remains in progress.')
-        memories = cons._read_db_memories()
+        memories = cons.evidence.memories()
         old = next(m for m in memories if m['event_id'] == old_eid)
         from veil.brain.recall.brain_retrieval import dream_anchors
         def rank_without_reader(db, *args):
@@ -345,9 +369,9 @@ class Phase4M3DreamTests(unittest.TestCase):
             batch = cons.select_batch({'processed_memories': {old['id']: old['fingerprint']},
                                        'totals': {'completed': 0}}, values)
         self.assertIn(old['id'], [m['id'] for m in batch['anchor_memories']])
-        sent = cons._fit_messages('dream', dict(batch, anchor_memories=batch['anchor_memories'][:1], autonomy_items=[]),
-                                  20000, calibration=0.4)[-1]
-        summary, _ = cons._apply_outputs({'cognition_updates': [], 'event_closures': [
+        single = dict(batch, anchor_memories=batch['anchor_memories'][:1], autonomy_items=[])
+        sent = dream_batch.fit_messages('dream', single, 20000, as_of=cons._now(), calibration=0.4)[-1]
+        summary, _ = cons.evidence.apply({'cognition_updates': [], 'event_closures': [
             {'event_ref': 'event:' + old_eid, 'reason': 'Old checkpoint'},
             {'event_ref': 'event:' + old_eid, 'reason': 'It is old',
              'evidence_ref': 'chat:not-a-source-of-this-event',
@@ -355,7 +379,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             {'event_ref': 'event:' + old_eid, 'reason': 'Fabricated completion',
              'evidence_ref': 'chat:garden-progress',
              'evidence_quote': 'The garden plan is completely resolved.'},
-        ]}, sent, cons._load_state())
+        ]}, sent, totals=cons._load_state()['totals'])
         self.assertEqual(summary['rejected_ungrounded'], 3)
         self.assertEqual(native.events.events()[old['event_id']]['status'], 'open')
 
@@ -364,7 +388,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         for n in range(5):
             native.events.record(f'Oslo conference body-probe-{n} ' + 'x' * 512, f'Event {n}')
         cons = self.dream(memory, profile)
-        done = {m['id']: m['fingerprint'] for m in cons._read_db_memories()}
+        done = {m['id']: m['fingerprint'] for m in cons.evidence.memories()}
         values = {**cons.settings(), 'max_new_memories': 2, 'max_anchor_memories': 0}
         texts = []
         connect = brain_read.connect_readonly
@@ -397,7 +421,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             for key, title in [('a', 'Garden path'), ('b', 'Coat repair'), ('c', 'A new telescope')]
         ]
         known = {m['id']: m['fingerprint'] for m in memories[:2]}
-        with patch.object(cons, '_read_db_memories', side_effect=lambda ids=None, *, select=None: (
+        with patch.object(cons.evidence, 'memories', side_effect=lambda ids=None, *, select=None: (
                 [m for m in memories if m['id'] in ids] if ids is not None else select(memories, lambda *a, **kw: None))):
             batches = [cons.select_batch({'processed_memories': known, 'totals': {'completed': i}},
                                          {**cons.settings(), 'max_anchor_memories': 1}) for i in (0, 1)]
@@ -416,19 +440,23 @@ class Phase4M3DreamTests(unittest.TestCase):
         batch = {'new_memories': [{**sample, 'id': f'new{i}', 'event_id': f'event-new{i}'}
                                   for i in range(4)],
                  'anchor_memories': [sample], 'autonomy_items': [],
-                 'existing_cognition': cons._existing_cognition_snapshot()}
+                 'existing_cognition': cons.evidence.snapshot()}
         old_text = 'A long relationship item. ' * 12
         batch['existing_cognition']['relationship_items'] = [
             {'id': 'relationship-item', 'text': old_text, 'status': 'confirmed', 'source': 'character',
              'locked': False},
         ]
         from veil.core.facts import estimate_request_tokens
-        payload = cons._build_payload(dict(batch, new_memories=batch['new_memories'][:2]))
+        payload = dream_batch.build_payload(dict(batch, new_memories=batch['new_memories'][:2]), as_of=cons._now())
         self.assertEqual(payload['existing_cognition']['relationship'][0]['text'], old_text)
         limit = estimate_request_tokens([{'role': 'system', 'content': 'dream'},
                                          {'role': 'user', 'content': json.dumps(
                                              payload, ensure_ascii=False, allow_nan=False)}], calibration=0.4)
-        messages, tokens, size, error, sent = cons._fit_messages('dream', batch, limit, calibration=0.4)
+        with patch.object(dream_batch, 'estimate_request_tokens', wraps=estimate_request_tokens) as estimates:
+            messages, tokens, size, error, sent = dream_batch.fit_messages(
+                'dream', batch, limit, as_of=cons._now(), calibration=0.4)
+        requests = [call.args[0][-1]['content'] for call in estimates.call_args_list]
+        self.assertEqual(len(requests), len(set(requests)))
         self.assertLessEqual(tokens, limit)
         self.assertGreater(size, limit, 'a byte count must not act as a token ceiling')
         self.assertEqual(error, '')
@@ -583,7 +611,7 @@ class Phase4M3DreamTests(unittest.TestCase):
                     cons = self.dream(memory, profile, model, now_fn=lambda: now[0])
                     cons.update_settings({'enabled': True, 'min_new_items': 1, 'max_anchor_memories': 4})
                     state = cons._load_state()
-                    state['processed_memories'] = {m['id']: m['fingerprint'] for m in cons._read_db_memories()}
+                    state['processed_memories'] = {m['id']: m['fingerprint'] for m in cons.evidence.memories()}
                     state['totals']['completed'] = 2
                     cons._save_state(state)
                     when = '2026-12-13T21:10:00+08:00'
@@ -593,17 +621,17 @@ class Phase4M3DreamTests(unittest.TestCase):
                     for mid in short:
                         store.append(f'{cfg.id}/chat.jsonl', {**row, 'message_id': mid, 'content': '嗯。'})
                     saved = events.record('In Oslo we talked about a correction to a missing copper key.',
-                                          'Oslo key correction', at=when,
+                                          'Oslo key correction', at=when, why='I finally learned where it was.',
                                           interpretation='I was relieved and embarrassed.',
                                           source={'kind': 'chat', 'message_ids': ['z-key-source', *short]})
                     self.assertNotEqual(saved['event_id'], old)
                     native.sidecar.link(events.events()[saved['event_id']]['memory_id'],
                                         events.events()[linked]['memory_id'])
-                    with patch.object(cons, '_source_chats', return_value={}):
+                    with patch.object(cons.evidence, 'source_chats', return_value={}):
                         fallback = cons.select_batch(cons._load_state(), cons.settings())['anchor_memories']
                     if action == 'single_slot':
                         cons.update_settings({'max_anchor_memories': 1})
-                        with patch.object(cons, '_source_chats', return_value={}):
+                        with patch.object(cons.evidence, 'source_chats', return_value={}):
                             for completed in range(len(state['processed_memories'])):
                                 state['totals']['completed'] = completed
                                 fallback = cons.select_batch(state, cons.settings())['anchor_memories']
@@ -638,8 +666,428 @@ class Phase4M3DreamTests(unittest.TestCase):
                         self.assertIn('I was relieved and embarrassed.', str(timeline))
                         self.assertIn('[chat:z-key-source]', str(timeline))
                         self.assertTrue(events.detail(old)['versions'])
+                        now[0] = '2026-12-14T23:40:00+08:00'
+                        restarted = self.dream(memory, profile, model, now_fn=budget.clock)
+                        self.assertEqual(restarted.tick()['reason'], 'no_new_material')
+                        self.assertEqual(len(calls), 1)
                 finally:
                     memory.__exit__(None, None, None)
+
+    def test_midnight_truncation_shrinks_after_restart_and_does_not_strand_a_single_tail(self):
+        now = ['2026-12-03T23:59:55+08:00']
+        store, cfg, budget, memory, profile, native = self.brain(now)
+        for title in ('Paper', 'Ink'):
+            self.hold(native, title, title + ' for the Oslo drawing.')
+        batches = []
+
+        def model(messages, **kwargs):
+            batches.append([m['ref'] for m in json.loads(messages[-1]['content'])['new_experiences']])
+            if len(batches) == 1:
+                now[0] = '2026-12-04T00:00:05+08:00'
+                return '{', 120, kwargs['max_tokens'], 0, 'length'
+            return '{"cognition_updates":[]}', 120, 20, 0, 'stop'
+
+        cons = self.dream(memory, profile, model, now_fn=budget.clock)
+        cons.update_settings({'enabled': True, 'max_runs_per_day': 1})
+        self.assertEqual(cons.tick()['reason'], 'output_truncated')
+        self.assertEqual(cons.status()['effective']['runs_today'], 0)
+        reserved, = [r for r in store.read('costs.jsonl') if r['type'] == 'reserve' and r['category'] == 'cognitive_consolidation']
+        self.assertEqual(reserved['period'][:10], cons._load_state()['day'])
+        now[0] = '2026-12-04T00:20:00+08:00'
+        restarted = self.dream(memory, profile, model, now_fn=budget.clock)
+        self.assertEqual(restarted.tick()['status'], 'completed')
+        self.assertEqual(restarted.tick()['reason'], 'daily_run_limit')
+        now[0] = '2026-12-05T00:20:00+08:00'
+        self.assertEqual(restarted.tick()['status'], 'completed')
+        self.assertEqual(list(map(len, batches)), [2, 1, 1])
+        self.assertCountEqual(batches[0], batches[1] + batches[2])
+        self.assertFalse(restarted._load_state()['batch_retry'])
+
+    def test_empty_backlog_restores_the_minimum_for_unrelated_activity(self):
+        for stop in ('stop', 'length'):
+            with self.subTest(stop=stop):
+                now = ['2026-12-01T23:40:00+08:00']
+                store, cfg, budget, memory, profile, native = self.brain(now)
+                for title in ('Oslo train', 'Quantum lecture', 'Art conference'):
+                    self.hold(native, title, title + ' yesterday.')
+                model = Mock(return_value=('{"cognition_updates":[]}', 120, 20, 0, stop))
+                cons = self.dream(memory, profile, model, now_fn=budget.clock)
+                cons.update_settings({'enabled': True, 'min_new_items': 2, 'max_new_memories': 2, 'max_anchor_memories': 0})
+                first = cons.tick()
+                self.assertEqual(first['status'], 'completed' if stop == 'stop' else 'failed')
+                waiting = {e['memory_id'] for e in native.events.events().values()}
+                if stop == 'stop':
+                    waiting.difference_update(first['inputs']['new_memory_ids'])
+                self.assertEqual(len(waiting), 1 if stop == 'stop' else 3)
+                for mid in waiting:
+                    self.assertTrue(native.panel_delete(mid)[0])
+
+                now[0] = '2026-12-02T23:40:00+08:00'
+                self.assertEqual(self.dream(memory, profile, model, now_fn=budget.clock).tick()['reason'], 'no_new_material')
+                now[0] = '2026-12-03T23:40:00+08:00'
+                store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=now[0], result='完成', note='A new painting.'))
+                self.assertEqual(self.dream(memory, profile, model, now_fn=budget.clock).tick()['reason'], 'below_minimum')
+                model.assert_called_once()
+
+    def test_a_successful_small_batch_releases_space_for_activity_and_new_arrivals(self):
+        now = ['2026-12-03T23:41:00+08:00']
+        store, cfg, budget, memory, profile, native = self.brain(now)
+        self.hold(native, 'Bus', 'A bus to Oslo.')
+        store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=now[0], result='完成', note='I drew a crane.'))
+        model = Mock(side_effect=[('{', 50, 2048, 0, 'length'), ('{"cognition_updates":[]}', 50, 5, 0, 'stop'),
+                                  ('{"cognition_updates":[]}', 50, 5, 0, 'stop')])
+        cons = self.dream(memory, profile, model, now_fn=budget.clock)
+        cons.update_settings({'enabled': True})
+        self.assertEqual(cons.tick()['reason'], 'output_truncated')
+        now[0] = '2026-12-04T00:20:00+08:00'
+        self.assertEqual(cons.tick()['status'], 'completed')
+        self.hold(native, 'Plane', 'A flight to Oslo.')
+        now[0] = '2026-12-04T23:41:00+08:00'
+        restarted = self.dream(memory, profile, model, now_fn=budget.clock)
+        self.assertEqual(restarted.tick()['status'], 'completed')
+        self.assertIn('I drew a crane.', str(model.call_args))
+        self.assertEqual(restarted.select_batch(restarted._load_state(), restarted.settings())['new_count'], 0)
+
+    def test_individual_cutoffs_do_not_alternate_forever_or_reset_on_unrelated_success(self):
+        now = ['2026-12-01T23:40:00+08:00']
+        store, cfg, budget, memory, profile, _ = self.brain(now)
+        model = Mock(return_value=('{', 120, 2048, 0, 'length'))
+        for day in (1, 2):
+            store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=f'2026-11-0{day}T10:00:00+08:00',
+                         result='完成', note=f'Sketch {day}'))
+        self.dream(memory, profile, model, now_fn=budget.clock).update_settings({'enabled': True})
+        for day in range(1, 7):
+            now[0] = f'2026-12-0{day}T23:40:00+08:00'
+            self.dream(memory, profile, model, now_fn=budget.clock).tick()
+        self.assertEqual(model.call_count, 3)
+        model.return_value = ('{"cognition_updates":[]}', 20, 5, 0, 'stop')
+        store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=now[0], result='完成', note='A new painting.'))
+        self.assertEqual(self.dream(memory, profile, model, now_fn=budget.clock).tick()['status'], 'completed')
+        now[0] = '2026-12-07T23:40:00+08:00'
+        self.assertEqual(self.dream(memory, profile, model, now_fn=budget.clock).tick()['status'], 'skipped')
+        self.assertEqual(model.call_count, 4)
+
+    def test_manual_retry_reaches_the_next_paused_item_after_restart(self):
+        from types import SimpleNamespace
+
+        from veil.brain.brain_p4_api import run_consolidation
+
+        now = ['2026-12-01T23:40:00+08:00']
+        store, cfg, budget, memory, profile, _ = self.brain(now)
+        for day in (1, 2):
+            store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=f'2026-11-0{day}T10:00:00+08:00',
+                         result='完成', note=f'Sketch {day}'))
+        model = Mock(return_value=('{', 120, 2048, 0, 'length'))
+
+        def restart(day):
+            now[0] = f'2026-12-0{day}T23:40:00+08:00'
+            return self.dream(memory, profile, model, now_fn=budget.clock)
+
+        restart(1).update_settings({'enabled': True})
+        for day in (1, 2, 3):
+            self.assertEqual(restart(day).tick()['reason'], 'output_truncated')
+        hub = SimpleNamespace(chat=SimpleNamespace(consolidation=restart(4)))
+        self.assertEqual(run_consolidation(hub)['reason'], 'output_truncated')
+        first, = json.loads(model.call_args.args[0][-1]['content'])['autonomous_experiences']
+        hub.chat.consolidation = restart(5)
+        model.return_value = ('{"cognition_updates":[]}', 20, 5, 0, 'stop')
+        result = run_consolidation(hub)
+        second, = json.loads(model.call_args.args[0][-1]['content'])['autonomous_experiences']
+        self.assertEqual((first['decision'], second['decision']), ('Sketch 1', 'Sketch 2'))
+        self.assertIn('1 条材料单独整理时被截断', result['consolidation']['effective']['status_text'])
+        self.assertEqual(restart(6).tick()['reason'], 'output_truncated_single')
+        self.assertEqual(model.call_count, 5)
+
+    def test_single_cutoff_does_not_loop_and_the_ui_can_retry_after_backoff(self):
+        from types import SimpleNamespace
+
+        from veil.brain.brain_p4_api import run_consolidation
+
+        now = ['2026-12-03T23:41:00+08:00']
+        _, _, budget, memory, profile, native = self.brain(now)
+        self.hold(native, 'Bird', 'A bird flew by.')
+        model = Mock(side_effect=[('{', 10, 2048, 0, 'length'), ('{"cognition_updates":[]}', 20, 5, 0, 'stop')])
+        cons = self.dream(memory, profile, model, now_fn=budget.clock)
+        cons.update_settings({'enabled': True, 'min_new_items': 1})
+        self.assertEqual(cons.tick()['reason'], 'output_truncated')
+        now[0] = '2026-12-04T00:21:00+08:00'
+        restarted = self.dream(memory, profile, model, now_fn=budget.clock)
+        self.assertEqual(restarted.tick()['reason'], 'output_truncated_single')
+        self.assertEqual(model.call_count, 1)
+        hub = SimpleNamespace(chat=SimpleNamespace(consolidation=restarted))
+        self.assertIn('1 条材料单独整理时被截断', restarted.status()['effective']['status_text'])
+        result = run_consolidation(hub, force=False)
+        self.assertEqual(result['status'], 'completed')
+        self.assertNotIn('被截断', result['consolidation']['effective']['status_text'])
+
+    def test_manual_retry_prioritizes_paused_activity_over_new_memory(self):
+        from types import SimpleNamespace
+
+        from veil.brain.brain_p4_api import run_consolidation
+
+        now = ['2026-12-01T23:30:00+08:00']
+        store, cfg, budget, memory, profile, native = self.brain(now)
+        for minute in (10, 11):
+            store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=f'2026-12-01T23:{minute}:00+08:00', note='Sketch.'))
+        model = Mock(return_value=('{', 50, 2048, 0, 'length'))
+        cons = self.dream(memory, profile, model, now_fn=budget.clock)
+        cons.update_settings({'enabled': True})
+        self.assertEqual(cons.tick()['reason'], 'output_truncated')
+        now[0] = '2026-12-01T23:50:00+08:00'
+        self.assertEqual(cons.tick()['reason'], 'output_truncated')
+        paused = json.loads(model.call_args.args[0][-1]['content'])['autonomous_experiences']
+        self.assertEqual(len(paused), 1)
+        now[0] = '2026-12-02T12:00:00+08:00'
+        self.hold(native, 'Station', 'I sketched the station.')
+        mid = next(iter(native.events.events().values()))['memory_id']
+        model.return_value = ('{"cognition_updates":[]}', 50, 5, 0, 'stop')
+        hub = SimpleNamespace(chat=SimpleNamespace(consolidation=self.dream(memory, profile, model, now_fn=budget.clock)))
+        result = run_consolidation(hub, force=False)
+        self.assertEqual(result['status'], 'completed')
+        sent = json.loads(model.call_args.args[0][-1]['content'])
+        self.assertEqual(sent['autonomous_experiences'], paused)
+        self.assertFalse(sent['new_experiences'])
+        self.assertNotIn('被截断', result['consolidation']['effective']['status_text'])
+        self.assertTrue(native.panel_delete(mid)[0])
+        now[0] = '2026-12-03T23:40:00+08:00'
+        self.assertEqual(self.dream(memory, profile, model, now_fn=budget.clock).tick()['status'], 'completed')
+        tail = json.loads(model.call_args.args[0][-1]['content'])['autonomous_experiences']
+        self.assertEqual(len(tail), 1)
+        self.assertNotEqual(tail, paused)
+
+    def test_blocked_memory_is_not_reintroduced_as_an_anchor(self):
+        now = ['2026-12-01T23:41:00+08:00']
+        store, cfg, budget, memory, profile, native = self.brain(now)
+        self.hold(native, 'Station', 'I drew the station on paper.')
+        model = Mock(return_value=('{', 50, 2048, 0, 'length'))
+        cons = self.dream(memory, profile, model, now_fn=budget.clock)
+        cons.update_settings({'enabled': True, 'min_new_items': 1})
+        self.assertEqual(cons.tick()['reason'], 'output_truncated')
+        model.return_value = ('{"cognition_updates":[]}', 50, 5, 0, 'stop')
+        for day in (2, 3):
+            now[0] = f'2026-12-0{day}T23:41:00+08:00'
+            store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=now[0], note='More station sketches.'))
+            self.assertEqual(self.dream(memory, profile, model, now_fn=budget.clock).tick()['status'], 'completed')
+            sent = json.loads(model.call_args.args[0][-1]['content'])
+            self.assertFalse(sent['new_experiences'] or sent['related_past_anchors'])
+            self.assertIn('1 条材料单独整理时被截断', cons.status()['effective']['status_text'])
+        original = json.loads(model.call_args_list[0].args[0][-1]['content'])['new_experiences'][0]
+        self.assertTrue(native.panel_edit(original['memory_id'], {'content': 'A new sketch arrived.'})[0])
+        self.assertNotIn('被截断', cons.status()['effective']['status_text'])
+        self.assertTrue(native.panel_delete(original['memory_id'])[0])
+        now[0] = '2026-12-04T23:41:00+08:00'
+        restarted = self.dream(memory, profile, model, now_fn=budget.clock)
+        self.assertEqual(restarted.run_once()['reason'], 'no_new_material')
+        self.assertEqual(restarted.tick()['reason'], 'no_new_material')
+
+    def test_normal_selection_limits_do_not_strand_a_backlog(self):
+        for limit in (1, 6):
+            with self.subTest(limit=limit):
+                now = ['2026-12-01T23:41:00+08:00']
+                store, cfg, budget, memory, profile, _ = self.brain(now)
+                model = Mock(return_value=('{"cognition_updates":[]}', 100, 10, 0, 'stop'))
+                cons = self.dream(memory, profile, model, now_fn=budget.clock)
+                cons.update_settings({'enabled': True, 'max_autonomy_items': limit})
+                for i in range(limit + 1):
+                    store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=f'2026-12-01T10:{i:02}:00+08:00',
+                                                                  note=f'Watercolor {i}'))
+                for day in (1, 2):
+                    now[0] = f'2026-12-0{day}T23:41:00+08:00'
+                    self.completed(self.dream(memory, profile, model, now_fn=budget.clock))
+                batches = [json.loads(call.args[0][-1]['content'])['autonomous_experiences']
+                           for call in model.call_args_list]
+                self.assertEqual([len(batch) for batch in batches], [limit, 1])
+                self.assertEqual(len({a['ref'] for batch in batches for a in batch}), limit + 1)
+                now[0] = '2026-12-03T23:41:00+08:00'
+                store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=now[0], note='A fresh idea.'))
+                self.assertEqual(cons.tick()['reason'], 'below_minimum')
+
+    def test_restored_standalone_memory_is_compared_to_its_last_processed_version(self):
+        now = ['2026-12-01T23:41:00+08:00']
+        _, cfg, budget, memory, profile, native = self.brain(now)
+        cfg.memory.pop('events')
+        self.hold(native, 'Ferry', 'I watched the boats.')
+        model = Mock(return_value=('{"cognition_updates":[]}', 100, 10, 0, 'stop'))
+        cons = self.dream(memory, profile, model, now_fn=budget.clock)
+        cons.update_settings({'enabled': True, 'min_new_items': 1})
+        self.completed(cons)
+        for day, title in ((2, 'Boat'), (3, 'Ferry')):
+            item, = json.loads(model.call_args.args[0][-1]['content'])['new_experiences']
+            self.assertTrue(native.panel_edit(item['memory_id'], {'title': title})[0])
+            now[0] = f'2026-12-0{day}T23:41:00+08:00'
+            self.completed(self.dream(memory, profile, model, now_fn=budget.clock))
+            self.assertEqual(json.loads(model.call_args.args[0][-1]['content'])['new_experiences'][0]['title'], title)
+        now[0] = '2026-12-04T23:41:00+08:00'
+        self.assertEqual(cons.tick()['reason'], 'no_new_material')
+        self.assertEqual(model.call_count, 3)
+
+    def test_recovery_drains_the_tail_beyond_the_normal_selection_limit(self):
+        now = ['2026-12-01T23:41:00+08:00']
+        store, cfg, budget, memory, profile, _ = self.brain(now)
+        for day in range(1, 11):
+            store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=f'2026-11-{day:02d}T10:30:00+08:00', note='A sketch.'))
+        model = Mock(return_value=('{', 50, 2048, 0, 'length'))
+        cons = self.dream(memory, profile, model, now_fn=budget.clock)
+        cons.update_settings({'enabled': True})
+        self.assertEqual(cons.tick()['reason'], 'output_truncated')
+        model.return_value = ('{"cognition_updates":[]}', 50, 5, 0, 'stop')
+        processed = []
+        for day in (2, 3, 4):
+            now[0] = f'2026-12-0{day}T23:41:00+08:00'
+            result = self.dream(memory, profile, model, now_fn=budget.clock).tick()
+            processed.extend(result['inputs']['autonomy_ids'])
+        self.assertEqual(len(processed), 10)
+        self.assertEqual(len(set(processed)), 10)
+
+    def test_declined_growth_does_not_rebill_the_same_material(self):
+        for reason in ('rejected_budget', 'profile_unavailable'):
+            with self.subTest(reason=reason):
+                self.check_declined_growth(reason)
+
+    def check_declined_growth(self, reason):
+        now = ['2026-12-01T23:41:00+08:00']
+        store, cfg, budget, memory, profile, _ = self.brain(now)
+        if reason == 'profile_unavailable':
+            profile = None
+        else:
+            profile.section_budgets['growth'] = 60
+        for day in (1, 2):
+            store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=f'2026-11-0{day}T10:30:00+08:00', note='A sketch.'))
+
+        def model(messages, **kwargs):
+            items = json.loads(messages[-1]['content'])['autonomous_experiences']
+            change = dict(kind='rewrite', section='growth', text='I enjoy drawing stations. ' * 5,
+                          reason='I made sketches.', evidence_refs=[it['ref'] for it in items])
+            return json.dumps({'cognition_updates': [change]}), 120, 20, 0, 'stop'
+
+        cons = self.dream(memory, profile, Mock(side_effect=model), now_fn=budget.clock)
+        cons.update_settings({'enabled': True})
+        update, = cons.tick()['results']['cognition_updates']
+        self.assertEqual(update['governance_outcome'], reason)
+        now[0] = '2026-12-02T23:41:00+08:00'
+        self.assertEqual(self.dream(memory, profile, cons.model, now_fn=budget.clock).tick()['reason'], 'no_new_material')
+        self.assertEqual(cons.model.call_count, 1)
+
+    def test_restart_after_story_write_does_not_treat_the_revision_as_new(self):
+        now = ['2026-12-03T23:41:00+08:00']
+        _, _, budget, memory, profile, native = self.brain(now)
+        self.hold(native, 'Footsteps', 'I thought I heard a bird.')
+
+        def model(messages, **kwargs):
+            item, = json.loads(messages[-1]['content'])['new_experiences']
+            revision = dict(memory_ref=item['ref'], reason='I saw the cat.', story='The cat had arrived.')
+            return json.dumps({'cognition_updates': [], 'event_revisions': [revision]}), 120, 40, 0, 'stop'
+
+        cons = self.dream(memory, profile, Mock(side_effect=model), now_fn=budget.clock)
+        cons.update_settings({'enabled': True, 'min_new_items': 1})
+        with patch.object(cons.evidence, '_apply_event_ops', side_effect=OSError('interrupted after revision')):
+            self.assertEqual(cons.tick()['status'], 'apply_failed')
+        now[0] = '2026-12-04T23:41:00+08:00'
+        restarted = self.dream(memory, profile, cons.model, now_fn=budget.clock)
+        self.assertEqual(restarted.tick()['cost_cny'], 0)
+        self.assertEqual(restarted.tick()['reason'], 'no_new_material')
+        self.assertEqual(cons.model.call_count, 1)
+
+    def test_resumed_dream_checks_the_cited_ongoing_item_only(self):
+        for change in ('delete', 'rewrite', 'unrelated'):
+            with self.subTest(change=change):
+                now = ['2026-12-01T23:40:00+08:00']
+                _, _, budget, memory, profile, native = self.brain(now)
+                self.hold(native, 'Garden', 'A bird landed on the fence.')
+                item = dict(id='paper', text='Draw the birds in blue ink.', status='active',
+                            sources=[], created_at=now[0], updated_at=now[0])
+                profile.save_ongoing([item])
+
+                def reply(messages, **kwargs):
+                    shown, = json.loads(messages[-1]['content'])['existing_cognition']['ongoing']
+                    update = dict(kind='rewrite', section='growth', text='I practice drawing birds in blue.',
+                                  reason='Ongoing project.', evidence_refs=['ongoing:' + shown['id']])
+                    return json.dumps({'cognition_updates': [update]}), 100, 12, 0, 'stop'
+
+                model = Mock(side_effect=reply)
+                cons = self.dream(memory, profile, model, now_fn=budget.clock)
+                cons.update_settings({'enabled': True, 'min_new_items': 1})
+                with patch.object(cons.evidence, 'apply', side_effect=OSError('interrupted')):
+                    self.assertEqual(cons.tick()['status'], 'apply_failed')
+                if change == 'delete':
+                    profile.save_ongoing([])
+                elif change == 'rewrite':
+                    profile.save_ongoing([dict(item, text='Photograph the trees.')])
+                else:
+                    profile.save_ongoing([item, dict(item, id='trip', text='Book a train.')])
+                now[0] = '2026-12-02T23:40:00+08:00'
+                resumed = self.dream(memory, profile, model, now_fn=budget.clock).tick()
+                self.assertEqual((resumed['status'], resumed['cost_cny'], model.call_count), ('completed', 0, 1))
+                self.assertEqual(resumed['results']['rejected_ungrounded'], int(change != 'unrelated'))
+                self.assertEqual('drawing birds' in profile.status()['sections']['growth']['text'], change == 'unrelated')
+
+    def test_delivery_during_recovery_invalidates_only_the_old_wake_version(self):
+        now = ['2026-12-01T23:40:00+08:00']
+        store, cfg, budget, memory, profile, _ = self.brain(now)
+        started = now[0]
+        tool = dict(tool='bubble_up', path='bubble_up', state='已暂缓', queued_ids=['bubble'])
+        store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=started, result='搁置', note='Still waiting.',
+                     tools=[tool], awaiting_delivery=True))
+
+        def reply(messages, **kwargs):
+            item, = json.loads(messages[-1]['content'])['autonomous_experiences']
+            self.assertEqual(item['ok_tools'], [])
+            update = dict(kind='rewrite', section='growth', text='I am waiting for delivery.',
+                          reason=item['decision'], evidence_refs=[item['ref']])
+            return json.dumps({'cognition_updates': [update]}), 100, 12, 0, 'stop'
+
+        model = Mock(side_effect=reply)
+        cons = self.dream(memory, profile, model, now_fn=budget.clock)
+        cons.update_settings({'enabled': True, 'min_new_items': 1})
+        with patch.object(cons.evidence, 'apply', side_effect=OSError('interrupted')):
+            self.assertEqual(cons.tick()['status'], 'apply_failed')
+        store.append(f'{cfg.id}/chat.jsonl', dict(role='assistant', message_id='bubble', content='Look!', autonomy_run_id=started))
+        now[0] = '2026-12-02T23:40:00+08:00'
+        restarted = self.dream(memory, profile, model, now_fn=budget.clock)
+        result = restarted.tick()
+        self.assertEqual((result['cost_cny'], model.call_count, result['results']['rejected_ungrounded']), (0, 1, 1))
+        self.assertNotIn('waiting', profile.status()['sections']['growth']['text'])
+        current, = restarted.select_batch(restarted._load_state(), restarted.settings())['autonomy_items']
+        self.assertEqual(current['result'], '完成')
+
+    def test_old_apply_retry_is_free_and_leaves_tonights_dream_available(self):
+        now = ['2026-12-03T23:41:00+08:00']
+        _, _, budget, memory, profile, native = self.brain(now)
+        self.hold(native, 'Paint', 'We compared two shades of blue.')
+        model = Mock(return_value=('{"cognition_updates":[]}', 120, 10, 0, 'stop'))
+        cons = self.dream(memory, profile, model, now_fn=budget.clock)
+        cons.update_settings({'enabled': True, 'min_new_items': 1, 'max_runs_per_day': 1})
+        with patch.object(cons.evidence, 'apply', side_effect=OSError('disk full')):
+            failed = cons.tick()
+        self.assertEqual(failed['status'], 'apply_failed')
+        now[0] = '2026-12-04T23:41:00+08:00'
+        self.hold(native, 'Train', 'We missed the Oslo train.')
+        restarted = self.dream(memory, profile, model, now_fn=budget.clock)
+        self.assertEqual(restarted.tick()['cost_cny'], 0)
+        restored = restarted.recent_runs()[0]
+        self.assertTrue(restored['resumed_from_pending_commit'])
+        self.assertEqual(restored['original_cost_cny'], failed['cost_cny'])
+        self.assertEqual(restored['finished_at'], now[0])
+        self.assertEqual(restarted.tick()['status'], 'completed')
+        self.assertEqual(model.call_count, 2)
+
+    def test_failed_wakes_do_not_displace_real_notes_or_trigger_dream(self):
+        now = ['2026-12-03T23:41:00+08:00']
+        store, cfg, budget, memory, profile, _ = self.brain(now)
+        model = Mock(return_value=('{"cognition_updates":[]}', 120, 10, 0, 'stop'))
+        cons = self.dream(memory, profile, model, now_fn=budget.clock)
+        cons.update_settings({'enabled': True})
+        for i in range(6):
+            store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=f'2026-12-01T10:0{i}:00+08:00',
+                         result='失败', decision='A request was not sent.', tools=[]))
+        self.assertEqual(cons.tick()['reason'], 'no_new_material')
+        model.assert_not_called()
+        for i, note in enumerate(('I drew a blue wing.', 'I finished the painting.')):
+            store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=f'2026-12-03T10:0{i}:00+08:00',
+                         result='搁置', note=note, tools=[]))
+        self.assertEqual(cons.tick()['status'], 'completed')
+        items = json.loads(model.call_args.args[0][-1]['content'])['autonomous_experiences']
+        self.assertEqual([it['decision'] for it in items], ['I drew a blue wing.', 'I finished the painting.'])
 
     def test_dream_revises_one_shown_memory_without_creating_a_stage(self):
         now = [datetime.now(timezone(timedelta(hours=8))).date().isoformat() + 'T23:40:00+08:00']
@@ -669,6 +1117,13 @@ class Phase4M3DreamTests(unittest.TestCase):
         timeline, _, _ = native.invoke('memory_timeline', {'event_id': item['event_ref'][6:]})
         self.assertIn('of 1', timeline)
         self.assertIn('I thought she wanted advice.', timeline)
+        now[0] = (datetime.fromisoformat(now[0]) + timedelta(days=1)).isoformat()
+        restarted = self.dream(memory, profile, dream, now_fn=budget.clock)
+        self.assertEqual(restarted.tick()['reason'], 'no_new_material')
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(native.panel_edit(item['memory_id'], {'content': 'A new detail arrived.'})[0])
+        self.assertEqual(restarted.tick()['status'], 'completed')
+        self.assertIn('A new detail arrived.', str(seen[-1]))
 
     def test_deleted_quote_during_embedding_cannot_reach_story_or_profile(self):
         store, cfg, budget, memory, profile, native = self.brain()
@@ -705,8 +1160,8 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(events.revise(eid, 'Back on.', source={'kind': 'chat', 'message_ids': ['new']}), 'revised')
         self.assertEqual(events.revise(eid, 'Still on.'), 'revised')
         events.record('Booking needed.', 'Meeting', event_id=eid, source={'kind': 'chat', 'message_ids': ['assistant']})
-        cards = dream._read_db_memories(mid)
-        dream._source_chats(cards)
+        cards = dream.evidence.memories(mid)
+        dream.evidence.source_chats(cards)
         self.assertEqual(cards[0]['chat_refs'], ['chat:new'])
         self.assertFalse(cards[0]['ending_evidence'])
         refs = ['event:' + eid, 'memory:' + mid]
@@ -752,8 +1207,8 @@ class Phase4M3DreamTests(unittest.TestCase):
         dream = self.dream(memory, profile)
 
         def origins():
-            item, = dream._read_db_memories(card['memory_id'])
-            dream._source_chats([item])
+            item, = dream.evidence.memories(card['memory_id'])
+            dream.evidence.source_chats([item])
             return item['chat_refs']
 
         self.assertIn('chat:quote', origins())
@@ -772,8 +1227,8 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(events.revise(source['event_id'], 'New dock.', source={'kind': 'chat', 'message_ids': ['new']}), 'revised')
         target = events.record('Oslo train.', 'Rail', source={'kind': 'chat', 'message_ids': ['target']})
         self.assertEqual(events.revise(target['event_id'], 'Oslo train to new dock.', merge_sources={mid: memory.content_for(mid)}), 'revised')
-        cards = dream._read_db_memories(target['memory_id'])
-        dream._source_chats(cards)
+        cards = dream.evidence.memories(target['memory_id'])
+        dream.evidence.source_chats(cards)
         self.assertCountEqual(cards[0]['chat_refs'], ['chat:new', 'chat:target'])
         self.assertFalse(cards[0]['ending_evidence'])
         refs = ['memory:' + target['memory_id']]
@@ -826,7 +1281,7 @@ class Phase4M3DreamTests(unittest.TestCase):
 
         # Next scheduled night: count evidence, but do not build a prompt batch for old material.
         now[0] = '2026-12-04T23:45:00+08:00'
-        with patch.object(cons, '_existing_cognition_snapshot', side_effect=AssertionError), patch(
+        with patch.object(cons.evidence, 'snapshot', side_effect=AssertionError), patch(
                 'veil.brain.cognitive_consolidation.dream_anchors', side_effect=AssertionError):
             self.assertEqual(cons.run_once(trigger='scheduled'), {
                 'ok': True, 'status': 'skipped', 'reason': 'no_new_material',
@@ -835,7 +1290,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.hold(native, 'Oslo call', 'On Dec 4 we discussed the Oslo conference schedule.',
             why_remembered='Schedule')
         now[0] = '2026-12-04T23:45:00+08:00'
-        third = self.completed(cons)
+        self.completed(cons)
         self.assertEqual(len(calls), 2)
 
     def test_dream_relates_event_updates_cognition_and_preserves_history(self):
@@ -845,7 +1300,6 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.hold(native, 'Project plan', 'On Dec 1 I thought Lan wanted the long report first.',
             why_remembered='Plan')
         old_eid = next(iter(native.events.events()))
-        old_mid = native.events.events()[old_eid]['memory_id']
         revised_story = 'I thought Lan wanted the long report first. What mattered to me was not leaving her waiting.'
         self.assertEqual(native.events.revise(old_eid, revised_story), 'revised')
 
@@ -920,7 +1374,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         locked_eid = [eid for eid in native.events.events() if eid not in (old_eid, new_eid)][0]
         locked_mid = native.events.events()[locked_eid]['memory_id']
         native.sidecar.set_locked(locked_mid, True)
-        self.assertEqual(cons._dream_events().attach_memory(locked_mid, old_eid, why='try locked'), 'locked')
+        self.assertEqual(cons.evidence.events().attach_memory(locked_mid, old_eid, why='try locked'), 'locked')
 
     def test_dream_does_not_replace_a_correction_hidden_by_the_old_story(self):
         store, cfg, budget, memory, profile, native = self.brain()
@@ -966,7 +1420,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         source = {'kind': 'chat', 'message_ids': ['first', 'last', 'reply']}
         self.assertEqual(native.events.revise(eid, 'Reopened.', source=source), 'revised')
         def sent():
-            return cons._build_payload(cons.select_batch(cons._load_state(), cons.settings()))['new_experiences'][0]
+            return dream_batch.build_payload(cons.select_batch(cons._load_state(), cons.settings()), as_of=cons._now())['new_experiences'][0]
         item = sent()
         self.assertEqual(item['ending_evidence'], {'chat:last': 'Broken again.'})
         self.assertEqual(item['user_chat_refs'], ['chat:last', 'chat:first'])
@@ -988,6 +1442,29 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertTrue(native.panel_delete(mid)[0])
         self.assertEqual(profile.read()['relationship']['items'][0]['status'], 'uncertain')
 
+    def test_long_closure_quote_cannot_stall_a_wake_or_close_from_an_unseen_quote(self):
+        now = ['2026-12-01T23:41:00+08:00']
+        store, cfg, budget, memory, profile, native = self.brain(now)
+        cfg.provider['max_input_tokens'] = 8192
+        self.hold(native, 'Ferry', 'We compared timetables.')
+        eid, = native.events.events()
+        quote = '我们刚才谈到的轮渡已经订好了。' * 500
+        store.append(f'{cfg.id}/chat.jsonl', dict(message_id='boat', role='user', content=quote))
+        store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=now[0], note='I sketched the boat.'))
+        closure = dict(event_ref='event:' + eid, evidence_ref='chat:boat', evidence_quote=quote, reason='Booked.')
+        model = Mock(return_value=(json.dumps(dict(cognition_updates=[], event_closures=[closure]), ensure_ascii=False),
+                                   200, 10, 0, 'stop'))
+        cons = self.dream(memory, profile, model, now_fn=budget.clock)
+        _record_user_evidence(cons, eid, 'boat', quote)
+        cons.update_settings({'enabled': True})
+        result = self.completed(cons)
+        payload = json.loads(model.call_args.args[0][-1]['content'])
+        item, = payload['new_experiences']
+        self.assertNotIn('ending_evidence', item)
+        self.assertEqual(len(payload['autonomous_experiences']), 1)
+        self.assertEqual(result['results']['rejected_ungrounded'], 1)
+        self.assertEqual(native.events.events()[eid]['status'], 'open')
+
     def test_closed_finished_event_is_cold_in_auto_recall_but_searchable_on_demand(self):
         store, cfg, budget, memory, profile, native = self.brain()
         body = 'On Nov 20 we fixed the old router DNS issue completely.'
@@ -1008,15 +1485,15 @@ class Phase4M3DreamTests(unittest.TestCase):
         _record_user_evidence(cons, eid, ref, quote)
         row = {'message_id': ref, 'role': 'user', 'content': quote}
         missing = cons.select_batch(cons._load_state(), cons.settings())
-        self.assertNotIn(ref, str(cons._build_payload(missing)))
+        self.assertNotIn(ref, str(dream_batch.build_payload(missing, as_of=cons._now())))
         store.append(f'{cfg.id}/chat.jsonl', row)
         batch = cons.select_batch(cons._load_state(), cons.settings())
-        sent = cons._fit_messages('dream', batch, 20000, calibration=0.4)[-1]
+        sent = dream_batch.fit_messages('dream', batch, 20000, as_of=cons._now(), calibration=0.4)[-1]
         for edit in ({'recalled': True}, {'content': 'The router issue is still open.'}, {}):
             (store.root / cfg.id / 'chat.jsonl').write_text(json.dumps({**row, **edit}) + '\n', encoding='utf8')
             if not edit:  # Exact original quote, superseded by newer event-side evidence.
                 _record_user_evidence(cons, eid, 'router-back', 'The router issue is happening again.')
-            summary, _ = cons._apply_outputs(dict(proposal, cognition_updates=[]), sent, cons._load_state())
+            summary, _ = cons.evidence.apply(dict(proposal, cognition_updates=[]), sent, totals=cons._load_state()['totals'])
             self.assertEqual(summary['event_closures'][0]['outcome'], 'stale')
             self.assertEqual(native.events.events()[eid]['status'], 'open')
         _record_user_evidence(cons, eid, ref, quote)
@@ -1050,7 +1527,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(reopened['status'], 'open')
         self.assertNotIn('closed_reason', reopened)
         native.sidecar._add(mid, 'lan_edit')
-        self.assertEqual(cons._dream_events().close_event(eid, 'Try to close after an edit'), 'edited')
+        self.assertEqual(cons.evidence.events().close_event(eid, 'Try to close after an edit'), 'edited')
         self.assertFalse(is_finished(native.events.events()[eid]))
 
     def test_invalid_model_configuration_finishes_run_without_dispatch(self):
@@ -1097,7 +1574,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             }), 120, 30, 0, 'stop'
 
         cons2 = self.dream(memory, profile, ok_model, now_fn=budget.clock)
-        with patch.object(cons2, '_apply_outputs', side_effect=RuntimeError('disk glitch')):
+        with patch.object(cons2.evidence, 'apply', side_effect=RuntimeError('disk glitch')):
             interrupted = cons2.run_once(trigger='scheduled', force=True)
         self.assertFalse(interrupted['ok'])
         self.assertEqual(interrupted['status'], 'apply_failed')
@@ -1123,7 +1600,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             return json.dumps({'cognition_updates': updates}), 120, 30, 0, 'stop'
 
         dream = self.dream(memory, profile, model, now_fn=budget.clock)
-        with patch.object(dream, '_apply_outputs', side_effect=OSError('interrupted')):
+        with patch.object(dream.evidence, 'apply', side_effect=OSError('interrupted')):
             self.assertEqual(dream.run_once(force=True)['status'], 'apply_failed')
         mid = next(m['memory_id'] for m in native.events.events().values() if m['title'] == 'Paper')
         self.assertTrue(native.panel_delete(mid)[0])
@@ -1171,7 +1648,7 @@ class Phase4M3DreamTests(unittest.TestCase):
 
         cons = self.dream(memory, profile, model, now_fn=budget.clock)
         cons.update_settings({'enabled': True, 'min_new_items': 1})
-        out = self.completed(cons)
+        self.completed(cons)
         items = profile.read()['relationship']['items']
         self.assertEqual({row['text'] for row in items if row['status'] != 'outdated'},
                          {protected, b, new, revised, merged})
@@ -1218,7 +1695,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             native.sidecar.link(new_id, old_id)
 
             cons = self.dream(memory, profile, lambda *a, **kw: ('{}', 0, 0, 0, 'stop'), now_fn=lambda: '2026-12-09T23:30:00+08:00')
-            memories = cons._read_db_memories()
+            memories = cons.evidence.memories()
             by_id = {m['id']: m for m in memories}
             self.assertIn(old_id, by_id[new_id]['links'])
             self.assertIn(new_id, by_id[old_id]['links'])
@@ -1276,14 +1753,14 @@ class Phase4M3DreamTests(unittest.TestCase):
             db.execute("INSERT INTO sources(memory_id,ord,kind,ref) VALUES('trip',0,'chat','dock')")
 
         memory.brain_authority.write_event_rows(seed)
-        cards = dream._read_db_memories('trip')
-        dream._source_chats(cards)
+        cards = dream.evidence.memories('trip')
+        dream.evidence.source_chats(cards)
         self.assertEqual(cards[0]['chat_refs'], ['chat:dock'])
         store.update_record(path, 0, {'edited_at': '2026-12-04T11:00:00Z'})
-        self.assertFalse(dream._evidence_current({'trip': cards[0]}, ['chat:dock']))
+        self.assertFalse(dream.evidence._evidence_current({'trip': cards[0]}, ['chat:dock']))
         store.update_record(path, 0, {'content': 'New dock.'})
-        cards = dream._read_db_memories('trip')
-        dream._source_chats(cards)
+        cards = dream.evidence.memories('trip')
+        dream.evidence.source_chats(cards)
         self.assertFalse(cards[0]['chat_refs'])
 
     def test_read_dream_memories_list_ids_does_not_lose_evidence_over_2000_sources(self):

@@ -470,7 +470,6 @@ export function ChatWorkspace({
         onChangeChatWallpaper={onChangeChatWallpaper}
         showTranslation={translation}
         onToggleTranslation={toggleTranslation}
-        onFootprints={() => onNavigate("footprints")}
         phonePush={phonePush}
         onPhonePush={onPhonePush}
       />

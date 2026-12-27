@@ -3,8 +3,17 @@ from collections import Counter
 
 from veil.brain.content_safety import safe_tool_activity_detail
 from veil.core.agent_types import UserError
+from veil.core.facts import queued_delivery
 from veil.tools.tool_facts import tool_call_groups, tool_call_outcome
 from veil.tools.recorded_tools import recorded_tool_name, recorded_target
+
+
+def _current_deliveries(chat, snapshot):
+    rows, counts = snapshot
+    if not any(row.get('queued_ids') for row in rows):
+        return snapshot
+    resolve = queued_delivery(chat.store, chat.cfg)
+    return [resolve(row.get('autonomy_run_id'), row) for row in rows], counts
 
 
 def tool_activity_snapshot(hub, limit=240):
@@ -23,7 +32,7 @@ def tool_activity_snapshot(hub, limit=240):
     key = (chat.store.root, name, stat.st_ino, stat.st_size, stat.st_mtime_ns, limit, active_request, active_subagents)
     cached = getattr(hub, '_tool_activity_cache', None)
     if cached and cached[0] == key:
-        return cached[1]
+        return _current_deliveries(chat, cached[1])
     try:
         rows = chat.store.read_tail(name, 6000)
     except (OSError, UserError, ValueError):
@@ -42,7 +51,7 @@ def tool_activity_snapshot(hub, limit=240):
             row = call[-1]
         item = {'call_id': call_id, 'request_id': request_id, 'started_at': call[0].get('time')}
         projected.append(item)
-        item.update({key: row[key] for key in ('path', 'state', 'result_state') if key in row})
+        item.update({key: row[key] for key in ('path', 'state', 'result_state', 'queued_ids') if key in row})
         item['tool'] = recorded_tool_name(row)
         if not orphaned:
             counts[item['tool']] += 1
@@ -87,7 +96,7 @@ def tool_activity_snapshot(hub, limit=240):
             for event in item['screen_pop_events'] if event.get('time'))
     result = projected[-limit:], counts
     hub._tool_activity_cache = (key, result)
-    return result
+    return _current_deliveries(chat, result)
 
 def live_context(hub, tool_snapshot, limit=10):
     """The newest context-log rows with their tool calls."""

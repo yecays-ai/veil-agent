@@ -6,7 +6,7 @@ from veil.core.facts import tool_failed, tool_state
 
 
 def finish_turn(record, turn, answer, cfg, activity, *, interrupted, budget_exhausted):
-    record.pop('waiting_for_delivery', None)
+    record.pop('awaiting_delivery', None)
     record.pop('program_stop_reason', None)
     if turn is not None:
         record['tools'].extend(dict(item) for item in turn.tool_summaries)
@@ -30,23 +30,12 @@ def finish_turn(record, turn, answer, cfg, activity, *, interrupted, budget_exha
             record.update(result='搁置', result_reason=f'达到每次 {limit} 个工具步骤的硬上限。')
         elif not activity.enabled():
             record.update(result='被打断', result_reason='自主活动已暂停。')
-        elif any(i.get('queued_call_id') for i in record['tools']):
-            record.update(result='搁置', result_reason='消息已排队，尚未确认送达。', waiting_for_delivery=True)
+        elif any(i.get('queued_ids') for i in record['tools']):
+            record.update(result='搁置', result_reason='消息已排队，尚未确认送达。', awaiting_delivery=True)
         else:
             record.update(result='完成' if any(i.get('state') == '成功' for i in record['tools']) else '搁置',
                           result_reason=f'按 {cfg.name} 本次决定结束。')
     finish_result(record, turn.tool_stop_reason if turn is not None else '', budget_exhausted)
-
-
-def finish_delivery(record, state):
-    if any(t.get('queued_call_id') for t in record['tools']):
-        return
-    if record.pop('waiting_for_delivery', False) and not record.get('program_stop_reason'):
-        if state == '成功':
-            record.update(result='完成', result_reason='排队的消息已送达。')
-        elif state == '已停止':
-            record.update(result='被打断', result_reason='排队的消息已取消。')
-    finish_result(record, '', False)
 
 
 def finish_result(record, stop, budget_exhausted):

@@ -461,6 +461,11 @@ class Budget:
         return reserve, request_id in ledger.settles
 
     @synchronized
+    def reservation_period(self, request_id):
+        row, _ = self._lookup_reservation(request_id)
+        return row['period']
+
+    @synchronized
     def matching_hold(self, request_id, cfg=None):
         if request_id:
             row, settled = self._lookup_reservation(request_id)
@@ -623,18 +628,12 @@ class Budget:
         return count
 
     @synchronized
-    def settled_amount(self, request_id):
+    def settlement(self, request_id):
         self.require_verified()
         row = self._read_cost_totals().settles.get(request_id)
         if row is None:
             raise UserError('费用尚未结算，无法核对本次费用。')
-        return Decimal(row['amount'])
-
-    @synchronized
-    def confirmed_not_sent(self, request_id):
-        self.require_verified()
-        settled = self._read_cost_totals().settles.get(request_id, {})
-        return settled.get('accounting') in NOT_SENT_ACCOUNTINGS
+        return Decimal(row['amount']), row.get('accounting') not in NOT_SENT_ACCOUNTINGS
 
     @synchronized
     def recover_interrupted(self, *, matches=lambda _: True):

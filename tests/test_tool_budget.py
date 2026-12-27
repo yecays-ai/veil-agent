@@ -125,7 +125,7 @@ tool_groups = [{groups}]
             schema('mcp__nowhere__walk'), schema('mcp__weather__today')]
         self.chat.mcp_services.has_stateful_services.return_value = False
 
-    def test_footprints_only_reads_reported_activity_after_expansion(self):
+    def test_check_phone_only_reads_reported_activity_after_expansion(self):
         from veil.chat.tool_dispatch import _execute_tool_call
         from veil.phone_activity import activity
         directory = self.chat.store.root / self.cfg.id
@@ -137,18 +137,20 @@ tool_groups = [{groups}]
             request = SimpleNamespace(id=name, function=SimpleNamespace(name=name, arguments=json.dumps(args)))
             return _execute_tool_call(self.chat, request, 'probe', name, False, offered=offered)
 
-        self.assertNotIn('footprints', self.names())
-        self.assertIn('footprints', call('expand_capability', groups=['self']).result)
-        result = call('footprints', app='相册')
+        self.assertNotIn('check_phone', self.names())
+        self.assertIn('check_phone', call('expand_capability', groups=['self']).result)
+        result = call('check_phone', app='相册')
         self.assertEqual(result.state, '成功')
-        self.assertIn('打开 相册（未收到离开记录）', result.result)
-        self.assertNotIn('电量', result.result)
+        self.assertIn('打开 相册（🔋 50% · 未收到离开记录）', result.result)
+        self.assertNotIn('开始充电', result.result)
         self.assertNotIn(key, result.result)
-        self.assertEqual(call('footprints', limit=0).state, '被拒绝')
+        self.assertEqual(call('check_phone', limit=0).state, '被拒绝')
         activity(directory, 'report', device='demo', key=key, report='离开 相册')
-        self.assertIn('打开到离开间隔', call('footprints', limit=1).result)
+        closed = call('check_phone', limit=1).result
+        self.assertIn('打开到离开间隔', closed)
+        self.assertIn('🔋 50%', closed)
         activity(directory, 'disable', device='demo')
-        self.assertEqual(call('footprints').state, '被拒绝')
+        self.assertEqual(call('check_phone').state, '被拒绝')
 
     def test_phone_tool_reaches_model_without_logging_activity(self):
         from tests.test_subagents import _call, _text_msg, _tool_msg
@@ -161,13 +163,14 @@ tool_groups = [{groups}]
         def model(messages, **kwargs):
             tools = {item['function']['name']: item['function'] for item in kwargs['tools']}
             if self.chat.model.call_count == 1:
-                self.assertIn('样例相册', str(messages))
-                self.assertIn('31.222200', str(messages))
-                self.assertIn('footprints', str(tools['expand_capability']))
+                self.assertNotIn('样例相册', str(messages))
+                self.assertNotIn('31.222200', str(messages))
+                self.assertIn('check_phone', str(tools['expand_capability']))
                 reply = _tool_msg([_call('expand_capability', {'groups':['self']}, 'expand')])
             elif self.chat.model.call_count == 2:
-                self.assertIn('footprints', tools)
-                reply = _tool_msg([_call('footprints', {}, 'read')])
+                self.assertIn('check_phone', tools)
+                self.assertNotIn('31.222200', str(messages))
+                reply = _tool_msg([_call('check_phone', {}, 'read')])
             else:
                 receipt = next(m['content'] for m in messages if m.get('tool_call_id') == 'read')
                 self.assertIn('31.222200', receipt)

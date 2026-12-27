@@ -1438,7 +1438,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                 self.assertFalse(any(m.get('role') == 'tool' for m in req['messages']))
                 self.assertTrue(any(t['function']['name'] == 'bubble_up' for t in req['tools']))
                 return httpx.Response(200, json=_completion_json(req['model'], tool_calls=[
-                    _tool_call('resume-send', 'bubble_up', {'text': 'A real resumed bubble.'})
+                    _tool_call('resume-send', 'bubble_up', {'text': 'A real resumed bubble.\nSecond line.'})
                 ]))
             self.assertTrue(any(m.get('role') == 'tool' and 'queued' in str(m.get('content')) for m in req['messages']))
             return _fixture_reply(req['model'], 'Finished the wake.')
@@ -1475,6 +1475,8 @@ class G202ModelRoutingTests(unittest.TestCase):
         reopened_hub.input_coordinator.set_composing(True)
         resume_claimed(restarted, due, reopened_hub.output, runner=reopened)
         self.assertFalse(reopened_hub.autonomy_busy)
+        from veil.server.activity_view import tool_activity_snapshot
+        self.assertEqual(tool_activity_snapshot(reopened_hub)[0][-1]['state'], '已暂缓')
         self.assertEqual(reopened.rows[0]['result'], '搁置')
         self.assertEqual(reopened.rows[0]['tools'][0]['state'], '已暂缓')
         reopened_hub._flush_autonomy_messages()
@@ -1493,10 +1495,15 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(found[0]['autonomy_run_id'], waiting['autonomy_run_id'])
         history, = store.read('test/autonomy.jsonl')
         self.assertEqual(history, reopened.rows[0])
-        self.assertEqual(history['result'], '完成')
         self.assertEqual(history['cost_cny'], task['cost_cny'])
-        self.assertEqual([(t['tool'], t['state']) for t in history['tools']], [('bubble_up', '成功')])
-        self.assertEqual(store.read('test/tools.jsonl')[-1]['state'], '成功')
+        queued = history['tools'][0]['queued_ids']
+        sent = [r for r in store.read('test/chat.jsonl') if r.get('autonomy_run_id') == waiting['autonomy_run_id']]
+        self.assertEqual(queued, [r['message_id'] for r in sent])
+        self.assertEqual([r['content'] for r in sent], ['A real resumed bubble.', 'Second line.'])
+        self.assertEqual(tool_activity_snapshot(reopened_hub)[0][-1]['state'], '成功')
+        activity_row = reopened.status()['last_activity']
+        self.assertEqual(activity_row['result'], '完成')
+        self.assertEqual([(t['tool'], t['state']) for t in activity_row['tools']], [('bubble_up', '成功')])
         self.assertTrue(any(event.get('kind') == 'assistant' and event.get('text') == 'A real resumed bubble.' for event in reopened_hub.events))
         self.assertEqual(restarted.turn.actual_model['model'], 'fake-backup')
         self.assertIsNone(restarted.bg)

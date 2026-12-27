@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { MobileActivityTimeline } from "./MobileActivityTimeline";
-import { ChevronLeft, Footprints, RefreshCw, Square, Terminal } from "lucide-react";
+import { ChevronLeft, RefreshCw, Square, Terminal } from "lucide-react";
 import { api, messageStamp } from "../liveChat";
 import { parse as parseNowhere } from "./nowhereActivity.js";
 import { PendingApprovalCards, type Approval } from "./PendingApprovals";
@@ -77,7 +77,6 @@ interface Props {
   onRefreshApprovals: () => void;
   onDecideApproval: (id: string, decision: "approved" | "denied") => Promise<void>;
   onBackMobile?: () => void;
-  onFootprints?: () => void;
 }
 
 const when = (s?: string | null) => formatShortTime(s || undefined, true);
@@ -173,7 +172,6 @@ export function AutonomousActivityView({
   onRefreshApprovals,
   onDecideApproval,
   onBackMobile,
-  onFootprints,
 }: Props) {
   const [filter, setFilter] = useState("all");
   const [selected, setSelected] = useState<string | null>(null);
@@ -549,10 +547,6 @@ export function AutonomousActivityView({
           </h1>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          {compact && onFootprints && <button type="button" aria-label="Footprints" onClick={onFootprints}
-            className="veil-press w-8 h-8 inline-flex items-center justify-center" style={{color:"var(--veil-accent)"}}>
-            <Footprints size={18} />
-          </button>}
           {compact && (
             <div className="inline-flex items-center p-0.5 rounded-full" style={{ backgroundColor: "var(--veil-surface-muted)", border: "1px solid var(--veil-hairline)" }}>
               {([["timeline", "时间线"], ["terminal", "终端"]] as const).map(([id, label]) => (

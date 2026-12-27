@@ -258,6 +258,8 @@ def autonomy_tool_refs(row):
     refs = {}
     if isinstance(row.get('lab_outputs'), list):
         refs['lab_outputs'] = [p for p in row['lab_outputs'] if isinstance(p, str)]
+    if isinstance(row.get('queued_ids'), list):
+        refs['queued_ids'] = row['queued_ids']
     if isinstance(row.get('lab_removed'), str):
         refs['lab_removed'] = row['lab_removed']
     canonical = row.get('canonical_tool')
@@ -281,9 +283,7 @@ def short_activity_text(value, limit=180):
 
 
 def tool_failed(item):
-    if item.get('queued_call_id'):
-        return False
-    return item.get('state') not in ('成功', '已降级', '已停止') or item.get('result_state') == '结果过长'
+    return item.get('state') not in ('成功', '已降级', '已停止', '已暂缓') or item.get('result_state') == '结果过长'
 
 
 def tool_state(item):
@@ -291,6 +291,72 @@ def tool_state(item):
     if delivery == '结果过长':
         return item['state'] + '；结果过长，未提供给模型'
     return item['state'] + ('；已截断' if delivery == '已截断' else '')
+
+
+def activity_note(row):
+    """Current wakes separate the model's note from the program's status message."""
+    if 'note' in row:
+        return str(row.get('note') or '').strip()
+    if row.get('result') in ('失败', '搁置', '被打断'):
+        return ''
+    return str(row.get('decision') or '').strip()
+
+
+def unconfirmed_step(tools):
+    if any(item.get('state') in UNCONFIRMED_STATES for item in tools):
+        return '先核实所有“结果未确认”的操作及已留存文件，再继续，勿重复写入。'
+    return ''
+
+
+def queued_delivery(store, cfg):
+    receipts = {(m['autonomy_run_id'], m.get('message_id')): not m.get('delivery_rejected')
+                for m in store.read_incremental(f'{cfg.id}/chat.jsonl') if m.get('autonomy_run_id')}
+
+    def resolve(run_id, item):
+        if not item.get('queued_ids'):
+            return item
+        item = dict(item)
+        ids = item.pop('queued_ids')
+        if item.get('state') != '已暂缓':
+            return item
+        sent = [receipts.get((run_id, mid)) for mid in ids]
+        if all(sent):
+            item['state'] = '成功'
+            item.pop('failure_digest', None)
+        elif any(sent):
+            item['state'] = '部分完成'
+        elif False in sent:
+            item['state'] = '被拒绝'
+        if item['state'] != '已暂缓':
+            item.pop('detail', None)
+        return item
+
+    return resolve
+
+
+def activity_deliveries(store, cfg, rows):
+    """A queued bubble is confirmed only by its own persisted chat receipts."""
+    resolve = None
+    for row in rows:
+        if not isinstance(row, dict) or not any(isinstance(t, dict) and t.get('queued_ids') for t in row.get('tools') or ()):
+            yield row
+            continue
+        if resolve is None:
+            resolve = queued_delivery(store, cfg)
+        tools = [resolve(row['started_at'], t) for t in row['tools']]
+        row = dict(row, tools=tools)
+        awaiting = row.pop('awaiting_delivery', False)
+        confirmed = any(t['state'] in ('成功', '部分完成') for t in tools)
+        if row['result'] == '失败' and confirmed:
+            row['result'] = '部分完成'
+        elif awaiting and row['result'] == '搁置':
+            if any(t['state'] in ('已暂缓', '部分完成') and t.get('tool') == 'bubble_up' for t in tools):
+                row.update(result='部分完成' if confirmed else '搁置', result_reason='此前的排队消息尚未确认送达。')
+            elif any(t['state'] == '被拒绝' and t.get('tool') == 'bubble_up' for t in tools):
+                row.update(result='部分完成' if confirmed else '失败', result_reason='排队消息被拒收。')
+            else:
+                row.update(result='完成', result_reason='排队消息已送达。')
+        yield row
 
 
 def activity_view(row):
@@ -309,8 +375,8 @@ def activity_view(row):
         row['result'] = '部分完成' if any(item.get('state') == '成功' for item in tools) else '搁置'
         row['result_reason'] = '有窗口未读取，详见工具记录。'
     row['lab_files_changed'] = list(dict.fromkeys(row.get('lab_files_changed', [])))
-    if row.get('result') in ('失败', '部分完成') and not row.get('next_step'):
-        row['next_step'] = '如有结果未确认的操作，先核实它；工具已返回成功的操作不必重读。不要重复写入。'
+    if not row.get('next_step'):
+        row['next_step'] = unconfirmed_step(tools)
     return row
 
 
@@ -328,7 +394,7 @@ def _activity_summary(row):
         raise UserError('自主活动记录时间损坏，已停止；请保留 data 文件夹。') from exc
     row = activity_view(row)
     status_labels = {'成功': 'succeeded', '被拒绝': 'rejected', '出错': 'failed', '待选择': 'waiting for your choice',
-                     '已存在': 'already exists', '结果过长': 'result too long', '已降级': 'skipped (degraded)'}
+                     '已暂缓': 'deferred', '已存在': 'already exists', '结果过长': 'result too long', '已降级': 'skipped (degraded)'}
     shown = list(row['tools'][:2]) + [i for i in row['tools'][2:] if isinstance(i, dict) and i.get('state') in UNCONFIRMED_STATES][:6]
     actions = []
     for item in shown:
@@ -344,7 +410,7 @@ def _activity_summary(row):
     summary = {
         'started_at': short_activity_text(row['started_at'], 60),
         'finished_at': short_activity_text(row.get('finished_at', ''), 60),
-        'decision': short_activity_text(row['decision'], 120),
+        'decision': short_activity_text(activity_note(row), 120),
         'reason': short_activity_text(row['reason'], 120),
         'tool_actions': actions,
         'lab_outputs': [short_activity_text(item, 60) for item in row['lab_files_changed'][:2]],
@@ -362,7 +428,7 @@ def activity_history(store, cfg, count=3):
     if not rows:
         return 'No autonomous activity is recorded yet.'
     lines = []
-    for row in reversed(rows[-count:]):
+    for row in activity_deliveries(store, cfg, reversed(rows[-count:])):
         try:
             lines.append(json.dumps(_activity_summary(row), ensure_ascii=False, separators=(',', ':')))
         except UserError:

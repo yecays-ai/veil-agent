@@ -3,17 +3,18 @@ import json
 from datetime import timedelta
 
 from veil import prompts
-from veil.brain.consolidation_state import _sha
 from veil.brain.content_safety import contains_secret, safe_tool_activity_detail
 from veil.brain.learned_evidence import chat_unchanged_since
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.primitives import (
-    FAILURE_LEDGER, REVIEW_ARCHIVE_PREFIX, REVIEW_LEDGER, aware_record_time, legacy_failure_ref, sha256_hex,
+    FAILURE_LEDGER, REVIEW_ARCHIVE_PREFIX, REVIEW_LEDGER, aware_record_time, json_fingerprint, legacy_failure_ref, sha256_hex, short_text,
 )
-from veil.core.agent_types import UserError, character_can_read_chat, character_chat_text, message_id_for
+from veil.core.agent_types import UserError, character_chat_text, is_shared_chat_message, message_id_for
+from veil.core.facts import activity_deliveries, activity_note
 from veil.life.life_state import local_time_label
 from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 
+PENDING_DIGEST = 'experience-pending.json'
 MAX_ITEMS = 5
 MAX_CONTEXT_BYTES = 18000
 RECENT_AUTONOMY_LIMIT = 3
@@ -30,8 +31,8 @@ _GLANCE_ERROR_NOTES = (
 
 
 def readable_chat_text(row, mid):
-    if (row.get('role') in ('user', 'assistant') and character_can_read_chat(row)
-            and not (row.get('recalled') or row.get('virtual_card') or row.get('virtual_card_event'))):
+    if (is_shared_chat_message(row) and row.get('role') in ('user', 'assistant')
+            and not (row.get('virtual_card') or row.get('virtual_card_event'))):
         return character_chat_text(row.get('content'), mid)
 
 
@@ -58,7 +59,7 @@ def visible_chat(rows, start=0, *, ids=None):
 
 
 def chat_source_version(versions, ids):
-    return _sha([versions.get(mid) for mid in ids])[:16]
+    return json_fingerprint([versions.get(mid) for mid in ids])[:16]
 
 
 def _verified_versions(visible, ids, versions, saved_at):
@@ -111,11 +112,6 @@ def chat_source_guard(memory, versions, *, message_ids=(), saved_at=None):
         return True
 
     return current
-
-
-def _short(value, limit=240):
-    text = ' '.join(str(value or '').split())
-    return text if len(text) <= limit else text[:limit - 1] + '…'
 
 
 def _current_items(store, cfg, *, tolerant=False):
@@ -222,7 +218,7 @@ def _recent_autonomy_entries(store, cfg, *, now_stamp=None, limit=RECENT_AUTONOM
     ref = aware_record_time(now_stamp) if now_stamp else None
     cutoff = (ref - timedelta(hours=RECENT_AUTONOMY_HOURS)) if ref is not None else None
     picked = []
-    for row in reversed(rows[-12:]):
+    for row in activity_deliveries(store, cfg, reversed(rows[-12:])):
         if not isinstance(row, dict) or (when := aware_record_time(started := row.get('started_at'))) is None:
             continue
         if ref is not None and (fin := aware_record_time(row.get('finished_at') or row.get('time'))) is not None and fin > ref:
@@ -235,11 +231,11 @@ def _recent_autonomy_entries(store, cfg, *, now_stamp=None, limit=RECENT_AUTONOM
             if not (label := f'{tname}({target})' if target and target != tname else tname):
                 continue
             if state == '成功':
-                ok.append(_short(label, 80))
+                ok.append(short_text(label, 80))
             elif state in ('出错', '被拒绝', '结果未确认'):
-                bad.append(f'{_short(label, 60)} [{state}]')
+                bad.append(f'{short_text(label, 60)} [{state}]')
         saved = [str(p)[:80] for p in (row.get('lab_files_changed') or ()) if isinstance(p, str) and p.strip()]
-        note = _short(row.get('note') or row.get('decision') or '', 220)
+        note = short_text(activity_note(row), 220)
         picked.append({
             'id': 'autonomy:' + str(started), 'kind': 'autonomy', 'time': str(started),
             'when': local_time_label(started, now_stamp),
@@ -247,10 +243,10 @@ def _recent_autonomy_entries(store, cfg, *, now_stamp=None, limit=RECENT_AUTONOM
             **({'confirmed_actions': ok[:4]} if ok else {}),
             **({'failed_or_unconfirmed': bad[:3]} if bad else {}),
             **({'saved_files': saved[:3]} if saved else {}),
-            **({'thought_then': note} if note and note not in ('本次没有采取行动。', '安静休息。') else {}),
-            **({'unsent_thought': _short(row['deferred_thought'], 240)}
+            **({'thought_then': note} if note else {}),
+            **({'unsent_thought': short_text(row['deferred_thought'], 240)}
                if isinstance(row.get('deferred_thought'), str) and row['deferred_thought'].strip() else {}),
-            **({'stop_reason': _short(row['result_reason'], 160)}
+            **({'stop_reason': short_text(row['result_reason'], 160)}
                if row.get('result') in ('失败', '部分完成', '被打断') and row.get('result_reason') else {}),
         })
         if len(picked) >= limit:
@@ -310,7 +306,11 @@ def recent_experience_context(store, cfg, *, now_stamp=None, for_autonomy=False)
             + json.dumps(combined, ensure_ascii=False, separators=(',', ':'))) if combined else None
 
 
-def erase_experience_drafts(store, role, memory_id):
+def experience_entry_key(source_key, index):
+    return f'{source_key}:entry:{index}' if source_key else ''
+
+
+def erase_experience_drafts(store, role, memory_id, db):
     """Scrub live/legacy ledgers for an erased memory while leaving unrelated drafts intact."""
     from veil.paths import atomic_write_bytes
 
@@ -318,6 +318,19 @@ def erase_experience_drafts(store, role, memory_id):
     ledger, failures = base / REVIEW_LEDGER, base / FAILURE_LEDGER
     with store.mutex:
         records, writes = {}, {}
+        pending = base / PENDING_DIGEST
+        if pending.is_file():
+            from veil.brain.storage import brain_events
+
+            # SQLite can commit a stage before its memory ID reaches the experience ledger.
+            keys = {s.get('source_key') for e in brain_events.read_rows(db, 'events', memory_id=memory_id)
+                    for s in brain_events.read_rows(db, 'event-stages', e['event_id'])}
+            saved = json.loads(pending.read_bytes())
+            kept = [d for d in saved['decisions'] if d.get('id') != memory_id and d.get('continues') != memory_id
+                    and (d['kind'] != 'entry' or experience_entry_key(d['source_key'], d['entry_index']) not in keys)]
+            if len(kept) != len(saved['decisions']):
+                writes[pending] = json.dumps(dict(saved, decisions=kept), ensure_ascii=False).encode()
+
         for path in (failures, *base.glob(f'archive/{REVIEW_ARCHIVE_PREFIX}*/{REVIEW_LEDGER}'), ledger):
             if path.is_file():
                 rows = records[path] = []
