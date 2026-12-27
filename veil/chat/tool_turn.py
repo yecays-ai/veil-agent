@@ -780,7 +780,9 @@ class ToolTurn:
         side_effect = bool(classified if classified is not None else cp_name in SIDE_EFFECT_TOOLS)
         replay_se = replay_has_side_effect(cp_name, classified)
         target = self.long_tasks.checkpoint_target(cp_name, args, cp_name if cp_name in INDIVIDUAL_RECEIPT else summary)
-        hashes = receipt_hashes(cp_name, args, workspace=self.workspace, tools=self.cfg.tools)
+        hashes = receipt_hashes(cp_name, args, workspace=self.workspace)
+        if cp_name == 'bubble_up' and isinstance(args, dict):
+            hashes['effect_hash'] = stable_hash(chat_delivery.bubble_effect(args, self.cfg.tools))
         replay_block = overflow if refused else self.replay_guard(
             call.function.name, args, cp_name, replay_se, target, hashes=hashes)
         if isinstance(replay_block, _ToolExecution):

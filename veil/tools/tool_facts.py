@@ -7,7 +7,6 @@ import re
 from veil.brain.content_safety import resource_location, safe_tool_activity_detail
 from veil.core.agent_types import UserError, _ToolExecution, timeline_time
 from veil.autonomy.long_tasks import LongTaskStore
-from veil.chat.delivery import bubble_effect
 from veil.chat.stickers import sticker_write_requested
 from veil.core.facts import UNCONFIRMED_STATES, autonomy_tool_refs, queued_delivery, stable_hash, tool_arguments_hash
 from veil.paths import path_key
@@ -309,20 +308,19 @@ def _blocks_replay(row, orphaned, *, recovering):
     return status == 'succeeded' or state in ('成功', '已停止') or bool(row.get('queued_ids'))
 
 
-def receipt_hashes(name, args, *, workspace=None, tools=None):
+def receipt_hashes(name, args, *, workspace=None):
     """Preserve the supplied arguments for verification, match retries by what would run."""
     hashes = {'arguments_hash': stable_hash(args)}
     if not isinstance(args, dict):
         return hashes
-    body = args.copy()
-    if name == 'bubble_up':
-        body = bubble_effect(args, tools)
-    elif name == 'generate_image':
+    if name == 'generate_image':
+        body = args.copy()
         if isinstance(body.get('prompt'), str):
             body['prompt'] = body['prompt'].strip()
         if body.get('include_self_reference') is False:
             del body['include_self_reference']
     elif workspace and name in ('scribble', 'shove_it'):
+        body = args.copy()
         for key in ('path', 'source', 'destination'):
             if key not in body:
                 continue
