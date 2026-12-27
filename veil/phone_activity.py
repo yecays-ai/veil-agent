@@ -34,6 +34,8 @@ def _parse(line, now, yesterday):
             raise ValueError
     kind, _, value = line.strip().partition(' ')
     value = value.strip()
+    if kind == '离开' and not value:
+        value = '前台'
     if kind in _NAMES:
         if not value or len(value) > 48 or not value.isprintable() or '|' in value:
             raise ValueError
@@ -86,14 +88,35 @@ def _duration(seconds):
 
 
 def _sessions(events):
-    """Match by app before filtering. An exit can arrive after the next launch."""
+    """Keep named exits exact. A foreground-exit trigger carries no source app."""
     starts, exits = {}, {}
-    for index, (_, kind, value) in enumerate(events):
+    current = previous = None
+    for index, (stamp, kind, value) in enumerate(events):
         if kind == '打开':
+            previous, current = current, index
             starts[value] = index
-        elif kind == '离开' and value in starts:
-            exits[index] = starts.pop(value)
+        elif kind == '离开':
+            if value == '前台':
+                if current is None:
+                    continue
+                # iOS may deliver the next launch just before the exit from the old app.
+                late = previous is not None and stamp - events[current][0] <= 1
+                start = previous if late else current
+                if starts.get(events[start][2]) == start:
+                    starts.pop(events[start][2])
+            else:
+                start = starts.pop(value, None)
+            if start is not None:
+                exits[index] = start
+                if start == current:
+                    current = None
+                previous = None
     return starts, exits
+
+
+def _interval(events, start, stamp, inferred):
+    label = '按前台切换估算' if inferred else '打开到离开间隔'
+    return f'{label} {_duration(stamp - events[start][0])}'
 
 
 def _timeline(events, midnight, *, yesterday=False, app=None):
@@ -101,6 +124,9 @@ def _timeline(events, midnight, *, yesterday=False, app=None):
     rows = {}
     last_app = next((i for i in reversed(range(len(events))) if events[i][1] in _APPS), None)
     for index, (stamp, kind, value) in enumerate(events):
+        inferred = index in exits and value == '前台'
+        if inferred:
+            value = events[exits[index]][2]
         if app and (kind not in _APPS or value != app):
             continue
         if index in exits:
@@ -111,7 +137,7 @@ def _timeline(events, midnight, *, yesterday=False, app=None):
             if (stamp < midnight) == yesterday:
                 prefix = '昨日 ' if opened < midnight <= stamp else ''
                 rows[index] = dict(title=value, time=f'{prefix}{_clock(opened)}–{_clock(stamp)}',
-                                   detail=f'打开到离开间隔 {_duration(stamp - opened)}', kind='打开 → 离开')
+                                   detail=_interval(events, start, stamp, inferred), kind='打开 → 离开')
             elif yesterday and opened < midnight:
                 rows[start]['detail'] = f'次日 {_clock(stamp)} 离开'
             continue
@@ -182,8 +208,9 @@ def phone_events(directory, after=0):
                 continue
             value += '（昨日打开，未收到离开记录）'
         if index in exits:
-            opened = events[exits[index]][0]
-            value += f'（打开到离开间隔 {_duration(stamp - opened)}）'
+            start = exits[index]
+            detail = _interval(events, start, stamp, value == '前台')
+            value = f'{events[start][2]}（{detail}）'
         notices.append({'time': datetime.fromtimestamp(stamp).astimezone().isoformat(),
                         'text': f'{kind} {value}'.strip()})
     return notices

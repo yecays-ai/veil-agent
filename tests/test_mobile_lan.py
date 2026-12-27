@@ -192,6 +192,23 @@ class MobileLanTest(TestCase):
                 self.assertFalse(footprint_notices(chat))
                 self.assertNotIn('地图', str(events()))
 
+    def test_foreground_exit_before_and_after_a_new_launch(self):
+        from veil.phone_activity import activity
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            key = activity(root, 'pair', device='fixture')['key']
+            now = datetime.now().astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
+            with patch('veil.phone_activity.time', **{'time.return_value':now.timestamp()}):
+                events = [(60, '打开 相册'), (40, '打开 地图'), (39.99, '离开 前台'),
+                          (20, '离开 前台'), (19.99, '打开 邮件'), (6, '离开 前台'), (1, '离开 前台')]
+                report = '\n'.join(f'{(now-timedelta(seconds=sec)).isoformat()}|{item}' for sec, item in events)
+                activity(root, 'report', device='fixture', key=key, report=report)
+                exits = [r['text'] for r in phone_events(root) if r['text'].startswith('离开')]
+                self.assertEqual(exits, ['离开 相册（按前台切换估算 20 秒）', '离开 地图（按前台切换估算 20 秒）',
+                                         '离开 邮件（按前台切换估算 13 秒）', '离开 前台'])
+                self.assertIn('按前台切换估算 20 秒', query_history(root, {'app':'地图'})[0])
+
     def test_phone_days_switches_backfill_and_recovery(self):
         now = datetime(2026, 12, 27, 12)
         admin, report = '/api/mobile/activity', '/api/mobile/report'
