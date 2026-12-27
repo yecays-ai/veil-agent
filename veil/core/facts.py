@@ -1,4 +1,5 @@
 """Leaf helpers shared by brain, chat, tools and autonomy: request size, usage parsing, stable hashes, activity summaries."""
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 import hashlib
@@ -399,6 +400,28 @@ def _activity_summary(row):
     if isinstance(row.get('deferred_thought'), str) and row['deferred_thought'].strip():
         summary['deferred_thought'] = short_activity_text(row['deferred_thought'], 240)
     return summary
+
+
+def daily_activity_stats(rows, day=None):
+    day = day or datetime.now().date()
+    count = Counter()
+    runs = 0
+    for row in rows:
+        try:
+            date = datetime.fromisoformat(row['started_at']).astimezone().date()
+        except (KeyError, TypeError, ValueError):
+            continue
+        if date != day:
+            continue
+        runs += 1
+        tools = row.get('tools')
+        if isinstance(tools, list):
+            count.update(name for item in tools if isinstance(item, dict) and (name := recorded_tool_name(item)))
+    ranked = sorted(count.items(), key=lambda item: (-item[1], item[0]))
+    def entry(item):
+        return {'name': item[0], 'count': item[1]} if item else None
+    return {'runs': runs, 'calls': sum(count.values()), 'most': entry(ranked[0] if ranked else None),
+            'least': entry(min(ranked, key=lambda item: (item[1], item[0])) if ranked else None)}
 
 
 def activity_history(store, cfg, count=3):

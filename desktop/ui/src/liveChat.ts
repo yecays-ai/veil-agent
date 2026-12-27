@@ -47,10 +47,13 @@ export type TimelineEvent = {
   );
 };
 
+export type ActivityStats = { runs: number; calls: number; most: { name: string; count: number } | null; least: { name: string; count: number } | null };
+
 export type Snapshot = {
   events: TimelineEvent[];
   started_at: number;
   footprint_revision?: string;
+  activity_stats?: ActivityStats;
   busy: boolean;
   message_action_busy?: boolean;
   supports_reply_to?: boolean;

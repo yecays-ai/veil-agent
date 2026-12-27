@@ -153,6 +153,25 @@ tool_groups = [{groups}]
         activity(directory, 'disable', device='demo')
         self.assertEqual(call('check_phone').state, '被拒绝')
 
+    def test_my_log_daily_tool_rankings(self):
+        from datetime import datetime, timedelta
+
+        from veil.chat.tool_dispatch import _execute_tool_call
+        now = datetime.now().astimezone()
+        for when, names in ((now, ['footprints', 'check_phone', 'peek_screen']),
+                            (now, ['check_phone', 'scout_icons']),
+                            (now-timedelta(days=1), ['peek_screen'] * 20)):
+            self.chat.store.append(f'{self.cfg.id}/autonomy.jsonl', {
+                'started_at': when.isoformat(), 'tools': [{'tool':name} for name in names]})
+        offered = chat_tools.tool_schemas(self.chat)
+        req = SimpleNamespace(id='stats', function=SimpleNamespace(name='my_log', arguments=json.dumps({'view':'today_stats'})))
+        result = _execute_tool_call(self.chat, req, 'probe', 'my_log', False, offered=offered)
+        self.assertEqual(result.state, '成功')
+        stats = json.loads(result.result)
+        self.assertEqual((stats['runs'], stats['calls']), (2, 5))
+        self.assertEqual(stats['most'], {'name':'check_phone', 'count':3})
+        self.assertEqual(stats['least'], {'name':'peek_screen', 'count':1})
+
     def test_phone_tool_reaches_model_without_logging_activity(self):
         from tests.test_subagents import _call, _text_msg, _tool_msg
         from veil.phone_activity import activity
@@ -210,9 +229,10 @@ tool_groups = [{groups}]
         return {item['function']['name'] for item in chat_tools.tool_schemas(self.chat)}
 
     def test_first_autonomous_request_can_search_and_read_public_pages(self):
+        from contextlib import ExitStack
+
         from tests.test_subagents import _call, _text_msg, _tool_msg
         from veil.integrations.web_tools import WebTools
-        from contextlib import ExitStack
         from veil.tools.tools_agent import FilesystemTools, open_tool_services
 
         root, store = Path(self.tmp.name), self.chat.store
