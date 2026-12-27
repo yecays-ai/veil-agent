@@ -170,7 +170,17 @@ class BookkeepingBudgetUiTest(TestCase):
                     expect(categories.get_by_text('认知巩固')).to_contain_text('日上限')
                     cons = modules.locator('form').filter(has_text='后台认知巩固')
                     revision = fixture.call('/api/budget/summary')[1]['cognitive_consolidation']['settings_revision']
-                    cons.get_by_role('spinbutton',name='间隔').fill('48')
+                    interval = cons.get_by_role('spinbutton',name='间隔')
+                    interval.fill('48')
+                    if width < 500:
+                        fixture.call('/api/brain/consolidation/settings', {'values': {'interval_hours': 36}})
+                        frame.get_by_role('button', name='刷新数据').click()
+                        expect(cons.get_by_role('button', name='保存后台认知巩固')).to_be_disabled()
+                        expect(interval).to_have_value('48')
+                        cons.get_by_text('载入最新值', exact=False).click()
+                        expect(interval).to_have_value('36')
+                        revision = fixture.call('/api/budget/summary')[1]['cognitive_consolidation']['settings_revision']
+                        interval.fill('48')
                     with page.expect_request(lambda request: request.url.endswith('/api/brain/consolidation/settings') and request.method=='POST') as sent:
                         cons.get_by_role('button',name='保存后台认知巩固').click()
                     self.assertEqual(sent.value.post_data_json['expected_revision'], revision)

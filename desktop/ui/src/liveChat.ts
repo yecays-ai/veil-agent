@@ -145,6 +145,29 @@ export async function api<T = unknown>(path: string, body?: unknown): Promise<T>
   return result.data;
 }
 
+// Keep the same request ID through navigation until the server confirms the write.
+const pendingCreates = new Map<string, {id: string; sending: boolean}>();
+
+export async function createRecord(action: "create_transfer" | "create_gift" | "life", data: Record<string, unknown>) {
+  const key = JSON.stringify([action, data]);
+  const retry = pendingCreates.get(key);
+  const entry = retry ?? { id: crypto.randomUUID().replaceAll("-", ""), sending: false };
+  if (entry.sending) return false;
+  entry.sending = true;
+  pendingCreates.set(key, entry);
+  try {
+    if (action === "life") await api("/api/life", { ...data, create_id: entry.id });
+    else await api("/api/message/action", { action, card: { ...data, client_id: entry.id } });
+    pendingCreates.delete(key);
+    return true;
+  } catch (e) {
+    entry.sending = false;
+    const status = (e as {status?: number})?.status;
+    if (!retry && status && status < 500) pendingCreates.delete(key);
+    throw e;
+  }
+}
+
 // Memory vault and message inspector read the same versioned original file.
 export async function readMemoryRaw(id: string, current: () => boolean): Promise<string | null> {
   let offset: number | null = 0, version = "", text = "";

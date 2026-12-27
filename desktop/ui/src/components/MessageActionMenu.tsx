@@ -234,16 +234,15 @@ export function MessageInspectorModal({
   peterName = "角色",
   peterAvatarUrl = null,
   onClose,
-  onSaveEdit,
 }: {
   message: ChatMessage;
   kind: MessageInspectorKind;
   peterName?: string;
   peterAvatarUrl?: string | null;
   onClose: () => void;
-  onSaveEdit?: (messageId: string, nextContent: string) => Promise<boolean>;
 }) {
-  const [draft, setDraft] = useState(message.whisper?.secret ?? message.content);
+  const [original] = useState(message);
+  const [draft, setDraft] = useState(original.whisper?.secret ?? original.content);
   const [saving, setSaving] = useState(false);
   const [detail, setDetail] = useState<any>(null);
   const [detailError, setDetailError] = useState("");
@@ -293,7 +292,7 @@ export function MessageInspectorModal({
     mood: ["偷看心情", `${peterName} 悄悄写于 ${message.timestamp}`],
     memory: ["记忆召回", "本条回复触发的记忆与上下文"],
     request: ["本次请求详情", "模型线路与上下文估算"],
-    edit: ["编辑消息", "编辑后将直接更新气泡内容"],
+    edit: ["编辑消息", detailError],
   }[kind];
 
   return (
@@ -303,7 +302,7 @@ export function MessageInspectorModal({
           {kind === "mood" && <PeterAvatar src={peterAvatarUrl} name={peterName} className="w-8 h-8 rounded-full" />}
           <div>
             <h3 className="font-editorial text-[21px] leading-tight font-medium">{meta[0]}</h3>
-            <p className="text-[11px] mt-0.5 text-ink-muted">{meta[1]}</p>
+            {meta[1] && <p className={kind === "edit" ? "text-xs text-danger" : "text-[11px] mt-0.5 text-ink-muted"}>{meta[1]}</p>}
           </div>
         </div>
         <button
@@ -337,11 +336,20 @@ export function MessageInspectorModal({
               type="button"
               disabled={saving || !draft.trim()}
               onClick={async () => {
-                if (!onSaveEdit || saving) return;
+                if (saving) return;
                 setSaving(true);
-                const content = message.whisper ? encodeWhisper(draft.trim(), message.whisper.hint, message.content) : draft.trim();
-                try { if (await onSaveEdit(message.id, content)) onClose(); }
-                finally { setSaving(false); }
+                try {
+                  const {id, content, whisper} = original;
+                  await api("/api/message/action", {
+                    action: "edit", message_id: id, previous_content: content,
+                    content: whisper ? encodeWhisper(draft.trim(), whisper.hint, content) : draft.trim(),
+                  });
+                  onClose();
+                } catch (e) {
+                  setDetailError(errorMessage(e));
+                } finally {
+                  setSaving(false);
+                }
               }}
               className="px-4 py-2 rounded-full text-[12.5px] font-medium cursor-pointer bg-accent text-accent-ink"
             >

@@ -71,7 +71,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             self.store.replace(self.switch_path, {'enabled': bool(enabled), 'daily_budget_cny': str(self._daily_cap())})
             return self.enabled()
 
-    def set_daily_budget(self, amount):
+    def set_daily_budget(self, amount, *, previous=None):
         try:
             cap = Decimal(str(amount))
         except (ArithmeticError, ValueError):
@@ -79,6 +79,8 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         if not cap.is_finite() or not 0 <= cap <= 1000:
             raise ValueError('经历整理每日上限需在 0 到 1000 元之间。')
         with self._lock:
+            if previous is not None and previous != format_cny(self._daily_cap()):
+                return None
             self.store.replace(self.switch_path, {'enabled': self.enabled(), 'daily_budget_cny': format_cny(cap)})
             self.settings['daily_budget_cny'] = cap
         return cap

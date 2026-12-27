@@ -103,16 +103,20 @@ function ModuleEditor({name, base, fields, help, endpoint, body, onRefresh}: {
   fields: Field[];
   help?: string;
   endpoint: string;
-  body: (changes: Draft) => unknown;
+  body: (changes: Draft, previous: Draft) => unknown;
   onRefresh: () => Promise<unknown>;
 }) {
-  const [draft, setDraft] = useState<Draft>({});
+  const [draft, setDraft] = useState<Record<string, {value: string | boolean; previous: string | boolean}>>({});
   const [saving, setSaving] = useState(false);
   const [note, setNote] = useState('');
-  const changes = Object.fromEntries(Object.entries(draft).filter(([k, v]) => v !== base[k]));
-  const value = (key: string) => draft[key] ?? base[key];
-  const set = (key: string, v: string | boolean) => {
-    setDraft((old) => ({ ...old, [key]: v }));
+  const edits = Object.entries(draft).filter(([key, edit]) => edit.value !== base[key]);
+  const conflict = edits.find(([key, edit]) => edit.previous !== base[key])?.[0];
+  const value = (key: string) => draft[key]?.value ?? base[key];
+  const set = (key: string, value: string | boolean) => {
+    const next = {...draft};
+    if (value === base[key]) delete next[key];
+    else next[key] = {value, previous: draft[key]?.previous ?? base[key]};
+    setDraft(next);
     setNote('');
   };
   const adjust = (f: Field, dir: number) =>
@@ -129,10 +133,11 @@ function ModuleEditor({name, base, fields, help, endpoint, body, onRefresh}: {
   };
   const save = async (e: FormEvent) => {
     e.preventDefault();
-    if (!Object.keys(changes).length) return;
+    if (!edits.length || conflict || saving) return;
+    const changes = Object.fromEntries(edits.map(([key, edit]) => [key, edit.value]));
     setSaving(true);
     try {
-      await request(endpoint, body(changes));
+      await request(endpoint, body(changes, base));
       try {
         await onRefresh();
         setDraft({});
@@ -177,10 +182,14 @@ function ModuleEditor({name, base, fields, help, endpoint, body, onRefresh}: {
       </div>
       {help && <p className="text-[10.5px] text-ledger-ink-muted leading-relaxed">{help}</p>}
       <div className="flex items-center gap-2">
-        <button type="submit" className={submitClass} disabled={saving || !Object.keys(changes).length}>
+        <button type="submit" className={submitClass} disabled={saving || !edits.length || !!conflict}>
           保存{name}
         </button>
-        <small role="status" className="text-[11px] text-ledger-ink-muted">{note}</small>
+        {conflict ? (
+          <button type="button" className="text-[11px] text-ledger-ink underline" onClick={() => set(conflict, base[conflict])}>
+            {fields.find(f => f.key === conflict)?.label || '启用状态'}已在另一端修改，载入最新值
+          </button>
+        ) : <small role="status" className="text-[11px] text-ledger-ink-muted">{note}</small>}
       </div>
     </form>
   );
@@ -189,6 +198,8 @@ const quota = (key: string, label: string, max = 1000): Field => ({ key, label, 
 const count = (key: string, label: string, max: number, unit = '次'): Field => ({ key, label, min: 1, max, step: 1, unit });
 
 type BudgetProps = { data: BudgetSummary; onRefresh: () => Promise<unknown> };
+const categoryLimits = (limits: Draft, previous_limits: Draft) => ({limits, previous_limits});
+
 function ModuleBudgets({ data, onRefresh }: BudgetProps) {
   const [modulesOpen, setModulesOpen] = useState(false);
   const {cognitive_consolidation: cons, autonomy_limits: activity, experience_memory: exp} = data;
@@ -251,7 +262,7 @@ function ModuleBudgets({ data, onRefresh }: BudgetProps) {
               `今日还可醒来 ${activity.remaining_runs} 次，下一轮工具预算约 ¥${formatCost(activity.next_run_budget_cny)}。` +
               (activity.max_tool_steps === 0 ? '按预算运行' : `最多 ${activity.max_tool_steps} 步`)}
             endpoint="/api/budget/category"
-            body={(limits) => ({ limits })}
+            body={categoryLimits}
             onRefresh={onRefresh}
           />
         )}
@@ -262,7 +273,7 @@ function ModuleBudgets({ data, onRefresh }: BudgetProps) {
             fields={[quota('glance', '日额度')]}
             help={activity ? '最多 ' + activity.glance_max_steps + ' 步' : ''}
             endpoint="/api/budget/category"
-            body={(limits) => ({ limits })}
+            body={categoryLimits}
             onRefresh={onRefresh}
           />
         )}
@@ -272,7 +283,7 @@ function ModuleBudgets({ data, onRefresh }: BudgetProps) {
             base={{ daily_budget_cny: String(exp.daily_budget_cny) }}
             fields={[quota('daily_budget_cny', '日额度')]}
             endpoint="/api/experience-memory"
-            body={(v) => v}
+            body={(changes, previous) => ({...changes, previous_daily_budget_cny: previous.daily_budget_cny})}
             onRefresh={onRefresh}
           />
         )}

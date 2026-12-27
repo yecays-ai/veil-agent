@@ -3,7 +3,7 @@ import type { ChatMessage, NavId, ReasoningEffort, StickerCatalog } from "../typ
 import type { MobilePushState } from "../mobileTransport";
 import type { DesktopAppearance } from "./VeilWallpaperLayer";
 import type { TimelineSignals, useLiveTimeline } from "../useLiveTimeline";
-import { api, changesQuote, isConversationMessage, projectEvents, decorateChatMessage, previewChatText, fetchArchive } from "../liveChat";
+import { api, createRecord, changesQuote, isConversationMessage, projectEvents, decorateChatMessage, previewChatText, fetchArchive } from "../liveChat";
 import { fetchStickerCatalog } from "../stickerCatalog";
 import { encodeFile, useChatDelivery, type useChatDraft } from "../useChatDelivery";
 import type { ModelPickerProps } from "./TopModelIsland";
@@ -105,9 +105,6 @@ export function ChatWorkspace({
 
   const tray = useRef(false);
   const locateSeq = useRef(0);
-  const stickyRequest = useRef(new Map<string, string>());
-  const cardRequests = useRef(new Map<string, string>());
-  const cardInFlight = useRef(new Set<string>());
   const client = useRef(crypto.randomUUID());
   const seq = useRef(0);
   const composing = useRef<boolean | undefined>(false);
@@ -207,32 +204,12 @@ export function ChatWorkspace({
     if (intent.type === "message") void locateMessage(intent.id);
   }, [intent?.seq]);
 
-  async function action(act: string, id: string, extra: Record<string, unknown> = {}) {
-    try {
-      await api("/api/message/action", { action: act, message_id: id, ...extra });
-      return true;
-    } catch (e) {
-      fail(e);
-      return false;
-    }
+  function failed(error: unknown) {
+    fail(error);
+    return false;
   }
-
-  async function sendCard(act: string, payload: Record<string, string>) {
-    const key = JSON.stringify([act, payload]);
-    if (cardInFlight.current.has(key)) return false;
-    const client_id = cardRequests.current.get(key) || crypto.randomUUID();
-    cardRequests.current.set(key, client_id);
-    cardInFlight.current.add(key);
-    try {
-      await api("/api/message/action", { action: act, card: { ...payload, client_id } });
-      cardRequests.current.delete(key);
-      return true;
-    } catch (e) {
-      fail(e);
-      return false;
-    } finally {
-      cardInFlight.current.delete(key);
-    }
+  function action(action: string, message_id?: string, emoji?: string) {
+    return api("/api/message/action", {action, message_id, emoji}).then(() => true, failed);
   }
 
   const replying = !!snapshot?.busy;
@@ -350,13 +327,12 @@ export function ChatWorkspace({
           }
         }}
         onQuoteMessage={(message) => { ++locateSeq.current; setQuote({ ...message, selection: Symbol(), content: previewChatText(message.content) }); setArchiveContext(null); setJumpTo(null); }}
-        onReactMessage={(id, emoji) => void action("react", id, { emoji })}
-        onEditMessage={(id, content) => action("edit", id, { content })}
+        onReactMessage={(id, emoji) => void action("react", id, emoji)}
         onDeleteMessage={(ids) => setDeleteTarget(Array.isArray(ids) ? ids : [ids])}
         onRecallMessage={(id) => void action("recall", id)}
         onRegenerateMessage={archiveContext || chatOccupied ? undefined : (id) => void action("regenerate", id)}
         onRevealWhisper={(id) => setRevealedWhispers((old) => new Set(old.has(id) ? [...old].filter((value) => value !== id) : [...old, id]))}
-        onNudgePeter={() => api("/api/message/action", { action: "pat" }).then(() => true).catch((e) => { fail(e); return false; })}
+        onNudgePeter={() => action("pat")}
         onOpenLedger={() => onNavigate("ledger")}
         onOpenFavorites={() => onNavigate("favorites")}
         onOpenJournal={() => onNavigate("journal")}
@@ -384,22 +360,11 @@ export function ChatWorkspace({
             fetchStickerCatalog({ pack, name: file.name.replace(/\.[^.]+$/, "").slice(0, 10) || "表情", data: await encodeFile(file) }, true)
           }
           onSendVoice={delivery.sendVoice}
-          onSendTransfer={(amount, note) => sendCard("create_transfer", { amount: amount.toFixed(2), note })}
-          onSendGift={(icon, content) => sendCard("create_gift", { icon, content })}
+          onSendTransfer={(amount, note) => createRecord("create_transfer", {amount: amount.toFixed(2), note}).catch(failed)}
+          onSendGift={(icon, content) => createRecord("create_gift", {icon, content}).catch(failed)}
           onSendWhisper={delivery.sendWhisper}
           onSendDecision={delivery.sendDecision}
-          onAddStickyNote={async (content) => {
-            const id = stickyRequest.current.get(content) || crypto.randomUUID().replaceAll("-", "");
-            stickyRequest.current.set(content, id);
-            try {
-              await api("/api/life", { create_id: id, kind: "sticky", content });
-              stickyRequest.current.delete(content);
-              return true;
-            } catch (e) {
-              fail(e);
-              return false;
-            }
-          }}
+          onAddStickyNote={(content) => createRecord("life", {kind: "sticky", content}).catch(failed)}
           onReplyAction={reply}
           onTrayOpenChange={(open) => {
             tray.current = open;

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, CalendarHeart, ChevronLeft, MessageSquareHeart, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { api } from "../liveChat";
+import { api, createRecord } from "../liveChat";
 import { MONTH_EN, parseDateKey } from "./CalendarMonth";
 import { LifeStampCalendar } from "./LifeStampCalendar";
 import { LifeDailySheet } from "./LifeDailySheet";
@@ -16,7 +16,6 @@ import {
   getNextMilestone,
   getPeakChatDay,
   lifeCard,
-  newCreateId,
   recordTarget,
   recurring,
   selectLifeRows,
@@ -46,7 +45,7 @@ function TicketStub({ left, right }: { left: React.ReactNode; right: React.React
   );
 }
 
-function useLifeRecords({revision = 0, targetRecordId, together, onTogetherChange}: Props) {
+function useLifeRecords({revision = 0, targetRecord, together, onTogetherChange}: Props) {
   const [data, setData] = useState<Life | null>(null);
   const { busy, error, setError, run } = useAsyncTask(true);
   const [sinceDraft, setSinceDraft] = useState("");
@@ -80,7 +79,7 @@ function useLifeRecords({revision = 0, targetRecordId, together, onTogetherChang
   }, [together?.since, overlay?.kind]);
 
   useEffect(() => {
-    if (!targetRecordId || !data) return;
+    if (!targetRecord || !data) return;
     let alive = true;
     setLocated(null);
     setLocatedError("");
@@ -94,17 +93,19 @@ function useLifeRecords({revision = 0, targetRecordId, together, onTogetherChang
       const d = parseDateKey(row.date);
       setMonth(new Date(d.year, d.monthIndex, 1));
     };
-    const visible = data.records.find((row) => row.id === targetRecordId);
+    const visible = data.records.find((row) => row.id === targetRecord.id);
     if (visible) return focus(visible);
-    api<{ found: boolean; record: Row | null }>("/api/life", { find: targetRecordId })
+    api<{ found: boolean; record: Row | null }>("/api/life", { find: targetRecord.id })
       .then((res) => { if (alive) res.found && res.record ? focus(res.record, true) : setLocatedError("这条生活记录已不存在"); })
       .catch((e) => { if (alive) setLocatedError(errorMessage(e)); });
     return () => { alive = false; };
-  }, [targetRecordId, !!data]);
+  }, [targetRecord, !!data]);
 
   async function action(payload: Record<string, unknown>) {
     return !!(await run(async () => {
-      await api("/api/life", payload);
+      if (payload.kind && !payload.id) {
+        if (!await createRecord("life", payload)) return false;
+      } else await api("/api/life", payload);
       if (located && payload.id === located.id) {
         if (payload.delete) setLocated(null);
         else {
@@ -130,7 +131,6 @@ function useLifeRecords({revision = 0, targetRecordId, together, onTogetherChang
       kind: "form",
       draft: {
         editing: row || null,
-        createId: newCreateId(),
         title: row?.title || "",
         content: row?.content || "",
         kind: row?.kind || "event",
@@ -144,8 +144,8 @@ function useLifeRecords({revision = 0, targetRecordId, together, onTogetherChang
 
   async function saveForm(e: React.FormEvent, form: RecordDraft) {
     e.preventDefault();
-    const { editing, createId, kind, title, content, date, time, repeat, remind, before } = form;
-    const idField = editing ? recordTarget(editing) : { create_id: createId };
+    const { editing, kind, title, content, date, time, repeat, remind, before } = form;
+    const idField = editing ? recordTarget(editing) : {};
     const payload =
       kind === "sticky"
         ? { ...idField, kind, content }
@@ -158,7 +158,7 @@ function useLifeRecords({revision = 0, targetRecordId, together, onTogetherChang
               remind: kind === "event" && !!time && remind,
               remind_before: kind === "event" ? before : 0,
             };
-    if (await action(payload)) setOverlay(null);
+    if (await action(payload)) setOverlay(current => current?.kind === "form" && current.draft === form ? null : current);
   }
 
   const todayKey = today();
@@ -208,7 +208,7 @@ function useNotesBoard({
   action: (payload: Record<string, unknown>) => Promise<boolean>;
   filteredNotes: Row[];
 }) {
-  const [slip, setSlip] = useState<{id: string; text: string} | null>(null);
+  const [slip, setSlip] = useState<string | null>(null);
   const [quoteIdx, setQuoteIdx] = useState(0);
   const favoriteQuotes = favoriteQuoteMessages
     .filter((m) => m.content && !m.media && (!m.kind || m.kind === "text"));
@@ -241,17 +241,17 @@ function useNotesBoard({
       )}
 
       <div className={isMobile ? "space-y-3" : "grid grid-cols-2 gap-3"}>
-        {slip ? (
+        {slip !== null ? (
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              if (!slip.text.trim() || busy) return;
-              if (await action({kind: "sticky", content: slip.text.trim(), create_id: slip.id})) setSlip(null);
+              if (!slip.trim() || busy) return;
+              if (await action({kind: "sticky", content: slip.trim()})) setSlip(value => value === slip ? null : value);
             }}
             className={`w-full ${isMobile ? "" : "col-span-2"} rounded-[20px] p-3.5 flex flex-col justify-between gap-2.5`}
             style={{ backgroundColor: "var(--veil-surface-strong)", border: "1.5px solid var(--veil-accent)" }}
           >
-            <textarea rows={2} autoFocus value={slip.text} onChange={(e) => setSlip({...slip, text: e.target.value})} placeholder="写一句钉在绒布板上的话…" className="w-full bg-transparent text-[13px] resize-none focus:outline-none" />
+            <textarea rows={2} autoFocus value={slip} onChange={(e) => setSlip(e.target.value)} placeholder="写一句钉在绒布板上的话…" className="w-full bg-transparent text-[13px] resize-none focus:outline-none" />
             <div className="flex items-center justify-end gap-2">
               <button type="button" onClick={() => setSlip(null)} className="text-[12px] px-2.5 py-1 cursor-pointer text-ink-muted">取消</button>
               <button type="submit" className="px-3.5 py-1 rounded-full text-[12px] font-medium cursor-pointer bg-accent text-accent-ink">钉上去</button>
@@ -260,7 +260,7 @@ function useNotesBoard({
         ) : (
           <button
             type="button"
-            onClick={() => setSlip({id: newCreateId(), text: ""})}
+            onClick={() => setSlip("")}
             className={`w-full ${isMobile ? "h-12" : "col-span-2 h-11"} rounded-[18px] px-4 flex items-center justify-center gap-1.5 cursor-pointer transition-colors hover:opacity-90`}
             style={{ border: "1.5px dashed var(--veil-border-strong)", backgroundColor: "var(--veil-surface)", color: "var(--veil-ink-muted)" }}
           >

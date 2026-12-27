@@ -13,14 +13,11 @@ const paletteKeys = ["shell-solid", "surface-strong", "surface-muted", "ink", "i
 function bookkeepingRequest(path: unknown, body: unknown) {
   const only = (v: unknown, keys: string[]): v is Record<string, unknown> =>
     !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).every((k) => keys.includes(k));
-  const limitKeys = ["daily_cny", "monthly_cny"];
+  const limitKeys = path === "/api/models" ? ["daily_cny", "monthly_cny"] : ["autonomy", "daily_max_runs", "glance"];
   const budget =
-    (path === "/api/models" && only(body, ["limits", "previous_limits"]) &&
+    ((path === "/api/models" || path === "/api/budget/category") && only(body, ["limits", "previous_limits"]) &&
       only(body.limits, limitKeys) && only(body.previous_limits, limitKeys)) ||
-    (path === "/api/budget/category" &&
-      only(body, ["limits"]) &&
-      only(body.limits, ["autonomy", "daily_max_runs", "glance"])) ||
-    (path === "/api/experience-memory" && only(body, ["daily_budget_cny"])) ||
+    (path === "/api/experience-memory" && only(body, ["daily_budget_cny", "previous_daily_budget_cny"])) ||
     (path === "/api/brain/consolidation/settings" &&
       only(body, ["values", "expected_revision"]) &&
       only(body.values, ["enabled", "daily_budget_cny", "interval_hours", "max_runs_per_day"]));
@@ -39,7 +36,6 @@ export function BookkeepingView({
   characterName,
   revision,
   view = "home",
-  member = "lan",
   onExit,
   phoneShell = false,
 }: {
@@ -48,7 +44,6 @@ export function BookkeepingView({
   characterName: string;
   revision: number;
   view?: "home" | "wallet" | "api_budget";
-  member?: "lan" | "peter";
   onExit?: () => void;
   phoneShell?: boolean;
 }) {
@@ -127,7 +122,7 @@ export function BookkeepingView({
     if (revision) frame.current?.contentWindow?.postMessage({ type: "bookkeepingRefresh" }, TARGET_ORIGIN);
   }, [revision]);
 
-  const params = new URLSearchParams({ view, member, ...(phoneShell ? { phone: "1" } : {}) });
+  const params = new URLSearchParams({ view, member: "lan", ...(phoneShell ? { phone: "1" } : {}) });
   return (
     <iframe
       ref={frame}

@@ -54,7 +54,9 @@ def valid_message_action(body):
     checks = {
         'react': lambda: set(body) == base | {'emoji'} and isinstance(body.get('emoji'), str) and len(body['emoji'].strip()) <= 16,
         'voice_state': lambda: set(body) == base | {'state'} and body.get('state') in ('transcript_viewed', 'played_partial', 'played_complete'),
-        'edit': lambda: set(body) == base | {'content'} and isinstance(v := body.get('content'), str) and 0 < len(v) <= 12000 and bool(v.strip()),
+        'edit': lambda: set(body) in (base | {'content'}, base | {'content', 'previous_content'})
+                and isinstance(body.get('previous_content', ''), str)
+                and isinstance(v := body['content'], str) and 0 < len(v) <= 12000 and bool(v.strip()),
         'favorite': lambda: set(body) == base | {'favorite'} and type(body.get('favorite')) is bool,
     }
     return checks[action]() if action in checks else set(body) == base
@@ -370,7 +372,7 @@ def _apply_message_action(hub, body):
             warning = (getattr(hub.chat, 'message_removed', None) or hub.publish_removed)(rows)
             return warning or ('已删除所选消息。' if len(rows) > 1 else '消息已删除。')
         if action == 'edit':
-            row = chat_interactions.edit_message(hub.chat, message_id, body['content'])
+            row = chat_interactions.edit_message(hub.chat, message_id, body['content'], body.get('previous_content'))
             hub.publish_edit(row)
             return '消息已更新。'
         if action == 'favorite':

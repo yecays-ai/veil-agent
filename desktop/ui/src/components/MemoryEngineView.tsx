@@ -297,18 +297,14 @@ export function MemoryEngineView({
   mode,
   onOpenVault,
   initialTab = "overview",
-  scope,
   reviewAllowed = true,
 }: {
   initialTab?: EngineTab;
-  scope?: "memory" | "brain";
   reviewAllowed?: boolean;
   mode: "desktop" | "mobile";
   onOpenVault?: () => void;
 }) {
-  const restricted = scope === "memory";
-  const [activeTab, setTab] = useState<EngineTab>(initialTab);
-  const tab = restricted ? "overview" : activeTab;
+  const [tab, setTab] = useState<EngineTab>(initialTab);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [health, setHealth] = useState<Health | null>(null);
   const dream = overview?.consolidation;
@@ -357,7 +353,7 @@ export function MemoryEngineView({
   const locked = busy || loading;
 
   const runDream = () => {
-    if (restricted || busy) return;
+    if (busy) return;
     setNotice("");
     void run(async () => {
       const result = await api<{ status: string; reason?: string }>("/api/brain/consolidation/run", { force: false })
@@ -371,14 +367,14 @@ export function MemoryEngineView({
     });
   };
   const layerToggle = (layer: Layer) => {
-    if (restricted || busy || layer.protected || !layer.toggle_key) return;
+    if (busy || layer.protected || !layer.toggle_key) return;
     void run(async () => {
       await api("/api/brain/layer-toggle", { layer_id: layer.id, enabled: !layer.enabled });
       reload();
     });
   };
   const healthScan = (range = false) => {
-    if (restricted || locked) return;
+    if (locked) return;
     if (range && (!from || !to || from > to)) return setError("请选择有效的起止日期");
     void run(async () => {
       const res = await api<Health>("/api/brain/health/scan", { from: range ? from : "", to: range ? to : "", format: "markdown" });
@@ -388,7 +384,7 @@ export function MemoryEngineView({
     });
   };
   const saveSchedule = () => {
-    if (restricted || locked) return;
+    if (locked) return;
     void run(async () => {
       const data = await api<{ settings: Health["settings"] }>("/api/brain/health/settings", { enabled: schedule !== "manual_only", schedule });
       if (!data.settings) throw Error("未返回巡检配置");
@@ -398,11 +394,11 @@ export function MemoryEngineView({
     });
   };
 
-  const tabs = ([
+  const tabs = [
     ["overview", "运行与健康"],
     ["recall", "召回链路"],
     ["health", "健康检查"],
-  ] as const).filter(([k]) => !restricted || k === "overview");
+  ] as const;
   const counts = overview?.counts;
 
   return (
@@ -471,7 +467,7 @@ export function MemoryEngineView({
                     <div key={layer.id} className="py-3.5 border-hairline">
                       <div className="flex items-center justify-between gap-3">
                         <span className="text-[13.5px] font-medium">{layer.name}</span>
-                        {!restricted && layer.toggle_key && !layer.protected ? (
+                        {layer.toggle_key && !layer.protected ? (
                           <div className="flex items-center gap-2">
                             {layer.tone === "warn" && <span className="text-xs text-danger">{layer.status_text}</span>}
                             <HairlineSwitch checked={layer.enabled} disabled={busy} ariaLabel={layer.name} onChange={() => layerToggle(layer)} />
@@ -486,30 +482,28 @@ export function MemoryEngineView({
                 </div>
               </section>
               <div className="lg:col-span-7 space-y-8">
-                <MemoryGrowthPanel initialGrowth={overview.growth} restricted={restricted} />
-                {!restricted && (
-                  <section>
-                    <div className="flex justify-between items-center">
-                      <h2 className="font-editorial text-[20px]">认知整理</h2>
-                      <MemoryButton disabled={busy || dream?.available === false || !dream} onClick={runDream}>整理一次</MemoryButton>
+                <MemoryGrowthPanel initialGrowth={overview.growth} />
+                <section>
+                  <div className="flex justify-between items-center">
+                    <h2 className="font-editorial text-[20px]">认知整理</h2>
+                    <MemoryButton disabled={busy || dream?.available === false || !dream} onClick={runDream}>整理一次</MemoryButton>
+                  </div>
+                  {dream?.available === false ? (
+                    <p className="text-xs mt-2" role="alert">{dream.error || "暂时无法读取整理状态"}</p>
+                  ) : dream?.available && (
+                    <div className="text-xs mt-2 leading-6 text-ink-muted">
+                      <p>{dream.effective?.status_text || ""}</p>
+                      <p>{dream.budget?.unavailable || dream.budget?.spent_cny == null ? "今日账本暂不可读" : `今日 ¥${dream.budget.spent_cny}`} / 上限 ¥{dream.budget?.daily_cap_cny ?? "—"} · {dream.effective?.runs_today ?? 0}/{dream.effective?.max_runs_per_day ?? "—"} 次</p>
+                      {dream.effective?.last_run_at && (
+                        <p>上次 {stamp(dream.effective.last_run_at)} · {dreamResult[lastDream] || lastDream}</p>
+                      )}
                     </div>
-                    {dream?.available === false ? (
-                      <p className="text-xs mt-2" role="alert">{dream.error || "暂时无法读取整理状态"}</p>
-                    ) : dream?.available && (
-                      <div className="text-xs mt-2 leading-6 text-ink-muted">
-                        <p>{dream.effective?.status_text || ""}</p>
-                        <p>{dream.budget?.unavailable || dream.budget?.spent_cny == null ? "今日账本暂不可读" : `今日 ¥${dream.budget.spent_cny}`} / 上限 ¥{dream.budget?.daily_cap_cny ?? "—"} · {dream.effective?.runs_today ?? 0}/{dream.effective?.max_runs_per_day ?? "—"} 次</p>
-                        {dream.effective?.last_run_at && (
-                          <p>上次 {stamp(dream.effective.last_run_at)} · {dreamResult[lastDream] || lastDream}</p>
-                        )}
-                      </div>
-                    )}
-                  </section>
-                )}
+                  )}
+                </section>
                 <section>
                   <div className="flex justify-between">
                     <h2 className="font-editorial text-[20px]">健康检查</h2>
-                    {!restricted && <button className="text-xs underline cursor-pointer" onClick={() => setTab("health")}>查看</button>}
+                    <button className="text-xs underline cursor-pointer" onClick={() => setTab("health")}>查看</button>
                   </div>
                   <p className="text-sm mt-2 text-ink-muted">
                     {overview.health_summary?.status_label || (overview.health_summary?.warn_count || overview.health_summary?.error_count ? "有待关注项" : "查看最近检查")}
@@ -597,7 +591,7 @@ export function MemoryEngineView({
           </div>
         )}
 
-        {tab === "health" && reviewAllowed && !restricted && <MemoryReviewDialog />}
+        {tab === "health" && reviewAllowed && <MemoryReviewDialog />}
         {tab === "health" && health && (
           <div className="space-y-5 max-w-[920px]">
             <HealthSummary health={health} locked={locked} onScan={() => healthScan()} />

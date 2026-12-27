@@ -119,7 +119,7 @@ function useNavigation() {
   const [initialPhoneAppearance, setInitialPhoneAppearance] = useState(() => params.get("view") === "appearance");
   const [navTarget, setNavTarget] = useState<{
     instruction?: string;
-    life?: string;
+    life?: {id: string};
     ledger: "home" | "wallet" | "api_budget";
     cognition: MemoryTab;
   }>({ ledger: detachedView === "me" ? "wallet" : "home", cognition: memoryTab(params.get("view")) });
@@ -158,7 +158,7 @@ function useNavigation() {
       bridge.onShowActivity?.(() => open("activity")),
       bridge.onShowSettings?.(() => open("more")),
       bridge.onOpenApprovals?.(openNotification),
-      bridge.onOpenLifeRecord?.((id) => { if (open("life")) setNavTarget((t) => ({ ...t, life: id })); }),
+      bridge.onOpenLifeRecord?.((id) => { if (open("life")) setNavTarget((t) => ({ ...t, life: { id } })); }),
       bridge.onOpenInstruction?.((id) => open("instructions", id)),
     ];
     const offPush = phone?.setPushRouteHandler((route) => openNotification(route.startsWith("approval=") ? route.slice(9) : undefined));
@@ -401,7 +401,7 @@ export default function App() {
       onOpenLifeRecord={(id) => {
         if (window.veilDesktop.openLifeRecord) {
           void window.veilDesktop.openLifeRecord(id).then((opened) => { if (!opened) setError("无法打开生活记录"); }).catch(fail);
-        } else if (nav("journal")) setNavTarget((t) => ({ ...t, life: id }));
+        } else if (nav("journal")) setNavTarget((t) => ({ ...t, life: { id } }));
       }}
       onToggleFavorite={toggleFavorite}
       phonePush={phone ? pushState : undefined}
@@ -426,7 +426,7 @@ export default function App() {
         revision={timeline.lifeRevision}
         together={timeline.together.today ? timeline.together : null}
         onTogetherChange={timeline.setTogether}
-        targetRecordId={navTarget.life}
+        targetRecord={navTarget.life}
         favoriteQuoteMessages={favoriteMessages}
         onJumpToChatMessage={chatScope ? jumpToChatMessage : undefined}
         onJumpToChatDate={(day) => {
@@ -460,7 +460,6 @@ export default function App() {
     recall: (
       <MemoryEngineView
         mode={mode}
-        scope={detached ? "brain" : undefined}
         reviewAllowed={!detached || detachedView === "brain-health"}
         initialTab={detachedView === "brain-health" ? "health" : detachedView === "brain-recall" ? "recall" : detached ? "overview" : undefined}
         onOpenVault={() => nav("memory-vault")}

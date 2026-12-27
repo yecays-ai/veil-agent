@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { ArrowUp, Check, Plus, Repeat, Trash2 } from "lucide-react";
 import { formatChineseDate, getWeekdayLabel, MONTH_CN, parseDateKey } from "./CalendarMonth";
-import { editAllowed, followupLabel, newCreateId, recordTarget, recurring, todoToggleBody, type Kind, type Life, type OwnerFilter, type Row } from "./lifeRecordsModel";
+import { editAllowed, followupLabel, recordTarget, recurring, todoToggleBody, type Kind, type Life, type OwnerFilter, type Row } from "./lifeRecordsModel";
 import { VEIL_ACCENT_STYLE } from "./uiPrimitives";
 
 const CHIPS: readonly (readonly [Kind, string])[] = [
@@ -84,7 +84,7 @@ export function LifeDailySheet({
             time: captureKind === "event" ? captureTime : "",
             repeat: captureKind === "note" && captureDaily ? "daily" : "none",
           };
-    if (await action({ ...payload, create_id: newCreateId() })) setCaptureText("");
+    if (await action(payload)) setCaptureText(value => value === captureText ? "" : value);
   }
 
   const placeholder = {

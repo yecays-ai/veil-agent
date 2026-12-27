@@ -92,18 +92,20 @@ LATE_RESULT = r"""async (next, path, fail) => {
 }"""
 
 
-def lose_phone_response(page):
+def lose_phone_response(page, endpoint='/api/send'):
     """The gateway reports a timeout after admission. Hold event receipts for inspection."""
-    page.evaluate("""() => {
+    page.evaluate("""endpoint => {
         const real = window.fetch.bind(window);
+        let lost = false;
         const held = new Promise(resolve => window.releaseReceipts = () => { window.fetch = real; resolve(); });
         window.fetch = async (path, options) => {
             const reply = await real(path, options);
             if (path.startsWith('/api/events')) await held;
-            if (path !== '/api/send' || !reply.ok) return reply;
+            if (lost || path !== endpoint || !options?.body || !reply.ok) return reply;
+            lost = true;
             return new Response('{"error":"Fixture timeout"}', {status:504});
         };
-    }""")
+    }""", endpoint)
 
 
 @unittest.skipUnless(os.environ.get('VEIL_REQUIRE_CHAT_UI') == '1', 'requires a local browser')
@@ -182,8 +184,16 @@ class ChatSendUITests(unittest.TestCase):
             quoted = [m['role'] for m in fixture.model.call_args.args[0] if '[Quoted user chat:source]' in str(m['content'])]
             self.assertEqual(quoted, ['assistant', 'user'])
             action = {'message_id': 'source'}
+            page.get_by_text('original source', exact=True).first.click(button='right')
+            page.get_by_text('编辑', exact=True).first.click()
+            editor = page.get_by_role('dialog', name='消息详情')
+            editor.locator('textarea').fill('stale draft')
             self.assertTrue(request('/api/message/action', dict(action, action='edit', content='changed source'))['ok'])
             expect(page.locator('.veil-quote-block').filter(has_text='changed source')).to_have_count(2)
+            editor.get_by_text('保存修改').click()
+            expect(editor).to_contain_text('消息已在另一端修改')
+            expect(editor.locator('textarea')).to_have_value('stale draft')
+            editor.get_by_text('取消', exact=True).click()
             self.assertTrue(request('/api/message/action', dict(action, action='delete'))['ok'])
             expect(quote).to_contain_text('原消息不可用')
             page.reload()
@@ -242,6 +252,38 @@ class ChatSendUITests(unittest.TestCase):
             self.assertEqual(json.loads(records.invoke({'action': 'list', 'kind': 'event'})[0])[0]['title'], 'New plan')
             phone.reload()
             expect(phone.get_by_text('New plan', exact=True).first).to_be_visible()
+
+    def test_lost_create_receipts_keep_one_record_on_retry(self):
+        fixture, token, request = self.paired_chat()
+        with chat_browser(fixture, token) as (browser, port, expect):
+            phone = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+            open_phone_chat(phone, port, token)
+            lose_phone_response(phone, '/api/message/action')
+            for attempt in range(2):
+                phone.get_by_label('更多功能').click()
+                phone.get_by_text('转账', exact=True).first.click()
+                phone.get_by_label('转账金额').fill('12.10')
+                phone.get_by_role('button', name='转账', exact=True).last.click()
+                if not attempt:
+                    expect(phone.get_by_text('Fixture timeout', exact=False).first).to_be_visible()
+                    phone.get_by_role('button', name='返回主页').click()
+                    phone.locator('[data-app-id="messages"]').first.click()
+                    phone.locator('.imsg-pinned-card').first.click()
+            phone.evaluate('window.releaseReceipts()')
+            expect(phone.get_by_label('转账金额')).to_have_count(0)
+            self.assertEqual(len([r for r in fixture.store.read(fixture.hub.chat.path) if r.get('virtual_card')]), 1)
+
+            phone.goto(f'http://127.0.0.1:{port}/mobile/?t={token}&view=life')
+            entry = phone.get_by_placeholder('记一条今日待办…')
+            entry.fill('Fictional note')
+            lose_phone_response(phone, '/api/life')
+            add = phone.get_by_label('添加记录')
+            add.click()
+            expect(phone.get_by_text('Fixture timeout', exact=False).first).to_be_visible()
+            phone.evaluate('window.releaseReceipts()')
+            add.click()
+            expect(entry).to_have_value('')
+            self.assertEqual([r['title'] for r in request('/api/life')['data']['records']], ['Fictional note'])
 
     def test_wallet_on_phone_and_desktop(self):
         from veil.chat.delivery import create_virtual_card, act_on_virtual_card

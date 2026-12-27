@@ -166,7 +166,9 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
         else:
             try:
                 if 'daily_budget_cny' in body:
-                    experience.set_daily_budget(body['daily_budget_cny'])
+                    cap = experience.set_daily_budget(body['daily_budget_cny'], previous=body.get('previous_daily_budget_cny'))
+                    if cap is None:
+                        return http_response(409, {'error': '预算已在另一端修改，请核对后再保存。'})
                 elif isinstance(enabled, bool):
                     experience.set_enabled(enabled)
                 else:

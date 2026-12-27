@@ -42,7 +42,6 @@ interface ChatStageProps extends ChatHeaderProps {
   onAnswerApproval: (id: number, answer: "y" | "n") => Promise<void>;
   onQuoteMessage: (message: ChatMessage) => void;
   onReactMessage: (messageId: string, emoji: string) => void;
-  onEditMessage: (messageId: string, nextContent: string) => Promise<boolean>;
   onDeleteMessage: (messageId: string | string[]) => void;
   onRecallMessage?: (messageId: string) => void;
   onRegenerateMessage?: (messageId: string) => void;
@@ -152,7 +151,7 @@ function ApprovalMessage({msg, pendingApprovalId, onAnswerApproval}:
 export function ChatStage(props: ChatStageProps) {
   const {
     messages, arrivalReady, approvalSlot, showTranslation, isPeterTyping, searchOpen,
-    onToggleSearch, archiveRevision, onToggleBookmark, onQuoteMessage, onReactMessage, onEditMessage,
+    onToggleSearch, archiveRevision, onToggleBookmark, onQuoteMessage, onReactMessage,
     onDeleteMessage, onRecallMessage, onRegenerateMessage, onRevealWhisper, jumpToMessageId, onLocateArchive,
     chatActivity, onClearJumpToMessage, searchInitialDateKey, compactMobile = false,
     userName = "用户", peterName = "角色", peterAvatarUrl, patEnabled,
@@ -553,12 +552,12 @@ export function ChatStage(props: ChatStageProps) {
 
       {liveInspectorMsg && inspector && (
         <MessageInspectorModal
+          key={inspector.id}
           message={liveInspectorMsg}
           kind={inspector.kind}
           peterName={peterName}
           peterAvatarUrl={peterAvatarUrl}
           onClose={() => setInspector(null)}
-          onSaveEdit={onEditMessage}
         />
       )}
 
