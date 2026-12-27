@@ -139,6 +139,7 @@ class EventMemoryTests(EventFixture):
             started_at=stamp, finished_at=stamp, note='A blue bird.', result='搁置',
             awaiting_delivery=True, result_reason='尚未确认送达', tools=[tool]))
         self.store.append(f'{self.cfg.id}/tools.jsonl', dict(tool, time=stamp, detail='Queue receipt'))
+        self.assertIn('排队消息尚未确认送达', str(self.events.story.evidence_preview(stamp)))
         self.store.append(f'{self.cfg.id}/chat.jsonl', dict(
             time=stamp, role='assistant', message_id='bubble', content='Look!', autonomy_run_id=stamp))
         story = self.events.story

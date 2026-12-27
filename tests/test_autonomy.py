@@ -132,7 +132,7 @@ daily_budget_cny = "2"
         from veil.core.facts import activity_history
 
         dream = CognitiveConsolidator(self.cfg, self.store, self.budget, self.model)
-        self.assertEqual(dream._read_autonomy_experiences()[0], [])
+        self.assertEqual(dream.evidence.activities()[0], [])
         restarted = AutonomyController(self.chat, self.hub)
         self.assertNotIn(restarted.rows[-1]['decision'], restarted._context())
         history = json.loads(activity_history(self.store, self.cfg).splitlines()[-1])
@@ -143,7 +143,7 @@ daily_budget_cny = "2"
         recovered = AutonomyController(self.chat, self.hub)
         self.assertEqual(recovered.rows[-1]['result'], '失败')
         self.assertEqual(recovered.rows[-1]['next_step'], '')
-        self.assertEqual(dream._read_autonomy_experiences()[0], [])
+        self.assertEqual(dream.evidence.activities()[0], [])
         self.assertEqual(approvals.next_budget_grant('autonomy')['id'], grant['id'])
         self.assertTrue(self.activity.enabled())
 

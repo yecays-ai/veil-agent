@@ -223,7 +223,7 @@ class ProfileMaintenance:
             if key is not None:
                 self._remember_idempotent(data, key, fingerprint, result,
                                           guard={'kind': 'section_text', 'section': section, 'text': _norm_text(after)})
-            if if_current and not if_current():
+            if if_current and not if_current(data):
                 return 'Evidence changed.', '被拒绝', {'code': 'stale_evidence'}
             self._commit_with_version(name, old_data, data, sources=sources)
             message, state, _ = self._capacity_receipt(data, section, result)
@@ -446,7 +446,7 @@ class ProfileMaintenance:
                     sources = [row['id'] for row in self._evaluate_sources(refs)['raw_origins']]
                     if set(refs) - set(sources):
                         return refused('Use a chat reference from a real user message. Nothing was changed.')
-            if if_current and not if_current():
+            if if_current and not if_current(data):
                 return refused('Evidence changed.', 'stale_evidence')
             self._commit_with_version('profile_edit', data, plan['data'], sources=sources)
             if not dream:

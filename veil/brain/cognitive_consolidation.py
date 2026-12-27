@@ -30,14 +30,10 @@ from veil.brain.content_safety import contains_secret as _contains_secret, redac
 from veil.brain.dream_profile import DreamProfile
 from veil.brain.recall.brain_retrieval import dream_anchors
 from veil.brain.storage.brain_lock import write_lock
-from veil.brain.storage.primitives import json_fingerprint, short_text
 from veil.core.agent_types import BudgetExceeded, RequestNotSent, UserError, format_cny, identity_text
 from veil.core.budget import UsageUnavailable
-from veil.core.facts import (
-    CacheUsage, activity_deliveries, activity_note, autonomy_tool_refs, conservative_token_ratio, native_token_limits,
-)
+from veil.core.facts import CacheUsage, conservative_token_ratio, native_token_limits
 from veil.core.model_settings import SettingsError, request_config
-from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 
 COST_CATEGORY = 'cognitive_consolidation'
 PROMPT_ID = 'memory.consolidation.prompt'
@@ -57,8 +53,7 @@ class CognitiveConsolidator:
     def __init__(self, cfg, store, budget, model, *, memory=None, profile=None, now_fn=None):
         self.cfg, self.store, self.budget, self.model = cfg, store, budget, model
         self._now = now_fn or _now
-        root = getattr(store, 'root', None)
-        self.evidence = DreamProfile(memory, profile, Path(root) / cfg.id / 'brain.db' if root else None)
+        self.evidence = DreamProfile(cfg, store, memory, profile)
         self.mutex, self._run_lock, self._scheduler = threading.RLock(), threading.Lock(), None
         self.recover_interrupted()
 
@@ -314,39 +309,6 @@ class CognitiveConsolidator:
         return {'date': previous.date().isoformat(), 'summary': detail}
 
     # Incremental batch selection
-    def _read_autonomy_experiences(self):
-        stats = dict.fromkeys(('excluded_unclean', 'excluded_unaudited'), 0)
-        rows = self.store.read_incremental(f'{self.cfg.id}/autonomy.jsonl')
-        out = []
-        for row in activity_deliveries(self.store, self.cfg, rows):
-            if not isinstance(row, dict) or not (started := str(row.get('started_at') or '').strip()):
-                continue
-            # Exclude deleted/retracted wakes and any wake whose output audit reported issues.
-            is_retracted = bool(row.get('deleted') or row.get('withdrawn') or row.get('retracted'))
-            audit = row.get('output_audit')
-            audit_failed = isinstance(audit, dict) and (
-                audit.get('clean') is False or bool(isinstance(audit.get('issues'), list) and audit['issues'])
-            )
-            if is_retracted or audit_failed:
-                stats['excluded_unclean'] += 1
-                continue
-            decision, result = activity_note(row), str(row.get('result') or '').strip()
-            focus, next_step = str(row.get('current_focus') or '').strip(), str(row.get('next_step') or '').strip()
-            tools = [t for t in row.get('tools') or [] if isinstance(t, dict) and t.get('tool')]
-            ok_tools = [{'tool': recorded_tool_name(t), 'path': str(recorded_target(t, t.get('path')) or '')[:80],
-                         'state': '成功', **autonomy_tool_refs(t)} for t in tools if t.get('state') == '成功'][:6]
-            lab_changed = [str(p)[:100] for p in (row.get('lab_files_changed') or [])[:6]]
-            if not (ok_tools or lab_changed or decision or focus):
-                stats['excluded_unaudited'] += 1
-                continue
-            out.append({
-                'id': 'autonomy:' + started, 'started_at': started, 'result': result,
-                'decision': short_text(decision, 240), 'focus': short_text(focus, 140), 'next_step': short_text(next_step, 140),
-                'ok_tools': ok_tools, 'lab_files_changed': lab_changed,
-                'fingerprint': json_fingerprint([started, result, decision[:120], len(ok_tools), lab_changed])[:16],
-            })
-        return out, stats
-
     @staticmethod
     def _pick_memories(changed, load, limit, now_dt):
         """Fill half by recency, then by value. Load bodies only for candidates we actually examine."""
@@ -398,7 +360,7 @@ class CognitiveConsolidator:
         auto_limit = values['max_autonomy_items']
         memory_limit = values['max_new_memories']
         anchor_limit = 0 if retry_id else int(values['max_anchor_memories'])
-        auto_rows, auto_audit_stats = self._read_autonomy_experiences()
+        auto_rows, auto_audit_stats = self.evidence.activities()
         new_auto = [r for r in auto_rows if auto_limit
                     and r['fingerprint'] not in (blocked.get(r['id']), processed_auto.get(r['started_at']))
                     and not _contains_secret(r['decision'], r['focus'], r['next_step'])]
@@ -627,7 +589,10 @@ class CognitiveConsolidator:
                     retry['limit'] = max(1, size // 2)
                     if size == 1 and not inputs['anchor_memory_ids']:
                         item, = prepared['new_memories'] + prepared['autonomy_items']
-                        retry.setdefault('blocked', {})[item['id']] = item['fingerprint']
+                        # A failed manual retry goes behind the other paused items.
+                        blocked = retry.setdefault('blocked', {})
+                        blocked.pop(item['id'], None)
+                        blocked[item['id']] = item['fingerprint']
                 if status == 'budget_exhausted':
                     state['budget_exhausted_snapshot'] = response['limits']
                 return self._finish_run(state, **run, **usage, status=status, reason=reason,
@@ -682,8 +647,9 @@ class CognitiveConsolidator:
         # Only count the unchanged, still visible versions. Never fetch memory bodies for the overview.
         ids = [key for key in blocked if not key.startswith('autonomy:')]
         memories = self.evidence.memories(ids, select=lambda rows, load: rows) if ids and values['max_new_memories'] else []
-        wakes = self._read_autonomy_experiences()[0] if len(ids) < len(blocked) and values['max_autonomy_items'] else []
-        return [item['id'] for item in memories + wakes if blocked.get(item['id']) == item['fingerprint']]
+        wakes = self.evidence.activities()[0] if len(ids) < len(blocked) and values['max_autonomy_items'] else []
+        current = {item['id'] for item in memories + wakes if blocked.get(item['id']) == item['fingerprint']}
+        return [key for key in blocked if key in current]
 
     def status(self, *, runs_limit=12, experience_page=1, experience_limit=100):
         with self.mutex:

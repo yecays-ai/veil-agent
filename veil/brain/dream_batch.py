@@ -117,10 +117,16 @@ def fit_messages(system, batch, max_tokens, *, as_of, calibration):
     return None, 0, 0, 'payload_too_large', None
 
 
+def ongoing_versions(items):
+    return {'ongoing:' + item['id']: json_fingerprint(item) for item in items if item['id']}
+
+
 def _delivery_receipt(selected, payload, *, trimmed_new, trimmed_auto):
-    refs = {a['ref'] for a in payload['autonomous_experiences']}
-    refs.update('ongoing:' + str(x['id']).strip() for x in payload['existing_cognition']['ongoing'] if str(x.get('id') or '').strip())
+    ongoing = ongoing_versions(payload['existing_cognition']['ongoing'])
+    refs = set(ongoing)
+    refs.update(a['ref'] for a in payload['autonomous_experiences'])
     receipt = {k: selected.get(k) or [] for k in ('autonomy_items', 'active_memory_ids', 'active_autonomy_ids')}
+    receipt['ongoing_versions'] = ongoing
     for group, wire in (('new_memories', 'new_experiences'), ('anchor_memories', 'related_past_anchors')):
         receipt[group] = []
         for item, shown in zip(selected[group], payload[wire], strict=True):

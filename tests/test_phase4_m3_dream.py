@@ -255,14 +255,14 @@ class Phase4M3DreamTests(unittest.TestCase):
         autonomy = memory.store.root / memory.cfg.id / 'autonomy.jsonl'
         autonomy.write_text('PRIVATE BROKEN RECORD', encoding='utf-8')
         stopped = False
-        read_autonomy = cons._read_autonomy_experiences
+        read_autonomy = cons.evidence.activities
 
         def stop_during_read():
             nonlocal stopped
             stopped = True
             return read_autonomy()
 
-        with patch.object(cons, '_read_autonomy_experiences', side_effect=stop_during_read):
+        with patch.object(cons.evidence, 'activities', side_effect=stop_during_read):
             result = cons.tick(stopped=lambda: stopped)
         self.assertEqual((result['status'], result['reason']), ('skipped', 'stopped'))
         self.assertEqual(cons.status()['recent_runs'], [])
@@ -741,6 +741,37 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(self.dream(memory, profile, model, now_fn=budget.clock).tick()['status'], 'skipped')
         self.assertEqual(model.call_count, 4)
 
+    def test_manual_retry_reaches_the_next_paused_item_after_restart(self):
+        from types import SimpleNamespace
+
+        from veil.brain.brain_p4_api import run_consolidation
+
+        now = ['2026-12-01T23:40:00+08:00']
+        store, cfg, budget, memory, profile, _ = self.brain(now)
+        for day in (1, 2):
+            store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=f'2026-11-0{day}T10:00:00+08:00',
+                         result='完成', note=f'Sketch {day}'))
+        model = Mock(return_value=('{', 120, 2048, 0, 'length'))
+
+        def restart(day):
+            now[0] = f'2026-12-0{day}T23:40:00+08:00'
+            return self.dream(memory, profile, model, now_fn=budget.clock)
+
+        restart(1).update_settings({'enabled': True})
+        for day in (1, 2, 3):
+            self.assertEqual(restart(day).tick()['reason'], 'output_truncated')
+        hub = SimpleNamespace(chat=SimpleNamespace(consolidation=restart(4)))
+        self.assertEqual(run_consolidation(hub)['reason'], 'output_truncated')
+        first, = json.loads(model.call_args.args[0][-1]['content'])['autonomous_experiences']
+        hub.chat.consolidation = restart(5)
+        model.return_value = ('{"cognition_updates":[]}', 20, 5, 0, 'stop')
+        result = run_consolidation(hub)
+        second, = json.loads(model.call_args.args[0][-1]['content'])['autonomous_experiences']
+        self.assertEqual((first['decision'], second['decision']), ('Sketch 1', 'Sketch 2'))
+        self.assertIn('1 条材料单独整理时被截断', result['consolidation']['effective']['status_text'])
+        self.assertEqual(restart(6).tick()['reason'], 'output_truncated_single')
+        self.assertEqual(model.call_count, 5)
+
     def test_single_cutoff_does_not_loop_and_the_ui_can_retry_after_backoff(self):
         from types import SimpleNamespace
 
@@ -930,6 +961,68 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(restarted.tick()['cost_cny'], 0)
         self.assertEqual(restarted.tick()['reason'], 'no_new_material')
         self.assertEqual(cons.model.call_count, 1)
+
+    def test_resumed_dream_checks_the_cited_ongoing_item_only(self):
+        for change in ('delete', 'rewrite', 'unrelated'):
+            with self.subTest(change=change):
+                now = ['2026-12-01T23:40:00+08:00']
+                _, _, budget, memory, profile, native = self.brain(now)
+                self.hold(native, 'Garden', 'A bird landed on the fence.')
+                item = dict(id='paper', text='Draw the birds in blue ink.', status='active',
+                            sources=[], created_at=now[0], updated_at=now[0])
+                profile.save_ongoing([item])
+
+                def reply(messages, **kwargs):
+                    shown, = json.loads(messages[-1]['content'])['existing_cognition']['ongoing']
+                    update = dict(kind='rewrite', section='growth', text='I practice drawing birds in blue.',
+                                  reason='Ongoing project.', evidence_refs=['ongoing:' + shown['id']])
+                    return json.dumps({'cognition_updates': [update]}), 100, 12, 0, 'stop'
+
+                model = Mock(side_effect=reply)
+                cons = self.dream(memory, profile, model, now_fn=budget.clock)
+                cons.update_settings({'enabled': True, 'min_new_items': 1})
+                with patch.object(cons.evidence, 'apply', side_effect=OSError('interrupted')):
+                    self.assertEqual(cons.tick()['status'], 'apply_failed')
+                if change == 'delete':
+                    profile.save_ongoing([])
+                elif change == 'rewrite':
+                    profile.save_ongoing([dict(item, text='Photograph the trees.')])
+                else:
+                    profile.save_ongoing([item, dict(item, id='trip', text='Book a train.')])
+                now[0] = '2026-12-02T23:40:00+08:00'
+                resumed = self.dream(memory, profile, model, now_fn=budget.clock).tick()
+                self.assertEqual((resumed['status'], resumed['cost_cny'], model.call_count), ('completed', 0, 1))
+                self.assertEqual(resumed['results']['rejected_ungrounded'], int(change != 'unrelated'))
+                self.assertEqual('drawing birds' in profile.status()['sections']['growth']['text'], change == 'unrelated')
+
+    def test_delivery_during_recovery_invalidates_only_the_old_wake_version(self):
+        now = ['2026-12-01T23:40:00+08:00']
+        store, cfg, budget, memory, profile, _ = self.brain(now)
+        started = now[0]
+        tool = dict(tool='bubble_up', path='bubble_up', state='已暂缓', queued_ids=['bubble'])
+        store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=started, result='搁置', note='Still waiting.',
+                     tools=[tool], awaiting_delivery=True))
+
+        def reply(messages, **kwargs):
+            item, = json.loads(messages[-1]['content'])['autonomous_experiences']
+            self.assertEqual(item['ok_tools'], [])
+            update = dict(kind='rewrite', section='growth', text='I am waiting for delivery.',
+                          reason=item['decision'], evidence_refs=[item['ref']])
+            return json.dumps({'cognition_updates': [update]}), 100, 12, 0, 'stop'
+
+        model = Mock(side_effect=reply)
+        cons = self.dream(memory, profile, model, now_fn=budget.clock)
+        cons.update_settings({'enabled': True, 'min_new_items': 1})
+        with patch.object(cons.evidence, 'apply', side_effect=OSError('interrupted')):
+            self.assertEqual(cons.tick()['status'], 'apply_failed')
+        store.append(f'{cfg.id}/chat.jsonl', dict(role='assistant', message_id='bubble', content='Look!', autonomy_run_id=started))
+        now[0] = '2026-12-02T23:40:00+08:00'
+        restarted = self.dream(memory, profile, model, now_fn=budget.clock)
+        result = restarted.tick()
+        self.assertEqual((result['cost_cny'], model.call_count, result['results']['rejected_ungrounded']), (0, 1, 1))
+        self.assertNotIn('waiting', profile.status()['sections']['growth']['text'])
+        current, = restarted.select_batch(restarted._load_state(), restarted.settings())['autonomy_items']
+        self.assertEqual(current['result'], '完成')
 
     def test_old_apply_retry_is_free_and_leaves_tonights_dream_available(self):
         now = ['2026-12-03T23:41:00+08:00']

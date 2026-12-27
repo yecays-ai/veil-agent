@@ -284,7 +284,7 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
             item('c', '他记得她喜欢安静的店。', status='uncertain'),
         ])
         chat = self.chat()
-        snap = dream_profile.DreamProfile(chat.memory, chat.profile).snapshot()
+        snap = chat.consolidation.evidence.snapshot()
         batch = {'existing_cognition': snap, 'new_memories': [], 'anchor_memories': [],
                  'autonomy_items': [], 'previous_night': None}
         payload = dream_batch.build_payload(batch, as_of='2026-12-11T20:00:00')

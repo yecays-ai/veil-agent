@@ -2,12 +2,15 @@
 from pathlib import Path
 
 from veil.brain.content_safety import contains_secret as _contains_secret
+from veil.brain.dream_batch import ongoing_versions
 from veil.brain.learned_evidence import _EvidenceBudget, current_chat_evidence
 from veil.brain.profile_maintenance import ongoing_entries, relationship_entries
 from veil.brain.storage.brain_read import dream_version_fields, read_dream_memories
 from veil.brain.storage.primitives import (
     SOURCE_REF, event_clock_time as _parse_dt, json_fingerprint, norm_text as _norm_text, normalize_paragraphs, short_text,
 )
+from veil.core.facts import activity_deliveries, activity_note, autonomy_tool_refs
+from veil.tools.recorded_tools import recorded_target, recorded_tool_name
 
 
 def apply_relationship(profile, update, sources=(), status=None, *, if_current=None):
@@ -59,13 +62,51 @@ def expand_sources(refs, mem_by_id, *, section):
 
 
 class DreamProfile:
-    def __init__(self, memory, profile, fallback_db=None):
-        self.memory, self.profile, self.fallback_db = memory, profile, fallback_db
+    def __init__(self, cfg, store, memory, profile):
+        self.cfg, self.store = cfg, store
+        self.memory, self.profile = memory, profile
 
     @property
     def db_path(self):
         path = getattr(getattr(self.memory, 'brain_authority', None), 'db_path', None)
-        return Path(path) if path else self.fallback_db
+        if path:
+            return Path(path)
+        root = getattr(self.store, 'root', None)
+        return Path(root) / self.cfg.id / 'brain.db' if root else None
+
+    def activities(self, refs=None):
+        stats = dict.fromkeys(('excluded_unclean', 'excluded_unaudited'), 0)
+        rows = self.store.read_incremental(f'{self.cfg.id}/autonomy.jsonl')
+        out = []
+        for row in activity_deliveries(self.store, self.cfg, rows):
+            if not isinstance(row, dict) or not (started := str(row.get('started_at') or '').strip()):
+                continue
+            if refs is not None and 'autonomy:' + started not in refs:
+                continue
+            is_retracted = bool(row.get('deleted') or row.get('withdrawn') or row.get('retracted'))
+            audit = row.get('output_audit')
+            audit_failed = isinstance(audit, dict) and (
+                audit.get('clean') is False or bool(isinstance(audit.get('issues'), list) and audit['issues'])
+            )
+            if is_retracted or audit_failed:
+                stats['excluded_unclean'] += 1
+                continue
+            decision, result = activity_note(row), str(row.get('result') or '').strip()
+            focus, next_step = str(row.get('current_focus') or '').strip(), str(row.get('next_step') or '').strip()
+            tools = [t for t in row.get('tools') or [] if isinstance(t, dict) and t.get('tool')]
+            ok_tools = [{'tool': recorded_tool_name(t), 'path': str(recorded_target(t, t.get('path')) or '')[:80],
+                         'state': '成功', **autonomy_tool_refs(t)} for t in tools if t.get('state') == '成功'][:6]
+            lab_changed = [str(p)[:100] for p in (row.get('lab_files_changed') or [])[:6]]
+            if not (ok_tools or lab_changed or decision or focus):
+                stats['excluded_unaudited'] += 1
+                continue
+            out.append({
+                'id': 'autonomy:' + started, 'started_at': started, 'result': result,
+                'decision': short_text(decision, 240), 'focus': short_text(focus, 140), 'next_step': short_text(next_step, 140),
+                'ok_tools': ok_tools, 'lab_files_changed': lab_changed,
+                'fingerprint': json_fingerprint([started, result, decision[:120], len(ok_tools), lab_changed])[:16],
+            })
+        return out, stats
 
     def memories(self, memory_id=None, *, select=None):
         return read_dream_memories(self.db_path, memory_id, select=select)
@@ -185,9 +226,22 @@ class DreamProfile:
                 self._accept_story(mem, op['story'])
             summary['event_revisions'].append({'memory_ref': ref, 'outcome': outcome})
 
-    def _write_cognition(self, update, entry, mem_by_id):
-        def is_current():
-            return self._evidence_current(mem_by_id, entry['evidence_refs'])
+    def _write_cognition(self, update, entry, mem_by_id, batch):
+        def is_current(data):
+            refs = entry['evidence_refs']
+            ongoing = [ref for ref in refs if ref.startswith('ongoing:')]
+            if ongoing:
+                current = ongoing_versions(ongoing_entries(data['ongoing']['items']))
+                sent = batch.get('ongoing_versions', {})
+                if any(ref not in current or current[ref] != sent.get(ref) for ref in ongoing):
+                    return False
+            wakes = {ref for ref in refs if ref.startswith('autonomy:')}
+            if wakes:
+                active, _ = self.activities(wakes)
+                sent = {item['id']: item for item in batch['autonomy_items']}
+                if {item['id'] for item in active if item == sent.get(item['id'])} != wakes:
+                    return False
+            return self._evidence_current(mem_by_id, refs)
 
         section = update['section']
         sources, status = entry['s3_sources'], entry['requested_status']
@@ -236,7 +290,7 @@ class DreamProfile:
             if self.profile is None:
                 summary['cognition_updates'].append(entry)
                 continue
-            msg, st_label, detail = self._write_cognition(upd, entry, mem_by_id)
+            msg, st_label, detail = self._write_cognition(upd, entry, mem_by_id, batch)
             if detail.get('code') == 'stale_evidence':
                 summary['rejected_ungrounded'] += 1
                 continue

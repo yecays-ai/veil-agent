@@ -329,7 +329,7 @@ def activity_deliveries(store, cfg, rows):
             row['result'] = '部分完成'
         elif awaiting and row['result'] == '搁置':
             if any(t['state'] in ('已暂缓', '部分完成') for t in tools):
-                row.update(result='部分完成' if confirmed else '搁置', result_reason='仍有排队消息未确认送达。')
+                row.update(result='部分完成' if confirmed else '搁置', result_reason='此前的排队消息尚未确认送达。')
             elif any(t['state'] == '被拒绝' for t in tools):
                 row.update(result='部分完成' if confirmed else '失败', result_reason='排队消息被拒收。')
             else:
