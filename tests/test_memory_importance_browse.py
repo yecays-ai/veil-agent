@@ -1,10 +1,10 @@
 import json
-import sqlite3
 import unittest
 
 from test_memory import seed_brain_memory
 from test_memory_363 import Fixture
 from veil.brain.memory_native import PINNED_LIMIT
+from veil.brain.storage.brain_read import BrainRead
 
 
 class Base(Fixture):
@@ -12,29 +12,15 @@ class Base(Fixture):
     def write(self, key, created='', folder='dynamic', pinned=False, dont_surface=False):
         seed_brain_memory(
             self.memory, key, f'body {key}\n', title=f'T {key}',
-            created=created, bucket=folder, mtype=folder, pinned=pinned)
-        if dont_surface:
-            conn = sqlite3.connect(str(self.memory.brain_authority.db_path), timeout=30)
-            try:
-                conn.execute('UPDATE memories SET dont_surface=1 WHERE id=?', (key,))
-                conn.commit()
-            finally:
-                conn.close()
+            created=created, bucket=folder, mtype=folder, pinned=pinned, dont_surface=dont_surface)
 
     def _row(self, memory_id):
-        conn = sqlite3.connect(str(self.memory.brain_authority.db_path), timeout=30)
-        conn.row_factory = sqlite3.Row
-        try:
-            return conn.execute('SELECT * FROM memories WHERE id=?', (memory_id,)).fetchone()
-        finally:
-            conn.close()
+        with BrainRead(self.memory.brain_authority.db_path) as reader:
+            return reader.memory(memory_id)
 
     def _count(self):
-        conn = sqlite3.connect(str(self.memory.brain_authority.db_path), timeout=30)
-        try:
-            return conn.execute('SELECT COUNT(*) FROM memories').fetchone()[0]
-        finally:
-            conn.close()
+        with BrainRead(self.memory.brain_authority.db_path) as reader:
+            return reader.connection.execute('SELECT COUNT(*) FROM memories').fetchone()[0]
 
 
 class HoldImportanceTests(Base):

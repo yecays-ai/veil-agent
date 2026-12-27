@@ -38,21 +38,15 @@ def settings(memory_cfg):
         return {**result, 'dedup': False, 'excerpt_chars': 0,
                 'rotation_candidates': 0, 'directory': False,
                 'association_enabled': False}
-    for key in ('excerpt_chars', 'rotation_candidates'):
-        value = raw.get(key)
-        if type(value) is int and 0 <= value <= 10_000:
+    for key, lo, hi in (('excerpt_chars', 0, 10_000), ('rotation_candidates', 0, 10_000), ('directory_members', 2, 12)):
+        if type(value := raw.get(key)) is int and lo <= value <= hi:
             result[key] = value
-    for key in ('dedup', 'directory'):
+    for key in ('dedup', 'directory', 'association_enabled'):
         if type(raw.get(key)) is bool:
             result[key] = raw[key]
-    members = raw.get('directory_members')
-    if type(members) is int and 2 <= members <= 12:
-        result['directory_members'] = members
     similarity = raw.get('dedup_similarity')
     if type(similarity) in (int, float) and 0 <= similarity <= 1:
         result['dedup_similarity'] = float(similarity)
-    if type(raw.get('association_enabled')) is bool:
-        result['association_enabled'] = raw['association_enabled']
     if result['excerpt_chars'] and result['excerpt_chars'] < 120:
         result['excerpt_chars'] = 120  # shorter than this cannot carry a recognisable opening
     return result
@@ -65,21 +59,6 @@ def same_event(a, b, vectors, threshold, similarity_fn=cosine):
         except ValueError:
             return False
     return False
-
-
-def experience_chain(key, neighbours, limit=12):
-    """Ticket 365: every memory reachable from `key` through same-experience links, `key` first, at most `limit`.
-    `neighbours(id)` returns the ids linked to one memory in either direction."""
-    order = [key]
-    seen = {key}
-    for node in order:
-        if len(order) >= limit:
-            break
-        for other in sorted(neighbours(node)):
-            if other not in seen and len(seen) < limit:
-                seen.add(other)
-                order.append(other)
-    return order
 
 
 def directory_line(key, entries, size):
@@ -109,8 +88,7 @@ def rotate(candidates, metas, history):
     def importance(key):
         value = metas.get(key, {}).get('importance')
         return value if type(value) is int else 0
-    order = {key: index for index, (key, _) in enumerate(candidates)}
-    return sorted(candidates, key=lambda item: (-importance(item[0]), history.get(item[0], -1), order[item[0]]))
+    return sorted(candidates, key=lambda item: (-importance(item[0]), history.get(item[0], -1)))
 
 
 _SENTENCE_END = re.compile(r'''[.!?](?:["’”'»）)\]}」』】〕］〉》]+|(?=\s|$))|[。！？]["’”'»）)\]}」』】〕］〉》]*''')
@@ -195,7 +173,7 @@ class Cooldown:
 
 
 def select_blocks(normal, opening_visible, metas, vectors, ledger, recall_cfg, *,
-                  rotation, judge_status, widen, wake, chains):
+                  rotation, judge_status, widen, wake, chains, paused=False):
     """Choose visible stories and their order without mutating recall or delivery state."""
     candidates = list(dict(normal).items())
     if widen and not wake:
@@ -224,6 +202,10 @@ def select_blocks(normal, opening_visible, metas, vectors, ledger, recall_cfg, *
             kept.append((key, body))
     pinned_keys = {key for key, body in kept + opening_visible if '核心准则' in body.split('\n', 1)[0]
                    or metas[key]['pinned']}
+    # Limit only the unfiltered search fallback, after removing duplicate events.
+    if not wake and (paused or judge_status == 'failed'):
+        dropped.extend({'id': k, 'reason': 'judge_unavailable'} for k, _ in kept[3:] if k not in pinned_keys)
+        kept = kept[:3] + [item for item in kept[3:] if item[0] in pinned_keys]
     if opening_visible:
         pinned = [item for item in opening_visible if item[0] in pinned_keys]
         # Ordinary opening memories already had their chance in the relevance pool.

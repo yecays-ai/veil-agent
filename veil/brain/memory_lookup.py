@@ -30,16 +30,13 @@ def bound_memory_result(result, result_limit):
     raw = result.encode('utf-8')
     if len(raw) <= result_limit:
         return result
-    return raw[:result_limit].decode('utf-8', errors='ignore') + '\n[truncated]'
+    suffix = b'\n[truncated]'[:max(0, result_limit)]
+    return (raw[:max(0, result_limit - len(suffix))] + suffix).decode('utf-8', errors='ignore')
 
 
 class MemoryLookup:
     def __init__(self, memory):
         self.memory = memory
-
-    def _catalog_snapshot(self):
-        with BrainRead(self.memory.brain_authority.db_path) as reader:
-            return reader.catalog_snapshot()
 
     @staticmethod
     def _library_stats(records, stamps, counts):
@@ -71,18 +68,16 @@ class MemoryLookup:
             return 'created_from and created_to must be dates written YYYY-MM-DD.', '被拒绝', 'mem_shelf'
         if created_from and created_to and created_from > created_to:
             return 'created_from cannot be later than created_to.', '被拒绝', 'mem_shelf'
-        records, counts = self._catalog_snapshot()
+        with BrainRead(self.memory.brain_authority.db_path) as reader:
+            records, counts = reader.catalog_snapshot()
+        for key in self.memory.replacing_ids:
+            records.pop(key, None)
         stamps = {key: record_wall_time(created) for key, (_, created, _) in records.items()}
         stats = self._library_stats(records, stamps, counts)
-        if created_from or created_to:
-            # A memory whose creation time cannot be read cannot prove it is inside the period: leave it out.
-            matching = [key for key, stamp in stamps.items() if stamp is not None
-                        and (not created_from or stamp >= created_from) and (not created_to or stamp <= created_to)]
-        else:
-            matching = list(records)
+        matching = [key for key, stamp in stamps.items()
+                    if (not created_from or stamp and stamp >= created_from) and (not created_to or stamp and stamp <= created_to)]
         if order == 'id':
-            keys = sorted(matching)
-            keys = [key for key in keys if key > after]
+            keys = sorted(key for key in matching if key > after)
         else:
             keys = sorted(matching, key=lambda key: (stamps[key] or datetime.min, key), reverse=order == 'newest')
             if after:
@@ -90,20 +85,20 @@ class MemoryLookup:
                     return ('The catalog cursor no longer points to a listed memory. '
                             'Restart the listing without a cursor.'), '被拒绝', 'mem_shelf'
                 keys = keys[keys.index(after) + 1:]
-        page = []
+        page, result = [], None
         for key in keys[:CATALOG_PAGE]:
             stamp = stamps[key]
             item = {'memory_id': key, 'title': records[key][0][:80], 'created': stamp.strftime('%Y-%m-%d') if stamp else ''}
             candidate = page + [item]
-            result = json.dumps({'stats': stats, 'total': len(matching), 'items': candidate,
-                                 'next_after': key if len(keys) > len(candidate) else ''}, ensure_ascii=False)
-            if len(result.encode('utf-8')) > result_limit:
+            encoded = json.dumps({'stats': stats, 'total': len(matching), 'items': candidate,
+                                  'next_after': key if len(keys) > len(candidate) else ''}, ensure_ascii=False)
+            if len(encoded.encode('utf-8')) > result_limit:
                 break
-            page = candidate
+            page, result = candidate, encoded
         if keys and not page:
             return 'The result limit is too small to return one complete catalog entry.', '出错', 'mem_shelf'
-        cursor = page[-1]['memory_id'] if len(keys) > len(page) else ''
-        return json.dumps({'stats': stats, 'total': len(matching), 'items': page, 'next_after': cursor}, ensure_ascii=False), '成功', '记忆目录'
+        empty = {'stats': stats, 'total': len(matching), 'items': [], 'next_after': ''}
+        return result or json.dumps(empty, ensure_ascii=False), '成功', '记忆目录'
 
     def read(self, args, result_limit):
         key, offset = args.get('memory_id'), args.get('offset', 0)
@@ -112,7 +107,7 @@ class MemoryLookup:
         with BrainRead(self.memory.brain_authority.db_path) as reader:
             reader.connection.execute('BEGIN')
             record = reader.memory(key)
-            if not public_memory_visible(record):
+            if key in self.memory.replacing_ids or not public_memory_visible(record):
                 return 'This memory does not exist or cannot be read.', '被拒绝', 'read_memory'
             title = record.get('title') or record.get('name') or key
             if record['raw_markdown'] == b'' and not record['why_remembered']:
@@ -125,7 +120,7 @@ class MemoryLookup:
             if offset > len(raw):
                 return 'The requested offset is beyond the current memory length. Re-read it from offset=0.', '被拒绝', 'read_memory'
             try:
-                related = reader.related_memory_refs(key) if offset == 0 else []
+                related = [r for r in reader.related_memory_refs(key) if r['memory_id'] not in self.memory.replacing_ids] if not offset else []
             except SQLiteError:
                 related = []
         result = render_memory_read_page(key, raw, offset, version, related, result_limit)
@@ -150,21 +145,14 @@ class MemoryLookup:
 
     def history(self, args, result_limit):
         memory_id = args.get('memory_id')
-        if not isinstance(memory_id, str) or not memory_id:
+        if not isinstance(memory_id, str) or not memory_id or memory_id in self.memory.replacing_ids:
             return 'This memory is archived, deleted, or unavailable.', '被拒绝', str(memory_id or 'memory_history')
-        # Do not authorize historical text from an older cached visibility result.
-        # Read the current record and its versions in one BrainRead snapshot.
-        def _read_history(reader):
+        with BrainRead(self.memory.brain_authority.db_path) as reader:
             reader.connection.execute('BEGIN')
             entry = reader.memory(memory_id)
             if not public_memory_visible(entry):
-                return entry, []
-            return entry, list(reversed(reader.versions(memory_id)))
-
-        entry, rows = self.memory._brain_read(_read_history, default=(None, []))
-        self.memory._visible_rows({memory_id}, {memory_id: entry} if entry is not None else {})
-        if not public_memory_visible(entry):
-            return 'This memory is archived, deleted, or unavailable.', '被拒绝', memory_id
+                return 'This memory is archived, deleted, or unavailable.', '被拒绝', memory_id
+            rows = reader.model_versions(memory_id)
         summary = entry.get('title') or entry.get('name') or memory_id
         if not rows:
             return 'This memory has no earlier versions edited by you.', '成功', f'历史：{summary}'

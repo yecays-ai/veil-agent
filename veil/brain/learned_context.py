@@ -24,7 +24,7 @@ from veil.brain.learned_evidence import (
     _lift_exact_veto, _matches_governed_claim, _norm_text, _resolve_evidence_budget,
     _veto_text,
 )
-from veil.brain.profile_maintenance import ProfileMaintenance, preserved_lan_text
+from veil.brain.profile_maintenance import ProfileMaintenance, _paragraphs, preserved_lan_text
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_migrate import _legacy_profile_snapshot, append_profile_revision, profile_revisions
 from veil.core.agent_types import UserError, identity_fields, identity_text, preserve_identity_rows
@@ -33,7 +33,6 @@ SECTION_BUDGETS = {'facts': 3000, 'growth': 3000, 'relationship': 1500, 'ongoing
 RELATIONSHIP_STATUSES = ('confirmed', 'uncertain', 'outdated')
 RELATIONSHIP_SOURCES = ('user', 'evidence', 'character')
 EVIDENCE_STATES = ('valid', 'partial_stale', 'invalid', 'unavailable', 'rebutted', 'none')
-ONGOING_LEGACY = {'archived': 'completed'}
 VERSION = 1
 IDEMPOTENCY_LIMIT = 200
 EXPLICIT_IDEMPOTENCY_LIMIT = 200
@@ -112,7 +111,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
         return {
             'version': VERSION,
             'facts': {'text': facts, 'updated_at': _now() if facts else '',
-                      'lan_text': [p.strip() for p in re.split(r'\n[ \t]*\n', facts) if p.strip()]},
+                      'lan_text': _paragraphs(facts)},
             'growth': {'text': '', 'updated_at': ''},
             'relationship': {'items': [], 'vetoed': [], 'updated_at': ''},
             'ongoing': {'items': [], 'updated_at': ''},
@@ -141,8 +140,8 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             pass
         if not isinstance(legacy, str) or not legacy:
             legacy = self._legacy_text()
-        original = {p.strip() for p in re.split(r'\n[ \t]*\n', legacy) if p.strip()}
-        facts['lan_text'] = [p.strip() for p in re.split(r'\n[ \t]*\n', facts['text']) if p.strip() in original]
+        original = set(_paragraphs(legacy))
+        facts['lan_text'] = [p for p in _paragraphs(facts['text']) if p in original]
 
     def _load(self):
         with self.lock:
@@ -151,9 +150,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                 with self._storage() as db:
                     raw = self._current(db)
                     data = self._empty(self._legacy_text()) if raw is None else json.loads(raw)
-                    self._upgrade_ongoing(data)
-                    self._upgrade_relationship(data)
-                    self._validate(data)
+                    self._upgrade_and_validate(data)
                 if raw is None:
                     self._commit_with_version('migrate', None, data)
             except UserError:
@@ -168,28 +165,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             self._restore_legacy_facts_authorship(data['facts'])
             return data
 
-    @staticmethod
-    def _upgrade_relationship(data):
-        if not isinstance(data, dict):
-            return
-        block = data.setdefault('relationship', {'items': [], 'vetoed': [], 'updated_at': ''})
-        if isinstance(block, dict) and isinstance(block.get('items'), list):
-            block['items'] = [identity_fields(it) if isinstance(it, dict) else it for it in block['items']]
-
-    @staticmethod
-    def _upgrade_ongoing(data):
-        items = (data.get('ongoing') or {}).get('items') if isinstance(data, dict) and isinstance(data.get('ongoing'), dict) else None
-        if not isinstance(items, list):
-            return
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            if item.get('status') in ONGOING_LEGACY:
-                item['status'] = ONGOING_LEGACY[item['status']]
-            if item.get('status') == 'completed' and not isinstance(item.get('completed_at'), str):
-                item['completed_at'] = item.get('updated_at') or _now()
-
-    def _validate(self, data):
+    def _upgrade_and_validate(self, data):
         if not isinstance(data, dict) or data.get('version') != VERSION:
             raise UserError(f'{self.path.name} 版本或结构不对。请恢复上一个版本。')
         for section in SECTIONS:
@@ -198,29 +174,53 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                 raise UserError(f'{self.path.name} 的 {section} 块不完整。请恢复上一个版本。')
             if not isinstance(val.get('updated_at', ''), str):
                 raise UserError(f'{self.path.name} 的 {section}.updated_at 无效。')
-        for key, validator in (('ongoing', self._validate_items), ('relationship', self._validate_relationship_items)):
+        data.setdefault('relationship', {'items': [], 'vetoed': [], 'updated_at': ''})
+        for key in ('ongoing', 'relationship'):
             block = data.get(key)
             if not isinstance(block, dict) or not isinstance(block.get('items'), list):
                 raise UserError(f'{self.path.name} 的 {key} 块不完整。请恢复上一个版本。')
-            validator(block['items'])
+            for i, item in enumerate(block['items']):
+                if not isinstance(item, dict):
+                    continue  # The validator below reports the exact item number.
+                if key == 'relationship':
+                    block['items'][i] = identity_fields(item)
+                else:
+                    if item.get('status') == 'archived':
+                        item['status'] = 'completed'
+                    if item.get('status') == 'completed' and not isinstance(item.get('completed_at'), str):
+                        item['completed_at'] = item.get('updated_at') or _now()
+            self._validate_items(key, block['items'])
         vetoed = (data.get('relationship') or {}).get('vetoed')
         if vetoed is not None and not isinstance(vetoed, list):
             raise UserError(f'{self.path.name} 的 relationship.vetoed 无效。')
 
-    def _validate_relationship_items(self, items):
+    @staticmethod
+    def _validate_items(section, items):
+        ongoing = section == 'ongoing'
+        statuses = ('active', 'uncertain', 'completed') if ongoing else RELATIONSHIP_STATUSES
+        extra = ('last_verified_at', 'completed_at') if ongoing else ('superseded_by', 'restored_from')
         seen = set()
         for idx, item in enumerate(items, 1):
+            label = f'{section} 第 {idx} 条'
             if not isinstance(item, dict):
-                raise UserError(f'relationship 第 {idx} 条不是对象。')
+                raise UserError(f'{label}不是对象。')
             if not isinstance(item.get('id'), str) or not item['id']:
-                raise UserError(f'relationship 第 {idx} 条缺少 id。')
+                raise UserError(f'{label}缺少 id。')
             if item['id'] in seen:
-                raise UserError(f'relationship id 重复：{item["id"]}。')
+                raise UserError(f'{section} id 重复：{item["id"]}。')
             seen.add(item['id'])
             if not isinstance(item.get('text'), str) or not item['text'].strip():
-                raise UserError(f'relationship 第 {idx} 条正文为空。')
-            if item.get('status') not in RELATIONSHIP_STATUSES:
-                raise UserError(f'relationship 第 {idx} 条状态无效。')
+                raise UserError(f'{label}正文为空。')
+            if item.get('status') not in statuses:
+                raise UserError(f'{label}状态无效。')
+            sources = item.get('sources', [])
+            if not isinstance(sources, list) or not all(isinstance(s, str) for s in sources):
+                raise UserError(f'{label}来源无效。')
+            for key in ('created_at', 'updated_at', *extra):
+                if key in item and not isinstance(item[key], str):
+                    raise UserError(f'{label} {key} 无效。')
+            if ongoing:
+                continue
             if item.get('source') not in RELATIONSHIP_SOURCES:
                 raise UserError(f'relationship 第 {idx} 条来源无效。')
             for flag in ('locked', 'stale_ref'):
@@ -230,12 +230,6 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                 raise UserError(f'relationship 第 {idx} 条 evidence_state 无效。')
             if 'missing_refs' in item and (not isinstance(item['missing_refs'], list) or not all(isinstance(x, str) for x in item['missing_refs'])):
                 raise UserError(f'relationship 第 {idx} 条 missing_refs 无效。')
-            for key in ('created_at', 'updated_at', 'superseded_by', 'restored_from'):
-                if key in item and not isinstance(item[key], str):
-                    raise UserError(f'relationship 第 {idx} 条 {key} 无效。')
-            sources = item.get('sources', [])
-            if not isinstance(sources, list) or not all(isinstance(s, str) for s in sources):
-                raise UserError(f'relationship 第 {idx} 条 sources 无效。')
             if not all(SOURCE_REF.fullmatch(s) for s in sources):
                 raise UserError(f'relationship 第 {idx} 条 sources 里有不认识的引用：只接受 chat:/memory:/event:/long_task: 加编号。')
 
@@ -270,13 +264,9 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             if it.get('status') == 'outdated' or it.get('prompt_vetoed') or it.get('evidence_state') == 'rebutted'
         ]
 
-        def rejected(text, section, is_lan_explicit=False):
-            # User-authored paragraphs stay visible; only inferred notes can be vetoed by newer rebuttals.
-            if is_lan_explicit:
-                return False
-            if self._is_rebutted_by_lan(text, data):
-                return True
-            return any(_matches_governed_claim(text, old) for old in conflicts)
+        def rejected(text, explicit):
+            return not explicit and (self._is_rebutted_by_lan(text, data)
+                                     or any(_matches_governed_claim(text, old) for old in conflicts))
 
         def project_notes(section):
             block, kept, unit_number = data[section], [], 0
@@ -287,7 +277,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     if not part.strip():
                         continue
                     unit_number += 1
-                    if rejected(part, section, para.strip() in explicit):
+                    if rejected(part, para.strip() in explicit):
                         projection['cross_section_conflicts'].append(f'{section}:{unit_number}')
                     else:
                         para_kept.append(part)
@@ -308,7 +298,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             if item['status'] == 'completed':
                 done += 1
             elif item['status'] in ('active', 'uncertain'):
-                if rejected(item['text'], 'ongoing', item.get('lan_text') is True):
+                if rejected(item['text'], item.get('lan_text') is True):
                     projection['cross_section_conflicts'].append('ongoing:' + item['id'])
                 else:
                     ongoing.append(f'- [{item["status"]}] {item["text"].strip()}')
@@ -449,16 +439,29 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
         except OSError:
             pass
 
+    @contextmanager
+    def _manual_save(self, section, expected, force=False, *, operation=None):
+        with self.lock:
+            data = self._load()
+            block = data[section]
+            if not force and expected is not None and block.get('updated_at', '') != expected:
+                raise UserError('你打开之后这一块又改过；请先刷新，或用“覆盖他的版本”保存。')
+            before, stamp = copy.deepcopy(data), _now()
+            yield data, block, stamp
+            if operation and block == before[section]:
+                return
+            block['updated_at'] = stamp
+            if not operation:
+                self._retire_rebutted_items(data, stamp)
+            self._check_section_budget(data, section, before_bytes=self._section_bytes(before, section))
+            self._commit_with_version(operation or f'save_{section}', before, data)
+
     def save_section(self, section, text, expected_updated_at=None, force=False):
         if section not in SECTIONS:
             raise UserError('只能保存 facts 或 growth。')
         if not isinstance(text, str):
             raise UserError('内容必须是文字。')
-        with self.lock:
-            data = self._load()
-            if not force and expected_updated_at and data[section].get('updated_at') != expected_updated_at:
-                raise UserError('你打开之后这一块又改过；请先刷新，或用“覆盖他的版本”保存。')
-            before, before_bytes, block, stamp = copy.deepcopy(data), self._section_bytes(data, section), data[section], _now()
+        with self._manual_save(section, expected_updated_at, force) as (data, block, stamp):
             old_units, new_units = set(_claim_units(block['text'])), set(_claim_units(text))
             for unit in sorted(old_units - new_units):
                 _veto_text(block, unit, stamp, 'lan_edited')
@@ -466,23 +469,15 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                 _lift_exact_veto(block, unit)
             if text != block['text']:
                 block['lan_text'] = preserved_lan_text(block['text'], text, block.get('lan_text'))
-            block.update(text=text, updated_at=stamp)
-            self._retire_rebutted_items(data, stamp)
-            self._check_section_budget(data, section, before_bytes=before_bytes)
-            self._commit_with_version(f'save_{section}', before, data)
-            return data
+            block['text'] = text
+        return data
 
     def save_relationship(self, items, expected_updated_at=None, force=False):
         """Lan's edits to the relationship base. Her text & locks always win."""
         if not isinstance(items, list):
             raise UserError('relationship 必须是条目列表。')
-        with self.lock:
-            data = self._load()
-            rel_block = data['relationship']
-            if not force and expected_updated_at is not None and rel_block.get('updated_at') != expected_updated_at:
-                raise UserError('你打开之后这一块又改过；请先刷新，或用“覆盖他的版本”保存。')
-            before, before_bytes, stamp = copy.deepcopy(data), self._section_bytes(data, 'relationship'), _now()
-            stored = {it['id']: it for it in rel_block.get('items') or [] if isinstance(it, dict) and isinstance(it.get('id'), str)}
+        with self._manual_save('relationship', expected_updated_at, force) as (data, rel_block, stamp):
+            stored = {it['id']: it for it in rel_block['items']}
             cleaned, kept_ids = [], set()
             for item in items:
                 if not isinstance(item, dict) or not isinstance(item.get('id'), str) or not item['id']:
@@ -514,43 +509,29 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             for old_id, old_item in stored.items():
                 if old_id not in kept_ids:
                     _veto_text(rel_block, old_item['text'], stamp, 'lan_deleted', old_id)
-            self._validate_relationship_items(cleaned)
-            rel_block.update(items=cleaned, updated_at=stamp)
-            self._retire_rebutted_items(data, stamp)
-            self._check_section_budget(data, 'relationship', before_bytes=before_bytes)
-            self._commit_with_version('save_relationship', before, data)
-            return data
+            self._validate_items('relationship', cleaned)
+            rel_block['items'] = cleaned
+        return data
 
     def set_relationship_lock(self, item_id, locked, expected_updated_at=None):
         if not isinstance(item_id, str) or not item_id:
             raise UserError('缺少条目 id。')
-        with self.lock:
-            data = self._load()
-            block = data.get('relationship') or {}
-            if expected_updated_at is not None and block.get('updated_at') != expected_updated_at:
-                raise UserError('你打开之后这一块又改过；请先刷新。')
-            before = copy.deepcopy(data)
-            target = next((r for r in block.get('items') or [] if isinstance(r, dict) and r.get('id') == item_id), None)
+        with self._manual_save('relationship', expected_updated_at, operation='lock_relationship') as (data, block, stamp):
+            target = next((r for r in block['items'] if r['id'] == item_id), None)
             if target is None:
                 raise UserError(f'找不到关系条目：{item_id}。')
-            stamp = _now()
             if locked:
                 target['locked'] = True
             else:
                 target.pop('locked', None)
-            target['updated_at'] = block['updated_at'] = stamp
-            self._commit_with_version('lock_relationship', before, data)
+            target['updated_at'] = stamp
             return data
 
     def restore_relationship_item(self, item_id, expected_updated_at=None):
         """Restore an outdated relationship item as a new current item owned by Lan."""
         if not isinstance(item_id, str) or not item_id:
             raise UserError('缺少要恢复的条目 id。')
-        with self.lock:
-            data = self._load()
-            block = data.get('relationship') or {}
-            if expected_updated_at is not None and block.get('updated_at') != expected_updated_at:
-                raise UserError('你打开之后这一块又改过；请先刷新。')
+        with self._manual_save('relationship', expected_updated_at, operation='restore_relationship') as (data, block, stamp):
             items = block['items']
             by_id = {r['id']: r for r in items}
             source_item = by_id.get(item_id)
@@ -581,18 +562,14 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     and to_retire[0]['text'] == text and to_retire[0]['status'] == 'confirmed'
                     and to_retire[0]['source'] == 'user'):
                 return data
-            before, before_bytes, stamp = copy.deepcopy(data), self._section_bytes(data, 'relationship'), _now()
             new_item = {'id': uuid.uuid4().hex[:12], 'text': text, 'status': 'confirmed', 'source': 'user',
                         'sources': list(source_item.get('sources') or []), 'restored_from': item_id,
                         'created_at': stamp, 'updated_at': stamp}
             for row in to_retire:
                 row.update(status='outdated', superseded_by=new_item['id'], updated_at=stamp)
             items.append(new_item)
-            block['updated_at'] = stamp
             _lift_exact_veto(block, text)
-            self._validate_relationship_items(items)
-            self._check_section_budget(data, 'relationship', before_bytes=before_bytes)
-            self._commit_with_version('restore_relationship', before, data)
+            self._validate_items('relationship', items)
             return data
 
     def reverify_relationship_evidence(self):

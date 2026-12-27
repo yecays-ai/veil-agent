@@ -201,17 +201,18 @@ def _save_report(root, role_id, report):
 
 
 def _scan_dated_changes(conn, tables, checks, period, dt_from, dt_to, deadline, *, mem_rows,
-                        event_rows, event_total, events_sampled, stage_total, version_total,
-                        dangling_evidences, ev_link_issues, vec_by_id, vector_identity, vector_issues):
+                        event_rows, stats, dangling_evidences, ev_link_issues, vec_by_id, vector_identity, vector_issues):
     _guard(deadline)
+    event_total, stage_total, version_total = stats['events_total'], stats['event_stages_total'], stats['versions_total']
+    events_sampled = len(event_rows) < event_total
     created_in_range = [r for r in mem_rows if _in_range(r['created'], dt_from, dt_to)]
     period_mems = [r for r in created_in_range if not r['is_tombstone'] and not r['is_deleted']]
     period_ids = {r['id'] for r in period_mems}
     ev_time = lambda ev: (ev['created_at'] or ev['first_at']) if 'created_at' in ev.keys() else ev['first_at']
     period_events = [ev for ev in event_rows if _in_range(ev_time(ev), dt_from, dt_to)]
     period_event_ids = {ev['event_id'] for ev in period_events}
-    stage_times = conn.execute('SELECT at FROM event_stages LIMIT 20000').fetchall() if 'event_stages' in tables else []
-    version_times = conn.execute('SELECT time FROM versions ORDER BY seq DESC LIMIT 20000').fetchall() if 'versions' in tables else []
+    stage_times = conn.execute('SELECT at FROM event_stages LIMIT ?', (EVENT_ROW_LIMIT,)).fetchall() if 'event_stages' in tables else []
+    version_times = conn.execute('SELECT time FROM versions ORDER BY seq DESC LIMIT ?', (EVENT_ROW_LIMIT,)).fetchall() if 'versions' in tables else []
 
     p_dups = list(_exact_duplicate_groups(period_mems))
     event_links = [ev for ev in ev_link_issues if ev.get('eventId') in period_event_ids]
@@ -258,6 +259,37 @@ def _recovery_counts(recovery):
             ('pending', 'needs-review', 'needs-source', 'recovered', 'covered', 'historical', 'archived')}
 
 
+def _runtime_failures(recall_rows, exp_fail_rows, page_err_rows):
+    judge_groups, degraded_groups, exp_groups = Counter(), Counter(), Counter()
+    degraded_overlap = budget_drop_count = 0
+    warnings = list(page_err_rows)
+    for row in recall_rows:
+        judge = row.get('judge')
+        failed = isinstance(judge, dict) and judge.get('status') == 'failed'
+        if failed:
+            reason = str(judge.get('reason') or 'unattributed')
+            judge_groups[f"timeout:{judge.get('detail') or 'unknown'}" if reason == 'timeout' else reason] += 1
+        retrieval = row.get('retrieval') if isinstance(row.get('retrieval'), dict) else {}
+        fallback = retrieval.get('degraded') or retrieval.get('fallback')
+        degraded = row.get('degraded') or fallback
+        if isinstance(degraded, dict):
+            degraded_groups[f"{degraded.get('stage') or '?'}:{degraded.get('reason') or '?'}:{degraded.get('detail') or ''}"] += 1
+        elif degraded:
+            degraded_groups[f'retrieval:{degraded}'] += 1
+        degraded_overlap += failed and isinstance(row.get('degraded'), dict)
+        budget_drop_count += bool(row.get('budget_dropped'))
+        if failed or degraded or row.get('failure') or row.get('budget_dropped'):
+            warnings.append(row)
+
+    for row in exp_fail_rows:
+        reason = str(row.get('what') or 'unknown')
+        cat = _EXP_FAILURE_GROUPS.get(reason, reason)
+        exp_groups[cat] += 1
+        if cat in ('request', 'cut_off', 'format'):
+            warnings.append(row)
+    return judge_groups, degraded_groups, exp_groups, degraded_overlap, budget_drop_count, warnings
+
+
 def _scan_runtime_logs(checks, rdir, deadline, *, range_requested, from_date, to_date, dt_from, dt_to):
     logs = {'recall-diagnostics.jsonl': 600, 'context-log.jsonl': 600,
             'experience-memory-failures.jsonl': 200, 'peter-page-errors.jsonl': 200}
@@ -300,34 +332,8 @@ def _scan_runtime_logs(checks, rdir, deadline, *, range_requested, from_date, to
     window_to = to_date or retention['recall']['to']
     process_started = _parse_dt(_PROCESS_STARTED_AT)
 
-    judge_groups, degraded_groups, exp_groups = Counter(), Counter(), Counter()
-    degraded_overlap = budget_drop_count = 0
-    warnings = list(page_err_rows)
-    for row in recall_rows:
-        judge = row.get('judge')
-        failed = isinstance(judge, dict) and judge.get('status') == 'failed'
-        if failed:
-            reason = str(judge.get('reason') or 'unattributed')
-            judge_groups[f"timeout:{judge.get('detail') or 'unknown'}" if reason == 'timeout' else reason] += 1
-        retrieval = row.get('retrieval') if isinstance(row.get('retrieval'), dict) else {}
-        fallback = retrieval.get('degraded') or retrieval.get('fallback')
-        degraded = row.get('degraded') or fallback
-        if isinstance(degraded, dict):
-            degraded_groups[f"{degraded.get('stage') or '?'}:{degraded.get('reason') or '?'}:{degraded.get('detail') or ''}"] += 1
-        elif degraded:
-            degraded_groups[f'retrieval:{degraded}'] += 1
-        explicit = isinstance(row.get('degraded'), dict)
-        degraded_overlap += failed and explicit
-        budget_drop_count += bool(row.get('budget_dropped'))
-        if failed or explicit or fallback or row.get('failure') or row.get('budget_dropped'):
-            warnings.append(row)
-
-    for row in exp_fail_rows:
-        cat = _EXP_FAILURE_GROUPS.get(str(row.get('what') or 'unknown'), str(row.get('what') or 'unknown'))
-        exp_groups[cat] += 1
-        if cat in ('request', 'cut_off', 'format'):
-            warnings.append(row)
-
+    judge_groups, degraded_groups, exp_groups, degraded_overlap, budget_drop_count, warnings = _runtime_failures(
+        recall_rows, exp_fail_rows, page_err_rows)
     retained_warns = len(warnings)
     runtime_warns = retained_warns if range_requested else sum(
         1 for r in warnings if process_started and (when := _parse_dt(r.get('time'))) and when >= process_started)
@@ -481,6 +487,49 @@ def _read_health_memory_rows(conn, deadline):
     return tables, mem_rows, sidecar_rows
 
 
+def _scan_database(conn, checks, stats, period, bounds, deadline):
+    tables, mem_rows, sidecar_rows = _read_health_memory_rows(conn, deadline)
+    _guard(deadline)
+    for table, key in (('events', 'events_total'), ('event_stages', 'event_stages_total'), ('tombstones', 'tombstones')):
+        if table in tables:
+            stats[key] = conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]
+    event_total = stats['events_total']
+    version_total, empty_versions = (conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(CASE WHEN TRIM(COALESCE(old_content, '')) = '' THEN 1 ELSE 0 END), 0) FROM versions"
+    ).fetchone() if 'versions' in tables else (0, 0))
+    event_rows = conn.execute('SELECT * FROM events LIMIT ?', (EVENT_ROW_LIMIT,)).fetchall() if 'events' in tables else []
+    events_sampled = event_total > len(event_rows)
+    _guard(deadline)
+    vector_rows = conn.execute('SELECT memory_id, dim, content_hash, length(vector) AS bytes FROM vectors').fetchall() if 'vectors' in tables else []
+    _guard(deadline)
+
+    live_mems = [r for r in mem_rows if not r['is_tombstone'] and not r['is_deleted']]
+    active_mems = [r for r in live_mems if r['bucket'] != 'archive']
+    live_ids = {r['id'] for r in live_mems}
+    stats.update(
+        active_memories=len(active_mems), pinned_memories=sum(1 for r in active_mems if r['pinned']),
+        archived_memories=len(live_mems) - len(active_mems),
+        versions_total=version_total, vectors_total=len(vector_rows),
+    )
+    _check_distribution(checks, live_mems, stats)
+    _check_duplicates(checks, active_mems)
+    dangling = _check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_rows, deadline)
+    ev_links = _check_events(conn, tables, checks, live_ids, event_rows, event_total, events_sampled,
+                             deadline, archived_ids={r['id'] for r in live_mems if r['bucket'] == 'archive'})
+    _check_integrity(conn, checks, live_mems, empty_versions, deadline)
+    vec_by_id, vector_identity, vector_issues = _check_retrieval_index(
+        conn, tables, checks, active_mems, live_ids, vector_rows, stats['embedding_model'], deadline)
+    stats.update(embedding_model=vector_identity['stored_model'] or vector_identity['configured_model'],
+                 vector_dimensions=vector_identity['dimensions'])
+    if period['requested']:
+        _scan_dated_changes(conn, tables, checks, period, *bounds, deadline,
+                            mem_rows=mem_rows, event_rows=event_rows, stats=stats,
+                            dangling_evidences=dangling, ev_link_issues=ev_links,
+                            vec_by_id=vec_by_id, vector_identity=vector_identity, vector_issues=vector_issues)
+    if events_sampled:
+        return {'checked': len(event_rows), 'total': event_total}
+
+
 def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
                     experience_status=None, judge_status=None, timeout_s=5.0,
                     configured_embedding_model='', persist=True):
@@ -521,47 +570,7 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
             if conn.execute('PRAGMA journal_mode').fetchone()[0] == 'wal':
                 conn.execute('BEGIN DEFERRED')  # Keep one snapshot without blocking commits.
             try:
-                tables, mem_rows, sidecar_rows = _read_health_memory_rows(conn, deadline)
-                _guard(deadline)
-                event_total = conn.execute('SELECT COUNT(*) FROM events').fetchone()[0] if 'events' in tables else 0
-                stage_total = conn.execute('SELECT COUNT(*) FROM event_stages').fetchone()[0] if 'event_stages' in tables else 0
-                version_total, empty_versions = (conn.execute(
-                    "SELECT COUNT(*), COALESCE(SUM(CASE WHEN TRIM(COALESCE(old_content, '')) = '' THEN 1 ELSE 0 END), 0) FROM versions"
-                ).fetchone() if 'versions' in tables else (0, 0))
-                event_rows = conn.execute('SELECT * FROM events LIMIT ?', (EVENT_ROW_LIMIT,)).fetchall() if 'events' in tables else []
-                events_sampled = event_total > len(event_rows)
-                if events_sampled:
-                    sampled_events = {'checked': len(event_rows), 'total': event_total}
-                _guard(deadline)
-                vector_rows = conn.execute('SELECT memory_id, dim, content_hash, length(vector) AS bytes FROM vectors').fetchall() if 'vectors' in tables else []
-                _guard(deadline)
-                tombstones = conn.execute('SELECT COUNT(*) FROM tombstones').fetchone()[0] if 'tombstones' in tables else 0
-
-                live_mems = [r for r in mem_rows if not r['is_tombstone'] and not r['is_deleted']]
-                active_mems = [r for r in live_mems if r['bucket'] != 'archive']
-                live_ids = {r['id'] for r in live_mems}
-                stats.update(
-                    active_memories=len(active_mems), pinned_memories=sum(1 for r in active_mems if r['pinned']),
-                    archived_memories=len(live_mems) - len(active_mems), tombstones=tombstones,
-                    events_total=event_total, event_stages_total=stage_total,
-                    versions_total=version_total, vectors_total=len(vector_rows),
-                )
-                _check_distribution(checks, live_mems, stats)
-                _check_duplicates(checks, active_mems)
-                dangling = _check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_rows, deadline)
-                ev_links = _check_events(conn, tables, checks, live_ids, event_rows, event_total, events_sampled,
-                                         deadline, archived_ids={r['id'] for r in live_mems if r['bucket'] == 'archive'})
-                _check_integrity(conn, checks, live_mems, empty_versions, deadline)
-                vec_by_id, vector_identity, vector_issues = _check_retrieval_index(
-                    conn, tables, checks, active_mems, live_ids, vector_rows, configured_embedding_model, deadline)
-                stats.update(embedding_model=vector_identity['stored_model'] or vector_identity['configured_model'],
-                             vector_dimensions=vector_identity['dimensions'])
-                if range_requested:
-                    _scan_dated_changes(conn, tables, checks, period, dt_from, dt_to, deadline,
-                                        mem_rows=mem_rows, event_rows=event_rows, event_total=event_total,
-                                        events_sampled=events_sampled, stage_total=stage_total, version_total=version_total,
-                                        dangling_evidences=dangling, ev_link_issues=ev_links,
-                                        vec_by_id=vec_by_id, vector_identity=vector_identity, vector_issues=vector_issues)
+                sampled_events = _scan_database(conn, checks, stats, period, (dt_from, dt_to), deadline)
             except _ScanTimeout:
                 timed_out = True
 

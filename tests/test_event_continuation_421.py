@@ -4,28 +4,31 @@ All data and models here are fictional; no paid call is made. The tests go throu
 entry points (NativeMemoryTools.hold, ExperienceMemory.run_if_due, EventMemory.record/revise/retry)
 on the real local ledger, with only the model and Ombre transport faked.
 """
-from test_brain_writer import edit_seed
 import json
-import os
-import shutil
-import tempfile
+import sqlite3
 import threading
 import time
 import unittest
-import uuid
-from unittest import mock
+from contextlib import closing
 from datetime import datetime, timedelta
 from decimal import Decimal
-from pathlib import Path
+from unittest import mock
 from unittest.mock import Mock, patch
 
+from test_brain_writer import edit_seed
+from test_event_memory import EventFixture
+from test_memory import seed_brain_memory
 from test_native_memory import fixture_event_append, fixture_event_read
-from veil.core.agent_types import BudgetExceeded, UserError
+
 from veil.brain.event_memory import EventMemory
 from veil.brain.experience_memory import ExperienceMemory, load_settings
 from veil.brain.memory_agent import Memory
-from veil.brain.memory_native import NativeMemoryTools
-from veil.core.veil_agent import Budget, Character, Chat, Store
+from veil.brain.storage import brain_events, brain_migrate, brain_writer
+from veil.chat.interactions import delete_messages, edit_message
+from veil.core.agent_types import BudgetExceeded, UserError
+from veil.core.veil_agent import Budget, Character, Chat
+
+
 def entities(text):
     """The fake model compares candidate words, not program-side grouping."""
     import re
@@ -86,48 +89,17 @@ class RouterModel:
         return (json.dumps({'entries': [], 'updates': []}), 1, 1, 0, None)
 
 
-class Fixture(unittest.TestCase):
+class Fixture(EventFixture):
     def setUp(self):
-        base = os.environ.get('VEIL_TEST_TMP')
-        self.temp = Path(base) / uuid.uuid4().hex if base else Path(tempfile.mkdtemp())
-        self.temp.mkdir(parents=True, exist_ok=True)
-        self.addCleanup(shutil.rmtree, self.temp, ignore_errors=True)
-        self.store = Store(self.temp / 'data')
+        super().setUp()
         provider = {'model': 'fake', 'max_input_tokens': 60000, 'input_cny_per_million': Decimal(2),
                     'output_cny_per_million': Decimal(8), 'cached_input_cny_per_million': Decimal(1)}
         self.cfg = Character('fake', 'Peter', 'fictional persona', 20, 4096, provider, 'fake',
             {'model': 'fake-embedding', 'input_cny_per_million': '0.07', 'mode': 'native',
              'events': {'enabled': True, 'story_batch_chars': 1200}},
             {'enabled': False, 'folder': 'data/fake/workspace', 'max_steps': 4, 'max_result_bytes': 8192})
-        self.budget = Budget(self.store)
-        self.base_store = self.store
         self.model = RouterModel()
         self.open_memory(self.budget)
-
-    def open_memory(self, budget):
-        memory = Memory(self.cfg, self.base_store, budget, Mock())
-        memory.embedder = lambda: None
-        self.addCleanup(memory.__exit__, None, None, None)
-        self.memory, self.store = memory, memory.store
-        self.native = self.open_tools()
-
-    def rows(self):
-        from contextlib import closing
-        import sqlite3
-        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
-            return {key: {'content': body} for key, body in db.execute(
-                'SELECT id,body FROM memories WHERE is_deleted=0')}
-
-    def open_tools(self):
-        return NativeMemoryTools(self.memory, 8192, model=self.model)
-
-    @property
-    def events(self):
-        return self.native.events
-
-    def save(self, text, title='An experience', **extra):
-        args = {'content': text, 'title': title, **extra}
-        return self.native.invoke('hold', args)
 
     def chat_row(self, when, text, message_id):
         self.store.append('fake/chat.jsonl', {'message_id': message_id, 'role': 'user',
@@ -667,11 +639,7 @@ class ContinuationTests(Fixture):
                             for row in fixture_event_read(self.memory, 'event-review')))
 
     def test_old_timeline_original_and_short_card_version_become_one_restorable_history(self):
-        import sqlite3
-        from contextlib import closing
         from veil.brain.event_story import story_projection
-        from veil.brain.storage import brain_events, brain_migrate, brain_writer
-
         self.events.settings['summary_chars'] = 120
         text = 'Lamp window. ' + 'old wool ' * 28 + 'EXACT HIDDEN PHRASE ' + 'wind ' * 30 + 'End.'
         saved = self.events.record(text, 'Lamp')
@@ -696,9 +664,6 @@ class ContinuationTests(Fixture):
         self.assertEqual(story, self.events.detail(eid)['story'])
 
     def test_upgrade_recognizes_pre660_panel_edit_without_rewriting_history(self):
-        import sqlite3
-        from contextlib import closing
-        from veil.brain.storage import brain_writer
         from veil.brain.storage.brain_migrate import migrate_role
 
         self.events.settings['summary_chars'] = 120
@@ -950,7 +915,6 @@ class BackgroundFlowTests(Fixture):
     def test_a_pending_stage_from_an_interrupted_batch_is_resumed_on_retry(self):
         feature = self.lamp_digest()
         self.model.entries = [{'title': 'First lamp title', 'text': 'The first wording of the lamp story.'}]
-        from veil.brain.storage import brain_events
         upsert = brain_events.upsert_stage
 
         def interrupt_before_commit(connection, stage, **kwargs):
@@ -989,8 +953,6 @@ class BackgroundFlowTests(Fixture):
         self.assertEqual(stage['source']['message_ids'], ['u-long', 'a-short'])
 
     def test_shortened_message_retires_all_processed_chunks_after_restart(self):
-        from veil.chat.interactions import edit_message
-
         clock = ['2026-11-20T11:00:00+08:00']
         self.cfg.provider['max_output_tokens'] = 1024
         feature = self.make_feature(clock)
@@ -1011,8 +973,6 @@ class BackgroundFlowTests(Fixture):
         self.assertIn('New port.', self.events.timeline(stage['event_id'])[0])
 
     def test_edit_back_to_the_first_chunk_does_not_block_later_messages(self):
-        from veil.chat.interactions import edit_message
-
         clock = ['2026-11-20T11:00:00+08:00']
         self.cfg.provider['max_output_tokens'] = 1024
         feature = self.make_feature(clock)
@@ -1047,6 +1007,13 @@ class BackgroundFlowTests(Fixture):
         notices = []
         chat = Chat(self.cfg, self.store, feature.budget, model, memory=self.memory, output=notices.append)
         chat.experience = feature
+        with self.memory.without_chat_drafts({'assistant'}):
+            key, = self.memory.replacing_ids
+            self.assertNotIn(key, self.native.invoke('mem_shelf', {})[0])
+            self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'station'})[0])
+            for name in ('read_memory', 'memory_history'):
+                self.assertEqual(self.native.invoke(name, {'memory_id': key})[1], '被拒绝')
+        self.assertIn('OldPort', self.native.invoke('read_memory', {'memory_id': key})[0])
         with patch.object(self.store, 'remove_records', side_effect=OSError), self.assertRaises(UserError):
             chat.send(**prepare_regeneration(chat, 'assistant'))
         self.assertNotIn('OldPort', str(model.call_args.args[0]))
@@ -1057,14 +1024,102 @@ class BackgroundFlowTests(Fixture):
             self.assertIn('OldPort', str(feature.context()))
             chat.send('What is the plan?')
             self.assertNotIn('OldPort', str(model.call_args.args[0]))
-        Chat(self.cfg, self.store, feature.budget, model, memory=self.memory)
+        chat = Chat(self.cfg, self.store, feature.budget, model, memory=self.memory)
+        chat.experience = feature
+        chat.send('What is the plan?')
+        self.assertIn('New plan.', str(model.call_args.args[0]))
+        self.assertNotIn('OldPort', str(model.call_args.args[0]))
         self.assertNotIn('OldPort', str(feature.context()))
         self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'OldPort'})[0])
 
+    def test_source_retirement_keeps_handwritten_text_but_not_automatic_body_or_stages(self):
+        feature = self.make_feature([datetime.now().astimezone().isoformat()])
+        self.model.merge = False
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
+        for i, action in enumerate(('title', 'archive', 'lock', 'content')):
+            with self.subTest(action=action):
+                key = f'u{i}'
+                self.chat_row(datetime.now().astimezone().isoformat(), 'OldPort station.', key)
+                self.model.entries = [{'title': 'Trip', 'text': 'OldPort station.', 'messages': [1]}]
+                self.assertEqual(feature.run_if_due(force=True), 'written')
+                mid = next(r['memory_id'] for r in reversed(feature._events()) if r.get('kind') == 'entry')
+                eid = self.events.event_for_memory(mid)
+                if action == 'archive':
+                    self.assertTrue(self.native.panel_archive(mid)[0])
+                elif action == 'lock':
+                    self.assertTrue(self.native.panel_lock(mid, True)[0])
+                else:
+                    self.assertTrue(self.native.panel_edit(mid, {action: 'NewPort'})[0])
+                delete_messages(chat, [key])
+                if action == 'archive':
+                    self.assertFalse(self.native.panel_unarchive(mid)[0])
+                if action == 'lock':
+                    self.assertTrue(self.native.panel_lock(mid, False)[0])
+                self.assertFalse(self.events.stages(eid))
+                self.assertEqual(self.memory.refresh_visibility(mid), action == 'content')
+                if action == 'content':
+                    self.assertIn('NewPort', self.events.timeline(eid)[0])
+                    self.assertNotIn('OldPort', self.native.invoke('memory_history', {'memory_id': mid})[0])
+                    self.assertIn('OldPort', str(self.native.panel_versions(mid)))
+                self.assertNotIn('OldPort', str(self.events.timeline(eid)))
+
+    def test_retiring_consecutive_card_rewrites_in_either_order_never_revives_a_retired_version(self):
+        clock = [datetime.now().astimezone().isoformat()]
+        feature = self.make_feature(clock)
+        self.model.entries = []
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
+        for mid, order in (('forward', [0, 1]), ('reverse', [1, 0])):
+            seed_brain_memory(self.memory, mid, 'East station.', title='Station')
+            for i, text in enumerate(('North station.', 'South station.')):
+                self.chat_row(clock[0], text, mid + str(i))
+                self.model.updates = [{'id': mid, 'messages': [1], 'text': text}]
+                self.assertEqual(feature.run_if_due(force=True), 'written')
+            delete_messages(chat, [mid + str(order[0])])
+            self.assertEqual(self.memory.content_for(mid), 'South station.' if order[0] == 0 else 'North station.')
+            delete_messages(chat, [mid + str(order[1])])
+            self.assertEqual(self.memory.content_for(mid), 'East station.')
+            history = self.native.invoke('memory_history', {'memory_id': mid})[0]
+            self.assertIn('East station.', history)
+            self.assertNotIn('North station.', history)
+            self.assertNotIn('South station.', history)
+            self.assertIn('South station.', str(self.native.panel_versions(mid)))
+
+    def test_legacy_draft_survives_restart_until_its_source_changes(self):
+        clock = [datetime.now().astimezone().isoformat()]
+        feature = self.make_feature(clock)
+        self.chat_row(clock[0], 'OldPort station.', 'legacy')
+        self.model.entries = [{'title': 'Trip', 'text': 'OldPort station.', 'messages': [1]}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        self.memory.brain_authority.write_event_rows(lambda db: db.execute(
+            "UPDATE event_stages SET payload_json=json_remove(payload_json,'$.source.version')"))
+        self.assertIn('OldPort', str(self.make_feature(clock).context()))
+        self.store.remove_records(f'{self.cfg.id}/chat.jsonl', [0])
+        self.assertNotIn('OldPort', str(self.make_feature(clock).context()))
+
+    def test_standalone_rewrite_recovers_after_interrupted_source_deletion(self):
+        clock = [datetime.now().astimezone().isoformat()]
+        feature = self.make_feature(clock)
+        seed_brain_memory(self.memory, 'card', 'East station.', title='Station')
+        self.chat_row(clock[0], 'OldPort station.', 'change')
+        self.model.entries = []
+        self.model.updates = [{'id': 'card', 'messages': [1], 'text': 'OldPort station.'}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
+        with patch.object(self.events, 'retire_chat_drafts', side_effect=sqlite3.OperationalError('busy')):
+            with self.assertRaises(UserError):
+                delete_messages(chat, ['change'])
+        self.assertEqual(self.memory.content_for('card'), 'OldPort station.')
+        self.assertEqual(self.store.read(chat.path)[0]['message_id'], 'change')
+        with patch.object(brain_writer, 'apply_digest', side_effect=sqlite3.OperationalError('disk full')):
+            with self.assertRaisesRegex(UserError, '消息已更新'):
+                delete_messages(chat, ['change'])
+        self.assertFalse(self.store.read(chat.path))
+        self.make_feature(clock)
+        self.assertEqual(self.memory.content_for('card'), 'East station.')
+        self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'station'})[0])
+
     def test_deleting_the_assistant_half_of_an_entry_rechecks_its_relationship_evidence(self):
         from test_learned_context import add_note
-
-        from veil.chat.interactions import delete_messages
 
         self.cfg.profile = {'file': 'learned-context.json', 'learned': True}
         feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
@@ -1081,8 +1136,6 @@ class BackgroundFlowTests(Fixture):
         self.assertEqual(chat.profile.relationship_items()[0]['status'], 'uncertain')
 
     def test_removing_a_continuation_keeps_the_revision_and_retires_the_original_title(self):
-        from veil.chat.interactions import delete_messages
-
         clock = ['2026-11-20T11:00:00+08:00']
         feature = self.make_feature(clock)
         self.chat_row('2026-11-20T10:00:00+08:00', 'OldPort closed.', 'first')
@@ -1107,15 +1160,17 @@ class BackgroundFlowTests(Fixture):
         self.assertEqual(self.memory.title_for(mid), 'NewPort reopened.')
         self.assertEqual(self.events.event_row_for_memory(mid)['story'], revised)
         self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'OldPort'})[0])
+        delete_messages(Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory), ['change'])
+        self.assertTrue(self.memory.is_archived(mid))
+        self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'OldPort'})[0])
 
     def test_editing_one_of_two_citations_retires_the_automatic_revision(self):
-        from veil.chat.interactions import edit_message
-
         feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
         self.chat_row('2026-11-20T10:00:00+08:00', 'Boat.', 'first')
         self.model.entries = [{'title': 'Trip', 'text': 'Boat.'}]
         self.assertEqual(feature.run_if_due(force=True), 'written')
         mid, = self.rows()
+        original = self.events.event_row_for_memory(mid)['story']
         self.chat_row('2026-11-20T10:01:00+08:00', 'Friday.', 'day')
         self.chat_row('2026-11-20T10:02:00+08:00', 'OldPort.', 'port')
         self.model.entries = []
@@ -1124,6 +1179,193 @@ class BackgroundFlowTests(Fixture):
         self.assertIn('OldPort', self.memory.content_for(mid))
         edit_message(Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory), 'port', 'NewPort.')
         self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'OldPort'})[0])
+        self.open_memory(feature.budget)
+        self.assertEqual(self.events.event_row_for_memory(mid)['story'], original)
+        self.assertIn('Boat', self.native.invoke('read_memory', {'memory_id': mid})[0])
+        self.assertFalse(self.memory.is_archived(mid))
+
+    def test_withdrawn_revision_restores_valid_evidence_for_dream_and_relationship(self):
+        from test_learned_context import add_note
+
+        from veil.brain.cognitive_consolidation import CognitiveConsolidator
+
+        self.cfg.profile = {'file': 'learned-context.json', 'learned': True}
+        feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
+        self.chat_row('2026-11-20T10:00:00+08:00', 'Meet on Friday.', 'first')
+        self.model.entries = [{'title': 'Trip', 'text': 'Meet on Friday.', 'messages': [1]}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        mid, = self.rows()
+        self.model.entries = []
+        self.chat_row('2026-11-20T10:01:00+08:00', 'Meet on Sunday.', 'later')
+        self.model.updates = [{'id': mid, 'messages': [1], 'text': 'Meet on Sunday.'}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
+        delete_messages(chat, ['later'])
+        self.open_memory(feature.budget)
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
+        dream = CognitiveConsolidator(self.cfg, self.store, feature.budget, Mock(),
+                                     memory=self.memory, profile=chat.profile, now_fn=feature.budget.clock)
+        payload = dream._build_payload(dream.select_batch(dream._load_state(), dream.settings()))
+        item = next(m for m in payload['new_experiences'] if m['ref'] == 'memory:' + mid)
+        self.assertIn('chat:first', item['user_chat_refs'])
+        self.assertNotIn('chat:later', item['user_chat_refs'])
+        self.assertIn('Meet on Friday.', item['excerpt'])
+        self.assertEqual(add_note(chat.profile, 'relationship', 'Meet on Friday.', status='confirmed',
+                                  sources=['memory:' + mid])[1], '成功')
+        self.assertEqual(chat.profile.relationship_items()[0]['status'], 'confirmed')
+
+    def test_legacy_rewrite_restores_unabridged_prose_without_a_saved_sequence(self):
+        feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
+        original = "I mistook it for a star. " * 25 + "Then I saw the wick."
+        self.events.model = lambda *a, **k: (json.dumps({'story': original}), 1, 1, 0, 'stop')
+        self.assertEqual(self.save('I made a lantern.', 'Lantern')[1], '成功')
+        self.events.model = self.model
+        mid, = self.rows()
+        self.chat_row('2026-11-20T10:00:00+08:00', 'OldPort.', 'port')
+        self.model.updates = [{'id': mid, 'messages': [1], 'text': 'I went to OldPort.'}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        self.memory.brain_authority.write_event_rows(lambda db: db.execute(
+            "UPDATE event_ledger SET payload_json=json_remove(payload_json,'$.version_seq') "
+            "WHERE kind='event-revision'"))
+        self.chat_row('2026-11-20T10:01:00+08:00', 'Station.', 'station')
+        self.model.updates = [{'id': mid, 'messages': [1], 'text': 'I went to the Station.'}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
+        delete_messages(chat, ['port'])
+        self.assertIn('Station', self.memory.content_for(mid))
+        delete_messages(chat, ['station'])
+        self.open_memory(feature.budget)
+        self.assertEqual(self.events.event_row_for_memory(mid)['story'], original)
+
+    def test_withdrawing_rewrites_keeps_the_last_valid_story_and_later_stages(self):
+        feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
+        self.assertEqual(self.save('I built the lantern.', 'Lantern')[1], '成功')
+        mid, = self.rows()
+        eid = self.events.event_for_memory(mid)
+        original = 'I built the lantern. What stayed with me was the glow.'
+        self.assertEqual(self.events.revise(eid, original), 'revised')
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
+        for n, place in enumerate(('OldPort', 'WestGate', 'Harbor')):
+            self.chat_row(f'2026-11-20T10:0{n}:00+08:00', place, place)
+            self.model.updates = [{'id': mid, 'messages': [1], 'text': 'I took the lantern to ' + place}]
+            self.assertEqual(feature.run_if_due(force=True), 'written')
+        delete_messages(chat, ['Harbor'])
+        self.assertIn('WestGate', self.memory.content_for(mid))
+        delete_messages(chat, ['OldPort'])
+        self.assertIn('WestGate', self.memory.content_for(mid))
+        self.model.updates = []
+        self.chat_row('2026-11-20T10:05:00+08:00', 'River.', 'river')
+        self.model.entries = [{'title': 'Lantern', 'text': 'River.', 'continues': mid, 'messages': [1]}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        edit_message(chat, 'WestGate', 'SouthGate.')
+        self.open_memory(feature.budget)
+        story = self.events.event_row_for_memory(mid)['story']
+        self.assertIn(original, story)
+        self.assertIn('River', story)
+        self.assertNotRegex(story, 'OldPort|WestGate|Harbor')
+        self.assertIn('River', self.native.invoke('memory_timeline', {'event_id': eid})[0])
+        delete_messages(Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory), ['river'])
+        self.assertEqual(self.events.event_row_for_memory(mid)['story'], original)
+
+    def test_revision_rollback_does_not_revive_a_stage_moved_to_another_event(self):
+        from veil.brain.storage.brain_read import read_dream_memories
+
+        feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
+        self.chat_row('2026-11-20T09:00:00+08:00', 'Lantern built.', 'first')
+        self.model.entries = [{'title': 'Lantern', 'text': 'Lantern built.', 'messages': [1]}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        mid, = self.rows()
+        eid = self.events.event_for_memory(mid)
+        self.native.invoke('recall', {'query': 'Lantern'})
+        self.assertEqual(self.save('Lantern visited the museum.', 'Lantern', link_to=mid)[1], '成功')
+        moved = next(s for s in self.events.stages(eid) if 'museum' in s['text'])
+        self.model.entries = []
+        for n, text in enumerate(('Lantern museum.', 'Lantern OldPort.')):
+            self.chat_row(f'2026-11-20T10:0{n}:00+08:00', text, 'revision' + str(n))
+            self.model.updates = [{'id': mid, 'messages': [1], 'text': text}]
+            self.assertEqual(feature.run_if_due(force=True), 'written')
+        target = self.events.split_event(eid, [moved['stage_id']], 'Museum')
+        self.assertTrue(target)
+        self.assertNotIn('museum', self.events.events()[eid]['story'])
+        delete_messages(Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory), ['revision1'])
+        self.open_memory(feature.budget)
+        restored, = read_dream_memories(self.memory.brain_authority.db_path, mid)
+        self.assertEqual(restored['chat_refs'], ['chat:first'])
+        self.assertIn('Lantern built', restored['event_story'])
+        self.assertNotRegex(restored['event_story'], 'museum|OldPort')
+        self.assertEqual([s['stage_id'] for s in self.events.stages(target)], [moved['stage_id']])
+
+    def test_withdrawing_date_keeps_the_correction_before_an_unrelated_split(self):
+        from veil.brain.storage.brain_read import read_dream_memories
+
+        feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
+        self.assertEqual(self.save('Meet at OldPort.', 'Trip')[1], '成功')
+        recall, status, _ = self.native.invoke('recall', {'query': 'OldPort'})
+        self.assertEqual(status, '成功', recall)
+        mid = recall.split('[Memory ID: ')[1].split(' |')[0]
+        eid = recall.split('memory_timeline event_id: ')[1].split(']')[0]
+        correction = 'Meet at NewPort.'
+        for minute, (message, text) in enumerate((('port', correction), ('day', 'Friday.'))):
+            self.chat_row(f'2026-11-20T10:0{minute}:00+08:00', text, message)
+            story = correction if message == 'port' else correction + ' Friday.'
+            self.model.updates = [{'id': mid, 'messages': [1], 'text': story}]
+            self.assertEqual(feature.run_if_due(force=True), 'written')
+
+        self.native.invoke('recall', {'query': 'NewPort'})
+        self.assertEqual(self.save('Shipping labels.', link_to=mid)[1], '成功')
+        moved = next(s for s in self.events.stages(eid) if 'Shipping' in s['text'])
+        target = self.events.split_event(eid, [moved['stage_id']], 'Shipping')
+        self.assertTrue(target)
+        edit_message(Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory), 'day', 'No date yet.')
+        self.open_memory(feature.budget)
+        body, status, _ = self.native.invoke('read_memory', {'memory_id': mid})
+        self.assertEqual(status, '成功', body)
+        self.assertIn(correction, json.loads(body)['text'])
+        restored, = read_dream_memories(self.memory.brain_authority.db_path, mid)
+        self.assertEqual(restored['event_story'], correction)
+        self.assertEqual(restored['chat_refs'], ['chat:port'])
+        self.assertIn('Shipping', self.events.detail(target)['story'])
+
+    def test_a_previously_withdrawn_stage_does_not_invalidate_later_corrections(self):
+        feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
+        self.assertEqual(self.save('Meet at OldPort.', 'Trip')[1], '成功')
+        mid, = self.rows()
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
+        self.chat_row('2026-11-20T09:00:00+08:00', 'Bring a map.', 'map')
+        self.model.entries = [{'title': 'Trip', 'text': 'Bring a map.', 'messages': [1], 'continues': mid}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        self.assertIn('Bring a map.', self.memory.content_for(mid))
+        delete_messages(chat, ['map'])
+        self.model.entries = []
+        for i, place in enumerate(('NewPort', 'WestGate')):
+            self.chat_row(f'2026-11-20T10:0{i}:00+08:00', place, place)
+            self.model.updates = [{'id': mid, 'messages': [1], 'text': 'Meet at ' + place}]
+            self.assertEqual(feature.run_if_due(force=True), 'written')
+        delete_messages(chat, ['WestGate'])
+        self.open_memory(feature.budget)
+        self.assertEqual(self.memory.content_for(mid), 'Meet at NewPort')
+
+    def test_chat_starts_if_profile_is_corrupt_after_recovering_withdrawn_draft(self):
+        self.cfg.profile = {'file': 'learned-context.json', 'learned': True}
+        feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
+        self.chat_row('2026-11-20T10:00:00+08:00', 'Lantern.', 'first')
+        self.model.entries = [{'title': 'Lantern', 'text': 'Lantern.', 'messages': [1]}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        self.store.remove_records('fake/chat.jsonl', [0])
+        self.open_memory(feature.budget)
+        self.assertTrue(self.memory.recovered_chat_changes)
+        path = self.store.root / 'fake' / 'learned-context.sqlite3'
+        raw = b'fictional invalid database'
+        path.write_bytes(raw)
+        output = Mock()
+        self.cfg.tools['enabled'] = False
+        self.cfg.tools['max_steps'] = 1
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(return_value=('Hello.', 1, 1, 0)),
+                    memory=self.memory, output=output)
+        self.assertIn('关系证据复核失败', str(output.call_args_list))
+        self.assertEqual(path.read_bytes(), raw)
+        chat.send('Hi.')
+        self.assertIn('Hello.', [r['content'] for r in self.store.read(chat.path) if r['role'] == 'assistant'])
 
     def test_reordered_batch_cannot_recreate_a_deleted_entry_after_checkpoint_loss(self):
         clock = ['2026-11-20T11:00:00+08:00']
@@ -1204,9 +1446,6 @@ class ScaleTests(Fixture):
                          'last_at': (now - timedelta(days=1)).isoformat(), 'stage_count': 1,
                          'entities': [f'word{index}', 'lamp'], 'story': f'A tiny fictional story {index}.',
                          'memory_id': None, 'dirty': False})
-        from contextlib import closing
-        import sqlite3
-        from veil.brain.storage import brain_events, brain_writer
         # Seed the fixture in one transaction; only the subsequent save is under test.
         with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
             brain_events.ensure_schema(db)

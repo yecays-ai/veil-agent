@@ -108,7 +108,7 @@ export function MemoryVaultView({
 
   const checkDraft = () => !dirty || window.confirm(DRAFT_PROMPT);
   const clearDetail = () => {
-    detailSeq.invalidate();
+    detailSeq.current++;
     setSelected(null);
     setEditing(false);
     setVersions(null);
@@ -128,43 +128,45 @@ export function MemoryVaultView({
   });
 
   async function readRaw(id: string) {
-    const seq = detailSeq.current();
+    const seq = detailSeq.current;
     setRawLoading(true);
     setRaw("");
     try {
-      const text = await readMemoryRaw(id, () => detailSeq.isCurrent(seq));
+      const text = await readMemoryRaw(id, () => seq === detailSeq.current);
       if (text !== null) setRaw(text || "（空文件）");
     } catch (e) {
-      if (detailSeq.isCurrent(seq)) setRaw(errorText(e));
+      if (seq === detailSeq.current) setRaw(errorText(e));
     } finally {
-      if (detailSeq.isCurrent(seq)) setRawLoading(false);
+      if (seq === detailSeq.current) setRawLoading(false);
     }
   }
 
   async function openMemory(id: string) {
     if (!checkDraft()) return;
     clearDetail();
-    const seq = detailSeq.current();
+    const seq = detailSeq.current;
     setError("");
     setMessage("");
     try {
       const memory = await readMemory(id);
-      if (!detailSeq.isCurrent(seq)) return;
+      if (seq !== detailSeq.current) return;
       if (!memory) throw Error("找不到这条记忆");
       setSelected(memory);
       setEditing(false);
       setConflict(false);
     } catch (e) {
-      if (detailSeq.isCurrent(seq)) setError(errorText(e));
+      if (seq === detailSeq.current) setError(errorText(e));
     }
   }
 
-  async function refreshSelected(id: string, seq = detailSeq.current()) {
+  async function refreshSelected(id: string, seq = detailSeq.current) {
     const memory = await readMemory(id);
-    if (!detailSeq.isCurrent(seq)) return false;
+    if (seq !== detailSeq.current) return false;
     if (!memory) { clearDetail(); return false; }
+    detailSeq.current++;
     setSelected(memory);
     setRaw("");
+    setRawLoading(false);
     return true;
   }
 
@@ -182,23 +184,22 @@ export function MemoryVaultView({
 
   async function write(action: string, fields: Record<string, unknown> = {}, confirmText?: string) {
     if (!selected || busy || (confirmText && !window.confirm(confirmText))) return;
-    const seq = detailSeq.current();
+    const seq = detailSeq.current;
     setPendingAction(action);
     setError("");
     setMessage("");
     try {
       const out = await api<{ message?: string; versions?: Version[] }>("/api/memory/" + action, { id: selected.memory_id, ...fields });
       if (action !== "versions") reload();
-      if (!detailSeq.isCurrent(seq)) return;
+      if (seq !== detailSeq.current) return;
       if (action === "versions") return setVersions(out.versions || []);
       if (action === "delete") clearDetail();
       else {
         if (action === "edit") setEditing(false);
-        await refreshSelected(selected.memory_id, seq);
+        if (await refreshSelected(selected.memory_id, seq)) setMessage(out.message || "已更新");
       }
-      if (detailSeq.isCurrent(seq)) setMessage(out.message || "已更新");
     } catch (e) {
-      if (!detailSeq.isCurrent(seq)) return;
+      if (seq !== detailSeq.current) return;
       setError(errorText(e));
       if (action === "edit") { setConflict(true); setConflictRefreshed(false); }
     } finally {
@@ -357,7 +358,7 @@ export function MemoryVaultView({
                       <button
                         title="编辑"
                         aria-label="编辑"
-                        disabled={selected.delete_pending || !["dynamic", "permanent"].includes(selected.bucket || "")}
+                        disabled={busy || selected.delete_pending || !["dynamic", "permanent"].includes(selected.bucket || "")}
                         onClick={beginEdit}
                       >
                         <Pencil size={17} />

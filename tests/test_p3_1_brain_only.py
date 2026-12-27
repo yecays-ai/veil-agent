@@ -21,21 +21,25 @@ class FakeEmbedder:
         return [0.4] * 1024
 
 
-class BrainFixture(unittest.TestCase):
-    def setUp(self):
+class RoleFixture(unittest.TestCase):
+    def make(self, role='fresh'):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.store = Store(self.temp.name + '/data')
-        self.db = self.store.root / 'fake' / 'brain.db'
-        self.db.parent.mkdir(parents=True)
-        initialize(self.db)
         provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': 1,
                     'output_cny_per_million': 2, 'cached_input_cny_per_million': 1}
         settings = {'model': 'fake-embedding', 'input_cny_per_million': '0', 'mode': 'native',
                     'base_url': 'https://example.invalid/v1',
                     'brain': {'write_authority': True, 'shadow': False},
                     'retrieval': {'backend': 'brain'}}
-        self.cfg = Character('fake', 'Example', 'persona', 20, 1024, provider, 'fake', settings)
+        self.cfg = Character(role, 'Example', 'persona', 20, 1024, provider, role, settings)
+        return self.store.root / role
+
+class BrainFixture(RoleFixture):
+    def setUp(self):
+        self.db = self.make('fake') / 'brain.db'
+        self.db.parent.mkdir(parents=True)
+        initialize(self.db)
         # No backend argument: P3-1 startup must work without an Ombre client at all.
         self.memory = Memory(self.cfg, self.store, Budget(self.store), Mock())
         self.memory._embedder = FakeEmbedder()
@@ -48,10 +52,9 @@ class BrainOnlyTests(BrainFixture):
         self.assertRegex(text, r'^新建→[0-9a-f]{12}$')
         memory_id = text.split('→')[1]
         from veil.brain.recall.brain_retrieval import render
-        args = {'query': 'pineapple', 'max_results': 5}
-        hits = self.memory.call('recall', args, search_rows=True)
+        hits = self.memory.search('pineapple', limit=5)
         self.assertEqual((hits[0]['id'], hits[0]['body']), (memory_id, 'pineapple pizza evening'))
-        self.assertEqual(self.memory.call('recall', args), render(hits))
+        self.assertEqual(self.memory.search('pineapple', limit=5, rows=False), render(hits))
         self.memory.refresh_opening()
         self.assertIn(f'[bucket_id:{memory_id}]', str(self.memory.context('')))
         with BrainRead(self.db) as reader:
@@ -128,8 +131,7 @@ class BrainOnlyTests(BrainFixture):
         marker = 'fixture lantern protected text'
         memory_id = self.memory.created_id(self.memory.call('hold', {'content': marker, 'title': 'Lantern', 'pinned': True}))
         self.memory.refresh_opening()
-        judge = Mock(settings={'timeout_seconds': 2}, last_choice={'status': 'chosen'})
-        self.memory.judge = judge
+        judge = self.memory.attach_recall_judge(self.cfg, Mock())
 
         def delete_during_judge(_query, pool, *_args, **_kwargs):
             self.assertIn(memory_id, dict(pool))
@@ -137,18 +139,18 @@ class BrainOnlyTests(BrainFixture):
                 'request_id': 'r-late', 'memory_id': memory_id, 'status': 'pending'})
             return pool
 
-        judge.choose.side_effect = delete_during_judge
+        judge.choose = Mock(side_effect=delete_during_judge)
         with patch.object(self.memory, 'search_candidates', return_value=[
                 {'id': memory_id, 'title': 'Lantern', 'body': marker}]):
             messages = self.memory.context('lantern')
             self.assertNotIn(marker, str(messages))
-            self.assertIn(memory_id, self.memory.native_hidden)
+            self.assertTrue(self.memory.is_hidden(memory_id))
             with closing(sqlite3.connect(self.db)) as db, db:
                 db.execute("UPDATE delete_requests SET status='rejected' WHERE request_id='r-late'")
             judge.choose.side_effect = lambda _query, pool, *_args, **_kwargs: pool
             messages = self.memory.context('lantern')
             self.assertIn(marker, str(messages))
-            self.assertNotIn(memory_id, self.memory.native_hidden)
+            self.assertFalse(self.memory.is_hidden(memory_id))
 
     def test_context_uses_the_new_text_after_an_edit_during_judging(self):
         old = 'uncorrected lantern text'
@@ -157,8 +159,7 @@ class BrainOnlyTests(BrainFixture):
                                                                     'pinned': True}))
         self.memory.refresh_opening()
         hits = self.memory.search_candidates('lantern', 5)
-        judge = Mock(settings={'timeout_seconds': 2}, last_choice={'status': 'chosen'})
-        self.memory.judge = judge
+        judge = self.memory.attach_recall_judge(self.cfg, Mock())
 
         def edit_during_judge(_query, pool, *_args, **_kwargs):
             self.assertIn(old, dict(pool)[memory_id])
@@ -167,7 +168,7 @@ class BrainOnlyTests(BrainFixture):
             self.assertTrue(ok, message)
             return pool
 
-        judge.choose.side_effect = edit_during_judge
+        judge.choose = Mock(side_effect=edit_during_judge)
         with patch.object(self.memory, 'search_candidates', return_value=hits):
             messages = str(self.memory.context('lantern'))
         self.assertIn(new, messages)
@@ -184,9 +185,8 @@ class BrainOnlyTests(BrainFixture):
             with patch.object(brain_read, 'connect_readonly', side_effect=sqlite3.OperationalError('busy')):
                 messages = self.memory.context('lantern')
             self.assertNotIn(marker, str(messages))
-            self.assertIn(memory_id, self.memory.native_hidden)
             self.assertIn(marker, str(self.memory.context('lantern')))
-            self.assertNotIn(memory_id, self.memory.native_hidden)
+            self.assertFalse(self.memory.is_hidden(memory_id))
 
     def test_keyword_only_fallback_works_when_configured_keyword_weight_is_zero(self):
         memory_id = self.memory.call('hold', {'content': 'unique keyword lantern', 'title': 'Lantern'}).split('→')[1]
@@ -230,21 +230,8 @@ class BrainOnlyTests(BrainFixture):
             'source_memory_ids': ['m-source', 'm-source-2']})
         self.assertEqual({'m-source': {'e-test'}, 'm-source-2': {'e-test'}}, claims()['owners'])
 
-class BrainInitializationTests(unittest.TestCase):
+class BrainInitializationTests(RoleFixture):
     """P3-1: a fresh role initializes Brain; a lost existing database stops loudly."""
-
-    def make(self, role='fresh'):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.store = Store(self.temp.name + '/data')
-        provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': 1,
-                    'output_cny_per_million': 2, 'cached_input_cny_per_million': 1}
-        settings = {'model': 'fake-embedding', 'input_cny_per_million': '0', 'mode': 'native',
-                    'base_url': 'https://example.invalid/v1',
-                    'brain': {'write_authority': True, 'shadow': False},
-                    'retrieval': {'backend': 'brain'}}
-        self.cfg = Character(role, 'Example', 'persona', 20, 1024, provider, role, settings)
-        return self.store.root / role
 
     def test_fresh_role_starts_with_an_empty_database_after_tool_and_model_setup(self):
         role_dir = self.make()

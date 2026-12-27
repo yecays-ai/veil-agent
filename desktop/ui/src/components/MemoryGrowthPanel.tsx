@@ -1,7 +1,5 @@
 import { useState } from "react";
-import { api } from "../liveChat";
 import {
-  errorText,
   field,
   format as stamp,
   hairlineBottom,
@@ -9,7 +7,7 @@ import {
   MemoryMarkdownReport,
   muted,
   surface,
-  useLatestSeq,
+  useMemoryRequest,
 } from "./MemoryUi";
 
 export type Growth = {
@@ -33,66 +31,46 @@ const RANGE_LABELS = { today: "今天", "7d": "7 天", "30d": "30 天", custom: 
 export function MemoryGrowthPanel({ initialGrowth, restricted = false }: { initialGrowth?: Growth | null; restricted?: boolean }) {
   const [range, setRange] = useState<"today" | "7d" | "30d" | "custom">("7d");
   const [growth, setGrowth] = useState<Growth | null | undefined>(undefined);
-  const [growthLoading, setGrowthLoading] = useState(false);
   const [dayDetails, setDayDetails] = useState<DayChanges | null>(null);
   const [growthReport, setGrowthReport] = useState("");
   const [growthFrom, setGrowthFrom] = useState("");
   const [growthTo, setGrowthTo] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const growthSeq = useLatestSeq();
-  const daySeq = useLatestSeq();
-  const reportSeq = useLatestSeq();
+  const { load, cancel, loading: growthLoading } = useMemoryRequest<Growth>(setGrowth, setError);
+  const dayRequest = useMemoryRequest<DayChanges>(setDayDetails, setError);
+  const reportRequest = useMemoryRequest<{ markdown: string }>(data => setGrowthReport(data.markdown || ""), setError);
 
-  async function loadGrowth(key: typeof range) {
+  function loadGrowth(key: typeof range) {
     if (restricted) return;
     setRange(key);
+    reportRequest.cancel();
+    dayRequest.cancel();
     setGrowthReport("");
-    reportSeq.invalidate();
     setDayDetails(null);
-    daySeq.invalidate();
-    const seq = growthSeq.next();
     setGrowth(null);
-    if (key === "custom" && (!growthFrom || !growthTo || growthFrom > growthTo)) return setGrowthLoading(false);
-    setGrowthLoading(true);
-    setError("");
-    try {
-      const params = new URLSearchParams({ range: key });
-      if (key === "custom") { params.set("from_date", growthFrom); params.set("to_date", growthTo); }
-      const data = await api<Growth>("/api/brain/growth?" + params);
-      if (growthSeq.isCurrent(seq)) setGrowth(data || null);
-    } catch (e) {
-      if (growthSeq.isCurrent(seq)) setError(errorText(e));
-    } finally {
-      if (growthSeq.isCurrent(seq)) setGrowthLoading(false);
+    const params = new URLSearchParams({ range: key });
+    if (key === "custom") {
+      if (!growthFrom || !growthTo || growthFrom > growthTo) return cancel();
+      params.set("from_date", growthFrom);
+      params.set("to_date", growthTo);
     }
+    return load("/api/brain/growth?" + params);
   }
 
-  async function openDay(date: string) {
+  function openDay(date: string) {
     if (restricted) return;
-    const seq = daySeq.next();
     setDayDetails(null);
-    try {
-      const data = await api<DayChanges>("/api/brain/day-changes?" + new URLSearchParams({ date }));
-      if (daySeq.isCurrent(seq)) setDayDetails(data);
-    } catch (e) {
-      if (daySeq.isCurrent(seq)) setError(errorText(e));
-    }
+    return dayRequest.load("/api/brain/day-changes?" + new URLSearchParams({ date }));
   }
 
-  async function makeGrowthReport(fmt = "full") {
+  function makeGrowthReport(fmt = "full") {
     const period = currentGrowth?.summary;
     if (restricted || !period?.from_date || !period.to_date) return;
-    const seq = reportSeq.next();
     setGrowthReport("");
-    try {
-      const data = await api<{ markdown: string }>(
-        "/api/brain/growth-report?" + new URLSearchParams({ from_date: period.from_date, to_date: period.to_date, format: fmt, include_content: "1", include_health: "0" }),
-      );
-      if (reportSeq.isCurrent(seq)) setGrowthReport(data.markdown || "");
-    } catch (e) {
-      if (reportSeq.isCurrent(seq)) setError(errorText(e));
-    }
+    return reportRequest.load("/api/brain/growth-report?" + new URLSearchParams({
+      from_date: period.from_date, to_date: period.to_date, format: fmt, include_content: "1", include_health: "0",
+    }));
   }
 
   const currentGrowth = growth === undefined && range === "7d" ? initialGrowth : growth;

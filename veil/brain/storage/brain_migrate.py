@@ -363,6 +363,14 @@ def compact_cards(connection):
         connection.execute('INSERT INTO meta(key,value) VALUES(?,?)', (key, '1'))
 
 
+def pending_review(row):
+    items = row.get('items') or [{'kind': 'update', 'id': row.get('memory_id'),
+             'ref': row.get('ref') or f"update:{row.get('memory_id') or ''}",
+             'draft': row.get('draft'), 'seen': row.get('seen'), 'dismissed_at': row.get('dismissed_at'),
+             'problem': 'fact_mismatch', 'what': 'fact_mismatch'}]
+    return {**row, 'kind': 'manual-review', 'items': items}
+
+
 def migrate_experience_reviews(store, role):
     """Normalize old draft/receipt shapes on startup, with a byte-exact restorable copy."""
 
@@ -393,11 +401,7 @@ def migrate_experience_reviews(store, role):
                         'draft': row.get('text'), 'seen': row.get('seen'), 'deferred': True}
                 row = {**row, 'kind': 'manual-review', 'source_key': key, 'items': [item], 'legacy': True}
             elif kind == 'update-pending-review':
-                items = row.get('items') or [{'kind': 'update', 'id': row.get('memory_id'),
-                         'ref': row.get('ref') or f"update:{row.get('memory_id') or ''}",
-                         'draft': row.get('draft'), 'seen': row.get('seen'), 'dismissed_at': row.get('dismissed_at'),
-                         'problem': 'fact_mismatch', 'what': 'fact_mismatch'}]
-                row = {**row, 'kind': 'manual-review', 'items': items}
+                row = pending_review(row)
             elif kind in ('deferred-applied', 'deferred-conflict'):
                 key = row.get('deferred_key')
                 if (key, 'deferred') in states:
@@ -445,29 +449,40 @@ def migrate_experience_reviews(store, role):
 
 
 def _migrate_experience_revisions(db, store, role):
-    key = 'experience_event_receipts_v1'
-    if db.execute('SELECT 1 FROM meta WHERE key=?', (key,)).fetchone():
+    event_key, card_key = 'experience_event_receipts_v1', 'experience_card_receipts_v1'
+    done = {r[0] for r in db.execute('SELECT key FROM meta WHERE key IN (?,?)', (event_key, card_key))}
+    if len(done) == 2:
         return
-    rows = store.read_incremental(f'{role}/experience-memory.jsonl')
-    # The old writer emitted kind=update with both keys only after an event revision committed.
-    migrated = False
-    for row in rows:
-        event_id, source_key = row.get('event_id'), row.get('source_key')
-        if (row.get('kind') != 'update' or not isinstance(source_key, str) or not source_key
-                or not isinstance(event_id, str) or not event_id
-                or not db.execute('SELECT 1 FROM events WHERE event_id=?', (event_id,)).fetchone()
-                or brain_events.revision_recorded(db, source_key)):
+    receipts, cards = [], {}
+    for row in store.read_incremental(f'{role}/{REVIEW_LEDGER}'):
+        event_id, key, mid = row.get('event_id'), row.get('source_key'), row.get('memory_id')
+        if row.get('kind') != 'update' or not isinstance(key, str) or not key:
             continue
-        if not migrated:
-            brain_writer.verify_trusted_digest(db)
-            migrated = True
-        brain_events.append_ledger(db, 'event-revision', {
-            'event_id': event_id, 'source_key': source_key, 'state': 'done', 'legacy': True,
-            'revision_id': 'legacy-experience:' + _sha(source_key.encode())[:16],
-            'at': row.get('time'), 'memory_id': row.get('memory_id')})
-    if migrated:
+        if not event_id and mid and card_key not in done and isinstance(row.get('source'), dict):
+            cards.setdefault(mid, []).append(row)
+        elif (event_key not in done and isinstance(event_id, str) and event_id
+              and db.execute('SELECT 1 FROM events WHERE event_id=?', (event_id,)).fetchone()
+              and not brain_events.revision_recorded(db, key)):
+            receipts.append({'event_id': event_id, 'memory_id': mid, 'source_key': key, 'at': row.get('time')})
+
+    # Only pair complete, ordered histories. Never guess which version a missing receipt belonged to.
+    for mid, updates in cards.items():
+        versions = db.execute("""SELECT seq FROM versions WHERE memory_id=? AND operation_reason='经历整理：按后来的变化重写'
+            AND EXISTS (SELECT 1 FROM json_each(fields_json) WHERE value='body') ORDER BY seq""", (mid,)).fetchall()
+        if len(versions) != len(updates):
+            continue
+        for row, (seq,) in zip(updates, versions):
+            if not brain_events.revision_recorded(db, row['source_key']):
+                receipts.append({'memory_id': mid, 'source_key': row['source_key'], 'at': row.get('time'),
+                                 'version_seq': seq, 'source': {k: v for k, v in row['source'].items() if k != 'versions'}})
+    if receipts:
+        brain_writer.verify_trusted_digest(db)
+        for receipt in receipts:
+            brain_events.append_ledger(db, 'event-revision', {
+                **receipt, 'state': 'done', 'legacy': True,
+                'revision_id': 'legacy-experience:' + _sha(receipt['source_key'].encode())[:16]})
         brain_writer.apply_digest(db)
-    db.execute('INSERT INTO meta(key,value) VALUES(?,?)', (key, '1'))
+    db.executemany('INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)', [(event_key, '1'), (card_key, '1')])
 
 
 def _promote_event_history(db, *, imported=False):

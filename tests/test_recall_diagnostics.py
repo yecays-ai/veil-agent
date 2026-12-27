@@ -66,7 +66,7 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
 
         model = FakeJudgeModel(pick=['garden roses'])
         judge = memory.attach_recall_judge(memory.cfg, model)
-        judge.make_embedder = lambda: FakeEmbedder()
+        memory.embedder = lambda: FakeEmbedder()
         memory.context('garden roses')
         self.assertEqual(memory.last_recall_debug['association']['picked'], ['rose'])
         model.pick = []
