@@ -18,7 +18,7 @@ from veil.brain.recent_experiences import (
     FAILURE_LEDGER, PENDING_DIGEST, REVIEW_LEDGER, ExperienceRecoveryMixin, experience_entry_key, visible_chat,
 )
 from veil.brain.storage.brain_authority import ProjectionLocked, Sidecar
-from veil.brain.storage.brain_lock import write_lock
+from veil.brain.storage.brain_lock import event_write_lock, write_lock
 from veil.brain.storage.brain_read import BrainRead, aware_record_time
 from veil.brain.storage.brain_writer import WriteConflict
 from veil.brain.storage.primitives import is_finished, load_json_dict, parse_json_object
@@ -540,12 +540,19 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                           for r in review]
                 self._save_review(info['source_key'], drafts, covers=info['covers'],
                                   message_ids=ids, source=source)
-            if not saved:
-                decisions = self._assign_slots(batch, decisions)
-                if decisions:
-                    self.store.replace(self._unfinished, dict(key=info['source_key'], version=source['version'],
-                                                             mark=mark, decisions=decisions, dropped=dropped))
-            self._apply_decisions(batch, events, decisions, info, counts)
+            with event_write_lock(self.cfg.id):
+                if saved:
+                    # Erasure can remove slots after the initial recovery read.
+                    current = load_json_dict(self._unfinished)
+                    if not current or current['key'] != saved['key'] or current['version'] != saved['version']:
+                        raise UserError('待恢复的经历草稿已变化；没有推进游标。')
+                    decisions = current['decisions']
+                else:
+                    decisions = self._assign_slots(batch, decisions)
+                    if decisions:
+                        self.store.replace(self._unfinished, dict(key=info['source_key'], version=source['version'],
+                                                                 mark=mark, decisions=decisions, dropped=dropped))
+                self._apply_decisions(batch, events, decisions, info, counts)
         except BudgetExceeded:
             today = self.budget.clock()[:10]
             if not any(e.get('kind') == 'budget' and str(e.get('time', ''))[:10] == today for e in events):

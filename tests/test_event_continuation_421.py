@@ -942,7 +942,10 @@ class BackgroundFlowTests(Fixture):
     def test_erasure_between_commit_and_receipt_keeps_only_the_other_draft(self):
         self.check_interrupted_entries(erase=True)
 
-    def check_interrupted_entries(self, *, erase):
+    def test_erasure_after_recovery_read_cannot_replay_the_stale_draft(self):
+        self.check_interrupted_entries(erase=True, during_resume=True)
+
+    def check_interrupted_entries(self, *, erase, during_resume=False):
         clock = ['2026-11-20T23:43:00+08:00']
         self.cfg.provider['max_output_tokens'] = 256
         feature = self.make_feature(clock)
@@ -962,16 +965,27 @@ class BackgroundFlowTests(Fixture):
 
         with patch.object(self.store, 'append', side_effect=interrupt), self.assertRaises(OSError):
             feature.run_if_due()
-        if erase:
+        def erase_first():
             mid, = self.rows()
             self.assertTrue(self.native.panel_delete(mid)[0])
             self.assertNotIn('Lamp', feature._unfinished.read_text(encoding='utf-8'))
+
+        if erase and not during_resume:
+            erase_first()
 
         self.cfg.provider['max_output_tokens'] = 8000
         clock[0] = '2026-11-21T00:20:00+08:00'
         resumed = self.make_feature(clock)
         resumed.model = mock.Mock(return_value=('{"entries":[]}', 5, 10, 0, 'stop'))
-        self.assertEqual(resumed.run_if_due(), 'written')
+        resume = resumed._resume_digest
+
+        def after_read(*args):
+            if during_resume:
+                erase_first()
+            return resume(*args)
+
+        with patch.object(resumed, '_resume_digest', side_effect=after_read):
+            self.assertEqual(resumed.run_if_due(), 'written')
         self.assertFalse(resumed.pending())
         self.assertEqual(resumed.model.call_count, 1)
         sent = json.loads(resumed.model.call_args.args[0][-1]['content'])['messages']

@@ -10,7 +10,6 @@ import hashlib
 import json
 import logging
 import sqlite3
-import threading
 import uuid
 from datetime import datetime, timedelta
 
@@ -24,6 +23,7 @@ from veil.brain.learned_evidence import LearnedEvidence, current_chat_evidence
 from veil.brain.recent_experiences import chat_source_guard, stale_chat_drafts
 from veil.brain.storage import brain_events, brain_read
 from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
+from veil.brain.storage.brain_lock import event_write_lock
 from veil.brain.storage.brain_read import BrainRead, linked_events
 from veil.brain.storage.primitives import (
     event_clock_time, is_finished, is_retired, normalize_paragraphs, parse_json_object,
@@ -33,7 +33,6 @@ from veil.core.agent_types import UserError
 from veil.core.facts import disable_thinking_for_story
 from veil.core.model_settings import request_config
 
-_LOCKS, _LOCKS_GUARD = {}, threading.Lock()
 MIN_MERGE_CONFIDENCE = 0.6
 DEFAULTS = {
     'evidence_minutes': 30, 'evidence_items': 8, 'evidence_chars': 400,
@@ -42,14 +41,9 @@ DEFAULTS = {
 }
 
 
-def _lock_for(role_id):
-    with _LOCKS_GUARD:
-        return _LOCKS.setdefault(role_id, threading.RLock())
-
-
 def _serialized(method):
     def wrapper(self, *args, **kwargs):
-        with _lock_for(self.cfg.id):
+        with event_write_lock(self.cfg.id):
             return method(self, *args, **kwargs)
     return wrapper
 
