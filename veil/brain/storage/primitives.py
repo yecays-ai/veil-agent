@@ -226,6 +226,23 @@ def normalize_paragraphs(text):
                        if (line := ' '.join(block.split())))
 
 
+def narrative_parts(text, limit):
+    """Prefer paragraphs, then sentence endings. Keep chat offsets stable across restarts."""
+    parts, start = [], 0
+    while len(text) - start > limit:
+        end = start + limit
+        cut = text.rfind('\n', start, end) + 1
+        if cut <= start:
+            cut = max(text.rfind(mark, start, end + 1) + 1 for mark in '。！？.!?')
+            if cut - start < max(1, limit // 3):
+                cut = end
+        parts.append(text[start:cut].rstrip())
+        start = cut
+    if start < len(text):
+        parts.append(text[start:])
+    return parts
+
+
 def story_projection(story, limit):
     text = normalize_paragraphs(story)
     if limit <= 0:

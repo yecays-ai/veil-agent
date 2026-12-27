@@ -86,7 +86,8 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         if judge:
             merged = {**DEFAULTS, 'timeout_seconds': 0.4, **(settings or {})}
             memory.attach_recall_judge(cfg, self.model, merged)
-            memory.judge.make_embedder = lambda: embedding_client(cfg, memory.budget, self.embedder.embed)
+            client = embedding_client(cfg, memory.budget, self.embedder.embed)
+            memory.embedder = lambda: client
         return memory
 
     def recall(self, memory, query=QUERY, **kwargs):
@@ -126,12 +127,11 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
 
     def test_cards_archived_during_vector_lookup_never_reach_the_judge(self):
         memory = self.memory()
-        future = completed_submit(lambda: [1.0])
         def archive(*_):
             memory.call('trace_mem', {'bucket_id': 'cactus', 'archive': True})
             return [('cactus', 'stale vector result')]
         with patch.object(memory.judge, '_vector_candidates', side_effect=archive):
-            self.assertEqual(memory.judge.choose('plants', [], future), [])
+            self.assertEqual(memory.judge.choose('plants', [], [1.0]), [])
         self.assertEqual(self.model.calls, [])
         self.assertEqual(memory.judge.last_choice['outcome'], 'no_candidates')
 
@@ -273,6 +273,18 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual(memory.last_recall_debug['retrieval']['degraded'], 'keyword_only')
         self.assertEqual(self.model.calls, [])
 
+    def test_outage_keeps_direct_hits_and_pins_without_dumping_the_candidate_pool(self):
+        rows = {f'card{i}': {'content': f'Garden roses in row {i}', 'title': f'Bed {i}'} for i in range(8)}
+        rows['card7']['pinned'] = True
+        memory = self.memory(rows, model=FakeJudgeModel(error=TimeoutError()), settings={'breaker_failures': 1})
+        for status in ('failed', 'skipped'):
+            refs, _ = self.recall(memory, 'garden roses')
+            debug = memory.last_recall_debug
+            self.assertEqual(debug['judge']['status'], status)
+            self.assertEqual(refs, debug['ombre'][:3] + ['card7'])
+            self.assertEqual(len([r for r in debug['dropped'] if r['reason'] == 'judge_unavailable']), 4)
+        self.assertEqual(len(self.model.calls), 1)
+
     def test_three_failures_in_a_row_pause_the_judge_and_it_comes_back_later(self):
         memory = self.memory(model=FakeJudgeModel(error=ConnectionError('down')), settings={'breaker_failures': 3, 'breaker_seconds': 60})
         now = [1000.0]
@@ -286,7 +298,8 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         calls = len(self.model.calls)
         started = time.monotonic()
         refs = self.recall(memory)[0]
-        self.assertEqual(['hidden', 'junk'], refs)
+        self.assertEqual(['hidden', 'junk', 'quake'], refs)
+        self.assertEqual(memory.last_recall_debug['judge']['reason'], 'breaker_open')
         self.assertLess(time.monotonic() - started, 0.3)
         self.assertEqual(calls, len(self.model.calls))   # paused: no request, no delay
         now[0] += 61
@@ -296,13 +309,13 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual(0, memory.judge.failures)
 
     # --- the switch ----------------------------------------------------------------------------------------------
-    def test_switch_off_restores_the_old_recall_at_once_without_any_request(self):
+    def test_switch_off_keeps_hybrid_retrieval_without_any_judge_request(self):
         memory = self.memory()
         self.assertEqual(['cactus'], self.recall(memory)[0])
         embeds, calls = self.embedder.calls, len(self.model.calls)
         memory.judge.set_enabled(False)
-        self.assertEqual(['hidden', 'junk'], self.recall(memory)[0])
-        self.assertEqual((embeds, calls), (self.embedder.calls, len(self.model.calls)))
+        self.assertEqual(['hidden', 'junk', 'quake'], self.recall(memory)[0])
+        self.assertEqual((embeds + 1, calls), (self.embedder.calls, len(self.model.calls)))
         self.assertFalse(memory.judge.status()['enabled'])
         self.assertEqual(memory.set_association_enabled(True)['effective_mode'], 'disabled')
         memory.judge.set_enabled(True)
@@ -419,10 +432,11 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         (self.store.root / 'fake' / 'brain.db').touch()
         future = Mock()
         future.result.side_effect = TimeoutError
-        memory.judge.prefetch = lambda query: future
+        memory.judge._refresh_index = lambda: True
+        memory.judge._submit = lambda fn, query: future
         refs, _ = self.recall(memory)
         waits = [call.kwargs['timeout'] for call in future.result.call_args_list]
-        self.assertEqual([1.4, 0], waits)
+        self.assertEqual([1.4], waits)
         self.assertEqual('TimeoutError', memory.last_recall_debug['retrieval']['embedding_failure'])
         self.assertIn('junk', refs)
         self.assertEqual(self.model.calls, [])
@@ -484,17 +498,14 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual(['cactus'], refs)
         self.assertEqual('chosen', memory.last_recall_debug['judge']['status'])
 
-    def test_prefetch_logs_index_refresh_failure_without_leaking_query(self):
+    def test_prepare_logs_index_refresh_failure_without_leaking_query(self):
         memory = self.memory()
         broken_index = Mock()
         broken_index.refresh.side_effect = OSError('secret-db-path-123')
         memory.judge._index = lambda: broken_index
-        memory.judge._embed = lambda _q: None
         try:
             with self.assertLogs('veil.brain.recall.recall_judge', level='WARNING') as captured:
-                future = memory.judge.prefetch('my private diary query')
-            self.assertIsNotNone(future)
-            future.result(timeout=2.0)
+                self.assertEqual(memory.judge.prepare('my private diary query'), ())
         finally:
             memory.judge.close()
         joined = '\n'.join(captured.output)

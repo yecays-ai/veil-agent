@@ -19,6 +19,7 @@ import test_native_memory
 
 from tests.timeline_support import without_time
 from veil.brain.event_memory import EventMemory
+from veil.brain.experience_batch import chat_source
 from veil.brain.experience_memory import (
     COST_CATEGORY,
     ExperienceMemory,
@@ -585,7 +586,7 @@ class WritingTests(Fixture):
         messages = build(fitted)
         self.assertLessEqual(self.budget.input_tokens(self.feature._request_cfg(), messages), 24768)
         self.reply()
-        self.feature._request(messages, 'test')
+        self.feature._request(messages, {})
         self.assertEqual(self.kwargs[-1]['max_tokens'], 8000)
 
     def test_format_repair_drops_the_invalid_reply_if_it_would_exceed_the_model_limit(self):
@@ -597,7 +598,7 @@ class WritingTests(Fixture):
         self.cfg.provider['max_input_tokens'] = limit
         self.replies.append('unusable draft. ' * 130)
         self.reply()
-        self.assertEqual(json.loads(self.feature._call_model(messages)), {'entries': [], 'updates': []})
+        self.assertEqual(self.feature._call_model(messages, {}, {}), {'entries': [], 'updates': []})
         self.assertEqual(self.requests, [messages, repair])
         self.assertLessEqual(estimate_request_tokens(self.requests[-1]), limit)
 
@@ -606,7 +607,7 @@ class WritingTests(Fixture):
         bad_reply = 'unusable JSON containing password: fictional-secret-example'
         self.replies.append(bad_reply)
         self.reply()
-        self.assertEqual(json.loads(self.feature._call_model(messages)), {'entries': [], 'updates': []})
+        self.assertEqual(self.feature._call_model(messages, {}, {}), {'entries': [], 'updates': []})
         self.assertEqual(len(self.requests), 2)
         self.assertNotIn(bad_reply, json.dumps(self.requests))
         self.assertEqual(self.failure_rows()[0]['output'], bad_reply)
@@ -757,10 +758,18 @@ class WritingTests(Fixture):
         self.assertNotIn(other, settled)
 
     def test_protocol_retry_checks_its_own_cost_against_daily_ceiling(self):
-        self.feature = self.make(daily_budget_cny='0')
+        self.due_conversation()
+
+        def first_reply(messages, **kwargs):
+            self.requests.append(messages)
+            self.feature.settings['daily_budget_cny'] = Decimal('0')
+            return 'invalid', 2000, 200, 0
+
+        self.feature.model = first_reply
         with self.assertRaises(UserError):
-            self.feature._retry_unusable_reply([{'role': 'user', 'content': 'draft'}], 'first')
-        self.assertEqual(self.requests, [])
+            self.feature.run_if_due()
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.feature.status()['last']['kind'], 'error')
 
     def test_cost_is_booked_under_its_own_category(self):
         self.first_entry()
@@ -974,7 +983,7 @@ class RealMemoryTests(test_native_memory.Fixture):
                                    'fake/chat.jsonl', self.memory, load_settings({'enabled': True}))
         self.store.append(feature.path, {'kind': 'checkpoint', 'through_position': 0})
         self.store.append(feature.chat_path, long_talk(DAY1)[0])
-        source = feature._chat_source(feature.pending())
+        source = chat_source(feature.pending())
         if legacy:
             source.pop('versions')
             source.pop('version')
@@ -1001,7 +1010,7 @@ class RealMemoryTests(test_native_memory.Fixture):
         self.store.append(feature.chat_path, long_talk(DAY1)[0])
 
         def save(text):
-            return feature._save_entry({'title': 'Trip', 'text': text}, feature._chat_source(feature.pending()), 'chat:trip#0', 0)
+            return feature._save_entry({'title': 'Trip', 'text': text}, chat_source(feature.pending()), 'chat:trip#0', 0)
 
         with mock.patch.object(self.store, 'append', side_effect=OSError('receipt lost')):
             with self.assertRaises(OSError):

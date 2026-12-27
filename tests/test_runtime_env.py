@@ -8,7 +8,6 @@ from types import SimpleNamespace
 
 from veil.core import runtime_env
 from veil.brain.memory_agent import Memory
-from veil.brain.recall.recall_judge import RecallJudge
 
 
 class RuntimeEnvTests(unittest.TestCase):
@@ -74,16 +73,6 @@ class RuntimeEnvTests(unittest.TestCase):
             memory._embedder = None
             self.assertEqual(memory.embedder().api_key, 'isolated-sentinel')
 
-    def test_recall_judge_uses_the_isolated_key(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            (root / '.env').write_text('EMBED_API_KEY=judge-sentinel\n', encoding='utf-8')
-            cfg = SimpleNamespace(id='fake', root=str(root), memory={
-                'base_url': 'https://example.invalid/v1', 'model': 'judge-embedding'})
-            judge = RecallJudge.__new__(RecallJudge)
-            judge.memory = SimpleNamespace(cfg=cfg, budget=None)
-            judge.settings = {'timeout_seconds': 5}
-            self.assertEqual(judge.make_embedder().api_key, 'judge-sentinel')
 
 if __name__ == '__main__':
     unittest.main()

@@ -357,7 +357,7 @@ export function MemoryVaultView({
                       <button
                         title="编辑"
                         aria-label="编辑"
-                        disabled={selected.delete_pending || !["dynamic", "permanent"].includes(selected.bucket || "")}
+                        disabled={busy || selected.delete_pending || !["dynamic", "permanent"].includes(selected.bucket || "")}
                         onClick={beginEdit}
                       >
                         <Pencil size={17} />

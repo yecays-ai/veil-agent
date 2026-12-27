@@ -159,15 +159,13 @@ class TestMergeManyPassesStory(unittest.TestCase):
     def test_merge_story_chunk_receives_story(self):
         from veil.brain.event_story import EventStory
         em = EventStory.__new__(EventStory)
-        # Track what _merge_story_chunk receives
         calls = []
 
-        def tracking_merge(story, chunk, *, review=False):
+        def tracking_merge(story, chunk, *, review=False, output_limit=None):
             calls.append(('merge', story, chunk, review))
             return story + '\n' + chunk[0]['text']
 
         em._merge_story_chunk = tracking_merge
-        em.max_story_size = 100000
         existing_story = 'Peter visited the park on Monday.'
         new_stage = {'at': '2026-11-25T12:00:00+08:00', 'text': 'He also had lunch with Lan.'}
         em._story_batches = lambda stages, budget: [stages]

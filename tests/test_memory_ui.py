@@ -295,8 +295,20 @@ window.veilDesktop = new Proxy({
         expect(page.get_by_role('button',name='编辑',exact=True)).to_be_visible()
         versions = request('/api/memory/versions', {'id': memory_id})['data']['versions']
         self.assertEqual(versions[0]['body'], newer)
+        page.evaluate("""() => {
+            const request = window.veilDesktop.request;
+            window.veilDesktop.request = async (path, body) => {
+                const response = await request(path, body);
+                if (path.endsWith('/restore-version')) await new Promise(resolve => window.resumeRestore = resolve);
+                return response;
+            };
+        }""")
         self.versions(page).click()
-        page.get_by_role('button',name='编辑',exact=True).click()
+        page.wait_for_function("() => !!window.resumeRestore")
+        edit = page.get_by_role('button', name='编辑', exact=True)
+        self.assertTrue(edit.is_disabled())
+        page.evaluate("() => window.resumeRestore()")
+        edit.click()
         expect(editor).to_have_value(full)
         self.assertEqual(events.events()[event_id]['story'], full)
         self.assertEqual(400, request('/api/memory/edit', {'id': memory_id, 'changes': {'content': 'not saved'}})['status'])

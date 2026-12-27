@@ -81,7 +81,6 @@ class DiagnosticsVisibilityTests(MemoryFixture):
     def _judge(self, model, timeout=0.2):
         judge = self.memory.attach_recall_judge(
             self.cfg, model, {**JUDGE_DEFAULTS, 'timeout_seconds': timeout, 'enabled': True})
-        judge.make_embedder = lambda: CountingEmbedder([0.4] * 1024, 'fake-embedding')
         return judge
 
     def test_a_timed_out_judge_keeps_candidates_and_records_the_shared_embedding_wait(self):

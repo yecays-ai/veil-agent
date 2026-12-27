@@ -173,7 +173,7 @@ class Cooldown:
 
 
 def select_blocks(normal, opening_visible, metas, vectors, ledger, recall_cfg, *,
-                  rotation, judge_status, widen, wake, chains):
+                  rotation, judge_status, widen, wake, chains, paused=False):
     """Choose visible stories and their order without mutating recall or delivery state."""
     candidates = list(dict(normal).items())
     if widen and not wake:
@@ -202,6 +202,10 @@ def select_blocks(normal, opening_visible, metas, vectors, ledger, recall_cfg, *
             kept.append((key, body))
     pinned_keys = {key for key, body in kept + opening_visible if '核心准则' in body.split('\n', 1)[0]
                    or metas[key]['pinned']}
+    # Limit only the unfiltered search fallback, after removing duplicate events.
+    if not wake and (paused or judge_status == 'failed'):
+        dropped.extend({'id': k, 'reason': 'judge_unavailable'} for k, _ in kept[3:] if k not in pinned_keys)
+        kept = kept[:3] + [item for item in kept[3:] if item[0] in pinned_keys]
     if opening_visible:
         pinned = [item for item in opening_visible if item[0] in pinned_keys]
         # Ordinary opening memories already had their chance in the relevance pool.

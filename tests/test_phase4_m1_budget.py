@@ -104,7 +104,7 @@ class Phase4M1BudgetTests(unittest.TestCase):
         exp_not_sent = ExperienceMemory(self.cfg, self.store, self.budget, raise_not_sent,
                                         'peter/chat.jsonl', None, exp_settings)
         with self.assertRaises(RequestNotSent):
-            exp_not_sent._request(messages, 'test')
+            exp_not_sent._request(messages, {})
         day_after_not_sent, _, pending = self.budget.totals()
         self.assertEqual((day_after_not_sent, pending), (Decimal('0'), Decimal('0')))
 
@@ -115,7 +115,7 @@ class Phase4M1BudgetTests(unittest.TestCase):
         exp_failed = ExperienceMemory(self.cfg, self.store, self.budget, raise_timeout,
                                       'peter/chat.jsonl', None, exp_settings)
         with self.assertRaises(RequestFailed):
-            exp_failed._request(messages, 'test')
+            exp_failed._request(messages, {})
         day_after_fail, _, pending = self.budget.totals()
         self.assertGreater(day_after_fail, Decimal('0'))
         self.assertLess(day_after_fail, Decimal('0.1'))
@@ -127,7 +127,7 @@ class Phase4M1BudgetTests(unittest.TestCase):
 
         exp_ok = ExperienceMemory(self.cfg, self.store, self.budget, ok_model,
                                   'peter/chat.jsonl', None, exp_settings)
-        exp_ok._request(messages, 'test')
+        exp_ok._request(messages, {})
         day_after_ok, _, pending = self.budget.totals()
         self.assertEqual(pending, Decimal('0'))
         expected_ok_cost = (Decimal(50) * Decimal('2') + Decimal(20) * Decimal('8')) / Decimal(1_000_000)

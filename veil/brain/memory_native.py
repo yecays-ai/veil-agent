@@ -10,7 +10,6 @@ from sqlite3 import Error as SQLiteError
 import unicodedata
 import uuid
 
-from veil.brain.event_story import is_retired
 from veil.brain.memory_agent import record_memory, revise_memory
 from veil.brain.memory_lookup import MemoryLookup, bound_memory_result, date_bound
 from veil.brain.memory_tool_protocol import (
@@ -24,7 +23,7 @@ from veil.brain.storage.brain_authority import (
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import BrainRead, memory_story, recall_visible
 from veil.brain.storage.brain_writer import WriteConflict, connect_write, save_delete_request
-from veil.brain.storage.primitives import parse_frontmatter
+from veil.brain.storage.primitives import is_retired, parse_frontmatter
 from veil.core.agent_types import UserError, identity_text
 from veil.tools import approvals
 
@@ -306,7 +305,7 @@ class NativeMemoryTools:
         return identity_text('{user_name} approved; the memory and its saved old versions were erased.', self.memory.cfg), '成功', f'{summary}（已彻底删除）'
 
     def _trace_event_story(self, memory_id, event_id, args, summary, why, patch, should_stop):
-        event = self.events._event(event_id) or {}
+        event = self.events.story.event(event_id) or {}
         story = event.get('story') or ''
         if is_retired(event) or not story:
             return 'There is no current experience story to revise.', '被拒绝', summary
@@ -314,7 +313,7 @@ class NativeMemoryTools:
                for n in ('pinned', 'importance', 'why_remembered', 'archive', 'restore', 'merge_into')):
             return 'Change story text and memory metadata separately; nothing was changed.', '被拒绝', summary
         seen_body = self.memory.content_for(memory_id)
-        if patch and (seen_body or '').split() not in (story.split(), self.events.projection(story).split()):
+        if patch and (seen_body or '').split() not in (story.split(), self.events.story.projection(story).split()):
             return f'The current memory already differs from this story. Compare read_memory with memory_timeline {event_id} before revising; nothing was changed.', '被拒绝', summary
         if patch:
             before, full = ' '.join(args['old_str'].split()), ' '.join(story.split())

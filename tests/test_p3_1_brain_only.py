@@ -131,8 +131,7 @@ class BrainOnlyTests(BrainFixture):
         marker = 'fixture lantern protected text'
         memory_id = self.memory.created_id(self.memory.call('hold', {'content': marker, 'title': 'Lantern', 'pinned': True}))
         self.memory.refresh_opening()
-        judge = Mock(settings={'timeout_seconds': 2}, last_choice={'status': 'chosen'})
-        self.memory.judge = judge
+        judge = self.memory.attach_recall_judge(self.cfg, Mock())
 
         def delete_during_judge(_query, pool, *_args, **_kwargs):
             self.assertIn(memory_id, dict(pool))
@@ -140,7 +139,7 @@ class BrainOnlyTests(BrainFixture):
                 'request_id': 'r-late', 'memory_id': memory_id, 'status': 'pending'})
             return pool
 
-        judge.choose.side_effect = delete_during_judge
+        judge.choose = Mock(side_effect=delete_during_judge)
         with patch.object(self.memory, 'search_candidates', return_value=[
                 {'id': memory_id, 'title': 'Lantern', 'body': marker}]):
             messages = self.memory.context('lantern')
@@ -160,8 +159,7 @@ class BrainOnlyTests(BrainFixture):
                                                                     'pinned': True}))
         self.memory.refresh_opening()
         hits = self.memory.search_candidates('lantern', 5)
-        judge = Mock(settings={'timeout_seconds': 2}, last_choice={'status': 'chosen'})
-        self.memory.judge = judge
+        judge = self.memory.attach_recall_judge(self.cfg, Mock())
 
         def edit_during_judge(_query, pool, *_args, **_kwargs):
             self.assertIn(old, dict(pool)[memory_id])
@@ -170,7 +168,7 @@ class BrainOnlyTests(BrainFixture):
             self.assertTrue(ok, message)
             return pool
 
-        judge.choose.side_effect = edit_during_judge
+        judge.choose = Mock(side_effect=edit_during_judge)
         with patch.object(self.memory, 'search_candidates', return_value=hits):
             messages = str(self.memory.context('lantern'))
         self.assertIn(new, messages)

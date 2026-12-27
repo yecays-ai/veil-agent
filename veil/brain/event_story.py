@@ -10,6 +10,7 @@ from veil import prompts
 from veil.brain.consolidation_state import _sha, record_failure
 from veil.tools.recorded_tools import recorded_tool_name
 from veil.brain.content_safety import redact_event_evidence_text
+from veil.brain.event_changes import repair_duplicate_events
 from veil.brain.learned_evidence import LearnedEvidence, current_chat_evidence
 from veil.brain.memory_tool_protocol import is_memory_tool_record
 from veil.brain.recent_experiences import chat_source_guard
@@ -17,18 +18,11 @@ from veil.brain.storage import brain_events
 from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
 from veil.brain.storage.brain_read import BrainRead
 from veil.brain.storage.primitives import (
-    CLOSED_EMPTIED, CLOSED_FINISHED, is_finished, is_retired, parse_json_object,
-    event_clock_time, record_time, reopened, story_edited_after_save, story_projection,
+    is_finished, is_retired, narrative_parts, parse_json_object,
+    event_clock_time, record_time, reopened, story_projection,
 )
 from veil.core.agent_types import character_can_read_chat, character_chat_text, message_id_for, whisper_payload
 from veil.core.facts import estimate_request_tokens
-
-__all__ = (
-    'CLOSED_EMPTIED', 'CLOSED_FINISHED', 'EventRecovery', 'EventStory',
-    'event_snapshot', 'facts', 'format_timeline_evidence', 'is_finished',
-    'is_retired', 'narrative_fields', 'preview', 'render_stages', 'reopened',
-    'story_edited_after_save', 'story_projection',
-)
 
 _NUMBER = re.compile(r'(?<![\w.])\d+(?:\.\d+)?(?![\w])(?!\.\d)')
 _FILE = re.compile(r'[\w\-. \u4e00-\u9fff]{1,80}\.(?:txt|md|html|svg|png|jpg|json|csv|pdf|py|js|css|docx|xlsx)')
@@ -291,11 +285,8 @@ class EventStory:
             is_final_review = bool(review and previous and idx == len(batches) - 1)
             if is_final_review:
                 story = self._merge_story_chunk(previous, chunk, review=True, earlier_stage_draft=story)
-            elif draft_tokens is not None:
-                story = self._merge_story_chunk(story, chunk, output_limit=draft_tokens)
             else:
-                # Preserve the 2-argument call contract when no explicit draft output cap is needed.
-                story = self._merge_story_chunk(story, chunk)
+                story = self._merge_story_chunk(story, chunk, output_limit=draft_tokens)
             if not story:
                 return ''
         return story
@@ -307,7 +298,7 @@ class EventStory:
             if len(text) <= budget:
                 pieces.append(dict(stage))
                 continue
-            parts = self._split_text(text, budget)
+            parts = narrative_parts(text, budget)
             for idx, part in enumerate(parts):
                 piece = {**stage, 'text': part, 'facts': facts(part), 'part': f'{idx + 1}/{len(parts)}'}
                 if idx:
@@ -325,37 +316,6 @@ class EventStory:
         if current:
             batches.append(current)
         return batches
-
-    @staticmethod
-    def _split_text(text, budget):
-        parts, current = [], ''
-        for block in (text or '').split('\n'):
-            if not (block := block.strip()):
-                continue
-            if len(current) + len(block) + 1 <= budget:
-                current = f'{current}\n{block}'.strip()
-                continue
-            if current:
-                parts.append(current)
-                current = ''
-            if len(block) <= budget:
-                current = block
-                continue
-            for sent in re.split(r'(?<=[。！？.!?])\s*', block):
-                if not sent:
-                    continue
-                if len(current) + len(sent) <= budget:
-                    current += sent
-                else:
-                    if current:
-                        parts.append(current)
-                    while len(sent) > budget:
-                        parts.append(sent[:budget])
-                        sent = sent[budget:]
-                    current = sent
-        if current:
-            parts.append(current)
-        return parts or [text[:budget]]
 
     def _story_tokens(self, chunk, prior_chars):
         return max(1200, min(8000, _tokens_for_chars(prior_chars + sum(len(str(s.get('text') or '')) for s in chunk))))
@@ -394,7 +354,8 @@ class EventStory:
         try:
             res = self.request_model(messages, 'event-story', max_tokens)
             return (res[0].strip() if isinstance(res[0], str) else ''), (res[4] if len(res) > 4 else None)
-        except Exception:
+        except Exception as exc:
+            logging.getLogger(__name__).warning('Event story generation failed (%s)', type(exc).__name__)
             return '', None
 
     def projection(self, story):
@@ -478,9 +439,9 @@ class EventStory:
 class EventRecovery:
     """Replay unfinished event writes and publish recovery results using Brain transactions."""
 
-    def __init__(self, memory, story, *, locked, edited, embedder, repair_duplicates=None):
+    def __init__(self, memory, story, *, locked, edited, embedder):
         self.memory, self.story, self.locked, self.edited = memory, story, locked, edited
-        self.embedder, self._repair_duplicates = embedder, repair_duplicates
+        self.embedder = embedder
 
     @property
     def authority(self):
@@ -507,15 +468,13 @@ class EventRecovery:
             versions = clean.pop('source_versions', None)
             source = clean.get('source') or {}
             current, stages = event_snapshot(authority.db_path, clean.get('event_id'))
-            seen_event = current
             if current:
-                cur = reopened(current) if is_finished(current) else current
-                event = {**cur, **brain_events.stage_summary([*stages, clean]), 'story_pending': True, 'dirty': True}
-                if not event.get('memory_id') and isinstance(snapshot.get('memory_id'), str):
+                event = reopened(current) if is_finished(current) else dict(current)
+                if not event.get('memory_id') and snapshot.get('memory_id'):
                     event['memory_id'] = snapshot['memory_id']
             else:
-                event = {**snapshot, 'story': snapshot.get('story') or clean['text'],
-                         'story_pending': True, 'dirty': True, **brain_events.stage_summary([clean])}
+                event = dict(snapshot, story=snapshot.get('story') or clean['text'])
+            event.update(brain_events.stage_summary([*stages, clean]), story_pending=True, dirty=True)
             if not event.get('memory_id'):
                 rows = self.story.read_ledger('event-projection', stage_ids=(clean['stage_id'],))
                 if projected := next((r['memory_id'] for r in reversed(rows) if isinstance(r, dict) and r.get('stage_id') and r.get('memory_id')), None):
@@ -536,7 +495,7 @@ class EventRecovery:
                     importance=event.get('importance'), pinned=event.get('pinned'),
                     embedder=self.embedder() if need_proj else None, old_story='', operation_reason='待提交阶段恢复',
                     ledger_rows=self.story.evidence_ledger(clean, collected, explicit_quotes, stamp),
-                    abort_on_locked=True, seen_event=seen_event)
+                    abort_on_locked=True, seen_event=current)
                 fixed += saved is not None
             except (ProjectionLocked, ProjectionConflict):
                 continue
@@ -663,8 +622,8 @@ class EventRecovery:
         errors, fixed = [], None
         try:
             fixed = self.retry_dirty(errors=errors, retries=retries)
-            if check_dupes and callable(self._repair_duplicates):
-                if moved := self.authority.write_event_rows(self._repair_duplicates):
+            if check_dupes:
+                if moved := self.authority.write_event_rows(repair_duplicate_events):
                     fixed += moved
                     self.retry_dirty(errors=errors, retries=retries)
             with BrainRead(self.authority.db_path) as reader:

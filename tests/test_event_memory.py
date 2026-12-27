@@ -363,11 +363,11 @@ class EventMemoryTests(EventFixture):
         first = self.events.record('lit the small lantern', 'Lantern', at='2026-01-01')
         eid = first['event_id']
         self.assertTrue(self.events.close_event(eid, why='finished for now'))
-        self.assertEqual(self.events._event(eid)['closed_reason'], 'finished')
+        self.assertEqual(self.events.story.event(eid)['closed_reason'], 'finished')
         reopened = self.events.record('lit the lantern again', 'Lantern', event_id=eid, at='2026-01-02')
         self.assertEqual(reopened['memory_id'], first['memory_id'])
-        self.assertEqual(self.events._event(eid)['status'], 'open')
-        fixture_event_append(self.events.memory, 'events', {**self.events._event(eid), 'status': 'merged'})
+        self.assertEqual(self.events.story.event(eid)['status'], 'open')
+        fixture_event_append(self.events.memory, 'events', {**self.events.story.event(eid), 'status': 'merged'})
         with self.assertRaisesRegex(ValueError, 'unknown event'):
             self.events.record('not another stage', 'Lantern', event_id=eid, source_key='new')
         self.assertEqual(self.events.pending_stages(), [])
@@ -376,7 +376,7 @@ class EventMemoryTests(EventFixture):
     def test_archive_during_generation_keeps_projection_and_commits_only_stage(self):
         saved = self.events.record('The lantern first glowed.', 'Lantern')
         eid, mid = saved['event_id'], saved['memory_id']
-        old = self.events._event(eid)
+        old = self.events.story.event(eid)
         def archived_during_compose(*_):
             self.assertTrue(self.native.panel_archive(mid)[0])
             return 'The proposed new story.', 'model', False
@@ -384,7 +384,7 @@ class EventMemoryTests(EventFixture):
             continued = self.events.record('A later lantern observation.', 'Lantern', event_id=eid)
         self.assertTrue(continued['story_pending'])
         self.assertTrue(continued['locked'])
-        self.assertEqual(self.events._event(eid)['story'], old['story'])
+        self.assertEqual(self.events.story.event(eid)['story'], old['story'])
         self.assertEqual(len(self.events.stages(eid)), 2)
 
     def test_old_archive_mark_is_cleared_only_without_user_edits(self):
@@ -406,7 +406,7 @@ class EventMemoryTests(EventFixture):
 
     def test_same_pending_story_backs_off_but_a_new_revision_can_run(self):
         eid = self.events.record('The lantern first glowed.', 'Lantern')['event_id']
-        dirty = {**self.events._event(eid), 'story_pending': True, 'dirty': True}
+        dirty = {**self.events.story.event(eid), 'story_pending': True, 'dirty': True}
         fixture_event_append(self.memory, 'events', dirty)
         with patch.object(self.events.story, 'model', Mock()), patch.object(self.events.story, 'compose',
                 return_value=(dirty['story'], 'composed', True)) as compose:
@@ -416,14 +416,14 @@ class EventMemoryTests(EventFixture):
             fixture_event_append(self.memory, 'events', {**dirty, 'title': 'A different lantern'})
             self.events.dream_pass('tidy')
             self.assertEqual(compose.call_count, 2)
-        self.assertEqual(self.events._event(eid)['story'], dirty['story'])
+        self.assertEqual(self.events.story.event(eid)['story'], dirty['story'])
 
     def test_archived_story_waits_for_restore_before_running_dream(self):
         from veil.brain.brain_health import run_health_scan
 
         saved = self.events.record('The lantern first glowed.', 'Lantern')
         eid, mid = saved['event_id'], saved['memory_id']
-        fixture_event_append(self.memory, 'events', {**self.events._event(eid), 'story_pending': True, 'dirty': True})
+        fixture_event_append(self.memory, 'events', {**self.events.story.event(eid), 'story_pending': True, 'dirty': True})
         self.assertTrue(self.native.panel_archive(mid)[0])
 
         def timeline_check():
@@ -434,14 +434,14 @@ class EventMemoryTests(EventFixture):
         before = len(self.events.story.read_ledger('event-dream-report'))
         self.assertEqual(self.events.dream_pass('tidy'), 0)
         self.assertEqual(len(self.events.story.read_ledger('event-dream-report')), before)
-        self.assertTrue(self.events._event(eid)['story_pending'])
+        self.assertTrue(self.events.story.event(eid)['story_pending'])
 
         self.assertTrue(self.native.panel_unarchive(mid)[0])
         self.assertEqual(timeline_check()['severity'], 'warn')
         with patch.object(self.events.story, 'compose', return_value=('Rebuilt fixture story.', 'model', False)):
             fixed = self.events.dream_pass('tidy')
         self.assertEqual(fixed, 1, self.events.story.read_ledger('event-dream-report')[-1:])
-        self.assertFalse(self.events._event(eid)['story_pending'])
+        self.assertFalse(self.events.story.event(eid)['story_pending'])
         self.assertEqual(timeline_check()['severity'], 'good')
 
     def test_archived_unfinished_stage_waits_for_restore_without_an_empty_dream(self):
@@ -473,10 +473,10 @@ class EventMemoryTests(EventFixture):
             target = self.events.split_event(eid, [second['stage_id']], title='Separate observation')
         self.assertTrue(target)
         self.assertEqual([s['stage_id'] for s in self.events.stages(target)], [second['stage_id']])
-        self.assertTrue(self.events._event(target)['story_pending'])
+        self.assertTrue(self.events.story.event(target)['story_pending'])
         self.assertEqual(self.events.story.read_ledger('event-dream-report')[-1]['outcome'], 'failed')
         self.events.dream_pass('retry')
-        self.assertFalse(self.events._event(target)['story_pending'])
+        self.assertFalse(self.events.story.event(target)['story_pending'])
 
     def test_panel_title_and_full_story_edit_stay_authoritative_in_dream(self):
         self.events.settings['summary_chars'] = 120
@@ -494,7 +494,7 @@ class EventMemoryTests(EventFixture):
         self.assertNotEqual(current['fingerprint'], initial['fingerprint'])
         rev = memory_edit_revision(changed, current['title'], current['why_remembered'])
         self.assertTrue(self.native.panel_edit(mid, {'title': 'Lan corrected this title'}, expected_sha256=rev)[0])
-        self.assertEqual(self.events._event(eid)['title'], 'Lan corrected this title')
+        self.assertEqual(self.events.story.event(eid)['title'], 'Lan corrected this title')
         self.assertEqual(self.events.revise(eid, 'An automatic replacement', title='Wrong title'), 'locked')
         self.assertEqual(self.memory.title_for(mid), 'Lan corrected this title')
 
@@ -743,7 +743,7 @@ class EventMemoryTests(EventFixture):
                                                  source_key='restored-sketch', recovery=True), True)
         self.assertEqual(self.memory.content_for(old_mid), restored)
         self.assertEqual(self.memory.content_for(target_mid), target_body)
-        self.assertEqual(self.events._event(old_eid)['status'], 'merged')
+        self.assertEqual(self.events.story.event(old_eid)['status'], 'merged')
 
     def test_archived_event_cannot_be_read_through_the_timeline(self):
         result, state, _ = self.save('She wrote meh on the charcoal note after the file list argument.',
@@ -819,7 +819,7 @@ class EventMemoryTests(EventFixture):
 
     def test_dream_receipt_distinguishes_locked_pending_from_failed_and_repaired(self):
         rec = self.events.record('The desk lamp flickered.', 'Lamp')
-        original = self.events._event(rec['event_id'])
+        original = self.events.story.event(rec['event_id'])
         fixture_event_append(self.memory, 'events', {**original, 'dirty': True})
         self.native.sidecar.set_locked(rec['memory_id'], True)
         self.assertEqual(self.events.dream_pass(), 0)
@@ -830,7 +830,7 @@ class EventMemoryTests(EventFixture):
         report = self.events.story.read_ledger('event-dream-report')[-1]
         self.assertEqual((report['outcome'], report['error']), ('failed', 'OSError'))
         other = self.events.record('Quantum conference in Oslo.', 'Conference')
-        fixture_event_append(self.memory, 'events', {**self.events._event(other['event_id']), 'dirty': True})
+        fixture_event_append(self.memory, 'events', {**self.events.story.event(other['event_id']), 'dirty': True})
         commit = self.memory.brain_authority.commit_event_bundle
         def fail_one(**kw):
             if kw['event']['event_id'] == rec['event_id']:
@@ -846,7 +846,7 @@ class EventMemoryTests(EventFixture):
     def test_startup_repairs_duplicate_events_without_touching_unrelated_history(self):
         first = self.events.record('The lantern started glowing.', 'Lantern')
         unrelated = self.events.record('Quantum conference in Oslo.', 'Conference')
-        original = self.events._event(first['event_id'])
+        original = self.events.story.event(first['event_id'])
         fixture_event_append(self.events.memory, 'events', {**original, 'event_id': 'z-duplicate', 'stage_count': 0})
         fixture_event_append(self.memory, 'event-stages', {
             'event_id': 'z-duplicate', 'stage_id': 's-duplicate', 'state': 'committed',
@@ -874,9 +874,9 @@ class EventMemoryTests(EventFixture):
                 hub = SimpleNamespace(chat=SimpleNamespace(memory=self.memory))
                 self.assertEqual(library(hub, {'id': [first['memory_id']]})['items'][0]['event']['event_id'], first['event_id'])
         self.assertEqual(self.events.dream_pass('tidy'), 0)
-        self.assertEqual(self.events._event('z-duplicate')['status'], original['status'])
+        self.assertEqual(self.events.story.event('z-duplicate')['status'], original['status'])
         self.assertEqual(self.events.dream_pass('startup'), 1)
-        self.assertEqual(self.events._event('z-duplicate')['status'], 'merged')
+        self.assertEqual(self.events.story.event('z-duplicate')['status'], 'merged')
         self.assertEqual(len(self.events.stages(first['event_id'])), 2)
         self.assertEqual(len(self.events.stages(unrelated['event_id'])), 1)
         self.assertEqual(self.events.dream_pass('startup'), 0)

@@ -3,7 +3,7 @@
 Chooses which candidates directly bear on the message, best first, or none (never writes/edits).
 An explicit empty list means no memory this turn; only technical failures fall back to the pool.
 """
-from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from decimal import Decimal
 import hashlib
 import json
@@ -87,7 +87,7 @@ def labels_for(count):
     return [chr(65 + i) if i < 26 else f'{chr(65 + (i - 26) % 26)}{(i - 26) // 26 + 2}' for i in range(max(0, int(count)))]
 
 
-def parse_choice(text, letters, max_picks=None):
+def parse_choice(text, letters):
     try:
         data = json.loads(text)
     except (TypeError, ValueError) as exc:
@@ -96,8 +96,6 @@ def parse_choice(text, letters, max_picks=None):
     if not isinstance(ids, list) or any(not isinstance(it, str) for it in ids):
         raise JudgeFailed('bad_format')
     picked = [letters[it] for it in dict.fromkeys(ids) if it in letters]
-    if max_picks is not None:
-        picked = picked[:max_picks]
     if ids and not picked:
         raise JudgeFailed('bad_format', 'none of the letters was offered')
     return picked
@@ -119,7 +117,7 @@ class RecallJudge:
         self.switch_path, self.clock = f'{memory.cfg.id}/recall-judge.json', time.monotonic
         self.failures, self.open_until, self.last = 0, 0.0, None
         self.last_choice = {'status': 'skipped', 'candidates': 0, 'picked': [], 'vector': []}
-        self._embedder, self._lock = None, threading.Lock()
+        self._lock = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix='recall-judge')
         self._last_turn, self._keeper = 0.0, None
         self._keeper_stop, self._keeper_lock = threading.Event(), threading.Lock()
@@ -149,17 +147,12 @@ class RecallJudge:
             thread.join(timeout=1.0)
         self._pool.shutdown(wait=False)
 
-    def make_embedder(self):
-        return QueryEmbedder(self.memory.cfg, self.memory.budget, timeout=self.settings['timeout_seconds'])
-
-    def _embedding_client(self):
-        with self._lock:
-            if self._embedder is None:
-                self._embedder = self.make_embedder()
-            return self._embedder
-
-    def _embed(self, text):
-        vec = self._embedding_client().embed(text[:QUERY_CHARS])
+    def embed_query(self, text):
+        client = self.memory.embedder()
+        if isinstance(client, QueryEmbedder):
+            vec = client.embed(text[:QUERY_CHARS], timeout=self.settings['timeout_seconds'])
+        else:
+            vec = client.embed(text[:QUERY_CHARS])
         return RecallVector(vec) if vec else vec
 
     def warm(self):
@@ -168,20 +161,10 @@ class RecallJudge:
 
     def _submit(self, fn, arg):
         activity = self.memory.budget.background_activity(self.memory.cfg.id)
-        return self._pool.submit(activity(fn), arg)
-
-    def prefetch(self, query):
-        self._touch_connections()
-        if self._refresh_index() is False:
-            future = Future()
-            future.set_result(())
-            return future
         try:
-            return self._submit(self._embed, query)
-        except RuntimeError:
-            future = Future()
-            future.set_exception(JudgeFailed('closed'))
-            return future
+            return self._pool.submit(activity(fn), arg)
+        except RuntimeError as exc:
+            raise JudgeFailed('closed') from exc
 
     def _refresh_index(self):
         try:
@@ -219,7 +202,7 @@ class RecallJudge:
 
     def _ping_connections(self):
         try:
-            self._embedding_client().ping()
+            self.memory.embedder().ping()
         except Exception:
             pass
         self._warm_model()
@@ -240,7 +223,6 @@ class RecallJudge:
         return get_index(authority.db_path, self.memory.retrieval_settings)
 
     def _vector_candidates(self, query_vector, taken):
-        self._vector_note = {'skipped_dim': 0, 'skipped_model': False}
         if (index := self._index()) is None:
             return []
         return index.vector_candidates(query_vector, model=self.memory.brain_authority.embedding_model(), limit=self.settings['vector_candidates'],
@@ -255,31 +237,67 @@ class RecallJudge:
         return output, {k: (int(v or 0) if type(v) is int else 0)
                         for k, v in (('prompt_tokens', pt), ('completion_tokens', ct), ('cached_tokens', cached))}
 
-    def choose(self, query, pool, prefetched, *, wake=False, max_picks=None, candidate_limit=None,
-               recent=None, excluded=(), associate=False, embedding_wait_expired=False):
-        started = self.clock()
-        embed_deadline = started + self.settings['timeout_seconds'] + 0.5
-        timings, candidates, picked = {'embedding_seconds': 0.0, 'model_seconds': 0.0}, [], []
-        self._vector_note = {}
-        eff_limit = self.settings['ombre_candidates'] if candidate_limit is None else candidate_limit
-        self.last_choice = {'status': 'running', 'candidates': 0, 'picked': [], 'vector': [],
-                            'context_mode': 'wake' if wake else 'chat', 'hybrid_limit': eff_limit,
-                            'vector_limit': self.settings['vector_candidates'], **timings}
+    def _select(self, query, candidates, rows, timings, *, wake, associate, recent):
+        order = sorted(candidates, key=lambda it: hashlib.md5((query + it[0]).encode()).hexdigest())
+        letters = {label: key for label, (key, _) in zip(labels_for(len(order)), order)}
+        lines = [f'{letter}) {card_text(rows[key])}' for letter, key in letters.items()]
+        prompt = prompts.text('memory.judge.wake') if wake else identity_text(prompts.text('memory.judge.prompt'), self.cfg)
+        ctx_label = 'Autonomous activity context' if wake else identity_text('{user_name} just said', self.cfg)
+        recent_block = '' if wake else format_recent_context(recent, cfg=self.cfg)
+        user_parts = ([f'Natural association: {"enabled" if associate else "disabled"}'] if not wake else [])
+        if recent_block:
+            user_parts.append(f'Recent conversation (context only):\n{recent_block}')
+        user_parts += [f'{ctx_label}: "{query[:QUERY_CHARS]}"', 'Saved memories:\n' + '\n'.join(lines)]
+        messages = [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': '\n\n'.join(user_parts)}]
+        future = self._submit(self._ask, messages)
+        model_started = self.clock()
         try:
-            pool = list(pool)[:eff_limit]
-            try:
-                already_done = prefetched.done()
-                wait = 0 if embedding_wait_expired else max(0.05, embed_deadline - self.clock())
-                query_vector = prefetched.result(timeout=wait)
-                if not already_done:
-                    timings['embedding_seconds'] = round(self.clock() - started, 3)
-            except (FutureTimeout, APITimeoutError) as exc:
-                timings['embedding_seconds'] = round(self.clock() - started, 3)
-                raise JudgeFailed('timeout', 'embedding') from exc
-            except JudgeFailed:
+            text, usage = future.result(timeout=self.settings['timeout_seconds'])
+        except (FutureTimeout, APITimeoutError) as exc:
+            raise JudgeFailed('timeout', 'model') from exc
+        except RequestNotSent as exc:
+            raise JudgeFailed('request_error', _not_sent_detail(exc)) from exc
+        except Exception as exc:
+            raise JudgeFailed('request_error', type(exc).__name__) from exc
+        finally:
+            timings['model_seconds'] = round(self.clock() - model_started, 3)
+        return parse_choice(text, letters), usage
+
+    def prepare(self, query, *, wake=False):
+        """Resolve one embedding for both search and judgment, with its own deadline."""
+        started = self.clock()
+        self.last_choice = {'status': 'running', 'picked': [], 'vector': [], 'candidates': 0,
+                            'context_mode': 'wake' if wake else 'chat', 'model_seconds': 0.0}
+        try:
+            self._touch_connections()
+            if self._refresh_index() is False:
+                return ()
+            future = self._submit(self.embed_query, query)
+            return future.result(timeout=self.settings['timeout_seconds'] + 1.0) or ()
+        except Exception as exc:
+            if isinstance(exc, (FutureTimeout, APITimeoutError)):
+                failure = JudgeFailed('timeout', 'embedding')
+            elif isinstance(exc, JudgeFailed):
+                failure = exc
+            else:
+                failure = JudgeFailed('embedding_error', type(exc).__name__)
+            self._failed(failure.reason, started, 0, failure.detail, embedding_seconds=round(self.clock() - started, 3))
+            if failure is exc:
                 raise
-            except Exception as exc:
-                raise JudgeFailed('embedding_error', type(exc).__name__) from exc
+            raise failure from exc
+        finally:
+            elapsed = self.clock() - started
+            self.last_choice.update(embedding_wait_ms=round(elapsed * 1000, 1), embedding_seconds=round(elapsed, 3))
+
+    def choose(self, query, pool, query_vector, *, wake=False, candidate_limit=None,
+               recent=None, excluded=(), associate=False):
+        started, candidates = self.clock(), []
+        timings = {'embedding_seconds': self.last_choice.get('embedding_seconds', 0.0), 'model_seconds': 0.0}
+        limit = self.settings['ombre_candidates'] if candidate_limit is None else candidate_limit
+        self.last_choice.update(hybrid_limit=limit, vector_limit=self.settings['vector_candidates'])
+        pool = pool[:limit]
+        self._vector_note = {'skipped_dim': 0, 'skipped_model': False}
+        try:
             try:
                 extra = self._vector_candidates(query_vector, {k for k, _ in pool}.union(excluded))
             except Exception as exc:
@@ -294,34 +312,12 @@ class RecallJudge:
                 self.last_choice.update(status='empty', outcome='no_candidates', **timings)
                 self._record('empty', started, candidates=0, picked=0, outcome='no_candidates', **timings)
                 return []
-            order = sorted(candidates, key=lambda it: hashlib.md5((query + it[0]).encode()).hexdigest())
-            letters = {label: key for label, (key, _) in zip(labels_for(len(order)), order)}
-            lines = [f'{letter}) {card_text(rows[key])}' for letter, key in letters.items()]
-            prompt = prompts.text('memory.judge.wake') if wake else identity_text(prompts.text('memory.judge.prompt'), self.cfg)
-            ctx_label = 'Autonomous activity context' if wake else identity_text('{user_name} just said', self.cfg)
-            recent_block = '' if wake else format_recent_context(recent, cfg=self.cfg)
-            user_parts = ([f'Natural association: {"enabled" if associate else "disabled"}'] if not wake else [])
-            if recent_block:
-                user_parts.append(f'Recent conversation (context only):\n{recent_block}')
-            user_parts += [f'{ctx_label}: "{query[:QUERY_CHARS]}"', 'Saved memories:\n' + '\n'.join(lines)]
-            future = self._submit(self._ask, [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': '\n\n'.join(user_parts)}])
-            model_started = self.clock()
-            try:
-                text, usage = future.result(timeout=self.settings['timeout_seconds'])
-            except (FutureTimeout, APITimeoutError) as exc:
-                raise JudgeFailed('timeout', 'model') from exc
-            except RequestNotSent as exc:
-                raise JudgeFailed('request_error', _not_sent_detail(exc)) from exc
-            except Exception as exc:
-                raise JudgeFailed('request_error', type(exc).__name__) from exc
-            finally:
-                timings['model_seconds'] = round(self.clock() - model_started, 3)
-            keys = parse_choice(text, letters, max_picks=max_picks)
+            keys, usage = self._select(query, candidates, rows, timings, wake=wake, associate=associate, recent=recent)
             bodies = dict(candidates)
             picked = [(k, bodies[k]) for k in keys]
             outcome = 'chosen' if picked else 'normal_empty'
             self.last_choice.update(status='chosen' if picked else 'empty', outcome=outcome, usage=usage, **timings,
-                                    candidates=len(candidates), picked=list(keys), vector=vector_keys)
+                                    picked=list(keys))
         except JudgeFailed as failure:
             self._failed(failure.reason, started, len(candidates), failure.detail, **timings)
             raise

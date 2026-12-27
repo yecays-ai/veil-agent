@@ -1160,6 +1160,9 @@ class BackgroundFlowTests(Fixture):
         self.assertEqual(self.memory.title_for(mid), 'NewPort reopened.')
         self.assertEqual(self.events.event_row_for_memory(mid)['story'], revised)
         self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'OldPort'})[0])
+        delete_messages(Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory), ['change'])
+        self.assertTrue(self.memory.is_archived(mid))
+        self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'OldPort'})[0])
 
     def test_editing_one_of_two_citations_retires_the_automatic_revision(self):
         feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
@@ -1167,6 +1170,7 @@ class BackgroundFlowTests(Fixture):
         self.model.entries = [{'title': 'Trip', 'text': 'Boat.'}]
         self.assertEqual(feature.run_if_due(force=True), 'written')
         mid, = self.rows()
+        original = self.events.event_row_for_memory(mid)['story']
         self.chat_row('2026-11-20T10:01:00+08:00', 'Friday.', 'day')
         self.chat_row('2026-11-20T10:02:00+08:00', 'OldPort.', 'port')
         self.model.entries = []
@@ -1175,6 +1179,63 @@ class BackgroundFlowTests(Fixture):
         self.assertIn('OldPort', self.memory.content_for(mid))
         edit_message(Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory), 'port', 'NewPort.')
         self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'OldPort'})[0])
+        self.open_memory(feature.budget)
+        self.assertEqual(self.events.event_row_for_memory(mid)['story'], original)
+        self.assertIn('Boat', self.native.invoke('read_memory', {'memory_id': mid})[0])
+        self.assertFalse(self.memory.is_archived(mid))
+
+    def test_legacy_rewrite_restores_unabridged_prose_without_a_saved_sequence(self):
+        feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
+        original = "I mistook it for a star. " * 25 + "Then I saw the wick."
+        self.events.model = lambda *a, **k: (json.dumps({'story': original}), 1, 1, 0, 'stop')
+        self.assertEqual(self.save('I made a lantern.', 'Lantern')[1], '成功')
+        self.events.model = self.model
+        mid, = self.rows()
+        self.chat_row('2026-11-20T10:00:00+08:00', 'OldPort.', 'port')
+        self.model.updates = [{'id': mid, 'messages': [1], 'text': 'I went to OldPort.'}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        self.memory.brain_authority.write_event_rows(lambda db: db.execute(
+            "UPDATE event_ledger SET payload_json=json_remove(payload_json,'$.version_seq') "
+            "WHERE kind='event-revision'"))
+        self.chat_row('2026-11-20T10:01:00+08:00', 'Station.', 'station')
+        self.model.updates = [{'id': mid, 'messages': [1], 'text': 'I went to the Station.'}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
+        delete_messages(chat, ['port'])
+        self.assertIn('Station', self.memory.content_for(mid))
+        delete_messages(chat, ['station'])
+        self.open_memory(feature.budget)
+        self.assertEqual(self.events.event_row_for_memory(mid)['story'], original)
+
+    def test_withdrawing_rewrites_keeps_the_last_valid_story_and_later_stages(self):
+        feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
+        self.assertEqual(self.save('I built the lantern.', 'Lantern')[1], '成功')
+        mid, = self.rows()
+        eid = self.events.event_for_memory(mid)
+        original = 'I built the lantern. What stayed with me was the glow.'
+        self.assertEqual(self.events.revise(eid, original), 'revised')
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
+        for n, place in enumerate(('OldPort', 'WestGate', 'Harbor')):
+            self.chat_row(f'2026-11-20T10:0{n}:00+08:00', place, place)
+            self.model.updates = [{'id': mid, 'messages': [1], 'text': 'I took the lantern to ' + place}]
+            self.assertEqual(feature.run_if_due(force=True), 'written')
+        delete_messages(chat, ['Harbor'])
+        self.assertIn('WestGate', self.memory.content_for(mid))
+        delete_messages(chat, ['OldPort'])
+        self.assertIn('WestGate', self.memory.content_for(mid))
+        self.model.updates = []
+        self.chat_row('2026-11-20T10:05:00+08:00', 'River.', 'river')
+        self.model.entries = [{'title': 'Lantern', 'text': 'River.', 'continues': mid, 'messages': [1]}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        edit_message(chat, 'WestGate', 'SouthGate.')
+        self.open_memory(feature.budget)
+        story = self.events.event_row_for_memory(mid)['story']
+        self.assertIn(original, story)
+        self.assertIn('River', story)
+        self.assertNotRegex(story, 'OldPort|WestGate|Harbor')
+        self.assertIn('River', self.native.invoke('memory_timeline', {'event_id': eid})[0])
+        delete_messages(Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory), ['river'])
+        self.assertEqual(self.events.event_row_for_memory(mid)['story'], original)
 
     def test_reordered_batch_cannot_recreate_a_deleted_entry_after_checkpoint_loss(self):
         clock = ['2026-11-20T11:00:00+08:00']

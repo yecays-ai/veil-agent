@@ -117,10 +117,29 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         with (write_lock(self.store, self.cfg.id) if lock else nullcontext()):
             self.store.replace(self.state_path(), state)
 
-    _build_run_record = staticmethod(build_run_record)
-
     def _append_run(self, record):
         self.store.append(self.runs_path(), _redact_run_for_log(record))
+
+    def _finish_run(self, state, *, status, reason, finished_at, batch=None, **details):
+        """Publish the same outcome to the scheduler, statistics and run history under the caller's lock."""
+        record = build_run_record(status=status, reason=reason, finished_at=finished_at, **details)
+        state.update(in_flight=None, last_run_at=finished_at, last_run_id=record['run_id'],
+                     last_status=status, last_reason=reason)
+        if status != 'apply_abandoned':  # The last failed attempt was already counted.
+            count = status if status in ('completed', 'budget_exhausted', 'skipped') else 'failed'
+            state['totals']['runs'] += 1
+            state['totals'][count] += 1
+            if count == 'failed':
+                record_failure(state, 'consecutive_failures', finished_at, backoff=status != 'pending_commit')
+            elif count == 'budget_exhausted':
+                record_failure(state, 'budget_backoff_streak', finished_at)
+        if status == 'completed':
+            self._save_state(state, active_memory_ids=batch.get('active_memory_ids'),
+                             active_autonomy_ids=batch.get('active_autonomy_ids'))
+        else:
+            self._save_state(state, lock=status != 'apply_failed')
+        self._append_run(record)
+        return dict(record, ok=status == 'completed')
 
     def recent_runs(self, limit=20):
         try:
@@ -157,18 +176,12 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 count_dispatch(state, stamp[:10])
             status = 'pending_commit' if has_pending else 'interrupted'
             reason = 'interrupted_during_apply_resumable' if has_pending else f'recovered_after_restart:{phase or "unknown"}'
-            state.update(in_flight=None, last_run_at=stamp, last_status=status, last_reason=reason)
-            record_failure(state, 'consecutive_failures', stamp, backoff=not has_pending)
-            state['totals']['runs'] += 1
-            state['totals']['failed'] += 1
-            rec = self._build_run_record(
+            self._finish_run(state,
                 run_id=str(in_flight.get('run_id') or uuid.uuid4().hex[:12]),
                 started_at=str(in_flight.get('started_at') or stamp), finished_at=stamp,
                 trigger=str(in_flight.get('trigger') or 'scheduled'), status=status, reason=reason,
                 batch_key=str(in_flight.get('batch_key') or ''), inputs=in_flight.get('inputs') or {},
             )
-            self._save_state(state)
-            self._append_run(rec)
             return True
 
     # ------------------------------------------------------------------ scheduler lifecycle
@@ -645,15 +658,9 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                         return dict(ok=False, status='skipped', reason='billing_recovery_unavailable')
                     state = self._load_state()
                 pending = isinstance(state.get('pending_commit'), dict)
-                if not pending:
-                    due, reason = self._due_check(state, values, trigger=trigger, force=force)
-                    if not due:
-                        return dict(ok=False, status='skipped', reason=reason)
-                elif not values['enabled'] and trigger != 'manual':
-                    return dict(ok=False, status='skipped', reason='disabled')
-                elif not force and (cooldown := _parse_dt(state.get('cooldown_until'))):
-                    if (now_dt := _parse_dt(self._now())) is not None and now_dt < cooldown:
-                        return dict(ok=False, status='skipped', reason='failure_backoff')
+                due, reason = self._due_check(state, values, trigger=trigger, force=force)
+                if not due:
+                    return dict(ok=False, status='skipped', reason=reason)
             if pending:
                 return self._commit_pending(resumed=True)
 
@@ -663,19 +670,11 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             except (OSError, sqlite3.Error, UserError) as exc:
                 if stopped():
                     return dict(ok=False, status='skipped', reason='stopped')
-                stamp, run_id = self._now(), 'cons-' + uuid.uuid4().hex[:10]
-                reason = f'inputs_unavailable:{type(exc).__name__}'
+                stamp = self._now()
                 with self.mutex:
-                    state = self._load_state()
-                    state.update(last_run_at=stamp, last_run_id=run_id, last_status='failed', last_reason=reason)
-                    state['totals']['runs'] += 1
-                    state['totals']['failed'] += 1
-                    record_failure(state, 'consecutive_failures', stamp)
-                    self._save_state(state)
-                    record = self._build_run_record(run_id=run_id, started_at=stamp, finished_at=stamp,
-                                                    trigger=trigger, status='failed', reason=reason)
-                    self._append_run(record)
-                return dict(record, ok=False)
+                    return self._finish_run(self._load_state(), run_id='cons-' + uuid.uuid4().hex[:10],
+                                            started_at=stamp, finished_at=stamp, trigger=trigger,
+                                            status='failed', reason=f'inputs_unavailable:{type(exc).__name__}')
             if batch['new_count'] < minimum:
                 return dict(ok=True, status='skipped', reason='no_new_material', new_count=batch['new_count'], min_required=minimum)
             if not force and batch['batch_key'] in (state.get('processed_batches') or {}):
@@ -683,51 +682,41 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             if trigger == 'scheduled' and not force and (note := self._previous_night_note(state, batch)):
                 batch = dict(batch, previous_night=note)
 
-            run = dict(run_id='cons-' + uuid.uuid4().hex[:10], started_at=self._now(), trigger=trigger, batch_key=batch['batch_key'])
-            start = time.monotonic()
-            with self.mutex:
-                state = self._load_state()
-                state['in_flight'] = dict(run, phase='starting', counted_run=False, inputs=inputs_summary_for(batch))
-                self._save_state(state)
-
-            prepared, response = self._request_dream(batch, values, stopped, trigger=trigger, force=force)
-            run['batch_key'] = prepared['batch_key']
-            inputs = prepared.get('inputs_summary') or inputs_summary_for(prepared)
-            finished_at, duration_ms = self._now(), int((time.monotonic() - start) * 1000)
-            today = finished_at[:10]
-            usage = {k: response.get(k) for k in ('prompt_tokens', 'completion_tokens', 'cached_tokens', 'cache_status')}
-            usage['cost_cny'] = round(float(response.get('cost_cny') or 0), 6)
-
-            with self.mutex:
-                state = self._load_state()
-                if response.get('dispatched'):
-                    count_dispatch(state, today)
-                if response.get('ok'):
-                    state['pending_commit'] = dict(run, **usage, parsed=response['parsed'], sent_batch=prepared, attempts=0)
-                    if isinstance(state.get('in_flight'), dict):
-                        state['in_flight'].update(phase='applying', counted_run=True, batch_key=run['batch_key'], inputs=inputs)
-                    self._save_state(state)
-                else:
-                    status, reason = response.get('status') or 'failed', response.get('reason') or 'unknown'
-                    state.update(in_flight=None, last_run_at=finished_at, last_run_id=run['run_id'], last_status=status, last_reason=reason)
-                    state['totals']['runs'] += 1
-                    if status == 'budget_exhausted':
-                        state['totals']['budget_exhausted'] += 1
-                        record_failure(state, 'budget_backoff_streak', finished_at)
-                        state['budget_exhausted_snapshot'] = response['limits']
-                    elif status == 'skipped':
-                        state['totals']['skipped'] += 1
-                    else:
-                        state['totals']['failed'] += 1
-                        record_failure(state, 'consecutive_failures', finished_at)
-                    record = self._build_run_record(**run, **usage, status=status, reason=reason,
-                                                    inputs=inputs, finished_at=finished_at, duration_ms=duration_ms)
-                    self._save_state(state)
-                    self._append_run(record)
-                    return dict(record, ok=False)
-            return self._commit_pending()
+            return self._run_batch(batch, values, stopped, trigger=trigger, force=force)
         finally:
             self._run_lock.release()
+
+    def _run_batch(self, batch, values, stopped, *, trigger, force):
+        run = dict(run_id='cons-' + uuid.uuid4().hex[:10], started_at=self._now(), trigger=trigger, batch_key=batch['batch_key'])
+        start = time.monotonic()
+        with self.mutex:
+            state = self._load_state()
+            state['in_flight'] = dict(run, phase='starting', counted_run=False, inputs=inputs_summary_for(batch))
+            self._save_state(state)
+
+        prepared, response = self._request_dream(batch, values, stopped, trigger=trigger, force=force)
+        run['batch_key'] = prepared['batch_key']
+        inputs = prepared.get('inputs_summary') or inputs_summary_for(prepared)
+        finished_at, duration_ms = self._now(), int((time.monotonic() - start) * 1000)
+        today = finished_at[:10]
+        usage = {k: response.get(k) for k in ('prompt_tokens', 'completion_tokens', 'cached_tokens', 'cache_status')}
+        usage['cost_cny'] = round(float(response.get('cost_cny') or 0), 6)
+
+        with self.mutex:
+            state = self._load_state()
+            if response.get('dispatched'):
+                count_dispatch(state, today)
+            if not response.get('ok'):
+                status = response.get('status') or 'failed'
+                if status == 'budget_exhausted':
+                    state['budget_exhausted_snapshot'] = response['limits']
+                return self._finish_run(state, **run, **usage, status=status, reason=response.get('reason') or 'unknown',
+                                        inputs=inputs, finished_at=finished_at, duration_ms=duration_ms)
+            state['pending_commit'] = dict(run, **usage, parsed=response['parsed'], sent_batch=prepared, attempts=0)
+            if isinstance(state.get('in_flight'), dict):
+                state['in_flight'].update(phase='applying', counted_run=True, batch_key=run['batch_key'], inputs=inputs)
+            self._save_state(state)
+        return self._commit_pending()
 
     # ------------------------------------------------------------------ status
     def status(self, *, runs_limit=12, experience_page=1, experience_limit=100):

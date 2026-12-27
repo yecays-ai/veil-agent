@@ -1,11 +1,12 @@
 """Resolve the chat and Brain evidence behind Learned Context."""
+from contextlib import closing
 import json
 import re
 import sqlite3
 import time
 
 from veil.brain.storage.brain_events import STAGE_EVIDENCE, chat_revisions
-from veil.brain.storage.brain_read import connect_readonly
+from veil.brain.storage.brain_read import connect_readonly, user_stage_citations
 from veil.brain.storage.primitives import SOURCE_REF, norm_text as _norm_text
 from veil.core.agent_types import character_can_read_chat, character_chat_text, identity_text, message_id_for, timeline_time, whisper_payload
 
@@ -87,6 +88,16 @@ def current_chat_evidence(row, quote, saved_at, limit, *, role='user'):
     return quote == text
 
 
+def _pages(db, query, key, budget, pages, size=50):
+    if budget.expired():
+        return
+    cursor = db.execute(query + ' LIMIT ?', (key, pages * size))
+    for _ in range(pages):
+        if budget.expired():
+            return
+        yield cursor.fetchmany(size)
+
+
 class LearnedEvidence:
     """Resolve and verify source records without changing the profile."""
 
@@ -128,121 +139,93 @@ class LearnedEvidence:
         return None if (budget is not None and budget.expired()) else {k: v for k, v in seen.items() if v is not None}
 
     def _resolve_db_evidence(self, pointer_kind, pointer_id, chat_index, budget):
-        """Resolve event/memory pointers with bounded pages and one shared wall-clock budget."""
         result = {'unavailable': False, 'missing_origin': True, 'infos': {}}
+        path = self.root / 'brain.db'
         try:
-            (self.root / 'brain.db').stat()
-        except FileNotFoundError:
-            return result
-        except OSError:
-            return {**result, 'unavailable': True}
-        if budget.expired():
-            return {**result, 'unavailable': True}
-        timeout = min(1.0, budget.remaining())
-        conn = None
-        try:
-            conn = connect_readonly(self.root / 'brain.db', timeout=timeout)
-            conn.execute('BEGIN')
-            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            memory_id = pointer_id
-            if pointer_kind == 'event':
-                if 'events' not in tables or (ev := conn.execute('SELECT memory_id FROM events WHERE event_id=?', (pointer_id,)).fetchone()) is None:
-                    return result
-                memory_id = ev['memory_id']
-            if (pointer_kind == 'memory' or memory_id) and (
-                'memories' not in tables or conn.execute(
-                    'SELECT 1 FROM memories WHERE id=? AND is_tombstone=0 AND is_deleted=0', (memory_id,)).fetchone() is None
-            ):
+            if not path.is_file():
                 return result
-            result['missing_origin'] = False
-
-            def verify(mid, copied=None, revision_at=None):
-                raw = chat_index.get(mid) if isinstance(mid, str) else None
-                if isinstance(copied, str):
-                    copied = ' '.join(copied.split())
-                if current_chat_evidence(raw, copied, revision_at, None):
-                    result['infos'][mid] = raw
-                else:
-                    result['missing_origin'] = True
-
-            def read_pages(sql, owner, pages, size=50):
-                cursor = None
-                for _ in range(pages):
-                    if budget.expired():
-                        result['unavailable'] = True
-                        return
-                    if cursor is None:
-                        cursor = conn.execute(sql + ' LIMIT ?', (owner, pages * size))
-                    yield cursor.fetchmany(size)
-
-            revisions = {}
-            if 'event_ledger' in tables and 'events' in tables:
-                owner = 'event_id' if pointer_kind == 'event' else 'memory_id'
-                fields = 'status,payload_json' if conn.execute(
-                    "SELECT 1 FROM pragma_table_info('events') WHERE name='payload_json'").fetchone() else 'NULL,NULL'
-                events = conn.execute(f"SELECT event_id,{fields} FROM events WHERE {owner}=?", (pointer_id,)).fetchall()
-                cards = [memory_id] if memory_id and not events else []
-                revisions = chat_revisions(conn, [r[0] for r in events], cards=cards)
-                # A merged source may use only its own moved stages, never the target's other evidence.
-                moved = {sid: eid for eid, status, raw in events if status == 'merged'
-                         for sid in json.loads(raw or '{}').get('story_coverage') or ()}
-                for revision in revisions.values():
-                    for mid in revision['source'].get('message_ids', []):
-                        verify(mid, revision_at=revision.get('at'))
-                where, key = f'{owner}=?', pointer_id
-                if moved:
-                    where, key = 'stage_id IN (SELECT value FROM json_each(?))', json.dumps(list(moved))
-                query = f"SELECT event_id,stage_id,id,payload_json FROM {STAGE_EVIDENCE} WHERE {where} ORDER BY ledger_seq DESC,id DESC"
-                for rows in read_pages(query, key, EVIDENCE_STAGE_PAGES, EVIDENCE_PAGE_ROWS):
-                    for row in rows:
-                        eid = moved.get(row['stage_id'], row['event_id'])
-                        if eid in revisions and row['id'] <= revisions[eid]['ledger_id']:
-                            continue
-                        try:
-                            payload = json.loads(row['payload_json'])
-                        except (ValueError, TypeError):
-                            continue
-                        if isinstance(payload, dict) and payload.get('kind') == 'chat' and payload.get('role') == 'user':
-                            verify(payload.get('message_id'), payload.get('text') or '')
-                    if result['infos'] or len(rows) < EVIDENCE_PAGE_ROWS:
-                        break
-                else:
-                    result['unavailable'] = True
-
-            if memory_id and not revisions and 'quotes' in tables:
-                quote_texts, quote_truncated = set(), False
-                for rows in read_pages("SELECT text FROM quotes WHERE memory_id=? AND speaker='user' ORDER BY ord,rowid",
-                                       memory_id, EVIDENCE_QUOTE_PAGES):
-                    quote_texts.update(' '.join(t.split()) for (t,) in rows if isinstance(t, str) and t.strip())
-                    if len(rows) < 50:
-                        break
-                else:
-                    quote_truncated = True
-                if quote_texts and 'sources' in tables:
-                    for rows in read_pages(
-                        "SELECT ref FROM sources WHERE memory_id=? AND kind='chat' "
-                        "AND (status IS NULL OR status IN ('', 'active', 'verified')) ORDER BY ord,rowid",
-                        memory_id, EVIDENCE_SOURCE_PAGES,
-                    ):
-                        for (ref,) in rows:
-                            mid = ref.removeprefix('chat:') if isinstance(ref, str) else None
-                            if (raw := chat_index.get(mid)) and ' '.join(raw['text'].split()) in quote_texts:
-                                result['infos'][mid] = raw
-                        if result['infos'] or len(rows) < 50:
-                            break
-                    else:
-                        quote_truncated = True
-                if quote_texts and not result['infos']:
-                    if quote_truncated or budget.expired():
-                        result['unavailable'] = True
-                    else:
-                        result['missing_origin'] = True
+            if budget.expired():
+                return dict(result, unavailable=True)
+            with closing(connect_readonly(path, timeout=min(1.0, budget.remaining()))) as db:
+                db.execute('BEGIN')
+                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                mid = pointer_id
+                if pointer_kind == 'event':
+                    row = db.execute('SELECT memory_id FROM events WHERE event_id=?', (pointer_id,)).fetchone() if 'events' in tables else None
+                    if not row:
+                        return result
+                    mid = row[0]
+                if mid and ('memories' not in tables or not db.execute(
+                        'SELECT 1 FROM memories WHERE id=? AND is_tombstone=0 AND is_deleted=0', (mid,)).fetchone()):
+                    return result
+                result['missing_origin'] = False
+                if {'event_ledger', 'events'} <= tables:
+                    if self._stage_origins(db, pointer_kind, pointer_id, mid, chat_index, budget, result):
+                        return result
+                if mid and 'quotes' in tables:
+                    self._card_origins(db, tables, mid, chat_index, budget, result)
             return result
         except (sqlite3.Error, OSError, ValueError):
             return {'unavailable': True, 'missing_origin': False, 'infos': {}}
-        finally:
-            if conn is not None:
-                conn.close()
+
+    @staticmethod
+    def _stage_origins(db, kind, key, memory_id, chat_index, budget, result):
+        def verify(mid, quote=None, stamp=None):
+            raw = chat_index.get(mid) if isinstance(mid, str) else None
+            if current_chat_evidence(raw, quote, stamp, None):
+                result['infos'][mid] = raw
+            else:
+                result['missing_origin'] = True
+
+        owner = 'event_id' if kind == 'event' else 'memory_id'
+        fields = 'status,payload_json' if db.execute(
+            "SELECT 1 FROM pragma_table_info('events') WHERE name='payload_json'").fetchone() else 'NULL,NULL'
+        events = db.execute(f"SELECT event_id,{fields} FROM events WHERE {owner}=?", (key,)).fetchall()
+        cards = [memory_id] if memory_id and not events else []
+        revisions = chat_revisions(db, [r[0] for r in events], cards=cards)
+        for revision in revisions.values():
+            for mid in revision['source'].get('message_ids', []):
+                verify(mid, stamp=revision.get('at'))
+        # A merged source can cite only its own moved stages.
+        moved = {sid: eid for eid, status, raw in events if status == 'merged'
+                 for sid in json.loads(raw or '{}').get('story_coverage') or ()}
+        where = f'{owner}=?'
+        if moved:
+            where, key = 'stage_id IN (SELECT value FROM json_each(?))', json.dumps(list(moved))
+        query = f"SELECT event_id,memory_id,stage_id,payload_json,id FROM {STAGE_EVIDENCE} WHERE {where} ORDER BY ledger_seq DESC,id DESC"
+        for rows in _pages(db, query, key, budget, EVIDENCE_STAGE_PAGES, EVIDENCE_PAGE_ROWS):
+            for _, _, _, mid, text in user_stage_citations(rows, revisions, moved):
+                verify(mid, ' '.join(text.split()) if isinstance(text, str) else '')
+            if result['infos'] or len(rows) < EVIDENCE_PAGE_ROWS:
+                break
+        else:
+            result['unavailable'] = True
+        return bool(revisions)
+
+    @staticmethod
+    def _card_origins(db, tables, mid, chat_index, budget, result):
+        quotes = "SELECT text FROM quotes WHERE memory_id=? AND speaker='user' ORDER BY ord,rowid"
+        texts, truncated = set(), False
+        for rows in _pages(db, quotes, mid, budget, EVIDENCE_QUOTE_PAGES):
+            texts.update(' '.join(t.split()) for t, in rows if isinstance(t, str) and t.strip())
+            if len(rows) < 50:
+                break
+        else:
+            truncated = True
+        if texts and 'sources' in tables:
+            sources = ("SELECT ref FROM sources WHERE memory_id=? AND kind='chat' "
+                       "AND (status IS NULL OR status IN ('', 'active', 'verified')) ORDER BY ord,rowid")
+            for rows in _pages(db, sources, mid, budget, EVIDENCE_SOURCE_PAGES):
+                for ref, in rows:
+                    cid = ref.removeprefix('chat:') if isinstance(ref, str) else None
+                    if (raw := chat_index.get(cid)) and ' '.join(raw['text'].split()) in texts:
+                        result['infos'][cid] = raw
+                if result['infos'] or len(rows) < 50:
+                    break
+            else:
+                truncated = True
+        if texts and not result['infos']:
+            result['unavailable' if truncated or budget.expired() else 'missing_origin'] = True
 
     def _evaluate_sources(self, sources, claim_text='', data=None, *, chat_index=None, budget=None, cited_at=None):
         """Unified strict evidence verification entry point."""

@@ -35,7 +35,7 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
         memory.cfg.memory['events'] = {'enabled': True}
         if native_tools:
             _, chat.tools = native_chat_tools(memory)
-        projection = EventMemory(memory).projection(self.rows['observatory']['content'])
+        projection = EventMemory(memory).story.projection(self.rows['observatory']['content'])
         memory.brain_authority.commit_event_bundle(
             projection=projection,
             event={'event_id': 'star-night', 'memory_id': 'observatory', 'title': 'The observatory',

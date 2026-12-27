@@ -22,7 +22,7 @@ from veil.brain.cognitive_consolidation import (
     CognitiveConsolidator,
     parse_consolidation_output,
 )
-from veil.brain.event_story import CLOSED_FINISHED, is_finished, is_retired
+from veil.brain.storage.primitives import CLOSED_FINISHED, is_finished, is_retired
 from veil.brain.learned_context import LearnedContext
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools

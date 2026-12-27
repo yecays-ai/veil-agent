@@ -158,7 +158,8 @@ def chat_revisions(connection, event_ids, *, cards=()):
         SELECT r.event_id,r.id,r.payload_json FROM json_each(?) e JOIN event_ledger r ON r.id=(
             SELECT id FROM event_ledger WHERE event_id=e.value AND kind='event-revision'
             AND json_valid(payload_json) AND json_extract(payload_json,'$.state') IN ('done','superseded')
-            AND json_extract(payload_json,'$.source.kind')='chat' ORDER BY id DESC LIMIT 1)
+            AND json_extract(payload_json,'$.source.kind')='chat'
+            ORDER BY json_extract(payload_json,'$.state')='done' DESC,id DESC LIMIT 1)
     """, (_as_json(list(event_ids)),))
     revisions = {eid: dict(json.loads(raw), ledger_id=seq) for eid, seq, raw in rows}
     for row in revisions.values():
@@ -191,12 +192,14 @@ def chat_drafts(db, message_ids, retry_stage=None):
               AND ((e.status='merged' AND s.state='committed')
                    OR (?1 IS NULL AND s.state='superseded' AND e.event_id=s.event_id))
             UNION ALL
-            SELECT r.event_id,NULL,r.memory_id,r.id,r.payload_json FROM event_ledger r
+            SELECT r.event_id,NULL,r.memory_id,
+                   CASE WHEN r.event_id IS NULL THEN r.id ELSE json_extract(r.payload_json,'$.revision_id') END,
+                   r.payload_json FROM event_ledger r
             LEFT JOIN events e ON e.event_id=r.event_id
             WHERE r.kind='event-revision' AND json_extract(r.payload_json,'$.source_key') LIKE 'chat:%'
               AND (json_extract(r.payload_json,'$.state')='done' OR (?1 IS NULL AND e.story_source='tidy'
-                   AND json_extract(r.payload_json,'$.state')='superseded'))
-              AND (r.event_id IS NULL OR json_extract(r.payload_json,'$.revision_id')=json_extract(e.payload_json,'$.revision_id'))
+                   AND json_extract(r.payload_json,'$.state')='superseded'
+                   AND json_extract(r.payload_json,'$.revision_id')=json_extract(e.payload_json,'$.revision_id')))
         )
         SELECT d.event_id,d.stage_id,coalesce(d.memory_id,e.memory_id),d.seq,d.payload_json
         FROM drafts d LEFT JOIN events e ON e.event_id=d.event_id
@@ -219,50 +222,86 @@ def legacy_panel_edits(db, event):
     return 'body' in fields or 'event:' + event['event_id'] in fields, 'title' in fields
 
 
-def _revision_base(connection, event, *, retire):
-    """Use the first snapshot after the revision, before any subsequent continuations."""
-    if not event.get('revision_id'):
+def _revision_sequence(db, event, revision):
+    if revision.get('version_seq') is not None:
+        return revision['version_seq']
+    # Older saves recorded a story excerpt before the transaction, sometimes a second before
+    # the version timestamp. Use the excerpt only to identify a unique full snapshot.
+    op = db.execute("""
+        SELECT json_extract(payload_json,'$.before') FROM event_ledger
+        WHERE event_id=? AND kind='event-op' AND at=? AND json_extract(payload_json,'$.op')='revise'
+    """, (event['event_id'], revision.get('at'))).fetchone()
+    if not op or not op[0]:
+        return None
+    versions = db.execute("""
+        SELECT seq,old_content FROM versions WHERE memory_id=? AND operation_reason='事件故事修订'
+          AND EXISTS (SELECT 1 FROM json_each(fields_json) WHERE value=?)
+    """, (event['memory_id'], 'event:' + event['event_id']))
+    matches = [seq for seq, raw in versions if parse_frontmatter(raw)[1][:500] == op[0]]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _revision_base(db, event, retired, affected):
+    """A withdrawn rewrite must not cut off the stages or independent story it replaced."""
+    current = event.get('revision_id')
+    if not current and not retired:
         return None, ''
-    row = connection.execute("""
-        SELECT id,at,payload_json FROM event_ledger WHERE kind='event-revision' AND event_id=?
-          AND json_extract(payload_json,'$.revision_id')=? ORDER BY id DESC LIMIT 1
-    """, (event['event_id'], event['revision_id'])).fetchone()
-    if not row:
-        return None, ''
-    seq, stamp, raw = row
-    revision, revised_at = json.loads(raw), record_time(stamp)
-    if retire:
-        connection.execute("UPDATE event_ledger SET payload_json=json_set(payload_json,'$.state','superseded') WHERE id=?", (seq,))
-    if retire or revision['state'] == 'superseded':
-        return revised_at, ''
-    if event.get('story_source') == 'tidy':
-        return revised_at, event['story']
-    # Before receipts carried a version number, the rewrite itself saved the previous card.
-    boundary = revision.get('version_seq')
-    if boundary is None:
-        boundary, = connection.execute(
-            "SELECT max(seq) FROM versions WHERE memory_id=? AND operation_reason='事件故事修订'",
-            (event['memory_id'],)).fetchone()
-        if boundary is None:
-            return revised_at, ''
-    snapshot = connection.execute("""
-        SELECT old_content FROM versions WHERE memory_id=? AND seq>?
+    rows = db.execute("""
+        SELECT id,payload_json FROM event_ledger WHERE kind='event-revision' AND event_id=?
+          AND json_extract(payload_json,'$.state') IN ('done','superseded') ORDER BY id DESC
+    """, (event['event_id'],))
+    prior = first = None
+    for seq, raw in rows:
+        row = json.loads(raw)
+        rid = row.get('revision_id')
+        if rid in retired:
+            first = row
+            affected.append(event_clock_time(row.get('at')))
+            db.execute("UPDATE event_ledger SET payload_json=json_set(payload_json,'$.state','superseded') WHERE id=?", (seq,))
+        elif row['state'] == 'superseded' and (row.get('source_key') or '').startswith('chat:'):
+            first = row
+        elif prior is None and row['state'] == 'done' and (rid == current or current in retired):
+            prior = row
+    if current in retired:
+        event.pop('revision_id', None)
+    if not prior:
+        # All rewrites are gone. The original prose is valid only if its stages still belong here.
+        if not first or current not in retired:
+            return None, ''
+        changed = db.execute("""
+            SELECT 1 FROM event_stages WHERE event_id=?1 AND state='superseded'
+            UNION ALL SELECT 1 FROM event_ledger WHERE kind='event-op'
+              AND ?1 IN (json_extract(payload_json,'$.from'), json_extract(payload_json,'$.to'),
+                         json_extract(payload_json,'$.into')) LIMIT 1
+        """, (event['event_id'],)).fetchone()
+        if changed:
+            return None, ''
+    stamp = event_clock_time((prior or first).get('at'))
+    if prior and current not in retired and event.get('story_source') == 'tidy':
+        return stamp, event['story']
+    # Each rewrite saves what came before it. A surviving revision is in the NEXT snapshot.
+    boundary = _revision_sequence(db, event, prior or first)
+    comparison = '>' if prior else '='
+    snapshot = db.execute(f"""
+        SELECT old_content FROM versions WHERE memory_id=? AND seq{comparison}?
           AND EXISTS (SELECT 1 FROM json_each(fields_json) WHERE value=?)
           AND EXISTS (SELECT 1 FROM json_each(fields_json) WHERE value='story') ORDER BY seq LIMIT 1
     """, (event['memory_id'], boundary, 'event:' + event['event_id'])).fetchone()
-    return revised_at, parse_frontmatter(snapshot[0])[1] if snapshot else event['story']
+    if not snapshot:
+        return None, ''
+    if prior:
+        event['revision_id'] = prior['revision_id']
+    return stamp, parse_frontmatter(snapshot[0])[1]
 
 
-def retire_chat_sources(connection, event, removed, revision_changed):
+def retire_chat_sources(connection, event, removed, retired):
     if event.get('status') == 'merged':
         stages = read_rows(connection, 'event-stages', stage_ids=event.get('story_coverage', []), stage_scope='committed')
     else:
         stages = read_rows(connection, 'event-stages', event['event_id'], stage_scope='committed')
     connection.executemany("UPDATE event_stages SET state='superseded' WHERE stage_id=?", [(sid,) for sid in removed])
-    revision_at, base = _revision_base(connection, event, retire=revision_changed)
     affected = [event_clock_time(s.get('saved_at')) for s in stages if s['stage_id'] in removed]
-    if revision_changed:
-        affected.append(event_clock_time(revision_at))
+    revision_at, base = _revision_base(connection, event, retired, affected)
     since = min(affected).replace(microsecond=0) if affected and all(affected) else None
     hidden = set(event.get('withdrawn_versions', ()))
     for seq, stamp in connection.execute("SELECT seq,time FROM versions WHERE memory_id=?", (event['memory_id'],)):
@@ -271,7 +310,7 @@ def retire_chat_sources(connection, event, removed, revision_changed):
     event['withdrawn_versions'] = sorted(hidden)
     remaining = ordered_stages(s for s in stages if s['stage_id'] not in removed)
     # A revision replaces the story up to its save time. Earlier stages are history only.
-    current = [s for s in remaining if not revision_at or (record_time(s.get('saved_at')) or revision_at) > revision_at]
+    current = [s for s in remaining if not revision_at or (event_clock_time(s.get('saved_at')) or revision_at) > revision_at]
     return remaining, current, base, stages[0]['stage_id'] if stages else None
 
 

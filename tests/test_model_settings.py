@@ -955,7 +955,7 @@ output_cny_per_million = "2"
                 model([{'role': 'user', 'content': 'chat'}])
                 store = Store(self.root / 'data')
                 feature = ExperienceMemory(cfg, store, Budget(store), model, 'test/chat.jsonl', None, load_settings(None))
-                feature._request([{'role': 'user', 'content': 'tidy'}], 'test')
+                feature._request([{'role': 'user', 'content': 'tidy'}], {})
         self.assertEqual([_request_payload(r)['max_tokens'] for r in seen], [1024, 4000])
 
     def test_advanced_options_reach_the_selected_purpose_request(self):
@@ -975,7 +975,7 @@ output_cny_per_million = "2"
                 store = Store(self.root / 'data')
                 experience = ExperienceMemory(cfg, store, Budget(store), model, 'test/chat.jsonl',
                                               None, load_settings(None))
-                experience._request([{'role': 'user', 'content': 'tidy'}], 'test')
+                experience._request([{'role': 'user', 'content': 'tidy'}], {})
         first, background, explicit, tidy = map(_request_payload, seen)
         self.assertEqual(seen[0].headers['x-route'], 'local')
         self.assertEqual((first['temperature'], first['top_p'], first['max_tokens']), (0.3, 0.9, 25))
