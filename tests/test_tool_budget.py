@@ -122,7 +122,7 @@ tool_groups = [{groups}]
             schema('mcp__nowhere__walk'), schema('mcp__weather__today')]
         self.chat.mcp_services.has_stateful_services.return_value = False
 
-    def test_pocket_trail_only_reads_reported_activity_after_expansion(self):
+    def test_footprints_only_reads_reported_activity_after_expansion(self):
         from veil.chat.tool_dispatch import _execute_tool_call
         from veil.phone_activity import activity
         directory = self.chat.store.root / self.cfg.id
@@ -134,18 +134,18 @@ tool_groups = [{groups}]
             request = SimpleNamespace(id=name, function=SimpleNamespace(name=name, arguments=json.dumps(args)))
             return _execute_tool_call(self.chat, request, 'probe', name, False, offered=offered)
 
-        self.assertNotIn('pocket_trail', self.names())
-        self.assertIn('pocket_trail', call('expand_capability', groups=['self']).result)
-        result = call('pocket_trail', app='相册')
+        self.assertNotIn('footprints', self.names())
+        self.assertIn('footprints', call('expand_capability', groups=['self']).result)
+        result = call('footprints', app='相册')
         self.assertEqual(result.state, '成功')
         self.assertIn('打开 相册（未收到离开记录）', result.result)
         self.assertNotIn('电量', result.result)
         self.assertNotIn(key, result.result)
-        self.assertEqual(call('pocket_trail', limit=0).state, '被拒绝')
+        self.assertEqual(call('footprints', limit=0).state, '被拒绝')
         activity(directory, 'report', device='demo', key=key, report='离开 相册')
-        self.assertIn('打开到离开间隔', call('pocket_trail', limit=1).result)
+        self.assertIn('打开到离开间隔', call('footprints', limit=1).result)
         activity(directory, 'disable', device='demo')
-        self.assertEqual(call('pocket_trail').state, '被拒绝')
+        self.assertEqual(call('footprints').state, '被拒绝')
 
     def test_phone_tool_reaches_model_without_logging_activity(self):
         from tests.test_subagents import _call, _text_msg, _tool_msg
@@ -159,14 +159,15 @@ tool_groups = [{groups}]
             tools = {item['function']['name']: item['function'] for item in kwargs['tools']}
             if self.chat.model.call_count == 1:
                 self.assertIn('样例相册', str(messages))
-                self.assertNotIn('31.222200', str(messages))
-                self.assertIn('pocket_trail', str(tools['expand_capability']))
+                self.assertIn('31.222200', str(messages))
+                self.assertIn('footprints', str(tools['expand_capability']))
                 reply = _tool_msg([_call('expand_capability', {'groups':['self']}, 'expand')])
             elif self.chat.model.call_count == 2:
-                self.assertIn('pocket_trail', tools)
-                reply = _tool_msg([_call('pocket_trail', {}, 'read')])
+                self.assertIn('footprints', tools)
+                reply = _tool_msg([_call('footprints', {}, 'read')])
             else:
-                self.assertIn('31.222200', str(messages))
+                receipt = next(m['content'] for m in messages if m.get('tool_call_id') == 'read')
+                self.assertIn('31.222200', receipt)
                 reply = _text_msg('Read it.')
             return reply, 10, 2, 0
 

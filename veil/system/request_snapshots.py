@@ -38,7 +38,7 @@ TITLES = {
     'system.facts': '系统事实',
     'memory.experience': '最近几天的经历笔记',
     'history': '聊天历史',
-    'private_phone': '口袋脚印',
+    'private_phone': '{user_name}’s Footprints',
     'user': '你这条消息',
     'memory.recalled': '自动想起的记忆',
     'memory.opening': '开场记忆',
@@ -203,7 +203,7 @@ def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), 
             name = (call.get('function') or {}).get('name')
             if name == 'thought':
                 private_results[call.get('id')] = '[Private thought result omitted]'
-            elif name == 'pocket_trail':
+            elif name == 'footprints':
                 private_results[call.get('id')] = '[手机活动已隐藏]'
             elif private_browser and private_browser(name):
                 private_results[call.get('id')] = PRIVATE_BROWSER_RESULT

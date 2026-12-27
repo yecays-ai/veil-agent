@@ -1,10 +1,14 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { ChevronLeft, Footprints, RefreshCw } from "lucide-react";
+import { MobileActivityTimeline } from "./MobileActivityTimeline";
+import { VEIL_ACCENT_STYLE, VEIL_PANEL_STYLE } from "./uiPrimitives";
 import { api, copyText } from "../liveChat";
 
-type Activity = { key?: string; rows: string[]; yesterday?: string[]; damaged?: boolean };
+type Row = { title: string; time: string; detail: string; kind: string };
+type Activity = { key?: string; rows: Row[]; yesterday?: Row[]; damaged?: boolean };
 const endpoint = "/api/mobile/activity";
 
-export function PhoneActivity() {
+export default function PhoneActivity({userName, onBack, revision}: {userName: string; onBack: () => void; revision: number}) {
   const [state, setState] = useState<Activity>();
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
@@ -20,6 +24,8 @@ export function PhoneActivity() {
     setNote("");
     try {
       setState(await api<Activity>(endpoint, action === "list" ? undefined : { action }));
+      if (action === "pair") setSettings(true);
+      if (action === "disable") setSettings(false);
     } catch (error) {
       setNote(error instanceof Error ? error.message : "连接失败");
     } finally {
@@ -54,37 +60,78 @@ export function PhoneActivity() {
     }
   }
 
+  const [settings, setSettings] = useState(false);
+  useEffect(() => {
+    let live = true;
+    const read = () => {
+      if (document.hidden) return;
+      void api<Activity>(endpoint).then(data => { if (live) setState(data); })
+        .catch(error => { if (live) setNote(error.message); });
+    };
+    read();
+    document.addEventListener("visibilitychange", read);
+    return () => { live = false; document.removeEventListener("visibilitychange", read); };
+  }, [revision]);
+
+  const paired = !!state?.key;
+  const groups = [state?.rows, state?.yesterday].flatMap((rows, day) => !rows?.length ? [] : [{
+    dayKey: day ? "yesterday" : "today", label: day ? "昨天" : "今天", isToday: !day, folded: !!day,
+    items: rows.map((row, index) => ({
+      key: row.time + row.kind + index, tool: row.title, timeText: row.time,
+      status: row.title === row.kind ? "设备" : row.kind, snippet: row.detail,
+    })),
+  }]);
+  const today = state?.rows || [];
+  const panel = "veil-card-strong rounded-[20px] p-4 space-y-3";
+  const action = "rounded-full px-4 py-2.5 text-[13px] font-medium veil-press disabled:opacity-50";
   return (
-    <details onToggle={e => { if (e.currentTarget.open) void update(); else { setState(undefined); setNote(""); } }}>
-      <summary className="cursor-pointer py-2 text-[14px] font-semibold">iPhone 活动感知 · 口袋脚印</summary>
-      <div className="space-y-3 text-[13px] leading-relaxed">
-        <p>只显示今天和昨天。聊天和自主思考时会带一行近况，角色可按天或按应用查详情。</p>
-        <div className="flex flex-wrap gap-2">
-          {state && <button type="button" className="preview-pill" disabled={busy} onClick={() => update("pair")}>{state.key ? "重新配对" : "配对快捷指令"}</button>}
-          <button type="button" className="preview-pill" disabled={busy} onClick={() => update()}>{busy ? "读取中…" : "刷新记录"}</button>
-        </div>
-        {state?.damaged && <div role="alert">活动文件已损坏。可重新配对，或
-          <button type="button" className="underline" disabled={busy} onClick={() => update("disable")}>停用并清空</button>。
-        </div>}
-        {state?.key && <>
-          <div className="flex flex-wrap gap-2">
-            <button type="button" className="preview-pill" onClick={() => copy(url, "地址")}>复制上报地址</button>
-            <button type="button" className="preview-pill" onClick={() => copy(state.key!, "配对码")}>复制配对码</button>
-          </div>
-          <button type="button" className="preview-pill" disabled={busy} onClick={() => testConnection(state.key!)}>测试连接 · 上报当前页面</button>
-          <p>多条指令共用同一个配对码，可随时复制。重新配对后需更新所有指令。</p>
+    <div className="flex-1 flex flex-col min-h-0 px-4 pt-1.5 pb-2">
+      <header className="flex items-center gap-1 shrink-0 pb-2.5">
+        <button type="button" aria-label="返回桌面" onClick={onBack} className="w-9 h-10 -ml-2 inline-flex items-center justify-center veil-press" style={{ color: "var(--veil-accent)" }}>
+          <ChevronLeft size={22} />
+        </button>
+        <h1 className="font-editorial text-[22px] font-semibold truncate flex-1">{userName}’s Footprints</h1>
+        {paired && <button type="button" onClick={() => setSettings(!settings)} className="px-3 h-9 text-[13px] font-medium rounded-full veil-card-strong">
+          {settings ? "时间线" : "连接"}
+        </button>}
+        <button type="button" aria-label="刷新记录" disabled={busy} onClick={() => update()} className="veil-card-strong rounded-full w-9 h-9 inline-flex items-center justify-center">
+          <RefreshCw size={15} className={busy ? "animate-spin" : ""} />
+        </button>
+      </header>
+      <div className="flex-1 min-h-0 overflow-y-auto veil-scroll space-y-4 pt-1 text-[13px] leading-relaxed" style={{paddingBottom:"calc(env(safe-area-inset-bottom, 0px) + 28px)"}}>
+        {note && <p role="status" className="px-1">{note}</p>}
+        {!state && !note && <p className="text-center pt-10">正在读取足迹…</p>}
+        {state && !settings && <>
+          <section className="veil-accent-hero relative overflow-hidden rounded-[24px] px-5 py-5">
+            <div className="flex items-center gap-2 text-[12px] opacity-90">
+              <Footprints size={16} />{new Date().toLocaleDateString("zh-CN", {month:"long", day:"numeric", weekday:"long"})}
+            </div>
+            <svg aria-hidden="true" className="absolute right-0 top-0 h-full w-[44%]" viewBox="0 0 150 120" fill="none">
+              <path d="M154 8C96 4 135 60 76 52S8 95 44 125" stroke="currentColor" strokeWidth="1.4" strokeDasharray="2 6" strokeLinecap="round" opacity=".48" />
+              <g transform="translate(77 49) rotate(53) translate(-17 -17)"><Footprints size={34} strokeWidth={1.4}/></g>
+            </svg>
+            <div className="mt-3 flex gap-2 items-baseline">
+              <span className="font-editorial text-[38px] font-semibold leading-none tabular-nums">{today.length}</span>条足迹
+            </div>
+            <p className="mt-2 text-[12px] opacity-90">{today.length ? "最近更新于 " + today[0].time.split("–").at(-1) : paired ? "今天还没有新足迹" : "从第一次打开 App 开始"}</p>
+          </section>
+          {paired && <MobileActivityTimeline groups={groups} />}
         </>}
-        <p role="status">{note}</p>
-        {state?.key && <>
-          <div>
-            <strong>今天 · {state.rows.length} 条</strong>
-            <ActivityRows rows={state.rows} />
-            {!state.rows.length && <p>今天还没有记录。运行快捷指令后，点刷新记录。</p>}
-          </div>
-          {!!state.yesterday?.length && <details>
-            <summary className="cursor-pointer font-medium">昨天 · {state.yesterday.length} 条</summary>
-            <ActivityRows rows={state.yesterday} />
-          </details>}
+        {state && (settings || !paired) && <>
+          <section className={panel}>
+            <h2 className="font-semibold text-[16px]">连接快捷指令</h2>
+            {state.damaged ? <p role="alert">记录损坏，请重新配对或停用并清空。</p> :
+              <p>打开 App、充电等动态会出现在交互通知中，每 10 分钟折成一组。角色正常醒来或聊天时可见，不额外唤醒。</p>}
+            {!paired && <button type="button" className={action} style={VEIL_ACCENT_STYLE} disabled={busy} onClick={() => update("pair")}>配对快捷指令</button>}
+            {state.key && <>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className={action} style={VEIL_PANEL_STYLE} onClick={() => copy(url, "地址")}>复制上报地址</button>
+                <button type="button" className={action} style={VEIL_ACCENT_STYLE} onClick={() => copy(state.key!, "配对码")}>复制配对码</button>
+              </div>
+              <button type="button" className="underline underline-offset-4" disabled={busy} onClick={() => testConnection(state.key!)}>测试连接 · 上报当前页面</button>
+            </>}
+          </section>
+          <section className={panel}>
           <details>
             <summary className="cursor-pointer font-medium">如何连接快捷指令</summary>
             <ol className="list-decimal pl-5 space-y-2 pt-2">
@@ -110,20 +157,18 @@ export function PhoneActivity() {
               <p>仅家庭网络可达。外出时可用“追加到文本文件”在本机逐行记录“ISO 8601 日期|活动”，例如 2026-12-27T09:10:00+08:00|到达 家。回家后分批传入今天和昨天的记录，每批最多 128 行。核对成功后再清空文件。</p>
             </div>
           </details>
-          <div className="flex justify-between">
-            <button type="button" disabled={busy || !(state.rows.length || state.yesterday?.length)} onClick={() => update("clear")}>清空记录</button>
-            <button type="button" disabled={busy} style={{color:"var(--veil-danger)"}} onClick={() => update("disable")}>停用并清空</button>
-          </div>
+
+          </section>
+          {(paired || state.damaged) && <section className={panel}>
+            <p>配对码可随时复制。重新配对会让所有旧指令失效。</p>
+            <div className="flex gap-3 justify-between flex-wrap">
+              {paired && <button type="button" disabled={busy} onClick={() => update("pair")}>重新配对</button>}
+              {paired && <button type="button" disabled={busy || !(today.length || state.yesterday?.length)} onClick={() => update("clear")}>清空记录</button>}
+              <button type="button" disabled={busy} style={{color:"var(--veil-danger)"}} onClick={() => update("disable")}>停用并清空</button>
+            </div>
+          </section>}
         </>}
       </div>
-    </details>
-  );
-}
-
-function ActivityRows({ rows }: { rows: string[] }) {
-  return (
-    <div className="max-h-48 overflow-y-auto break-words text-[12px] tabular-nums">
-      {rows.map((row, i) => <div className="py-1" key={i}>{row}</div>)}
     </div>
   );
 }

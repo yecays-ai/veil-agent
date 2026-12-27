@@ -678,7 +678,7 @@ class ToolTurn:
         call_id = f'{self.request_id}:{step}:{getattr(call, "id", None) or ("budget" if refusal else call_index)}'
         args, summary, cp_name, classified = self._preview_call(call, canonical_name)
         private_browser = private_browser_tool(self.mcp_services, cp_name)
-        phone_lookup = cp_name == 'pocket_trail'
+        phone_lookup = cp_name == 'footprints'
         if private_browser or phone_lookup:
             summary = cp_name
         if refusal:

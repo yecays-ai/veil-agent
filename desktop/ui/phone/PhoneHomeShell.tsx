@@ -208,6 +208,7 @@ export function PhoneHomeShell({
 
       {overlay === "appearance" && (
         <AppearanceSheet
+          userName={summary.userName}
           theme={theme}
           preset={state.preset}
           desktopState={state}

@@ -7,7 +7,6 @@ from pathlib import Path
 import re
 
 from veil import prompts
-from veil.phone_activity import phone_context
 from veil.brain.recent_experiences import heart_context, recent_experience_context
 from veil.brain.recall.recall_budget import protected_recent_tokens, reading_tools
 from veil.brain.relationship_base import build as build_relationship_base, message as relationship_message
@@ -15,7 +14,7 @@ from veil.chat import delivery as chat_delivery
 from veil.chat.chat_search import project_search_history
 from veil.chat.history_compaction import compacted_history_context
 from veil.chat.interactions import (
-    autonomy_message_note, is_interaction_states_note, private_note_replies, private_note_sources,
+    autonomy_message_note, footprint_notices, is_interaction_states_note, private_note_replies, private_note_sources,
     project_open_state, quote_sources, recall_context,
 )
 from veil.core.agent_types import (
@@ -794,9 +793,10 @@ def prepare_request(chat, request, text, *, dropped, stamp, autonomy, persist_us
         request.labels[id(note)] = 'interaction_states'
         request.auxiliary_context.append(note)
     project_recent_print(chat, history, events, wrap_untrusted_tool_data, request.labels)
-    if phone := phone_context(chat.store.root / cfg.id):
-        # Drop the optional sample before any conversation rounds when context is tight.
-        notice = wrap_untrusted_tool_data('timeline_receipt', 'Private notification · Interaction:', phone)
+    # Newest first so that trimming drops older groups before recent notifications.
+    for group in reversed(footprint_notices(chat)):
+        header = identity_text('Private notification · Interaction: {user_name}’s Footprints', cfg)
+        notice = wrap_untrusted_tool_data('timeline_receipt', header, group['content'])
         request.add(request.auxiliary_context, ('private_phone', notice))
     try:
         request.fit(history, events, hist_events, search_evidence=search_ev, degrade_photo=chat._degrade_oldest_history_photo,

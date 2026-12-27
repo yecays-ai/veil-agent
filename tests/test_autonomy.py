@@ -819,7 +819,7 @@ daily_budget_cny = "2"
         self.assertIn('打开 测试相册', str(self.model.call_args.args[0]))
         self.chat.send('现在呢？')
         messages = str(self.model.call_args.args[0])
-        self.assertIn('Private notification · Interaction:', messages)
+        self.assertIn('Private notification · Interaction: Lan’s Footprints', messages)
         self.assertIn('专注开启 休息', messages)
         self.assertNotIn(key, messages)
         activity(directory, 'disable', device='demo')

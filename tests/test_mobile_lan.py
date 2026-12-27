@@ -10,7 +10,7 @@ from threading import Thread
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from veil.phone_activity import phone_context, query_history
+from veil.phone_activity import phone_events, query_history
 from veil.server.mobile_gateway import create_server
 
 
@@ -127,24 +127,70 @@ class MobileLanTest(TestCase):
             for event in ['电量 101', '位置 92,12', '不支持', '打开 相册\n电量 -1',
                           f'{(now - timedelta(days=2)).isoformat()}|前台 相册']:
                 self.assertEqual(self.request(port, report, {'event': event}, key=key)[0], 400)
-            self.assertFalse(phone_context(root))
+            self.assertFalse(phone_events(root))
             for _ in range(2):
                 status, _, body = self.request(port, report, {'event': '\n'.join(lines)}, key=key)
                 self.assertEqual((status, json.loads(body)), (200, {'ok': True}))
-            self.assertIn('90 秒', phone_context(root))
-            self.assertFalse(phone_context(root.parent / 'other'))
+            self.assertIn('90 秒', query_history(root, {})[0])
+            self.assertFalse(phone_events(root.parent / 'other'))
             refreshed = json.loads(self.request(port, admin)[2])
             self.assertEqual(refreshed['key'], key)
             self.assertEqual(len(refreshed['rows']), 1)  # One interval, even after replaying the batch.
             events = '前台 相册\n专注开启 工作\n电量 33\n已锁定\n开始充电\n蓝牙连接 耳机\n到达 家\n连上WiFi 家\n位置 31.2,121.3'
             self.assertEqual(self.request(port, report, {'event': events}, key=key)[0], 200)
-            self.assertIn('31.200000', phone_context(root))
-            self.assertNotIn("90 秒", phone_context(root))
+            self.assertIn('31.200000', query_history(root, {})[0])
+            self.assertNotIn("90 秒", query_history(root, {})[0])
             self.assertEqual(self.request(port, admin, {'action': 'clear'})[0], 200)
-            self.assertFalse(phone_context(root))
+            self.assertFalse(phone_events(root))
             self.assertEqual(self.request(port, admin, {'action': 'disable'})[0], 200)
             self.assertEqual(self.request(port, report, {'event': '已锁定'}, key=key)[0], 403)
             self.assertEqual(calls, [])
+
+    def test_phone_notifications_fold_without_waking_or_losing_events(self):
+        import test_web as web
+
+        from veil.chat.interactions import footprint_notices
+
+        f = web.WebTests()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        chat = f.hub.chat = web.Chat(f.cfg, f.store, web.Budget(f.store), f.model)
+        f.hub.ready = True
+        fixture = create_server('127.0.0.1', 0, '127.0.0.0/24', f.store.root, KEY, chat.cfg.id)
+        with serve(fixture) as port:
+            admin, report = '/api/mobile/activity', '/api/mobile/report'
+            key = json.loads(self.request(port, admin, {'action': 'pair'})[2])['key']
+            def events(after=0):
+                return f.call('/api/events?compact=1&after=' + str(after))[1]['events']
+
+            def send(text):
+                self.assertEqual(self.request(port, report, {'event': text}, key=key)[0], 200)
+
+            # One local ten-minute group, followed by the next.
+            noon = datetime.now().astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
+            with patch('veil.phone_activity.time', **{'time.return_value':noon.timestamp()}):
+                send('打开 邮件')
+                first = events()[-1]
+                self.assertEqual(first['kind'], 'interaction_activity')
+                send('打开 地图\n电量 30')
+                updated = events(first['id'])
+                self.assertEqual(len(updated), 1)
+                self.assertEqual(first['footprint_group'], updated[0]['footprint_group'])
+                self.assertEqual(updated[0]['text'].splitlines(), ['12:00:00 · 打开 邮件', '12:00:00 · 打开 地图', '12:00:00 · 电量 30%'])
+                self.assertEqual(footprint_notices(chat)[0]['content'], updated[0]['text'])
+                self.assertFalse(events(updated[0]['id']))
+                self.assertEqual(len([e for e in events() if e.get('footprint_group')]), 1)
+            with patch('veil.phone_activity.time', **{'time.return_value':noon.timestamp() + 601}):
+                send('开始充电')
+                groups = [e for e in events() if e.get('footprint_group')]
+                self.assertEqual(len(groups), 2)
+                self.assertEqual(chat.user_notices.claim_wake(), ('', ()))
+                f.model.assert_not_called()
+                self.assertEqual(self.request(port, admin, {'action':'clear'})[0], 200)
+                cleared = events(groups[-1]['id'])
+                self.assertEqual({e['message_id'] for e in cleared}, {'footprint-' + g['footprint_group'] for g in groups})
+                self.assertFalse(footprint_notices(chat))
+                self.assertNotIn('地图', str(events()))
 
     def test_phone_days_switches_backfill_and_recovery(self):
         now = datetime(2026, 12, 27, 12)
@@ -166,7 +212,8 @@ class MobileLanTest(TestCase):
 
             key = manage('pair')['key']
             send(event(50000, '打开 昨天专属'), event(46800, '打开 相册'))
-            self.assertIn('昨日 23:00:00 打开 相册（未收到离开记录）', phone_context(root))
+            self.assertIn('昨日 23:00:00 打开 相册（未收到离开记录）', query_history(root, {})[0])
+            self.assertEqual([row['text'] for row in phone_events(root)], ['打开 相册（昨日打开，未收到离开记录）'])
             send(event(32401, '打开 地图'), event(32400, '离开 相册'), event(32341, '离开 地图'))
             today = query_history(root, {})[0]
             self.assertNotIn('昨天专属', today)
@@ -179,17 +226,17 @@ class MobileLanTest(TestCase):
             self.assertIn('补传相册', query_history(root, {'app': '补传相册'})[0])
             self.assertIn('下一页 offset=6', query_history(root, {})[0])
             self.assertIn('应用121', query_history(root, {'offset': 6, 'limit': 1})[0])
-            self.assertNotIn('补传相册', phone_context(root))
-            self.assertEqual(len(phone_context(root).splitlines()), 1)
+            self.assertNotIn('补传相册', query_history(root, {})[0])
+            self.assertEqual(len(phone_events(root)), 132)
             self.assertNotEqual(manage('pair')['key'], key)
             self.assertEqual(self.request(port, report, {'event':'开始充电'}, key=key)[0], 403)
             path = root / 'phone-activity.json'
             path.write_text('{', encoding='utf8')
             self.assertTrue(manage('list')['damaged'])
-            self.assertFalse(phone_context(root))
+            self.assertFalse(phone_events(root))
             key = manage('pair')['key']
             send('打开 邮件', '离开 邮件', '打开 邮件')
-            self.assertIn('未收到离开记录', phone_context(root))
+            self.assertIn('未收到离开记录', query_history(root, {})[0])
             path.write_text('{', encoding='utf8')
             manage('disable')
             self.assertFalse(path.exists())
@@ -205,10 +252,12 @@ class MobileLanTest(TestCase):
             page.get_by_text('配对快捷指令', exact=True).click()
             page.get_by_text('复制配对码', exact=True).wait_for()
             page.reload()
-            page.get_by_text('iPhone 活动感知', exact=False).click()
+            page.get_by_text('连接', exact=True).click()
             page.get_by_text('复制配对码', exact=True).wait_for()
             page.get_by_text('测试连接 · 上报当前页面').click()
-            page.get_by_text('前台 VEIL', exact=False).wait_for()
+            page.get_by_text('连接成功', exact=False).wait_for()
+            page.get_by_text('时间线', exact=True).click()
+            page.get_by_text('前台', exact=True).wait_for()
             browser.close()
 
     def test_phone_install_and_push_share_notification_icon_without_changing_chat_avatar(self):

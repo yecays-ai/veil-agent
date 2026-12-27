@@ -7,6 +7,7 @@ export type BuiltinAppId =
   | "messages"
   | "life"
   | "activity"
+  | "footprints"
   | "memory"
   | "brain"
   | "bookkeeping"

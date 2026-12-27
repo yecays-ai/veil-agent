@@ -85,7 +85,7 @@ def _duration(seconds):
     return (f'{hours} 小时' if hours else '') + (f'{minutes} 分' if minutes else '')
 
 
-def _timeline(events, midnight, *, yesterday=False, app=None, summary=False):
+def _timeline(events, midnight, *, yesterday=False, app=None):
     """Match by app before splitting days. A delayed exit can follow a different app's launch."""
     starts, rows = {}, {}
     last_app = None
@@ -106,29 +106,25 @@ def _timeline(events, midnight, *, yesterday=False, app=None, summary=False):
                 rows.pop(start, None)
             if (stamp < midnight) == yesterday:
                 prefix = '昨日 ' if opened < midnight <= stamp else ''
-                rows[index] = f'{value} {prefix}{_clock(opened)}–{_clock(stamp)}（打开到离开间隔 {_duration(stamp - opened)}）'
+                rows[index] = dict(title=value, time=f'{prefix}{_clock(opened)}–{_clock(stamp)}',
+                                   detail=f'打开到离开间隔 {_duration(stamp - opened)}', kind='打开 → 离开')
             elif yesterday and opened < midnight:
-                rows[start] += f'（次日 {_clock(stamp)} 离开）'
+                rows[start]['detail'] = f'次日 {_clock(stamp)} 离开'
             continue
         if (stamp < midnight) == yesterday:
-            rows[index] = f'{_clock(stamp)} {kind} {value}'.rstrip()
+            rows[index] = dict(title=value or kind, time=_clock(stamp), kind=kind, detail='')
     for start in starts.values():
         if start in rows:
-            rows[start] += '（未收到离开记录）'
+            rows[start]['detail'] = '未收到离开记录'
         elif not yesterday and start == last_app:
             stamp, _, value = events[start]
-            rows[start] = f'昨日 {_clock(stamp)} 打开 {value}（未收到离开记录）'
-    if summary and rows:
-        latest = max(rows)
-        if last_app in rows and last_app != latest:
-            return [rows[last_app] + ' · ' + rows[latest]]
-        return [rows[latest]]
+            rows[start] = dict(title=value, time=f'昨日 {_clock(stamp)}', kind='打开', detail='未收到离开记录')
     return [rows[i] for i in sorted(rows, reverse=True)]
 
 
 PHONE_TOOL = {'type': 'function', 'function': {
-    'name': 'pocket_trail',
-    'description': '口袋脚印。今天最新6条，昨天传 yesterday。',
+    'name': 'footprints',
+    'description': '{user_name}’s Footprints。今天最新6条，昨天传 yesterday。',
     'parameters': {'type': 'object', 'properties': {
         'day': {'type': 'string'},
         'app': {'type': 'string'},
@@ -140,7 +136,7 @@ PHONE_TOOL = {'type': 'function', 'function': {
 
 def query_history(directory, args):
     from veil.core.facts import wrap_untrusted_tool_data
-    name = 'pocket_trail'
+    name = 'footprints'
     if not isinstance(args, dict) or not args.keys() <= PHONE_TOOL['function']['parameters']['properties'].keys():
         return '只支持 day、app、offset、limit。', '被拒绝', name
     day, app = args.get('day', 'today'), args.get('app', '')
@@ -158,17 +154,31 @@ def query_history(directory, args):
     header = ('昨天' if day == 'yesterday' else '今天') + f' · 倒序共 {len(rows)} 条，间隔不等于使用时长'
     if offset + limit < len(rows):
         header += f' · 下一页 offset={offset + limit}'
-    result = '\n'.join(rows[offset:offset + limit]) or '没有符合条件的上报记录。'
-    return wrap_untrusted_tool_data('phone_activity', header, result), '成功', name
+    lines = []
+    for row in rows[offset:offset + limit]:
+        label = row['title'] if row['title'] == row['kind'] or row['kind'] == '打开 → 离开' else f"{row['kind']} {row['title']}"
+        lines.append(f"{row['time']} {label}" + (f"（{row['detail']}）" if row['detail'] else ''))
+    return wrap_untrusted_tool_data('phone_activity', header, '\n'.join(lines) or '没有符合条件的上报记录。'), '成功', name
 
 
-def phone_context(directory):
+def phone_events(directory, after=0):
+    """Keep each observation for interaction notices, even when the day view joins a session."""
     try:
         _, events, midnight, _ = _read(directory, time.time())
     except (OSError, ValueError):
-        return ''
-    rows = _timeline(events, midnight, summary=True)
-    return '口袋脚印（采样） ' + rows[0] if rows else ''
+        return []
+    latest_app = next((e for e in reversed(events) if e[1] in _APPS), None)
+    notices = []
+    for stamp, kind, value in events:
+        if stamp <= after:
+            continue
+        if stamp < midnight:
+            if kind != '打开' or (stamp, kind, value) != latest_app:
+                continue
+            value += '（昨日打开，未收到离开记录）'
+        notices.append({'time': datetime.fromtimestamp(stamp).astimezone().isoformat(),
+                        'text': f'{kind} {value}'.strip()})
+    return notices
 
 
 def activity(directory, action, *, device, key='', report=''):
