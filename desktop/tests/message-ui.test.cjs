@@ -96,3 +96,10 @@ test('sparse archived gifts remain read-only and receipts retain their recorded 
   assert.equal(receipt.gift.note, '');
   assert.equal(receipt.gift.status, 'accepted');
 });
+
+test('a phone screenshot is displayed once without its synthetic upload caption',()=>{
+  const media={id:'image1',kind:'image',filename:'screen.jpg'};
+  const rows=projectEvents([], [event(1,'user',{message_id:'phone-screen-example',text:'Notice',media}),event(2,'user',{message_id:'regular-photo',text:'My caption',media})]);
+  assert.equal(rows[0].content,'');assert.equal(rows[0].media.id,'image1');
+  assert.equal(rows[1].content,'My caption');
+});

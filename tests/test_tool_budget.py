@@ -125,10 +125,12 @@ tool_groups = [{groups}]
             schema('mcp__nowhere__walk'), schema('mcp__weather__today')]
         self.chat.mcp_services.has_stateful_services.return_value = False
 
-    def test_check_phone_only_reads_reported_activity_after_expansion(self):
+    def test_phone_tools_are_available_only_when_paired_without_expansion(self):
         from veil.chat.tool_dispatch import _execute_tool_call
         from veil.phone_activity import activity
         directory = self.chat.store.root / self.cfg.id
+        self.assertNotIn('check_phone', self.names())
+        self.assertNotIn('ask_phone_screen', self.names())
         key = activity(directory, 'pair', device='demo')['key']
         activity(directory, 'report', device='demo', key=key, report='打开 相册\n电量 50\n已锁定\n开始充电')
 
@@ -137,11 +139,13 @@ tool_groups = [{groups}]
             request = SimpleNamespace(id=name, function=SimpleNamespace(name=name, arguments=json.dumps(args)))
             return _execute_tool_call(self.chat, request, 'probe', name, False, offered=offered)
 
-        self.assertNotIn('check_phone', self.names())
-        self.assertNotIn('ask_phone_screen', self.names())
-        self.assertIn('check_phone', call('expand_capability', groups=['self']).result)
+        self.assertIn('check_phone', self.names())
         self.assertIn('ask_phone_screen', self.names())
-        self.assertEqual(call('ask_phone_screen', reason='May I see your screen?').state, '成功')
+        self.assertNotIn('check_phone', str(next(t for t in chat_tools.tool_schemas(self.chat) if t['function']['name']=='expand_capability')))
+        self.assertEqual(call('ask_phone_screen', reason='May I see your screen?').state, '被拒绝')
+        self.assertFalse(self.chat.pending_approvals.screen_share_request())
+        with patch('veil.autonomy.phone_push.has_subscription', return_value=True):
+            self.assertEqual(call('ask_phone_screen', reason='May I see your screen?').state, '成功')
         self.assertTrue(self.chat.pending_approvals.screen_share_request())
         result = call('check_phone', app='相册')
         self.assertEqual(result.state, '成功')
@@ -154,6 +158,8 @@ tool_groups = [{groups}]
         self.assertIn('打开到离开间隔', closed)
         self.assertIn('🔋 50%', closed)
         activity(directory, 'disable', device='demo')
+        self.assertNotIn('check_phone', self.names())
+        self.assertNotIn('ask_phone_screen', self.names())
         self.assertEqual(call('check_phone').state, '被拒绝')
 
     def test_my_log_daily_tool_rankings(self):
@@ -188,11 +194,8 @@ tool_groups = [{groups}]
             if self.chat.model.call_count == 1:
                 self.assertNotIn('样例相册', str(messages))
                 self.assertNotIn('31.222200', str(messages))
-                self.assertIn('check_phone', str(tools['expand_capability']))
-                reply = _tool_msg([_call('expand_capability', {'groups':['self']}, 'expand')])
-            elif self.chat.model.call_count == 2:
                 self.assertIn('check_phone', tools)
-                self.assertNotIn('31.222200', str(messages))
+                self.assertIn('ask_phone_screen', tools)
                 reply = _tool_msg([_call('check_phone', {}, 'read')])
             else:
                 receipt = next(m['content'] for m in messages if m.get('tool_call_id') == 'read')
@@ -202,7 +205,7 @@ tool_groups = [{groups}]
 
         self.chat.model.side_effect = model
         self.chat.send('Check recent activity.')
-        self.assertEqual(self.chat.model.call_count, 3)
+        self.assertEqual(self.chat.model.call_count, 2)
         activity(root, 'disable', device='fixture')
         for path in root.rglob('*'):
             if path.is_file():

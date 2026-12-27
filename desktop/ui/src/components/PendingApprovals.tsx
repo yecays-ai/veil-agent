@@ -17,7 +17,7 @@ export type Approval = {
 const when = (s?: string | null) => formatShortTime(s || undefined, true);
 
 export function ApprovalButtons({ label, retry, disabled, onAnswer }: {
-  label: string | null;
+  label: string;
   retry?: boolean;
   disabled: boolean;
   onAnswer: (accept: boolean) => void;
@@ -27,8 +27,8 @@ export function ApprovalButtons({ label, retry, disabled, onAnswer }: {
     <>
       <button type="button" disabled={disabled} className={style} onClick={() => onAnswer(false)}
         style={{ background: "var(--veil-surface-muted)", color: "var(--veil-ink)" }}>{retry ? "停止重试" : "拒绝"}</button>
-      {label !== null && <button type="button" disabled={disabled} className={style} onClick={() => onAnswer(true)}
-        style={VEIL_ACCENT_STYLE}>{retry ? "重试开启" : label}</button>}
+      <button type="button" disabled={disabled} className={style} onClick={() => onAnswer(true)}
+        style={VEIL_ACCENT_STYLE}>{retry ? "重试开启" : label}</button>
     </>
   );
 }
@@ -52,17 +52,21 @@ export function PendingApprovalCards({
     }
   }, [target, approvals.length]);
 
-  if (!approvals.length && !error && !decisionTask.error) return null;
+  useEffect(() => {
+    if (!approvals.length) decisionTask.setError("");
+  }, [approvals.length, decisionTask.setError]);
+
+  if (!approvals.length && !error) return null;
 
   return (
     <div className="shrink-0 max-h-[35vh] overflow-y-auto veil-scroll space-y-2 px-2">
-      {(error || decisionTask.error) && (
-        <p className="text-xs text-danger">{decisionTask.error || error}</p>
+      {(error || (approvals.length > 0 && decisionTask.error)) && (
+        <p className="text-xs text-danger">{(approvals.length > 0 && decisionTask.error) || error}</p>
       )}
       {approvals.map((approval) => (
         <article key={approval.id} data-approval-id={approval.id} className="p-3 rounded-2xl" style={{ ...VEIL_PANEL_STYLE, backgroundColor: "var(--veil-approval-surface, var(--veil-surface-strong))" }}>
           <div className="text-xs text-ink-muted">
-            {approval.target?.screen_share ? "手机截图申请" : approval.kind === "budget"
+            {approval.kind === "budget"
               ? `预算申请 ¥${approval.amount_cny || ""}`
               : approval.kind === "enable"
                 ? (approval.decided_at ? "已同意，开启结果待确认" : "申请开启")
@@ -71,10 +75,9 @@ export function PendingApprovalCards({
           </div>
           <p className="text-sm mt-1 whitespace-pre-wrap">{approval.prompt}</p>
           <div className="flex justify-end gap-2 mt-2">
-            {approval.target?.screen_share && <p className="text-xs my-auto mr-auto text-ink-muted">在要展示的 App 中打开控制中心，点「同意查岗」并确认</p>}
             <ApprovalButtons
               retry={!!approval.decided_at}
-              label={approval.target?.screen_share ? null : approval.kind === "enable" ? "同意开启" : "同意一次"}
+              label={approval.kind === "enable" ? "同意开启" : "同意一次"}
               disabled={decisionTask.busy}
               onAnswer={(accept) => void decisionTask.run(() => onDecide(approval.id, accept ? "approved" : "denied"))}
             />
@@ -97,7 +100,7 @@ export function usePendingApprovals(enabled: boolean, notify: boolean) {
     try {
       const { items } = await api<{ items: Approval[] }>("/api/pending-approvals");
       if (seq !== approvalSequence.current) return;
-      const pending = items.filter((item) => item.status === "pending");
+      const pending = items.filter((item) => item.status === "pending" && !item.target?.screen_share);
       const fresh = pending.filter((item) => !seenApprovals.current.has(item.id));
       if (notify && primed.current && fresh.length && !document.hasFocus()) {
         void window.veilDesktop.notifyApproval?.(fresh[0]);

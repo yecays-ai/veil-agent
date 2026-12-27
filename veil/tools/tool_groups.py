@@ -27,7 +27,7 @@ ALWAYS_ON = frozenset({
     'ongoing',
     # Host execution, real-path file tools, subagents, and window observation. Web search/fetch follow the role's web setting.
     'shell', 'case_the_lab', 'read_notes', 'scribble',
-    'peek_screen', 'snooping_around', 'eye_window',
+    'peek_screen', 'snooping_around', 'eye_window', 'check_phone', 'ask_phone_screen',
     'scout_icons', 'tidy_icons', 'restore_icons',
     # wakes and long tasks: a running long task must always be able to report progress
     'set_my_alarm', 'quest_check', 'quest_update', 'beg_lan',
@@ -41,7 +41,7 @@ GROUP_TOOL_NAMES = {
                                   'poke_canvas', 'scout_apps'}),
     'memory_admin': frozenset({'trace_mem', 'memory_history', 'mem_shelf', 'memory_timeline'}),
     'lab': frozenset({'shove_it', 'minime', 'mcp_local'}),
-    'self': frozenset({'adjust_my_clock', 'card_action', 'patch_notes', 'swap_brain', 'generate_image', 'pocket', 'ledger', 'check_phone', 'ask_phone_screen'}),
+    'self': frozenset({'adjust_my_clock', 'card_action', 'patch_notes', 'swap_brain', 'generate_image', 'pocket', 'ledger'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
         'get_thread', 'list_threads', 'create_thread', 'create_reply', 'delete_reply', 'list_notifications',
         'list_activity', 'get_self', 'get_tool_schema')),
@@ -176,8 +176,6 @@ def expand_schema(hidden, *, local_mcp, directories):
         suffix = ', local MCP setup' if group == 'lab' and local_mcp else ''
         if 'swap_brain' in hidden[group]:
             suffix += ', swap_brain (inspect or temporarily switch model and route)'
-        if 'check_phone' in hidden[group]:
-            suffix += ', check_phone (phone activity), ask_phone_screen (request user-shared screenshot)'
         summary = GROUP_SUMMARIES.get(group) or f'tools from the {group.removeprefix(SERVICE_GROUP_PREFIX)} service'
         return f'{group} ({summary}{suffix})'
     listing = '; '.join(map(label, hidden))

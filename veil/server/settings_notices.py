@@ -8,6 +8,7 @@ from decimal import Decimal
 from veil.autonomy import phone_push
 from veil.core.agent_types import identity_text, user_name, UserError, format_cny
 from veil.core.model_settings import activity_paused
+from veil.tools.pending_approvals import is_screen_share
 
 
 def notify_user_action(hub, text):
@@ -166,15 +167,17 @@ def publish_assistant(hub, text, *, is_error, **metadata):
 
 
 def publish_approval_request(hub, row=None, *, live_id=None):
+    if row and row.get('screen_share'):
+        phone_push.notify(hub.chat.cfg, 'screen_share', store=hub.chat.store,
+                          body=identity_text('{character_name} 想查看你的手机屏幕。', hub.chat.cfg))
+        return
     if row is not None:
         event_id = _push_receipt(hub, row)
         approval = row['message_id'].removeprefix('approval:').removesuffix(':request')
     else:
         event_id, approval = live_id, f'live-{live_id}'
     phone_push.notify(getattr(hub.chat, 'cfg', None), 'approval',
-                      store=getattr(hub.chat, 'store', None), approval=approval, view=(hub, event_id) if event_id else None,
-                      body='手机截图申请：请在当前 App 打开控制中心，点「同意查岗」。'
-                      if row and row.get('screen_share') else None)
+                      store=getattr(hub.chat, 'store', None), approval=approval, view=(hub, event_id) if event_id else None)
 
 
 def _push_receipt(hub, row):
@@ -408,6 +411,8 @@ def memory_review_action(hub, body=None):
 
 
 def approval_decided(hub, item, action):
+    if is_screen_share(item):
+        return
     _push_receipt(hub, hub.chat.pending_approvals.timeline_row(item, decision=True))
     if not scoped_budget_receipt(item):
         hub.input_coordinator.enqueue(action('system_notice', item))
