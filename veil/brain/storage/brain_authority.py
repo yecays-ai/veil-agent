@@ -365,7 +365,7 @@ class BrainAuthority:
         with self._writer() as db, brain_writer._write_tx(db):
             if _locked_memory(db, require_unlocked):
                 return False
-            return True if (result := write(db)) is None else result
+            return write(db)
 
     def commit_event_bundle(self, *, event, stage=None, projection=None, title='', why_remembered='', importance=None, pinned=None,
                             embedder=None, old_story='', operation_reason='事件故事更新', ledger_rows=(),

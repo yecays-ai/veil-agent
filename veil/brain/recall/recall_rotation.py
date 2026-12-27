@@ -38,21 +38,15 @@ def settings(memory_cfg):
         return {**result, 'dedup': False, 'excerpt_chars': 0,
                 'rotation_candidates': 0, 'directory': False,
                 'association_enabled': False}
-    for key in ('excerpt_chars', 'rotation_candidates'):
-        value = raw.get(key)
-        if type(value) is int and 0 <= value <= 10_000:
+    for key, lo, hi in (('excerpt_chars', 0, 10_000), ('rotation_candidates', 0, 10_000), ('directory_members', 2, 12)):
+        if type(value := raw.get(key)) is int and lo <= value <= hi:
             result[key] = value
-    for key in ('dedup', 'directory'):
+    for key in ('dedup', 'directory', 'association_enabled'):
         if type(raw.get(key)) is bool:
             result[key] = raw[key]
-    members = raw.get('directory_members')
-    if type(members) is int and 2 <= members <= 12:
-        result['directory_members'] = members
     similarity = raw.get('dedup_similarity')
     if type(similarity) in (int, float) and 0 <= similarity <= 1:
         result['dedup_similarity'] = float(similarity)
-    if type(raw.get('association_enabled')) is bool:
-        result['association_enabled'] = raw['association_enabled']
     if result['excerpt_chars'] and result['excerpt_chars'] < 120:
         result['excerpt_chars'] = 120  # shorter than this cannot carry a recognisable opening
     return result
@@ -94,8 +88,7 @@ def rotate(candidates, metas, history):
     def importance(key):
         value = metas.get(key, {}).get('importance')
         return value if type(value) is int else 0
-    order = {key: index for index, (key, _) in enumerate(candidates)}
-    return sorted(candidates, key=lambda item: (-importance(item[0]), history.get(item[0], -1), order[item[0]]))
+    return sorted(candidates, key=lambda item: (-importance(item[0]), history.get(item[0], -1)))
 
 
 _SENTENCE_END = re.compile(r'''[.!?](?:["’”'»）)\]}」』】〕］〉》]+|(?=\s|$))|[。！？]["’”'»）)\]}」』】〕］〉》]*''')

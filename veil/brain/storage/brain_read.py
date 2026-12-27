@@ -144,6 +144,15 @@ def _source_channel(edited, after, raw):
     return 'experience' if isinstance(sources, list) and any(isinstance(r, dict) and r.get('via') in ('experience', 'experience-rewrite') for r in sources) else 'chat'
 
 
+def retired_card_versions(db, mid):
+    rows = db.execute("""
+            SELECT json_extract(payload_json,'$.version_seq'),json_extract(payload_json,'$.rollback_seq')
+            FROM event_ledger WHERE kind='event-revision' AND memory_id=? AND event_id IS NULL
+              AND json_extract(payload_json,'$.state')='superseded'
+            """, (mid,)).fetchall()
+    return {v for v, _ in rows if v is not None}, {r for _, r in rows if r is not None}
+
+
 class BrainRead:
     def __init__(self, db_path):
         self.db_path = Path(db_path)
@@ -300,6 +309,26 @@ class BrainRead:
                  'why_remembered': r['why_remembered'], 'fields': _json(r['fields_json'], []),
                  'old_content': r['old_content'], 'old_sha256': r['old_sha256']}
                 for r in self.connection.execute('SELECT * FROM versions WHERE memory_id=? ORDER BY seq DESC', (memory_id,))]
+
+    def model_versions(self, memory_id):
+        """The owner retains all snapshots. The model must not see a withdrawn draft via history."""
+        rows = list(reversed(self.versions(memory_id)))
+        if not rows:
+            return []
+        hidden = set()
+        for raw, in self.connection.execute("SELECT payload_json FROM events WHERE memory_id=?", (memory_id,)):
+            hidden.update(_json(raw, {}).get('withdrawn_versions', ()))
+        retired, rollbacks = retired_card_versions(self.connection, memory_id)
+        if not retired:
+            return [r for r in rows if r['seq'] not in hidden]
+        discarded, previous = set(), None
+        for row in rows:
+            # A version stores the text BEFORE the operation, including intervening metadata edits.
+            if previous in retired or row['seq'] in rollbacks:
+                discarded.add(parse_frontmatter(row['old_content'])[1])
+            if 'body' in row['fields']:
+                previous = row['seq']
+        return [r for r in rows if r['seq'] not in hidden and parse_frontmatter(r['old_content'])[1] not in discarded]
 
     def event_versions(self, event_id, memory_id):
         old = read_ledger(self.connection, 'event-version', event_id=event_id)

@@ -14,7 +14,7 @@ import time
 from openai import APITimeoutError
 
 from veil import prompts
-from veil.brain.recall.brain_retrieval import QueryEmbedder, RecallVector, get_index, load_settings as load_retrieval_settings
+from veil.brain.recall.brain_retrieval import QueryEmbedder, RecallVector, get_index
 from veil.brain.storage.primitives import load_json_dict
 from veil.core.agent_types import RequestNotSent, character_name, identity_text, user_name
 from veil.core.model_client import CONNECTION_WARM_TIMEOUT_SECONDS
@@ -121,7 +121,7 @@ class RecallJudge:
         self.last_choice = {'status': 'skipped', 'candidates': 0, 'picked': [], 'vector': []}
         self._embedder, self._lock = None, threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix='recall-judge')
-        self._last_turn, self._keeper, self._warming = 0.0, None, None
+        self._last_turn, self._keeper = 0.0, None
         self._keeper_stop, self._keeper_lock = threading.Event(), threading.Lock()
 
     def enabled(self):
@@ -144,10 +144,9 @@ class RecallJudge:
     def close(self):
         with self._keeper_lock:
             self._keeper_stop.set()
-            threads = (self._keeper, self._warming)
-        for thread in threads:
-            if thread is not None and thread.is_alive():
-                thread.join(timeout=1.0)
+            thread = self._keeper
+        if thread is not None:
+            thread.join(timeout=1.0)
         self._pool.shutdown(wait=False)
 
     def make_embedder(self):
@@ -164,14 +163,8 @@ class RecallJudge:
         return RecallVector(vec) if vec else vec
 
     def warm(self):
-        def prewarm():
-            try:
-                self._embedding_client().ping()
-            except Exception:
-                pass
-        self._pool.submit(prewarm)
+        self._pool.submit(self._ping_connections)
         self._pool.submit(self._refresh_index)
-        self._warm_model_async()
 
     def _submit(self, fn, arg):
         activity = self.memory.budget.background_activity(self.memory.cfg.id)
@@ -179,22 +172,26 @@ class RecallJudge:
 
     def prefetch(self, query):
         self._touch_connections()
+        if self._refresh_index() is False:
+            future = Future()
+            future.set_result(())
+            return future
         try:
-            future = self._submit(self._embed, query)
+            return self._submit(self._embed, query)
         except RuntimeError:
             future = Future()
             future.set_exception(JudgeFailed('closed'))
             return future
-        self._warm_model_async()
-        self._refresh_index()
-        return future
 
     def _refresh_index(self):
         try:
             if (index := self._index()) is not None:
                 index.refresh()
+                vector_on = self.memory.retrieval_settings['weight_vector'] or self.settings['vector_candidates']
+                return bool(vector_on and index.can_embed(self.memory.brain_authority.embedding_model()))
         except Exception as exc:
             logging.getLogger(__name__).warning('Recall index refresh failed (%s)', type(exc).__name__)
+            return False
 
     def _touch_connections(self):
         with self._keeper_lock:
@@ -207,40 +204,25 @@ class RecallJudge:
             self._keeper.start()
 
     def _keep_connections(self):
-        try:
-            while not self._keeper_stop.is_set():
-                if not self.active():
-                    return
+        # The keeper already refreshes the connection between turns.
+        self._warm_model()
+        while self.active():
+            with self._keeper_lock:
                 remaining = KEEPALIVE_WINDOW_SECONDS - (self.clock() - self._last_turn)
                 if remaining <= 0:
-                    with self._keeper_lock:
-                        if self.clock() - self._last_turn <= KEEPALIVE_WINDOW_SECONDS:
-                            continue
-                        self._keeper = None
-                        return
-                if self._keeper_stop.wait(min(KEEPALIVE_PING_SECONDS, remaining)):
-                    return
-                if self.clock() - self._last_turn <= KEEPALIVE_WINDOW_SECONDS and self.active():
-                    self._ping_connections()
-        finally:
-            with self._keeper_lock:
-                if self._keeper is threading.current_thread():
                     self._keeper = None
+                    return
+            if self._keeper_stop.wait(min(KEEPALIVE_PING_SECONDS, remaining)):
+                return
+            if self.clock() - self._last_turn < KEEPALIVE_WINDOW_SECONDS and self.active():
+                self._ping_connections()
 
     def _ping_connections(self):
-        if callable(ping := getattr(self._embedder, 'ping', None)):
-            try:
-                ping()
-            except Exception:
-                pass
+        try:
+            self._embedding_client().ping()
+        except Exception:
+            pass
         self._warm_model()
-
-    def _warm_model_async(self):
-        with self._keeper_lock:
-            if self._keeper_stop.is_set() or (self._warming is not None and self._warming.is_alive()):
-                return
-            self._warming = threading.Thread(target=self._warm_model, name='recall-warm', daemon=True)
-            self._warming.start()
 
     def _warm_model(self):
         if not callable(factory := getattr(self.model, 'provider_client', None)):
@@ -255,15 +237,13 @@ class RecallJudge:
     def _index(self):
         if (authority := getattr(self.memory, 'brain_authority', None)) is None:
             return None
-        settings = load_retrieval_settings((getattr(getattr(self.memory, 'cfg', None), 'memory', {}) or {}).get('retrieval'))
-        return get_index(authority.db_path, settings)
+        return get_index(authority.db_path, self.memory.retrieval_settings)
 
     def _vector_candidates(self, query_vector, taken):
         self._vector_note = {'skipped_dim': 0, 'skipped_model': False}
         if (index := self._index()) is None:
             return []
-        current_model = str((getattr(self.memory, 'cfg', None) and getattr(self.memory.cfg, 'memory', {}) or {}).get('model') or '').strip()
-        return index.vector_candidates(query_vector, model=current_model, limit=self.settings['vector_candidates'],
+        return index.vector_candidates(query_vector, model=self.memory.brain_authority.embedding_model(), limit=self.settings['vector_candidates'],
                                        excluded=taken, diagnostics=self._vector_note)
 
     def _ask(self, messages):
@@ -304,8 +284,11 @@ class RecallJudge:
                 extra = self._vector_candidates(query_vector, {k for k, _ in pool}.union(excluded))
             except Exception as exc:
                 raise JudgeFailed('vectors_unreadable', type(exc).__name__) from exc
-            candidates, vector_keys = pool + extra, [k for k, _ in extra]
-            self.last_choice.update(candidates=len(candidates), hybrid_candidates=len(pool),
+            # A card can be archived or deleted while its embedding is in flight.
+            rows = self.memory.visible_records(k for k, _ in pool + extra)
+            candidates = [(k, text) for k, text in pool + extra if k in rows]
+            vector_keys = [k for k, _ in extra if k in rows]
+            self.last_choice.update(candidates=len(candidates), hybrid_candidates=len(candidates) - len(vector_keys),
                                     vector=vector_keys, vector_note=dict(self._vector_note))
             if not candidates:
                 self.last_choice.update(status='empty', outcome='no_candidates', **timings)
@@ -313,8 +296,7 @@ class RecallJudge:
                 return []
             order = sorted(candidates, key=lambda it: hashlib.md5((query + it[0]).encode()).hexdigest())
             letters = {label: key for label, (key, _) in zip(labels_for(len(order)), order)}
-            rows = self.memory._brain_read(lambda r: r.memories(letters.values()), default={})
-            lines = [f'{letter}) {card_text(rows.get(key))}' for letter, key in letters.items()]
+            lines = [f'{letter}) {card_text(rows[key])}' for letter, key in letters.items()]
             prompt = prompts.text('memory.judge.wake') if wake else identity_text(prompts.text('memory.judge.prompt'), self.cfg)
             ctx_label = 'Autonomous activity context' if wake else identity_text('{user_name} just said', self.cfg)
             recent_block = '' if wake else format_recent_context(recent, cfg=self.cfg)
@@ -369,5 +351,5 @@ class RecallJudge:
             spent = str((day + waiting).quantize(Decimal('0.0001')))
         except Exception:
             spent = None
-        return {'enabled': self.enabled(), 'available': True, 'breaker_open': self.breaker_open(),
+        return {'enabled': self.enabled(), 'available': self.model is not None, 'breaker_open': self.breaker_open(),
                 'timeout_seconds': self.settings['timeout_seconds'], 'last': dict(self.last) if self.last else None, 'spent_today': spent}

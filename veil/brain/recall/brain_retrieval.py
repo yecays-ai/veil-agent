@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -172,6 +173,9 @@ class BrainIndex:
                     scores[row[0]] = float(overlap)
         return scores
 
+    def can_embed(self, model):
+        return bool(self.rows and (not model or not self.embedding_model or str(model).strip() == self.embedding_model))
+
     def search(self, query, limit=8, embedder=None, *, query_vector=None, model='', date_from='', date_to='',
                diagnostics=None, weights=None, _retry=True):
         start_date, end_date = (created_date(date_from) if date_from else ''), (created_date(date_to) if date_to else '')
@@ -181,12 +185,8 @@ class BrainIndex:
             raise ValueError('invalid date_to')
         if start_date and end_date and start_date > end_date:
             raise ValueError('date_from is later than date_to')
-        can_embed = False
-        if query_vector is None and embedder is not None:
-            with self.lock:
-                self.refresh()
-                can_embed = bool(self.rows and (not model or not self.embedding_model or str(model).strip() == self.embedding_model))
-        if can_embed:
+        vw, kw = weights or (self.weight_vector, self.weight_keyword)
+        if vw and query_vector is None and embedder is not None and self.refresh().can_embed(model):
             query_vector = (getattr(embedder, 'embed', None) or embedder)(query)
         with self.lock:
             self.refresh()
@@ -195,10 +195,6 @@ class BrainIndex:
         diag = diagnostics if isinstance(diagnostics, dict) else {}
         diag.update(model_mismatch=mismatch, skipped_dim=0, skipped_created=0, date_filtered=0,
                     embedding_model=embedding_model, keyword_only=False)
-        if not all_rows:
-            diag.update(count=0, keyword_only=bool(query_vector is None and embedder is None),
-                        stopwords_enabled=self.stopwords_enabled, candidate_k=int(limit))
-            return []
         keyword_scores, rows = self._keyword_scores(bm25, all_rows, query), all_rows
         if start_date or end_date:
             kept = []
@@ -211,7 +207,7 @@ class BrainIndex:
                     kept.append(row)
             rows = kept
         original_vector = query_vector
-        if mismatch:
+        if mismatch or not vw:
             query_vector = None
         try:
             vector_scores = self._vector_scores(query_vector, rows, embedding_model, diag)
@@ -219,8 +215,7 @@ class BrainIndex:
             vector_scores = {}
         vector_top = max(vector_scores.values(), default=0.0) or 1.0
         keyword_top = max(keyword_scores.values(), default=0.0) or 1.0
-        vw, kw = weights or (self.weight_vector, self.weight_keyword)
-        if query_vector is None:
+        if not vector_scores:
             vw, kw = 0.0, kw or 1.0
         scored = []
         for row in rows:
@@ -242,7 +237,7 @@ class BrainIndex:
                                date_to=date_to, diagnostics=diag, weights=weights, _retry=False)
         result = [{'id': k, 'title': content[k][0], 'body': content[k][1], 'created': cr or '', 'importance': imp, 'score': round(s, 6)}
                   for s, k, (_, cr, imp, *_) in winners if k in content]
-        diag.update(count=len(result), keyword_only=bool(query_vector is None),
+        diag.update(count=len(result), keyword_only=not vector_scores,
                     stopwords_enabled=self.stopwords_enabled, candidate_k=int(limit))
         return result
 
@@ -283,18 +278,13 @@ class BrainIndex:
         return [(k, f'[bucket_id:{k}]\n{content[k][1].strip()}') for k in keys if k in content]
 
 
-_INDICES, _INDEX_LOCK = {}, threading.Lock()
+@lru_cache(maxsize=32)
+def _cached_index(path, stopwords):
+    return BrainIndex(path, stopwords_enabled=stopwords)
 
 
 def get_index(db_path, settings):
-    stopwords = bool(settings.get('stopwords_enabled', False))
-    key = (Path(db_path).resolve(), stopwords)
-    with _INDEX_LOCK:
-        if (index := _INDICES.get(key)) is None:
-            index = _INDICES[key] = BrainIndex(db_path, stopwords_enabled=stopwords)
-            while len(_INDICES) > 32:
-                _INDICES.pop(next(iter(_INDICES)))
-    return index
+    return _cached_index(Path(db_path).resolve(), bool(settings.get('stopwords_enabled', False)))
 
 
 def format_hit(item):

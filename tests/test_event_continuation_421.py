@@ -4,28 +4,31 @@ All data and models here are fictional; no paid call is made. The tests go throu
 entry points (NativeMemoryTools.hold, ExperienceMemory.run_if_due, EventMemory.record/revise/retry)
 on the real local ledger, with only the model and Ombre transport faked.
 """
-from test_brain_writer import edit_seed
 import json
-import os
-import shutil
-import tempfile
+import sqlite3
 import threading
 import time
 import unittest
-import uuid
-from unittest import mock
+from contextlib import closing
 from datetime import datetime, timedelta
 from decimal import Decimal
-from pathlib import Path
+from unittest import mock
 from unittest.mock import Mock, patch
 
+from test_brain_writer import edit_seed
+from test_event_memory import EventFixture
+from test_memory import seed_brain_memory
 from test_native_memory import fixture_event_append, fixture_event_read
-from veil.core.agent_types import BudgetExceeded, UserError
+
 from veil.brain.event_memory import EventMemory
 from veil.brain.experience_memory import ExperienceMemory, load_settings
 from veil.brain.memory_agent import Memory
-from veil.brain.memory_native import NativeMemoryTools
-from veil.core.veil_agent import Budget, Character, Chat, Store
+from veil.brain.storage import brain_events, brain_migrate, brain_writer
+from veil.chat.interactions import delete_messages, edit_message
+from veil.core.agent_types import BudgetExceeded, UserError
+from veil.core.veil_agent import Budget, Character, Chat
+
+
 def entities(text):
     """The fake model compares candidate words, not program-side grouping."""
     import re
@@ -86,48 +89,17 @@ class RouterModel:
         return (json.dumps({'entries': [], 'updates': []}), 1, 1, 0, None)
 
 
-class Fixture(unittest.TestCase):
+class Fixture(EventFixture):
     def setUp(self):
-        base = os.environ.get('VEIL_TEST_TMP')
-        self.temp = Path(base) / uuid.uuid4().hex if base else Path(tempfile.mkdtemp())
-        self.temp.mkdir(parents=True, exist_ok=True)
-        self.addCleanup(shutil.rmtree, self.temp, ignore_errors=True)
-        self.store = Store(self.temp / 'data')
+        super().setUp()
         provider = {'model': 'fake', 'max_input_tokens': 60000, 'input_cny_per_million': Decimal(2),
                     'output_cny_per_million': Decimal(8), 'cached_input_cny_per_million': Decimal(1)}
         self.cfg = Character('fake', 'Peter', 'fictional persona', 20, 4096, provider, 'fake',
             {'model': 'fake-embedding', 'input_cny_per_million': '0.07', 'mode': 'native',
              'events': {'enabled': True, 'story_batch_chars': 1200}},
             {'enabled': False, 'folder': 'data/fake/workspace', 'max_steps': 4, 'max_result_bytes': 8192})
-        self.budget = Budget(self.store)
-        self.base_store = self.store
         self.model = RouterModel()
         self.open_memory(self.budget)
-
-    def open_memory(self, budget):
-        memory = Memory(self.cfg, self.base_store, budget, Mock())
-        memory.embedder = lambda: None
-        self.addCleanup(memory.__exit__, None, None, None)
-        self.memory, self.store = memory, memory.store
-        self.native = self.open_tools()
-
-    def rows(self):
-        from contextlib import closing
-        import sqlite3
-        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
-            return {key: {'content': body} for key, body in db.execute(
-                'SELECT id,body FROM memories WHERE is_deleted=0')}
-
-    def open_tools(self):
-        return NativeMemoryTools(self.memory, 8192, model=self.model)
-
-    @property
-    def events(self):
-        return self.native.events
-
-    def save(self, text, title='An experience', **extra):
-        args = {'content': text, 'title': title, **extra}
-        return self.native.invoke('hold', args)
 
     def chat_row(self, when, text, message_id):
         self.store.append('fake/chat.jsonl', {'message_id': message_id, 'role': 'user',
@@ -667,11 +639,7 @@ class ContinuationTests(Fixture):
                             for row in fixture_event_read(self.memory, 'event-review')))
 
     def test_old_timeline_original_and_short_card_version_become_one_restorable_history(self):
-        import sqlite3
-        from contextlib import closing
         from veil.brain.event_story import story_projection
-        from veil.brain.storage import brain_events, brain_migrate, brain_writer
-
         self.events.settings['summary_chars'] = 120
         text = 'Lamp window. ' + 'old wool ' * 28 + 'EXACT HIDDEN PHRASE ' + 'wind ' * 30 + 'End.'
         saved = self.events.record(text, 'Lamp')
@@ -696,9 +664,6 @@ class ContinuationTests(Fixture):
         self.assertEqual(story, self.events.detail(eid)['story'])
 
     def test_upgrade_recognizes_pre660_panel_edit_without_rewriting_history(self):
-        import sqlite3
-        from contextlib import closing
-        from veil.brain.storage import brain_writer
         from veil.brain.storage.brain_migrate import migrate_role
 
         self.events.settings['summary_chars'] = 120
@@ -950,7 +915,6 @@ class BackgroundFlowTests(Fixture):
     def test_a_pending_stage_from_an_interrupted_batch_is_resumed_on_retry(self):
         feature = self.lamp_digest()
         self.model.entries = [{'title': 'First lamp title', 'text': 'The first wording of the lamp story.'}]
-        from veil.brain.storage import brain_events
         upsert = brain_events.upsert_stage
 
         def interrupt_before_commit(connection, stage, **kwargs):
@@ -989,8 +953,6 @@ class BackgroundFlowTests(Fixture):
         self.assertEqual(stage['source']['message_ids'], ['u-long', 'a-short'])
 
     def test_shortened_message_retires_all_processed_chunks_after_restart(self):
-        from veil.chat.interactions import edit_message
-
         clock = ['2026-11-20T11:00:00+08:00']
         self.cfg.provider['max_output_tokens'] = 1024
         feature = self.make_feature(clock)
@@ -1011,8 +973,6 @@ class BackgroundFlowTests(Fixture):
         self.assertIn('New port.', self.events.timeline(stage['event_id'])[0])
 
     def test_edit_back_to_the_first_chunk_does_not_block_later_messages(self):
-        from veil.chat.interactions import edit_message
-
         clock = ['2026-11-20T11:00:00+08:00']
         self.cfg.provider['max_output_tokens'] = 1024
         feature = self.make_feature(clock)
@@ -1033,45 +993,46 @@ class BackgroundFlowTests(Fixture):
             self.assertEqual(feature.run_if_due(force=True), 'skipped')
         self.assertFalse(feature.pending())
 
-    def test_regeneration_omits_replaced_draft_then_retires_it_across_restart(self):
-        from types import SimpleNamespace
-
+    def test_regeneration_hides_the_old_draft_and_retires_it_only_on_success(self):
+        from tests.test_free_reply import _text_message
         from veil.chat.delivery import prepare_regeneration
-        from veil.chat.session import run_chat
-        from veil.server.chat_timeline import ChatAction
 
-        clock = [datetime.now().astimezone().isoformat()]
-        feature = self.make_feature(clock)
-        reply = Mock(return_value=(SimpleNamespace(content='OldPort station.', tool_calls=[]), 100, 20, 0))
-        chat = Chat(self.cfg, self.store, feature.budget, reply, memory=self.memory)
-        chat.experience = feature
-        chat.send('Where do we meet?')
-        self.model.entries = [{'title': 'Trip', 'text': 'OldPort station.', 'messages': [1, 2]}]
+        feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
+        for i, (role, text) in enumerate([('user', 'Friday?'), ('assistant', 'OldPort at noon.')]):
+            self.store.append('fake/chat.jsonl', {'role': role, 'time': f'2026-11-20T10:0{i}:00+08:00',
+                              'message_id': role, 'request_id': 'day', 'content': text})
+        self.model.entries = [{'title': 'Trip', 'text': 'OldPort at noon.', 'messages': [1, 2]}]
         self.assertEqual(feature.run_if_due(force=True), 'written')
-        self.assertIn('OldPort', str(feature.context()))
-        user, ids = prepare_regeneration(chat, chat.history_events[-1]['message_id'])
-        with self.memory.replacing_replies(ids):
+        model = Mock(return_value=(_text_message('New plan.'), 10, 2, 0))
+        notices = []
+        chat = Chat(self.cfg, self.store, feature.budget, model, memory=self.memory, output=notices.append)
+        chat.experience = feature
+        with self.memory.without_chat_drafts({'assistant'}):
             key, = self.memory.replacing_ids
             self.assertNotIn(key, self.native.invoke('mem_shelf', {})[0])
             self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'station'})[0])
             for name in ('read_memory', 'memory_history'):
                 self.assertEqual(self.native.invoke(name, {'memory_id': key})[1], '被拒绝')
         self.assertIn('OldPort', self.native.invoke('read_memory', {'memory_id': key})[0])
-        reply.return_value = (SimpleNamespace(content='NewPort station.', tool_calls=[]), 100, 20, 0)
-        action = ChatAction('regenerate', {'user': user, 'remove_ids': ids})
-        run_chat(chat, Mock(side_effect=[action, '/quit']), output=Mock(), start_notes=False)
-        self.assertNotIn('OldPort', str(reply.call_args.args[0]))
-        feature = self.make_feature(clock)
-        chat = Chat(self.cfg, self.store, feature.budget, reply, memory=self.memory)
+        with patch.object(self.store, 'remove_records', side_effect=OSError), self.assertRaises(UserError):
+            chat.send(**prepare_regeneration(chat, 'assistant'))
+        self.assertNotIn('OldPort', str(model.call_args.args[0]))
+        self.assertIn('OldPort', str(feature.context()))
+        with patch.object(self.events, 'retire_chat_drafts', side_effect=OSError):
+            chat.send(**prepare_regeneration(chat, 'assistant'))
+            self.assertIn('自动整理的经历未能同步', ' '.join(notices))
+            self.assertIn('OldPort', str(feature.context()))
+            chat.send('What is the plan?')
+            self.assertNotIn('OldPort', str(model.call_args.args[0]))
+        chat = Chat(self.cfg, self.store, feature.budget, model, memory=self.memory)
         chat.experience = feature
-        chat.send('station')
-        self.assertIn('NewPort', str(reply.call_args.args[0]))
-        self.assertNotIn('OldPort', str(reply.call_args.args[0]))
-        self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'station'})[0])
+        chat.send('What is the plan?')
+        self.assertIn('New plan.', str(model.call_args.args[0]))
+        self.assertNotIn('OldPort', str(model.call_args.args[0]))
+        self.assertNotIn('OldPort', str(feature.context()))
+        self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'OldPort'})[0])
 
     def test_source_retirement_keeps_handwritten_text_but_not_automatic_body_or_stages(self):
-        from veil.chat.interactions import delete_messages
-
         feature = self.make_feature([datetime.now().astimezone().isoformat()])
         self.model.merge = False
         chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
@@ -1098,13 +1059,11 @@ class BackgroundFlowTests(Fixture):
                 self.assertEqual(self.memory.refresh_visibility(mid), action == 'content')
                 if action == 'content':
                     self.assertIn('NewPort', self.events.timeline(eid)[0])
+                    self.assertNotIn('OldPort', self.native.invoke('memory_history', {'memory_id': mid})[0])
+                    self.assertIn('OldPort', str(self.native.panel_versions(mid)))
                 self.assertNotIn('OldPort', str(self.events.timeline(eid)))
 
     def test_retiring_consecutive_card_rewrites_in_either_order_never_revives_a_retired_version(self):
-        from test_memory import seed_brain_memory
-
-        from veil.chat.interactions import delete_messages
-
         clock = [datetime.now().astimezone().isoformat()]
         feature = self.make_feature(clock)
         self.model.entries = []
@@ -1119,6 +1078,11 @@ class BackgroundFlowTests(Fixture):
             self.assertEqual(self.memory.content_for(mid), 'South station.' if order[0] == 0 else 'North station.')
             delete_messages(chat, [mid + str(order[1])])
             self.assertEqual(self.memory.content_for(mid), 'East station.')
+            history = self.native.invoke('memory_history', {'memory_id': mid})[0]
+            self.assertIn('East station.', history)
+            self.assertNotIn('North station.', history)
+            self.assertNotIn('South station.', history)
+            self.assertIn('South station.', str(self.native.panel_versions(mid)))
 
     def test_legacy_draft_survives_restart_until_its_source_changes(self):
         clock = [datetime.now().astimezone().isoformat()]
@@ -1133,13 +1097,6 @@ class BackgroundFlowTests(Fixture):
         self.assertNotIn('OldPort', str(self.make_feature(clock).context()))
 
     def test_standalone_rewrite_recovers_after_interrupted_source_deletion(self):
-        import sqlite3
-
-        from test_memory import seed_brain_memory
-
-        from veil.brain.storage import brain_writer
-        from veil.chat.interactions import delete_messages
-
         clock = [datetime.now().astimezone().isoformat()]
         feature = self.make_feature(clock)
         seed_brain_memory(self.memory, 'card', 'East station.', title='Station')
@@ -1164,8 +1121,6 @@ class BackgroundFlowTests(Fixture):
     def test_deleting_the_assistant_half_of_an_entry_rechecks_its_relationship_evidence(self):
         from test_learned_context import add_note
 
-        from veil.chat.interactions import delete_messages
-
         self.cfg.profile = {'file': 'learned-context.json', 'learned': True}
         feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
         chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
@@ -1181,8 +1136,6 @@ class BackgroundFlowTests(Fixture):
         self.assertEqual(chat.profile.relationship_items()[0]['status'], 'uncertain')
 
     def test_removing_a_continuation_keeps_the_revision_and_retires_the_original_title(self):
-        from veil.chat.interactions import delete_messages
-
         clock = ['2026-11-20T11:00:00+08:00']
         feature = self.make_feature(clock)
         self.chat_row('2026-11-20T10:00:00+08:00', 'OldPort closed.', 'first')
@@ -1209,8 +1162,6 @@ class BackgroundFlowTests(Fixture):
         self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'OldPort'})[0])
 
     def test_editing_one_of_two_citations_retires_the_automatic_revision(self):
-        from veil.chat.interactions import edit_message
-
         feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
         self.chat_row('2026-11-20T10:00:00+08:00', 'Boat.', 'first')
         self.model.entries = [{'title': 'Trip', 'text': 'Boat.'}]
@@ -1304,9 +1255,6 @@ class ScaleTests(Fixture):
                          'last_at': (now - timedelta(days=1)).isoformat(), 'stage_count': 1,
                          'entities': [f'word{index}', 'lamp'], 'story': f'A tiny fictional story {index}.',
                          'memory_id': None, 'dirty': False})
-        from contextlib import closing
-        import sqlite3
-        from veil.brain.storage import brain_events, brain_writer
         # Seed the fixture in one transaction; only the subsequent save is under test.
         with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
             brain_events.ensure_schema(db)

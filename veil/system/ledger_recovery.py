@@ -207,73 +207,51 @@ class Store:
                 raise UserError('记录未完整保存，已停止。')
             os.fsync(handle.fileno())
 
-    @synchronized
-    def remove_records(self, name, indexes, *, preserve_before=0):
-        """Atomically remove selected JSONL rows while preserving every other row byte for byte."""
-        path = self.root / name
-        if not path.exists():
-            raise UserError('聊天记录已变化，请重新打开菜单后再试。')
-        lines = path.read_bytes().splitlines(keepends=True)
-        record_lines = [line_index for line_index, line in enumerate(lines) if line.strip()]
-        selected = sorted(set(indexes))
-        if not selected or any(index < 0 or index >= len(record_lines) for index in selected):
-            raise UserError('找不到这条消息，请重新打开菜单后再试。')
-        removed = []
-        for index in selected:
-            try:
-                removed.append(json.loads(lines[record_lines[index]]))
-            except (ValueError, UnicodeError) as exc:
-                raise UserError('聊天记录无法读取，已停止；请保留 data 文件夹。') from exc
-        selected_lines = {record_lines[index] for index in selected}
-        # Archived chat rows keep their positions for the existing session cursor.
-        # Only identity/time remain; the deleted message and all its payload are removed.
-        tombstones = {record_lines[index]: (json.dumps({
-            'deleted': True, **{k: row[k] for k in ('message_id', 'time') if k in row}
-        }, ensure_ascii=False) + '\n').encode('utf-8')
-            for index, row in zip(selected, removed) if index < preserve_before}
-        replacement = path.with_suffix('.tmp')
-        try:
-            with replacement.open('wb', buffering=0) as handle:
-                kept = b''.join(tombstones.get(index, line) for index, line in enumerate(lines)
-                                if index not in selected_lines or index in tombstones)
-                if handle.write(kept) != len(kept):
-                    raise OSError('short chat rewrite')
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(replacement, path)
-        finally:
-            replacement.unlink(missing_ok=True)
-        return removed
+    def remove_records(self, name, indexes, *, preserve_before=0, append=None):
+        def remove(index, row):
+            # Preserve archived positions for the session cursor without retaining payloads.
+            if index < preserve_before:
+                return {'deleted': True, **{k: row[k] for k in ('message_id', 'time') if k in row}}
+        return self.rewrite_records(name, indexes, remove, append=append)
+
+    def update_record(self, name, index, event, *, append=None):
+        return self.rewrite_records(name, [index], lambda _, row: {**row, **event}, append=append)[0]
 
     @synchronized
-    def update_record(self, name, index, event, *, append=None):
-        """Replace a JSONL row, optionally committing a receipt in the same write."""
+    def rewrite_records(self, name, indexes, transform, *, append=None):
+        """Atomically change selected JSONL rows and optionally append one, preserving untouched bytes."""
         path = self.root / name
         if not path.exists():
             raise UserError('聊天记录已变化，请重新打开菜单后再试。')
         lines = path.read_bytes().splitlines(keepends=True)
-        record_lines = [line_index for line_index, line in enumerate(lines) if line.strip()]
-        if index < 0 or index >= len(record_lines):
+        record_lines = [i for i, line in enumerate(lines) if line.strip()]
+        selected = sorted(set(indexes))
+        if not selected or selected[0] < 0 or selected[-1] >= len(record_lines):
             raise UserError('找不到这条消息，请重新打开菜单后再试。')
         if append is not None and lines and not lines[-1].endswith(b'\n'):
             raise UserError('账本末行不完整，已停止；' + self._repair_hint(path))
-        target_line = record_lines[index]
-        try:
-            previous = json.loads(lines[target_line])
-        except (ValueError, UnicodeError) as exc:
-            raise UserError('聊天记录无法读取，已停止；请保留 data 文件夹。') from exc
+
+        def encode(row):
+            return (json.dumps(row, ensure_ascii=False) + '\n').encode('utf-8')
+
+        previous = []
+        for index in selected:
+            pos = record_lines[index]
+            try:
+                row = json.loads(lines[pos])
+            except (ValueError, UnicodeError) as exc:
+                raise UserError('聊天记录无法读取，已停止；请保留 data 文件夹。') from exc
+            previous.append(row)
+            updated = transform(index, row)
+            lines[pos] = encode(updated) if updated is not None else b''
+        if append is not None:
+            lines.append(encode({'time': now(), **append}))
         replacement = path.with_suffix('.tmp')
-        updated = (json.dumps({**previous, **event}, ensure_ascii=False) + '\n').encode('utf-8')
         try:
             with replacement.open('wb', buffering=0) as handle:
-                for row_index, line in enumerate(lines):
-                    data = updated if row_index == target_line else line
-                    if handle.write(data) != len(data):
-                        raise OSError('short chat rewrite')
-                if append is not None:
-                    data = (json.dumps({'time': now(), **append}, ensure_ascii=False) + '\n').encode('utf-8')
-                    if handle.write(data) != len(data):
-                        raise OSError('short chat receipt')
+                data = b''.join(lines)
+                if handle.write(data) != len(data):
+                    raise OSError('short chat rewrite')
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(replacement, path)

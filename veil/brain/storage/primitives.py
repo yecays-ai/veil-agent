@@ -38,10 +38,7 @@ def parse_json_object(output):
     text = output.strip()
     if text.startswith('```') and text.endswith('```'):
         text = text.partition('\n')[2][:-3]
-    try:
-        value = json.loads(text)
-    except ValueError:
-        return None
+    value = json_load(text, None)
     return value if isinstance(value, dict) else None
 
 
@@ -67,16 +64,27 @@ def _unquote(value):
     return value
 
 
+def split_frontmatter(raw):
+    if not isinstance(raw, str):
+        return None
+    bom, text = ('\ufeff', raw[1:]) if raw.startswith('\ufeff') else ('', raw)
+    first, newline, rest = text.partition('\n')
+    if not newline or first.strip() != '---':
+        return None
+    lines = rest.splitlines(keepends=True)
+    for idx, line in enumerate(lines):
+        if line.strip() == '---':
+            return bom, first + newline, ''.join(lines[:idx]), line, ''.join(lines[idx + 1:])
+    return None
+
+
 def parse_frontmatter(raw):
-    """Read YAML frontmatter stored in Brain's raw Markdown / version history."""
-    lines = raw.splitlines(keepends=True)
-    if not lines or lines[0].strip() != '---':
-        return {}, raw
-    end = next((i for i, line in enumerate(lines[1:], 1) if line.strip() == '---'), None)
-    if end is None:
+    """Decode the same header boundaries used by the writer, including legacy BOMs."""
+    parts = split_frontmatter(raw)
+    if parts is None:
         return {}, raw
     meta, key = {}, None
-    for line in lines[1:end]:
+    for line in parts[2].splitlines():
         if not line.strip():
             continue
         if not line[:1].isspace() and not line.startswith('- '):
@@ -96,7 +104,7 @@ def parse_frontmatter(raw):
             meta[name] = [_unquote(item) for item in value[1:-1].split(',') if item.strip()]
         elif isinstance(value, str):
             meta[name] = _unquote(value)
-    return meta, ''.join(lines[end + 1:])
+    return meta, parts[-1]
 
 
 # ---------- Date & timestamp parsing / ordering ----------
@@ -131,18 +139,9 @@ def record_wall_time(value):
 
 
 def created_key(created):
-    """Sort key for a memory's creation time.
-
-    Preserves timezone-aware timestamps, bare dates, same-day ordering, and
-    unreadable values without raising.
-    """
-    try:
-        moment = datetime.fromisoformat(created)
-    except (TypeError, ValueError):
-        return (1, 0.0, str(created))
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
-    return (0, moment.timestamp(), '')
+    """Order dates and timestamps on the same UTC scale, keeping unreadable values last."""
+    stamp = event_clock_time(created) if isinstance(created, str) else None
+    return (0, stamp.timestamp(), '') if stamp else (1, 0.0, str(created))
 
 
 # ---------- Source ref & lightweight lexical tokenization ----------

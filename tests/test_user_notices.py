@@ -574,8 +574,9 @@ class UserNoticeTests(NoticeFixture):
                                                   request_id='r1', time='2099-01-01T00:00:00Z'))
         self.chat.history, self.chat.rounds = self.chat.recent()
         self.assertTrue(self.chat.history_events[0]['notice_pending'])
-        chat_delivery.prepare_regeneration(self.chat, 'a1')
-        self.assertEqual(self.chat.history, [])
+        self.chat.send(**chat_delivery.prepare_regeneration(self.chat, 'a1'))
+        self.assertEqual(str(self.model.call_args.args[0]).count('original question'), 1)
+        self.assertNotIn('old reply', str(self.model.call_args.args[0]))
 
     def test_newer_receipts_do_not_hide_failed_request(self):
         from veil.server.web_agent import ChatAction

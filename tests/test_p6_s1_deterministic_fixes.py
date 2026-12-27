@@ -259,7 +259,7 @@ class JudgeTimerTests(unittest.TestCase):
         memory = SimpleNamespace(
             cfg=SimpleNamespace(id='fake', memory={'model': 'fake-embedding'}),
             budget=Budget(store),
-            _brain_read=lambda read, default=None: default,
+            visible_records=lambda ids: {k: {'body': 'body ' + k} for k in ids},
             store=store)
         judge = RecallJudge(memory, cfg, model, {'timeout_seconds': timeout, 'ombre_candidates': 8,
                             'vector_candidates': 8, 'enabled': True, 'breaker_failures': 3, 'breaker_seconds': 60})

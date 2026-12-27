@@ -94,6 +94,15 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         return list(memory.last_context_refs), rows[-1]['content']
 
     # --- what it chooses ---------------------------------------------------------------------------------------
+    def test_unusable_vectors_do_not_send_the_query_to_the_embedding_service(self):
+        memory = self.memory()
+        with memory.brain_authority._writer() as db, db:
+            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('embedding_model','another-model')")
+        self.recall(memory)
+        self.assertEqual(self.embedder.calls, 0)
+        self.assertTrue(memory.last_recall_debug['retrieval']['model_mismatch'])
+        self.assertTrue(self.model.calls)
+
     def test_a_memory_found_only_by_vector_is_recalled_and_the_weak_hit_is_dropped(self):
         memory = self.memory()
         with patch.object(memory.judge._pool, 'submit', side_effect=completed_submit):
@@ -109,10 +118,21 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         memory = self.memory()
         with patch.object(memory.judge._pool, 'submit', side_effect=completed_submit):
             with patch('veil.brain.storage.brain_events.chat_drafts', return_value=[(None, None, 'cactus', 1, None)]):
-                with memory.replacing_replies({'reply'}):
+                with memory.without_chat_drafts({'reply'}):
                     self.recall(memory)
                     self.assertNotIn('Kills plants', str(self.model.calls))
             self.assertIn('cactus', self.recall(memory)[0])
+
+    def test_cards_archived_during_vector_lookup_never_reach_the_judge(self):
+        memory = self.memory()
+        future = completed_submit(lambda: [1.0])
+        def archive(*_):
+            memory.call('trace_mem', {'bucket_id': 'cactus', 'archive': True})
+            return [('cactus', 'stale vector result')]
+        with patch.object(memory.judge, '_vector_candidates', side_effect=archive):
+            self.assertEqual(memory.judge.choose('plants', [], future), [])
+        self.assertEqual(self.model.calls, [])
+        self.assertEqual(memory.judge.last_choice['outcome'], 'no_candidates')
 
     def test_it_may_pick_every_candidate_it_judges_relevant(self):
         """Ticket 419: no hard cap of two; the whole-round budget decides how many fit."""
@@ -261,6 +281,7 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
             self.assertEqual(['hidden', 'junk', 'quake'], refs)
         self.assertEqual(3, len(self.model.calls))
         self.assertTrue(memory.judge.breaker_open())
+        self.assertEqual(memory.set_association_enabled(True)['effective_mode'], 'disabled')
         calls = len(self.model.calls)
         started = time.monotonic()
         refs = self.recall(memory)[0]
@@ -282,7 +303,10 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual(['hidden', 'junk'], self.recall(memory)[0])
         self.assertEqual((embeds, calls), (self.embedder.calls, len(self.model.calls)))
         self.assertFalse(memory.judge.status()['enabled'])
+        self.assertEqual(memory.set_association_enabled(True)['effective_mode'], 'disabled')
         memory.judge.set_enabled(True)
+        self.assertEqual(memory.association_status()['effective_mode'], 'judge')
+        memory.set_association_enabled(False)
         self.assertEqual(['cactus'], self.recall(memory)[0])
 
     def test_the_switch_survives_a_restart_and_the_table_can_turn_it_off_by_default(self):

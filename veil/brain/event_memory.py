@@ -145,19 +145,16 @@ def _refresh_event(db, event, *, close_empty=False):
     if not stages and close_empty:
         event.update(story='', status='closed', closed_reason=CLOSED_EMPTIED, dirty=False,
                      last_story_at=datetime.now().astimezone().isoformat())
-        archived_id = None
         if mid := event.get('memory_id'):
             row = db.execute('SELECT is_deleted, is_tombstone FROM memories WHERE id=?', (mid,)).fetchone()
             if row is not None and not row[0] and not row[1]:
                 brain_writer.apply_update_memory(db, mid, {'body': '这段经历已全部移到别处，不再从这里想起。'},
                                                  vector=None, state='pending', operation_reason='事件清空归档')
                 brain_writer.apply_set_state(db, mid, archived=True, reason='事件清空归档')
-                archived_id = mid
-        brain_events.upsert_event(db, event, commit=False, ensure=False)
-        return 0, archived_id
-    event.update(story_pending=True, dirty=True)
+    else:
+        event.update(story_pending=True, dirty=True)
     brain_events.upsert_event(db, event, commit=False, ensure=False)
-    return len(stages), None
+    return len(stages)
 
 
 def _edit_state(db, event, *, all_panel_edits=False):
@@ -174,42 +171,42 @@ def _edit_state(db, event, *, all_panel_edits=False):
 def regroup_stages(db, stage_ids, why, *, source_id=None, target_id=None, title=''):
     stage_ids = list(dict.fromkeys(stage_ids))
     if not stage_ids:
-        return None, None
+        return None
     stages = db.execute("SELECT event_id,at FROM event_stages WHERE state='committed' AND "
                         "stage_id IN (SELECT value FROM json_each(?))", (json.dumps(stage_ids),)).fetchall()
     if len(stages) != len(stage_ids):
-        return None, None
+        return None
     source_id = source_id or stages[0][0]
     if source_id == target_id or any(owner != source_id for owner, _ in stages):
-        return None, None
+        return None
     events = {e['event_id']: e for e in brain_events.read_rows(db, 'events', event_ids=[source_id, target_id] if target_id else [source_id])}
     source, target = events.get(source_id), events.get(target_id)
     if not source or (target_id and (not target or target.get('status') == 'merged')):
-        return None, None
+        return None
     for event in events.values():
         state = _edit_state(db, event)
         if state == 'edited' and target_id:
             brain_events.append_ledger(db, 'event-review', {'event_id': source_id, 'at': datetime.now().astimezone().isoformat(),
                                                             'reason': 'A user-edited event was not regrouped.'})
         if state:
-            return None, None
+            return None
     split = target is None
     if split:
         count, = db.execute("SELECT COUNT(*) FROM event_stages WHERE event_id=? AND state='committed'", (source_id,)).fetchone()
         if len(stage_ids) == count:
-            return None, None
+            return None
         when = record_time(min(at or '' for _, at in stages)) or datetime.now().astimezone()
         target_id = f'e-{when:%Y%m%d}-{uuid.uuid4().hex[:12]}'
         target = {'event_id': target_id, 'title': (title or source.get('title') or 'Event')[:100],
                   'status': 'open', 'story': '', 'related_to': [source_id]}
     brain_events.relocate_stages(db, source_id, target_id, stage_ids)
-    _, archived = _refresh_event(db, source, close_empty=not split)
+    _refresh_event(db, source, close_empty=not split)
     _refresh_event(db, reopened(target) if is_finished(target) else target)
     brain_events.append_ledger(db, 'event-op', {
         'at': datetime.now().astimezone().isoformat(), 'from': source_id, 'to': target_id, 'why': why,
         **({'op': 'split', 'stages': stage_ids} if split else {'op': 'move', 'stage': stage_ids[0]}),
     })
-    return target_id, archived
+    return target_id
 
 
 def close_event_tx(db, event_id, why, if_current):
@@ -257,7 +254,7 @@ def repair_duplicate_events(db):
             if other is not keep:
                 count += brain_events.relocate_stages(db, other['event_id'], keep['event_id'])
                 brain_events.upsert_event(db, {**other, 'status': 'merged', 'merged_from': keep['event_id']}, commit=False, ensure=False)
-        after, _ = _refresh_event(db, keep)
+        after = _refresh_event(db, keep)
         brain_events.append_ledger(db, 'event-op', {
             'at': datetime.now().astimezone().isoformat(), 'op': 'merge', 'into': keep['event_id'],
             'memory_id': memory_id, 'stages': count, 'before': before, 'after': {'stage_count': after},
@@ -413,8 +410,10 @@ class EventMemory:
             event['title'] = changes['title'] = _first_sentence(base or current[0]['text'], 60)[:100]
             event['title_source'] = 'panel' if manual else event['revision_id'] if base else current[0]['stage_id']
         old_story = event.get('story')
-        brain_writer.apply_update_memory(db, mid, changes, operation_reason='原消息已变更',
-                                         archive_body=old_story if story != old_story else None, event_id=eid)
+        saved = brain_writer.apply_update_memory(db, mid, changes, operation_reason='原消息已变更',
+                                                 archive_body=old_story if story != old_story else None, event_id=eid)
+        if saved.get('changed'):
+            event['withdrawn_versions'].append(saved['version_seq'])
         if manual:
             event.update(story_source='panel', story_coverage=[s['stage_id'] for s in remaining],
                          story_through_id=None, story_pending=False, dirty=False)
@@ -449,12 +448,7 @@ class EventMemory:
 
     def _visible(self, event):
         mid = event.get('memory_id')
-        if not mid or not callable(getattr(self.memory, 'refresh_visibility', None)):
-            return True
-        try:
-            return bool(self.memory.refresh_visibility(mid))
-        except Exception:
-            return False
+        return not mid or self.memory.refresh_visibility(mid)
 
     def _infer_at(self, now):
         cutoff, stamps = now - timedelta(minutes=max(1, self.settings['evidence_minutes'])), []
@@ -495,11 +489,10 @@ class EventMemory:
     def visible_events(self):
         rows = [r for r in self.story.read_events('events', event_scope='headers')
                 if isinstance(r, dict) and isinstance(r.get('event_id'), str) and not is_retired(r)]
-        if callable(batch := getattr(self.memory, '_visible_memory_ids', None)):
-            vis = batch(r['memory_id'] for r in rows if r.get('memory_id'))
-            rows = [r for r in rows if not r.get('memory_id') or r['memory_id'] in vis]
-        else:
-            rows = [r for r in rows if self._visible(r)]
+        ids = [r['memory_id'] for r in rows if r.get('memory_id')]
+        if ids:
+            visible = self.memory.visible_records(ids, visibility_only=True)
+            rows = [r for r in rows if not r.get('memory_id') or r['memory_id'] in visible]
         rows.sort(key=lambda e: str(e.get('last_at') or e.get('last_saved_at') or ''), reverse=True)
         return rows
 
@@ -771,9 +764,7 @@ class EventMemory:
 
     @_serialized
     def _regroup(self, stage_ids, why, **destination):
-        target, archived = self.memory.brain_authority.write_event_rows(lambda db: regroup_stages(db, stage_ids, why, **destination))
-        if archived:
-            self.memory.refresh_visibility(archived)
+        target = self.memory.brain_authority.write_event_rows(lambda db: regroup_stages(db, stage_ids, why, **destination))
         if target:
             self._rebuild_after_event_edit()
         return target

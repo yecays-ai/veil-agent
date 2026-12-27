@@ -285,7 +285,6 @@ class NativeMemoryTools:
         except Exception as exc:
             return ('The memory update failed; nothing was written.' if getattr(exc, 'not_sent', False)
                     else 'The memory update was not confirmed. Check this memory before retrying.'), '出错', summary
-        self.memory.refresh_visibility(memory_id)
         version_note = ' Complete memory before the change (including metadata) has been saved.' if isinstance(result, EditedMemoryBody) else ''
         feedback = f'{result}{version_note}\nReason for this operation: {edit_reason.strip() or "not provided"}.'
         bounded = bound_memory_result(feedback, self.max_result_bytes)
@@ -408,14 +407,11 @@ class NativeMemoryTools:
             self.search_results.pop(next(iter(self.search_results)))
 
     def _editable(self, memory_id):
-        shown = memory_id in self.search_results or memory_id in getattr(self.memory, 'surfaced_ids', {})
-        if not shown or not self.memory.refresh_visibility(memory_id):
-            return False
         if memory_id in self.search_results:
-            return True
-        if (text := self.memory.content_for(memory_id)) is None:
+            return self.memory.refresh_visibility(memory_id)
+        if memory_id not in self.memory.surfaced_ids or not (row := self.memory.visible_records([memory_id]).get(memory_id)):
             return False
-        self._cache_search_result(memory_id, text)
+        self._cache_search_result(memory_id, row['body'])
         return True
 
     def _related(self, title, content, exclude=()):

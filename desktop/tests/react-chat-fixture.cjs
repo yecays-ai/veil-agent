@@ -32,7 +32,7 @@ contextBridge.exposeInMainWorld('fixtureChatActions',()=>{
   event('user',{message_id:'action-u',request_id:'client-action-req',text:'Fictional question'});
   event('trace',{trace:'tool',request_id:'model-action-req',text:'Fixture tool receipt'});
   event('interaction_activity',{message_id:'action-u',optional_interaction:true,text:'Fixture optional interaction'});
-  event('assistant',{message_id:'action-a',request_id:'model-action-req',reply_to:'action-u',quote_text:'Fictional question',text:'Fictional **reply**',favorite:true,character_favorite:true,reactions:{user:'❤️',character:'❤️'}});
+  event('assistant',{message_id:'action-a',request_id:'model-action-req',input_message_ids:['action-u'],reply_to:'action-u',quote_text:'Fictional question',text:'Fictional **reply**',favorite:true,character_favorite:true,reactions:{user:'❤️',character:'❤️'}});
 });
 contextBridge.exposeInMainWorld('fixtureProcessing',active=>{busy=active;if(active){const latest=events.filter(e=>e.kind==='user').at(-1);if(latest)event('message_processing',{message_id:latest.message_id})}});
 contextBridge.exposeInMainWorld('veilDesktop',{

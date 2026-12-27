@@ -14,9 +14,9 @@ import sqlite3
 import time
 import uuid
 
-from veil.brain.storage.brain_read import header_value, raw_markdown
+from veil.brain.storage.brain_read import header_value, raw_markdown, retired_card_versions
 from veil.brain.storage.primitives import (
-    ACTIVE_MEMORY_SQL, DIGEST_TABLES, digest_matches, memory_edit_revision, sha256_hex as _sha, table_fingerprints,
+    ACTIVE_MEMORY_SQL, DIGEST_TABLES, digest_matches, memory_edit_revision, sha256_hex as _sha, split_frontmatter, table_fingerprints,
 )
 
 SCHEMA_ADDITIONS = ("ALTER TABLE memories ADD COLUMN vector_state TEXT NOT NULL DEFAULT 'ready'",)
@@ -179,27 +179,13 @@ def new_id(connection):
     raise RuntimeError('could not allocate a memory id')
 
 
-def _split_raw_frontmatter(raw):
-    if not isinstance(raw, str):
-        return None
-    bom, text = ('\ufeff', raw[1:]) if raw.startswith('\ufeff') else ('', raw)
-    first, newline, rest = text.partition('\n')
-    if not newline or first.strip() != '---':
-        return None
-    lines = rest.splitlines(keepends=True)
-    for idx, line in enumerate(lines):
-        if line.strip() == '---':
-            return bom, first + newline, ''.join(lines[:idx]), line, ''.join(lines[idx + 1:])
-    return None
-
-
 def card_storage(raw, body):
-    parts = _split_raw_frontmatter(raw)
+    parts = split_frontmatter(raw)
     return ''.join(parts[:-1]).encode('utf-8') if parts is not None and parts[-1] == body else raw
 
 
 def _with_metadata(raw, values, *, body=None):
-    parts = _split_raw_frontmatter(raw)
+    parts = split_frontmatter(raw)
     if parts is None:
         return raw if body is None else _with_metadata(body, values)
     bom, opening, header, closing, rest = parts
@@ -319,7 +305,7 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
     if changes.get('body') == old_body:
         changes.pop('body', None)
     body_changed = 'body' in changes
-    body = changes.get('body', old_body) if body_changed else old_body
+    body = changes.get('body', old_body)
     if not isinstance(body, str) or not body.strip():
         raise ValueError('empty memory body')
 
@@ -375,13 +361,8 @@ def retire_card_revisions(db, mid, removed):
     """Undo only the automatic suffix of a standalone card. A later independent body always wins."""
     db.executemany("UPDATE event_ledger SET payload_json=json_set(payload_json,'$.state','superseded') WHERE id=?",
                    [(seq,) for seq in removed])
-    retired = set()
-    for version, rollback in db.execute("""
-            SELECT json_extract(payload_json,'$.version_seq'),json_extract(payload_json,'$.rollback_seq')
-            FROM event_ledger WHERE kind='event-revision' AND memory_id=? AND event_id IS NULL
-              AND json_extract(payload_json,'$.state')='superseded'
-            """, (mid,)):
-        retired.update((version, rollback))
+    edits, rollbacks = retired_card_versions(db, mid)
+    retired = edits | rollbacks
     previous = None
     for seq, old in db.execute("""
             SELECT seq,old_content FROM versions WHERE memory_id=? AND EXISTS

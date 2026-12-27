@@ -1,6 +1,6 @@
 """Run a chat session and dispatch incoming user and background events."""
 from veil.chat import delivery as chat_delivery, reply_cadence as chat_cadence, tool_schemas as chat_tools
-from veil.chat.interactions import build_self_description, delete_messages, memory_mode
+from veil.chat.interactions import build_self_description, memory_mode
 from veil.core.agent_types import (
     AUTONOMY_WAKE, GLANCE_WAKE, BudgetExceeded, ChatOutput, EmptyReplyError,
     RequestFailed, RequestNotSent, TooLong, UserError, external_chat_source,
@@ -79,20 +79,11 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
         output(chat.tools.startup_notice)
 
     def handle_regenerate(payload):
-        user = payload['user']
         try:
-            chat.send(user['content'], extra_context=pending_deletion_context(chat), media=user.get('media'),
-                      persist_user=False, user_events=user.get('user_events'), regeneration_parent_message_id=user.get('message_id'))
-            if chat_delivery.regeneration_has_reply(chat):
-                removed = delete_messages(chat, payload['remove_ids'])
-                if callable(cb := getattr(chat, 'message_removed', None)):
-                    cb(removed)
-            else:
-                chat.history, chat.rounds = chat.recent()
+            chat.send(**payload, extra_context=pending_deletion_context(chat))
             chat_delivery.emit_reply_bubbles(chat, output)
         except UserError as exc:
-            chat.history, chat.rounds = chat.recent()
-            output(ChatOutput(getattr(exc, 'chat_message', str(exc)), request_id=user.get('message_id'), is_error=True))
+            output(ChatOutput(getattr(exc, 'chat_message', str(exc)), is_error=True))
 
     actions = {
         'request_reply': lambda p: chat_cadence.request_reply(chat, p, output),

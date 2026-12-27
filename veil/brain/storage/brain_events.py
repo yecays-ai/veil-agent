@@ -10,6 +10,7 @@ import sqlite3
 
 from veil.brain.storage.primitives import (
     current_event_sql,
+    event_clock_time,
     parse_frontmatter,
     record_time,
 )
@@ -259,6 +260,15 @@ def retire_chat_sources(connection, event, removed, revision_changed):
         stages = read_rows(connection, 'event-stages', event['event_id'], stage_scope='committed')
     connection.executemany("UPDATE event_stages SET state='superseded' WHERE stage_id=?", [(sid,) for sid in removed])
     revision_at, base = _revision_base(connection, event, retire=revision_changed)
+    affected = [event_clock_time(s.get('saved_at')) for s in stages if s['stage_id'] in removed]
+    if revision_changed:
+        affected.append(event_clock_time(revision_at))
+    since = min(affected).replace(microsecond=0) if affected and all(affected) else None
+    hidden = set(event.get('withdrawn_versions', ()))
+    for seq, stamp in connection.execute("SELECT seq,time FROM versions WHERE memory_id=?", (event['memory_id'],)):
+        if not since or not (at := event_clock_time(stamp)) or at >= since:
+            hidden.add(seq)
+    event['withdrawn_versions'] = sorted(hidden)
     remaining = ordered_stages(s for s in stages if s['stage_id'] not in removed)
     # A revision replaces the story up to its save time. Earlier stages are history only.
     current = [s for s in remaining if not revision_at or (record_time(s.get('saved_at')) or revision_at) > revision_at]

@@ -363,6 +363,14 @@ def compact_cards(connection):
         connection.execute('INSERT INTO meta(key,value) VALUES(?,?)', (key, '1'))
 
 
+def pending_review(row):
+    items = row.get('items') or [{'kind': 'update', 'id': row.get('memory_id'),
+             'ref': row.get('ref') or f"update:{row.get('memory_id') or ''}",
+             'draft': row.get('draft'), 'seen': row.get('seen'), 'dismissed_at': row.get('dismissed_at'),
+             'problem': 'fact_mismatch', 'what': 'fact_mismatch'}]
+    return {**row, 'kind': 'manual-review', 'items': items}
+
+
 def migrate_experience_reviews(store, role):
     """Normalize old draft/receipt shapes on startup, with a byte-exact restorable copy."""
 
@@ -393,11 +401,7 @@ def migrate_experience_reviews(store, role):
                         'draft': row.get('text'), 'seen': row.get('seen'), 'deferred': True}
                 row = {**row, 'kind': 'manual-review', 'source_key': key, 'items': [item], 'legacy': True}
             elif kind == 'update-pending-review':
-                items = row.get('items') or [{'kind': 'update', 'id': row.get('memory_id'),
-                         'ref': row.get('ref') or f"update:{row.get('memory_id') or ''}",
-                         'draft': row.get('draft'), 'seen': row.get('seen'), 'dismissed_at': row.get('dismissed_at'),
-                         'problem': 'fact_mismatch', 'what': 'fact_mismatch'}]
-                row = {**row, 'kind': 'manual-review', 'items': items}
+                row = pending_review(row)
             elif kind in ('deferred-applied', 'deferred-conflict'):
                 key = row.get('deferred_key')
                 if (key, 'deferred') in states:

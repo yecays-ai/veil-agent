@@ -21,21 +21,25 @@ class FakeEmbedder:
         return [0.4] * 1024
 
 
-class BrainFixture(unittest.TestCase):
-    def setUp(self):
+class RoleFixture(unittest.TestCase):
+    def make(self, role='fresh'):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.store = Store(self.temp.name + '/data')
-        self.db = self.store.root / 'fake' / 'brain.db'
-        self.db.parent.mkdir(parents=True)
-        initialize(self.db)
         provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': 1,
                     'output_cny_per_million': 2, 'cached_input_cny_per_million': 1}
         settings = {'model': 'fake-embedding', 'input_cny_per_million': '0', 'mode': 'native',
                     'base_url': 'https://example.invalid/v1',
                     'brain': {'write_authority': True, 'shadow': False},
                     'retrieval': {'backend': 'brain'}}
-        self.cfg = Character('fake', 'Example', 'persona', 20, 1024, provider, 'fake', settings)
+        self.cfg = Character(role, 'Example', 'persona', 20, 1024, provider, role, settings)
+        return self.store.root / role
+
+class BrainFixture(RoleFixture):
+    def setUp(self):
+        self.db = self.make('fake') / 'brain.db'
+        self.db.parent.mkdir(parents=True)
+        initialize(self.db)
         # No backend argument: P3-1 startup must work without an Ombre client at all.
         self.memory = Memory(self.cfg, self.store, Budget(self.store), Mock())
         self.memory._embedder = FakeEmbedder()
@@ -228,21 +232,8 @@ class BrainOnlyTests(BrainFixture):
             'source_memory_ids': ['m-source', 'm-source-2']})
         self.assertEqual({'m-source': {'e-test'}, 'm-source-2': {'e-test'}}, claims()['owners'])
 
-class BrainInitializationTests(unittest.TestCase):
+class BrainInitializationTests(RoleFixture):
     """P3-1: a fresh role initializes Brain; a lost existing database stops loudly."""
-
-    def make(self, role='fresh'):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.store = Store(self.temp.name + '/data')
-        provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': 1,
-                    'output_cny_per_million': 2, 'cached_input_cny_per_million': 1}
-        settings = {'model': 'fake-embedding', 'input_cny_per_million': '0', 'mode': 'native',
-                    'base_url': 'https://example.invalid/v1',
-                    'brain': {'write_authority': True, 'shadow': False},
-                    'retrieval': {'backend': 'brain'}}
-        self.cfg = Character(role, 'Example', 'persona', 20, 1024, provider, role, settings)
-        return self.store.root / role
 
     def test_fresh_role_starts_with_an_empty_database_after_tool_and_model_setup(self):
         role_dir = self.make()

@@ -270,13 +270,26 @@ class TestRecoverHistory(RecoveryHistoryFixture):
 
         with self._open() as db:
             self.assertEqual(_count(db, 'versions'), 1)
-            story = db.execute("SELECT story FROM events WHERE event_id='evt-recover-001'").fetchone()[0]
+            story, title, status = db.execute("SELECT story,title,status FROM events WHERE event_id='evt-recover-001'").fetchone()
+            self.assertEqual((title, status), ('Test event', 'active'))
+            self.assertIn('Full day story', db.execute('SELECT old_content FROM versions').fetchone()[0])
             body, state = db.execute("SELECT body,vector_state FROM memories WHERE id='mem-recover-001'").fetchone()
             self.assertIn('Chat message 0 from Peter', story)
             self.assertIn('Chat message 0 from Peter', body)
             self.assertEqual(state, 'pending')
             self.assertEqual(db.execute("SELECT COUNT(*) FROM quotes WHERE memory_id='mem-recover-001' AND speaker='user'")
                                .fetchone()[0], 5)
+
+    def test_recovery_filters_withdrawn_sources_and_refuses_to_rebaseline_untrusted_data(self):
+        self._chat([{'message_id': str(i), 'role': 'user', 'content': f'part-{i}', 'time': '2026-11-25T10:00:00+08:00', **flags}
+                    for i, flags in enumerate(({}, {'deleted': True}, {'delivery_rejected': True}, {'recalled': True}))])
+        self.assertEqual(self.recover(dry_run=True)['story_append'], 'user: part-0')
+        with self._open() as db, db:
+            db.execute("UPDATE memories SET body='untrusted'")
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.recover()
+        with self._open() as db:
+            self.assertEqual(_count(db, 'experience_recoveries'), 0)
 
     def test_recover_locked_event_refused(self):
         with self._open() as db, db:

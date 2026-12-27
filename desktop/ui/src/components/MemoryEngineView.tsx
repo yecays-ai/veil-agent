@@ -2,7 +2,6 @@ import { useState } from "react";
 import { AlertCircle, AlertTriangle, CheckCircle2, RefreshCw, Search } from "lucide-react";
 import { api } from "../liveChat";
 import {
-  errorText as errText,
   field,
   format as stamp,
   hairlineBottom,
@@ -15,7 +14,7 @@ import {
   pill,
   surface,
   tonePill,
-  useLatestSeq,
+  useMemoryRequest,
   useMemoryRead,
 } from "./MemoryUi";
 import { HairlineSwitch, useAsyncTask } from "./uiPrimitives";
@@ -156,7 +155,7 @@ export function MemoryEngineView({
   const [schedule, setSchedule] = useState("");
   const [notice, setNotice] = useState("");
   const { busy, error, setError, run } = useAsyncTask();
-  const reportSeq = useLatestSeq();
+  const reportRequest = useMemoryRequest<{ markdown: string }>(data => setReport(data.markdown || ""), setError);
 
   const { loading, revision, reload } = useMemoryRead(
     tab === "overview"
@@ -193,7 +192,7 @@ export function MemoryEngineView({
 
   const locked = busy || loading;
   const clearTurn = (nextTurn: Turn | null = null) => {
-    reportSeq.invalidate();
+    reportRequest.cancel();
     setTurn(nextTurn);
     setReport("");
   };
@@ -234,17 +233,10 @@ export function MemoryEngineView({
       setNotice("已保存");
     });
   };
-  async function openReport(item: Turn) {
+  function openReport(item: Turn) {
     if (restricted) return;
-    const seq = reportSeq.next();
     setReport("");
-    setError("");
-    try {
-      const data = await api<{ markdown: string }>("/api/brain/recall-report?" + new URLSearchParams({ request_id: item.request_id }));
-      if (reportSeq.isCurrent(seq)) setReport(data.markdown || "");
-    } catch (e) {
-      if (reportSeq.isCurrent(seq)) setError(errText(e));
-    }
+    return reportRequest.load("/api/brain/recall-report?" + new URLSearchParams({ request_id: item.request_id }));
   }
 
   const tabs = ([
@@ -548,7 +540,7 @@ export function MemoryEngineView({
               mobile={mode === "mobile"}
               selected={!!turn}
               className="flex gap-4 min-h-0"
-              onBack={() => setTurn(null)}
+              onBack={() => clearTurn()}
               emptyText="选择一轮对话"
               list={
                 <>

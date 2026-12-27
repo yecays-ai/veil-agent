@@ -49,7 +49,7 @@ class RecallLifecycle:
         judge = self.judge if self.judge is not None and (wake or not rotate and not widen) and query.strip() else None
         prefetched = judge.prefetch(query) if (judge is not None and judge.active()) else None
         prefetched_timeout = (float(judge.settings['timeout_seconds']) + 1.0) if prefetched is not None else None
-        association_enabled = recall_cfg.get('association_enabled') and prefetched is not None
+        association_enabled = recall_cfg['association_enabled'] and self._recall_enabled() and prefetched is not None
         breath_blocks = [(r['id'], brain_retrieval.format_hit(r)) for r in self.opening]
         try:
             candidate_k = int(ret_cfg.get('candidate_k', 8) or 8)
@@ -121,13 +121,6 @@ class RecallLifecycle:
                          settings=getattr(self, 'retrieval_settings', None),
                          model=str((getattr(self.cfg, 'memory', None) or {}).get('model') or '').strip())
 
-        def record_failure(code, exc):
-            try:
-                self.store.append(self.diagnostics, {'time': self.budget.clock() if self.budget else '',
-                                                     'code': code, 'error_type': type(exc).__name__})
-            except Exception:
-                pass
-
         started = time.monotonic()
         try:
             vector = None
@@ -154,14 +147,14 @@ class RecallLifecycle:
             if not debug.get('shared_embedding'):
                 debug.pop('embedding', None)
                 debug.pop('embedding_wait_ms', None)
-            record_failure('brain_retrieval_fallback', exc)
+            self._log_failure('brain_retrieval_fallback', exc)
             try:
                 rows, meta = search()
                 debug['degraded'] = 'keyword_only'
             except Exception as error:
                 debug.clear()
                 debug.update(backend='brain', failed=type(error).__name__)
-                record_failure('brain_retrieval_unavailable', error)
+                self._log_failure('brain_retrieval_unavailable', error)
                 return []
         debug.update(meta)
         return rows
@@ -255,7 +248,7 @@ class RecallLifecycle:
         return pool
 
     def context(self, query, *, include_opening=True, recent=None, rotate=False, wake=False, defer=False):
-        self._turn_notice_local.seen = set()
+        self._turn_local.seen = set()
         self.last_context_sources.clear()
         self._pending_recall = None
         self.last_recall_debug = {
@@ -448,13 +441,16 @@ class RecallLifecycle:
             base['association_enabled'] = data['association_enabled']
         return base
 
+    def _recall_enabled(self):
+        cfg = self.cfg.memory or {}
+        raw = cfg.get('recall')
+        return bool(cfg.get('enabled', True)) and not (isinstance(raw, dict) and raw.get('enabled') is False)
+
     def association_status(self):
         eff = self.effective_recall_settings()
-        mem_cfg = getattr(getattr(self, 'cfg', None), 'memory', None) or {}
-        raw_recall = mem_cfg.get('recall') if isinstance(mem_cfg.get('recall'), dict) else {}
-        recall_enabled = bool(mem_cfg.get('enabled', True)) and raw_recall.get('enabled') is not False and eff.get('enabled') is not False
-        enabled = bool(recall_enabled and eff.get('association_enabled', True))
-        return {'available': True, 'recall_enabled': recall_enabled, 'enabled': bool(eff.get('association_enabled', True)),
+        recall_enabled = self._recall_enabled()
+        enabled = recall_enabled and eff['association_enabled'] and self.judge and self.judge.active()
+        return {'available': True, 'recall_enabled': recall_enabled, 'enabled': eff['association_enabled'],
                 'effective_mode': 'judge' if enabled else 'disabled', 'persistence_path': self._association_switch_path()}
 
     def set_association_enabled(self, enabled):

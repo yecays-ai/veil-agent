@@ -3,6 +3,7 @@
 Deterministic: real BrainAuthority over fictional SQLite memories, a seeded random source, no network.
 """
 import array
+from contextlib import closing
 import json
 import random
 import sqlite3
@@ -24,8 +25,7 @@ def seed_brain_rows(db_path, rows, vectors=None):
     from veil.brain.storage import brain_events, brain_writer, veil_brain
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path))
-    try:
+    with closing(sqlite3.connect(db_path, timeout=30)) as conn:
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories'").fetchone():
             conn.executescript(veil_brain.SCHEMA)
         brain_writer.ensure_schema(conn)
@@ -34,25 +34,28 @@ def seed_brain_rows(db_path, rows, vectors=None):
             title = row.get('title', 'Fictional ' + key)
             body = row['content']
             mtype = row.get('type', 'dynamic')
-            bucket = 'archive' if mtype == 'archived' else 'dynamic'
+            bucket = row.get('bucket', 'archive' if mtype == 'archived' else 'dynamic')
             links_yaml = ''.join(
                 f'- target_bucket_id: {target}\n  type: {kind}\n  status: active\n'
                 for target, kind in row.get('links', ()))
             fm_json = json.dumps({'relation_links': [
                 {'target_bucket_id': target, 'type': kind, 'status': 'active'}
                 for target, kind in row.get('links', ())]}) if row.get('links') else '{}'
-            raw = (f'---\nid: {key}\ntitle: {title}\n'
+            raw = row.get('raw') or (f'---\nid: {key}\ntitle: {title}\n'
                    + (f'relation_links:\n{links_yaml}' if links_yaml else '')
                    + f'type: {mtype}\n---\n{body}')
             conn.execute(
                 'INSERT OR REPLACE INTO memories(id,bucket,file_rel,title,name,body,body_sha256,'
                 'raw_markdown,raw_sha256,frontmatter_raw,frontmatter_json,created,importance,'
-                'type,is_hidden,is_tombstone,is_deleted,extra_json) '
-                'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                'type,is_hidden,is_tombstone,is_deleted,extra_json,pinned,why_remembered,dont_surface) '
+                'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                 (key, bucket, f'{bucket}/{key}.md', title, title, body, brain_writer._sha(body),
                  raw, brain_writer._sha(raw), '', fm_json, row.get('created', '2026-10-20T10:00:00'),
                  row.get('importance', 5), mtype, 0, int(bool(row.get('tombstone'))),
-                 int(bool(row.get('deleted'))), '{}'))
+                 int(bool(row.get('deleted'))), '{}', bool(row.get('pinned')),
+                 row.get('why_remembered', ''), bool(row.get('dont_surface'))))
+            if (vector := row.get('vector')) is not None:
+                brain_writer._store_vector(conn, key, brain_writer._sha(body), vector)
             for ord_num, (target, kind) in enumerate(row.get('links', ())):
                 conn.execute(
                     'INSERT OR REPLACE INTO relations(memory_id,ord,target_id,type,status) '
@@ -65,8 +68,6 @@ def seed_brain_rows(db_path, rows, vectors=None):
                     'VALUES(?,?,?,?,?)',
                     (key, len(vector), blob, brain_writer._sha(blob), 'x'))
         brain_writer.refresh_digest(conn)
-    finally:
-        conn.close()
 
 
 ROWS = {

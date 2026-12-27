@@ -8,18 +8,32 @@ sit after the cached prefix and before the history."""
 import json
 import tempfile
 import unittest
-from unittest.mock import Mock
-from unittest import mock
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
+from unittest.mock import Mock
+
+import test_native_memory
 
 from tests.timeline_support import without_time
-from veil.core.agent_types import BudgetExceeded, UserError
-import test_native_memory
+from veil.brain.event_memory import EventMemory
+from veil.brain.experience_memory import (
+    COST_CATEGORY,
+    ExperienceMemory,
+    experience_cap,
+    load_settings,
+)
+from veil.brain.memory_native import NativeMemoryTools
+from veil.brain.storage.brain_authority import Sidecar, initialize
 from veil.chat.chat_search import search_chat
-from veil.brain.experience_memory import COST_CATEGORY, ExperienceMemory, load_settings
+from veil.core.agent_types import (
+    QQ_CHANNEL_TAG,
+    BudgetExceeded,
+    UserError,
+    message_id_for,
+)
 from veil.core.veil_agent import Budget, Character, Chat, Store
 
 DAY1 = '2026-11-12'
@@ -30,7 +44,7 @@ PROVIDER = {'model': 'fake', 'max_input_tokens': 60000, 'input_cny_per_million':
 class FakeOmbre:
     """The slice of memory_agent.Memory this feature uses."""
 
-    def visible_records(self, ids):
+    def visible_records(self, ids, *, visibility_only=False):
         return {k: {'body': self.content_for(k), 'title': self.items[k]['title']} for k in ids if self.refresh_visibility(k)}
 
     def context_visible(self, hits):
@@ -108,7 +122,6 @@ class Fixture(unittest.TestCase):
         self.clock = [f'{DAY1}T09:00:00+08:00']
         self.budget = Budget(self.store, clock=lambda: self.clock[0])
         self.cfg = Character('fake', 'Peter', 'fictional persona', 20, 1024, dict(PROVIDER), 'fake', user_name='Lan')
-        from veil.brain.storage.brain_authority import initialize
         initialize(self.store.root / 'fake' / 'brain.db')
         self.ombre = FakeOmbre()
         self.ombre.db = self.store.root / 'fake' / 'brain.db'
@@ -129,9 +142,6 @@ class Fixture(unittest.TestCase):
         self.feature = self.make()
 
     def _event_stub(self, model):
-        from veil.brain.event_memory import EventMemory
-        from veil.brain.experience_memory import experience_cap
-        from veil.brain.storage.brain_authority import Sidecar
         self.ombre.store, self.ombre.cfg = self.store, self.cfg
         self.ombre.brain_authority = Mock()  # this story-budget fixture never opens or writes SQLite
         sidecar = Sidecar(self.store, self.cfg.id, self.budget.clock)
@@ -225,7 +235,6 @@ class TriggerTests(Fixture):
 
 class InputTests(Fixture):
     def test_experience_digest_never_exposes_sealed_whispers_from_either_speaker(self):
-        from veil.core.agent_types import QQ_CHANNEL_TAG, message_id_for
         self.add(long_talk(DAY1))
         incoming = {'time': f'{DAY1}T10:52:00+08:00', 'role': 'user',
                     'content': QQ_CHANNEL_TAG + '[悄悄话]' + json.dumps({'secret': 'inbound-secret', 'hint': 'paper'})}
@@ -515,8 +524,10 @@ class WritingTests(Fixture):
     def test_a_memory_saved_before_the_sidecar_noted_saves_is_found_by_its_creation_time(self):
         self.ombre.items['early'] = {'title': 'drawers', 'content': '11月15日上午我把工具放进了新抽屉。'}
         from contextlib import closing
-        from veil.brain.storage.brain_writer import connect_write
+
         from test_brain_writer import seed_memory
+
+        from veil.brain.storage.brain_writer import connect_write
         with closing(connect_write(self.ombre.db)) as db:
             seed_memory(db, {'id': 'early', 'created': f'{DAY1}T09:00:00+08:00',
                                'body': self.ombre.items['early']['content']})
@@ -790,8 +801,6 @@ class ControlTests(Fixture):
                 restarted.set_daily_budget(amount)
 
     def test_running_event_tidy_reads_the_new_daily_limit_before_its_next_request(self):
-        from veil.brain.event_memory import EventMemory
-
         self.cfg.memory = {'events': {'enabled': True}}
         self.ombre.cfg, self.ombre.store = self.cfg, self.store
         feature = self.make()
@@ -1030,8 +1039,6 @@ class RealMemoryTests(test_native_memory.Fixture):
         self.assertNotIn('mem001', feature.sidecar.get(mid).get('links', ()))
 
     def test_experience_only_startup_recovers_stages_without_routing_plain_holds_to_events(self):
-        from veil.brain.memory_native import NativeMemoryTools
-
         self.cfg.memory['experience'] = {'enabled': False}
         events = self.memory.event_memory()
         with mock.patch.object(self.memory.brain_authority, 'commit_event_bundle', side_effect=OSError('interrupted')):
@@ -1061,7 +1068,6 @@ class RealMemoryTests(test_native_memory.Fixture):
                 self.assertEqual(len(events.detail(event_id)['stages']), 1)
 
     def test_retired_event_switch_still_uses_timeline_without_calling_event_models(self):
-        from veil.brain.memory_native import NativeMemoryTools
         model = Mock(side_effect=AssertionError('the legacy switch did not allow model calls'))
         self.cfg.memory['events'] = {'enabled': False}
         tools = NativeMemoryTools(self.memory, model=model)
@@ -1083,8 +1089,6 @@ class RealMemoryTests(test_native_memory.Fixture):
         model.assert_not_called()
 
     def test_committed_event_update_is_replayed_from_sqlite_after_receipt_write_fails(self):
-        from veil.brain.event_memory import EventMemory
-
         feature = ExperienceMemory(self.cfg, self.store, Budget(self.store), None,
                                    'fake/chat.jsonl', self.memory, load_settings({'enabled': True}))
         feature.events = EventMemory(self.memory, {'enabled': True}, sidecar=feature.sidecar)

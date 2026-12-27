@@ -64,42 +64,29 @@ def _brain_db_path(hub):
     return None
 
 
-def _with_consolidator(hub, fn, *, unavailable, on_error):
+def _with_consolidator(hub, fn, *, reading=False):
     cons = getattr(getattr(hub, 'chat', None), 'consolidation', None)
-    if cons is None:
-        return unavailable
-    try:
-        return fn(cons)
-    except Exception as exc:
-        return on_error(exc)
+    error, status = '认知巩固模块未就绪', 503
+    if cons is not None:
+        try:
+            return fn(cons)
+        except Exception as exc:
+            error, status = type(exc).__name__, 500
+    return {'available': False, 'error': error} if reading else {'ok': False, 'error': error, 'status_code': status}
 
 
 def consolidation_status(hub, *, runs_limit=12, experience_page=1, experience_limit=100):
-    return _with_consolidator(
-        hub,
-        lambda c: c.status(runs_limit=runs_limit, experience_page=experience_page, experience_limit=experience_limit),
-        unavailable={'available': False, 'error': '认知巩固模块未就绪'},
-        on_error=lambda exc: {'available': False, 'error': type(exc).__name__},
-    )
+    return _with_consolidator(hub, lambda c: c.status(runs_limit=runs_limit, experience_page=experience_page,
+                                                     experience_limit=experience_limit), reading=True)
 
 
 def set_consolidation_settings(hub, values, *, expected_revision=None):
-    return _with_consolidator(
-        hub,
-        lambda c: {**c.update_settings(values if isinstance(values, dict) else {}, expected_revision=expected_revision),
-                   'status': c.status()},
-        unavailable={'ok': False, 'error': '认知巩固模块未就绪', 'status_code': 503},
-        on_error=lambda exc: {'ok': False, 'error': type(exc).__name__, 'status_code': 500},
-    )
+    values = values if isinstance(values, dict) else {}
+    return _with_consolidator(hub, lambda c: {**c.update_settings(values, expected_revision=expected_revision), 'status': c.status()})
 
 
 def run_consolidation(hub, *, force=False):
-    return _with_consolidator(
-        hub,
-        lambda c: {**c.run_once(trigger='manual', force=bool(force)), 'consolidation': c.status()},
-        unavailable={'ok': False, 'error': '认知巩固模块未就绪', 'status_code': 503},
-        on_error=lambda exc: {'ok': False, 'error': type(exc).__name__, 'status_code': 500},
-    )
+    return _with_consolidator(hub, lambda c: {**c.run_once(trigger='manual', force=bool(force)), 'consolidation': c.status()})
 
 
 def memory_sha256(hub, memory_id, *, full=False):
@@ -136,18 +123,11 @@ def _int_param(query_params, key, default, lo, hi):
 
 def library(hub, query_params):
     """Serve full searchable, filterable, sortable, paginated Memory Library from brain.db."""
-    return query_library(
-        _brain_db_path(hub),
-        exact_id=query_params.get('id', [''])[0],
-        q=(query_params.get('q', [''])[0] or ''),
-        status=(query_params.get('status', ['active'])[0] or 'active').strip(),
-        kind=(query_params.get('kind', ['all'])[0] or 'all').strip(),
-        source=(query_params.get('source', ['all'])[0] or 'all').strip(),
-        sort=(query_params.get('sort', ['updated'])[0] or 'updated').strip(),
-        limit=_int_param(query_params, 'limit', 100, 1, 200),
-        offset=_int_param(query_params, 'offset', 0, 0, 2**63 - 1),
-        recalled_counts=_recalled_counts_for(hub),
-    )
+    filters = {key: (query_params.get(key, [default])[0] or default).strip()
+               for key, default in (('status', 'active'), ('kind', 'all'), ('source', 'all'), ('sort', 'updated'))}
+    return query_library(_brain_db_path(hub), exact_id=query_params.get('id', [''])[0], q=query_params.get('q', [''])[0] or '',
+                         limit=_int_param(query_params, 'limit', 100, 1, 200), offset=_int_param(query_params, 'offset', 0, 0, 2**63 - 1),
+                         recalled_counts=_recalled_counts_for(hub), **filters)
 
 
 def _format_activities(journal, mem_bodies, ver_history, event_ledger):
@@ -226,50 +206,45 @@ def overview(hub):
     judge_s = mem.judge.status() if getattr(mem, 'judge', None) is not None else {'enabled': False, 'available': False}
     learned_s = chat.profile.status(with_text=False) if chat and hasattr(getattr(chat, 'profile', None), 'status') else {}
     cog_budget = cognition_budget_for(learned_s)
-    j_open, j_on, e_on = bool(judge_s.get('breaker_open')), bool(judge_s.get('enabled')), bool(exp_s.get('enabled'))
+    def layer(key, name, ready, detail, *, enabled=True, reason='', warning='暂不可用', **extra):
+        running = bool(enabled and ready)
+        return {'id': key, 'name': name, 'enabled': enabled, 'ready': bool(ready), 'running': running,
+                'protected': bool(reason), **({'protected_reason': reason} if reason else {'toggle_key': key}),
+                'tone': ('good' if running else 'warn') if enabled else '',
+                'status_text': ('已启用 · 就绪' if running else warning) if enabled else '已关闭',
+                'detail': detail, **extra}
 
+    present = bool(db and db.is_file())
+    pending = counts['pending_vector']
+    profile = learned_s.get('available', False)
+    degraded = learned_s.get('capacity_degraded')
+    paused = judge_s.get('breaker_open')
+    pending_chars = exp_s.get('pending_chars')
     layers = [
-        {'id': 'core', 'name': '核心记忆存储', 'enabled': True, 'ready': bool(db and db.is_file()), 'running': True,
-         'protected': True, 'protected_reason': '核心记忆存储底座，关闭将导致记忆读写不可用',
-         'tone': 'good', 'status_text': '受保护 · 运行中', 'detail': '主记忆库 · 读写正常'},
-        {'id': 'vector', 'name': '向量混合索引', 'enabled': True, 'ready': counts['pending_vector'] == 0, 'running': True,
-         'protected': True, 'protected_reason': '与混合检索管线绑定，异常时自动切换关键词保底',
-         'tone': 'warn' if counts['pending_vector'] else 'good',
-         'status_text': f"待补索引 {counts['pending_vector']} 条" if counts['pending_vector'] else '受保护 · 就绪',
-         'detail': '语义向量 + 关键词混合检索 · 降级自动保底'},
-        {'id': 'experience', 'name': '自动经历整理', 'enabled': e_on, 'ready': bool(exp_s.get('available')),
-         'running': e_on and bool(exp_s.get('available')), 'protected': False, 'tone': 'good' if e_on else '',
-         'status_text': '已启用 · 就绪' if e_on else '已关闭', 'toggle_key': 'experience',
-         'detail': f"待整理 {exp_s.get('pending_chars') if exp_s.get('pending_chars') is not None else '未知'} / {exp_s.get('min_chars', 3000)} 字 · 今日 ¥{exp_s.get('spent_today', '0')}"},
-        {'id': 'judge', 'name': '想起判官', 'enabled': j_on, 'ready': bool(judge_s.get('available')) and not j_open,
-         'running': j_on and not j_open, 'protected': False, 'toggle_key': 'judge',
-         'tone': 'warn' if j_open else ('good' if j_on else ''),
-         'status_text': '已熔断暂停' if j_open else ('已启用 · 运行中' if j_on else '已关闭'),
-         'detail': f"今日 ¥{judge_s.get('spent_today', '0')} · {'运行熔断中' if j_open else '状态正常'}"},
-        {'id': 'cognition', 'name': '关系底座与习得认知', 'enabled': bool(learned_s.get('available', True)),
-         'ready': bool(learned_s.get('available', True)) and not learned_s.get('capacity_degraded'),
-         'running': True, 'protected': True, 'protected_reason': '每轮人格与关系上下文底座，受保护不可关闭',
-         'tone': 'warn' if learned_s.get('capacity_degraded') else 'good', 'status_text': '已启用 · 就绪 · 每轮注入',
-         'detail': f"四区独立预算 {cog_budget['used_bytes']} / {cog_budget['max_bytes']} B",
-         'budget_used': cog_budget['used_bytes'], 'budget_max': cog_budget['max_bytes']},
+        layer('core', '核心记忆存储', present, '主记忆库可读' if present else '未找到主记忆库',
+              reason='核心记忆存储底座，关闭将导致记忆读写不可用'),
+        layer('vector', '向量混合索引', present and not pending, '语义向量 + 关键词混合检索 · 降级自动保底',
+              reason='与混合检索管线绑定，异常时自动切换关键词保底',
+              warning=f'待补索引 {pending} 条' if present else '主记忆库不可用'),
+        layer('experience', '自动经历整理', exp_s.get('available'),
+              f"待整理 {pending_chars if pending_chars is not None else '未知'} / {exp_s.get('min_chars', 3000)} 字 · 今日 ¥{exp_s.get('spent_today', '0')}",
+              enabled=bool(exp_s.get('enabled'))),
+        layer('judge', '想起判官', judge_s.get('available') and not paused, f"今日 ¥{judge_s.get('spent_today', '0')}",
+              enabled=bool(judge_s.get('enabled')), warning='已熔断暂停' if paused else '暂不可用'),
+        layer('cognition', '关系底座与习得认知', profile and not degraded,
+              f"四区独立预算 {cog_budget['used_bytes']} / {cog_budget['max_bytes']} B" if profile else '认知笔记不可读',
+              reason='每轮人格与关系上下文底座，受保护不可关闭', warning='容量超限，已降级' if profile else '暂不可用',
+              budget_used=cog_budget['used_bytes'], budget_max=cog_budget['max_bytes']),
     ]
-
-    if mem is not None and hasattr(mem, 'association_status'):
+    if hasattr(mem, 'association_status'):
         assoc = mem.association_status()
     else:
-        mem_cfg = getattr(cfg, 'memory', None) if cfg is not None else {}
-        recall_on = bool((mem_cfg or {}).get('enabled', True))
-        on_flag = bool(load_rot_settings(mem_cfg).get('association_enabled', True))
-        assoc = {'available': True, 'recall_enabled': recall_on, 'enabled': on_flag,
-                 'effective_mode': 'judge' if recall_on and on_flag else 'disabled'}
-    assoc_on = bool(assoc.get('enabled', True))
-    assoc = {
-        **assoc, 'status_text': '已启用 · 由召回判官统一选择' if assoc_on else '已关闭',
-        'controls': [{'id': 'association', 'name': '联想候选', 'enabled': assoc_on, 'tone': 'good' if assoc_on else '',
-                      'status_text': '已启用 · 下一轮生效' if assoc_on else '已关闭',
-                      'detail': '只扩展候选；是否想起及如何使用由模型判断',
-                      'toggle_key': 'association', 'effective_mode': assoc.get('effective_mode', 'judge')}],
-    }
+        mem_cfg = getattr(cfg, 'memory', None) or {}
+        assoc = {'available': False, 'recall_enabled': bool(mem_cfg.get('enabled', True)),
+                 'enabled': load_rot_settings(mem_cfg)['association_enabled'], 'effective_mode': 'disabled'}
+    control = layer('association', '联想候选', assoc['effective_mode'] == 'judge', '只扩展候选，是否想起及如何使用由模型判断',
+                    enabled=assoc['enabled'], warning='已启用 · 等待召回和判官就绪', effective_mode=assoc['effective_mode'])
+    assoc = {**assoc, 'status_text': control['status_text'], 'controls': [control]}
     latest_health = load_latest_report(data_root, cfg.id) if (data_root is not None and cfg is not None) else None
     recall_config = None
     if cfg is not None:
@@ -294,7 +269,7 @@ def overview(hub):
 def _format_learned_snapshot(raw):
     if not raw:
         return ''
-    parsed = _json_load(raw, None) if isinstance(raw, str) else (raw if isinstance(raw, dict) else None)
+    parsed = _json_load(raw, None)
     if not isinstance(parsed, dict):
         return str(raw)
     parts = []
@@ -322,8 +297,7 @@ def learned_versions(hub):
             continue
         row = dict(item)
         tool = str(row.get('tool') or row.get('action') or '')
-        row.setdefault('reason', '')
-        if not row['reason']:
+        if not row.get('reason'):
             row['reason'] = _LEARNED_TOOL_LABELS.get(tool) or tool or '自动更新'
         if not row.get('diff') and ('before' in row or 'after' in row):
             before_txt, after_txt = _format_learned_snapshot(row.get('before')), _format_learned_snapshot(row.get('after'))

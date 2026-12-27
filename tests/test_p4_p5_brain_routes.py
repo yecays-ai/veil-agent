@@ -161,6 +161,16 @@ class P4P5BrainRoutesTest(TestCase):
                          {k: v for k, v in overview['growth']['summary'].items() if k != 'last_updated_at'})
         self.assertEqual(standalone['summary']['actual_added'], overview['counts']['week_added'])
 
+    def test_missing_store_profile_and_paused_services_are_not_reported_as_running(self):
+        chat = self.hub.chat
+        chat.memory.brain_authority.db_path = self.role_dir / 'missing.db'
+        chat.profile = None
+        chat.memory.judge.status = lambda: {'enabled': True, 'available': True, 'breaker_open': True}
+        chat.experience.status = lambda: {'enabled': True, 'available': False}
+        overview = self.get('/api/brain/overview')
+        for layer in overview['layers'] + overview['recall_association']['controls']:
+            self.assertFalse(layer['running'] or layer['ready'] or layer['tone'] == 'good', layer)
+
     def test_cognition_view_reads_profile_history_once_without_loading_persona(self):
         profile = self.hub.chat.profile
         profile.read_version_history = Mock(return_value=[{

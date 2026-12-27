@@ -123,6 +123,8 @@ class BrainRetrievalTests(unittest.TestCase):
             self.assertEqual(index.search('blue color', embedder=SimpleNamespace(embed=embedding), model='model-b',
                                           diagnostics=diag), first)
             self.assertTrue(diag['model_mismatch'])
+            keyword = index.search('blue color', embedder=embedding, model='model-a', weights=(0, 1))
+            self.assertEqual([r['id'] for r in keyword], [r['id'] for r in first])
             embedding.assert_not_called()
             self.assertEqual(seen, [])
             query = brain_retrieval.RecallVector([1.0] * 1024)

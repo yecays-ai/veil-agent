@@ -12,7 +12,7 @@ import json
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_p6_s1_deterministic_fixes import BrainFixture as MemoryFixture, CountingEmbedder
 from veil.server.activity_view import live_context, tool_activity_snapshot
@@ -111,7 +111,7 @@ class DiagnosticsVisibilityTests(MemoryFixture):
             store=SimpleNamespace(root=self.store.root),
             cfg=SimpleNamespace(id='fake', memory={'model': 'fake-embedding',
                                                    'input_cny_per_million': '0'}),
-            last_recall_debug={}, embedder=lambda: BrokenEmbedder(), budget=None,
+            last_recall_debug={}, embedder=lambda: BrokenEmbedder(), budget=None, _log_failure=Mock(),
             brain_authority=SimpleNamespace(db_path=self.db),
             call=lambda name, args: '')
         rows = Memory.search_candidates(fake, '风筝', 5)
@@ -119,6 +119,7 @@ class DiagnosticsVisibilityTests(MemoryFixture):
         retrieval = fake.last_recall_debug['retrieval']
         self.assertEqual(retrieval.get('degraded'), 'keyword_only')
         self.assertEqual(retrieval.get('fallback'), 'RuntimeError')
+        fake._log_failure.assert_called_once()
 
 class ApiPassThroughTests(MemoryFixture):
     def test_live_context_passes_retrieval_and_degraded_to_the_api(self):

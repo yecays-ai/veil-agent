@@ -18,10 +18,11 @@ class SubmissionReceipt(NamedTuple):
 
 
 class ChatInput(str):
-    def __new__(cls, text, media, complete=None, message_id=None, user_events=None, persisted=False, source=None, after_media=None):
+    def __new__(cls, text, media, complete=None, message_id=None, user_events=None, persisted=False, source=None, after_media=None, reply_to=None):
         value = super().__new__(cls, text)
         value.stopped = False
         value.after_media = after_media
+        value.reply_to = reply_to
         value.media = media
         value.complete = complete or (lambda _: None)
         value.message_id = message_id
@@ -208,7 +209,8 @@ class InputCoordinator:
         with self.cond:
             if not active and self._admitting is None:
                 return []
-            self._queue = deque(item for item in self._queue if getattr(item, 'action', None) != 'request_reply')
+            # Queued reply actions have no user content to preserve.
+            self._queue = deque(item for item in self._queue if not hasattr(item, 'action'))
             pending = self._admitting
             rows = [item for item in (*self._batch, *self._queue, pending)
                     if isinstance(item, ChatInput) and not is_chat_command(item)]

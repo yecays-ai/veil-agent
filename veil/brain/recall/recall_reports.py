@@ -122,8 +122,8 @@ def _load_recall_indexes(data_root, role_id, *, request_id=''):
     recall_by_rid = dict(ledger(role_dir / 'recall-diagnostics.jsonl'))
     for rid, row in ledger(Path(data_root) / 'costs.jsonl', cost=True):
         costs_by_rid.setdefault(rid, []).append(row)
-    for rid in ctx_by_rid:
-        if rid not in dedup_map and (row := latest_sent.get(rid)) is not None:
+    for rid, row in latest_sent.items():
+        if rid not in dedup_map:
             dedup_map[rid] = {'request_id': rid, 'time': row.get('time') or '', 'model': row.get('model') or '',
                               'purpose': row.get('kind') or 'chat', 'step': row.get('step')}
     for rid, row in recall_by_rid.items():

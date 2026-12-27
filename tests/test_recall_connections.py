@@ -78,6 +78,9 @@ class _CountingEmbedder:
     def __init__(self):
         self.pings = 0
 
+    def embed(self, text):
+        return [1.0]
+
     def ping(self):
         self.pings += 1
 
@@ -111,6 +114,15 @@ class KeeperTests(unittest.TestCase):
         self.addCleanup(judge.close)
         judge._embedder = _CountingEmbedder()
         return judge
+
+    def test_a_burst_of_turns_shares_one_model_warmup(self):
+        judge = self.make_judge()
+        warmed = threading.Event()
+        with mock.patch.object(judge, '_warm_model', side_effect=warmed.set) as warm:
+            for _ in range(5):
+                judge.prefetch('message').result(timeout=2)
+                self.assertTrue(warmed.wait(2))
+            warm.assert_called_once()
 
     def test_the_keeper_pings_both_sockets_only_while_the_conversation_is_active(self):
         judge = self.make_judge()

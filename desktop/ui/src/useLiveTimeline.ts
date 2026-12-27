@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Relationship, ChatMessage } from "./types/veil";
 import type { Together } from "./components/LifeRecordsView";
 import type { LiveContext } from "./components/ContextOverview";
-import { api, isSubmission, projectEvents, type Snapshot, type TimelineEvent } from "./liveChat";
+import { api, changesQuote, isSubmission, projectEvents, type Snapshot, type TimelineEvent } from "./liveChat";
 
 const immediates = new Set([
   "message_read", "message_processing", "message_removed", "message_recalled",
@@ -98,6 +98,11 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
       }
       if (!e.history && fromUser) flushRevealQueue();
       if (immediates.has(e.kind) && e.kind !== "reset" && !fromUser) {
+        if (e.message_id && changesQuote(e)) {
+          for (const queued of revealQueue) {
+            if (queued.reply_to === e.message_id) queued.quote_text = e.edited ? e.text : undefined;
+          }
+        }
         const related = (queued: TimelineEvent) => (e.message_id && queued.message_id === e.message_id) ||
           (e.kind === "voice_status" && e.media?.id && queued.media?.id === e.media.id);
         let index = revealQueue.length - 1;

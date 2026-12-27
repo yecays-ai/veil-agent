@@ -296,10 +296,10 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
     ledger = f'{character}/tools.jsonl'
     prior = []
     if not autonomy and (prior_request_id or parent_message_id):
+        requests = {prior_request_id, parent_request_id} - {None, ''}
         rows = (row for row in store.read_incremental(ledger) if isinstance(row, dict) and row.get('call_id') and (
-            (prior_request_id and prior_request_id in (row.get('request_id'), row.get('retry_of_request_id')))
-            or (parent_message_id and (row.get('request_id') == parent_request_id
-                                       or row.get('regeneration_parent_message_id') == parent_message_id))))
+            row.get('request_id') in requests or row.get('retry_of_request_id') in requests
+            or (parent_message_id and row.get('regeneration_parent_message_id') == parent_message_id)))
         prior = list(tool_fact_rows(rows))
     latest = store.read_tail(f'{character}/autonomy.jsonl', 1) if autonomy else []
     recent = latest[0] if latest else {}
