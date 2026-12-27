@@ -765,17 +765,32 @@ class Budget:
                 budget_reporting.model_display(run, stamp))
 
     @synchronized
-    def reporting_snapshot(self, character, categories):
+    def reporting_snapshot(self, character):
         stamp, run = self.clock(), self._read_cost_totals()
         day, month, pending = self._period_totals(run, stamp)
         base = self._base_limits()
         limits = self._effective_limits(stamp, base=base)
         periods = {p: {'spent': u, 'limit': l, 'base_limit': n, 'remaining': l - u - pending}
                    for p, u, l, n in zip(('daily', 'monthly'), (day, month), limits, base)}
+        caps = {'autonomy': self.autonomy_daily, 'glance': self.glance_daily}
+        if run.bad_ids:
+            raise UserError(ledger_recovery.LEDGER_UNREADABLE)
+        # Module caps can overlap activity caps. Count each request under its primary category only.
+        spend = {key: (Decimal(0), Decimal(0)) for key in caps}
+        for key, row in run.reserves.items():
+            settled = run.settles.get(key)
+            if settled is not None and row['period'][:10] != stamp[:10]:
+                continue
+            category = row.get('category') or 'chat'
+            paid, held = spend.get(category, (Decimal(0), Decimal(0)))
+            if settled is None:
+                held += Decimal(row['amount'])
+            else:
+                paid += Decimal(settled['amount'])
+            spend[category] = paid, held
         return stamp, self._category_from_totals(run, character, stamp, 'autonomy'), {
             'periods': periods, 'pending': pending,
-            'category_caps': {'autonomy': self.autonomy_daily, 'glance': self.glance_daily},
-            'category_spend': {k: self._category_from_totals(run, None, stamp, k) for k in categories},
+            'category_caps': caps, 'category_spend': spend,
             'ledger_unverified': ledger_recovery.is_unverified(self.store.root),
             'model_summary': budget_reporting.model_display(run, stamp),
             'breakdown': budget_reporting.breakdown(run, stamp),

@@ -165,6 +165,10 @@ output_cny_per_million = "8"
         self.assertIn('余额不足', result)
         self.assertFalse(self.rows())
         wallet.update(self.chat, {'action':'reward','amount_cents':300}, actor='user')
+        result, status, _ = chat_delivery.send_message(self.chat, {'transfer': {'amount': 1.005}}, 'sub-cent')
+        self.assertEqual(status, '被拒绝')
+        self.assertIn('two decimal places', result)
+        self.assertFalse(self.rows())
         for amount, action, balance in ((3, 'decline', 300), (2.7, 'receive', 30)):
             card, _ = chat_delivery.create_virtual_card(self.chat, 'character', 'transfer', {'amount': amount})
             self.assertEqual(wallet.snapshot(self.chat)['pocket_cents'], 300)
