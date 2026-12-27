@@ -310,6 +310,23 @@ def replay_receipt(facts, names, *argument_hashes, recovering=False):
                  and _blocks_replay(row, orphaned, recovering=recovering)), None)
 
 
+def _recovery_hashes(name, args):
+    # The ledger keeps the original arguments. During recovery, match equivalent wire forms.
+    if not isinstance(args, dict) or name not in ('bubble_up', 'generate_image'):
+        return (stable_hash(args),)
+    body = args.copy()
+    option = 'voice' if name == 'bubble_up' else 'include_self_reference'
+    if body.get(option) is False:
+        del body[option]
+    variants = [body]
+    if name == 'bubble_up':
+        body.pop('done', None)
+        variants.extend([dict(body, done=False), dict(body, done=True)])
+    if option not in body:
+        variants += [{**item, option: False} for item in variants]
+    return tuple(map(stable_hash, variants))
+
+
 def _bubble_receipt(store, character, row):
     if row.get('queued_ids'):
         row = queued_delivery(store, character)(row['autonomy_run_id'], row)
@@ -344,15 +361,9 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
                 legacy_name = canonical_name
             if refusal := long_tasks.legacy_replay_refusal(legacy_name, target):
                 return refusal
-        arguments_hash = tool_arguments_hash(json.dumps(arguments))
         names = (canonical_name, name)
-
         switched = model_switched() if callable(model_switched) else model_switched
-        hashes = (arguments_hash,)
-        if canonical_name == 'bubble_up' and isinstance(arguments, dict) and (switched or prior):
-            # done ends a turn. Older receipts hashed it together with the message.
-            body = {key: value for key, value in arguments.items() if key != 'done'}
-            hashes = (stable_hash(body), stable_hash(dict(body, done=True)), stable_hash(dict(body, done=False)))
+        hashes = _recovery_hashes(canonical_name, arguments) if switched or prior else (stable_hash(arguments),)
         current_hit = (switched or not autonomy) and replay_receipt(
             tool_fact_rows(current_rows), names, *hashes, recovering=switched)
         if row := current_hit or replay_receipt(prior, names, *hashes, recovering=True):
@@ -376,7 +387,7 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
         for row, uncertain in reversed(autonomous_receipts + current):
             if recorded_tool_name(row) not in names:
                 continue
-            same_args = row.get('arguments_hash') == arguments_hash
+            same_args = row.get('arguments_hash') in hashes
             same_target = target_hash and row.get('target_hash') == target_hash
             in_task = task_id and row.get('task_id') == task_id
             in_request = row.get('request_id') in active_requests

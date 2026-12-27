@@ -15,7 +15,7 @@ from veil import prompts
 from veil.tools.tool_activity import PRIVATE_BROWSER_RESULT, private_browser_tool, tool_activity_metadata
 from veil.tools.tool_facts import record_tool_activity, replay_receipt, requires_replay_guard, tool_fact_rows
 from veil.chat.request_context import copy_reasoning, first_exchange_end, model_tool_result, reasoning_field_for
-from veil.core.agent_types import RequestNotSent, SubagentResult, UserError, identity_names, now
+from veil.core.agent_types import RequestNotSent, SubagentResult, TruncatedToolResult, UserError, identity_names, now
 from veil.core.facts import request_byte_size, stable_hash
 from veil.core.model_routing import settle_model_call
 from veil.core.model_settings import SettingsError
@@ -425,7 +425,7 @@ class Subagents(JobRecords):
                 from veil.tools.tool_failures import Refusal
                 detail = result.detail if isinstance(result, Refusal) else PRIVATE_BROWSER_RESULT
             meta = tool_activity_metadata(name, args, result, state, private=private_browser)
-            if delivery := getattr(delivered, 'result_state', None) or getattr(result, 'result_state', None):
+            if delivery := getattr(delivered, 'result_state', None):
                 meta['result_state'] = delivery
             record_tool_activity(
                 store, self.role, sub_id, name, str(summary)[:180], state,
@@ -462,6 +462,8 @@ class Subagents(JobRecords):
         summary = name if private_browser else summary
         text = model_tool_result(name, str(result), state, private_browser=private_browser)
         delivered = truncate_utf8_middle(text, MAX_TOOL_RESULT_BYTES)
+        if getattr(result, 'result_state', None) == '已截断':
+            delivered = TruncatedToolResult(delivered)
         record(state, summary, result, delivered)
         image = observation_image_message(result, identity_names(deps['step_cfg'])) if state == '成功' else None
         return delivered, state, summary, [image] if image else [], is_live_job_poll(name, args, result)

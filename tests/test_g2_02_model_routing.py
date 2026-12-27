@@ -1275,8 +1275,12 @@ class G202ModelRoutingTests(unittest.TestCase):
             if step == 2:
                 return httpx.Response(503, json={'error': {'message': 'offline'}})
             if step in (1, 3):
-                calls = [_tool_call(f'pic-{step}', 'generate_image', {'prompt': 'boat'}),
-                         _tool_call(f'msg-{step}', 'bubble_up', {'text': 'A', 'done': False})]
+                picture, message = {'prompt': 'boat'}, {'text': 'A', 'done': False}
+                if step == 3:
+                    picture.update(prompt=' boat ', include_self_reference=False)
+                    message.update(done=True, voice=False)
+                calls = [_tool_call(f'pic-{step}', 'generate_image', picture),
+                         _tool_call(f'msg-{step}', 'bubble_up', message)]
                 return httpx.Response(200, json=_completion_json(req['model'], tool_calls=calls))
             return _ok_reply(req, 'Done.')
 
@@ -1295,6 +1299,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                 harness = FakeProviderHarness(dict.fromkeys(['fake-primary', 'fake-backup'], endpoint))
                 cfg, store, _, chat, _ = self._make_chat(harness, data_dir=f'data-{i}')
                 chat.attachment_saver = lambda *_: None
+                chat.voice = lambda *_: None
                 cfg.models.use('image_gen', 'builtin:primary')
                 with patch('veil.core.model_client.connection_pool') as pool:
                     post = pool.return_value.post

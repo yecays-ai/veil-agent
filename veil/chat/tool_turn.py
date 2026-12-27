@@ -753,6 +753,9 @@ class ToolTurn:
         call_tag = f'{step}:{call.id}'
         call_id = f'{self.request_id}:{call_tag}'
         args, summary, cp_name, classified = self._preview_call(call, canonical_name)
+        if cp_name == 'generate_image' and isinstance(args, dict) and isinstance(args.get('prompt'), str):
+            # Match the prompt actually sent, including on a later retry through another provider.
+            args['prompt'] = args['prompt'].strip()
         private_browser = private_browser_tool(self.mcp_services, cp_name)
         phone_lookup = cp_name == 'check_phone'
         if private_browser or phone_lookup:
@@ -774,7 +777,7 @@ class ToolTurn:
         replay_se = replay_has_side_effect(cp_name, classified)
         target = self.long_tasks.checkpoint_target(cp_name, args, cp_name if cp_name in INDIVIDUAL_RECEIPT else summary)
         replay_block = overflow if refused else self.replay_guard(call.function.name, args, cp_name, replay_se, target)
-        args_hash = tool_arguments_hash(call.function.arguments)
+        args_hash = stable_hash(args) if cp_name == 'generate_image' else tool_arguments_hash(call.function.arguments)
         if isinstance(replay_block, _ToolExecution):
             execution = replay_block
         elif replay_block:

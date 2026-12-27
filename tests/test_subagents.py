@@ -17,7 +17,7 @@ from unittest.mock import Mock
 from tests.test_wake_control import write_wake_character
 
 from veil.brain.memory_native import NativeMemoryTools
-from veil.core.agent_types import RequestNotSent
+from veil.core.agent_types import RequestNotSent, TruncatedToolResult
 from veil.core.budget import ActivityState, Budget
 from veil.core.veil_agent import Chat
 from veil.server.settings_notices import stop_turn
@@ -533,14 +533,15 @@ class ParallelSubagentTests(unittest.TestCase):
         cfg, store = _make_role(self.root)
         subs = Subagents(UserNotices(store.root, cfg.id))
         tools = Mock()
-        tools.invoke.return_value = ('长' * 5000, '成功', 'notes')
         deps = dict(parse_args=json.loads, mcp_services=None, tools=tools, store=store, step_cfg=cfg)
         data = dict(cwd='', subagent_id='sub-fixture', execution_task_id='task')
-        result, *_ = subs._invoke_tool(_call('read_notes', {'path': 'notes'}), {'read_notes'},
-                                       deps, False, lambda: False, data, 1, 0)
-        self.assertIn('truncated', result)
-        row, = store.read('test/tools.jsonl')
-        self.assertEqual((row['state'], row.get('result_state')), ('成功', '已截断'))
+        for index, content in enumerate(('长' * 5000, TruncatedToolResult('First page, continue with offset=100'))):
+            tools.invoke.return_value = (content, '成功', 'notes')
+            result, *_ = subs._invoke_tool(_call('read_notes', {'path': 'notes'}), {'read_notes'},
+                                           deps, False, lambda: False, data, 1, index)
+            self.assertEqual(result.result_state, '已截断')
+            row = store.read('test/tools.jsonl')[-1]
+            self.assertEqual((row['state'], row.get('result_state')), ('成功', '已截断'))
 
     def test_subagent_records_batch_truncation_on_the_original_calls(self):
         from veil.tools.tool_facts import tool_fact_rows
