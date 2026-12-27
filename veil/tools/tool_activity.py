@@ -158,6 +158,7 @@ def tool_activity_metadata(canonical_name, args, result, state, *, private=False
     if state == '成功' and isinstance(args, dict):
         if canonical_name == 'scribble':
             op = args.get('operation', 'write')
+            metadata['file_operation'] = op
             if op == 'delete':
                 metadata['lab_removed'] = args['path']
             elif op in ('write', 'append', 'edit') and not args.get('dryRun'):

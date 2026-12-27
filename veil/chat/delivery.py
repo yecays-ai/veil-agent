@@ -62,6 +62,8 @@ def _pop_card(args):
 
 def bubble_effect(args, tools):
     body = args.copy()
+    if 'text' in body:
+        body['text'] = separate_heart(None, body['text'])
     body.pop('done', None)
     if body.get('voice') is False:
         del body['voice']
@@ -345,7 +347,7 @@ def separate_heart(turn, text):
     public = _HEART_RE.sub(extract, text).strip()
     if nested_at is not None:
         return _HEART_RE.sub('', text[:nested_at]).strip()
-    if turn.heart_enabled and len(updates) == 1 and updates[0] is not None and updates[0] != turn.heart_note:
+    if turn is not None and turn.heart_enabled and len(updates) == 1 and updates[0] is not None and updates[0] != turn.heart_note:
         if updates[0] and updates[0] == turn.projected_heart and turn.heart_note is None:
             turn.heart_repeated = True
             return public

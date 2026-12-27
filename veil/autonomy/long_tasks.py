@@ -727,10 +727,10 @@ class PausedTasks:
                     raise UserError('续跑尝试发送消息，但都没有送达。')
             except UserError as exc:
                 if runner:
-                    runner.finish_resumed_wake(run_id, bg.turn, failure=exc)
+                    runner.finish_resumed_wake(run_id, bg, failure=exc)
                 raise
             if runner:
-                runner.finish_resumed_wake(run_id, bg.turn, answer)
+                runner.finish_resumed_wake(run_id, bg, answer)
 
     def resume_context(self, task):
         task = {**task, **self._charges(task.get('autonomy_run_id'))}

@@ -191,7 +191,7 @@ class InvestigationCheckpointTests(unittest.TestCase):
             with self.subTest(reason=reason):
                 self.record_wake_receipt(walk, {}, '成功', minute=minute, reason=reason)
                 guard = self.wake_guard()
-                self.assertIn('do not replay', guard(walk, {}, walk, True))
+                self.assertEqual(guard(walk, {}, walk, True).state, '已存在')
                 self.assertIsNone(guard(read, {}, read, False))
 
     def test_sticker_edits_with_unknown_results_are_not_replayed(self):
@@ -207,7 +207,7 @@ class InvestigationCheckpointTests(unittest.TestCase):
                 row = self.record_wake_receipt(tool, args, '成功', minute=30)
                 self.assertIsNone(self.wake_guard()(tool, args, tool, True))
                 current = [dict(row, request_id='current', call_id='current-c1')]
-                self.assertIn('do not replay', self.wake_guard(current)(tool, args, tool, True))
+                self.assertEqual(self.wake_guard(current)(tool, args, tool, True).state, '已存在')
                 self.record_wake_receipt(tool, args, '结果未确认', minute=40)
                 self.assertIn('do not replay', self.wake_guard()(tool, args, tool, True))
 

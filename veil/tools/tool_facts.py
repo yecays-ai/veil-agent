@@ -296,6 +296,16 @@ def is_file_overwrite(name, args):
     return name == 'scribble' and isinstance(args, dict) and args.get('operation', 'write') == 'write'
 
 
+def _overwrite_superseded(target_hash, hashes, prior, current_rows):
+    # A later replacement supersedes an old version. Appends must survive a retry.
+    for row, _ in reversed([*prior, *tool_fact_rows(current_rows)]):
+        if row.get('file_operation') != 'write' or row.get('state') != '成功':
+            continue
+        if (row.get('target_hash') or _target_hash(row.get('path'))) == target_hash:
+            return not _same_action(row, **hashes)
+    return False
+
+
 def _blocks_replay(row, orphaned, *, recovering):
     status = tool_fact_status(row, orphaned=orphaned)
     if status in ('verified_not_executed', 'failed', 'rejected'):
@@ -385,13 +395,16 @@ def replay_receipt(facts, names, arguments_hash, *, effect_hash=None, recovering
     return None
 
 
-def _bubble_receipt(store, character, row):
+def _autonomous_replay(store, character, name, row):
     ids = tuple(row.get('queued_ids', ()))
     if ids:
         row = queued_delivery(store, character)(row['autonomy_run_id'], row)
-    if row.get('state') in ('成功', '已存在'):
-        return _ToolExecution('This message was already sent and will not be sent again.', '已存在', 'bubble_up')
-    return _ToolExecution('The earlier delivery is unconfirmed. Check it before retrying.', '已暂缓', 'bubble_up', queued_ids=ids)
+    target = safe_tool_activity_detail(row.get('tool_target') or row.get('path') or name)
+    if tool_fact_status(row) == 'succeeded':
+        return _ToolExecution('This action already succeeded. It was not run again.', '已存在', target)
+    if ids:
+        return _ToolExecution('The earlier delivery is unconfirmed. Check it before retrying.', '已暂缓', name, queued_ids=ids)
+    return f'An earlier operation on {target} is unverified. Check its receipt and do not replay.'
 
 
 def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prior_request_id,
@@ -422,16 +435,19 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
                 return refusal
         names = (canonical_name, name)
         hashes = hashes or receipt_hashes(canonical_name, arguments)
-        current_hit = replay_receipt(before_switch, names, recovering=True, **hashes)
+        target_hash = _target_hash(target)
+        overwrite = is_file_overwrite(canonical_name, arguments)
+        changed = overwrite and target_hash and _overwrite_superseded(target_hash, hashes, prior, current_rows)
+        current_hit = replay_receipt(before_switch, names, recovering=not changed, **hashes)
         if not autonomy and not current_hit:
             current_hit = replay_receipt(tool_fact_rows(current_rows), names, **hashes)
-        if row := current_hit or replay_receipt(prior, names, recovering=True, legacy_args=arguments, **hashes):
-            if autonomy and canonical_name == 'bubble_up':
-                return _bubble_receipt(store, character, row)
+        if row := current_hit or replay_receipt(prior, names, recovering=not changed, legacy_args=arguments, **hashes):
+            if autonomy:
+                return _autonomous_replay(store, character, canonical_name, row)
             if current_hit:
                 return ('This side effect already completed or has an unconfirmed outcome in this '
                         'turn; verify or reuse the recorded receipt instead of replaying it.')
-            detail = None if autonomy or tool_fact_status(row) == 'confirmation_required' else row.get('detail')
+            detail = None if tool_fact_status(row) == 'confirmation_required' else row.get('detail')
             return ('This side effect was already completed or has an unconfirmed outcome in an '
                     'earlier attempt; check the recorded result and do not replay. '
                     + str(detail or row.get('path') or '')[:600])
@@ -440,7 +456,6 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
             return None
         if autonomous_receipts is None:
             autonomous_receipts = list(autonomous_action_receipts(store, character))
-        target_hash = _target_hash(target)
         current = list(side_effect_receipts(current_rows))
         active_requests = {row.get('request_id') for row, _ in current}
         for row, uncertain in reversed(autonomous_receipts + current):
@@ -457,13 +472,12 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
                                  and timeline_time(row.get('time')) > previous_finished)
             if uncertain:
                 blocked = (in_request or in_task or not row.get('task_id')) and (same_args or same_target)
-            elif in_request and is_file_overwrite(canonical_name, arguments):
+            elif overwrite and (in_request or changed):
                 continue
             else:
                 blocked = same_args and (in_task or from_interruption or in_request or recently_verified)
             if blocked:
-                evidence = safe_tool_activity_detail(row.get('tool_target') or row.get('path') or name)
-                return f'An earlier autonomous operation on {evidence} was completed or is unverified. Check its receipt; do not replay.'
+                return _autonomous_replay(store, character, canonical_name, row)
         return None
 
     return guard

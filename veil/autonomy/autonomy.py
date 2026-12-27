@@ -740,10 +740,7 @@ class AutonomyController:
             raise
         finally:
             try:
-                if bg and bg.stopped:
-                    interrupted, answer = True, answer or ''
-                self._finish_wake(record, bg.turn if bg else None, answer,
-                                  interrupted=interrupted, budget_exhausted=budget_exhausted)
+                self._finish_wake(record, bg, answer, interrupted=interrupted, budget_exhausted=budget_exhausted)
                 if grant and not self.chat.budget.wake_paid_dispatched(self.chat.cfg.id, started_at):
                     pending_approvals.release_unsent_budget_grant(started_at)
             finally:
@@ -753,15 +750,17 @@ class AutonomyController:
                 self._append(record)
             self.active_path.unlink(missing_ok=True)
 
-    def _finish_wake(self, record, turn, answer, *, interrupted=False, budget_exhausted=False):
+    def _finish_wake(self, record, bg, answer, *, interrupted=False, budget_exhausted=False):
         started_at = record['started_at']
-        wake_record.finish_turn(record, turn, answer, self.chat.cfg, self.activity,
+        if bg and bg.stopped:
+            interrupted, answer = True, answer or ''
+        wake_record.finish_turn(record, bg.turn if bg else None, answer, self.chat.cfg, self.activity,
                                 interrupted=interrupted, budget_exhausted=budget_exhausted)
         record['lab_files_changed'] = lab_files_changed(record['tools'])
         record['finished_at'] = now()
         record.update(self.chat.budget.wake_receipts(self.chat.cfg.id, [started_at]).get(started_at, {}))
 
-    def finish_resumed_wake(self, run_id, turn, answer=None, failure=None):
+    def finish_resumed_wake(self, run_id, bg, answer=None, failure=None):
         index = next((i for i in reversed(range(len(self.rows))) if self.rows[i].get('started_at') == run_id), None)
         if index is None:
             return
@@ -769,7 +768,7 @@ class AutonomyController:
         record = {**previous, 'tools': list(previous['tools'])}
         if failure is not None:
             record.update(result='失败', result_reason=str(failure), decision='本次自主请求未完成。')
-        self._finish_wake(record, turn, answer, budget_exhausted=isinstance(failure, BudgetExceeded))
+        self._finish_wake(record, bg, answer, budget_exhausted=isinstance(failure, BudgetExceeded))
         self.chat.store.rewrite_records(self.path, [index], lambda *_: record)
         self.rows[index] = record
 
