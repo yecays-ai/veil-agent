@@ -1044,7 +1044,8 @@ class BackgroundFlowTests(Fixture):
         self.model.entries = [{'title': 'Trip', 'text': 'OldPort at noon.', 'messages': [1, 2]}]
         self.assertEqual(feature.run_if_due(force=True), 'written')
         model = Mock(return_value=(_text_message('New plan.'), 10, 2, 0))
-        chat = Chat(self.cfg, self.store, feature.budget, model, memory=self.memory)
+        notices = []
+        chat = Chat(self.cfg, self.store, feature.budget, model, memory=self.memory, output=notices.append)
         chat.experience = feature
         with patch.object(self.store, 'remove_records', side_effect=OSError), self.assertRaises(UserError):
             chat.send(**prepare_regeneration(chat, 'assistant'))
@@ -1052,6 +1053,7 @@ class BackgroundFlowTests(Fixture):
         self.assertIn('OldPort', str(feature.context()))
         with patch.object(self.events, 'retire_chat_drafts', side_effect=OSError):
             chat.send(**prepare_regeneration(chat, 'assistant'))
+            self.assertIn('自动整理的经历未能同步', ' '.join(notices))
             self.assertIn('OldPort', str(feature.context()))
             chat.send('What is the plan?')
             self.assertNotIn('OldPort', str(model.call_args.args[0]))
