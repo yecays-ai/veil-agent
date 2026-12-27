@@ -11,7 +11,7 @@ from veil.core.agent_types import identity_text
 from veil.core.budget import ActivityState
 from veil.core.model_routing import MODEL_ROUTING_TOOL
 from veil.tools import pending_approvals as approval_requests, tool_failures
-from veil.tools.subagents import SUBAGENT_TOOL
+from veil.tools.subagents import subagent_schema
 
 _ESC_MAP = {'\n': '\\n', '\r': '\\r', '\t': '\\t'}
 
@@ -205,7 +205,7 @@ def tool_arguments(raw):
     raise tool_failures.ArgumentError('invalid tool arguments')
 
 
-def tool_schemas(chat, inventory=False, full=False):
+def _available_schemas(chat, configurable):
     from veil.autonomy.thoughts import THOUGHT_TOOL
     from veil.chat.chat_search import TOOL_SCHEMA as CHAT_SEARCH
     from veil.life.life_records import LIFE_TOOL
@@ -213,55 +213,62 @@ def tool_schemas(chat, inventory=False, full=False):
     from veil.life.bookkeeping import BOOKKEEPING_TOOL
     from veil.phone_activity import ACTIVITY_FILE, PHONE_TOOL
     from veil.tools.pending_approvals import SCREEN_SHARE_TOOL
-    from veil.tools.tool_access import permitted_tools
+    from veil.tools.tool_access import function_schema, permitted_tools
 
-    configurable, tcfg = inventory or full, chat.cfg.tools or {}
-    tools_on, host_on = tcfg.get('enabled', True), tcfg.get('host_execution') is True
-    owner = host_on if configurable else chat.host_turn.host_access()
-    task_tools = [{'type': 'function', 'function': {'name': t.name, 'description': t.description, 'parameters': t.inputSchema}}
-                  for t in chat.long_tasks.offered_tools(
-                      owner=host_on if configurable else chat.host_turn.owner_job_controls()
-                  )] if chat.task_tools_enabled else []
-    existing, messaging = permitted_tools(chat.tools.tools if chat.tools else [], host_execution=owner), []
+    tcfg = chat.cfg.tools or {}
+    tools_on = tcfg.get('enabled', True)
+    host_on = tools_on and tcfg.get('host_execution') is True
+    owner = configurable or chat.host_turn.host_access()
+    job_controls = configurable or chat.host_turn.owner_job_controls()
+    schemas = permitted_tools(chat.tools.tools if chat.tools else [], host_execution=host_on and owner)
+    if chat.task_tools_enabled:
+        schemas.extend(function_schema(t) for t in chat.long_tasks.offered_tools(owner=job_controls, jobs=chat.user_notices))
     if (chat.cfg.tools and tools_on) or (chat.tools and chat.tools.tools):
         from veil.life.virtual_cards import CARD_ACTION
-        messaging = [
+        schemas.extend([
             send_message_schema(chat.voice is not None, files=callable(chat.attachment_reader) and callable(chat.attachment_saver),
                                 stickers=chat.sticker_library is not None, captures=callable(chat.attachment_saver)),
             with_text(RECALL_MESSAGE, 'chat.recall_message'), CARD_ACTION, MESSAGE_INTERACT_TOOL,
-        ]
+        ])
         if not chat.turn.force_reply:
             choices = (STAY_SILENT, REPLY_LATER) if not chat.turn.autonomy or chat.turn.reply_later_batch else (REPLY_LATER,)
-            messaging.extend(with_text(s, f'chat.{s["function"]["name"]}') for s in choices)
+            schemas.extend(with_text(s, f'chat.{s["function"]["name"]}') for s in choices)
         if chat.sticker_library is not None:
             from veil.chat import stickers
-            messaging.append(stickers.tool_schema(chat.sticker_library))
-    has_any, is_glance = bool(existing or task_tools or messaging), bool(chat.bg and chat.bg.is_glance)
-    schemas = [
-        *existing, *task_tools, *messaging,
-        *([CAPABILITY_HISTORY, AUTONOMY_HISTORY_WITH_STATUS if chat.autonomy_controller else AUTONOMY_HISTORY, CHAT_SEARCH] if has_any else []),
-        *([AUTONOMY_SET_NEXT_WAKE, AUTONOMY_SET_WAKE_RHYTHM] if chat.autonomy_controller is not None else []),
-        *([REQUEST_APPROVAL] if not chat.turn.autonomy and chat.tool_groups
-          else [APPROVAL_EXTRA_WAKE] if approval_requests.last_wake_slot(chat) and chat.turn.autonomy else []),
-        *([PROFILE_MANIFEST, PROFILE_EDIT, ONGOING_TOOL] if chat.profile and has_any else []),
-        *([THOUGHT_TOOL] if has_any else []),
-        *([{'type': 'function', 'function': {'name': LIFE_TOOL.name, 'description': LIFE_TOOL.description, 'parameters': LIFE_TOOL.inputSchema}}]
-          if chat.task_tools_enabled and tools_on else []),
-        *([WALLET_TOOL, BOOKKEEPING_TOOL] if chat.task_tools_enabled and tools_on else []),
-        *([PHONE_TOOL, SCREEN_SHARE_TOOL] if chat.task_tools_enabled and tools_on and (chat.store.root / chat.cfg.id / ACTIVITY_FILE).is_file() else []),
-        *connection_schemas(chat, configurable and host_on),
-        *([{'type': 'function', 'function': dict(SUBAGENT_TOOL['function'])}]
-          if (chat.tool_mode and not chat.turn.autonomy and not is_glance
-              and getattr(chat.user_notices, 'subagents', None) is not None and owner and tools_on) else []),
-        *([{'type': 'function', 'function': dict(MODEL_ROUTING_TOOL['function'])}]
-          if (chat.tool_mode and not is_glance and getattr(chat.cfg, 'models', None) is not None
-              and (chat.tool_groups or chat.cfg.models.data.get('authorized_models') or configurable)) else []),
-        *([GENERATE_IMAGE]
-          if (chat.tool_mode and tools_on and not is_glance
-              and getattr(chat, 'attachment_saver', None) is not None
-              and getattr(chat.cfg, 'models', None) is not None
-              and chat.cfg.models.startup_choice('image_gen') is not None) else []),
-    ]
+            schemas.append(stickers.tool_schema(chat.sticker_library))
+    has_any = bool(schemas)
+    if has_any:
+        schemas.extend([CAPABILITY_HISTORY, AUTONOMY_HISTORY_WITH_STATUS if chat.autonomy_controller else AUTONOMY_HISTORY, CHAT_SEARCH])
+    if chat.autonomy_controller is not None:
+        schemas.extend([AUTONOMY_SET_NEXT_WAKE, AUTONOMY_SET_WAKE_RHYTHM])
+    if not chat.turn.autonomy and chat.tool_groups:
+        schemas.append(REQUEST_APPROVAL)
+    elif chat.turn.autonomy and approval_requests.last_wake_slot(chat):
+        schemas.append(APPROVAL_EXTRA_WAKE)
+    if has_any:
+        if chat.profile:
+            schemas.extend([PROFILE_MANIFEST, PROFILE_EDIT, ONGOING_TOOL])
+        schemas.append(THOUGHT_TOOL)
+    if chat.task_tools_enabled and tools_on:
+        schemas.extend([function_schema(LIFE_TOOL), WALLET_TOOL, BOOKKEEPING_TOOL])
+        if (chat.store.root / chat.cfg.id / ACTIVITY_FILE).is_file():
+            schemas.extend([PHONE_TOOL, SCREEN_SHARE_TOOL])
+    schemas.extend(connection_schemas(chat, configurable and host_on))
+    if not chat.tool_mode or (chat.bg and chat.bg.is_glance):
+        return schemas
+    if tools_on and owner and not chat.turn.autonomy and getattr(chat.user_notices, 'subagents', None) is not None:
+        schemas.append(subagent_schema(job_controls))
+    if getattr(chat.cfg, 'models', None) is not None:
+        if chat.tool_groups or chat.cfg.models.data.get('authorized_models') or configurable:
+            schemas.append({'type': 'function', 'function': dict(MODEL_ROUTING_TOOL['function'])})
+        if tools_on and getattr(chat, 'attachment_saver', None) is not None and chat.cfg.models.startup_choice('image_gen') is not None:
+            schemas.append(GENERATE_IMAGE)
+    return schemas
+
+
+def tool_schemas(chat, inventory=False, full=False):
+    configurable = inventory or full
+    schemas = _available_schemas(chat, configurable)
     if chat.tool_groups and not configurable:
         from veil.tools.tool_groups import expand_schema, grouped_schemas
         groups, directories = grouped_schemas(schemas, chat.tool_groups, chat.mcp_services, autonomy=chat.turn.autonomy)

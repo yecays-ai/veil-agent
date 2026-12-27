@@ -177,7 +177,9 @@ def _push_receipt(hub, row):
 
 def chat_status(hub):
     notices = getattr(hub.chat, 'user_notices', None)
+    tasks = getattr(hub.chat, 'paused_tasks', None)
     return {'runtime_status': hub.runtime_status(),
+            'has_paused_tasks': bool(tasks and tasks.has_paused_tasks()),
             'started_at': getattr(hub, 'started_at', 0),
             'maintenance_attention': notices.maintenance_attention() if notices is not None else 0}
 
@@ -407,39 +409,44 @@ def approval_decided(hub, item, action):
         hub.input_coordinator.enqueue(action('system_notice', item))
 
 
-def stop_turn(hub):
+def stop_turn(hub, scope=None):
     with hub.cond:
         if hub.chat is None:
             return False
         from veil.chat.delivery import cancel_autonomy_messages
         chat = hub.chat
-        cancelled_delivery = cancel_autonomy_messages(chat)
+        stop_wake = hub.autonomy_busy and scope != 'reply'
+        active = stop_wake or (hub.busy and not hub.autonomy_busy)
+        stop_all = scope == 'all' or (scope is None and not active)
         delivering = getattr(chat, '_autonomy_delivery_committing', None)
-        stopped_job = False
-        active = hub.busy or hub.autonomy_busy
-        if hub.autonomy_busy:
+        cancelled_delivery = (scope != 'reply' or delivering) and cancel_autonomy_messages(chat)
+        stopped_job = cancelled = False
+        if stop_wake:
+            if (bg := getattr(chat, 'bg', None)) is not None:
+                bg.stopped = True
             hub.background_state.request_interrupt()
         elif active:
-            hub.chat.user_stop.set()
-        if stopped := hub.input_coordinator.stop_pending(active):
+            chat.user_stop.set()
+            if work := getattr(chat, 'active_host_work', None):
+                work.cancelled.set()
+                if not stop_all and chat.turn.execution_task_id:
+                    chat.user_notices.stop_jobs(chat.turn.execution_task_id)
+        if stopped := hub.input_coordinator.stop_pending(active or hub.busy):
             chat.record_incoming_state(stopped, 'user_stop')
             active = True
         hub.cond.notify_all()
-        if host_jobs := getattr(getattr(hub.chat, 'user_notices', None), 'host_jobs', None):
-            stopped_job = host_jobs.stop_all() or stopped_job
-        if subagents := getattr(getattr(hub.chat, 'user_notices', None), 'subagents', None):
-            stopped_job = subagents.stop_all() or stopped_job
-        tasks = getattr(hub.chat, 'paused_tasks', None)
-        try:
-            cancelled = tasks is not None and tasks.cancel_paused_task('user_stop')
-        except UserError:
-            cancelled = False
         if active and hub.pending is not None:
             hub.answer(hub.pending, 'cancel')  # stopping is distinct from Lan clicking Reject
         # A claimed bubble may be committing outside the input lock. Let it finish
         # before acknowledging Stop; the remaining held bubbles were cancelled above.
         if delivering:
             hub.cond.wait_for(lambda: chat._autonomy_delivery_committing is not delivering)
+        if stop_all:
+            notices = getattr(chat, 'user_notices', None)
+            if notices is not None:
+                stopped_job = notices.stop_jobs()
+            tasks = getattr(chat, 'paused_tasks', None)
+            cancelled = tasks is not None and tasks.cancel_paused_task('user_stop')
         if not active:
             return bool(stopped_job or cancelled or cancelled_delivery or delivering)
         hub.push('notice', '已叫停，等这一步说完就停。')

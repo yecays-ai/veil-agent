@@ -105,7 +105,7 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual(view['operation_id'], reopened._operation_id(task_id, pending))
         guard = action_replay_guard(self.store, 'peter', reopened, autonomy=True, task_id=task_id,
                                     prior_request_id=None, parent_request_id=None, parent_message_id=None,
-                                    current_rows=(), model_switched=False)
+                                    current_rows=())
         args = {'path': 'lab/old.txt', 'content': 'fictional'}
         self.assertIn('unknown outcome', guard('scribble', args, 'scribble', args['path']))
         self.assertIsNone(guard('scribble', {**args, 'path': 'lab/new.txt'}, 'scribble', 'lab/new.txt'))
@@ -119,7 +119,10 @@ class LongTaskTests(unittest.TestCase):
         }
         self.tasks.path.write_text(json.dumps(legacy), encoding='utf-8')
         reopened = LongTaskStore(self.store, 'peter')
-        update_properties = reopened.offered_tools(owner=True)[1].inputSchema['properties']
+        status, update = reopened.offered_tools(owner=True)
+        self.assertEqual(status.inputSchema['properties'], {})
+        self.assertEqual(reopened.invoke('quest_check', {'action': 'status'})[1], '成功')
+        update_properties = update.inputSchema['properties']
         self.assertTrue({'resolve_pending', 'pending_operation_id'}.isdisjoint(update_properties))
         pending = json.loads(reopened.status_text())['pending_action']
 

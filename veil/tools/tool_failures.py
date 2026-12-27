@@ -106,7 +106,7 @@ def finalize(result, state, detail=None):
         return result, detail
     fix = getattr(result, 'fix', None)
     received = getattr(result, 'received', None)
-    text = str(result)
+    text = result
     if received is not None:
         text += '\n[program] arguments received: ' + _short(received)
     if fix:

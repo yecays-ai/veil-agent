@@ -15,6 +15,7 @@ import threading
 import time
 from types import SimpleNamespace
 
+from veil.core.agent_types import TruncatedToolResult
 from veil.tools.host_files import DEFAULT_MAX_RESULT_BYTES, HOST_FILE_TOOLS, resolve_host_path
 from veil.tools.host_turn import current_subagent_id
 from veil.windows.windows_process import hidden_subprocess_kwargs
@@ -28,8 +29,8 @@ HOST_COMMAND_TOOL = SimpleNamespace(
     name=HOST_COMMAND_TOOL_NAME,
     description=(
         'Run PowerShell under the current Windows user (Python, Git, tests, etc.). Returns '
-        'output and exit code, or a job ID in background. Redirect app logs to a file when '
-        'needed.'
+        'output and exit code, or a job ID in background. Unhandled cmdlet errors stop the script. '
+        'Redirect app logs to a file when needed.'
     ),
     inputSchema={
         'type': 'object',
@@ -289,21 +290,24 @@ def truncate_utf8_middle(text, max_bytes, total_bytes=None):
     marker = f'\n...[truncated, total {max(len(raw), total_bytes or 0)} bytes]...\n'
     marker_bytes = len(marker.encode('utf-8'))
     if max_bytes <= marker_bytes + 32:
-        return raw[:max(0, max_bytes)].decode('utf-8', errors='ignore')
+        return TruncatedToolResult(raw[:max(0, max_bytes)].decode('utf-8', errors='ignore'))
     budget = max_bytes - marker_bytes
     head_bytes = int(budget * 0.4)
-    return (raw[:head_bytes].decode('utf-8', errors='ignore') + marker
-            + (raw[-(budget - head_bytes):].decode('utf-8', errors='ignore') if budget > head_bytes else ''))
+    head = raw[:head_bytes].decode('utf-8', errors='ignore')
+    tail = raw[-(budget - head_bytes):].decode('utf-8', errors='ignore')
+    return TruncatedToolResult(head + marker + tail)
 
 
 def format_command_result(result, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES):
     """Render HostCommandResult into `(text, state)` within the tool result byte budget."""
     status = result.status
     if result.error:
-        return f'cwd: {result.cwd}\nerror: {result.error}', '结果未知' if status == 'unknown' else '出错'
+        text = f'cwd: {result.cwd}\nerror: {result.error}'
+        return truncate_utf8_middle(text, max_result_bytes), '结果未知' if status == 'unknown' else '出错'
     if result.stopped and not result.started:
-        return f'cwd: {result.cwd}\nstatus: stopped before launch (command not started)', '被拒绝'
-    state = '结果未知' if status == 'unknown' else '成功' if status == 'done' else '出错'
+        text = f'cwd: {result.cwd}\nstatus: stopped before launch (command not started)'
+        return truncate_utf8_middle(text, max_result_bytes), '被拒绝'
+    state = {'unknown': '结果未知', 'done': '成功', 'stopped': '已停止'}.get(status, '出错')
     if status == 'unknown':
         trigger = 'timed_out' if result.timed_out else 'stop requested' if result.stopped else 'shell exited'
         head = f'cwd: {result.cwd}\nstatus: unknown ({trigger}; process tree exit not verified)'
@@ -311,19 +315,20 @@ def format_command_result(result, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES):
         head = f'cwd: {result.cwd}\nstatus: {status} after {result.duration_seconds:.2f}s (process tree terminated)'
     else:
         head = f'cwd: {result.cwd}\nexit_code: {result.exit_code}'
-    remaining = max(256, max_result_bytes - len(head.encode('utf-8')) - 48)
+    remaining = max(0, max_result_bytes - len(head.encode('utf-8')) - 18)
     stdout, stderr = result.stdout.rstrip('\r\n'), result.stderr.rstrip('\r\n')
     sections = [head]
-    if stdout and stderr:
-        err_budget = min(len(stderr.encode('utf-8')), max(remaining // 2, 256))
-        sections.append('stdout:\n' + truncate_utf8_middle(stdout, max(128, remaining - err_budget), result.stdout_bytes))
-        sections.append('stderr:\n' + truncate_utf8_middle(stderr, err_budget, result.stderr_bytes))
-    elif stdout or stderr:
-        label, body, total = ('stdout', stdout, result.stdout_bytes) if stdout else ('stderr', stderr, result.stderr_bytes)
-        sections.append(f'{label}:\n' + truncate_utf8_middle(body, remaining, total))
-    else:
+    err_budget = min(len(stderr.encode('utf-8')), remaining // 2) if stdout else remaining
+    if stdout:
+        sections.extend(('stdout:', truncate_utf8_middle(stdout, remaining - err_budget, result.stdout_bytes)))
+    if stderr:
+        sections.extend(('stderr:', truncate_utf8_middle(stderr, err_budget, result.stderr_bytes)))
+    if not stdout and not stderr:
         sections.append('(no output)')
-    return '\n'.join(sections), state
+    text = '\n'.join(sections)
+    if any(isinstance(part, TruncatedToolResult) for part in sections):
+        text = TruncatedToolResult(text)
+    return truncate_utf8_middle(text, max_result_bytes), state
 
 
 def _validate_timeout(timeout, *, allow_none=False):
@@ -348,6 +353,7 @@ def build_shell_command(command, *, platform=None, wait_for_job=False):
             '[Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n'
             '$OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n'
             'if (Get-Variable PSStyle -ErrorAction SilentlyContinue) { $PSStyle.OutputRendering = "PlainText" }\n'
+            "$ErrorActionPreference = 'Stop'\n"
             '$global:LASTEXITCODE = 0\n'
             + ('if ([Console]::ReadLine() -ne "ready") { exit 1 }\n' if wait_for_job else '')
             + f'{command}\n'

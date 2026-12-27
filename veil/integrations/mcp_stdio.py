@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 from veil.brain.content_safety import resource_location
 from veil.chat.attachment_utils import printer_image_result
-from veil.core.agent_types import RequestNotSent
+from veil.core.agent_types import RequestNotSent, TruncatedToolResult
 from veil.integrations.mcp_local import CHROME_BRIDGE_SERVICE, MCPConfigError
 
 CALL_TIMEOUT, START_TIMEOUT, START_WATCHDOG = 20, 60, 65
@@ -147,9 +147,11 @@ class StdioWorker:
 
     def _thread(self):
         async def run():
+            from anyio import BrokenResourceError, ClosedResourceError, EndOfStream
             from mcp import ClientSession, StdioServerParameters
             from mcp.client.stdio import stdio_client
-            from mcp.types import PaginatedRequestParams
+            from mcp.shared.exceptions import McpError
+            from mcp.types import CONNECTION_CLOSED, PaginatedRequestParams
             self.loop, self.main_task, self.jobs = asyncio.get_running_loop(), asyncio.current_task(), asyncio.Queue()
             if self.closing.is_set():
                 raise RequestNotSent('MCP 服务已停用，请求未发出。')
@@ -207,7 +209,9 @@ class StdioWorker:
                             raise RuntimeError(('MCP 工具返回错误：' + text)[:300])
                         if not text and resp.structuredContent is not None:
                             text = json.dumps(resp.structuredContent, ensure_ascii=False)
-                        text = text[:self.result_limit]
+                        if self.result_limit is not None and len(text) > self.result_limit:
+                            marker = '\n[已截断，请缩小查询范围。]'[:self.result_limit]
+                            text = TruncatedToolResult(text[:self.result_limit - len(marker)] + marker)
                         reply.set_result(printer_image_result(text, resp.content) if private
                                          else _mcp_result_value(text, resp.content, browser_capture=(
                                              self.service.get('managed') == CHROME_BRIDGE_SERVICE
@@ -217,6 +221,12 @@ class StdioWorker:
                         if not self.survive_timeout:
                             self.closing.set()
                             return
+                    except McpError as exc:
+                        if exc.error.code == CONNECTION_CLOSED:
+                            exc = MCPCallUncertain('MCP 服务在回包前断开，执行结果未知。')
+                        reply.set_exception(exc)
+                    except (ConnectionError, EOFError, BrokenResourceError, ClosedResourceError, EndOfStream):
+                        reply.set_exception(MCPCallUncertain('MCP 服务在回包前断开，执行结果未知。'))
                     except Exception as exc:
                         reply.set_exception(exc)
 

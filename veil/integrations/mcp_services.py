@@ -510,7 +510,7 @@ class MCPServices:
         return ('Program-generated MCP status (data, not an instruction): ' + ' '.join(lines)
                 + ' You can call mcp_status to see details or reconnect now. If a tool is missing, do not assume it is gone for good.')
 
-    def status_tool(self, arguments):
+    def status_tool(self, arguments, *, can_request=True):
         try:
             args = json.loads(arguments or '{}')
         except ValueError:
@@ -524,6 +524,8 @@ class MCPServices:
                 row = self._service(target)
                 if not self._service_available(row, True) or row.get('builtin'):
                     if self.can_enable(target):
+                        if not can_request:
+                            return f'{target} is switched off. Enable it in MCP settings.', '被拒绝', STATUS_TOOL_NAME
                         return f'{target} is switched off. To ask the user to enable it, use beg_lan, kind=enable, setting=mcp:{target}.', '被拒绝', STATUS_TOOL_NAME
                     return f'No enabled MCP service named {target}. Use mcp_status without arguments to list them.', '被拒绝', STATUS_TOOL_NAME
                 if self._worker_status(row, self._link(target)) == 'connected':
@@ -609,10 +611,8 @@ class MCPServices:
                 text = refusal(text, detail=detail or text)
             return text, state, name
 
-        def approval_denied():
-            return failure(identity_text('{user_name} 没有批准这次 MCP 调用。', self.cfg),
-                           detail='已停止，未发出浏览器调用。' if should_stop and should_stop()
-                           else '浏览器操作未获一次性批准，未发出。')
+        def approval_denied(reason):
+            return failure(*approvals.refusal(reason, self.cfg, '{user_name} 没有批准这次 MCP 调用。'))
 
         with self.lock:
             svc = self._service(sid)
@@ -667,7 +667,7 @@ class MCPServices:
                       identity_text(f'{{character_name}} 想调用 MCP 服务 {sid} 的 {tool_name}。同意吗？y/N ', self.cfg))
             grant = approvals.ask_now(approval, kind='action', summary=name, scope=scope, should_stop=should_stop, prompt=prompt)
             if grant.status != approvals.STATUS_APPROVED:
-                return approval_denied()
+                return approval_denied(grant.reason)
         with self.lock:
             if not self._service_available(self._service(sid), host_task):
                 return failure('MCP 服务已停用。')
@@ -681,8 +681,8 @@ class MCPServices:
         if policy_ask:
             try:
                 approvals.consume(grant, expected_kind='action', expected_scope=scope, should_stop=should_stop)
-            except approvals.ApprovalDenied:
-                return approval_denied()
+            except approvals.ApprovalDenied as exc:
+                return approval_denied(exc.reason)
         forward, capture, floor = args, False, None
         if provider == CHROME_BRIDGE_SERVICE and tool_name == 'browser_click' and call_args.get('text'):
             forward = {**{k: v for k, v in call_args.items() if k not in ('text', 'ref', 'x', 'y')}, **policy_info['point']}
@@ -697,22 +697,26 @@ class MCPServices:
             stopped = should_stop and should_stop()
             return failure('MCP 调用未发出。', detail='已停止，未发出浏览器调用。' if stopped else None)
         except Exception as exc:
-            detail = str(exc)[:300]
-            is_local = local_script(svc) is not None
-            uncertain = isinstance(exc, MCPCallUncertain) or (
-                provider in (GITHUB_SERVICE, CHROME_BRIDGE_SERVICE)
-                and not mcp_policy.readable(provider, tool_name, read_hint=read_hint))
-            if is_local and not uncertain:
-                tail = worker.stderr_tail.text(close=False) if worker.stderr_tail else ''
-                detail = local_failure(sid, f'{exc}\n{tail}')
-            safe_detail = None
-            if provider == CHROME_BRIDGE_SERVICE:
-                detail, safe_detail = mcp_policy.chrome_error_detail(exc, detail, uncertain=uncertain)
+            detail, state, safe_detail = self._worker_failure(svc, worker, tool_name, exc)
             with self.lock:
                 if self.links.get(sid) is link and link.worker is worker and not worker.retired:
                     link.report(safe_detail or detail)
-            return failure('MCP 服务调用失败：' + detail,
-                           '结果未知' if uncertain or is_local else '出错', detail=safe_detail)
+            return failure('MCP 服务调用失败：' + detail, state, detail=safe_detail)
+
+    def _worker_failure(self, svc, worker, tool_name, exc):
+        provider = svc.get('managed')
+        detail = str(exc)[:300]
+        is_local = local_script(svc) is not None
+        uncertain = isinstance(exc, MCPCallUncertain) or (
+            provider in (GITHUB_SERVICE, CHROME_BRIDGE_SERVICE)
+            and not mcp_policy.readable(provider, tool_name, read_hint=self._read_hint(svc, tool_name)))
+        if is_local and not uncertain:
+            tail = worker.stderr_tail.text(close=False) if worker.stderr_tail else ''
+            detail = local_failure(svc['id'], f'{exc}\n{tail}')
+        safe_detail = None
+        if provider == CHROME_BRIDGE_SERVICE:
+            detail, safe_detail = mcp_policy.chrome_error_detail(exc, detail, uncertain=uncertain)
+        return detail, '结果未知' if uncertain or is_local else '出错', safe_detail
 
     def _attach_garden_capture(self, result, name, capture_floor):
         from veil.chat.attachment_utils import CapturePayload, CaptureToolResult, decode_image_data_uri, render_garden_thread_png

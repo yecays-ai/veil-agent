@@ -23,7 +23,7 @@ from veil.integrations.web_tools import WEB_TOOL_NAMES
 from veil.tools.host_execution import HOST_COMMAND_TOOL_NAME, HOST_TOOL_SCHEMAS, invoke_run_command
 from veil.tools.host_turn import current_subagent_id
 from veil.tools.host_files import (
-    GIFT_PREFIXES, HOST_FILE_TOOL_NAMES, _path_summary as _host_path_summary,
+    GIFT_PREFIXES, HOST_FILE_TOOL_NAMES, workspace_relative_path,
     file_tool_for_role, host_file_operation, invoke_host_file_tool, keep_previous_version, resolve_host_path,
 )
 from veil.windows.windows_observer import WINDOWS_OBSERVATION_TOOL_NAMES, WindowsObservationTools
@@ -122,7 +122,9 @@ def _rename_noreplace(source, destination):
         raise OSError(code, os.strerror(code), str(source), str(destination))
 
 
-def display_call(cfg, name, summary, state, reason=None):
+def display_call(cfg, name, summary, state, reason=None, *, result_state=None):
+    if result_state and result_state != state:
+        state = f'{state} · {result_state}'
     detail = f'：{summary}' if summary and summary != name else ''
     line = f'🔧 {character_name(cfg)} 用了 {name}{detail}（{state}）'
     return f'{line}：{reason}' if reason else line
@@ -214,9 +216,7 @@ def mount_tools(files, native=None, *, bindings=(), lab_bindings=(), begin=(), j
     if native is not None:
         ordered.append(ToolBinding(lambda: native.tools, lambda n, a, p, stop, _: native.invoke(n, a, p, should_stop=stop),
                                    native.preview_summary))
-    description = describe_tools(files.cfg, [t.name for t in files.tools], lab=files.lab,
-                                 host_ready=files.host_ready) + (native.description if native else '')
-    return ToolDirectory(ordered, description=description, begin=start, startup_notice=getattr(files, 'startup_notice', None))
+    return ToolDirectory(ordered, begin=start, startup_notice=getattr(files, 'startup_notice', None))
 
 
 def open_tool_services(stack, files, native, web_factory, jobs, *, budget=None):
@@ -539,7 +539,7 @@ class FilesystemTools:
         grant = approvals.ask_now(approval, kind='action', summary=summary, scope={'op': 'write_file', 'path': str(target)}, should_stop=should_stop,
                                   prompt=identity_text(f'{{character_name}} 想把内容写到 {summary}（新文件）。同意吗？y/N ', self.cfg))
         if grant.status != approvals.STATUS_APPROVED:
-            return approvals.refusal_text(grant.reason, self.cfg, denied_text=denied_msg), '被拒绝', summary
+            return *approvals.refusal(grant.reason, self.cfg, denied_msg), summary
         target = checked_path(self.workspace, str(target))
         if target.exists():
             return exists_msg, '被拒绝', summary
@@ -548,7 +548,7 @@ class FilesystemTools:
         try:
             approvals.consume(grant, expected_kind='action', expected_scope={'op': 'write_file', 'path': str(target)}, should_stop=should_stop)
         except approvals.ApprovalDenied as exc:
-            return approvals.refusal_text(exc.reason, self.cfg, denied_text=denied_msg), '被拒绝', summary
+            return *approvals.refusal(exc.reason, self.cfg, denied_msg), summary
         try:
             with target.open('x', encoding='utf-8', newline='') as handle:
                 handle.write(content)
@@ -656,7 +656,7 @@ class FilesystemTools:
                 raise ValueError('destination parent changed')
 
     def _move_lab_file(self, args):
-        summary, source, destination, moved_identity, move_completed = 'shove_it', None, None, None, False
+        summary = 'shove_it'
         exists_msg = 'The destination already exists; nothing was overwritten or moved. Choose another destination.'
         try:
             if not isinstance(args, dict) or set(args) != {'source', 'destination'} or not all(isinstance(args[k], str) for k in ('source', 'destination')):
@@ -691,7 +691,17 @@ class FilesystemTools:
             if _file_sig(source.stat(follow_symlinks=False)) != _file_sig(before):
                 return 'The source changed before the move. No file was moved.', '被拒绝', summary
             _rename_noreplace(source, destination)
-            move_completed = True
+        except FileExistsError:
+            return exists_msg, '被拒绝', summary
+        except FileNotFoundError:
+            return 'The source or its folder is missing. No file was moved.', '被拒绝', summary
+        except ValueError:
+            return 'The move path is outside the workspace or crosses a link. No file was moved.', '被拒绝', summary
+        except (OSError, RuntimeError):
+            return 'The move could not be completed safely.', '出错', summary
+
+        moved_identity = None
+        try:
             moved = destination.stat(follow_symlinks=False)
             moved_identity = (moved.st_dev, moved.st_ino, moved.st_size)
             if not stat.S_ISREG(moved.st_mode) or moved_identity != (before.st_dev, before.st_ino, before.st_size):
@@ -700,21 +710,16 @@ class FilesystemTools:
             if verify is None or verify.digest() != digest.digest() or source.exists():
                 raise OSError('moved file verification failed')
             return f'File moved intact ({before.st_size} bytes, SHA-256 {verify.hexdigest()}).', '成功', summary
-        except FileExistsError:
-            return exists_msg, '被拒绝', summary
-        except ValueError:
-            return 'The move path is outside the workspace or crosses a link. No file was moved.', '被拒绝', summary
-        except (OSError, RuntimeError) as exc:
-            if isinstance(exc, FileNotFoundError) and not move_completed:
-                return 'The source or its folder is missing. No file was moved.', '被拒绝', summary
-            if move_completed and moved_identity and source is not None and destination is not None:
-                try:
-                    moved = destination.stat(follow_symlinks=False)
-                    if not source.exists() and stat.S_ISREG(moved.st_mode) and (moved.st_dev, moved.st_ino, moved.st_size) == moved_identity and not _redirected(destination):
-                        _rename_noreplace(destination, source)
-                except OSError:
-                    pass
-            return 'The move could not be completed safely. Check that the original file is still present before retrying; no file contents were intentionally changed.', '出错', summary
+        except (OSError, RuntimeError):
+            try:
+                moved = destination.stat(follow_symlinks=False)
+                if (not source.exists() and stat.S_ISREG(moved.st_mode)
+                        and (moved.st_dev, moved.st_ino, moved.st_size) == moved_identity and not _redirected(destination)):
+                    _rename_noreplace(destination, source)
+                    return 'Verification failed. The file was moved back to its source.', '出错', summary
+            except OSError:
+                pass
+            return 'The file was moved but verification failed. Check both paths before retrying.', '结果未知', summary
 
     def _lab_file_digest(self, args):
         summary = 'file_hash'
@@ -772,7 +777,7 @@ class FilesystemTools:
         one_off = None if granted or direct else approvals.ask_now(approval, kind='action', summary=summary, scope=append_scope, should_stop=should_stop,
                                                                    prompt=identity_text(f'{{character_name}} 想追加内容到 {summary}。同意这一次吗？y/N ', self.cfg))
         if one_off is not None and one_off.status != approvals.STATUS_APPROVED:
-            return approvals.refusal_text(one_off.reason, self.cfg, denied_text=denied_msg), '被拒绝', summary
+            return *approvals.refusal(one_off.reason, self.cfg, denied_msg), summary
         try:
             flags = os.O_WRONLY | os.O_APPEND | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
             with os.fdopen(os.open(target, flags), 'ab', buffering=0) as handle:
@@ -784,7 +789,7 @@ class FilesystemTools:
                     try:
                         approvals.consume(one_off, expected_kind='action', expected_scope=append_scope, should_stop=should_stop)
                     except approvals.ApprovalDenied as exc:
-                        return approvals.refusal_text(exc.reason, self.cfg, denied_text=denied_msg), '被拒绝', summary
+                        return *approvals.refusal(exc.reason, self.cfg, denied_msg), summary
                 if should_stop and should_stop():
                     return 'Stopped before the file operation; nothing was changed.', '被拒绝', summary
                 if handle.write(data) != len(data):
@@ -811,12 +816,12 @@ class FilesystemTools:
         if name in HOST_FILE_TOOL_NAMES and isinstance(args, dict):
             try:
                 if name == 'read_notes' and 'paths' in args:
-                    return ', '.join(_host_path_summary(self.workspace, resolve_host_path(self.workspace, v)) for v in args.get('paths', ())) or name
+                    return ', '.join(workspace_relative_path(self.workspace, resolve_host_path(self.workspace, v)) for v in args.get('paths', ())) or name
                 raw_path = args.get('path', '.' if name == 'case_the_lab' else None)
                 if windows_path(raw_path):
                     return raw_path
                 if isinstance(raw_path, str):
-                    return _host_path_summary(self.workspace, resolve_host_path(self.workspace, raw_path))
+                    return workspace_relative_path(self.workspace, resolve_host_path(self.workspace, raw_path))
             except Exception:
                 pass
         try:

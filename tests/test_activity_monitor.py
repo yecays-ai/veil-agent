@@ -39,6 +39,27 @@ class ActivityMonitorTests(unittest.TestCase):
         self.assertEqual(finished[0]['started_at'], '2026-10-25T12:00:01+00:00')
         self.assertEqual(finished[0]['finished_at'], '2026-10-25T12:00:02+00:00')
 
+    def test_shortening_a_past_result_does_not_count_as_a_second_call(self):
+        row = dict(request_id='r', call_id='r:1:c', tool='read_notes', state='成功', path='a.txt')
+        self.store.append('test/tools.jsonl', row)
+        self.store.append('test/tools.jsonl', dict(row, result_state='已截断'))
+        activity, counts = tool_activity_snapshot(self.hub)
+        self.assertEqual(counts['read_notes'], 1)
+        self.assertEqual(activity[0]['result_state'], '已截断')
+
+    def test_interrupted_write_matches_diagnostics_without_hiding_a_live_call(self):
+        from veil.tools.tool_facts import unresolved_foreground_actions
+        row = dict(request_id='r', call_id='c', tool='scribble', side_effect=True, state='进行中', path='n.txt')
+        self.store.append('test/tools.jsonl', row)
+        self.hub.chat.turn = SimpleNamespace(trace_request_id='r')
+        self.hub.busy = True
+        self.assertEqual(tool_activity_snapshot(self.hub)[0][0]['state'], '进行中')
+        self.hub.busy = False
+        self.assertEqual(tool_activity_snapshot(self.hub)[0][0]['state'], '结果未确认')
+        self.assertEqual([r['call_id'] for r in unresolved_foreground_actions(self.store, 'test')], ['c'])
+        self.store.append('test/tools.jsonl', dict(row, state='成功'))
+        self.assertFalse(list(unresolved_foreground_actions(self.store, 'test')))
+
     def test_source_and_category_come_from_real_ledger_fields(self):
         self.store.append('test/tools.jsonl', {'request_id': 'r2', 'call_id': 'r2:0:m1', 'tool': 'hold',
                           'path': '新建记忆', 'state': '成功', 'autonomy_run_id': 'wake-1',

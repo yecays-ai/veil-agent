@@ -391,10 +391,10 @@ class MemoryToolGuardTests(Fixture):
         args = {'bucket_id': 'mem001', 'delete': True, 'delete_reason': 'not useful', 'content': 'unrelated edit'}
         with patch.object(self.memory.brain_authority, 'call', wraps=self.memory.brain_authority.call) as trace:
             decline, approval = Mock(return_value='n'), Mock(return_value='y')
-            for callback in (None, decline):
+            for callback, expected in ((None, 'could not collect approval'), (decline, '用户 did not approve the deletion')):
                 reply, state, _ = self.call('trace_mem', args, callback)
                 self.assertEqual(state, '被拒绝', reply)
-                self.assertIn('用户 did not approve the deletion', reply)
+                self.assertIn(expected, reply)
                 self.assertEqual(self.memory.content_for('mem001').strip(), 'old memory body')
             self.assertIn('not useful', decline.call_args.args[0])
             self.assertEqual(self.call('trace_mem', {**args, 'bucket_id': 'another'})[1], '被拒绝')
@@ -419,6 +419,8 @@ class MemoryToolGuardTests(Fixture):
         panel = self.memory._brain_read(lambda r: r.panel_entries())
         self.assertTrue(next(row for row in panel if row['memory_id'] == 'mem001')['delete_pending'])
         self.tools.begin_request(False)
+        self.assertEqual(native.process_pending_deletions(lambda _: 'timeout'), [])
+        self.assertEqual(status(), 'pending')
         with patch.object(self.memory, 'content_for', side_effect=AssertionError('denied, no snapshot')):
             notes = native.process_pending_deletions(lambda _: 'n')
         self.assertIn('pending marker was removed', notes[0])

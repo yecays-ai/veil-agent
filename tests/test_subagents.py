@@ -17,7 +17,7 @@ from unittest.mock import Mock
 from tests.test_wake_control import write_wake_character
 
 from veil.brain.memory_native import NativeMemoryTools
-from veil.core.agent_types import RequestNotSent
+from veil.core.agent_types import RequestNotSent, TruncatedToolResult
 from veil.core.budget import ActivityState, Budget
 from veil.core.veil_agent import Chat
 from veil.server.settings_notices import stop_turn
@@ -296,7 +296,7 @@ class ParallelSubagentTests(unittest.TestCase):
 
             hub = Hub(cfg.name, ActivityState(self.root / 'activity.json'), media_root=self.root / 'media')
             hub.chat = chat
-            self.assertTrue(stop_turn(hub))
+            self.assertTrue(stop_turn(hub, 'all'))
             _wait(lambda: not subs.active)
             _wait(lambda: all(_process_exited(pid) for pid in pids))
             self.assertEqual(chat.user_notices.claim_wake(), ('', ()))
@@ -345,7 +345,8 @@ class ParallelSubagentTests(unittest.TestCase):
                         if not tool_results:
                             offered.extend(tool['function']['name'] for tool in kwargs.get('tools') or [])
                             command = _call('shell', {'command': 'Write-Output bad'}, 'run')
-                            return _tool_msg([command, action]), 40, 10, 0
+                            journal = _call('scribble', {'path': 'growth-journal.md', 'content': 'entry'}, 'journal')
+                            return _tool_msg([command, action, journal]), 40, 10, 0
                         results.extend(tool_results)
                         return _text_msg('Done checking.'), 40, 10, 0
                     if not tool_results:
@@ -360,7 +361,7 @@ class ParallelSubagentTests(unittest.TestCase):
                 _wait(lambda: not subs.active)
                 self.assertEqual(subs.snapshot()[0]['status'], 'done')
                 self.assertNotIn('shell', offered)
-                self.assertEqual(len(results), 2)
+                self.assertEqual(len(results), 3)
                 if mode == 'readonly':
                     self.assertNotIn('scribble', offered)
                     self.assertTrue(all('not available' in result.lower() for result in results))
@@ -368,6 +369,30 @@ class ParallelSubagentTests(unittest.TestCase):
                 else:
                     self.assertTrue(any('not available' in result.lower() for result in results))
                     self.assertNotIn('outside-secret', str(results))
+                    self.assertIn('could not collect approval', results[-1])
+
+    def test_subagent_can_restore_an_earlier_version_in_a_later_step(self):
+        cfg, store = _make_role(self.root, host_execution=True)
+        files = FilesystemTools(self.root, cfg, store)
+        target = files.workspace / 'draft.txt'
+        versions = iter(('A', 'B', 'A'))
+
+        def model(messages, **kwargs):
+            if 'background subagent' in messages[0]['content']:
+                if content := next(versions, None):
+                    return _tool_msg([_call('scribble', {'path': target.name, 'content': content})]), 40, 10, 0
+            elif not any(row['role'] == 'tool' for row in messages):
+                return _tool_msg([_call('minime', {'action': 'start', 'task': 'Write, revise, then restore.'})]), 50, 10, 0
+            return _text_msg('Done.'), 40, 10, 0
+
+        chat = Chat(cfg, store, Budget(store), model, **file_tool_options(files), output=lambda *_: None)
+        self.addCleanup(chat.mcp_services.close)
+        chat_tools.expand_capability(chat, '{"groups":["lab"]}')
+        chat.send('Delegate a revision.')
+        _wait(lambda: not chat.user_notices.subagents.active)
+        writes = [r['state'] for r in store.read('test/tools.jsonl') if r['tool'] == 'scribble' and r['state'] != '进行中']
+        self.assertEqual(writes, ['成功'] * 3)
+        self.assertEqual(target.read_text(encoding='utf-8'), 'A')
 
     def test_subagent_checks_receipt_before_repeating_a_write_after_timeout(self):
         self._try_repeating_child_write(verified_absent=False)
@@ -417,7 +442,8 @@ class ParallelSubagentTests(unittest.TestCase):
                         prior['call_id'], 'not_executed', 'Temporary file is empty.')
                 if len(results) < 4:
                     step = len(results) // 2
-                    return _tool_msg([_call('scribble', action, f'append-{step}'),
+                    write = dict(action, path='./fixture.txt') if step else action
+                    return _tool_msg([_call('scribble', write, f'append-{step}'),
                                       _call('read_notes', read, f'read-{step}')]), 40, 10, 0
                 return _text_msg('Checked the temporary file.'), 40, 10, 0
             if not results:
@@ -477,6 +503,141 @@ class ParallelSubagentTests(unittest.TestCase):
         sub_id = json.loads(raw)['subagent_id']
         _wait(lambda: subs._record(sub_id)['status'] == 'failed')
         self.assertIn('budget', subs._record(sub_id)['error'].lower())
+
+    def test_unexecuted_final_step_is_not_a_completed_workspace_task(self):
+        cfg, store = _make_role(self.root, host_execution=False)
+        cfg.tools['max_steps'] = 3
+        files = FilesystemTools(self.root, cfg, store)
+
+        def model(messages, **kwargs):
+            offered = {t['function']['name']: t['function'] for t in kwargs.get('tools') or []}
+            if 'background subagent' in messages[0]['content']:
+                if not offered:
+                    return _tool_msg([_call('scribble', dict(path='unsent.txt', content='x'))], 'Saving now'), 20, 5, 0
+                return _tool_msg([_call('case_the_lab', {})]), 20, 5, 0
+            if messages[-1]['role'] != 'tool':
+                self.assertNotIn('any host path', offered['read_notes']['description'])
+                self.assertIn('start', offered['minime']['parameters']['properties']['action']['enum'])
+                return _tool_msg([_call('minime', dict(action='start', task='Write a file'))]), 20, 5, 0
+            return _text_msg('Started.'), 20, 5, 0
+
+        chat = Chat(cfg, store, Budget(store), model, **file_tool_options(files), output=lambda *_: None)
+        self.addCleanup(chat.mcp_services.close)
+        self.assertIn('minime', {t['function']['name'] for t in chat_tools.tool_schemas(chat, full=True)})
+        chat_tools.expand_capability(chat, '{"groups":["lab"]}')
+        chat.send('Delegate writing.')
+        subs = chat.user_notices.subagents
+        _wait(lambda: not subs.active)
+        result, = subs.snapshot()
+        self.assertEqual(result['status'], 'failed')
+        self.assertIn('Step limit', result['error'])
+        self.assertFalse((files.workspace / 'unsent.txt').exists())
+        self.assertIn('failed', chat.user_notices.claim_wake()[0])
+
+    def test_long_subagent_answer_keeps_the_ending_and_reports_truncation(self):
+        cfg, store = _make_role(self.root, host_execution=False)
+        files = FilesystemTools(self.root, cfg, store)
+        subs = Subagents(UserNotices(store.root, cfg.id))
+        answer = 'Start' + 'x' * 16000 + 'End'
+        with execution_task('task-report'):
+            raw = subs.start('Report', deps={
+                'model': Mock(return_value=(_text_msg(answer), 20, 2000, 0)),
+                'step_cfg': cfg, 'purpose': 'peter', 'budget': Budget(store), 'store': store,
+                'tools': files, 'mcp_services': None, 'workspace': files.workspace,
+                'host_access': False, 'max_steps': 5, 'parse_args': json.loads,
+            })
+        result, state, _ = subs.control(dict(action='status', subagent_id=json.loads(raw)['subagent_id'],
+                                             wait_seconds=10), owner=True)
+        self.assertEqual((state, result.result_state), ('成功', '已截断'))
+        text = json.loads(result)['result']
+        self.assertTrue(text.startswith('Start') and text.endswith('End'))
+        self.assertIn('[truncated]', text)
+
+    def test_subagent_logs_what_fit_in_its_own_tool_reply(self):
+        cfg, store = _make_role(self.root)
+        subs = Subagents(UserNotices(store.root, cfg.id))
+        tools = Mock()
+        deps = dict(parse_args=json.loads, mcp_services=None, tools=tools, store=store, step_cfg=cfg)
+        data = dict(cwd='', subagent_id='sub-fixture', execution_task_id='task')
+        for index, content in enumerate(('长' * 5000, TruncatedToolResult('First page, continue with offset=100'))):
+            tools.invoke.return_value = (content, '成功', 'notes')
+            result, *_ = subs._invoke_tool(_call('read_notes', {'path': 'notes'}), {'read_notes'},
+                                           deps, False, lambda: False, data, 1, index)
+            self.assertEqual(result.result_state, '已截断')
+            row = store.read('test/tools.jsonl')[-1]
+            self.assertEqual((row['state'], row.get('result_state')), ('成功', '已截断'))
+
+    def test_subagent_records_batch_truncation_on_the_original_calls(self):
+        from veil.tools.tool_facts import tool_fact_rows
+
+        cfg, store = _make_role(self.root, host_execution=False, web_enabled=False)
+        files = FilesystemTools(self.root, cfg, store)
+        calls, seen = [], []
+        for i in range(14):
+            (files.workspace / f'{i}.txt').write_text('x' * 7400)
+            calls.append(_call('read_notes', {'path': f'{i}.txt'}, str(i)))
+
+        def model(messages, **kwargs):
+            if 'background subagent' in messages[0]['content']:
+                if messages[-1]['role'] != 'tool':
+                    return _tool_msg(calls), 40, 10, 0
+                seen.extend(m['content'] for m in messages if m['role'] == 'tool')
+            elif messages[-1]['role'] != 'tool':
+                return _tool_msg([_call('minime', dict(action='start', task='Read the files'))]), 40, 10, 0
+            return _text_msg('Done.'), 20, 5, 0
+
+        chat = Chat(cfg, store, Budget(store), model, **file_tool_options(files), output=lambda *_: None)
+        self.addCleanup(chat.mcp_services.close)
+        chat_tools.expand_capability(chat, '{"groups":["lab"]}')
+        chat.send('Delegate a batch read.')
+        subs = chat.user_notices.subagents
+        _wait(lambda: not subs.active)
+        self.assertEqual(len(seen), len(calls))
+        self.assertTrue(all('truncated' in text for text in seen))
+        rows = [r for r, _ in tool_fact_rows(store.read('test/tools.jsonl')) if r.get('subagent_id')]
+        self.assertEqual(len(rows), len(calls))
+        for row in rows + subs.snapshot()[0]['recent_tools']:
+            self.assertEqual((row['state'], row.get('result_state')), ('成功', '已截断'))
+
+    def test_subagent_reads_hashes_and_moves_the_same_project_file(self):
+        cfg, store = _make_role(self.root, host_execution=True)
+        files = FilesystemTools(self.root, cfg, store)
+        project = files.workspace / 'lab' / 'proj'
+        project.mkdir(parents=True)
+        (files.workspace / 'a.txt').write_text('ROOT')
+        (project / 'a.txt').write_text('PROJECT')
+        desktop = self.root / 'fake-desktop'
+        desktop.mkdir()
+        receipts = []
+
+        def model(messages, **kwargs):
+            if 'background subagent' in messages[0]['content']:
+                if messages[-1]['role'] == 'tool':
+                    receipts.extend(m['content'] for m in messages if m['role'] == 'tool')
+                    return _text_msg('Done.'), 20, 5, 0
+                return _tool_msg([
+                    _call('read_notes', {'path': 'a.txt'}, 'read'),
+                    _call('file_hash', {'path': 'a.txt'}, 'hash'),
+                    _call('shove_it', {'source': 'a.txt', 'destination': 'b.txt'}, 'move'),
+                    _call('scribble', {'path': '@desktop/copy.txt', 'source': 'b.txt'}, 'copy'),
+                ]), 30, 10, 0
+            if messages[-1]['role'] != 'tool':
+                return _tool_msg([_call('minime', dict(action='start', cwd='lab/proj', task='Rename a.txt'))]), 30, 10, 0
+            return _text_msg('Started.'), 20, 5, 0
+
+        chat = Chat(cfg, store, Budget(store), model, **file_tool_options(files), output=lambda *_: None)
+        self.addCleanup(chat.mcp_services.close)
+        chat_tools.expand_capability(chat, '{"groups":["lab"]}')
+        with unittest.mock.patch('veil.tools.windows_file_scope.known_user_folder', return_value=desktop):
+            chat.send('Use the project directory.')
+            _wait(lambda: not chat.user_notices.subagents.active)
+        if os.name == 'nt':
+            self.assertEqual((desktop / 'copy.txt').read_text(), 'PROJECT')
+        self.assertFalse((project / '@desktop').exists())
+        self.assertIn('PROJECT', receipts[0])
+        self.assertIn('"byte_length":7', receipts[1])
+        self.assertEqual((project / 'b.txt').read_text(), 'PROJECT')
+        self.assertEqual((files.workspace / 'a.txt').read_text(), 'ROOT')
 
     def test_explicit_relative_working_directory_uses_the_subagent_project(self):
         cfg, store = _make_role(self.root, host_execution=True)

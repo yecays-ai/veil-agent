@@ -10,6 +10,7 @@ from veil.autonomy.autonomy import AutonomyController
 from veil.core.agent_types import BudgetExceeded, RequestNotSent
 from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character
 from veil.server.web_agent import Hub
+from veil.tools import approvals, pending_approvals
 from veil.tools.approvals import read_items
 from veil.tools.pending_approvals import PendingApprovals
 
@@ -174,7 +175,7 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         self.assertEqual(pending[0]['kind'], 'budget')
         self.assertGreater(Decimal(pending[0]['amount_cny']), 0)
         # The same open gap is not asked twice.
-        self.controller._request_budget_approval()
+        approvals.request_autonomy_budget_shortfall(self.controller)
         self.assertEqual(len([item for item in self.chat.pending_approvals.list()['items']
                               if item['status'] == 'pending']), 1)
         calls_before = self.model.call_count
@@ -374,7 +375,7 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
     def test_request_approval_tool_records_budget_and_action_requests(self):
         notices = []
         self.chat.pending_approvals.on_request = notices.append
-        budget_state = self.chat._request_approval({
+        budget_state = pending_approvals.request(self.chat, {
             'kind': 'budget', 'amount_cny': 1.5, 'summary': '做一次网页研究',
             'reason': '需要一次额外检索', 'activity': 'autonomy'})
         self.assertEqual(budget_state[1], '成功')
@@ -382,16 +383,16 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         item = next(row for row in items if row.get('kind') == 'budget')
         self.assertEqual(Decimal(item['amount_cny']), Decimal('1.5'))
         self.assertEqual(item['target'], {'activity': 'autonomy'})
-        action_state = self.chat._request_approval({
+        action_state = pending_approvals.request(self.chat, {
             'kind': 'action', 'summary': '保存一份桌面文件', 'reason': '这是最终产物'})
         self.assertEqual(action_state[1], '成功')
-        wake_state = self.chat._request_approval({
+        wake_state = pending_approvals.request(self.chat, {
             'kind': 'extra_wake', 'summary': 'extra wake', 'reason': 'check build'})
         self.assertEqual(wake_state[1], '成功')
         self.assertEqual(len(notices), 3)
         self.assertEqual({row.get('kind') for row in self.chat.pending_approvals.list()['items']},
                          {'budget', 'action', 'extra_wake'})
-        invalid = self.chat._request_approval({'kind': 'other', 'summary': 'x', 'reason': 'y'})
+        invalid = pending_approvals.request(self.chat, {'kind': 'other', 'summary': 'x', 'reason': 'y'})
         self.assertEqual(invalid[1], '被拒绝')
 
 
