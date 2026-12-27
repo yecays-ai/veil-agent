@@ -795,6 +795,26 @@ enabled = true
         from veil.tools.tool_activity import recent_tool_facts_context
         self.assertNotIn('x' * 20, recent_tool_facts_context(rows))
 
+    def test_chat_restores_partial_and_truncated_without_copying_file_contents(self):
+        from veil.core.veil_agent import ActivityState
+        from veil.server.chat_timeline import restore_chat_timeline
+        from veil.server.web_agent import Hub
+
+        (self.tools.workspace / 'big.txt').write_text('input-marker' + 'x' * 9300)
+        call = _call('read_notes', {'paths': ['big.txt', 'unknown.txt']})
+        model = Mock(side_effect=[(_tool_msg([call]), 10, 5, 0), (_text_msg('done'), 10, 5, 0)])
+        for restoring in (False, True):
+            hub = Hub(self.cfg.name, ActivityState(self.root / 'activity.json'), media_root=self.root / 'media')
+            hub.chat = Chat(self.cfg, self.store, Budget(self.store), model, **file_tool_options(self.tools), output=hub.output)
+            self.addCleanup(hub.chat.mcp_services.close)
+            if restoring:
+                restore_chat_timeline(hub, hub.chat)
+            else:
+                hub.chat.send('Read both files.')
+            trace, = [e['text'] for e in hub.events if e['kind'] == 'trace']
+            self.assertIn('部分完成 · 已截断', trace)
+            self.assertNotIn('input-marker', trace)
+
     @unittest.skipUnless(os.name == 'nt', 'uses Windows folders')
     def test_desktop_page_keeps_its_delivery_status_and_fits_the_result_limit(self):
         desktop = self.root / 'fake-desktop'

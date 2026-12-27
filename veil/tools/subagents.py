@@ -67,10 +67,6 @@ def subagent_schema(can_start):
     }}
 
 
-def _refuse_approval(_prompt=''):
-    return 'n'
-
-
 def _build_subagent_tools(tools, mcp_services, *, host_access, mode, has_host_jobs, mcp_visibility=((), ())):
     from veil.tools.tool_access import function_schema, permitted_tools
     allow_host = bool(host_access and mode != 'readonly')
@@ -123,7 +119,11 @@ def _resolve_call_paths(name, args, cwd, workspace, host_access):
         args['paths'] = [resolve(value) for value in args['paths']]
 
 
-def _trim_messages_to_fit(messages, tools, cfg, budget):
+def _call_id(sub_id, step, index):
+    return f'{sub_id}:{step}:{index}'
+
+
+def _trim_messages_to_fit(messages, tools, cfg, budget, receipts, store):
     limit = cfg.provider['max_input_tokens']
     size = budget.input_tokens(cfg, messages, tools)
     if size <= limit:
@@ -131,6 +131,13 @@ def _trim_messages_to_fit(messages, tools, cfg, budget):
     for msg in messages[2:]:
         if msg.get('role') == 'tool' and isinstance(msg.get('content'), str) and len(msg['content'].encode('utf-8')) > 600:
             msg['content'] = truncate_utf8_middle(msg['content'], 600)
+            if receipt := receipts.pop(id(msg), None):
+                item, sub_id, call_id = receipt
+                item['result_state'] = '已截断'
+                record_tool_activity(
+                    store, cfg.id, sub_id, item['tool'], item['target'], item['state'],
+                    call_id=call_id, detail=None, stamp=now(),
+                    metadata={'subagent_id': sub_id, 'category': 'delegate', 'result_state': '已截断'})
     size = budget.input_tokens(cfg, messages, tools)
     while len(messages) > 6 and size > limit:
         end = first_exchange_end(messages, 2, len(messages), role='assistant')
@@ -291,6 +298,7 @@ class Subagents(JobRecords):
         allowed_names = {s['function']['name'] for s in offered}
         router, route = deps.get('router'), deps.get('route')
         previous_batch, repeated = None, 0
+        receipts = {}
         for step in count():
             if stopped():
                 return 'stopped', '', 'Stopped.'
@@ -307,7 +315,7 @@ class Subagents(JobRecords):
                 if current['id'] != route or provider != {**step_cfg.provider, '_settings_revision': provider['_settings_revision']}:
                     return 'failed', '', 'Selected model settings changed; start a new subagent.'
                 step_cfg = replace(step_cfg, provider=provider)
-            size = _trim_messages_to_fit(messages, step_tools, step_cfg, budget)
+            size = _trim_messages_to_fit(messages, step_tools, step_cfg, budget, receipts, deps['store'])
             try:
                 tokens, size = budget.fit_request(
                     step_cfg, step_cfg.max_output_tokens, messages=messages, tools=step_tools,
@@ -361,9 +369,16 @@ class Subagents(JobRecords):
                     call, allowed_names, deps, host_access, stopped, data, step, index)
                 if not waiting:
                     batch.append((call.function.name, call.function.arguments, result_text))
-                data['recent_tools'] = [*data['recent_tools'], {'tool': call.function.name, 'target': str(summary)[:120], 'state': state}][-MAX_RECENT_TOOLS:]
+                msg = {'role': 'tool', 'tool_call_id': call.id, 'content': result_text}
+                messages.append(msg)
+                item = {'tool': call.function.name, 'target': str(summary)[:120], 'state': state}
+                if delivery := getattr(result_text, 'result_state', None):
+                    item['result_state'] = delivery
+                else:
+                    sub_id = data['subagent_id']
+                    receipts[id(msg)] = item, sub_id, _call_id(sub_id, step, index)
+                data['recent_tools'] = [*data['recent_tools'], item][-MAX_RECENT_TOOLS:]
                 self._save(data)
-                messages.append({'role': 'tool', 'tool_call_id': call.id, 'content': result_text})
                 pending_images.extend(images)
             messages.extend(pending_images)
             repeated = repeated + 1 if batch and batch == previous_batch else 0
@@ -414,7 +429,7 @@ class Subagents(JobRecords):
                 meta['result_state'] = delivery
             record_tool_activity(
                 store, self.role, sub_id, name, str(summary)[:180], state,
-                call_id=f'{sub_id}:{step}:{index}', detail=detail, stamp=now(),
+                call_id=_call_id(sub_id, step, index), detail=detail, stamp=now(),
                 metadata={**meta, 'execution_task_id': data['execution_task_id'], 'subagent_id': sub_id,
                           'category': 'delegate', 'side_effect': side_effect, 'arguments_hash': arguments_hash})
 
@@ -433,14 +448,14 @@ class Subagents(JobRecords):
                                           else self.host_jobs.control(args, owner=False, subagent_id=sub_id))
             elif name.startswith('mcp__'):
                 result, state, summary = mcp.invoke(
-                    name, args, _refuse_approval, should_stop=stopped, host_task=host_access)
+                    name, args, None, should_stop=stopped, host_task=host_access)
             elif deps['tools'] is None:
                 result, state, summary = 'Tools are unavailable.', '被拒绝', name
             else:
                 kwargs = {'should_stop': stopped}
                 if host_access:
                     kwargs['owner_host_turn'] = host_access
-                result, state, summary = deps['tools'].invoke(name, args, _refuse_approval, **kwargs)
+                result, state, summary = deps['tools'].invoke(name, args, None, **kwargs)
         except Exception as exc:
             state = '结果未知' if side_effect else '出错'
             result, summary = f'Tool error ({type(exc).__name__}).', name

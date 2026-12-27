@@ -122,7 +122,9 @@ def _rename_noreplace(source, destination):
         raise OSError(code, os.strerror(code), str(source), str(destination))
 
 
-def display_call(cfg, name, summary, state, reason=None):
+def display_call(cfg, name, summary, state, reason=None, *, result_state=None):
+    if result_state and result_state != state:
+        state = f'{state} · {result_state}'
     detail = f'：{summary}' if summary and summary != name else ''
     line = f'🔧 {character_name(cfg)} 用了 {name}{detail}（{state}）'
     return f'{line}：{reason}' if reason else line

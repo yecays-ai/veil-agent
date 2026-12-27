@@ -345,7 +345,8 @@ class ParallelSubagentTests(unittest.TestCase):
                         if not tool_results:
                             offered.extend(tool['function']['name'] for tool in kwargs.get('tools') or [])
                             command = _call('shell', {'command': 'Write-Output bad'}, 'run')
-                            return _tool_msg([command, action]), 40, 10, 0
+                            journal = _call('scribble', {'path': 'growth-journal.md', 'content': 'entry'}, 'journal')
+                            return _tool_msg([command, action, journal]), 40, 10, 0
                         results.extend(tool_results)
                         return _text_msg('Done checking.'), 40, 10, 0
                     if not tool_results:
@@ -360,7 +361,7 @@ class ParallelSubagentTests(unittest.TestCase):
                 _wait(lambda: not subs.active)
                 self.assertEqual(subs.snapshot()[0]['status'], 'done')
                 self.assertNotIn('shell', offered)
-                self.assertEqual(len(results), 2)
+                self.assertEqual(len(results), 3)
                 if mode == 'readonly':
                     self.assertNotIn('scribble', offered)
                     self.assertTrue(all('not available' in result.lower() for result in results))
@@ -368,6 +369,7 @@ class ParallelSubagentTests(unittest.TestCase):
                 else:
                     self.assertTrue(any('not available' in result.lower() for result in results))
                     self.assertNotIn('outside-secret', str(results))
+                    self.assertIn('could not collect approval', results[-1])
 
     def test_subagent_checks_receipt_before_repeating_a_write_after_timeout(self):
         self._try_repeating_child_write(verified_absent=False)
@@ -539,6 +541,38 @@ class ParallelSubagentTests(unittest.TestCase):
         self.assertIn('truncated', result)
         row, = store.read('test/tools.jsonl')
         self.assertEqual((row['state'], row.get('result_state')), ('成功', '已截断'))
+
+    def test_subagent_records_batch_truncation_on_the_original_calls(self):
+        from veil.tools.tool_facts import tool_fact_rows
+
+        cfg, store = _make_role(self.root, host_execution=False, web_enabled=False)
+        files = FilesystemTools(self.root, cfg, store)
+        calls, seen = [], []
+        for i in range(14):
+            (files.workspace / f'{i}.txt').write_text('x' * 7400)
+            calls.append(_call('read_notes', {'path': f'{i}.txt'}, str(i)))
+
+        def model(messages, **kwargs):
+            if 'background subagent' in messages[0]['content']:
+                if messages[-1]['role'] != 'tool':
+                    return _tool_msg(calls), 40, 10, 0
+                seen.extend(m['content'] for m in messages if m['role'] == 'tool')
+            elif messages[-1]['role'] != 'tool':
+                return _tool_msg([_call('minime', dict(action='start', task='Read the files'))]), 40, 10, 0
+            return _text_msg('Done.'), 20, 5, 0
+
+        chat = Chat(cfg, store, Budget(store), model, **file_tool_options(files), output=lambda *_: None)
+        self.addCleanup(chat.mcp_services.close)
+        chat_tools.expand_capability(chat, '{"groups":["lab"]}')
+        chat.send('Delegate a batch read.')
+        subs = chat.user_notices.subagents
+        _wait(lambda: not subs.active)
+        self.assertEqual(len(seen), len(calls))
+        self.assertTrue(all('truncated' in text for text in seen))
+        rows = [r for r, _ in tool_fact_rows(store.read('test/tools.jsonl')) if r.get('subagent_id')]
+        self.assertEqual(len(rows), len(calls))
+        for row in rows + subs.snapshot()[0]['recent_tools']:
+            self.assertEqual((row['state'], row.get('result_state')), ('成功', '已截断'))
 
     def test_subagent_reads_hashes_and_moves_the_same_project_file(self):
         cfg, store = _make_role(self.root, host_execution=True)

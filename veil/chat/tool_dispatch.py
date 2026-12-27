@@ -177,8 +177,11 @@ def _invoke_generate_image(chat, args, autonomy):
             chat.cfg.root or '.', chat.cfg, chat.budget, final_prompt,
             reference_image=ref_image, aspect_ratio=aspect, stopped=_stop_check(chat, autonomy),
         )
-    except (RequestNotSent, BudgetExceeded, ProviderHTTPError, UserError) as exc:
+    except (RequestNotSent, BudgetExceeded) as exc:
         return f'Image generation failed: {exc}', '出错', 'generate_image'
+    except (ProviderHTTPError, UserError) as exc:
+        note = f'Image generation failed: {exc}\nCheck for charges before retrying.'
+        return note, '结果未确认', 'generate_image'
     summary = prompt.strip()[:80]
     uri = f'data:{mime};base64,{base64.b64encode(raw).decode("ascii")}'
     text = f'Generated image ({len(raw)} bytes, {mime}).' + (f'\n{note}' if note else '')
@@ -395,9 +398,10 @@ def _record_tool_result(chat, call, execution, result_state, display_detail, sum
     name = call.function.name
     canonical = chat_tools._resolve_tool_name(chat, name) if canonical_name is None else canonical_name
     if canonical not in ('bubble_up', 'stay_silent', 'reply_later', 'nudge') or result_state != '成功':
-        detail = ' '.join(str(display_detail).split()) if result_state != '成功' else None
-        label = result_state if result_state == execution.state else f'{execution.state} · {result_state}'
-        _trace(chat, display_call(chat.cfg, name, execution.summary, label, detail), 'tool')
+        detail = None
+        if execution.state != '成功' and display_detail and result_state == execution.state:
+            detail = ' '.join(str(display_detail).split())[:400]
+        _trace(chat, display_call(chat.cfg, name, execution.summary, execution.state, detail, result_state=result_state), 'tool')
     delivery = {'result_state': result_state} if result_state != execution.state else {}
     if canonical == 'bubble_up' and chat.turn.queued_message_ids:
         delivery['queued_ids'], chat.turn.queued_message_ids = chat.turn.queued_message_ids, []

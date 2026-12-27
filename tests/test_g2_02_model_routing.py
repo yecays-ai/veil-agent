@@ -1280,20 +1280,33 @@ class G202ModelRoutingTests(unittest.TestCase):
                 return httpx.Response(200, json=_completion_json(req['model'], tool_calls=calls))
             return _ok_reply(req, 'Done.')
 
-        for outcome, expected in ((None, '成功'), (httpx.ReadTimeout('no response'), '结果未确认'),
-                                  (RequestNotSent('not dispatched'), '出错')):
-            with self.subTest(expected=expected):
+        self._primary_provider('fake-primary', 'https://primary.example.invalid/v1', 'provider_output_tokens = 4096')
+        png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+        usage = {'input_tokens': 14, 'output_tokens': 64}
+        cases = [
+            (httpx.Response(200, json={'data': [{'b64_json': png}], 'usage': usage}), '成功'),
+            (httpx.Response(200, json={'data': [], 'usage': usage}), '结果未确认'),
+            (httpx.Response(504, text='gateway timeout'), '结果未确认'),
+            (httpx.ReadTimeout('no response'), '结果未确认'),
+            (httpx.ConnectError('not dispatched'), '出错'),
+        ]
+        for i, (outcome, expected) in enumerate(cases):
+            with self.subTest(outcome=outcome):
                 harness = FakeProviderHarness(dict.fromkeys(['fake-primary', 'fake-backup'], endpoint))
-                cfg, store, _, chat, _ = self._make_chat(harness, data_dir='data-' + expected)
+                cfg, store, _, chat, _ = self._make_chat(harness, data_dir=f'data-{i}')
                 chat.attachment_saver = lambda *_: None
                 cfg.models.use('image_gen', 'builtin:primary')
-                with patch('veil.core.model_client.generate_image', side_effect=outcome,
-                           return_value=(b'fake', '.png', 'image/png', '')) as image:
+                with patch('veil.core.model_client.connection_pool') as pool:
+                    post = pool.return_value.post
+                    post.side_effect = [outcome, outcome]
                     with chat.background_turn(self.now_dt.isoformat(), run_budget=Decimal('1')):
                         chat.send('Send a message and draw a boat.', autonomy=True)
                 self.assertEqual(harness.calls[-1]['model'], 'fake-backup')
-                retry = isinstance(outcome, RequestNotSent)
-                self.assertEqual(image.call_count, 2 if retry else 1)
+                retry = isinstance(outcome, httpx.ConnectError)
+                self.assertEqual(post.call_count, 2 if retry else 1)
+                charges = [r for r in store.read('costs.jsonl') if r['type'] == 'settle'
+                           and r.get('accounting', '').startswith('image-gen') and Decimal(r['amount'])]
+                self.assertEqual(len(charges), 0 if retry else 1)
                 self.assertEqual([r['content'] for r in store.read(chat.path) if r.get('role') == 'assistant'], ['A'])
                 states = [r['state'] for r in store.read('test/tools.jsonl') if r['state'] != '进行中']
                 self.assertEqual(states, [expected, '成功', expected if retry else '被拒绝', '被拒绝'])
