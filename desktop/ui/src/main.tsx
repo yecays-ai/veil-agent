@@ -25,7 +25,7 @@ class AppErrorBoundary extends React.Component<
           </p>
           <button
             type="button"
-            onClick={() => this.setState({ error: null })}
+            onClick={() => window.location.reload()}
             className="px-4 py-2 rounded-full text-[12.5px] font-medium cursor-pointer bg-accent text-accent-ink"
           >
             恢复页面
