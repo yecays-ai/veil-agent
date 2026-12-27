@@ -22,6 +22,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 from veil.server.chat_translation import MAX_BUBBLE_CHARS
 from veil.server.mobile_assets import MobileAssets
+from veil.phone_activity import PairingError, activity
 
 # Share feature data with the paired phone, not the desktop process/control plane.
 GET = {
@@ -144,6 +145,28 @@ class MobileGateway(MobileAssets, HTTPTransport):
                     return await handler._relay_request(
                         False, url, query_dict(request), path, file_request=True, preview=preview)
                 return http_response(404, {'error': 'not available on the phone link'})
+
+            if raw_path in ('/api/mobile/activity', '/api/mobile/report'):
+                reporting = raw_path == '/api/mobile/report'
+                key = handler.headers.get('X-Token', '')
+                if not reporting and (denied := handler._denial(key)):
+                    return denied
+                if url.query or (reporting and not post):
+                    return http_response(400, {'error': '请使用无参数的上报地址'})
+                try:
+                    body = await handler._read_json_body_async(32768) if post else {}
+                    action = 'report' if reporting else body.get('action', 'list')
+                    if not reporting and action not in ('list', 'pair', 'clear', 'disable'):
+                        raise ValueError
+                    result = await anyio.to_thread.run_sync(
+                        lambda: activity(server.data_dir / server.character, action, key=key, report=body.get('event')))
+                except PairingError as exc:
+                    return http_response(403, {'error': str(exc)})
+                except (ValueError, OverflowError):
+                    return http_response(400, {'error': '请检查活动名称、数值或时间'})
+                except OSError:
+                    return http_response(500, {'error': '无法读写手机活动'})
+                return http_response(200, result)
 
             if raw_path == '/api/mobile/push':
                 if denied := handler._denial(handler.headers.get('X-Token')):

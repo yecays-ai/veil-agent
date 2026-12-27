@@ -1,3 +1,4 @@
+import { PhoneActivity } from "./PhoneActivity";
 import { useEffect, useState } from "react";
 import { Check } from "lucide-react";
 import type { Relationship } from "../types/veil";
@@ -184,6 +185,8 @@ export function ChatSettingsDrawer({
             )}
           </section>
         )}
+
+        {phonePush && <section className="rounded-[20px] px-4 py-2" style={VEIL_CARD_STYLE}><PhoneActivity /></section>}
 
         <section className="rounded-[20px] p-4 space-y-3.5" style={VEIL_CARD_STYLE}>
           <div className="flex items-center justify-between">

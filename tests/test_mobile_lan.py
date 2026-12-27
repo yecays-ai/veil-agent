@@ -107,6 +107,43 @@ class MobileLanTest(TestCase):
         finally:
             connection.close()
 
+    def test_shortcuts_observations_are_scoped_and_revocable(self):
+        from datetime import datetime, timedelta, timezone
+        from veil.phone_activity import phone_context
+        with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
+            admin, report = '/api/mobile/activity', '/api/mobile/report'
+            root = Path(folder) / 'fixture'
+            key = json.loads(self.request(port, admin, {'action': 'pair'})[2])['key']
+            for supplied, reason in [(None, '没有收到'), (key[:20], '43'), ('x' * 43, '不匹配')]:
+                code, _, response = self.request(port, report, {'event': '已锁定'}, key=supplied)
+                self.assertEqual(code, 403)
+                self.assertIn(reason, json.loads(response)['error'])
+            with patch('veil.phone_activity.atomic_write_bytes', side_effect=PermissionError):
+                self.assertEqual(self.request(port, report, {'event': '已锁定'}, key=key)[0], 500)
+            self.assertEqual(self.request(port, admin, key=key)[0], 403)
+            self.assertEqual(self.request(port, '/api/send', {'text': 'test'}, key=key)[0], 403)
+            now = datetime.now(timezone.utc)
+            lines = [f'{(now - timedelta(seconds=90)).isoformat()}|打开 相册', f'{now.isoformat()}|离开 相册']
+            for event in ['电量 101', '位置 92,12', '不支持', '打开 相册\n电量 -1',
+                          f'{(now - timedelta(days=2)).isoformat()}|前台 相册']:
+                self.assertEqual(self.request(port, report, {'event': event}, key=key)[0], 400)
+            self.assertFalse(phone_context(root))
+            for _ in range(2):
+                status, _, body = self.request(port, report, {'event': '\n'.join(lines)}, key=key)
+                self.assertEqual((status, json.loads(body)), (200, {'ok': True}))
+            self.assertIn('90 秒', phone_context(root))
+            self.assertFalse(phone_context(root.parent / 'other'))
+            self.assertEqual(len(json.loads(self.request(port, admin)[2])['rows']), 2)
+            events = '前台 相册\n专注开启 工作\n电量 33\n已锁定\n开始充电\n蓝牙连接 耳机\n到达 家\n连上WiFi 家\n位置 31.2,121.3'
+            self.assertEqual(self.request(port, report, {'event': events}, key=key)[0], 200)
+            self.assertIn('31.200000', phone_context(root))
+            self.assertNotIn("90 秒", phone_context(root))
+            self.assertEqual(self.request(port, admin, {'action': 'clear'})[0], 200)
+            self.assertFalse(phone_context(root))
+            self.assertEqual(self.request(port, admin, {'action': 'disable'})[0], 200)
+            self.assertEqual(self.request(port, report, {'event': '已锁定'}, key=key)[0], 403)
+            self.assertEqual(calls, [])
+
     def test_phone_install_and_push_share_notification_icon_without_changing_chat_avatar(self):
         with (TemporaryDirectory() as folder,
               patch('veil.server.mobile_assets.UI_DIST', Path(folder) / 'dist'),

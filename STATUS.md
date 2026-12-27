@@ -7,6 +7,7 @@
 
 ## 当前进度
 
+- **iPhone 活动感知**　隔离入口已实测快捷指令手动上报和单个 App 打开时自动上报。聊天和原有自主醒来读取摘要，角色可按应用查记录。未部署，正式入口需另行配对。
 - **模型与用量**　#723 的订阅聊天已真机签收，#726 已合入文本用途的订阅计费。费用与路由复审修复了活动串用聊天线路、切模预留、跨日结算、生图叫停、重复故障切换和失败回执。已用隔离账本与模拟接口验证，待合并、部署及实际体验验收。
 - **双端前端（[#702](https://github.com/yecays-ai/veil-agent/pull/702)、[#706](https://github.com/yecays-ai/veil-agent/pull/706)、[#710](https://github.com/yecays-ai/veil-agent/pull/710)、[#712](https://github.com/yecays-ai/veil-agent/pull/712)，已部署）**：桌面与手机共享聊天及业务底座；手机桌面、Dock、壁纸、小组件和安全区独立，账本通过原 API 接入。旧聊天 HTML、重复 CSS 和被替代的前端路径退役。工具/已读回执、引用、重生成、批量删除、双向拍一拍、备注、签名、拉黑、收藏、悄悄话、语音及通知均接入；新版聊天和悄悄话已由 Lan 签收，其余细分边界周五整理，不以自动测试代替体验。
 - **记忆与自主活动（[#704](https://github.com/yecays-ai/veil-agent/pull/704)、[#707](https://github.com/yecays-ai/veil-agent/pull/707)、[#708](https://github.com/yecays-ai/veil-agent/pull/708)、[#714](https://github.com/yecays-ai/veil-agent/pull/714)、[#718](https://github.com/yecays-ai/veil-agent/pull/718)，已部署）**：恢复自然联想，自动经历整理不再受普通聊天输出上限约束，截断可缩批恢复；保留自然段及同一事件连续性，诊断区分 embedding 等待与请求未发送原因。#714 完成角色解耦、账本依赖对齐、自主活动拆分与历史工单清理；#718 增强自主唤醒召回线索、补齐周待办跨日跟进闭环并优化沉默提示。2027-01-01 周五随正常使用复查正文、证据、召回、积压及 Dream，不额外消耗付费额度。

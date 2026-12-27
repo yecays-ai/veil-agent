@@ -17,7 +17,7 @@ from veil.core.veil_agent import Budget, Chat, Store, load_character
 PETER_GROUPS = ('web', 'github', 'desktop_control', 'memory_admin', 'lab', 'self',
                 'garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'other')
 # Modules whose tool definitions are plain values in the repository (MCP services define theirs at run time).
-SCHEMA_MODULES = ('veil.core.veil_agent', 'veil.core.model_routing', 'veil.chat.tool_schemas', 'veil.brain.memory_native', 'veil.autonomy.long_tasks', 'veil.tools.tools_agent', 'veil.tools.host_execution', 'veil.tools.subagents', 'veil.life.life_records', 'veil.life.wallet',
+SCHEMA_MODULES = ('veil.core.veil_agent', 'veil.core.model_routing', 'veil.chat.tool_schemas', 'veil.brain.memory_native', 'veil.autonomy.long_tasks', 'veil.tools.tools_agent', 'veil.tools.host_execution', 'veil.tools.subagents', 'veil.life.life_records', 'veil.life.wallet', 'veil.phone_activity',
                   'veil.tools.host_files', 'veil.windows.windows_interaction', 'veil.windows.windows_observer', 'veil.autonomy.thoughts',
                   'veil.chat.chat_search', 'veil.chat.interactions', 'veil.integrations.mcp_services', 'veil.life.virtual_cards',
                   'veil.integrations.web_tools', 'veil.windows.screen_pop', 'veil.life.lab_games', 'veil.life.lab_preview', )
@@ -121,6 +121,31 @@ tool_groups = [{groups}]
             schema('mcp__galatea_garden__get_thread'), schema('mcp__galatea_garden__nostos_status'),
             schema('mcp__nowhere__walk'), schema('mcp__weather__today')]
         self.chat.mcp_services.has_stateful_services.return_value = False
+
+    def test_phone_history_only_reads_reported_activity_after_expansion(self):
+        from veil.chat.tool_dispatch import _execute_tool_call
+        from veil.phone_activity import activity
+        directory = self.chat.store.root / self.cfg.id
+        key = activity(directory, 'pair')['key']
+        activity(directory, 'report', key=key, report='打开 相册\n电量 50\n已锁定\n开始充电')
+
+        def call(name, **args):
+            offered = chat_tools.tool_schemas(self.chat)
+            request = SimpleNamespace(id=name, function=SimpleNamespace(name=name, arguments=json.dumps(args)))
+            return _execute_tool_call(self.chat, request, 'probe', name, False, offered=offered)
+
+        self.assertNotIn('phone_history', self.names())
+        self.assertIn('phone_history', call('expand_capability', groups=['self']).result)
+        result = call('phone_history', app='相册')
+        self.assertEqual(result.state, '成功')
+        self.assertIn('打开 相册（未收到离开记录）', result.result)
+        self.assertNotIn('电量', result.result)
+        self.assertNotIn(key, result.result)
+        self.assertEqual(call('phone_history', limit=0).state, '被拒绝')
+        activity(directory, 'report', key=key, report='离开 相册')
+        self.assertIn('打开到离开间隔', call('phone_history', limit=1).result)
+        activity(directory, 'disable')
+        self.assertEqual(call('phone_history').state, '被拒绝')
 
     def test_retired_desktop_group_does_not_break_upgraded_role(self):
         from veil.core.agent_types import UserError

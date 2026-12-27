@@ -1,3 +1,4 @@
+import { PhoneActivity } from "../../src/components/PhoneActivity";
 import { useEffect, useState } from "react";
 import { Bell, ChevronLeft, Image as ImageIcon, Trash2 } from "lucide-react";
 import type { MobilePushState } from "../../src/mobileTransport";
@@ -119,6 +120,8 @@ export function AppearanceSheet({
             </div>
           </div>
         )}
+
+        <div className="widget-surface rounded-[22px] px-4 py-2"><PhoneActivity /></div>
 
         <div className="widget-surface rounded-[22px] p-4 flex flex-col gap-3">
           <div className="flex items-center justify-between">

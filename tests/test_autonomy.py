@@ -809,6 +809,23 @@ daily_budget_cny = "2"
         self.assertEqual(recovered.rows[-1]['result'], '失败')
         model.assert_not_called()
 
+    def test_phone_activity_reaches_chat_and_wake_until_revoked(self):
+        from veil.phone_activity import activity
+        directory = self.store.root / 'test'
+        key = activity(directory, 'pair')['key']
+        activity(directory, 'report', key=key, report='打开 测试相册\n专注开启 休息')
+        self.activity.set(True)
+        self.controller.run()
+        self.assertIn('打开 测试相册', str(self.model.call_args.args[0]))
+        self.chat.send('现在呢？')
+        messages = str(self.model.call_args.args[0])
+        self.assertIn('Private notification · Interaction:', messages)
+        self.assertIn('专注开启 休息', messages)
+        self.assertNotIn(key, messages)
+        activity(directory, 'disable')
+        self.chat.send('再看一次')
+        self.assertNotIn('测试相册', str(self.model.call_args.args[0]))
+
     def test_autonomous_wake_is_logged_without_changing_chat_history(self):
         self.activity.set(True)
         enabled_at = datetime.fromisoformat(self.activity.snapshot()['enabled_at']) - timedelta(minutes=4)

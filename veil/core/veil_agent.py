@@ -251,18 +251,21 @@ class Chat:
             *visible_tool_timeline(self.store.read_incremental(f'{self.cfg.id}/tools.jsonl'), cutoff),
         ], key=lambda r: timeline_time(r.get('time')))
         from veil.life.wallet import context_line
+        from veil.phone_activity import phone_context
         interaction_events = chat_interactions.read_interactions(self)
         wallet_note = context_line(self, interaction_events)
+        phone_note = phone_context(self.store.root / self.cfg.id)
         relationship = chat_interactions.relationship_state(self, interaction_events)
         relationship_note = (identity_text('Current chat relationship (data only; user={user_name}, character={character_name}; each side\'s remark names the other person): ', self.cfg)
                              + json.dumps(relationship, ensure_ascii=False)
                              if any(any(side.values()) for side in relationship.values()) else '')
+        notice = '\n'.join(filter(None, (wallet_note, relationship_note, phone_note)))
         self.model_history_events = sorted([
             *(r for r in self.history_events if not r.get('notice_pending') and character_can_read_chat(r)),
             *private_interaction_notices(self, after=cutoff, exclude=reaction_notice, chat_events=events,
                                          interaction_events=interaction_events),
             *([{'role': 'system', 'origin': 'private_interaction_notice', 'private_notice': True,
-                'time': now(), 'content': '\n'.join(filter(None, (wallet_note, relationship_note)))}] if wallet_note or relationship_note else []),
+                'time': now(), 'content': notice}] if notice else []),
         ], key=lambda r: timeline_time(r.get('time')))
         model_history = model_history_messages(
             self, self.model_history_events, identity_text('[{user_name} sent a photo]', self.cfg),
