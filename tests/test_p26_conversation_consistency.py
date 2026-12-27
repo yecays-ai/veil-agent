@@ -380,7 +380,7 @@ class ConversationConsistencyTests(unittest.TestCase):
         reopened, _, _ = self.make_chat(model)
         reply = next(r for r in reopened.history_events if r['role'] == 'assistant')
         self.assertEqual(chat_delivery.latest_read_message_id(reopened), 'first')
-        self.assertEqual(chat_delivery.unanswered_chat_batch(reopened, reply['request_id'])['message_ids'], ['extra'])
+        self.assertEqual(chat_delivery.reply_input_batch(reopened, reply['request_id'])['message_ids'], ['extra'])
         with self.assertRaises(UserError):
             chat_delivery.prepare_regeneration(reopened, reply['message_id'])
         interactions.recall_message(reopened, 'extra')
@@ -400,12 +400,12 @@ class ConversationConsistencyTests(unittest.TestCase):
             chat.send('hello')
         self.assertFalse(any(r['role'] == 'assistant' for r in self.store.read('test/chat.jsonl')))
 
-    def test_request_reply_after_another_turn_uses_the_deferred_tool_receipt(self):
+    def test_request_reply_after_a_first_bubble_and_another_turn_keeps_the_deferred_tool_receipt(self):
         from veil.chat.interactions import read_interactions
 
         owe = {'action': 'owe', 'amount_cents': 150, 'reason': 'tea'}
         model, prompts = _model_script(
-            _tool_message(('owe', 'pocket', owe)),
+            _tool_message(('owe', 'pocket', owe), ('first', 'bubble_up', {'text': 'checking tea', 'done': False})),
             _tool_message(('later', 'reply_later', {'minutes': 5, 'note': 'confirm tea'})),
             _text_message('different topic'),
             _tool_message(('again', 'pocket', owe)),
@@ -413,6 +413,7 @@ class ConversationConsistencyTests(unittest.TestCase):
         )
         chat, _, _ = self.make_chat(model)
         chat.send('record tea', message_id='tea')
+        self.assertEqual(chat_delivery.processing_batches(chat)['tea']['state'], 'replied')
         chat.send('other question', message_id='other')
         reopened, _, shown = self.make_chat(model)
         inputs = iter([ChatAction('request_reply', {}), '/quit'])

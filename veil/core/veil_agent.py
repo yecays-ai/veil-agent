@@ -594,7 +594,8 @@ class Chat:
         )
         self.turn.reply_origin = reply_origin or retry_of_request_id
         if retry_batch:
-            self.turn.processing_batch = retry_batch['batch_id']
+            if retry_batch['state'] != 'replied':
+                self.turn.processing_batch = retry_batch['batch_id']
             self.turn.input_message_ids = tuple(retry_batch['message_ids'])
         self.set_reply_route([None] if autonomy or regeneration_parent_message_id else self.reply_route_for_user(user_events[-1]) if user_events
                              else reply_route if reply_route is not None

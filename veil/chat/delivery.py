@@ -352,7 +352,7 @@ def prepare_regeneration(chat, message_id, *, batch_id=None):
     if selected.get('autonomy_run_id'):
         raise UserError(identity_text('{character_name} 自己主动发的消息无法重新生成。', chat.cfg))
     # A supplement received while regenerating already belongs to the deferred answer.
-    batch = unanswered_chat_batch(chat, None, batch_id=batch_id) if batch_id else None
+    batch = reply_input_batch(chat, None, batch_id=batch_id) if batch_id else None
     replies = latest_reply_group(rows, batch['message_ids'] if batch else ())
     if selected not in replies:
         raise UserError(identity_text('只能重新生成最近一轮 {character_name} 回复。', chat.cfg))
@@ -1010,14 +1010,15 @@ def processing_batches(chat, records=None):
     return latest
 
 
-def unanswered_chat_batch(chat, request_id, records=None, *, batch_id=None):
+def reply_input_batch(chat, request_id, records=None, *, batch_id=None):
     users = {r['message_id']: r.get('request_id') for r in chat.history_events
              if r.get('role') == 'user' and not r.get('recalled') and not r.get('delivery_rejected')}
     latest = processing_batches(chat, records)
     if batch_id in latest:
         latest = {batch_id: latest[batch_id]}
     for batch, row in reversed(latest.items()):
-        if batch.startswith('reply_later:') or row['state'] not in ('failed', 'pending', 'silent', 'reply_later'):
+        # An explicit reminder can follow a first bubble. A general retry cannot reopen that answer.
+        if batch.startswith('reply_later:') or (row['state'] == 'replied' and batch != batch_id):
             continue
         mids = [mid for mid in row.get('message_ids') or [batch] if mid in users]
         if not mids and not row.get('message_ids') and row.get('request_id'):
@@ -1044,7 +1045,7 @@ def unresolved_chat_notice(chat, records=None):
     if not latest or latest.get('recalled'):
         return None
     rid = latest.get('request_id') or latest['message_id']
-    row = unanswered_chat_batch(chat, rid, records)
+    row = reply_input_batch(chat, rid, records)
     if not row or row['state'] not in ('failed', 'pending'):
         return None
     if row['state'] == 'failed':

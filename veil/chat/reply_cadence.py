@@ -271,7 +271,7 @@ def _reply_request(chat, text, deferred=None):
     if deferred and (target := deferred.get('regenerate')):
         request = chat_delivery.prepare_regeneration(chat, target, batch_id=batch_id)
     else:
-        batch = chat_delivery.unanswered_chat_batch(chat, origin, batch_id=batch_id)
+        batch = chat_delivery.reply_input_batch(chat, origin, batch_id=batch_id)
         retry_id = batch['request_id'] if batch else (origin if chat.investigation.resumes(origin) else None)
         request = dict(text=text, persist_user=False, retry_batch=batch, retry_of_request_id=retry_id)
     return dict(request, reply_later_batch=batch_id, reply_origin=origin, reply_route=route)
