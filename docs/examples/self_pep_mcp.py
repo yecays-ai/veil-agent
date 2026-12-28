@@ -4,15 +4,15 @@ Paths and window title are configured via environment variables so no personal p
 Written and installed by Peter via VEIL's mcp_local tool (Dec 2026).
 """
 import os
-from pathlib import Path
 import time
+from pathlib import Path
 from typing import Literal
 
-from mcp.server.fastmcp import FastMCP
 import pywintypes
 import win32api as api
 import win32gui as gui
 import win32process as proc
+from mcp.server.fastmcp import FastMCP
 
 app = FastMCP("self_pep")
 
