@@ -275,10 +275,9 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
         growth, facts = project_notes('growth'), project_notes('facts')
         projection['notes'] = facts + '\n' + growth
         if growth or facts:
-            lines = [prompts.text('memory.learned.header'),
-                     *((prompts.text('memory.learned.growth') + '\n' + growth,) if growth else ()),
-                     *((prompts.text('memory.learned.facts') + '\n' + facts,) if facts else ())]
-            projection['stable'] = '\n\n'.join(lines)
+            projection['stable'] = '\n\n'.join(
+                prompts.text('memory.learned.' + key) + '\n' + value
+                for key, value in (('growth', growth), ('facts', facts)) if value)
 
         ongoing, done = [], 0
         for item in data['ongoing']['items']:

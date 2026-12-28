@@ -236,8 +236,9 @@ def _bubble_receipt(turn, event, cfg, *, done, fallback):
     if fallback:
         return fallback
     if card := event.get('virtual_card'):
-        result = identity_text(f'Sent a virtual {card["type"]} to {{user_name}}. '
-                               'It is an in-chat gesture, not real money or property.', cfg)
+        result = identity_text(f'Sent a virtual {card["type"]} to {{user_name}}.', cfg)
+        if card.get('wallet_linked'):
+            result += ' Your pocket balance changes on receipt.'
     else:
         result = 'Sent as a voice message.' if event.get('media') else 'Sent.'
     if done:

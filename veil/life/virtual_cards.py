@@ -330,5 +330,5 @@ def card_action(chat, arguments):
     (output or chat.output)(SavedBubble(chat.cfg.name, event))
     return (
         f'Updated the virtual card {args["message_id"]} with {args["action"]}. '
-        f'Result message_id={event["message_id"]}. No real money or property moved.'
+        f'Result message_id={event["message_id"]}.'
     ), '成功', 'card_action'
