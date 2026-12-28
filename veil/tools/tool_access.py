@@ -17,7 +17,7 @@ LOCAL_TOOL_POLICIES = {
                      'rabbit_hole', 'skim_page', 'dig_deep', 'ambush_screen',
                      'hold', 'trace_mem', 'recall', 'read_memory', 'mem_shelf',
                      'memory_history', 'memory_timeline'), 'allow'),
-    **dict.fromkeys(('snooping_around', 'peek_screen', 'eye_window',
+    **dict.fromkeys(('snooping_around', 'peek_pc_screen', 'eye_window',
                      'scout_apps', 'scout_icons'), 'desktop_read'),
     **dict.fromkeys(('open_app', 'herd_window', 'poke_control',
                      'poke_canvas', 'tidy_icons', 'restore_icons'), 'desktop_control'),
@@ -90,7 +90,7 @@ TOOL_ACCESS = {
     **dict.fromkeys(('skim_page', 'dig_deep', 'rabbit_hole'), 'fp'),
     **dict.fromkeys(('my_log', 'scout_icons', 'expand_capability',
                      'quest_check', 'mcp_status', 'memory_timeline',
-                     'peek_screen', 'snooping_around', 'eye_window'), 'p'),
+                     'peek_pc_screen', 'snooping_around', 'eye_window'), 'p'),
 }
 
 

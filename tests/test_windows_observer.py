@@ -339,7 +339,7 @@ class WindowsObserverTests(unittest.TestCase):
             window('1', 'Veil', 'veil.exe', 'VEIL · Peter', 'visible, foreground'), hidden, behind])
         tools = self.make_tools(backend)
         tools.candidate_for_window = lambda _: {'app_id': 'fixture'}
-        result, state, _ = tools.invoke('peek_screen', {})
+        result, state, _ = tools.invoke('peek_pc_screen', {})
         self.assertEqual(state, '成功')
         self.assertEqual(payload(result)['window_id'], behind['id'])
         self.assertEqual(payload(result)['app_id'], 'fixture')
@@ -347,7 +347,7 @@ class WindowsObserverTests(unittest.TestCase):
         self.assertIn('VEIL itself is in front', payload(result)['note'])
 
         backend.windows.remove(behind)
-        result, state, _ = tools.invoke('peek_screen', {})
+        result, state, _ = tools.invoke('peek_pc_screen', {})
         self.assertEqual(state, '已降级')
         self.assertIn('Only VEIL is visible in front', result)
         self.assertNotIn('protected', result.lower())
@@ -367,7 +367,7 @@ class WindowsObserverTests(unittest.TestCase):
         ):
             with self.subTest(identity=identity):
                 backend.foreground = {'pid': 4, **identity} if identity else None
-                result, state, _ = tools.invoke('peek_screen', {})
+                result, state, _ = tools.invoke('peek_pc_screen', {})
                 self.assertEqual(state, expected)
                 for text in texts:
                     self.assertIn(text, result.lower())

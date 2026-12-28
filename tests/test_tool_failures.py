@@ -76,7 +76,7 @@ class NoArgumentToolTests(unittest.TestCase):
         tools = self.tools()
         for action, args in (
             ('snooping_around', {'window_id': 'w-1'}),
-            ('peek_screen', {'app': 'Chrome'}),
+            ('peek_pc_screen', {'app': 'Chrome'}),
         ):
             with self.subTest(action=action):
                 result, state, summary = tools.invoke(action, args)
@@ -171,7 +171,7 @@ class RealToolProbeTests(unittest.TestCase):
             'directory_tree': '{"path": "does-not-exist-dir"}',
             'file_hash': '{"path": "../../etc/passwd"}',
             'snooping_around': '{"window_id": "w-1"}',
-            'peek_screen': '{"app": "Chrome"}',
+            'peek_pc_screen': '{"app": "Chrome"}',
             'eye_window': '{"window_id": "nope"}',
         }
         unexplained = []
