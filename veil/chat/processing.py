@@ -131,7 +131,19 @@ def record_processing(chat, batch_id, state, *, message_ids=None, request_id=Non
     if state == 'pending' and receipt_message_id:
         publish_message_receipt(chat, 'message_processing', receipt_message_id)
     elif read_message_id:
-        publish_message_receipt(chat, 'message_read', read_message_id)
+        turn = getattr(chat, 'turn', None)
+        if turn is None or turn.read_message_id != read_message_id:
+            publish_message_receipt(chat, 'message_read', read_message_id)
+            if turn is not None:
+                turn.read_message_id = read_message_id
+
+
+def mark_input_read(chat):
+    turn = chat.turn
+    if not turn.autonomy and turn.processing_batch and turn.input_message_ids:
+        mid = turn.input_message_ids[-1]
+        if mid != turn.read_message_id:
+            record_processing(chat, turn.processing_batch, 'pending', request_id=turn.request_id, read_message_id=mid)
 
 
 def finish_processing(chat, *, failure='', request_id=None):

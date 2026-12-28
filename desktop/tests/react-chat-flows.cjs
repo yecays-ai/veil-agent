@@ -53,12 +53,15 @@ let win;const failsafe=setTimeout(()=>app.exit(1),90000);
   console.log('PASS per-image delete and voice playback');await clickLabel('展开面板');await clickText('表情包');await wait(()=>run('document.body.textContent.includes("FirstSticker")'),'sticker picker not loaded');await wait(()=>run(`(()=>{const b=[...document.querySelectorAll('button')].find(x=>x.textContent.trim()==='FirstSticker');if(!b)return false;const r=b.getBoundingClientRect();return r.width>0&&r.height>0&&document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('button')===b})()`),'sticker picker not actually visible');await capture('veil-sticker-drawer');
   const verifyRead = async () => {
     await run('window.fixtureProcessing(true)');
+    await wait(() => run('document.querySelector("[data-chat-scroll]").textContent.includes("已送达")'), 'delivery receipt missing');
+    assert.equal(await run('!!document.querySelector("[aria-label=正在回复]")'), false, 'unread input displayed reply dots');
+    assert.equal(await run('!!document.querySelector("[data-mode=stop]")'), false, 'queued input displayed stop');
+    await run('window.fixtureRead()');
     await wait(() => run('!!document.querySelector("[aria-label=正在回复]")'), 'reply dots missing');
     assert.ok(await run('(()=>{const p=document.querySelector("[aria-label=正在回复]");const dots=[...p.querySelectorAll(".typing-indicator i")];return !p.textContent.trim()&&dots.length===3&&new Set(dots.map(d=>getComputedStyle(d).animationDelay)).size===3})()'), 'typing indicator must be three staggered dots without text');
     const read = () => run('document.querySelector("[data-chat-scroll]").textContent.includes("已读")');
-    assert.equal(await read(), false, 'processing alone marked a message read');
-    await run('window.fixtureRead()');
-    await wait(read, 'read receipt missing');
+    assert.ok(await read(), 'reply dots without a read receipt');
+    assert.ok(await run('!!document.querySelector("[data-mode=stop]")'), 'active reply has no stop control');
     await run('window.fixtureProcessing(false)');
     await wait(() => run('!document.querySelector("[aria-label=正在回复]")'), 'reply dots did not end');
     assert.ok(await read(), 'read receipt disappeared');

@@ -1047,7 +1047,9 @@ class ChatSendUITests(unittest.TestCase):
                     self.assertEqual(cross_status, 200, cross_response)
                     cross = page.locator(f'[data-message-id="{cross_id}"]')
                     expect(cross).to_be_visible()
-                    expect(cross.get_by_text(re.compile('^已(送达|读)$'))).to_be_visible()
+                    expect(cross.get_by_text('已送达', exact=True)).to_be_visible()
+                    expect(page.locator('.typing-indicator')).to_have_count(0)
+                    expect(page.locator('[data-mode=stop]')).to_have_count(0)
                     fixture.hub.push('assistant', 'Reply from the other device')
                     later_reply = page.locator('[data-message-id]').filter(has_text='Reply from the other device').first
                     expect(later_reply).to_be_visible()
@@ -1062,6 +1064,8 @@ class ChatSendUITests(unittest.TestCase):
                               [(e.get('kind'), e.get('message_id')) for e in fixture.hub.events[-12:]],
                               page.locator('[data-message-id]').last.inner_text())
                         raise
+                    expect(cross.get_by_text('已读', exact=True)).to_be_visible()
+                    expect(page.locator('[data-mode=stop]')).to_be_visible()
                     users = [row for row in fixture.store.read('test/chat.jsonl') if row.get('role') == 'user']
                     reply.set()
                     expected = ['[图片]', 'Image sent first', 'Text sent second', 'Later from the other device']
@@ -1175,7 +1179,7 @@ class ChatSendUITests(unittest.TestCase):
                            for part in msg['content'] if part.get('type')=='input_audio']
                     self.assertEqual([base64.b64decode(part['input_audio']['data']) for part in parts],[raw])
                     balloon = page.locator('[data-message-id]').filter(has=page.locator('[data-voice-clock]')).last
-                    expect(balloon.get_by_text('已送达', exact=True)).to_be_visible()
+                    expect(balloon.get_by_text('已读', exact=True)).to_be_visible()
                     release.set()
                     expect(balloon.get_by_text('已读', exact=True)).to_be_visible()
                     expect(page.locator('.typing-indicator')).to_have_count(0)

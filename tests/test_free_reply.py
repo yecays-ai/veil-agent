@@ -68,7 +68,7 @@ class FreeReplyTests(ChatTestCase):
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
         self.assertEqual([r for r in self.store.read('test/chat.jsonl') if r['role'] == 'assistant'], [])
 
-    def test_failed_reaction_is_not_a_reply_or_read_receipt(self):
+    def test_failed_reaction_is_not_a_reply_but_input_was_read(self):
         model, _ = _model_script(
             _tool_message(('react', 'nudge',
                            {'action': 'react', 'message_id': 'input', 'emoji': '✨'})),
@@ -80,7 +80,7 @@ class FreeReplyTests(ChatTestCase):
                 chat.send('hello', message_id='input')
         receipts = self.store.read('test/message-processing.jsonl')
         self.assertEqual(receipts[-1]['state'], 'failed')
-        self.assertFalse(any(row.get('read_message_id') for row in receipts))
+        self.assertEqual([row['read_message_id'] for row in receipts if row.get('read_message_id')], ['input'])
         self.assertFalse(chat.turn.interaction_reply_ids)
 
     def test_explicit_continue_beyond_ten_messages_until_done(self):
