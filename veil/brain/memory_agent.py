@@ -168,16 +168,17 @@ class Memory(RecallLifecycle):
                       if name == 'hold' and ('link_to' in args or 'meaning' in args)
                       else self.write_fingerprint({k: v for k, v in args.items() if k != '_panel_edit'})
                       if name == 'trace_mem' and args.get('_panel_edit') is False else None)
-            reply, seq, op_id, key = authority.call(name, args, embedder=embedder, via=via,
-                                               if_current=chat_source_guard(self, args.get('_source_versions')),
-                                               claim=(op_id, self.write_fingerprint(args), legacy))
-            authority.acknowledge(seq, op_id)
+            receipt = authority.call(name, args, embedder=embedder, via=via,
+                                     if_current=chat_source_guard(self, args.get('_source_versions')),
+                                     claim=(op_id, self.write_fingerprint(args), legacy))
+            op_id = receipt.operation_id
+            authority.acknowledge(receipt.seq, op_id)
         except Exception as exc:
             self.tool_failure(name, exc, getattr(exc, 'operation_id', op_id))
             raise
         if self.runtime_monitor is not None:
             self.runtime_monitor.observe_memory({'code': 'memory_operation_verified', 'operation_id': op_id})
-        return MemoryToolResult(reply, key) if name == 'hold' else reply
+        return MemoryToolResult(receipt.reply, receipt.memory_id) if name == 'hold' else receipt.reply
 
     def title_for(self, memory_id):
         return self._brain_read(lambda r: r.title(memory_id))
@@ -200,6 +201,14 @@ class Memory(RecallLifecycle):
         return not self.refresh_visibility(memory_id)
 
     # ---------- Visibility & diagnostics ----------
+
+    def revision_target(self, memory_id):
+        # A pending decision suspends updates without making the draft obsolete.
+        with BrainRead(self.brain_authority.db_path) as reader:
+            row = reader.memories([memory_id]).get(memory_id)
+        if row and row['delete_pending']:
+            return {'delete_pending': True}
+        return row if memory_id not in self.replacing_ids and recall_visible(row) else None
 
     def refresh_visibility(self, memory_id):
         return memory_id in self.visible_records((memory_id,), visibility_only=True)

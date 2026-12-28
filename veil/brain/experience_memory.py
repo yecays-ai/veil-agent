@@ -435,7 +435,9 @@ class ExperienceMemory:
         if any(r.get('kind') == 'update' and r.get('source_key') == source_key
                and r.get('memory_id') == mid for r in self._events()):
             return 'covered'
-        card = self.memory.visible_records([mid]).get(mid)
+        card = self.memory.revision_target(mid)
+        if card and card.get('delete_pending'):
+            return 'delete-pending'
         if self.events and self.events.revision_recorded(source_key):
             # A crash can leave a committed revision without its digest receipt.
             if card:
@@ -575,6 +577,7 @@ class ExperienceMemory:
         if result == 'revised':
             return 'recovered', '', mid
         status, reason = {
+            'delete-pending': ('waiting', 'awaiting deletion decision'),
             'locked': ('pending', 'target locked'), 'closed': ('historical', 'target event merged or closed'),
             'missing': ('historical', 'target missing or hidden'), 'covered': ('covered', 'already in the target experience'),
             'no-version': ('archived', 'missing source version'), 'changed': ('archived', 'target changed since the draft'),
@@ -599,6 +602,8 @@ class ExperienceMemory:
                 if visible is None:
                     visible = {r['id']: r for r in visible_chat(self.store.read_incremental(self.chat_path))}
                 status, reason, memory_id = self._recover_item(item, visible)
+                if status == 'waiting':
+                    continue
             except Exception as exc:
                 attempts += 1
                 status, reason = ('pending' if attempts < RECOVERY_ATTEMPTS else 'archived'), type(exc).__name__

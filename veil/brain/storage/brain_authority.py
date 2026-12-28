@@ -12,6 +12,7 @@ from pathlib import Path
 import sqlite3
 from threading import Lock
 import time
+from typing import NamedTuple
 from weakref import WeakValueDictionary
 
 from veil.brain.storage import brain_events, brain_writer
@@ -22,6 +23,13 @@ from veil.brain.storage.primitives import ACTIVE_MEMORY_SQL, SCHEMA, event_edit_
 
 class BrainDatabaseProblem(RuntimeError):
     """The role has data but its Brain database cannot be used safely."""
+
+
+class WriteReceipt(NamedTuple):
+    reply: str
+    seq: int
+    operation_id: str
+    memory_id: str
 
 
 class EditedMemoryBody(str):
@@ -219,7 +227,8 @@ class BrainAuthority:
                         if 'reply' not in detail or (name == 'hold' and detail['pending_fingerprint'] != fingerprint):
                             raise UnconfirmedWrite(detail['operation_id'])
                         reply = detail['reply']
-                        return (EditedMemoryBody(reply) if detail.get('edited') else reply), pending[0], detail['operation_id'], pending[2]
+                        return WriteReceipt(EditedMemoryBody(reply) if detail.get('edited') else reply,
+                                            pending[0], detail['operation_id'], pending[2])
                 current = None
                 if key:
                     cursor = db.cursor()
@@ -273,7 +282,7 @@ class BrainAuthority:
             vector = brain_writer._vector(body, None, embed)
         if ready and embed is not None:
             self._retry_pending(embed)
-        return (result, row, operation_id, key) if claim else result
+        return WriteReceipt(result, row, operation_id, key) if claim else result
 
     def acknowledge(self, seq, operation_id):
         with self._writer() as db, db:

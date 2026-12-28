@@ -15,7 +15,7 @@ import sqlite3
 from veil.brain.content_safety import contains_secret
 from veil.brain.storage.brain_events import CHAT_STAGES, STAGE_EVIDENCE, chat_revisions, event_columns, read_event, read_ledger
 from veil.brain.storage.primitives import (
-    ACTIVE_BUCKETS, ACTIVE_MEMORY_SQL, LOOKUP_TYPES, SOURCE_REF, aware_record_time, created_key,
+    ACTIVE_MEMORY_SQL, LIVE_CARD_SQL, LOOKUP_TYPES, SOURCE_REF, aware_record_time, created_key,
     current_event_sql, json_fingerprint, json_load as _json, memory_edit_revision, parse_frontmatter,
     public_memory_visible, sha256_hex, table_fingerprints,
 )
@@ -30,17 +30,16 @@ def connect_readonly(db_path, *, timeout=5.0, row_factory=sqlite3.Row):
 
 
 def model_recall_rows(connection, fields, tail='', params=(), *, legacy_reader=False):
-    query = (f'SELECT {fields} FROM memories m WHERE m.bucket IN (?,?) '
-             "AND m.is_tombstone=0 AND m.is_deleted=0 "
-             "AND COALESCE(m.type,'') NOT IN ('archived','letter','plan','i','feel')")
+    def select(visible):
+        return connection.execute(f"SELECT {fields} FROM memories m WHERE {visible} "
+                                  "AND COALESCE(m.type,'') NOT IN ('letter','plan','i','feel')" + tail, params)
+
     try:
-        return connection.execute(
-            query + " AND NOT EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending')" + tail,
-            (*ACTIVE_BUCKETS, *params))
+        return select(ACTIVE_MEMORY_SQL)
     except sqlite3.OperationalError as exc:
         if not legacy_reader or str(exc).casefold() != 'no such table: delete_requests':
             raise
-        return connection.execute(query + tail, (*ACTIVE_BUCKETS, *params))
+        return select(LIVE_CARD_SQL)
 
 
 def header_value(value):
@@ -344,7 +343,7 @@ class BrainRead:
 
     def model_versions(self, memory_id):
         """The owner retains all snapshots. The model must not see a withdrawn draft via history."""
-        rows = list(reversed(self.versions(memory_id)))
+        rows = self.versions(memory_id)
         if not rows:
             return []
         hidden = set()
@@ -354,7 +353,7 @@ class BrainRead:
         if not retired:
             return [r for r in rows if r['seq'] not in hidden]
         discarded, previous = set(), None
-        for row in rows:
+        for row in reversed(rows):
             # A version stores the text BEFORE the operation, including intervening metadata edits.
             if previous in retired or row['seq'] in rollbacks:
                 discarded.add(parse_frontmatter(row['old_content'])[1])
@@ -379,9 +378,8 @@ class BrainRead:
             "SELECT m.id,COALESCE(NULLIF(m.title,''),m.name),m.created,"
             "CASE WHEN raw_markdown=x'' THEN LENGTH(CAST(native_header(id,title,type,created,importance,pinned,why_remembered,meaning) AS BLOB)) "
             "ELSE LENGTH(CAST(raw_markdown AS BLOB)) END + CASE WHEN typeof(raw_markdown)='blob' THEN LENGTH(CAST(body AS BLOB)) ELSE 0 END "
-            "FROM memories m WHERE m.bucket IN ('dynamic','permanent') AND NOT m.is_hidden AND NOT m.is_deleted AND NOT m.is_tombstone "
-            "AND LOWER(COALESCE(NULLIF(m.type,''),m.bucket)) IN (?,?,?,?) "
-            "AND NOT EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending')", LOOKUP_TYPES)}
+            f"FROM memories m WHERE {ACTIVE_MEMORY_SQL} AND NOT m.is_hidden "
+            "AND LOWER(COALESCE(NULLIF(m.type,''),m.bucket)) IN (?,?,?,?)", LOOKUP_TYPES)}
         events = self.connection.execute("SELECT COUNT(DISTINCT memory_id) FROM events WHERE status IS NULL OR status!='merged'").fetchone()[0]
         archived = self.connection.execute("SELECT COUNT(*) FROM memories WHERE bucket='archive' AND NOT is_tombstone AND NOT is_deleted").fetchone()[0]
         return records, (events, archived)

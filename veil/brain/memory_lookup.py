@@ -171,7 +171,6 @@ class MemoryLookup:
             f"Time: {row['time']}\nChanged fields: {', '.join(row['fields']) or 'not recorded'}\n"
             f"Reason for this operation: {row.get('operation_reason') or 'not provided'}\n"
             f"Why this memory matters (why_remembered): {row.get('why_remembered') or 'not provided'}\n"
-            + (f"Legacy undifferentiated reason field: {row['reason']}\n" if row.get('reason') else '')
-            + f"Complete memory before the change:\n{row['old_content']}"
-            for row in reversed(rows))
+            f"Complete memory before the change:\n{row['old_content']}"
+            for row in rows)
         return self._page(args, rendered, [], result_limit, f'历史：{summary}（{len(rows)} 个旧版本）')

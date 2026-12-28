@@ -169,10 +169,8 @@ def norm_text(value):
 # ---------- Shared visibility & event lifecycle predicates ----------
 
 ACTIVE_BUCKETS = ('dynamic', 'permanent')
-ACTIVE_MEMORY_SQL = (
-    "m.bucket IN ('dynamic','permanent') AND m.type IS NOT 'archived' AND NOT m.is_deleted AND NOT m.is_tombstone "
-    "AND NOT EXISTS (SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending')"
-)
+LIVE_CARD_SQL = f"m.bucket IN {ACTIVE_BUCKETS} AND m.type IS NOT 'archived' AND NOT m.is_deleted AND NOT m.is_tombstone"
+ACTIVE_MEMORY_SQL = LIVE_CARD_SQL + " AND NOT EXISTS (SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending')"
 LOOKUP_TYPES = (*ACTIVE_BUCKETS, 'note', 'feel')
 
 CLOSED_FINISHED = 'finished'

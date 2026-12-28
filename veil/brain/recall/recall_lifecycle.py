@@ -61,9 +61,11 @@ class RecallLifecycle:
         try:
             with BrainRead(self.brain_authority.db_path) as reader:
                 return fn(reader)
-        except Exception as exc:
+        except (sqlite3.Error, OSError, RuntimeError, ValueError) as exc:
             if on_error is not None:
                 on_error(exc)
+            else:
+                self.retrieval_failure('brain_read', exc)
             return default
 
     @property
@@ -94,9 +96,6 @@ class RecallLifecycle:
             self.messages.put(text)
 
     def _visible_rows(self, rows):
-        if rows is None:
-            self._notice_once('visibility', 'Memory visibility could not be confirmed; affected memories were withheld this turn.')
-            return {}
         omitted = self.replacing_ids
         return {k: row for k, row in rows.items() if k not in omitted and recall_visible(row)}
 
@@ -104,7 +103,7 @@ class RecallLifecycle:
         ids = tuple(dict.fromkeys(ids))
         if not ids:
             return {}
-        rows = self._visible_rows(self._brain_read(lambda r: r.memories(ids, visibility_only=visibility_only)))
+        rows = self._visible_rows(self._brain_read(lambda r: r.memories(ids, visibility_only=visibility_only), default={}))
         return {k: rows[k] for k in ids if k in rows and (visibility_only or rows[k]['body'] is not None)}
 
     @staticmethod
