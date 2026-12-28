@@ -1072,6 +1072,14 @@ class ChatSendUITests(unittest.TestCase):
                     self.assertEqual([row['content'] for row in users], expected)
                     expect(page.get_by_text('A fictional reply', exact=True).first).to_be_visible()
                     expect(page.locator('.typing-indicator')).to_have_count(0)
+                    for i in range(12):
+                        fixture.hub.push('trace', f'Fixture tool {i}', trace='tool', request_id='long-trace')
+                    fixture.hub.push('assistant', 'After tools', request_id='long-trace')
+                    page.get_by_role('button', name=re.compile('用了 12 个工具')).click()
+                    trace = page.get_by_role('list', name='执行记录')
+                    expect(trace.get_by_role('listitem')).to_have_count(12)
+                    expect(trace.locator('.veil-card-strong')).to_have_count(0)
+                    self.assertTrue(trace.evaluate('(el) => el.scrollHeight > el.clientHeight && el.getBoundingClientRect().right <= innerWidth'))
                     # Actual grouped-photo taps select that photo only, and the native lightbox owns focus.
                     image_media = users[0]['media']
                     for index in range(2):
@@ -1183,6 +1191,11 @@ class ChatSendUITests(unittest.TestCase):
                     release.set()
                     expect(balloon.get_by_text('已读', exact=True)).to_be_visible()
                     expect(page.locator('.typing-indicator')).to_have_count(0)
+                    balloon.locator('[data-message-bubble]').click(button='right')
+                    page.get_by_text('转文字', exact=True).click()
+                    transcript = balloon.locator('[data-voice-transcript].veil-bubble-user')
+                    expect(transcript).to_be_visible()
+                    self.assertTrue(transcript.evaluate('(el) => Math.abs(el.getBoundingClientRect().right - el.previousElementSibling.getBoundingClientRect().right) < 2'))
             finally:
                 release.set()
 
