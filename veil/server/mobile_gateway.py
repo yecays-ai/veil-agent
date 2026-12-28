@@ -23,7 +23,7 @@ from starlette.responses import Response
 from veil.server.chat_translation import MAX_BUBBLE_CHARS
 from veil.server.iphone_lock import IPhoneLock
 from veil.server.mobile_assets import MobileAssets
-from veil.phone_activity import PairingError, activity, verify_report_key
+from veil.phone_activity import METRIC_ACTIONS, PairingError, activity, verify_report_key
 
 # Share feature data with the paired phone, not the desktop process/control plane.
 STRICT_QUERIES = {'/api/request-snapshot', '/api/request-snapshots', '/api/memory/read'}
@@ -175,8 +175,7 @@ class MobileGateway(MobileAssets, HTTPTransport):
                         return http_response(200, server.iphone.status)
                     if action in ('wifi_on', 'wifi_off', 'disable', 'pair'):
                         result = await server.iphone.configure(action, handler.client_address[0])
-                    elif reporting or action in ('list','clear','stats','pwa_view','metrics_query','metrics_info',
-                                                  'metrics_main','metrics_settings','metrics_delete','metrics_restore','snapshot','snapshots','care'):
+                    elif reporting or action in ('list', 'clear', 'stats', 'pwa_view') or action in METRIC_ACTIONS:
                         result = await anyio.to_thread.run_sync(
                             lambda: activity(server.data_dir / server.character, action, device=server.phone_token,
                                              key=key, report=body.get('event'), locked=body.get('locked'),

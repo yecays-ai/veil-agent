@@ -8,7 +8,7 @@ const periods = { "7d": "近 7 天", "30d": "近 30 天", this_week: "本周", l
 const endpoint = "/api/mobile/activity";
 type Info = {
   settings: { enabled: Metric[]; paused: boolean; apps: boolean; care: boolean; from?: Partial<Record<Metric,string>> };
-  rule: { cancelled?: boolean; paused?: boolean; enabled: boolean; nights?: number; goal_minutes?: number; time?: string; streak?: number;
+  rule?: { cancelled?: boolean; paused?: boolean; enabled: boolean; nights?: number; goal_minutes?: number; time?: string; streak?: number;
     pending?: {waiting?:boolean}; review?: string; notified?:boolean; last?: {at:string; revised?:boolean}; acknowledged?: string };
 };
 type Values = { mean_seconds?:number; mean?:number; seconds?:number; count?:number; min?:number; max?:number; latest?:number|string; recorded_seconds?:number };
@@ -16,7 +16,7 @@ type Summary = Values & { last_sample?:{bpm:number;day:string;measured_at?:strin
 type Day = Values & { unverified?:boolean; awakenings?:number; night_awake?:number; longest_awake?:number; day:string; choices?:{start:string;end:string;seconds:number}[]; available_sources?:string[]; sources:string[]; complete:boolean; incomplete?:string; observed_at?:string; measured_at?:string; start?:string; end?:string;
   segments?:[string,string,string][]; stages?:Record<string,number>; nap_seconds?:number; sleep_hr?:Values; veil_seconds?:number; chat_seconds?:number;
   apps?:{name:string; opens:number; seconds?:number}[] };
-type Report = {sync:{attempted_at?:number;accepted_at?:number;last_complete?:string;error?:string}; current:Summary; previous:Summary; rows:Day[]; next_offset?:number};
+type Report = Info & {sync:{attempted_at?:number;accepted_at?:number;last_complete?:string;error?:string}; current:Summary; previous:Summary; rows:Day[]; next_offset?:number};
 const panel = "veil-card-strong rounded-[20px] p-4 space-y-3";
 const button = "rounded-full px-3 py-2.5 text-[13px] font-medium veil-press disabled:opacity-50";
 const field = { className: VEIL_INPUT + " min-w-0", style: VEIL_INPUT_STYLE };
@@ -54,14 +54,14 @@ export default function LifeMetrics({ revision }: { revision?: string }) {
   useEffect(() => {
     const load = () => {
       if (document.hidden) return;
-      void runLatest(version, async () => {
-        const data = await api<Info>(endpoint, {action:"metrics_info"});
-        const report = custom && !(from && to) ? undefined : await api<Report>(endpoint, {
-          action:"metrics_query", topic:metric, offset, limit:7,
-          ...(custom ? {date_from:from, date_to:to} : {period}),
-        });
-        return {data,report};
-      }, ({data,report}) => { setInfo(data); setResult(report); });
+      const query = custom && !(from && to) ? {action:"metrics_info"} : {
+        action:"metrics_query", topic:metric, offset, limit:7,
+        ...(custom ? {date_from:from, date_to:to} : {period}),
+      };
+      void runLatest(version, () => api<Report | Info>(endpoint,query), data => {
+        setInfo(data);
+        setResult("current" in data ? data : undefined);
+      });
     };
     load();
     document.addEventListener("visibilitychange",load);

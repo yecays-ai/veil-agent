@@ -47,6 +47,18 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertEqual(code, status, out)
         return json.loads(out)
 
+    def daily(self, metric, day, value, *, source='apple_health', complete=True):
+        unit = {'steps': 'count', 'heart': 'bpm'}[metric]
+        return dict(
+            metric=metric,
+            day=day,
+            value=value,
+            source=source,
+            unit=unit,
+            complete=complete,
+            observed_at=self.now.isoformat(),
+        )
+
     def test_month_replay_correction_and_late_day_agree_across_both_readers(self):
         values = (
             [348 if day not in (3, 9) else None for day in range(1, 17)]
@@ -174,17 +186,12 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertNotIn('opens', hidden['current']['app'])
         self.assertEqual(hidden['current']['app']['covered_days'], 0)
         self.assertNotIn('地图', str(self.admin('list')))
-        step = dict(
-            metric='steps',
-            source='watch',
-            observed_at=self.now.isoformat(),
-            day='2026-11-30',
-            unit='count',
-            value=2400,
-            complete=True,
-        )
+        step = self.daily('steps', '2026-11-30', 2400, source='watch')
         self.report(metrics=[step, dict(step, source='phone', value=2200)])
-        self.assertFalse(self.admin('metrics_query', topic='steps', period='30d')['current']['valid'])
+        report = self.admin('metrics_query', topic='steps', period='30d')
+        self.assertFalse(report['current']['valid'])
+        self.assertIsNone(report['sync']['last_complete'])
+        self.assertFalse(report['settings']['apps'])
         self.admin('metrics_settings', metric='steps', source='watch', day='2026-11-30')
         self.assertEqual(self.admin('metrics_query', topic='steps', period='30d')['current']['total'], 2400)
         self.admin('metrics_settings', paused=True)
@@ -272,15 +279,7 @@ class MetricsGatewayTests(unittest.TestCase):
         rule = self.admin('metrics_info')['rule']
         self.assertNotEqual(rule['pending']['ref'], first['ref'])
         self.assertNotIn('acknowledged', rule)
-        step = dict(
-            metric='steps',
-            source='phone',
-            observed_at=self.now.isoformat(),
-            day='2026-11-30',
-            unit='count',
-            value=2400,
-            complete=True,
-        )
+        step = self.daily('steps', '2026-11-30', 2400, source='phone')
         self.report(metrics=[step, dict(step, source='watch', value=2500), dict(step, day='2026-12-01')])
         self.admin('metrics_settings', metric='steps', source='watch', day='2026-11-30')
         result = self.admin('metrics_query', topic='steps')
@@ -301,15 +300,7 @@ class MetricsGatewayTests(unittest.TestCase):
             day='2026-11-02',
             value={'start': '2026-11-02T00:30:00-05:00', 'end': '2026-11-02T07:30:00-05:00', 'seconds': 7 * 3600},
         )
-        step = dict(
-            metric='steps',
-            day='2026-10-31',
-            value=5555,
-            unit='count',
-            source='watch',
-            observed_at=self.now.isoformat(),
-            complete=True,
-        )
+        step = self.daily('steps', '2026-10-31', 5555, source='watch')
         self.report(metrics=[sleep, second, step])
         summary = self.admin('metrics_query', topic='sleep', period='this_month', compare='steps')
         self.assertEqual(summary['current']['mean_bedtime'], '00:00')
@@ -410,15 +401,7 @@ class MetricsGatewayTests(unittest.TestCase):
         self.report(
             event='快照 步数 日结来源：band1；采集时间：2026年11月30日 10:00；步数日期：2026年11月29日 00:00；步数： 100'
         )
-        candidate = dict(
-            metric='steps',
-            day='2026-11-29',
-            unit='count',
-            source='phone',
-            observed_at=self.now.isoformat(),
-            complete=False,
-            value=20,
-        )
+        candidate = self.daily('steps', '2026-11-29', 20, source='phone', complete=False)
         self.report(metrics=[candidate])
         result = self.admin('metrics_query', topic='steps')
         self.assertEqual(result['current']['total'], 100)
@@ -578,18 +561,7 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertEqual(len(dates), 14)
 
         def close(days):
-            return [
-                dict(
-                    metric='steps',
-                    day=day,
-                    unit='count',
-                    value=2345,
-                    observed_at=self.now.isoformat(),
-                    source='apple_health',
-                    complete=True,
-                )
-                for day in days
-            ]
+            return [self.daily('steps', day, 2345) for day in days]
 
         self.report(metrics=close(dates[:3]))
         self.report(400, metrics=close(dates[3:6]) + [dict(close(dates[6:7])[0], value=-1)])
@@ -610,19 +582,7 @@ class MetricsGatewayTests(unittest.TestCase):
         gaps = self.report(sync=dict(metric='heart', source='apple_health'))['dates']
         self.assertEqual(len(gaps), 40)
         self.assertIn('2026-12-29', gaps)
-        self.report(
-            metrics=[
-                dict(
-                    metric='heart',
-                    source='apple_health',
-                    day=gaps[-1],
-                    unit='bpm',
-                    observed_at=self.now.isoformat(),
-                    complete=True,
-                    value=dict(min=52, max=121, count=817),
-                )
-            ]
-        )
+        self.report(metrics=[self.daily('heart', gaps[-1], dict(min=52, max=121, count=817))])
         detail = self.admin('snapshot', day='yesterday', topic='心率')['detail']
         self.assertIn('52–121 次/分', detail)
         self.assertNotIn('817', detail)
@@ -651,15 +611,7 @@ class MetricsGatewayTests(unittest.TestCase):
     def test_historical_pulse_does_not_use_upload_time_as_measurement(self):
         self.admin('metrics_settings', enabled=['heart'])
         stamp = (self.now - timedelta(days=2)).isoformat()
-        row = dict(
-            metric='heart',
-            day=stamp[:10],
-            unit='bpm',
-            source='band',
-            complete=True,
-            value=dict(latest=75, min=60, max=110),
-            observed_at=self.now.isoformat(),
-        )
+        row = self.daily('heart', stamp[:10], dict(latest=75, min=60, max=110), source='band')
         self.report(metrics=row)
         self.assertIsNone(self.admin('metrics_query', topic='heart')['current']['last_sample']['measured_at'])
         self.report(400, metrics=dict(row, value=dict(latest=75, measured_at=self.now.isoformat())))
@@ -785,8 +737,12 @@ class MetricsGatewayTests(unittest.TestCase):
         step = self.admin('metrics_query', topic='steps')
         self.assertEqual(step['rows'][0]['count'], 2100)
         self.assertEqual(step['current']['valid'], 0)
-        self.report(event='快照 睡眠\n2026年11月29日 23:00→2026年11月30日 06:00 Core')
-        with patch.object(phone_health, 'legacy_sleep', wraps=phone_health.legacy_sleep) as reads:
+        with patch.object(phone_health, 'text_sleep', wraps=phone_health.text_sleep) as reads:
+            self.report(
+                event='快照 睡眠\n2026年11月29日 23:00→2026年11月30日 06:00 Core\n睡眠心率样本\n2026年11月30日 03:30|65'
+            )
+            self.assertEqual(reads.call_count, 1)
+            reads.reset_mock()
             self.report(event='快照 位置天气 示例天气')
             self.admin('metrics_settings', apps=True)
             self.assertIn('25200', query_history(self.root, dict(topic='睡眠'))[0])
@@ -908,56 +864,52 @@ class CareFlowTests(unittest.TestCase):
         self.assertEqual(result['current']['end'], str(self.now.date() - timedelta(days=1)))
         self.assertEqual(life_care.info(self.root, self.now)['rule']['streak'], 14)
 
-    def test_pending_message_changes_version_before_release(self):
+    def queue_reminder(self):
+        import re
+
         from veil.chat.delivery import send_message
         from veil.life import life_care
 
         life_care.manage(self.root, dict(action='create', nights=1, goal_minutes=420, time='00:00'), self.now)
-        ts = self.now - timedelta(seconds=5)
-        self.upload([night(ts, 240)])
+        self.upload([night(self.now - timedelta(seconds=5), 240)])
         self.hub.input_coordinator.set_composing(True)
-        refs = []
 
         def compose(context, **kwargs):
-            import re
-
             self.chat.turn.autonomy = True
-            refs.append(re.search(r'care_ref=([a-f0-9]+)', context)[1])
-            self.assertEqual(
-                send_message(self.chat, dict(text='Four hours', care_ref=refs[0]), 'req', 'call')[1], '已暂缓'
-            )
+            self.ref = re.search(r'care_ref=([a-f0-9]+)', context)[1]
+            result = send_message(self.chat, dict(text='Four hours', care_ref=self.ref), 'request', 'call')
+            self.assertEqual(result[1], '已暂缓')
             return 'Queued'
 
         self.chat.send = compose
         self.controller.run()
-        self.upload([night(ts, 360, observed_at=self.now.isoformat())])
+
+    def release_obsolete_draft(self):
+        from veil.life import life_care
+
         self.hub.input_coordinator.set_composing(False)
         self.hub._flush_autonomy_messages()
         self.assertNotIn('Four hours', str(self.chat.store.read(self.chat.path)))
-        self.assertNotEqual(life_care.info(self.root, self.now)['rule']['pending']['ref'], refs[0])
+        return life_care.info(self.root, self.now)['rule']
+
+    def test_pending_message_changes_version_before_release(self):
+        self.queue_reminder()
+        self.upload([night(self.now - timedelta(seconds=5), 360, observed_at=self.now.isoformat())])
+        self.assertNotEqual(self.release_obsolete_draft()['pending']['ref'], self.ref)
 
     def test_repair_invalidates_queued_draft_but_keeps_agreement(self):
-        from veil.chat.delivery import send_message
-        from veil.life import life_care
         from veil.phone_activity import activity
 
-        life_care.manage(self.root, dict(action='create', goal_minutes=420, nights=1, time='00:00'), self.now)
-        self.upload([night(self.now, 240)])
-        ref = life_care.info(self.root, self.now)['rule']['pending']['ref']
-        self.hub.input_coordinator.set_composing(True)
-
-        def queue(*args, **kwargs):
-            self.chat.turn.autonomy = True
-            self.assertEqual(send_message(self.chat, dict(text='old draft', care_ref=ref), 'req', 'call')[1], '已暂缓')
-            return 'Queued'
-
-        self.chat.send = queue
-        self.controller.run()
+        self.queue_reminder()
         activity(self.root, 'pair', device='fixture')
-        self.hub.input_coordinator.set_composing(False)
-        self.hub._flush_autonomy_messages()
-        self.assertNotIn('old draft', str(self.chat.store.read(self.chat.path)))
-        self.assertNotEqual(life_care.info(self.root, self.now)['rule']['pending']['ref'], ref)
+        self.assertNotEqual(self.release_obsolete_draft()['pending']['ref'], self.ref)
+
+    def test_queued_reminder_rechecked_after_correction(self):
+        self.queue_reminder()
+        self.upload([night(self.now, 480)])
+        rule = self.release_obsolete_draft()
+        self.assertNotIn('pending', rule)
+        self.assertNotIn('last', rule)
 
     def test_owner_agreement_due_wake_receipt_and_no_duplicate(self):
         import re
@@ -1006,29 +958,6 @@ class CareFlowTests(unittest.TestCase):
         self.assertNotIn('commitment due', life_care.wake_hint(self.root, self.now))
         for file in (self.root / 'tools.jsonl', *self.root.glob('request-snapshots/**/*.json')):
             self.assertNotIn('"mean_seconds": 21600', file.read_text(encoding='utf8'))
-
-    def test_queued_reminder_rechecked_after_correction(self):
-        from veil.chat.delivery import send_message
-        from veil.life import life_care
-
-        life_care.manage(self.root, dict(action='create', nights=1, goal_minutes=420, time='00:00'), self.now)
-        self.upload([night(self.now - timedelta(seconds=2), 360)])
-        self.hub.input_coordinator.set_composing(True)
-
-        def compose(*args, **kwargs):
-            self.chat.turn.autonomy = True
-            ref = life_care.info(self.root, self.now)['rule']['pending']['ref']
-            result = send_message(self.chat, dict(text='Due tonight', care_ref=ref), 'request', 'call')
-            self.assertEqual(result[1], '已暂缓')
-            return 'Queued.'
-
-        self.chat.send = compose
-        self.controller.run()
-        self.upload([night(self.now, 480)])
-        self.hub.input_coordinator.set_composing(False)
-        self.hub._flush_autonomy_messages()
-        self.assertNotIn('Due tonight', str(self.chat.store.read(self.chat.path)))
-        self.assertNotIn('last', life_care.info(self.root, self.now)['rule'])
 
     def test_restart_after_chat_append_and_push_failure_cannot_redeliver(self):
         from veil.autonomy.autonomy import AutonomyController

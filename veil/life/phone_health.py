@@ -1,6 +1,5 @@
 """Normalize iPhone sleep stages before writing a snapshot or a daily measurement."""
 
-import math
 import re
 from collections import Counter
 from datetime import datetime, timedelta
@@ -30,22 +29,25 @@ def instant(value):
 
 
 def number(value, *, ceiling, allow_zero=True):
-    if (
-        type(value) not in (int, float)
-        or not 0 <= value <= ceiling
-        or not math.isfinite(value)
-        or not allow_zero
-        and not value
-    ):
+    if type(value) not in (int, float) or not 0 <= value <= ceiling or (not allow_zero and not value):
         raise ValueError('指标数值无效')
     return value
+
+
+def valid_source(value, *, allow_legacy=False):
+    return (
+        isinstance(value, str)
+        and (allow_legacy or value != 'legacy')
+        and re.fullmatch(r'[A-Za-z0-9_.-]{1,48}', value) is not None
+    )
 
 
 def sleep_totals(intervals, samples=(), *, wake_day=None):
     """In-bed spans cannot bridge a gap. Awake intervals can connect adjacent sleep stages."""
     groups = []
     right = None
-    for start, end, stage in sorted(intervals):
+    intervals = sorted(intervals)
+    for start, end, stage in intervals:
         if stage not in STAGES or start >= end or end - start > timedelta(hours=26):
             raise ValueError('睡眠阶段或起止时间无效')
         if stage == 'In Bed':
@@ -66,9 +68,15 @@ def sleep_totals(intervals, samples=(), *, wake_day=None):
             options.append(item)
     if not options:
         return {} if wake_day else {'incomplete': '未记录有效睡眠阶段'}
-    if len(options) > 1:
-        return {'incomplete': '多段睡眠，请确认主睡眠', 'choices': options}
-    return options[0]
+    result = options[0] if len(options) == 1 else dict(incomplete='多段睡眠，请确认主睡眠', choices=options)
+    if wake_day:
+        # The Shortcut reads adjacent dates. Discard their stages before storing any detail.
+        spans = [(instant(p['start']), instant(p['end'])) for p in options]
+        intervals = [
+            (a, b, k) for a, b, k in intervals if k != 'In Bed' and any(a < end and b > start for start, end in spans)
+        ]
+    result['segments'] = [[a.isoformat(), b.isoformat(), k] for a, b, k in intervals]
+    return result
 
 
 def _period_totals(edges, samples):
@@ -82,12 +90,11 @@ def _period_totals(edges, samples):
                 return {'incomplete': '睡眠阶段冲突'}
             label = labels.pop()
             seconds[label] += (at - previous).total_seconds()
-            if label != 'Awake':
-                asleep.append((previous, at))
-            elif waking and waking[-1][1] == previous:
-                waking[-1] = (waking[-1][0], at)
+            runs = waking if label == 'Awake' else asleep
+            if runs and runs[-1][1] == previous:
+                runs[-1] = (runs[-1][0], at)
             else:
-                waking.append((previous, at))
+                runs.append((previous, at))
         active[stage] += change
         if not active[stage]:
             del active[stage]
@@ -117,28 +124,28 @@ def _period_totals(edges, samples):
 def text_sleep(content, samples=(), *, wake_day=None):
     matches = SLEEP_LINE.findall(content)
     if content.count('→') != len(matches):
+        if wake_day:
+            raise ValueError('存在无法识别的睡眠阶段')
         return {'incomplete': '存在无法识别的睡眠阶段'}
     if not matches:
         return {}
     try:
-        intervals = sorted(
+        intervals = (
             (datetime.strptime(a, DATE).astimezone(), datetime.strptime(b, DATE).astimezone(), ALIASES.get(k, k))
             for a, b, k in matches
         )
-        info = sleep_totals(intervals, samples, wake_day=wake_day)
-        if not info:
-            return {}
-    except (ValueError, OverflowError, OSError):
+        return sleep_totals(intervals, samples, wake_day=wake_day)
+    except (ValueError, OverflowError, OSError) as exc:
+        if wake_day:
+            raise ValueError('睡眠阶段时间无效') from exc
         return {'incomplete': '睡眠阶段时间无效'}
-    info['segments'] = [[a.isoformat(), b.isoformat(), k] for a, b, k in intervals]
-    return info
 
 
-def legacy_sleep(content):
-    info = text_sleep(content)
+def legacy_sleep(content, samples=()):
+    info = text_sleep(content, samples)
     if 'end' not in info and 'choices' not in info:
         return None
-    if 'choices' not in info:
+    if not samples and 'choices' not in info:
         match = re.search(r'睡眠心率：(\d+(?:\.\d+)?)–(\d+(?:\.\d+)?) 次/分（(\d+) 个睡着时样本）', content)
         if match:
             info['sleep_hr'] = dict(min=float(match[1]), max=float(match[2]), count=int(match[3]))
@@ -149,7 +156,7 @@ def day_header(content):
     fields = content.split('；')
     source = next((v.partition('：')[2].strip() for v in fields if v.startswith('日结来源：')), '')
     stamp = next((v.partition('：')[2].strip() for v in fields if v.startswith('采集时间：')), '')
-    if not re.fullmatch('[A-Za-z0-9_.-]{1,48}', source) or source == 'legacy':
+    if not valid_source(source):
         raise ValueError('请填写已核对的日结来源')
     for pattern in (DATE, DATE + ':%S', '%Y/%m/%d %H:%M', '%Y-%m-%d %H:%M'):
         try:
@@ -162,10 +169,10 @@ def day_header(content):
     return source, observed, '；'.join(v for v in fields if not v.startswith(('日结来源：', '采集时间：')))
 
 
-def snapshot_measurements(label, content, at):
+def snapshot_measurements(label, content, at, sleep=None):
     observed = datetime.fromtimestamp(at).astimezone()
     if label == '睡眠':
-        if parsed := legacy_sleep(content):
+        if parsed := sleep or legacy_sleep(content):
             day, body = parsed
             if any(instant(seg[1]).timestamp() > at + 60 for seg in body['segments']):
                 raise ValueError('睡眠时间不能晚于采集时间')
@@ -176,25 +183,14 @@ def snapshot_measurements(label, content, at):
         source, observed, content = day_header(content)
         if observed.timestamp() > at + 60:
             raise ValueError('采集时间不能在未来')
-    for metric, day, body, measured in legacy_activity(content):
-        if measured.timestamp() > at + 60:
+
+    # Shortcut list variables expand as parallel lines of dates and values.
+    def measurement(stamp):
+        moment = datetime.strptime(stamp, DATE).astimezone()
+        if moment.timestamp() > at + 60:
             raise ValueError('测量时间不能在未来')
-        complete = False
-        if metric == 'steps':
-            grouped = body.pop('grouped')
-            if source != 'legacy':
-                # The rolling four-day search can include a fifth, partial calendar day.
-                complete = 1 <= (observed.date() - measured.date()).days <= 3
-                measured = observed
-            else:
-                body['unverified'] = True
-                if grouped:
-                    measured = observed
-        yield metric, day, source, measured, complete, body
+        return moment
 
-
-def legacy_activity(content):
-    """Shortcut list variables expand as parallel lines of dates and values."""
     dates = re.search(r'步数日期：\s*(.*?)；步数：\s*(.*?)(?:；心率时间：|$)', content)
     heart = re.search(rf'心率时间：\s*({STAMP})；心率：\s*(\d+(?:\.\d+)?)(?:\s*(?:次/分|bpm))?(?:；|$)', content)
     if dates and any(v.strip('； ') for v in dates.groups()):
@@ -205,22 +201,24 @@ def legacy_activity(content):
         for day, value in zip(days, counts):
             if not re.fullmatch(STAMP, day):
                 raise ValueError('步数日期应带年月日和时间')
-            observed = datetime.strptime(day, DATE).astimezone()
-            if observed.date() in seen:
+            measured = measurement(day)
+            if measured.date() in seen:
                 raise ValueError('每天只能有一个步数值，请先按天分组并核对来源')
-            seen.add(observed.date())
+            seen.add(measured.date())
             if not re.fullmatch(r'(?:\d+|\d{1,3}(?:,\d{3})+)\s*步?', value):
                 raise ValueError('步数需要非负整数')
             count = number(int(value.replace(',', '').removesuffix('步').strip()), ceiling=10000000)
-            yield 'steps', str(observed.date()), dict(count=count, grouped=len(days) > 1), observed
+            body = dict(count=count)
+            if source == 'legacy':
+                body['unverified'] = True
+            # Only the three full days inside a rolling four-day query are settled.
+            complete = source != 'legacy' and 1 <= (observed.date() - measured.date()).days <= 3
+            version = measured if source == 'legacy' and len(days) == 1 else observed
+            yield 'steps', str(measured.date()), source, version, complete, body
     if heart:
-        measured = datetime.strptime(heart[1], DATE).astimezone()
-        yield (
-            'heart',
-            str(measured.date()),
-            dict(latest=number(float(heart[2]), ceiling=1000, allow_zero=False), measured_at=measured.isoformat()),
-            measured,
-        )
+        measured = measurement(heart[1])
+        body = dict(latest=number(float(heart[2]), ceiling=1000, allow_zero=False), measured_at=measured.isoformat())
+        yield 'heart', str(measured.date()), source, measured, False, body
 
 
 def snapshot_lines(lines, event_names):
@@ -236,6 +234,7 @@ def snapshot_lines(lines, event_names):
             sections[-1].append(line)
     for section in sections:
         title, *rest = section
+        sleep = None
         if title.split()[:2] == ['快照', '睡眠']:
             marker = next((i for i, item in enumerate(rest) if item.startswith('睡眠心率样本')), None)
             if marker is not None:
@@ -252,7 +251,8 @@ def snapshot_lines(lines, event_names):
                             )
                         )
                 rest = rest[:marker]
-                hr = text_sleep('；'.join([title, *rest]), samples).get('sleep_hr')
+                sleep = legacy_sleep('；'.join([title, *rest]), samples)
+                hr = sleep[1].get('sleep_hr') if sleep else None
                 rest.append(
                     (
                         f'睡眠心率：{hr["min"]:g}–{hr["max"]:g} 次/分（{hr["count"]} 个睡着时样本）'
@@ -263,7 +263,7 @@ def snapshot_lines(lines, event_names):
         result = title + ' ' + '；'.join(rest)
         if '睡眠心率样本' in result or re.search(r'\d{1,2}:\d\d\s*\|', result):
             raise ValueError('样本必须单独列在睡眠心率样本之后')
-        yield result.strip()
+        yield result.strip(), sleep
 
 
 def select_period(body, start, end=None):
@@ -329,20 +329,7 @@ def structured_sleep(value, day, observed):
         if '→' not in value or '|' in value:
             raise ValueError('请传睡眠分期文本，不含原始心率样本')
         info = text_sleep(value, wake_day=day)
-        if not info or 'segments' not in info:
-            if not info:
-                return {}
-            raise ValueError(info['incomplete'])
-        if 'choices' not in info and 'end' not in info:
-            return {'incomplete': info['incomplete']}
-        periods = info.get('choices', [info])
-        info['segments'] = [
-            seg
-            for seg in info['segments']
-            if seg[2] != 'In Bed'
-            and any(instant(seg[0]) < instant(p['end']) and instant(seg[1]) > instant(p['start']) for p in periods)
-        ]
-        if any(instant(seg[1]) > observed for seg in info['segments']):
+        if any(instant(seg[1]) > observed for seg in info.get('segments', [])):
             raise ValueError('睡眠时间不能晚于采集时间')
         return info
     if not isinstance(value, dict) or not value.keys() <= {
@@ -378,7 +365,6 @@ def structured_sleep(value, day, observed):
         if 'incomplete' in info and 'choices' not in info:
             return info
         end = instant(info.get('choices', [info])[-1]['end'])
-        info['segments'] = [[a.isoformat(), b.isoformat(), stage] for a, b, stage in sorted(intervals)]
     else:
         if 'samples' in value:
             raise ValueError('心率样本需要睡眠阶段')
