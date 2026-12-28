@@ -112,59 +112,109 @@ def text_sleep(content, samples=()):
     matches = SLEEP_LINE.findall(content)
     if content.count('→') != len(matches):
         return {'incomplete': '存在无法识别的睡眠阶段'}
-    try:
-        intervals = [
-            (datetime.strptime(start, DATE), datetime.strptime(end, DATE), ALIASES.get(stage, stage))
-            for start, end, stage in matches
-        ]
-        return sleep_totals(intervals, samples) if matches else {}
-    except ValueError:
-        return {'incomplete': '睡眠阶段时间无效'}
-
-
-def legacy_sleep(content):
-    """Only adjacent stages belong to one sleep. In-bed spans must not join separate sleeps."""
-    matches = SLEEP_LINE.findall(content)
-    if not matches or len(matches) != content.count('→'):
-        return None
+    if not matches:
+        return {}
     try:
         intervals = sorted(
             (datetime.strptime(a, DATE).astimezone(), datetime.strptime(b, DATE).astimezone(), ALIASES.get(k, k))
             for a, b, k in matches
         )
-        info = sleep_totals(intervals)
-        if 'end' not in info and 'choices' not in info:
-            return None
+        info = sleep_totals(intervals, samples)
     except (ValueError, OverflowError, OSError):
+        return {'incomplete': '睡眠阶段时间无效'}
+    info['segments'] = [[a.isoformat(), b.isoformat(), k] for a, b, k in intervals]
+    return info
+
+
+def legacy_sleep(content):
+    info = text_sleep(content)
+    if 'end' not in info and 'choices' not in info:
         return None
-    day = info.get('choices', [info])[-1]['end'][:10]
     if 'choices' not in info:
         match = re.search(r'睡眠心率：(\d+(?:\.\d+)?)–(\d+(?:\.\d+)?) 次/分（(\d+) 个睡着时样本）', content)
         if match:
             info['sleep_hr'] = dict(min=float(match[1]), max=float(match[2]), count=int(match[3]))
-    info['segments'] = [[a.isoformat(), b.isoformat(), k] for a, b, k in intervals]
-    return day, info
+    return info.get('choices', [info])[-1]['end'][:10], info
+
+
+def day_header(content):
+    fields = content.split('；')
+    source = next((v.partition('：')[2].strip() for v in fields if v.startswith('日结来源：')), '')
+    stamp = next((v.partition('：')[2].strip() for v in fields if v.startswith('采集时间：')), '')
+    if not re.fullmatch('[A-Za-z0-9_.-]{1,48}', source) or source == 'legacy':
+        raise ValueError('请填写已核对的日结来源')
+    for pattern in (DATE, DATE + ':%S', '%Y/%m/%d %H:%M', '%Y-%m-%d %H:%M'):
+        try:
+            observed = datetime.strptime(stamp, pattern).astimezone()
+            break
+        except ValueError:
+            continue
+    else:
+        raise ValueError('采集时间需要包含年月日和时分')
+    return source, observed, '；'.join(v for v in fields if not v.startswith(('日结来源：', '采集时间：')))
+
+
+def snapshot_measurements(label, content, at):
+    observed = datetime.fromtimestamp(at).astimezone()
+    if label == '睡眠':
+        if parsed := legacy_sleep(content):
+            day, body = parsed
+            if any(instant(seg[1]).timestamp() > at + 60 for seg in body['segments']):
+                raise ValueError('睡眠时间不能晚于采集时间')
+            yield 'sleep', day, 'legacy', observed, 'choices' not in body, body
+        return
+    source = 'legacy'
+    if '日结来源：' in content:
+        source, observed, content = day_header(content)
+        if observed.timestamp() > at + 60:
+            raise ValueError('采集时间不能在未来')
+    for metric, day, body, measured in legacy_activity(content):
+        if measured.timestamp() > at + 60:
+            raise ValueError('测量时间不能在未来')
+        complete = False
+        if metric == 'steps':
+            grouped = body.pop('grouped')
+            if source != 'legacy':
+                # The rolling four-day search can include a fifth, partial calendar day.
+                complete = 1 <= (observed.date() - measured.date()).days <= 3
+                measured = observed
+            elif grouped or label != '步数':
+                body['unverified'] = True
+                if grouped:
+                    measured = observed
+            else:
+                complete = day < str(observed.date())
+        yield metric, day, source, measured, complete, body
 
 
 def legacy_activity(content):
-    """In the combined Shortcut the step day and the heart measurement may differ."""
-    steps = re.search(rf'步数日期：\s*({STAMP})；步数：\s*(\d+)(?:\s*步)?(?:；|$)', content)
+    """Shortcut list variables expand as parallel lines of dates and values."""
+    dates = re.search(r'步数日期：\s*(.*?)；步数：\s*(.*?)(?:；心率时间：|$)', content)
     heart = re.search(rf'心率时间：\s*({STAMP})；心率：\s*(\d+(?:\.\d+)?)(?:\s*(?:次/分|bpm))?(?:；|$)', content)
-    for kind, match in [('steps', steps), ('heart', heart)]:
-        if not match:
-            continue
-        try:
-            measured = datetime.strptime(match[1], DATE).astimezone()
-            if kind == 'steps':
-                body = {'count': number(int(match[2]), ceiling=10000000)}
-            else:
-                body = {
-                    'latest': number(float(match[2]), ceiling=1000, allow_zero=False),
-                    'measured_at': measured.isoformat(),
-                }
-            yield kind, str(measured.date()), body
-        except (ValueError, OSError, OverflowError):
-            continue
+    if dates and any(v.strip('； ') for v in dates.groups()):
+        days, counts = ([x.strip() for x in field.strip('；').split('；')] for field in dates.groups())
+        if len(days) != len(counts) or len(days) > 128:
+            raise ValueError('步数日期和数值需要一一对应，每批最多 128 天')
+        seen = set()
+        for day, value in zip(days, counts):
+            if not re.fullmatch(STAMP, day):
+                raise ValueError('步数日期应带年月日和时间')
+            observed = datetime.strptime(day, DATE).astimezone()
+            if observed.date() in seen:
+                raise ValueError('每天只能有一个步数值，请先按天分组并核对来源')
+            seen.add(observed.date())
+            if not re.fullmatch(r'(?:\d+|\d{1,3}(?:,\d{3})+)\s*步?', value):
+                raise ValueError('步数需要非负整数')
+            count = number(int(value.replace(',', '').removesuffix('步').strip()), ceiling=10000000)
+            yield 'steps', str(observed.date()), dict(count=count, grouped=len(days) > 1), observed
+    if heart:
+        measured = datetime.strptime(heart[1], DATE).astimezone()
+        yield (
+            'heart',
+            str(measured.date()),
+            dict(latest=number(float(heart[2]), ceiling=1000, allow_zero=False), measured_at=measured.isoformat()),
+            measured,
+        )
 
 
 def snapshot_lines(lines, event_names):
@@ -190,7 +240,10 @@ def snapshot_lines(lines, event_names):
                         if not match:
                             raise ValueError('睡眠心率样本格式错误')
                         samples.append(
-                            (datetime.strptime(match[1], DATE), number(float(match[2]), ceiling=1000, allow_zero=False))
+                            (
+                                datetime.strptime(match[1], DATE).astimezone(),
+                                number(float(match[2]), ceiling=1000, allow_zero=False),
+                            )
                         )
                 rest = rest[:marker]
                 hr = text_sleep('；'.join([title, *rest]), samples).get('sleep_hr')

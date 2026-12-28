@@ -204,6 +204,11 @@ class ToolTurn:
         if chat.turn is not self.turn:
             return
         if not self.autonomy or (chat.bg and self.run_id and not chat.bg.is_glance):
+            if self.autonomy and (offer := getattr(chat.bg, 'sleep_offer', None)):
+                from veil.life.life_care import confirm_trend
+                with suppress(OSError):
+                    confirm_trend(chat.store.root / chat.cfg.id, offer, model_messages)
+                chat.bg.sleep_offer = None
             chat.pending_approvals.confirm_delivery(model_messages)
             with suppress(UserError):
                 chat.user_notices.confirm_delivery(model_messages)

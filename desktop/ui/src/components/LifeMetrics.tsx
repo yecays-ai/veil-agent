@@ -9,15 +9,14 @@ const endpoint = "/api/mobile/activity";
 type Info = {
   settings: { enabled: Metric[]; paused: boolean; apps: boolean; care: boolean; sources: Partial<Record<Metric,Record<string,string>>>; from?: Partial<Record<Metric,string>> };
   rule: { cancelled?: boolean; paused?: boolean; enabled: boolean; nights?: number; goal_minutes?: number; time?: string; streak?: number;
-    pending?: {due:string}; review?: string; last?: {via:string; at:string; revised?:boolean}; acknowledged?: string };
-  last_sync?: number; last_error?: string;
+    pending?: {due:string;waiting?:boolean}; review?: string; notified?:boolean; last?: {via:string; at:string; revised?:boolean}; acknowledged?: string };
 };
 type Values = { mean_seconds?:number; mean?:number; seconds?:number; count?:number; min?:number; max?:number; latest?:number|string; recorded_seconds?:number };
-type Summary = Values & { awakening_nights?:number; mean_awakenings?:number; mean_awake_seconds?:number; start:string; end:string; valid:number; days:number; missing:string[]; missing_count:number; mean_bedtime?:string; goal_nights?:number; below?:number; sources:string[] };
-type Day = Values & { awakenings?:number; night_awake?:number; longest_awake?:number; day:string; choices?:{start:string;end:string;seconds:number}[]; available_sources?:string[]; sources:string[]; complete:boolean; incomplete?:string; observed_at?:string; measured_at?:string; start?:string; end?:string;
+type Summary = Values & { last_sample?:{bpm:number;measured_at:string}; awakening_nights?:number; mean_awakenings?:number; mean_awake_seconds?:number; start:string; end:string; valid:number; days:number; missing:string[]; missing_count:number; mean_bedtime?:string; goal_nights?:number; below?:number; sources:string[] };
+type Day = Values & { unverified?:boolean; awakenings?:number; night_awake?:number; longest_awake?:number; day:string; choices?:{start:string;end:string;seconds:number}[]; available_sources?:string[]; sources:string[]; complete:boolean; incomplete?:string; observed_at?:string; measured_at?:string; start?:string; end?:string;
   segments?:[string,string,string][]; stages?:Record<string,number>; nap_seconds?:number; sleep_hr?:Values; veil_seconds?:number; chat_seconds?:number;
   apps?:{name:string; opens:number; seconds?:number}[] };
-type Report = {current:Summary; previous:Summary; rows:Day[]; next_offset?:number};
+type Report = {sync:{attempted_at?:number;accepted_at?:number;last_complete?:string;error?:string}; current:Summary; previous:Summary; rows:Day[]; next_offset?:number};
 const panel = "veil-card-strong rounded-[20px] p-4 space-y-3";
 const button = "rounded-full px-3 py-2.5 text-[13px] font-medium veil-press disabled:opacity-50";
 const field = { className: VEIL_INPUT + " min-w-0", style: VEIL_INPUT_STYLE };
@@ -84,6 +83,7 @@ export default function LifeMetrics({ revision }: { revision?: string }) {
   const rule = info?.rule;
   const on = settings?.enabled.includes(metric);
   const current = result?.current;
+  const sync = result?.sync;
   const toggle = (key:string, title:string, checked:boolean, fields:Record<string,unknown>) =>
     <HairlineSwitch key={key} ariaLabel={title} checked={checked} disabled={busy} onChange={()=>change("metrics_settings",fields)} />;
   function remove(day?:string) {
@@ -113,14 +113,17 @@ export default function LifeMetrics({ revision }: { revision?: string }) {
       <p style={VEIL_MUTED}>{current.start} 至 {current.end} · {metric==="heart"?"心率范围":metric==="usage"?"已记录区间合计":"日均"+labels[metric]}</p>
       <p className="font-editorial text-[28px] leading-tight tabular-nums">{value(metric,current)}</p>
       <p>有效 {current.valid} / {current.days} {metric==="sleep"?"晚":"天"} · 缺测与未结算均不计入</p>
+      {current.last_sample && <p>最近测量 {short(current.last_sample.measured_at)} · {current.last_sample.bpm} 次/分</p>}
       {!!current.goal_nights && <p>有目标的 {current.goal_nights} 晚中，{current.below} 晚低于目标</p>}
       {metric==="sleep" && current.valid>0 && <p>{current.mean_awakenings==null?"暂无可核对的夜醒记录":
-        "平均每晚清醒 "+current.mean_awakenings+" 次，合计 "+duration(current.mean_awake_seconds)+" · "+current.awakening_nights+" 晚有分期"}</p>}
+        "平均每晚清醒 "+current.mean_awakenings+" 次，平均每晚清醒时长 "+duration(current.mean_awake_seconds)+" · "+current.awakening_nights+" 晚有分期"}</p>}
       {current.mean_bedtime && <p>平均入睡 {current.mean_bedtime}</p>}
       <div className="border-t border-hairline pt-2" style={VEIL_MUTED}>对照 {result.previous.start} 至 {result.previous.end}
         {result.previous.mean_awakenings!=null && <div>平均每晚清醒 {result.previous.mean_awakenings} 次 · {result.previous.awakening_nights} 晚有分期</div>}
         <div>{value(metric,result.previous)} · 有效 {result.previous.valid}/{result.previous.days}</div>
       </div>
+      {metric==="steps" && <p>当天数据只作进度。收到按天分组的历史总量后才纳入日均。</p>}
+      {metric==="heart" && <p>单次心率只作最近测量。完整日范围和均值需要当日汇总。</p>}
       {metric==="usage" && <p>只计算收到的完整区间，和系统屏幕时间可能有差异。</p>}
       {!!current.missing_count && <details><summary>缺失或未结算 {current.missing_count} 天</summary>
         <p className="break-words">{current.missing.join("、")}{current.missing_count>31?"…请缩小日期范围查看":""}</p>
@@ -135,8 +138,12 @@ export default function LifeMetrics({ revision }: { revision?: string }) {
       <p style={VEIL_MUTED}>按日保存在这台电脑。角色主动查询时会把所需结果交给当前模型。关闭后保留已有历史。</p>
       {metric==="usage" && <div className="flex items-center justify-between">保存各 App 明细{toggle("apps","保存各 App 明细",settings.apps,{apps:!settings.apps})}</div>}
       <div className="flex items-center justify-between">暂停手机采集{toggle("paused","暂停手机采集",settings.paused,{paused:!settings.paused})}</div>
-      <p>{info?.last_sync ? "指标同步于 "+short(new Date(info.last_sync*1000).toISOString()):"还没收到长期指标"}</p>
-      {info?.last_error && <p role="alert">{info.last_error}</p>}
+      {sync && <div style={VEIL_MUTED}>
+        {sync.attempted_at && <p>上次尝试 {short(new Date(sync.attempted_at*1000).toISOString())}</p>}
+        <p>{sync.accepted_at ? "上次收到有效"+labels[metric]+"记录 "+short(new Date(sync.accepted_at*1000).toISOString()) : "暂无有效同步时间"}</p>
+        <p>{sync.last_complete ? "最近完整日期 "+sync.last_complete : "暂无完整日值"}</p>
+        {sync.error && <p role="alert">{sync.error}</p>}
+      </div>}
       {!!settings.from?.[metric] && <p>从 {settings.from[metric]} 起接收。<button className="underline" disabled={busy} onClick={()=>change("metrics_restore",{metric})}>允许补录更早日期</button></p>}
     </section>}
     {metric==="sleep" && settings && rule && <section className={panel}>
@@ -158,9 +165,11 @@ export default function LifeMetrics({ revision }: { revision?: string }) {
         <label className="block">最早提醒时间<input required type="time" {...field} name="time" defaultValue={rule.time||"09:00"}/></label>
         <button disabled={busy || !rule.enabled} style={VEIL_ACCENT_STYLE} className={button}>保存睡眠约定</button>
       </form>
-      {rule.nights && <p>连续未达标 {rule.streak} / {rule.nights} 晚 · {!rule.enabled || rule.paused?"约定已暂停":rule.pending?"待提醒":rule.acknowledged?"本次已确认":"约定生效中"}</p>}
+      {rule.nights && <p>连续未达标 {rule.streak} 晚 · 满 {rule.nights} 晚提醒 · {!rule.enabled || rule.paused?"约定已暂停":rule.pending?"待提醒":rule.acknowledged?"本次已确认":"约定生效中"}</p>}
       {rule.last && <p>{short(rule.last.at)} · {rule.last.via==="chat"?"已写入聊天":"已发系统提醒"}{rule.last.revised && " · 提醒后的数据已有修订"}</p>}
-      {rule.review && <p>约好在 {short(rule.review)} 复查</p>}
+      {rule.review && <p>{rule.notified
+        ? rule.pending ? "新数据已到，等角色复查" : "已提醒，等待新睡眠数据后复查"
+        : "约好在 "+short(rule.review)+" 复查"}</p>}
       {rule.cancelled && <p>已停止提醒</p>}
       {(rule.nights || rule.review) && <div className="flex flex-wrap gap-2">
         {([["completed","知道了"],[rule.paused?"active":"paused",rule.paused?"恢复约定":"暂停约定"],["cancelled","停止提醒"]]).map(([status,title])=>
@@ -178,12 +187,13 @@ export default function LifeMetrics({ revision }: { revision?: string }) {
     {!!result?.rows.length && <section className={panel}>
       <h2 className="font-semibold">每天的记录</h2>
       {result.rows.map(r=><details key={r.day} className="border-t border-hairline py-2">
-        <summary>{r.day}　{r.incomplete || value(metric,r)}{!r.complete && " · 未结算"}</summary>
+        <summary>{r.day}　{r.incomplete || value(metric,r)}{r.unverified ? " · 待核对，不计入统计" : !r.complete && " · 未结算"}</summary>
         <div className="space-y-2 pt-2 break-words">
           <p>{r.sources.join("、")}{r.observed_at && " · 采集于 "+short(r.observed_at)}</p>
+          {r.unverified && <p>快捷指令可能只取了单次样本，或把多个来源相加。请核对来源和全天总数。</p>}
           {r.measured_at && <p>最近测量 {short(r.measured_at)}，不代表全天平均。</p>}
-          {r.choices?.map(c=><button type="button" key={c.start} className={button+" block text-left"} style={VEIL_PANEL_STYLE}
-            disabled={busy} onClick={()=>change("metrics_main",{day:r.day,source:r.sources[0],observed_at:r.observed_at,start:c.start},"已确认主睡眠，统计已更新")}>
+          {r.choices?.map(c=><button type="button" key={c.start+c.end} className={button+" block text-left"} style={VEIL_PANEL_STYLE}
+            disabled={busy} onClick={()=>change("metrics_main",{day:r.day,source:r.sources[0],observed_at:r.observed_at,start:c.start,end:c.end},"已确认主睡眠，统计已更新")}>
             {short(c.start)} – {short(c.end)} · {duration(c.seconds)}　设为主睡眠
           </button>)}
           {r.start && r.end && <p>{short(r.start)} 至 {short(r.end)} · 按醒来日</p>}
@@ -228,7 +238,7 @@ export function MetricsGuide() {
   const [copied,setCopied]=useState("");
   const {run,error}=useAsyncTask();
   const examples = {
-    "查补录日期":{sync:{metric:"steps",source:"apple_health",date_from:"2026-11-01",date_to:"2026-11-30"}},
+    "自动查缺口":{sync:{metric:"steps",source:"apple_health"}},
     "步数":{metrics:[{metric:"steps",day:"2026-11-29",source:"apple_health",observed_at:"2026-11-30T08:10:00+08:00",complete:true,value:5830,unit:"count"}]},
     "睡眠":{metrics:[{metric:"sleep",day:"2026-11-29",source:"apple_health",observed_at:"2026-11-29T09:45:00+08:00",complete:true,unit:"s",value:{start:"2026-11-28T23:05:00+08:00",end:"2026-11-29T06:33:00+08:00",seconds:24840}}]},
     "心率":{metrics:[{metric:"heart",day:"2026-11-29",source:"apple_health",observed_at:"2026-11-30T08:10:00+08:00",complete:true,unit:"bpm",value:{min:58,max:112}}]},
@@ -236,12 +246,17 @@ export function MetricsGuide() {
   return <details className="space-y-2">
     <summary>用快捷指令长期采集与补录</summary>
     <ol className="list-decimal pl-5 space-y-2">
-      <li>保留原指令，复制一份。先在「统计」开启想保存的指标。沿用上报地址、POST 和 X-Token，使用 JSON 字典替代原 event 文本。</li>
-      <li>选择起止日期，先发「查补录日期」。把 metric 换成 sleep、steps 或 heart。取返回的 dates，逐日重复。补录建议先选最近 30 天，日常从上次确认日期往前 2 天查到今天，没收到确认不向前移。</li>
-      <li>添加「查找健康样本」，按类型和日期过滤。步数与心率取同一可信来源的日汇总，不把手表和手机相加。睡眠从前一天开始查，按醒来日归档。选主睡眠，扣除清醒时间，时长用秒。无法确认时 complete 设为否。</li>
-      <li>参考下方样例，把日期、时间和数值换成变量。用带时区的 ISO 8601 采集时间。一天一批，查看 items 中的结果。added、updated、duplicate 表示已接收，旧版或未结算请重新核对。</li>
+      <li>保留原指令，复制一份。先在「统计」开启相应指标。副本沿用原上报地址、POST 和 X-Token。</li>
+      <li>在「查心率步数」副本中，步数选最近 4 天、按天分组，关掉限制和填写缺失项。选定单一来源，与该来源的昨天和前天总数核对。心率取同一来源最新 1 项，保留测量时间。</li>
+      <li>核对一致后，在原文本末尾另起两行。使用华为运动健康时可直接用 huawei，其他来源换成对应代号。插入一个「当前日期」变量，含年月日和时分。</li>
+    </ol>
+    <pre className="whitespace-pre-wrap">{"日结来源：huawei\n采集时间：[当前日期]"}</pre>
+    <ol start={4} className="list-decimal pl-5 space-y-2">
+      <li>每天起床后和傍晚各设一次「指定时间 → 立即运行」，运行睡眠和心率步数副本。每次重读前 3 个完整自然日，今天、窗口边缘的不足一天和最新心率只展示。未核对来源请保留原文本，步数不会计入均值。</li>
+      <li>长时间离网或需要全天心率时，新建补录指令，按「自动查缺口」示例发送 JSON，来源代号保持一致。metric 选 sleep、steps 或 heart。取回 dates 逐项重复，查该日零点至下一日零点的样本。心率取最小、最大值。睡眠从前一天查起，按醒来日归档。</li>
+      <li>按下方样例逐天发送 metrics，日期和数值换成变量，采集时间用带时区的 ISO 8601。若补录上个月，在 sync 中加 date_from 和 date_to（年-月-日）。失败后下次重新查缺口，删除过的日期会跳过。</li>
       <li>有睡眠阶段时，value 也可用 stages 列表，每段含 start、end、stage（Core、Deep、REM、Asleep、Awake 或 In Bed），samples 列表每条含 at 和 bpm。分开的睡眠段请在足迹里选主睡眠。小睡已包含在阶段里时，不要再填 nap_seconds。</li>
-      <li>用「个人自动化」在起床后和白天运行。锁屏、离网时可能失败，解锁联网后再运行补录。需要回退时停用新自动化，原来的指令仍可用。</li>
+      <li>锁屏或离网失败后，由下一次联网且可读取健康的自动化重试。需要回退时停用副本的自动化，原指令仍可用。</li>
     </ol>
     <p>示例均为虚构，仅供替换字段。</p>
     {Object.entries(examples).map(([k,v])=><button type="button" key={k} className={button+" mr-1"} style={VEIL_PANEL_STYLE}

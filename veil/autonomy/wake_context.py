@@ -308,7 +308,7 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
                                 cfg=controller.chat.cfg, checks=life.daily_checks(life_rows))
         life_text = life_text + '\n' if life_text else ''
         from veil.life.life_care import wake_hint
-        if hint := wake_hint(life.path.parent, stamp):
+        if hint := wake_hint(life.path.parent, stamp, controller.chat.bg):
             life_text = hint + '\n' + life_text
     except (OSError, ValueError, AttributeError):
         pass

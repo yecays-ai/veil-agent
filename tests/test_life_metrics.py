@@ -324,7 +324,10 @@ class MetricsGatewayTests(unittest.TestCase):
         self.report(
             event='快照 心率步数\n步数日期：2026年11月29日 23:59\n步数： 5192\n心率时间：2026年11月30日 07:20\n心率： 68'
         )
-        self.assertEqual(self.admin('metrics_query', topic='steps')['current']['total'], 5192)
+        # The original combined Shortcut requests one sample, even if that sample is from yesterday.
+        snapshot = self.admin('metrics_query', topic='steps')
+        self.assertEqual(snapshot['rows'][0]['count'], 5192)
+        self.assertEqual(snapshot['current']['valid'], 0)
         heart = self.admin('metrics_query', topic='heart')
         self.assertEqual(heart['rows'][0]['latest'], 68)
         self.assertFalse(heart['current']['valid'])
@@ -400,6 +403,151 @@ class MetricsGatewayTests(unittest.TestCase):
             self.admin('metrics_query', topic='steps', date_from=older, date_to=older)['current']['total'], 150
         )
 
+    def test_split_sleep_is_one_decision_and_later_revision_is_visible(self):
+        self.admin('metrics_settings', enabled=['sleep'])
+        self.now = self.now.replace(hour=14)
+        main = '快照 睡眠\n2026年11月29日 23:00→2026年11月30日 06:00 Core'
+        self.report(event=main)
+        self.now += timedelta(minutes=5)
+        self.report(event='快照 睡眠\n2026年11月30日 12:00→2026年11月30日 13:00 Deep')
+        report = self.admin('metrics_query', topic='sleep')
+        self.assertEqual(report['current']['valid'], 0)
+        row = report['rows'][0]
+        self.assertEqual([v['seconds'] for v in row['choices']], [25200, 3600])
+        self.admin('metrics_main', day=row['day'], start=row['choices'][0]['start'], observed_at=row['observed_at'])
+        self.now += timedelta(minutes=5)
+        self.report(event=main.replace('06:00', '07:00'))
+        row = self.admin('metrics_query', topic='sleep')['rows'][0]
+        self.assertEqual(len(row['choices']), 2)
+        revised = row['choices'][1]
+        self.admin(
+            'metrics_main', day=row['day'], start=revised['start'], end=revised['end'], observed_at=row['observed_at']
+        )
+        detail = self.admin('metrics_query', topic='sleep', date_from=row['day'], date_to=row['day'])
+        self.assertEqual(detail['current']['mean_seconds'], 8 * 3600)
+        self.assertEqual(detail['rows'][0]['nap_seconds'], 3600)
+        self.assertEqual(len(detail['rows'][0]['segments']), 1)
+        self.assertNotIn('快照 已记录睡眠', query_history(self.root, dict(topic='睡眠'))[0])
+
+    def test_shortcut_day_groups_require_a_checked_source_and_complete_calendar_days(self):
+        self.admin('metrics_settings', enabled=['steps', 'heart'])
+        title = '快照 心率步数\n'
+        values = (
+            '步数日期：2026年11月30日 00:00\n2026年11月29日 00:00\n2026年11月28日 00:00\n'
+            '2026年11月27日 00:00\n2026年11月26日 00:00\n步数： 23\n2,100\n1200\n900\n56\n'
+            '心率时间：2026年11月30日 10:20\n心率： 76'
+        )
+        self.report(event=title + values)
+        self.assertEqual(self.admin('metrics_query', topic='steps')['current']['valid'], 0)
+        source = '日结来源：watch\n采集时间：2026年11月30日 11:50\n'
+        event = title + values + '\n' + source.rstrip()
+        self.report(event=event)
+        self.assertTrue(all(r['status'] == 'duplicate' for r in self.report(event=event)['items']))
+        result = self.admin('metrics_query', topic='steps')
+        self.assertEqual((result['current']['valid'], result['current']['total']), (3, 4200))
+        self.assertEqual(result['sync']['last_complete'], '2026-11-29')
+        answer = json.loads(query_history(self.root, dict(view='summary', topic='heart'))[0].splitlines()[2])
+        self.assertEqual(answer['current']['last_sample']['bpm'], 76)
+        self.assertIn('10:20', answer['current']['last_sample']['measured_at'])
+        self.assertEqual(answer['current']['valid'], 0)
+        self.report(400, event=event.replace('1200\n', ''))
+        self.report(event=event.replace('11:50', '11:30').replace('1200', '20'))
+        result = self.admin('metrics_query', topic='steps')
+        self.assertEqual(result['current']['total'], 4200)
+        self.assertTrue(result['sync']['error'])
+
+    def test_day_close_recovers_offline_days_and_keeps_failed_progress(self):
+        self.admin('metrics_settings', enabled=['steps', 'heart'])
+        for _ in range(14):
+            stamp = self.now.strftime('%Y年%m月%d日 %H:%M')
+            self.report(event=f'快照 心率步数\n步数日期：{stamp}\n步数： 300\n心率时间：{stamp}\n心率： 74')
+            self.now += timedelta(days=1)
+        self.assertEqual(self.admin('metrics_query', topic='steps', period='30d')['current']['valid'], 0)
+        request = dict(metric='steps', source='apple_health')
+        dates = self.report(sync=request)['dates']
+        self.assertEqual(len(dates), 14)
+
+        def close(days):
+            return [
+                dict(
+                    metric='steps',
+                    day=day,
+                    unit='count',
+                    value=2345,
+                    observed_at=self.now.isoformat(),
+                    source='apple_health',
+                    complete=True,
+                )
+                for day in days
+            ]
+
+        self.report(metrics=close(dates[:3]))
+        self.report(400, metrics=close(dates[3:6]) + [dict(close(dates[6:7])[0], value=-1)])
+        self.assertIn(dates[3], self.report(sync=request)['dates'])
+        self.now += timedelta(days=2)
+        self.report(metrics=close(self.report(sync=request)['dates']))
+        result = self.admin('metrics_query', topic='steps', period='30d')
+        self.assertEqual(result['current']['valid'], 16)
+        self.assertEqual(result['current']['mean'], 2345)
+        stamp = self.admin('metrics_info')['last_sync']
+        self.report(400, metrics=[dict(close(dates[:1])[0], value=-1)])
+        self.now += timedelta(hours=1)
+        self.report(metrics=[dict(close(dates[:1])[0], observed_at=(self.now - timedelta(days=3)).isoformat())])
+        info = self.admin('metrics_info')
+        self.assertEqual(info['last_sync'], stamp)
+        self.assertTrue(info['last_error'])
+
+    def test_failed_delete_keeps_both_views_consistent(self):
+        from veil.phone_activity import maintain
+
+        self.admin('metrics_settings', enabled=['sleep'])
+        self.report(event='快照 睡眠\n2026年11月29日 23:00→2026年11月30日 06:00 Core')
+        request = dict(action='metrics_delete', metric='sleep', day='2026-11-30')
+        with patch('veil.phone_activity.atomic_write_bytes', side_effect=OSError('simulated failure')):
+            self.assertEqual(self.client.request(self.port, '/api/mobile/activity', request)[0], 500)
+        self.assertEqual(self.client.request(self.port, '/api/mobile/activity', dict(request, day=None))[0], 400)
+        maintain(self.root)
+        self.assertEqual(self.admin('metrics_query', topic='sleep')['current']['valid'], 1)
+        self.assertIn('25200', query_history(self.root, dict(topic='睡眠', day='today'))[0])
+        self.admin(**request)
+        maintain(self.root)
+        self.assertNotIn('25200', query_history(self.root, dict(topic='睡眠', day='today'))[0])
+
+    def test_pause_and_partial_delete_do_not_join_or_block_other_metrics(self):
+        self.admin('metrics_settings', enabled=['steps', 'heart', 'usage'], apps=True)
+        self.report(event='打开 阅读')
+        self.now += timedelta(minutes=5)
+        self.admin('metrics_settings', paused=True)
+        self.now += timedelta(hours=3)
+        self.admin('metrics_settings', paused=False)
+        self.now += timedelta(minutes=5)
+        self.report(event='离开 阅读')
+        self.assertLessEqual((self.admin('stats')['stats']['apps'][0]['seconds'] or 0), 600)
+        self.admin('metrics_delete', metric='heart')
+        self.report(
+            event='快照 心率步数\n步数日期：2026年11月30日 12:30\n步数： 1234\n心率时间：2026年11月30日 12:25\n心率： 78'
+        )
+        self.assertEqual(self.admin('metrics_query', topic='steps')['rows'][0]['count'], 1234)
+        detail = self.admin('snapshot', day='today', topic='心率步数')['detail']
+        self.assertIn('1234', detail)
+        self.assertNotIn('78', detail)
+        self.assertFalse(self.admin('metrics_query', topic='heart')['rows'])
+
+    def test_old_step_sample_cannot_replace_newer_and_no_reparsing(self):
+        from veil.life import phone_health
+
+        self.admin('metrics_settings', enabled=['steps', 'sleep'])
+        self.report(event='快照 步数 步数日期：2026年11月29日 23:45；步数： 2100')
+        self.now += timedelta(minutes=10)
+        self.report(event='快照 步数 步数日期：2026年11月29日 16:00；步数： 200')
+        self.assertEqual(self.admin('metrics_query', topic='steps')['current']['total'], 2100)
+        self.report(event='快照 睡眠\n2026年11月29日 23:00→2026年11月30日 06:00 Core')
+        with patch.object(phone_health, 'legacy_sleep', wraps=phone_health.legacy_sleep) as reads:
+            self.report(event='快照 位置天气 示例天气')
+            self.admin('metrics_settings', apps=True)
+            self.assertIn('25200', query_history(self.root, dict(topic='睡眠'))[0])
+            self.assertEqual(reads.call_count, 0)
+
     def test_more_awakenings_are_visible_even_when_sleep_time_is_unchanged(self):
         from veil.life import life_care
 
@@ -421,7 +569,7 @@ class MetricsGatewayTests(unittest.TestCase):
             rows.append(night(at, 0, value=dict(stages=intervals)))
         self.report(metrics=rows)
         self.assertIn('more recorded awakenings', life_care.wake_hint(self.root, self.now))
-        self.assertEqual(life_care.wake_hint(self.root, self.now), '')
+        self.assertIn('more recorded awakenings', life_care.wake_hint(self.root, self.now))
         self.report(metrics=[night(self.now, 420)])
         current = self.admin('metrics_query', topic='sleep')['current']
         self.assertEqual((current['valid'], current['awakening_nights'], current['mean_awakenings']), (7, 6, 1))
@@ -464,6 +612,65 @@ class CareFlowTests(unittest.TestCase):
         from veil.phone_activity import activity
 
         return activity(self.root, 'report', device='fixture', key=self.key, body={'metrics': rows})
+
+    def test_hint_is_confirmed_only_after_visible_success_and_handles_further_decline(self):
+        from tests.chat_fixture import _text_message
+        from veil.autonomy.autonomy import AutonomyController
+        from veil.core.agent_types import RequestNotSent
+
+        self.upload([night(self.now - timedelta(days=i), 360 if i < 7 else 420) for i in range(14)])
+        self.assertIn('Sleep trend:', self.controller._context())
+        self.chat.model.side_effect = RequestNotSent('synthetic outage')
+        self.controller.run()
+        self.hub.autonomy = self.controller = AutonomyController(self.chat, self.hub)
+        self.chat.model.side_effect = None
+        self.chat.model.return_value = (_text_message('Quiet.'), 10, 2, 0)
+        self.controller.run()
+        self.assertIn('Sleep trend:', str(self.chat.model.call_args.args[0]))
+        self.assertNotIn('Sleep trend:', self.controller._context())
+        self.upload([night(self.now - timedelta(days=i), 240, observed_at=self.now.isoformat()) for i in range(1, 7)])
+        self.assertIn('Sleep trend:', self.controller._context())
+
+    def test_yesterday_is_the_same_anchor_for_wake_rule_and_tool(self):
+        from veil.life import life_care
+        from veil.phone_activity import query_history
+
+        life_care.manage(self.root, dict(action='create', nights=3, goal_minutes=450), self.now - timedelta(days=16))
+        self.upload([night(self.now - timedelta(days=i), 180 if i == 7 else 420) for i in range(1, 15)])
+        result = json.loads(
+            query_history(self.root, dict(view='summary', topic='睡眠', period='7d'))[0].splitlines()[2]
+        )
+        self.assertLess(result['current']['mean_seconds'], result['previous']['mean_seconds'])
+        self.assertEqual(result['current']['end'], str(self.now.date() - timedelta(days=1)))
+        self.assertEqual(life_care.info(self.root, self.now)['rule']['streak'], 14)
+
+    def test_pending_message_changes_version_before_release(self):
+        from veil.chat.delivery import send_message
+        from veil.life import life_care
+
+        life_care.manage(self.root, dict(action='create', nights=1, goal_minutes=420, time='00:00'), self.now)
+        ts = self.now - timedelta(seconds=5)
+        self.upload([night(ts, 240)])
+        self.hub.input_coordinator.set_composing(True)
+        refs = []
+
+        def compose(context, **kwargs):
+            import re
+
+            self.chat.turn.autonomy = True
+            refs.append(re.search(r'care_ref=([a-f0-9]+)', context)[1])
+            self.assertEqual(
+                send_message(self.chat, dict(text='Four hours', care_ref=refs[0]), 'req', 'call')[1], '已暂缓'
+            )
+            return 'Queued'
+
+        self.chat.send = compose
+        self.controller.run()
+        self.upload([night(ts, 360, observed_at=self.now.isoformat())])
+        self.hub.input_coordinator.set_composing(False)
+        self.hub._flush_autonomy_messages()
+        self.assertNotIn('Four hours', str(self.chat.store.read(self.chat.path)))
+        self.assertNotEqual(life_care.info(self.root, self.now)['rule']['pending']['ref'], refs[0])
 
     def test_owner_agreement_due_wake_receipt_and_no_duplicate(self):
         import re
@@ -611,6 +818,14 @@ class CareFlowTests(unittest.TestCase):
             self.hub._care_checked = None
             life_care.poll(self.hub)
             push.assert_called_once()
-        self.assertEqual(life_care.info(self.root, self.now)['rule']['last']['via'], 'system')
+        rule = life_care.info(self.root, self.now)['rule']
+        self.assertEqual(rule['last']['via'], 'system')
+        self.assertIn('review', rule)
+        self.assertNotIn('care_ref=', self.controller._context())
+        self.upload([night(self.now, 450)])
+        from veil.autonomy.autonomy import AutonomyController
+
+        self.hub.autonomy = self.controller = AutonomyController(self.chat, self.hub)
+        self.assertIn('care_ref=', self.controller._context())
         self.assertEqual(len([x for x in self.hub.events if '约定复查' in x.get('text', '')]), 1)
         self.chat.model.assert_not_called()
