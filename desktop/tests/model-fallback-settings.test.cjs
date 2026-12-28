@@ -54,6 +54,7 @@ function fixture(name, api, props = {}, globals = {}) {
       }
     },
   };
+  hooks.useLayoutEffect = hooks.useEffect;
   const jsx = (type, props) =>
     typeof type === "function" ? type(props || {}) : { type, props: props || {} };
   const liveModule = { exports: {} };
