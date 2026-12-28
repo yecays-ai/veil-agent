@@ -42,13 +42,30 @@ def number(value, *, ceiling, allow_zero=True):
 
 
 def sleep_totals(intervals, samples=()):
-    """In-bed spans overlap stages. Count each second once, preferring specific stages."""
-    edges = []
-    for start, end, stage in intervals:
+    """In-bed spans cannot bridge a gap. Awake intervals can connect adjacent sleep stages."""
+    groups = []
+    right = None
+    for start, end, stage in sorted(intervals):
         if stage not in STAGES or start >= end or end - start > timedelta(hours=26):
             raise ValueError('睡眠阶段或起止时间无效')
-        if stage != 'In Bed':
-            edges.extend(((start, stage, 1), (end, stage, -1)))
+        if stage == 'In Bed':
+            continue
+        if right is None or start > right:
+            groups.append([])
+        groups[-1].extend(((start, stage, 1), (end, stage, -1)))
+        right = max(end, right) if right else end
+    options = [_period_totals(group, samples) for group in groups if any(k != 'Awake' for _, k, _ in group)]
+    if not options:
+        return {'incomplete': '未记录有效睡眠阶段'}
+    for item in options:
+        if 'incomplete' in item:
+            return item
+    if len(options) > 1:
+        return {'incomplete': '多段睡眠，请确认主睡眠', 'choices': options}
+    return options[0]
+
+
+def _period_totals(edges, samples):
     active, seconds = Counter(), Counter()
     previous = None
     asleep, waking = [], []
@@ -115,28 +132,16 @@ def legacy_sleep(content):
             (datetime.strptime(a, DATE).astimezone(), datetime.strptime(b, DATE).astimezone(), ALIASES.get(k, k))
             for a, b, k in matches
         )
-        groups = []
-        right = None
-        for start, end, stage in intervals:
-            if stage == 'In Bed':
-                continue
-            if right is None or start > right:
-                groups.append([])
-            groups[-1].append((start, end, stage))
-            right = max(end, right) if right else end
-        options = [sleep_totals(group) for group in groups if any(r[2] != 'Awake' for r in group)]
-        if not options or any('incomplete' in item for item in options):
+        info = sleep_totals(intervals)
+        if 'end' not in info and 'choices' not in info:
             return None
     except (ValueError, OverflowError, OSError):
         return None
-    day = options[-1]['end'][:10]
-    if len(options) == 1:
-        info = options[0]
+    day = info.get('choices', [info])[-1]['end'][:10]
+    if 'choices' not in info:
         match = re.search(r'睡眠心率：(\d+(?:\.\d+)?)–(\d+(?:\.\d+)?) 次/分（(\d+) 个睡着时样本）', content)
         if match:
             info['sleep_hr'] = dict(min=float(match[1]), max=float(match[2]), count=int(match[3]))
-    else:
-        info = dict(incomplete='多段睡眠，请确认主睡眠', choices=options)
     info['segments'] = [[a.isoformat(), b.isoformat(), k] for a, b, k in intervals]
     return day, info
 
@@ -233,9 +238,9 @@ def structured_sleep(value, day, observed):
                 raise ValueError('心率样本格式错误')
             readings.append((instant(item.get('at')), number(item.get('bpm'), ceiling=1000, allow_zero=False)))
         info = sleep_totals(intervals, readings)
-        if 'incomplete' in info:
+        if 'incomplete' in info and 'choices' not in info:
             return info
-        end = instant(info['end'])
+        end = instant(info.get('choices', [info])[-1]['end'])
         info['segments'] = [[a.isoformat(), b.isoformat(), stage] for a, b, stage in sorted(intervals)]
     else:
         if 'samples' in value:

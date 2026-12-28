@@ -131,7 +131,7 @@ export default function LifeMetrics({ revision }: { revision?: string }) {
         <span className="font-semibold">长期保存{labels[metric]}</span>
         {toggle(metric,"长期保存"+labels[metric],!!on,{enabled:on?settings.enabled.filter(k=>k!==metric):[...settings.enabled,metric]})}
       </div>
-      {metric==="sleep" && <p style={VEIL_MUTED}>旧快捷指令上报的连续睡眠自动计入。多段睡眠请在每天的记录里选主睡眠。心率也开启长期保存后才保留睡眠心率范围。</p>}
+      {metric==="sleep" && <p style={VEIL_MUTED}>连续睡眠自动计入。多段睡眠请在每天的记录里选主睡眠。心率也开启长期保存后才保留睡眠心率范围。</p>}
       <p style={VEIL_MUTED}>按日保存在这台电脑。角色主动查询时会把所需结果交给当前模型。关闭后保留已有历史。</p>
       {metric==="usage" && <div className="flex items-center justify-between">保存各 App 明细{toggle("apps","保存各 App 明细",settings.apps,{apps:!settings.apps})}</div>}
       <div className="flex items-center justify-between">暂停手机采集{toggle("paused","暂停手机采集",settings.paused,{paused:!settings.paused})}</div>
@@ -183,7 +183,7 @@ export default function LifeMetrics({ revision }: { revision?: string }) {
           <p>{r.sources.join("、")}{r.observed_at && " · 采集于 "+short(r.observed_at)}</p>
           {r.measured_at && <p>最近测量 {short(r.measured_at)}，不代表全天平均。</p>}
           {r.choices?.map(c=><button type="button" key={c.start} className={button+" block text-left"} style={VEIL_PANEL_STYLE}
-            disabled={busy} onClick={()=>change("metrics_main",{day:r.day,observed_at:r.observed_at,start:c.start},"已确认主睡眠，统计已更新")}>
+            disabled={busy} onClick={()=>change("metrics_main",{day:r.day,source:r.sources[0],observed_at:r.observed_at,start:c.start},"已确认主睡眠，统计已更新")}>
             {short(c.start)} – {short(c.end)} · {duration(c.seconds)}　设为主睡眠
           </button>)}
           {r.start && r.end && <p>{short(r.start)} 至 {short(r.end)} · 按醒来日</p>}
@@ -240,7 +240,7 @@ export function MetricsGuide() {
       <li>选择起止日期，先发「查补录日期」。把 metric 换成 sleep、steps 或 heart。取返回的 dates，逐日重复。补录建议先选最近 30 天，日常从上次确认日期往前 2 天查到今天，没收到确认不向前移。</li>
       <li>添加「查找健康样本」，按类型和日期过滤。步数与心率取同一可信来源的日汇总，不把手表和手机相加。睡眠从前一天开始查，按醒来日归档。选主睡眠，扣除清醒时间，时长用秒。无法确认时 complete 设为否。</li>
       <li>参考下方样例，把日期、时间和数值换成变量。用带时区的 ISO 8601 采集时间。一天一批，查看 items 中的结果。added、updated、duplicate 表示已接收，旧版或未结算请重新核对。</li>
-      <li>有睡眠阶段时，value 也可用 stages 列表，每段含 start、end、stage（Core、Deep、REM、Asleep、Awake 或 In Bed），samples 列表每条含 at 和 bpm。只传一次主睡眠，另用 nap_seconds 记录小睡。</li>
+      <li>有睡眠阶段时，value 也可用 stages 列表，每段含 start、end、stage（Core、Deep、REM、Asleep、Awake 或 In Bed），samples 列表每条含 at 和 bpm。分开的睡眠段请在足迹里选主睡眠。小睡已包含在阶段里时，不要再填 nap_seconds。</li>
       <li>用「个人自动化」在起床后和白天运行。锁屏、离网时可能失败，解锁联网后再运行补录。需要回退时停用新自动化，原来的指令仍可用。</li>
     </ol>
     <p>示例均为虚构，仅供替换字段。</p>

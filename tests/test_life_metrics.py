@@ -329,6 +329,77 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertEqual(heart['rows'][0]['latest'], 68)
         self.assertFalse(heart['current']['valid'])
 
+    def test_structured_sleep_requires_source_bound_choice_and_preserves_it_on_replay(self):
+        self.admin('metrics_settings', enabled=['sleep', 'heart'])
+        self.now = self.now.replace(hour=14)
+
+        def at(hours):
+            return (self.now - timedelta(hours=hours)).isoformat()
+
+        value = dict(
+            stages=[
+                dict(start=at(2), end=at(1), stage='Deep'),
+                dict(start=at(15), end=at(1), stage='In Bed'),
+                dict(start=at(15), end=at(8), stage='Core'),
+            ],
+            samples=[dict(at=at(12), bpm=63), dict(at=at(1.5), bpm=89)],
+        )
+        item = night(self.now, 0, value=value)
+        self.assertFalse(self.report(metrics=[item])['items'][0]['complete'])
+        page = self.admin('metrics_query', topic='睡眠')
+        self.assertEqual(page['current']['valid'], 0)
+        row = page['rows'][0]
+        self.assertEqual([v['seconds'] for v in row['choices']], [25200, 3600])
+        self.admin(
+            'metrics_main',
+            day=row['day'],
+            source=row['sources'][0],
+            start=row['choices'][0]['start'],
+            observed_at=row['observed_at'],
+        )
+        self.assertEqual(self.report(metrics=[item])['items'][0]['status'], 'duplicate')
+        confirmed = self.admin('metrics_query', topic='睡眠')['rows'][0]
+        self.assertEqual((confirmed['seconds'], confirmed['nap_seconds'], confirmed['end']), (25200, 3600, at(8)))
+        self.assertEqual(confirmed['sleep_hr']['max'], 63)
+        detail = self.admin('metrics_query', topic='睡眠', date_from=row['day'], date_to=row['day'])['rows'][0]
+        self.assertEqual(detail['segments'], [[at(15), at(8), 'Core']])
+        answer = query_history(self.root, dict(view='summary', topic='睡眠'))[0]
+        self.assertEqual(json.loads(answer.splitlines()[2])['current']['mean_seconds'], 25200)
+
+    def test_partial_source_never_displaces_a_complete_day(self):
+        self.admin('metrics_settings', enabled=['steps'])
+        self.report(event='快照 步数 步数日期：2026年11月29日 23:59；步数： 100')
+        candidate = dict(
+            metric='steps',
+            day='2026-11-29',
+            unit='count',
+            source='phone',
+            observed_at=self.now.isoformat(),
+            complete=False,
+            value=20,
+        )
+        self.report(metrics=[candidate])
+        result = self.admin('metrics_query', topic='steps')
+        self.assertEqual(result['current']['total'], 100)
+        self.assertCountEqual(result['rows'][0]['available_sources'], ['legacy', 'phone'])
+        text = query_history(self.root, dict(view='summary', topic='步数'))[0]
+        self.assertEqual(json.loads(text.splitlines()[2])['current']['total'], 100)
+        self.report(
+            metrics=[
+                dict(candidate, deleted=True, value=None, observed_at=(self.now + timedelta(seconds=1)).isoformat())
+            ]
+        )
+        self.assertEqual(self.admin('metrics_query', topic='steps')['current']['total'], 100)
+        self.report(metrics=[dict(candidate, source='watch', complete=True, value=80), dict(candidate, source='band')])
+        self.admin('metrics_settings', metric='steps', day=candidate['day'], source='watch')
+        self.assertEqual(self.admin('metrics_query', topic='steps')['current']['total'], 80)
+        older = '2026-11-28'
+        self.report(metrics=[dict(candidate, day=older)])
+        self.report(event='快照 步数 步数日期：2026年11月28日 23:59；步数： 150')
+        self.assertEqual(
+            self.admin('metrics_query', topic='steps', date_from=older, date_to=older)['current']['total'], 150
+        )
+
     def test_more_awakenings_are_visible_even_when_sleep_time_is_unchanged(self):
         from veil.life import life_care
 

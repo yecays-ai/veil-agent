@@ -212,17 +212,8 @@ def _receipt(db, rule, event_id, source, now):
 
 
 def _allowed(chat, now):
-    from veil.chat.interactions import relationship_state
-    from veil.core.model_settings import activity_paused
-
     controller = chat.autonomy_controller
-    return (
-        controller is not None
-        and controller.activity.enabled()
-        and not controller.in_quiet(now)
-        and not activity_paused(chat.cfg, 'autonomy')
-        and not relationship_state(chat)['user']['blocked']
-    )
+    return controller is not None and controller.can_deliver_care(now)
 
 
 def _current(db, chat, now):

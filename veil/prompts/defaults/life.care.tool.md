@@ -1,0 +1,1 @@
+Sleep care only on explicit request. Use kind=care with create/update (goal_minutes, nights, earliest time HH:MM), list, or followup. Set followup_status to completed to acknowledge once, snoozed with snoozed_until to review later, or cancelled to stop.

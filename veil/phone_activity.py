@@ -689,13 +689,9 @@ def _migrate_metrics(root, events, now):
             for metric, day, body in rows:
                 if metric not in s['enabled'] or day > str(observed.date()) or metrics.excluded(db, s, metric, day):
                     continue
-                existing = db.execute('SELECT source,version,body FROM daily WHERE metric=? AND day=?', (metric, day))
-                if any(
-                    r['source'] != 'legacy'
-                    or r['version'] >= observed.timestamp()
-                    or json.loads(r['body'] or '{}').get('confirmed')
-                    for r in existing
-                ):
+                prior = db.execute("SELECT version,body FROM daily WHERE metric=? AND day=? AND source='legacy'",
+                                   (metric, day)).fetchone()
+                if prior and (prior['version'] >= observed.timestamp() or json.loads(prior['body']).get('confirmed')):
                     continue
                 complete = (
                     metric == 'sleep' and 'choices' not in body or metric == 'steps' and day < str(observed.date())
@@ -703,11 +699,15 @@ def _migrate_metrics(root, events, now):
                 if metrics.upsert(db, metric, day, 'legacy', observed, complete, body, now) in ('added', 'updated'):
                     updated = True
         if updated:
-            metrics.save(db, 'last_sync', now)
-            metrics.save(db, 'last_error', None)
-            from veil.life.life_care import evaluate
+            _finish_sync(db, now)
 
-            evaluate(db, datetime.fromtimestamp(now).astimezone())
+
+def _finish_sync(db, now):
+    from veil.life.life_care import evaluate
+
+    metrics.save(db, 'last_sync', now)
+    metrics.save(db, 'last_error', None)
+    evaluate(db, datetime.fromtimestamp(now).astimezone())
 
 
 def _manage(directory, body, now, events):
@@ -887,7 +887,10 @@ def activity(
                 if set(body) != {'metrics'}:
                     raise ValueError('指标和普通活动请分批上报')
                 try:
-                    return metrics.ingest(directory, body['metrics'], now)
+                    with metrics.database(directory, write=True) as db:
+                        result = metrics.ingest(db, body['metrics'], now)
+                        _finish_sync(db, now)
+                        return result
                 except ValueError:
                     with metrics.database(directory, write=True) as db:
                         metrics.save(db, 'last_error', '上报未保存，请检查日期、来源和单位')

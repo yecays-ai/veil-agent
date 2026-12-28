@@ -115,6 +115,8 @@ def normalize(row, now):
         body = None
     elif kind == 'sleep':
         body = structured_sleep(value, day, observed)
+        if not complete and body.pop('choices', None):
+            body['incomplete'] = '睡眠尚未结算'
         complete = complete and 'incomplete' not in body
     elif kind == 'steps':
         if type(value) is not int or value < 0 or value > 10000000:
@@ -158,6 +160,12 @@ def upsert(db, kind, day, source, observed, complete, body, now):
     if previous and kind != 'usage':
         if version < previous['version']:
             return 'older'
+        if body and 'choices' in body and previous['complete']:
+            prior = json.loads(previous['body'] or '{}')
+            if prior.get('confirmed') and _select_period(body, prior['start']) == prior:
+                body = prior
+                complete = True
+                content = previous['body']
         if version == previous['version']:
             if (
                 content == previous['body']
@@ -171,8 +179,6 @@ def upsert(db, kind, day, source, observed, complete, body, now):
             return 'partial'
     if previous and kind == 'usage' and previous['complete'] == complete and previous['body'] == content:
         return 'duplicate'
-    if source != 'legacy':
-        db.execute("DELETE FROM daily WHERE metric=? AND day=? AND source='legacy'", (kind, day))
     db.execute(
         'INSERT OR REPLACE INTO daily VALUES (?,?,?,?,?,?,?,?,?)',
         (
@@ -190,36 +196,30 @@ def upsert(db, kind, day, source, observed, complete, body, now):
     return 'updated' if previous else 'added'
 
 
-def ingest(root, rows, now):
+def ingest(db, rows, now):
     if not isinstance(rows, list) or not 1 <= len(rows) <= 128:
         raise ValueError('需要 1–128 项指标')
-    with database(root, write=True) as db:
-        settings = prefs(db)
-        result = []
-        for i, item in enumerate(rows):
-            try:
-                kind, day, source, observed, complete, body = normalize(item, now)
-                if settings['paused'] or kind not in settings['enabled']:
-                    raise ValueError('请在足迹中开启该指标的长期保存')
-                if (
-                    kind == 'sleep'
-                    and body
-                    and ('heart' not in settings['enabled'] or excluded(db, settings, 'heart', day))
-                ):
-                    body.pop('sleep_hr', None)
-                if not allowed_date(settings, kind, day):
-                    outcome = 'excluded'
-                else:
-                    outcome = upsert(db, kind, day, source, observed, complete, body, now)
-                result.append(dict(metric=kind, day=day, status=outcome, complete=bool(complete and body)))
-            except (ValueError, OverflowError) as exc:
-                raise ValueError(f'第 {i + 1} 项 {exc}') from exc
-        if any(r['metric'] == 'sleep' and r['status'] in ('added', 'updated') for r in result):
-            from veil.life.life_care import evaluate
-
-            evaluate(db, datetime.fromtimestamp(now).astimezone())
-        save(db, 'last_sync', now)
-        save(db, 'last_error', None)
+    settings = prefs(db)
+    result = []
+    for i, item in enumerate(rows):
+        try:
+            kind, day, source, observed, complete, body = normalize(item, now)
+            if settings['paused'] or kind not in settings['enabled']:
+                raise ValueError('请在足迹中开启该指标的长期保存')
+            if (
+                kind == 'sleep'
+                and body
+                and ('heart' not in settings['enabled'] or excluded(db, settings, 'heart', day))
+            ):
+                for option in body.get('choices', [body]):
+                    option.pop('sleep_hr', None)
+            if not allowed_date(settings, kind, day):
+                outcome = 'excluded'
+            else:
+                outcome = upsert(db, kind, day, source, observed, complete, body, now)
+            result.append(dict(metric=kind, day=day, status=outcome, complete=bool(complete and body)))
+        except (ValueError, OverflowError) as exc:
+            raise ValueError(f'第 {i + 1} 项 {exc}') from exc
     return {'ok': True, 'items': result}
 
 
@@ -255,37 +255,40 @@ def sync_plan(root, request, today):
 
 
 def records(db, kind, start, end, settings):
-    rows = {}
     if db is None:
-        return rows
+        return {}
     changes = sorted(settings['sources'].get(kind, {}).items(), reverse=True)
-    choices = {}
+    days = {}
     for row in db.execute(
-        """SELECT * FROM daily WHERE metric=? AND day BETWEEN ? AND ?
-                             AND body IS NOT NULL ORDER BY day,source""",
+        """SELECT day,source,complete,observed,body FROM daily WHERE metric=? AND day BETWEEN ? AND ?
+           AND body IS NOT NULL ORDER BY day,source""",
         (kind, str(start), str(end)),
     ):
-        day, source = row['day'], row['source']
-        choices.setdefault(day, []).append(source)
+        days.setdefault(row['day'], []).append(row)
+    rows = {}
+    for day, candidates in days.items():
         chosen = next((value for since, value in changes if since <= day), None)
-        if chosen and source != chosen:
-            continue
-        if day in rows:
-            rows[day] = dict(day=day, complete=False, incomplete='来源冲突', sources=rows[day]['sources'] + [source])
+        if chosen:
+            eligible = [r for r in candidates if r['source'] == chosen]
         else:
+            # A provisional reading must not hide a settled day, in either upload order.
+            eligible = [r for r in candidates if r['complete']] or candidates
+        sources = [r['source'] for r in eligible]
+        if len(eligible) == 1:
+            row = eligible[0]
             rows[day] = dict(
                 day=day,
                 complete=bool(row['complete']),
-                sources=[source],
+                sources=sources,
                 observed_at=row['observed'],
                 **json.loads(row['body']),
             )
-    for day, available in choices.items():
-        if day not in rows:
-            rows[day] = dict(day=day, complete=False, incomplete='所选来源无记录', sources=[])
-        if available != rows[day]['sources'] or len(available) > 1:
-            rows[day]['available_sources'] = available
-    return dict(sorted(rows.items()))
+        else:
+            reason = '来源冲突' if eligible else '所选来源无记录'
+            rows[day] = dict(day=day, complete=False, incomplete=reason, sources=sources)
+        if len(candidates) > 1 or not eligible:
+            rows[day]['available_sources'] = [r['source'] for r in candidates]
+    return rows
 
 
 def period_bounds(args, today):
@@ -470,7 +473,16 @@ def summary(root, args, today, *, mobile=False):
                     (str(start), row['sources'][0]),
                 ).fetchone()
                 if detail and detail[0]:
-                    row['segments'] = json.loads(detail[0])
+                    segments = json.loads(detail[0])
+                    if row.get('confirmed'):
+                        segments = [
+                            part
+                            for part in segments
+                            if instant(part[0]) < instant(row['end'])
+                            and instant(part[1]) > instant(row['start'])
+                            and part[2] != 'In Bed'
+                        ]
+                    row['segments'] = segments
         if mobile or 'limit' in args or 'offset' in args or start == end:
             series = list(reversed(rows.values()))
             out['rows'] = series[offset : offset + limit]
@@ -479,33 +491,43 @@ def summary(root, args, today, *, mobile=False):
         return out
 
 
+def _select_period(body, start):
+    choices = body.get('choices', [])
+    selected = next((v for v in choices if v['start'] == start), None)
+    if not selected:
+        return None
+    wake = selected['end'][:10]
+    naps = sum(v['seconds'] for v in choices if v != selected and v['end'][:10] == wake)
+    return dict(selected, nap_seconds=naps + body.get('nap_seconds', 0), confirmed=True)
+
+
 def confirm_sleep(root, body, today):
     """The phone selects from the exact candidates it saw, never a supplied duration."""
     day = str(day_of(body.get('day')))
     with database(root, write=True) as db:
-        row = db.execute("SELECT * FROM daily WHERE metric='sleep' AND day=? AND source='legacy'", (day,)).fetchone()
-        if not row or row['observed'] != body.get('observed_at') or row['complete'] or row['body'] is None:
+        settings = prefs(db)
+        row = records(db, 'sleep', day, day, settings).get(day)
+        if not row or len(row['sources']) != 1 or row['observed_at'] != body.get('observed_at') or row['complete']:
             raise ValueError('记录已变化，请刷新后确认')
-        choices = json.loads(row['body']).get('choices', [])
-        selected = next((v for v in choices if v['start'] == body.get('start')), None)
+        source = row['sources'][0]
+        if body.get('source', source) != source or ('source' not in body and 'available_sources' in row):
+            raise ValueError('睡眠来源已变化，请刷新后确认')
+        selected = _select_period(row, body.get('start'))
         if not selected:
             raise ValueError('请选择已上报的睡眠时段')
         wake = selected['end'][:10]
-        settings = prefs(db)
         if (
             wake > str(today)
             or excluded(db, settings, 'sleep', wake)
-            or (wake != day and db.execute("SELECT 1 FROM daily WHERE metric='sleep' AND day=?", (wake,)).fetchone())
+            or wake != day
+            and db.execute("SELECT 1 FROM daily WHERE metric='sleep' AND day=?", (wake,)).fetchone()
         ):
             raise ValueError('醒来日已有记录或已排除，请先核对')
-        selected['nap_seconds'] = sum(v['seconds'] for v in choices if v != selected and v['end'][:10] == wake)
-        selected['confirmed'] = True
         if wake != day:
-            # Keep the original batch identity when the chosen segment woke on a different day.
             selected['batch_day'] = day
         db.execute(
-            """UPDATE daily SET day=?,complete=1,body=? WHERE metric='sleep' AND day=? AND source='legacy'""",
-            (wake, json.dumps(selected, ensure_ascii=False), day),
+            "UPDATE daily SET day=?,complete=1,body=? WHERE metric='sleep' AND day=? AND source=?",
+            (wake, json.dumps(selected, ensure_ascii=False, sort_keys=True), day, source),
         )
         return {'ok': True, 'day': wake}
 
@@ -599,11 +621,18 @@ def configure(db, body, today):
         if action == 'metrics_delete':
             save(db, 'last_error', None)
         if kind == 'heart' and action == 'metrics_delete':
-            db.execute(
-                """UPDATE daily SET body=json_remove(body,'$.sleep_hr') WHERE metric='sleep'
-                          AND (? IS NULL OR day=?) AND json_type(body,'$.sleep_hr') IS NOT NULL""",
+            for row in db.execute(
+                """SELECT rowid,body FROM daily WHERE metric='sleep'
+                                   AND (? IS NULL OR day=?) AND body LIKE '%"sleep_hr"%'""",
                 (day, day),
-            )
+            ):
+                sleep = json.loads(row['body'])
+                for option in sleep.get('choices', [sleep]):
+                    option.pop('sleep_hr', None)
+                db.execute(
+                    'UPDATE daily SET body=? WHERE rowid=?',
+                    (json.dumps(sleep, ensure_ascii=False, sort_keys=True), row['rowid']),
+                )
         if kind == 'sleep' and action == 'metrics_delete':
             save(db, 'trend', None)
             if day is None:

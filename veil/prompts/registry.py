@@ -164,6 +164,8 @@ ENTRIES = (
           note='可改写法；保留日期、条数占位符和 JSON 输出格式。'),
     _text('memory.experience.format_repair', 'memory', '经历记忆的格式修复提示词',
           '旁路请求：非截断的坏 JSON 只修一次格式', max_bytes=800, note='可改格式修复措辞；程序会另附所需的 JSON 键。'),
+    _text('life.care.tool', 'tools', '睡眠托付工具说明',
+          '手机配对后追加到 life_record，说明睡眠约定和复查参数', editable=False, max_bytes=600),
     _text('life.calendar.agreement', 'runtime', '聊天约定写入日历的判断提示词',
           '旁路请求：聊天出现日期、确认或取消时判断是否改日历', max_bytes=30000,
           editable=False, placeholders=('today','existing','recent_chat','current_turn'),

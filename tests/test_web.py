@@ -3510,9 +3510,15 @@ class WebTests(unittest.TestCase):
             resp.read()
             self.assertEqual(resp.status, 404)
 
-            # Percent-encoded unknown POST path with empty/invalid JSON body returns 404 (not 400).
-            conn.request('POST', '/api/no-such%2Froute', body=b'not-json',
-                         headers={'X-Token': self.server.token, 'Content-Type': 'application/json'})
+            # A separately sent body must not lose the 404 to an early socket close on Windows.
+            conn.putrequest('POST', '/api/no-such%2Froute')
+            conn.putheader('X-Token', self.server.token)
+            conn.putheader('Connection', 'close')
+            conn.putheader('Content-Length', '8')
+            conn.putheader('Content-Type', 'application/json')
+            conn.endheaders()
+            time.sleep(0.02)
+            conn.send(b'not-json')
             resp = conn.getresponse()
             resp.read()
             self.assertEqual(resp.status, 404)

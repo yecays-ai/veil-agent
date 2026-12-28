@@ -255,9 +255,7 @@ def _available_schemas(chat, configurable):
         if (chat.store.root / chat.cfg.id / ACTIVITY_FILE).is_file():
             schemas.extend([PHONE_TOOL, SCREEN_SHARE_TOOL])
             fn = life['function']
-            fn['description'] += (' Sleep care on explicit request: kind=care create/update with goal_minutes, nights, '
-                                  'earliest time HH:MM. List or followup: completed acknowledges once, '
-                                  'snoozed schedules review, cancelled stops.')
+            fn['description'] += ' ' + prompts.text('life.care.tool')
             fn['parameters'] = deepcopy(fn['parameters'])
             props = fn['parameters']['properties']
             props['kind']['enum'].append('care')
