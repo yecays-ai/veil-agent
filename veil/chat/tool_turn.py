@@ -429,8 +429,7 @@ class ToolTurn:
             content, self.continuation_prefix, self.turn.tool_stop_reason = join_reply_continuation(self.continuation_prefix, content), '', ''
         sent = self.turn.bubbles_since_input
         content = chat_delivery.separate_heart(self.turn, content)
-        if not self.autonomy and not content.strip() and not sent and (
-                self.turn.force_reply or not (self.turn.reply_later_called or self.turn.silent_chosen or self.turn.reacted_to_input)):
+        if not self.autonomy and not content.strip() and not sent and (self.turn.force_reply or not self.turn.allows_empty_reply):
             reasoning = message_field(message, field)
             self._diagnostic('empty_reply', attempt=1, request_id=self.request_id, step=step, model=self.active_cfg.provider.get('model'),
                              finish_reason=finish, prompt_tokens=prompt, completion_tokens=completion,

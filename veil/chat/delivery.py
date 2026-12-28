@@ -215,13 +215,19 @@ class TurnState:
     def sent_since_input(self):
         return len(self.sent_messages) > self.sent_before_input
 
+    def begin_supplement(self):
+        self.sent_before_input = len(self.sent_messages)
+        self.delivery_rejected = self.message_turn_done = self.silent_chosen = False
+        self.interaction_reply_ids.clear()
+
     @property
-    def reacted_to_input(self):
-        return not self.interaction_reply_ids.isdisjoint(self.input_message_ids)
+    def allows_empty_reply(self):
+        # Reacting to an older message can end this step without marking the new input read.
+        return bool(self.reply_later_called or self.silent_chosen or self.interaction_reply_ids)
 
     @property
     def answered(self):
-        return self.sent_since_input or self.reacted_to_input
+        return self.sent_since_input or not self.interaction_reply_ids.isdisjoint(self.input_message_ids)
 
     def resolve_outcome(self, *, stopped=False, require_delivery=False):
         message_ids = self.input_message_ids
@@ -335,8 +341,7 @@ def extend_processing(chat, added):
         finish_processing(chat)
         turn.processing_batch, turn.input_message_ids = None, ()
         turn.regeneration_parent_message_id = None
-    turn.delivery_rejected = turn.message_turn_done = turn.silent_chosen = False
-    turn.sent_before_input = len(turn.sent_messages)
+    turn.begin_supplement()
     if not added:
         return
     turn.input_message_ids += added
@@ -651,8 +656,7 @@ def commit_steer(chat, events, request_id, complete, *, read_ids=()):
     if read_ids:
         turn = chat.turn
         turn.input_message_ids = read_ids
-        turn.sent_before_input = len(turn.sent_messages)
-        turn.delivery_rejected = False
+        turn.begin_supplement()
         record_processing(chat, read_ids[-1], 'pending', message_ids=read_ids, request_id=request_id, read_message_id=read_ids[-1])
 
 
@@ -695,7 +699,7 @@ def _publish_send_reply(chat, reply, request_id, autonomy, opening_turn):
         if not reply.strip() and not turn.delivery_rejected and not (autonomy and turn.has_private_update) and not (
                 autonomy and chat.tool_mode and (turn.tool_summaries or turn.tool_stop_reason or turn.autonomy_step_limited)):
             if (autonomy or not chat.tool_mode or turn.force_reply
-                    or not (turn.answered or turn.silent_chosen or turn.reply_later_called or turn.tool_stop_reason
+                    or not (turn.sent_since_input or turn.allows_empty_reply or turn.tool_stop_reason
                             or (turn.reply_displayed and turn.reply_message_id))):
                 raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
             turn.reply_displayed, reply = True, ''
