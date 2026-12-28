@@ -8,6 +8,7 @@ import threading
 import time
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
+from itertools import chain
 
 from veil.life import life_metrics as metrics
 from veil.life import phone_health
@@ -157,7 +158,7 @@ def _read(directory, now, *, settle=False):
             data['_pruned'] = True
         else:
             data['_unsettled'] = True
-        _retain_boundary(data,original,yesterday,kept)
+        _retain_boundary(data, original, yesterday, kept)
     if 'pwa' in data:
         data['pwa']=kept
     return data, rows, midnight.timestamp(), yesterday
@@ -292,27 +293,66 @@ def _union_seconds(intervals):
     return round(total)
 
 
-def _retain_boundary(data,events,cutoff,kept):
-    # Keep only the part of a completed interval inside the retained two days.
-    if data.get('boundary',{}).get('at')==cutoff:
+def _visits(events):
+    _, exits = _sessions(events)
+    for close, opened in exits.items():
+        left, _, name = events[opened]
+        yield name, left, events[close][0]
+
+
+def _retain_boundary(data, events, cutoff, kept, *, before=False):
+    """Preserve only the retained side of completed visits, for expiry and deletion alike."""
+    boundary = data.get('boundary', {})
+    if not before and boundary.get('at', 0) >= cutoff:
         return
-    raw=list(_observations(events))
-    _,exits=_sessions(raw)
-    apps=[[raw[i][2],raw[j][0]] for j,i in exits.items() if raw[i][0]<cutoff<raw[j][0]]
-    sessions={r[2] for r in kept}
-    previous={sid:mode for at,mode,sid in data.get('pwa',[]) if at<cutoff and sid in sessions}
-    if apps or previous:
-        data['boundary']={'at':cutoff,'apps':apps,'previous':previous}
+    visits = [r for r in _visits(list(_observations(events))) if r[1] < cutoff <= r[2]]
+    samples = data.get('pwa', [])
+    sessions = {r[2] for r in kept}
+    if before:
+        if boundary.get('at') == cutoff:
+            data.pop('boundary')
+            return
+        closed = [[name, left, cutoff] for name, left, _ in visits]
+        hidden = [[cutoff, 'hidden', sid] for sid in sessions & {r[2] for r in samples if r[0] >= cutoff}]
+        if closed or hidden:
+            boundary.setdefault('at', (datetime.fromtimestamp(cutoff) - metrics.DAY).timestamp())
+            boundary.setdefault('closed', []).extend(closed)
+            boundary['hidden'] = hidden
+            data['boundary'] = boundary
     else:
-        data.pop('boundary',None)
+        previous = {sid: mode for at, mode, sid in samples if at < cutoff and sid in sessions}
+        closed = [[name, cutoff, right] for name, _, right in visits if right > cutoff]
+        data.pop('boundary', None)
+        if closed or previous:
+            data['boundary'] = dict(at=cutoff, closed=closed, previous=previous)
+
+
+def _delete_usage(data, events, day, today):
+    if day and day < str(today - metrics.DAY):
+        return
+    midnight = datetime.combine(today, datetime.min.time()).timestamp()
+
+    def keep(row):
+        return day and (row[0] < midnight) == (day == str(today))
+
+    kept = [r for r in data.get('pwa', []) if keep(r)]
+    if day:
+        _retain_boundary(data, events, midnight, kept, before=day == str(today))
+    else:
+        data.pop('boundary', None)
+    data['pwa'] = kept
+    events[:] = [r for r in events if r[1] not in _APPS or keep(r)]
 
 
 def _pwa_intervals(data, start, end):
-    boundary=data.get('boundary',{})
+    boundary = data.get('boundary', {})
     previous = {sid:(boundary['at'],mode) for sid,mode in boundary.get('previous',{}).items()}
     app, chat = [], []
     opens = 0
-    for stamp, view, session in data.get('pwa', []):
+    samples = data.get('pwa', [])
+    if 'hidden' in boundary:
+        samples = sorted(samples + boundary['hidden'], key=lambda r: r[0])
+    for stamp, view, session in samples:
         if start <= stamp < end and view != 'hidden' and previous.get(session, (0, 'hidden'))[1] == 'hidden':
             opens += 1
         if session in previous:
@@ -329,16 +369,10 @@ def _pwa_intervals(data, start, end):
 def daily_phone_stats(data, events, start, end, *, with_total=False):
     events = list(_observations(events))
     opens = Counter(value for stamp, kind, value in events if kind == '打开' and start <= stamp < end)
-    _, exits = _sessions(events)
     intervals = defaultdict(list)
-    boundary=data.get('boundary',{})
-    for name,right in boundary.get('apps',[]):
-        if max(start,boundary['at'])<min(end,right):
-            intervals[name].append((max(start,boundary['at']),min(end,right)))
-    for close, opened in exits.items():
-        left, right = max(start, events[opened][0]), min(end, events[close][0])
-        if left < right:
-            intervals[events[opened][2]].append((left, right))
+    for name, left, right in chain(_visits(events), data.get('boundary', {}).get('closed', [])):
+        if max(start, left) < min(end, right):
+            intervals[name].append((max(start, left), min(end, right)))
     pwa_app, pwa_chat, pwa_opens = _pwa_intervals(data, start, end)
     if pwa_opens or pwa_app:
         # The same foreground visit may be reported by both sources.
@@ -485,7 +519,7 @@ def phone_query_summary(args):
     return '使用统计' if args.get('view') == 'stats' else 'check_phone'
 
 
-def query_history(directory, args):
+def query_history(directory, args, *, autonomy=False):
     from veil.core.facts import wrap_untrusted_tool_data
 
     name = phone_query_summary(args)
@@ -500,7 +534,13 @@ def query_history(directory, args):
         if not (directory / ACTIVITY_FILE).is_file():
             return '手机活动感知未配对或已停用。', '被拒绝', name
         try:
-            summary = metrics.summary(directory, args, datetime.fromtimestamp(time.time()).date())
+            now = datetime.fromtimestamp(time.time()).astimezone()
+            if autonomy and topic in ('sleep', '睡眠') and (directory / metrics.DB_NAME).is_file():
+                from veil.life.life_care import review_summary
+
+                summary = review_summary(directory, args, now)
+            else:
+                summary = metrics.summary(directory, args, now.date())
         except (ValueError, OverflowError) as exc:
             return str(exc), '被拒绝', name
         except OSError:
@@ -595,7 +635,8 @@ def wifi_target(directory):
         data, *_ = _read(directory, time.time())
     except (OSError, ValueError):
         return None
-    return data.get('wifi')
+    if data.get('wifi') and not metrics.paused(directory):
+        return data['wifi']
 
 
 def verify_report_key(token, key):
@@ -644,6 +685,10 @@ def _merge_events(events, incoming, midnight):
             existing[row] -= 1
         else:
             events.append(row)
+
+
+def _usage_excluded(db, settings, stamp):
+    return metrics.excluded(db, settings, 'usage', str(datetime.fromtimestamp(stamp).date()))
 
 
 def _settle_usage(db, settings, data, events, now):
@@ -702,6 +747,8 @@ def _report(directory, data, events, body, report, locked, now, midnight, yester
                     raise ValueError('该日期已删除，需先允许重新导入')
             if receipts:
                 _finish_sync(db, now, receipts)
+            if usage:
+                incoming = [row for row in incoming if row[1] not in _APPS or not _usage_excluded(db, settings, row[0])]
             if incoming:
                 _merge_events(events, incoming, midnight)
             if incoming or data.get('_pruned'):
@@ -736,14 +783,7 @@ def _settings(directory, data, events, body, now):
             if metric == 'sleep':
                 life_care.delete_sleep(db, settings, day)
             if metric == 'usage':
-
-                def selected(stamp):
-                    return not day or str(datetime.fromtimestamp(stamp).date()) == day
-
-                events[:] = [r for r in events if r[1] not in _APPS or not selected(r[0])]
-                data['pwa'] = [r for r in data.get('pwa', []) if not selected(r[0])]
-                if 'boundary' in data and selected(data['boundary']['at']):
-                    data.pop('boundary')
+                _delete_usage(data, events, day, today)
         metrics.save(db, 'prefs', settings)
         if settings['paused'] and not was_paused:
             events.append((now, '暂停采集', ''))
@@ -878,7 +918,7 @@ def activity(
             sample = [observed_at, view, session]
             with metrics.database(directory, write=(directory / metrics.DB_NAME).is_file()) as db:
                 settings = metrics.prefs(db)
-                if settings['paused']:
+                if settings['paused'] or _usage_excluded(db, settings, observed_at):
                     return {'ok': False}
                 if sample not in samples:
                     samples.append(sample)

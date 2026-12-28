@@ -270,8 +270,8 @@ class MobileLanTest(TestCase):
             admin = '/api/mobile/activity'
             root = Path(folder) / 'fixture'
             with self.phone(folder) as (port, calls):
-                def settings(action):
-                    status, _, body = self.request(port, admin, {'action':action})
+                def settings(action, **options):
+                    status, _, body = self.request(port, admin, {'action':action, **options})
                     self.assertEqual(status, 200)
                     self.assertNotIn(device_id, body.decode())
                     return json.loads(body)
@@ -290,6 +290,15 @@ class MobileLanTest(TestCase):
             with self.phone(folder) as (port, _):
                 self.assertTrue(settings('list')['wifi'])
                 self.assertEqual(len(connections), 4)
+                settings('metrics_settings', paused=True)
+                states.extend([True] * 10)
+                time.sleep(.12)
+                self.assertEqual(len(states), 10)
+                settings('metrics_settings', paused=False)
+                deadline = time.monotonic() + 3
+                while settings('list')['rows'][0]['title'] != '手机已锁定' and time.monotonic() < deadline:
+                    time.sleep(.03)
+                self.assertEqual(settings('list')['rows'][0]['title'], '手机已锁定')
                 self.assertFalse(settings('wifi_off')['wifi'])
                 status, _, body = self.request(port, admin, {'action':'wifi_status'})
                 self.assertEqual((status, json.loads(body)), (200, '已关闭'))

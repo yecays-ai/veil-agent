@@ -202,6 +202,8 @@ def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), 
                 private_results[call.get('id')] = PRIVATE_BROWSER_RESULT
     for index, message in enumerate(messages):
         text = _text(message.get('content'))
+        if message.get('role') == 'user':
+            text = re.sub(r'(?m)^(?:Sleep log updated:|Sleep commitment due \().*', '[睡眠信息已隐藏]', text)
         label = labels[index] if index < len(labels) else ''
         private_heart = is_private_heart(message)
         if private_heart:

@@ -173,9 +173,11 @@ class MobileGateway(MobileAssets, HTTPTransport):
                     action = 'report' if reporting else body.get('action', 'list')
                     if action == 'wifi_status':
                         return http_response(200, server.iphone.status)
-                    if action in ('wifi_on', 'wifi_off', 'disable', 'pair'):
-                        result = await server.iphone.configure(action, handler.client_address[0])
-                    elif reporting or action in ('list', 'clear', 'stats', 'pwa_view') or action in METRIC_ACTIONS:
+                    if action in ('wifi_on', 'wifi_off', 'disable', 'pair', 'clear') or (
+                        action == 'metrics_settings' and 'paused' in body
+                    ):
+                        result = await server.iphone.configure(action, handler.client_address[0], body)
+                    elif reporting or action in ('list', 'stats', 'pwa_view') or action in METRIC_ACTIONS:
                         result = await anyio.to_thread.run_sync(
                             lambda: activity(server.data_dir / server.character, action, device=server.phone_token,
                                              key=key, report=body.get('event'), locked=body.get('locked'),

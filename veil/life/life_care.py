@@ -105,7 +105,7 @@ def info(root, now, query=None):
 def pairing_changed(db):
     """A new phone keeps the agreement, never the authority to deliver an old draft."""
     rule = m.get(db, 'care')
-    if rule and rule.get('pending'):
+    if rule and rule.get('pending', {}).get('ref'):
         rule['pending']['ref'] = secrets.token_hex(10)
         m.save(db, 'care', rule)
 
@@ -123,10 +123,10 @@ def evaluate(db, now, chat=None):
     """Use the same records for the open promise and the update visible at the next wake."""
     settings = m.prefs(db)
     if not enabled(settings):
-        return {}, None, {}
+        return {}, None, {}, []
     rule = m.get(db, 'care') or {}
     pending = rule.get('pending')
-    if pending and chat is not None:
+    if pending and pending.get('ref') and chat is not None:
         # The chat append may have succeeded just before a crash.
         for row in reversed(chat.store.read_incremental(chat.path)):
             if (
@@ -151,7 +151,7 @@ def evaluate(db, now, chat=None):
     since = str(last - 6 * m.DAY)
     recent = {day: version for day, version in versions.items() if day >= since}
     if not rule or rule.get('paused') or rule.get('cancelled'):
-        return rule, None, recent
+        return rule, None, recent, rows
 
     before = dict(rule)
     if nights:
@@ -161,7 +161,9 @@ def evaluate(db, now, chat=None):
         recovered = any(
             row['day'] > str(anchor) and row['complete'] and row['seconds'] >= rule['goal_minutes'] * 60 for row in rows
         )
-        if 'episode' in rule and (revised or recovered):
+        # A gap is not recovery. An acknowledgement belongs only to its own continuous run.
+        separate = not pending and (last - anchor).days >= count > 0
+        if 'episode' in rule and (revised or recovered or separate):
             rule.pop('episode')
             rule.pop('acknowledged', None)
             if pending and pending['reason'] == 'short_sleep':
@@ -185,34 +187,75 @@ def evaluate(db, now, chat=None):
             rule.pop('pending', None)
     if pending:
         prior = rule.get('pending', {})
-        version = stable_hash([pending['reason'], pending['day'], versions])
-        ref = prior.get('ref') if prior.get('version') in (None, version) else None
-        rule['pending'] = pending = {**pending, 'version': version, 'ref': ref or secrets.token_hex(10)}
+        version = stable_hash([pending['reason'], pending['day'], pending.get('waiting'), versions])
+        ref = prior.get('ref') if prior.get('version') == version else None
+        if pending['reason'] != 'review' or pending['waiting']:
+            ref = ref or secrets.token_hex(10)
+        rule['pending'] = pending = {**pending, 'version': version, 'ref': ref}
     if before != rule:
         m.save(db, 'care', rule)
     due = pending if pending and m.instant(pending['due']) <= now else None
-    return rule, due, recent
+    return rule, due, recent, rows
+
+
+def review_summary(root, args, now):
+    """A review receipt can only come from reading a period containing the latest complete night."""
+    with m.database(root, write=True) as db:
+        out = m.report(db, m.prefs(db), args, now.date(), mobile=False)
+        current = out['current']
+        rule, due, recent, _ = evaluate(db, now)
+        if (
+            due
+            and due['reason'] == 'review'
+            and not due['waiting']
+            and current['start'] <= max(recent) <= current['end']
+        ):
+            if not due['ref']:
+                due['ref'] = secrets.token_hex(10)
+                m.save(db, 'care', rule)
+            out['care_ref'] = due['ref']
+        return out
+
+
+def _comparison(rows, end):
+    first, _, before, until = m.period_bounds({}, end)
+
+    def average(start, stop):
+        week = [r for r in rows if str(start) <= r['day'] <= str(stop)]
+        stats = m.aggregate(week, 'sleep', start, stop, {})
+        return f'{round(stats["mean_seconds"] / 60)} min ({stats["valid"]}/7)' if stats['valid'] else 'no data'
+
+    last = next(r for r in rows if r['complete'])
+    wakes = f', {last["awakenings"]} awakenings' if 'awakenings' in last else ''
+    return (
+        f'Latest {last["day"]}: {round(last["seconds"] / 60)} min{wakes}. '
+        f'7 days to {end}: {average(first, end)}, prior 7: {average(before, until)}.'
+    )
 
 
 def wake_hint(root, now, chat=None):
     if not (root / m.DB_NAME).is_file() or not (root / 'phone-activity.json').is_file():
         return ''
     with m.database(root, write=True) as db:
-        rule, due, current = evaluate(db, now, chat)
+        rule, due, current, rows = evaluate(db, now, chat)
         if not due and not current:
             return ''
         seen = m.get(db, 'sleep_seen') or {}
         changed = [day for day in current if seen.get(day) != current[day]]
         hint = f'Sleep log updated: {", ".join(changed)}.' if changed else ''
+        if current and (changed or due):
+            hint = (hint + ' ' + _comparison(rows, m.sleep_end(db, now.date()))).strip()
         if due:
             state = 'waiting for sleep data' if due.get('waiting') else 'data available'
             if due['reason'] == 'short_sleep':
                 state = f'latest complete night: {max(current)}' if current else 'no recent sleep data'
             if rule.get('notified'):
                 state += ', reminder already sent'
-            hint = (
-                f'Sleep commitment due ({due["reason"]}, {due["day"]}, {state}). care_ref={due["ref"]} {hint}'.rstrip()
-            )
+            if due['reason'] == 'review' and not due['waiting']:
+                receipt = 'check_phone(view=summary, topic=sleep) returns care_ref for this review.'
+            else:
+                receipt = f'care_ref={due["ref"]}'
+            hint = f'Sleep commitment due ({due["reason"]}, {due["day"]}, {state}). {receipt} {hint}'.rstrip()
         elif changed and not rule.get('paused'):
             if until := rule.get('review') or rule.get('pending', {}).get('due'):
                 hint += f' Agreed follow-up: {until}.'
@@ -253,7 +296,7 @@ def save_bubble(chat, event, save):
         and (root / 'phone-activity.json').is_file()
     ):
         with m.database(root, write=True) as db:
-            rule, pending, _ = evaluate(db, now, chat)
+            rule, pending, _, _ = evaluate(db, now, chat)
             if pending and pending['ref'] == event['care_ref']:
                 projected = save(chat, event)
                 if not event.get('delivery_rejected'):

@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests import test_mobile_lan as mobile
-from veil.phone_activity import query_history
+from veil.phone_activity import maintain, query_history
 
 
 def night(end, minutes, **fields):
@@ -114,8 +114,6 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertEqual(query_history(self.root, dict(view='summary', **params))[1], '被拒绝')
 
     def test_segments_expire_and_raw_samples_never_enter_the_database(self):
-        from veil.phone_activity import maintain
-
         self.admin('metrics_settings', enabled=['sleep', 'heart'])
         day = '2026-11-30'
 
@@ -199,8 +197,6 @@ class MetricsGatewayTests(unittest.TestCase):
         self.report(400, event='打开 暂停')
 
     def test_cross_midnight_usage_finishes_even_while_paused_and_stays_deleted(self):
-        from veil.phone_activity import maintain
-
         self.admin('metrics_settings', enabled=['usage'], apps=True)
         self.now = self.now.replace(hour=23, minute=50)
         self.report(event='打开 地图')
@@ -220,6 +216,44 @@ class MetricsGatewayTests(unittest.TestCase):
         self.admin('metrics_settings', enabled=['usage'])
         self.report(event='打开 浏览器')
         self.assertFalse(self.admin('metrics_query', topic='usage')['rows'])
+
+    def test_delete_usage_clips_completed_visits_and_blocks_app_and_pwa_replays(self):
+        self.admin('metrics_settings', enabled=['usage'], apps=True)
+        self.now = self.now.replace(hour=23, minute=50)
+        start = self.now
+        self.now += timedelta(minutes=40)
+        event = f'{start.isoformat()}|打开 阅读\n{(start + timedelta(minutes=20)).isoformat()}|离开 阅读'
+        self.report(event=event)
+        sample = dict(session='fictional-session', view='chat', at=start.timestamp())
+        self.admin('pwa_view', **sample)
+        self.admin('pwa_view', session=sample['session'], view='hidden', at=(start + timedelta(minutes=20)).timestamp())
+        self.report(event='打开 地图')
+        self.now += timedelta(minutes=10)
+        self.report(event='离开 地图')
+        self.admin('metrics_delete', metric='usage', day=str(start.date()))
+        self.report(event=event)
+        self.assertFalse(self.admin('pwa_view', **sample)['ok'])
+        self.assertFalse(self.admin('list')['yesterday'])
+        self.assertEqual(self.admin('stats')['stats']['chat_seconds'], 600)
+        self.now += timedelta(days=1)
+        maintain(self.root)
+        (row,) = self.admin('metrics_query', topic='usage')['rows']
+        self.assertEqual((row['recorded_seconds'], row['chat_seconds']), (1200, 600))
+        self.admin('metrics_delete', metric='usage', day=row['day'])
+        self.report(event=f'{(self.now - timedelta(days=1)).isoformat()}|打开 地图\n电量 50')
+        self.assertNotIn('地图', query_history(self.root, dict(day='yesterday'))[0])
+        self.assertIn('50', str(self.admin('list')['rows']))
+
+    def test_deleted_cross_midnight_heart_range_stays_gone_on_replay(self):
+        self.admin('metrics_settings', enabled=['heart', 'sleep'])
+        stage = dict(start='2026-11-29T23:00+08:00', end='2026-11-30T06:00+08:00', stage='Core')
+        row = night(self.now, 0, value=dict(stages=[stage], samples=[dict(at='2026-11-29T23:30+08:00', bpm=91)]))
+        self.report(metrics=row)
+        self.assertIn('sleep_hr', query_history(self.root, dict(topic='睡眠', day='today'))[0])
+        self.admin('metrics_delete', metric='heart', day='2026-11-29')
+        self.assertNotIn('sleep_hr', str(self.admin('metrics_query', topic='sleep')))
+        self.report(metrics=row)
+        self.assertNotIn('sleep_hr', query_history(self.root, dict(topic='睡眠', day='today'))[0])
 
     def test_delete_late_snapshot_then_restore_only_requested_day(self):
         self.admin('metrics_settings', enabled=['sleep'])
@@ -267,6 +301,18 @@ class MetricsGatewayTests(unittest.TestCase):
         rule = self.admin('metrics_info')['rule']
         self.assertIn('acknowledged', rule)
         self.assertNotIn('pending', rule)
+
+    def test_acknowledged_streak_does_not_swallow_a_new_streak_after_a_gap(self):
+        self.admin('metrics_settings', enabled=['sleep'], care=True)
+        self.admin('care', op='create', goal_minutes=420, nights=2, time='00:00')
+        for day in (0, 1, 5, 6):
+            self.now = datetime(2026, 11, 30, 12).astimezone() + timedelta(days=day)
+            self.report(metrics=night(self.now, 360))
+            rule = self.admin('metrics_info')['rule']
+            self.assertEqual('pending' in rule, day in (1, 6))
+            if day == 1:
+                self.admin('care', op='followup', followup_status='completed')
+        self.assertNotIn('acknowledged', rule)
 
     def test_new_episode_in_same_batch_and_source_switch(self):
         self.admin('metrics_settings', enabled=['sleep', 'steps'], care=True)
@@ -631,6 +677,23 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertEqual((summary['min'], summary['max'], summary['last_sample']['bpm']), (60, 112, 72))
         self.assertIn('11:20', summary['last_sample']['measured_at'])
 
+    def test_daily_jobs_rotate_permanent_gaps_without_losing_recent_or_restored_days(self):
+        self.admin('metrics_settings', enabled=['steps'])
+        date = '2026-11-10'
+        self.report(metrics=self.daily('steps', date, 1234, source='watch'))
+        self.admin('metrics_delete', metric='steps', day=date)
+        self.admin('metrics_restore', metric='steps', day=date)
+        self.now += timedelta(days=365)
+        seen = set()
+        for _ in range(13):
+            jobs = self.report(sync=dict(metric='daily', source='watch'))['jobs']
+            self.assertLessEqual(len(jobs), 32)
+            self.assertEqual(jobs[0]['row']['day'], str(self.now.date() - timedelta(days=1)))
+            seen.update(job['row']['day'] for job in jobs)
+        self.assertEqual(len(seen), 366)
+        self.assertIn(date, seen)
+        self.assertNotIn('2026-11-11', seen)
+
     def test_daily_shortcut_resumes_all_metrics_after_ten_offline_days(self):
         self.admin('metrics_settings', enabled=['sleep', 'heart', 'steps'], care=True)
         self.admin('care', op='create', nights=3, goal_minutes=420, time='09:00')
@@ -690,8 +753,6 @@ class MetricsGatewayTests(unittest.TestCase):
         self.report(400, sync=request)
 
     def test_failed_delete_keeps_both_views_consistent(self):
-        from veil.phone_activity import maintain
-
         self.admin('metrics_settings', enabled=['sleep'])
         self.report(event='快照 睡眠\n2026年11月29日 23:00→2026年11月30日 06:00 Core')
         request = dict(action='metrics_delete', metric='sleep', day='2026-11-30')
@@ -832,6 +893,9 @@ class CareFlowTests(unittest.TestCase):
         self.controller.run()
         visible = str(self.chat.model.call_args.args[0])
         self.assertIn(cue, visible)
+        self.assertIn('240 min (1/7), prior 7: no data', visible)
+        for file in self.root.glob('request-snapshots/**/*.json'):
+            self.assertNotIn('240 min', file.read_text(encoding='utf8'))
         self.assertNotIn('"seconds": 14400', visible)
         self.upload([dict(first, observed_at=(self.now - timedelta(seconds=2)).isoformat())])
         self.assertNotIn(cue, self.controller._context())
@@ -849,6 +913,8 @@ class CareFlowTests(unittest.TestCase):
         hint = life_care.wake_hint(self.root, self.now)
         self.assertIn('Sleep log updated', hint)
         self.assertIn(tomorrow.isoformat(), hint)
+        self.assertIn('240 min. 7 days', hint)
+        self.assertIn('394 min (7/7), prior 7: 420 min (7/7)', hint)
         self.assertNotIn('care_ref=', hint)
 
     def test_yesterday_is_the_same_anchor_for_wake_rule_and_tool(self):
@@ -1015,7 +1081,7 @@ class CareFlowTests(unittest.TestCase):
         self.assertNotIn('last', life_care.info(self.root, self.now)['rule'])
 
     def test_unspoken_review_waits_for_a_normal_wake_without_system_reminders(self):
-        from tests.chat_fixture import _text_message
+        from tests.chat_fixture import _text_message, _tool_message
         from veil.autonomy.autonomy import AutonomyController
         from veil.life import life_care
 
@@ -1040,4 +1106,27 @@ class CareFlowTests(unittest.TestCase):
             self.assertIn('Sleep commitment due', restarted._context())
             self.assertIn('data available', restarted._context())
             push.assert_not_called()
+            self.assertNotIn('care_ref=', restarted._context())
+            self.assertIsNone(life_care.info(self.root, self.now)['rule']['pending']['ref'])
+
+            def model(messages, **kwargs):
+                tools = [m['content'] for m in messages if m['role'] == 'tool']
+                query = dict(view='summary', topic='sleep')
+                if not tools:
+                    reply = _tool_message(('old', 'check_phone', dict(query, period='last_month')))
+                elif len(tools) == 1:
+                    self.assertNotIn('care_ref', tools[-1])
+                    reply = _tool_message(('current', 'check_phone', query))
+                elif len(tools) == 2:
+                    result = json.loads(tools[-1].splitlines()[2])
+                    self.assertGreater(result['current']['valid'], 0)
+                    reply = _tool_message(('send', 'bubble_up', dict(text='Reviewed.', care_ref=result['care_ref'])))
+                else:
+                    reply = _text_message('Done.')
+                return reply, 10, 2, 0
+
+            self.chat.model.side_effect = model
+            self.hub.autonomy = restarted
+            restarted.run()
+            self.assertNotIn('review', life_care.info(self.root, self.now)['rule'])
         self.assertFalse(any('生活提醒' in e.get('text', '') for e in self.hub.events))
