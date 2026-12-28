@@ -116,6 +116,17 @@ class ChatSplitTests(unittest.TestCase):
         self.assertEqual(split_bubbles(text, {}, sent=sent), ['new line', 'last line'])
         self.assertEqual(split_bubbles(text, {'split_bubbles': False}, sent=sent), ['new line\n\nlast line'])
 
+    def test_nested_fences_keep_lines_that_match_delivered_text(self):
+        from veil.chat.reply_text import split_bubbles
+
+        for marker in ('~', '`'):
+            code = f'{marker * 4}markdown\n{marker * 3}\nfirst\n{marker * 4}text\nfirst\n{marker * 5}'
+            text = f'Intro\n{code}\nEnd'
+            for split in (False, True):
+                with self.subTest(marker=marker, split=split):
+                    parts = split_bubbles(text, {'split_bubbles': split}, sent=['first'])
+                    self.assertEqual(parts, ['Intro', code, 'End'] if split else [f'Intro\n{code}\nEnd'])
+
     def test_plain_reply_keeps_code_and_quote_blocks_whole(self):
         intro = '看 [文档](https://example.com/v1/chat.json) 和 `foo. bar`，版本号 3.14。'
         reply = intro + '\n```\nx = 1\n\ny = 2\n```\n> 引用一句\n> 引用第二句\n收尾'

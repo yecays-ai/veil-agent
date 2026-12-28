@@ -24,14 +24,16 @@ def _blocks(text):
         line = raw.strip()
         if not line:
             continue
-        if line.startswith(('~~~', '```')):
+        if opening := re.match(r'`{3,}|~{3,}', line):
+            fence = opening.group()
             code = [raw.rstrip()]
             while index < len(lines):
                 raw = lines[index]
                 index += 1
                 offset += len(raw)
                 code.append(raw.rstrip())
-                if raw.strip().startswith(line[:3]):
+                close = raw.strip()
+                if len(close) >= len(fence) and not close.strip(fence[0]):
                     break
             line = '\n'.join(code)
         elif line.startswith('>'):
