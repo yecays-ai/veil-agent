@@ -598,10 +598,12 @@ class MetricsGatewayTests(unittest.TestCase):
         self.now += timedelta(minutes=5)
         self.report(event='离开 阅读')
         self.assertLessEqual((self.admin('stats')['stats']['apps'][0]['seconds'] or 0), 600)
+        event = '快照 心率步数\n步数日期：2026年11月30日 12:30\n步数： 1234\n心率时间：2026年11月30日 12:25\n心率： 78'
+        self.report(event=event.replace('1234', '1111'))
         self.admin('metrics_delete', metric='heart')
-        self.report(
-            event='快照 心率步数\n步数日期：2026年11月30日 12:30\n步数： 1234\n心率时间：2026年11月30日 12:25\n心率： 78'
-        )
+        self.now += timedelta(minutes=3)
+        result = self.report(event=event)
+        self.assertEqual([r['status'] for r in result['items']], ['updated', 'excluded'])
         self.assertEqual(self.admin('metrics_query', topic='steps')['rows'][0]['count'], 1234)
         detail = self.admin('snapshot', day='today', topic='心率步数')['detail']
         self.assertIn('1234', detail)

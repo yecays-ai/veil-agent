@@ -199,11 +199,9 @@ def upsert(db, settings, kind, day, source, observed, complete, body, now):
         same = content == previous['body'] and complete == previous['complete'] and detail == previous['segments']
         if same and (source == 'legacy' or kind == 'usage' or version == previous['version']):
             return receipt('duplicate', complete and body)
-        if (
-            version == previous['version']
-            and kind != 'usage'
-            and not (source == 'legacy' and kind == 'sleep' and body and 'choices' in body)
-        ):
+        # The old Shortcut timestamps single samples to the minute, without a revision number.
+        provisional = source == 'legacy' and body and ('choices' in body or body.get('unverified'))
+        if version == previous['version'] and kind != 'usage' and not provisional:
             raise ValueError(f'{day} 同一采集版本内容不同')
     db.execute(
         'INSERT OR REPLACE INTO daily VALUES (?,?,?,?,?,?,?,?,?)',
