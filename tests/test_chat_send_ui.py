@@ -261,6 +261,37 @@ class ChatSendUITests(unittest.TestCase):
                 expect(phone.locator('[data-character-tint]')).to_have_count(0)
                 self.assertIsNone(request('/api/events?after=0&compact=1')['data']['chat_appearance'])
 
+    def test_response_directive_saves_through_mobile_and_desktop_profile(self):
+        fixture, token, request = self.paired_chat()
+        with chat_browser(fixture, token) as (browser, port, expect):
+            phone = browser.new_page(viewport={'width': 430, 'height': 932}, is_mobile=True, has_touch=True)
+            open_phone_chat(phone, port, token)
+            phone.locator('button[title$=" 主页"]').first.click()
+            directive = 'Choose your own virtual color.'
+
+            def region(page):
+                return page.locator('section').filter(has=page.get_by_role('heading', name='Response Directive', exact=True))
+
+            expect(region(phone)).to_be_visible()
+            region(phone).get_by_role('button', name='编辑').click()
+            editor = region(phone).get_by_role('textbox', name='Response Directive')
+            expect(editor).to_have_attribute('maxlength', '500')
+            editor.fill(directive)
+            region(phone).get_by_role('button', name='保存').click()
+            expect(region(phone)).to_contain_text(directive)
+            self.assertEqual(request('/api/peter-page')['data']['response_directive']['text'], directive)
+            desktop = desktop_page(browser, request, '?view=peter')
+            expect(region(desktop)).to_contain_text(directive)
+            region(desktop).get_by_role('button', name='编辑').click()
+            region(desktop).get_by_role('textbox', name='Response Directive').fill('')
+            region(desktop).get_by_role('button', name='保存').click()
+            expect(region(desktop)).not_to_contain_text(directive)
+            self.assertEqual(request('/api/peter-page')['data']['response_directive']['text'], '')
+            open_phone_chat(phone, port, token)
+            phone.locator('button[title$=" 主页"]').first.click()
+            expect(region(phone)).to_be_visible()
+            expect(region(phone)).not_to_contain_text(directive)
+
     def test_live_answer_and_quote_follow_edit_and_deletion(self):
         fixture, token, request = self.paired_chat(tools={'enabled': True, 'max_steps': 4})
         chat = fixture.hub.chat

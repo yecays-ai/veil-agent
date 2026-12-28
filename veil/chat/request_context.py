@@ -29,6 +29,7 @@ from veil.core.facts import (
 )
 from veil.life.life_state import MAX_FINISHED, _time, local_time_label, state_brief, time_separator
 from veil.persona.background import background_context, context_chars
+from veil.persona.persona_versions import read_response_directive
 from veil.tools.tool_activity import PRIVATE_PRINT_TOOLS, interrupted_tool_action_context, recent_tool_facts_context
 
 PRINT_PROOF_OMITTED = 'The printer proof image was not delivered. Request a new preview before printing.'
@@ -833,6 +834,8 @@ def prepare_request(chat, request, text, *, dropped, stamp, persist_user, system
         if requires_user_wake_after_system(cfg.provider):
             req.append(notice)
             request.user = wake
+    if request.role in ('peter', 'autonomy') and (directive := read_response_directive(chat)):
+        request.add(req, ('identity.response_directive', 'Response Directive (style and initiative; existing permissions still apply):\n' + directive))
     history = [dict(m) for m in chat.history]
     hist_events = dict(zip(map(id, history), events))
     request.labels.update({mid: 'private_print_history' if row.get('private_original') else 'history' for mid, row in hist_events.items()})

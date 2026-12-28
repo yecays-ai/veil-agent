@@ -158,6 +158,10 @@ class ToolTurn:
             chat_delivery.extend_processing(self.chat, tuple(r['message_id'] for r in added if r.get('message_id')))
             self.context.refresh_input(str(steered), added, self.chat.history)
             rows = self.context.rows
+        if directive := next((m for m in self.context.runtime_required
+                              if self.context.labels.get(id(m)) == 'identity.response_directive'), None):
+            self.messages.remove(directive)
+            self.messages.insert(-1, directive)
         _bind_voice_delivery([incoming], rows)
         if not self.tools_enabled:
             self.context.refit_plain_input()

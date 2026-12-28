@@ -187,6 +187,33 @@ class ConversationConsistencyTests(ChatTestCase):
                     self.assertEqual(len(prompts), 1 if phase == 'preparing' else 2)
                     self.assertFalse(any(r.get('content') == 'obsolete' for r in self.store.read(chat.path)))
 
+    def test_response_directive_stays_before_latest_input_across_tool_and_steer(self):
+        from veil.persona.persona_versions import save_peter_page
+
+        self.cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 32000}}})
+        directive = 'Choose words and actions independently.'
+        prompts = []
+
+        def model(messages, **kwargs):
+            prompts.append(copy.deepcopy(messages))
+            if len(prompts) == 1:
+                return _tool_message(('decorate', 'decorate_chat', {'background': '#334455'})), 100, 20, 0
+            if len(prompts) == 2:
+                hub.submit('A new detail', 'new-detail')
+                return _text_message('obsolete answer'), 100, 20, 0
+            return _text_message('Final reply'), 100, 20, 0
+
+        chat, hub, _ = self.make_chat(model)
+        save_peter_page(chat, {'action': 'save_response_directive', 'text': directive})
+        self.assertEqual(chat.send('First question', message_id='first'), 'Final reply')
+        self.assertEqual(len(prompts), 3)
+        self.assertTrue(any(row['role'] == 'tool' for row in prompts[1]))
+        for payload in prompts:
+            self.assertEqual(sum(directive in str(row.get('content', '')) for row in payload), 1)
+        self.assertIn(directive, prompts[-1][-2]['content'])
+        self.assertIn('A new detail', prompts[-1][-1]['content'])
+        self.assertNotIn(directive, str(self.store.read(chat.path)))
+
     def test_generation_time_supplement_discards_old_draft_and_unexecuted_tool(self):
         prompts = []
 

@@ -58,7 +58,7 @@ POST = PAGE_WRITES | {
     '/api/stickers/upload', '/api/voice', '/api/voice/retry', '/api/voice-style',
 }
 PROFILE_ACTIONS = {
-    'load', 'save_persona', 'save_background', 'save_user_persona', 'save_learned', 'save_ongoing',
+    'load', 'save_persona', 'save_response_directive', 'save_background', 'save_user_persona', 'save_learned', 'save_ongoing',
     'save_relationship', 'lock_relationship', 'restore_relationship',
     'reverify_relationship', 'restore', 'save_identity_reference',
 }

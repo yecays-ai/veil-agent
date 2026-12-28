@@ -9,6 +9,7 @@ from pathlib import Path
 from veil.paths import atomic_write_bytes
 
 VERSION_DIR = 'versions'
+RESPONSE_DIRECTIVE_MAX_CHARS = 500
 _NAME = re.compile(r'^(?P<stem>.+)\.(?P<stamp>\d{8}-\d{6})(?:-(?P<n>\d+))?\.md$')
 
 
@@ -191,6 +192,21 @@ def save_identity_reference(store_root, character_id, *, description=None, image
     return read_identity_reference(store_root, character_id, with_data_uri=True)
 
 
+def response_directive_path(chat):
+    return chat.store.root / chat.cfg.id / 'response-directive.md'
+
+
+def read_response_directive(chat):
+    path = response_directive_path(chat)
+    try:
+        return path.read_text(encoding='utf-8-sig').strip()[:RESPONSE_DIRECTIVE_MAX_CHARS]
+    except FileNotFoundError:
+        return ''
+    except (OSError, UnicodeError) as exc:
+        _page_error(chat, 'read_response_directive', path, exc)
+        return ''
+
+
 def peter_page(chat):
     persona_path = Path(chat.cfg.persona_path) if getattr(chat.cfg, 'persona_path', None) else None
     background_path = Path(chat.cfg.background) if getattr(chat.cfg, 'background', None) else None
@@ -218,6 +234,7 @@ def peter_page(chat):
                        'mtime': background_path.stat().st_mtime if background_path and background_path.exists() else 0,
                        'path': str(background_path) if background_path else '',
                        'versions': _page_versions(background_path) if background_path else []},
+        'response_directive': {'text': read_response_directive(chat), 'max_chars': RESPONSE_DIRECTIVE_MAX_CHARS},
         'user_persona': user,
         'learned': learned,
         'identity_reference': read_identity_reference(chat.store.root, chat.cfg.id, with_data_uri=True),
@@ -237,6 +254,14 @@ def save_peter_page(chat, body):
         path = Path(chat.cfg.persona_path)
         write_page_file(path, text)
         chat.reload_persona()
+        return peter_page(chat)
+    if action == 'save_response_directive':
+        text = body.get('text')
+        if set(body) != {'action', 'text'} or not isinstance(text, str) or len(text.strip()) > RESPONSE_DIRECTIVE_MAX_CHARS:
+            raise UserError(f'回复指令必须为 {RESPONSE_DIRECTIVE_MAX_CHARS} 字以内的文字。')
+        path = response_directive_path(chat)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_bytes(path, text.strip().encode('utf-8'), mode=None, sync_parent=False)
         return peter_page(chat)
     if action == 'save_background':
         text = body.get('text')
