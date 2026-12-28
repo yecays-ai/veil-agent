@@ -128,9 +128,9 @@ class EventSourceRecallTests(RecallMemoryFixture, unittest.TestCase):
         ]
         memory = self.memory(rows=rows, events=events)
         ledger = memory._brain_read(lambda r: r.recall_ownership({'ok', 'a', 'b'}))
-        self.assertEqual({'ok': 'E5'}, {k: v for k, v in ledger['unique'].items() if k == 'ok'})
-        self.assertNotIn('a', ledger['unique'])          # a string is not split into characters
-        self.assertNotIn('b', ledger['unique'])
+        self.assertEqual('E5', ledger['ok']['event_id'])
+        self.assertNotIn('a', ledger)          # a string is not split into characters
+        self.assertNotIn('b', ledger)
         refs, text = self.recalled(memory, 'okmark')
         self.assertEqual(['ok'], refs)
         self.assertIn('V1STORYMARK', text)                  # the good row still owns its source

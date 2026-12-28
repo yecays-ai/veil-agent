@@ -17,7 +17,7 @@ from veil.brain.storage.brain_events import CHAT_STAGES, STAGE_EVIDENCE, chat_re
 from veil.brain.storage.primitives import (
     ACTIVE_BUCKETS, ACTIVE_MEMORY_SQL, LOOKUP_TYPES, SOURCE_REF, aware_record_time, created_key,
     current_event_sql, json_fingerprint, json_load as _json, memory_edit_revision, parse_frontmatter,
-    public_memory_visible, recall_visible, sha256_hex, table_fingerprints,
+    public_memory_visible, sha256_hex, table_fingerprints,
 )
 
 RAW_MARKDOWN_SQL = "CASE WHEN typeof(raw_markdown)='blob' THEN CAST(raw_markdown AS TEXT) || body ELSE raw_markdown END"
@@ -421,37 +421,35 @@ class BrainRead:
 
     def recall_ownership(self, ids, *, narratives=False):
         reason_sql = "json_extract(e.payload_json,'$.closed_reason')"
-        owners, own, ended, active, reviewed = {}, {}, set(), set(), set()
-        for row in (self.connection.execute(
-            f"WITH wanted(key) AS (SELECT value FROM json_each(?)), "
-            "claims(event_id,key) AS (SELECT event_id,memory_id FROM events WHERE memory_id IN wanted UNION "
-            "SELECT e.event_id,s.value FROM events e, json_each(e.payload_json,'$.source_memory_ids') s "
-            "WHERE json_type(e.payload_json,'$.source_memory_ids')='array' AND s.type='text' AND s.value IN wanted) "
-            f"SELECT c.event_id,c.key,e.memory_id,e.status,{reason_sql},e.story_source,NULLIF(e.story,'') IS NOT NULL,"
-            "m.bucket,m.type,m.is_deleted,m.is_tombstone,"
-            "EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending') AS delete_pending "
-            f"FROM claims c JOIN events e ON e.event_id=c.event_id LEFT JOIN memories m ON m.id=e.memory_id "
-            f"WHERE {current_event_sql('e.status', reason_sql)} ORDER BY julianday(e.last_at) DESC, e.event_id",
-            (json.dumps(sorted(ids)),)) if ids else ()):
-            event, key, primary, status, reason, source, has_story = row[:7]
-            if primary and not recall_visible(dict(row)):
-                continue
-            owners.setdefault(key, set()).add(event)
-            if key == primary:
-                own.setdefault(key, event)
-            if status == 'closed' and reason == 'finished':
-                ended.add(event)
-            if status not in ('closed', 'merged'):
-                active.add(event)
-            if source == 'final-import' and has_story:
-                reviewed.add(event)
-        unique = {k: next(iter(evs)) for k, evs in owners.items() if len(evs) == 1} | own
-        selected = {ev for k, ev in unique.items() if k in own or ev in reviewed}
-        stories = dict(self.connection.execute(
-            "SELECT event_id,e.story FROM events e WHERE event_id IN (SELECT value FROM json_each(?))",
-            (json.dumps(sorted(selected)),))) if narratives and selected else {}
-        return {'unique': unique, 'owners': owners, 'own': own.keys(), 'reviewed': reviewed, 'stories': stories,
-                'cold': {k for k, evs in owners.items() if own.get(k) in ended or (evs & ended and not evs & active)}}
+        if not ids:
+            return {}
+        # Primary events take precedence. A shared source has no single narrative.
+        rows = self.connection.execute(f"""
+            WITH wanted(key) AS (SELECT value FROM json_each(?)),
+            claims(event_id,key) AS (
+                SELECT event_id,memory_id FROM events WHERE memory_id IN wanted UNION
+                SELECT e.event_id,s.value FROM events e, json_each(e.payload_json,'$.source_memory_ids') s
+                WHERE json_type(e.payload_json,'$.source_memory_ids')='array' AND s.type='text' AND s.value IN wanted)
+            SELECT c.key, e.event_id, e.memory_id IS c.key AS is_primary, e.status IS 'closed' AS ended,
+                   e.story_source='final-import' AND NULLIF(e.story,'') IS NOT NULL AS reviewed,
+                   CASE WHEN ? AND (e.memory_id=c.key OR e.story_source='final-import') THEN e.story END AS narrative
+            FROM claims c JOIN events e ON e.event_id=c.event_id LEFT JOIN memories m ON m.id=e.memory_id
+            WHERE {current_event_sql('e.status', reason_sql)} AND (nullif(e.memory_id,'') IS NULL OR ({ACTIVE_MEMORY_SQL}))
+            ORDER BY is_primary DESC, julianday(e.last_at) DESC, e.event_id
+        """, (json.dumps(sorted(ids)), narratives))
+        claims = {}
+        for row in rows:
+            claims.setdefault(row['key'], []).append(row)
+        result = {}
+        for key, group in claims.items():
+            first = group[0]
+            primary = bool(first['is_primary'])
+            unique = primary or len(group) == 1
+            result[key] = {'event_id': first['event_id'] if unique else '', 'primary': primary,
+                           'story': first['narrative'] if unique else None,
+                           'cold': bool(first['ended']) if primary else all(r['ended'] for r in group),
+                           'reviewed': {r['event_id'] for r in group if r['reviewed']}}
+        return result
 
     def related_memory_refs(self, key):
         src = self.connection.execute("SELECT related_events_json,payload_json FROM events WHERE memory_id=? AND status IS NOT 'merged' ORDER BY last_at DESC LIMIT 1", (key,)).fetchone()
@@ -780,11 +778,12 @@ def _dream_chat_evidence(db, revisions, memory_ids, event_ids):
     return refs, latest, stage_chat
 
 
-def memory_edit_guard(db, memory_id):
+def memory_edit_guards(db, ids):
     cursor = db.cursor()
     cursor.row_factory = sqlite3.Row
-    row = cursor.execute(
-        "SELECT m.bucket, m.type, m.is_tombstone, m.is_deleted, s.locked, s.lan_edited, "
+    rows = cursor.execute(
+        "SELECT m.id, m.body, m.bucket, m.type, m.is_tombstone, m.is_deleted, s.locked, s.lan_edited, "
         "EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending') AS delete_pending "
-        "FROM memories m LEFT JOIN sidecar_state s ON s.memory_id=m.id WHERE m.id=?", (memory_id,)).fetchone()
-    return dict(row) if row is not None else None
+        "FROM memories m LEFT JOIN sidecar_state s ON s.memory_id=m.id "
+        "WHERE m.id IN (SELECT value FROM json_each(?))", (json.dumps(list(ids)),))
+    return {r[0]: dict(r) for r in rows}

@@ -490,6 +490,22 @@ class EventMemoryTests(EventFixture):
         self.assertFalse(self.events.story.event(eid)['story_pending'])
         self.assertEqual(timeline_check()['severity'], 'good')
 
+    def test_replay_preserves_new_card_choices_without_recomposing(self):
+        for pinned, score in ((False, 7), (True, 10)):
+            with self.subTest(pinned=pinned):
+                text = f'I remember the lantern {score}.'
+                with patch.object(self.memory.brain_authority, 'commit_event_bundle', side_effect=OSError('power loss')):
+                    draft = self.events.record(text, 'Lantern', from_experience=True, pinned=pinned, importance=score)
+                self.assertTrue(draft['pending'])
+                with patch.object(self.events.story, 'compose', side_effect=AssertionError):
+                    self.assertEqual(self.events.retry_pending(), 1)
+                event = self.events.story.event(draft['event_id'])
+                self.assertFalse(event['story_pending'])
+                with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
+                    card = db.execute('SELECT title,body,pinned,importance FROM memories WHERE id=?', (event['memory_id'],)).fetchone()
+                self.assertEqual(card, ('Lantern', text, pinned, score))
+                self.assertEqual(self.events.retry_pending(), 0)
+
     def test_archived_unfinished_stage_waits_for_restore_without_an_empty_dream(self):
         saved = self.events.record('The lantern first glowed.', 'Lantern')
         eid, mid = saved['event_id'], saved['memory_id']
@@ -690,7 +706,7 @@ class EventMemoryTests(EventFixture):
             with BrainRead(dbpath) as reader:
                 row = reader.event(eid)
                 self.assertEqual((row['title'], row['story']), ('A title from old data', full))
-                self.assertEqual(reader.recall_ownership([mid], narratives=True)['stories'][eid], full)
+                self.assertEqual(reader.recall_ownership([mid], narratives=True)[mid]['story'], full)
                 self.assertEqual(reader.experience_candidates([mid], events=True)[mid]['event_story'], full)
             self.assertEqual(self.events.detail(eid)['story'], full)
             self.assertEqual(read_dream_memories(dbpath, mid)[0]['event_story'], full)
@@ -918,12 +934,12 @@ class EventMemoryTests(EventFixture):
         for retired, reason in [('merged', None), ('closed', 'emptied'), ('closed', None)]:
             fixture_event_append(self.events.memory, 'events', {**original, 'event_id': 'old-retired',
                                  'last_at': '2099-12-19T12:00:00Z', 'status': retired,
-                                 'closed_reason': reason, 'story': 'obsolete narrative'})
+                                 'closed_reason': reason, 'story': 'obsolete narrative', 'story_source': 'final-import'})
             from veil.brain.storage.brain_read import BrainRead
             with BrainRead(self.memory.brain_authority.db_path) as reader:
                 recall = reader.recall_ownership([first['memory_id']], narratives=True)
-            self.assertEqual(recall['unique'][first['memory_id']], first['event_id'])
-            self.assertNotIn('old-retired', recall['owners'][first['memory_id']])
+            self.assertEqual(recall[first['memory_id']]['event_id'], first['event_id'])
+            self.assertNotIn('old-retired', recall[first['memory_id']]['reviewed'])
             self.assertEqual(self.events.event_for_memory(first['memory_id']), first['event_id'])
             from veil.brain.storage.brain_read import memory_story
             with BrainRead(self.memory.brain_authority.db_path) as reader:
@@ -941,6 +957,20 @@ class EventMemoryTests(EventFixture):
         self.assertEqual(len(self.events.stages(first['event_id'])), 2)
         self.assertEqual(len(self.events.stages(unrelated['event_id'])), 1)
         self.assertEqual(self.events.dream_pass('startup'), 0)
+
+    def test_startup_keeps_the_owner_of_a_draft_while_commit_is_interrupted(self):
+        first = self.events.record('A blue lantern.', 'Lantern')
+        original = self.events.story.event(first['event_id'])
+        fixture_event_append(self.memory, 'events', dict(original, event_id='z-duplicate', stage_count=0))
+        with patch.object(self.memory.brain_authority, 'commit_event_bundle', side_effect=OSError('disk busy')):
+            draft = self.events.record('It turned green.', 'Lantern', event_id='z-duplicate')
+            self.assertTrue(draft['pending'])
+            self.events.dream_pass('startup')
+        self.assertNotEqual(self.events.story.event('z-duplicate')['status'], 'merged')
+        self.events.dream_pass('startup')
+        self.assertFalse(self.events.pending_stages())
+        owner = self.events.event_for_memory(first['memory_id'])
+        self.assertCountEqual([r['text'] for r in self.events.stages(owner)], ['A blue lantern.', 'It turned green.'])
 
     def test_retry_pending_never_overwrites_a_newer_index(self):
         first = self.events.record('She wrote meh on the charcoal note after the file list.',
@@ -1277,18 +1307,15 @@ class EventMemoryTests(EventFixture):
         new_id = self.events.split_event(event_id, [stages[0]['stage_id']], 'Lantern start')
         self.assertIsNotNone(new_id)
 
-        # The panel may lock either end after the initial visibility check.
+        # Both ends are checked inside the transaction, even if a lock changed after selection.
         for key in (old_key, self.events.events()[new_id]['memory_id']):
             self.native.sidecar.set_locked(key, True)
-            with patch.object(self.events, '_edit_state', return_value=None):
-                self.assertFalse(self.events.move_stage(stages[1]['stage_id'], new_id))
+            self.assertFalse(self.events.move_stage(stages[1]['stage_id'], new_id))
             self.native.sidecar.set_locked(key, False)
 
-        # The panel can edit the memory after the caller checks it but before starting the transaction.
         self.save_sidecar({'kind': 'lan_edit', 'memory_id': old_key, 'time': '2099-01-01T00:00:00+00:00'})
         self.assertFalse(self.events.move_stage(stages[1]['stage_id'], new_id))
-        with patch.object(self.events, '_edit_state', return_value=None):
-            self.assertFalse(self.events.move_stage(stages[1]['stage_id'], new_id))
+        self.assertEqual(self.events.stages(event_id)[0]['stage_id'], stages[1]['stage_id'])
         self.save_sidecar({'kind': 'lan_edit', 'memory_id': old_key, 'time': '2000-01-01T00:00:00+00:00'})
 
         # If archiving the emptied memory fails, the whole move transaction must roll back:

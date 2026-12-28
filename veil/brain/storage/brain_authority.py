@@ -16,8 +16,8 @@ from weakref import WeakValueDictionary
 
 from veil.brain.storage import brain_events, brain_writer
 from veil.brain.storage.brain_lock import write_lock
-from veil.brain.storage.brain_read import BrainRead, memory_story
-from veil.brain.storage.primitives import ACTIVE_MEMORY_SQL, SCHEMA, record_time, story_edited_after_save, story_projection
+from veil.brain.storage.brain_read import BrainRead, memory_edit_guards, memory_story
+from veil.brain.storage.primitives import ACTIVE_MEMORY_SQL, SCHEMA, event_edit_state, recall_visible, story_projection
 
 
 class BrainDatabaseProblem(RuntimeError):
@@ -179,17 +179,6 @@ def trace_changes(args):
     return changes
 
 
-def _locked_memory(db, ids):
-    return bool(ids and db.execute("SELECT 1 FROM sidecar_state WHERE locked=1 AND memory_id IN (SELECT value FROM json_each(?)) LIMIT 1",
-                                   (json.dumps(list(ids)),)).fetchone())
-
-
-def _active_memories(db, ids):
-    return {k: (b, l, e) for k, b, l, e in db.execute(
-        f"SELECT m.id,m.body,s.locked,s.lan_edited FROM memories m LEFT JOIN sidecar_state s ON s.memory_id=m.id "
-        f"WHERE {ACTIVE_MEMORY_SQL} AND m.id IN (SELECT value FROM json_each(?))", (json.dumps(list(ids)),))}
-
-
 class BrainAuthority:
     def __init__(self, cfg, store):
         self.cfg, self.store = cfg, store
@@ -333,24 +322,24 @@ class BrainAuthority:
         archive, restore = args.get('archive') in (1, True), args.get('restore') in (1, True)
         seen_bodies = args.get('_seen_bodies') or {}
         body_changed = False
-        if (not panel_edit and (changes or archive or restore or merge_into or seen_bodies)
-                and _locked_memory(conn, (memory_id, *seen_bodies, merge_into if isinstance(merge_into, str) else None))):
+        ids = {memory_id, *seen_bodies}
+        if isinstance(merge_into, str) and merge_into:
+            ids.add(merge_into)
+        current = memory_edit_guards(conn, ids)
+        if not panel_edit and any(row['locked'] for row in current.values()):
             raise ProjectionLocked('This memory was locked on the memory page; nothing was changed.')
         if isinstance(merge_into, str) and merge_into:
-            if len(_active_memories(conn, (memory_id, merge_into))) != 2:
+            if memory_id == merge_into or not all(recall_visible(current.get(k)) for k in (memory_id, merge_into)):
                 raise ProjectionLocked('Merge needs two distinct active memories. Nothing changed. Search again.')
             brain_writer.apply_merge_into(conn, memory_id, merge_into, 'tool merge')
             return f'已归档→{memory_id}', False, memory_id
-        if seen_bodies:
-            current = _active_memories(conn, seen_bodies)
-            for src, seen in seen_bodies.items():
-                if src not in current or current[src][0] != seen:
-                    raise brain_writer.WriteConflict(src)
+        for src, seen in seen_bodies.items():
+            if not recall_visible(current.get(src)) or current[src]['body'] != seen:
+                raise brain_writer.WriteConflict(src)
         if changes or archive or restore:
             event = memory_story(conn, memory_id) if panel_edit or changes.keys() & {'title', 'why_remembered'} else None
             if event and not panel_edit:
-                target = _active_memories(conn, (memory_id,)).get(memory_id)
-                if target and target[2] and story_edited_after_save(target[2], brain_events.read_rows(conn, 'events', event[0])[0]):
+                if event_edit_state(current.get(memory_id), brain_events.read_rows(conn, 'events', event[0])[0]) == 'edited':
                     raise ProjectionLocked('This event was edited on the memory page; nothing was changed.')
             if panel_edit and body and (event[0] if event else None) != args.get('_panel_event'):
                 raise brain_writer.WriteConflict(memory_id)
@@ -389,15 +378,13 @@ class BrainAuthority:
         reply = f'已更新→{memory_id}{self._pending_notice(status)}'
         return (EditedMemoryBody(reply) if body_changed else reply), status == 'saved' and vector[1] == 'ready', memory_id
 
-    def write_event_rows(self, write, *, require_unlocked=()):
+    def write_event_rows(self, write):
         with self._writer() as db, brain_writer._write_tx(db):
-            if _locked_memory(db, require_unlocked):
-                return False
             return write(db)
 
     def commit_event_bundle(self, *, event, stage=None, projection=None, title='', why_remembered='', importance=None, pinned=None,
-                            embedder=None, old_story='', operation_reason='事件故事更新', ledger_rows=(),
-                            seen_projection=None, defer_story=False, allow_locked_stage=False, abort_on_locked=False,
+                            embedder=None, operation_reason='事件故事更新', ledger_rows=(),
+                            seen_projection=None, defer_story=False, allow_locked_stage=False,
                             merge_sources=None, seen_event=..., archive_raw=False, if_current=None):
         embed = method if callable(method := getattr(embedder, 'embed', None)) else embedder
         memory_id, result = event.get('memory_id'), None
@@ -415,18 +402,19 @@ class BrainAuthority:
                 raise ProjectionConflict('event changed concurrently')
             if stage is not None and conn.execute("SELECT 1 FROM event_stages WHERE stage_id=? AND state IN ('committed','superseded')", (stage['stage_id'],)).fetchone():
                 raise ProjectionConflict('stage already resolved')
-            target = _active_memories(conn, (memory_id,)).get(memory_id) if memory_id else None
+            target = memory_edit_guards(conn, (memory_id,)).get(memory_id) if memory_id else None
             reviewed = seen_event if isinstance(seen_event, dict) else {}
-            locked = bool(memory_id and (defer_story or target is None or target[1] or story_edited_after_save(target[2], reviewed)))
+            old_story = reviewed.get('story') if projection is not None or stage is not None else None
+            locked = bool(memory_id and (defer_story or event_edit_state(target, reviewed)))
             if locked and allow_locked_stage:
                 event = {**event, **{f: reviewed.get(f) for f in ('story', 'story_source', 'story_through_id', 'story_coverage', 'last_story_at')},
                          'story_pending': True, 'dirty': True, 'pending_review': True}
                 projection = None
                 ledger_rows = (*ledger_rows, ('event-review', {'at': stage['saved_at'], 'event_id': event['event_id'],
                                                                'reason': 'locked event got a new stage; reviewed story waits for unlock'}))
-            elif locked and (abort_on_locked or projection is not None):
+            elif locked:
                 raise ProjectionLocked('event projection target is locked')
-            if target is not None and seen_projection is not None and target[0].strip() != str(seen_projection).strip():
+            if target is not None and seen_projection is not None and target['body'].strip() != str(seen_projection).strip():
                 raise ProjectionConflict('event projection changed concurrently')
             if projection is not None and str(projection).strip():
                 if memory_id:
@@ -472,12 +460,12 @@ class BrainAuthority:
     def _apply_event_merge(conn, event, merge_sources):
         target_id, event_id = event['memory_id'], event['event_id']
         sources = {target_id: None, **merge_sources}
-        snapshot = _active_memories(conn, sources)
+        snapshot = memory_edit_guards(conn, sources)
         for src_id, seen in sources.items():
             row = snapshot.get(src_id)
-            if row is None or (seen is not None and row[0] != seen):
+            if not recall_visible(row) or (seen is not None and row['body'] != seen):
                 raise ProjectionConflict('merge source changed concurrently')
-            if row[1]:
+            if row['locked']:
                 raise ProjectionLocked('merge memory is locked')
             if src_id == target_id:
                 continue
@@ -486,7 +474,7 @@ class BrainAuthority:
                 old_id = payload['event_id']
                 if payload.get('status') == 'closed':
                     raise ProjectionConflict('merge source event is closed')
-                if row[2] and (not record_time(row[2]) or story_edited_after_save(row[2], payload)):
+                if event_edit_state(row, payload):
                     raise ProjectionLocked('merge source was edited by the user')
                 if conn.execute("SELECT 1 FROM event_stages WHERE event_id=? AND state NOT IN ('committed','superseded')", (old_id,)).fetchone():
                     raise ProjectionConflict('merge source has an unfinished stage')

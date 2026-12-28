@@ -9,12 +9,11 @@ from veil.brain.storage import brain_events, brain_read, brain_writer
 from veil.brain.storage.primitives import (
     CLOSED_EMPTIED,
     CLOSED_FINISHED,
+    event_edit_state,
     is_finished,
     is_retired,
-    recall_visible,
     record_time,
     reopened,
-    story_edited_after_save,
 )
 
 
@@ -40,12 +39,7 @@ def _refresh_event(db, event, *, close_empty=False):
 def edit_state(db, event, *, all_panel_edits=False):
     if not (key := event.get('memory_id')):
         return None
-    row = brain_read.memory_edit_guard(db, key)
-    if not row or not recall_visible(row):
-        return 'unknown'
-    if row['locked']:
-        return 'locked'
-    return 'edited' if (row['lan_edited'] and (all_panel_edits or story_edited_after_save(row['lan_edited'], event))) else None
+    return event_edit_state(brain_read.memory_edit_guards(db, [key]).get(key), event, all_panel_edits=all_panel_edits)
 
 
 def regroup_stages(db, stage_ids, why, *, source_id=None, target_id=None, title=''):
@@ -126,7 +120,7 @@ def _withdraw_sources(db, story, event, removed, retired):
     event.update(brain_events.stage_summary(remaining))
     # Source invalidation applies even to a locked/archived card. A hand-written body is independent.
     manual = event.get('story_source') == 'panel'
-    if not manual and (guard := brain_read.memory_edit_guard(db, mid)) and guard['lan_edited']:
+    if not manual and (guard := brain_read.memory_edit_guards(db, [mid]).get(mid)) and guard['lan_edited']:
         manual, titled = brain_events.legacy_panel_edits(db, event)
         if titled:
             event['title_source'] = 'panel'
@@ -187,7 +181,12 @@ def repair_duplicate_events(db):
     for event in brain_events.read_rows(db, 'events', event_scope='duplicates'):
         groups.setdefault(event['memory_id'], []).append(event)
     for memory_id, group in groups.items():
-        if any(edit_state(db, ev) for ev in group):
+        # A retry must be able to append to its original owner before that owner is retired.
+        guard = brain_read.memory_edit_guards(db, [memory_id]).get(memory_id)
+        if any(event_edit_state(guard, ev) for ev in group):
+            continue
+        if db.execute("SELECT 1 FROM event_stages WHERE event_id IN (SELECT value FROM json_each(?)) "
+                      "AND state NOT IN ('committed','superseded')", (json.dumps([ev['event_id'] for ev in group]),)).fetchone():
             continue
         keep = max(group, key=lambda it: int(it.get('stage_count') or 0))
         before, count = {'story': keep.get('story'), 'stage_count': keep.get('stage_count')}, 0

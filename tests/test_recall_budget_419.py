@@ -168,7 +168,7 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
                                    {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
         memory.embedder = lambda: FakeEmbedder()
         # This fictional vault has no embeddings.db; the vector channel is not what this covers.
-        memory.judge._vector_candidates = lambda query_vector, taken: []
+        memory.judge.vector_candidates = lambda query_vector, taken: []
         memory.context('brass lamp film', include_opening=False)
         # Search returned its eight hits; the association candidate was appended after them and
         # must still be on the card list the judge sees.
@@ -187,7 +187,7 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
         model = FakeJudgeModel(pick=['Paper boat'])
         memory.attach_recall_judge(memory.cfg, model, {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
         memory.embedder = lambda: FakeEmbedder()
-        memory.judge._vector_candidates = lambda query_vector, taken: []
+        memory.judge.vector_candidates = lambda query_vector, taken: []
         memory.context('哈哈', include_opening=False)
         self.assertEqual(['old'], memory.last_context_refs)
         self.assertNotIn('old', memory.last_recall_debug['ombre'])
@@ -218,7 +218,7 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
         model = FakeJudgeModel(pick=['Brass lamp'])
         memory.attach_recall_judge(memory.cfg, model, {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
         memory.embedder = lambda: FakeEmbedder()
-        memory.judge._vector_candidates = lambda query_vector, taken: []
+        memory.judge.vector_candidates = lambda query_vector, taken: []
         with patch.object(BrainIndex, 'association_candidate', side_effect=ImportError('rank_bm25')):
             memory.context('brass lamp', include_opening=False)
         self.assertEqual(['lamp'], memory.last_context_refs)

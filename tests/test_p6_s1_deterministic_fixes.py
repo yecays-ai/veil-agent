@@ -242,7 +242,6 @@ class JudgeTimerTests(unittest.TestCase):
         memory = SimpleNamespace(
             cfg=SimpleNamespace(id='fake', memory={'model': 'fake-embedding'}),
             budget=Budget(store),
-            visible_records=lambda ids: {k: {'body': 'body ' + k} for k in ids},
             store=store)
         judge = RecallJudge(memory, cfg, model, {'timeout_seconds': timeout, 'ombre_candidates': 8,
                             'vector_candidates': 8, 'enabled': True, 'breaker_failures': 3, 'breaker_seconds': 60})
@@ -262,7 +261,8 @@ class JudgeTimerTests(unittest.TestCase):
             return [0.0]
 
         judge.embed_query = slow_embedding
-        self.assertEqual(judge.choose('q', ['a'], judge.prepare('q')), [])
+        judge.prepare('q')
+        self.assertEqual(judge.choose('q', {'a': {'body': 'body a'}}), [])
         elapsed = time.monotonic() - started
         self.assertLess(elapsed, 1.6)
         self.assertEqual(judge.last_choice['status'], 'empty')
@@ -272,7 +272,7 @@ class JudgeTimerTests(unittest.TestCase):
     def test_a_slow_model_fails_as_a_model_timeout(self):
         judge = self._judge(SimpleNamespace(delay=0.9), timeout=0.2)
         with self.assertRaises(JudgeFailed) as caught:
-            judge.choose('q', ['a'], [0.0])
+            judge.choose('q', {'a': {'body': 'body a'}})
         self.assertEqual(caught.exception.reason, 'timeout')
         self.assertEqual(caught.exception.detail, 'model')
         self.assertEqual(judge.last_choice['status'], 'failed')

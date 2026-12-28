@@ -150,25 +150,24 @@ class Cooldown:
         return {'turn': self.turn, 'last': dict(self.last)}
 
 
-def select_blocks(normal, opening, snapshot, recall_cfg, *, rotation, judge, widen, wake):
+def select_blocks(normal, opening, cards, recall_cfg, *, rotation, judge, widen, wake):
     """Rank IDs, then render the current text from the post-judge snapshot just once."""
-    metas, chains, vectors = snapshot['cards'], snapshot.get('chains', {}), snapshot.get('vectors', {})
     candidates = list(dict.fromkeys(normal))
     if widen and not wake:
-        candidates = rotate(candidates, metas, rotation)
+        candidates = rotate(candidates, cards, rotation)
     threshold = recall_cfg['dedup_similarity']
-    event_of, owners = snapshot.get('unique', {}), snapshot.get('owners', {})
 
     def duplicate(key, kept):
         if not recall_cfg['dedup']:
             return False
-        reviewed = owners.get(key, set()).intersection(snapshot.get('reviewed', ()))
+        card = cards[key]
         for other in kept:
-            if reviewed.intersection(owners.get(other, ())):
+            peer = cards[other]
+            if card.get('reviewed') and card['reviewed'].intersection(peer.get('reviewed', ())):
                 return True
-            if key in vectors and other in vectors:
+            if 'vector' in card and 'vector' in peer:
                 try:
-                    if cosine(vectors[key], vectors[other]) >= threshold:
+                    if cosine(card['vector'], peer['vector']) >= threshold:
                         return True
                 except ValueError:
                     continue
@@ -182,15 +181,15 @@ def select_blocks(normal, opening, snapshot, recall_cfg, *, rotation, judge, wid
             kept.append(key)
     vector_hits = set(kept).intersection(judge.get('vector', ()))
     pinned_keys = {key for key in set(kept).union(opening)
-                   if metas[key]['pinned'] or '核心准则' in (opening.get(key) or '')
-                   or (key not in vector_hits and '核心准则' in (metas[key]['title'] or ''))}
+                   if cards[key]['pinned'] or '核心准则' in (opening.get(key) or '')
+                   or (key not in vector_hits and '核心准则' in (cards[key]['title'] or ''))}
     if not wake and (judge.get('reason') == 'breaker_open' or judge['status'] == 'failed'):
         dropped.extend({'id': k, 'reason': 'judge_unavailable'} for k in kept[3:] if k not in pinned_keys)
         kept = kept[:3] + [k for k in kept[3:] if k in pinned_keys]
     # Ordinary opening memories have already been offered to the chat judge.
     ordered = [k for k in opening if k in pinned_keys]
     if wake or judge['status'] not in ('chosen', 'empty'):
-        ordered.extend(rotate([k for k in opening if k not in pinned_keys], metas, rotation))
+        ordered.extend(rotate([k for k in opening if k not in pinned_keys], cards, rotation))
     opening_shown = []
     for key in ordered:
         if key not in kept and not duplicate(key, kept + opening_shown):
@@ -198,17 +197,16 @@ def select_blocks(normal, opening, snapshot, recall_cfg, *, rotation, judge, wid
     limit = recall_cfg['excerpt_chars']
 
     def resolved(key):
-        event_id = event_of.get(key) or ''
-        story = snapshot.get('stories', {}).get(event_id)
-        if story and key in snapshot.get('own', ()):
+        meta = cards[key]
+        event_id, story = meta.get('event_id', ''), meta.get('story')
+        if story and meta.get('primary'):
             return f'[bucket_id:{key}]\n{story}', event_id
-        meta = metas[key]
         body = meta['body'] or ''
         if key in vector_hits:
             text = f'[bucket_id:{key}]\n{body.strip()}'
         else:
             text = format_hit({'id': key, 'title': meta['title'] or meta['name'] or '', 'body': body})
-        if story and event_id in snapshot.get('reviewed', ()):
+        if story:
             text += f'\n\nRelated reviewed event [{event_id}]:\n{story}'
         return text, event_id
 
@@ -221,7 +219,7 @@ def select_blocks(normal, opening, snapshot, recall_cfg, *, rotation, judge, wid
             pinned = key in pinned_keys
             priority = 10 + index if group == 'recall' else (0 if pinned else 500 + index)
             directory = [(mid, str(row['created'] or ''), str(row['title'] or row['name'] or ''))
-                         for mid in chains.get(key, ()) if (row := metas.get(mid))]
+                         for mid in cards[key].get('chain', ()) if (row := cards.get(mid))]
             blocks.append({'id': key, 'group': group, 'text': text, 'priority': priority,
                            'source': kind, 'event_id': event_id, 'limit': limit,
                            'directory': directory_line(key, directory, recall_cfg['directory_members'])

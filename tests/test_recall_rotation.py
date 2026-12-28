@@ -118,18 +118,20 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
         vector = [0.4, 0.6]
         calls = []
 
-        def choose(query, pool, shared, **options):
-            calls.append((query, pool, shared, options))
+        def choose(query, pool, **options):
+            calls.append((query, pool, options))
             return [key for key in pool if key == 'garden']
 
         memory.judge = SimpleNamespace(active=lambda: True, prepare=lambda *a, **kw: vector, choose=choose,
+                                       vector_candidates=Mock(return_value=[]),
                                        close=Mock(), settings={'ombre_candidates': 10, 'timeout_seconds': 1},
                                        last_choice={'status': 'chosen', 'picked': ['garden'], 'embedding_wait_ms': 30})
         result = memory.context('roses', recent=recent, include_opening=False)
-        (query, pool, shared, options), = calls
+        (query, pool, options), = calls
         self.assertEqual(query, 'roses')
-        self.assertIs(shared, vector)
-        self.assertEqual(options, dict(wake=False, candidate_limit=10, recent=recent, excluded=set(), associate=False))
+        self.assertIs(memory.judge.vector_candidates.call_args.args[0], vector)
+        self.assertEqual(memory.judge.last_choice['hybrid_limit'], 10)
+        self.assertEqual(options, dict(wake=False, recent=recent, associate=False))
         self.assertIn('garden', pool)
         self.assertIn('garden roses planted together in spring', str(result))
         self.assertFalse(memory.last_recall_debug['failure'])

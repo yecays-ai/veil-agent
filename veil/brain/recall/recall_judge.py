@@ -233,11 +233,18 @@ class RecallJudge:
             return None
         return get_index(authority.db_path, self.memory.retrieval_settings)
 
-    def _vector_candidates(self, query_vector, taken):
-        if (index := self._index()) is None:
-            return []
-        return index.vector_candidates(query_vector, model=self.memory.brain_authority.embedding_model(), limit=self.settings['vector_candidates'],
-                                       excluded=taken, diagnostics=self._vector_note)
+    def vector_candidates(self, query_vector, taken):
+        started = self.clock()
+        note = {'skipped_dim': 0, 'skipped_model': False}
+        self.last_choice.update(vector_limit=self.settings['vector_candidates'], vector_note=note)
+        try:
+            if (index := self._index()) is None:
+                return []
+            return index.vector_candidates(query_vector, model=self.memory.brain_authority.embedding_model(),
+                                           limit=self.settings['vector_candidates'], excluded=taken, diagnostics=note)
+        except Exception as exc:
+            self._failed('vectors_unreadable', started, 0, type(exc).__name__)
+            raise JudgeFailed('vectors_unreadable', type(exc).__name__) from exc
 
     def _ask(self, messages):
         cfg = request_config(self.cfg, 'background', MAX_OUTPUT_TOKENS, ceiling=True)
@@ -287,24 +294,11 @@ class RecallJudge:
             elapsed = self.clock() - started
             self.last_choice.update(embedding_wait_ms=round(elapsed * 1000, 1), embedding_seconds=round(elapsed, 3))
 
-    def choose(self, query, pool, query_vector, *, wake=False, candidate_limit=None,
-               recent=None, excluded=(), associate=False):
-        started, rows = self.clock(), {}
+    def choose(self, query, rows, *, wake=False, recent=None, associate=False):
+        started = self.clock()
         timings = {'embedding_seconds': self.last_choice.get('embedding_seconds', 0.0), 'model_seconds': 0.0}
-        limit = self.settings['ombre_candidates'] if candidate_limit is None else candidate_limit
-        self.last_choice.update(hybrid_limit=limit, vector_limit=self.settings['vector_candidates'])
-        pool = pool[:limit]
-        self._vector_note = {'skipped_dim': 0, 'skipped_model': False}
+        self.last_choice['candidates'] = len(rows)
         try:
-            try:
-                extra = self._vector_candidates(query_vector, set(pool).union(excluded))
-            except Exception as exc:
-                raise JudgeFailed('vectors_unreadable', type(exc).__name__) from exc
-            # A card can be archived or deleted while its embedding is in flight.
-            rows = self.memory.visible_records(pool + extra)
-            vector_keys = [k for k in extra if k in rows]
-            self.last_choice.update(candidates=len(rows), hybrid_candidates=len(rows) - len(vector_keys),
-                                    vector=vector_keys, vector_note=dict(self._vector_note))
             if not rows:
                 self.last_choice.update(status='empty', outcome='no_candidates', **timings)
                 self._record('empty', started, candidates=0, picked=0, outcome='no_candidates', **timings)

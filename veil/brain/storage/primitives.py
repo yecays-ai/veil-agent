@@ -219,9 +219,16 @@ def reopened(event, **fields):
     return row
 
 
-def story_edited_after_save(edited_at, event):
-    edited, saved = record_time(edited_at), record_time(event.get('last_story_at'))
-    return bool(edited and (not saved or edited.astimezone() > saved.astimezone()))
+def event_edit_state(row, event, *, all_panel_edits=False):
+    if not recall_visible(row):
+        return 'unknown'
+    if row['locked']:
+        return 'locked'
+    if event is not None and row['lan_edited']:
+        edited, saved = record_time(row['lan_edited']), record_time(event.get('last_story_at'))
+        if all_panel_edits or not edited or not saved or edited.astimezone() > saved.astimezone():
+            return 'edited'
+    return None
 
 
 def normalize_paragraphs(text):

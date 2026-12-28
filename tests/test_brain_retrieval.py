@@ -13,7 +13,7 @@ from embedding_fixture import embedding_client
 from veil.brain.recall import brain_retrieval
 from veil.brain.storage import brain_writer
 from veil.brain.storage import veil_brain
-from veil.brain.memory_agent import Memory
+from veil.brain.recall.recall_lifecycle import RecallLifecycle
 from veil.core.budget import Budget
 from veil.system.ledger_recovery import Store
 
@@ -218,14 +218,11 @@ class BrainRetrievalTests(unittest.TestCase):
         shutil.copyfile(self.db, target)
 
         store = Store(self.root)
-        fake = SimpleNamespace(
-            retrieval_settings={'backend': 'brain', 'weight_vector': 0.65, 'weight_keyword': 0.35},
-            store=store, cfg=SimpleNamespace(
-                id='peter', memory={'base_url': 'https://example.invalid', 'model': 'm', 'input_cny_per_million': '1'}),
-            last_recall_debug={}, budget=Budget(store),
-            call=lambda name, args: 'OMBRE')
+        cfg = SimpleNamespace(id='peter', memory={'base_url': 'https://example.invalid', 'model': 'm', 'input_cny_per_million': '1'})
+        with patch.object(RecallLifecycle, '_read_opening_rows', return_value=[]):
+            fake = RecallLifecycle(cfg, store, Budget(store), SimpleNamespace(db_path=target))
         fake.embedder = lambda: embedding_client(fake.cfg, fake.budget, self.embedder.embed)
-        rows = Memory.search_candidates(fake, '颜色', 5)
+        rows = fake.search_candidates('颜色', 5)
         self.assertIn('blue', {row['id'] for row in rows})
         ledger = store.read('costs.jsonl')
         self.assertEqual([row['type'] for row in ledger], ['reserve', 'dispatch', 'settle'])
@@ -235,7 +232,7 @@ class BrainRetrievalTests(unittest.TestCase):
 
         self.embedder.embed = Mock(side_effect=KeyboardInterrupt)
         with self.assertRaises(KeyboardInterrupt):
-            Memory.search_candidates(fake, 'blue', 5)
+            fake.search_candidates('blue', 5)
         interrupted = store.read('costs.jsonl')[len(ledger):]
         self.assertEqual([row['type'] for row in interrupted], ['reserve', 'dispatch', 'settle'])
         self.assertEqual({row['id'] for row in interrupted}, {interrupted[0]['id']})
@@ -243,13 +240,11 @@ class BrainRetrievalTests(unittest.TestCase):
         self.assertEqual(Decimal(interrupted[-1]['amount']), Decimal(interrupted[0]['amount']))
 
     def test_missing_brain_db_returns_empty_and_records_failure(self):
-        fake = SimpleNamespace(
-            retrieval_settings={'backend': 'brain', 'weight_vector': 0.65, 'weight_keyword': 0.35},
-            store=SimpleNamespace(root=self.root),
-            cfg=SimpleNamespace(id='peter'),
-            last_recall_debug={},
-            embedder=lambda: self.embedder)
-        self.assertEqual(Memory.search_candidates(fake, '颜色', 5), [])
+        authority = SimpleNamespace(db_path=self.db)
+        with patch.object(RecallLifecycle, '_read_opening_rows', return_value=[]):
+            fake = RecallLifecycle(SimpleNamespace(id='peter', memory={}), Store(self.root), None, authority)
+        authority.db_path = self.root / 'missing.db'
+        self.assertEqual(fake.search_candidates('颜色', 5), [])
         self.assertEqual(fake.last_recall_debug['retrieval'], {'backend': 'brain',
                                                                'failed': 'FileNotFoundError'})
         self.assertEqual(brain_retrieval.load_settings({'backend': 'ombre'})['backend'], 'brain')

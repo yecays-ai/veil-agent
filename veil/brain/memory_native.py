@@ -21,9 +21,9 @@ from veil.brain.storage.brain_authority import (
     AmbiguousMemoryPassage, EditedMemoryBody, ProjectionLocked, UnconfirmedWrite, trace_changes,
 )
 from veil.brain.storage.brain_lock import write_lock
-from veil.brain.storage.brain_read import BrainRead, memory_story, recall_visible
+from veil.brain.storage.brain_read import BrainRead, memory_story
 from veil.brain.storage.brain_writer import WriteConflict, connect_write, save_delete_request
-from veil.brain.storage.primitives import archived_card, card_revision, is_retired, parse_frontmatter
+from veil.brain.storage.primitives import archived_card, card_revision, is_retired, parse_frontmatter, recall_visible
 from veil.core.agent_types import UserError, identity_text
 from veil.tools import approvals
 

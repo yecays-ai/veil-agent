@@ -1,8 +1,11 @@
 """Automatic recall selection, delivery receipts and cooldowns for Memory."""
 
 import hashlib
+import queue
 import random
+import re
 import sqlite3
+import threading
 import time
 
 from veil.brain.recall import brain_retrieval, recall_budget
@@ -10,6 +13,7 @@ from veil.brain.recall.recall_judge import JudgeFailed, RecallJudge
 from veil.brain.recall.recall_judge import load_settings as judge_settings
 from veil.brain.recall.recall_rotation import Cooldown, select_blocks
 from veil.brain.recall.recall_rotation import settings as recall_settings
+from veil.brain.storage.brain_read import BrainRead
 from veil.brain.storage.primitives import card_revision, load_json_dict, recall_visible
 from veil.core.agent_types import UserError
 from veil.paths import atomic_write_bytes
@@ -17,36 +21,22 @@ from veil.paths import atomic_write_bytes
 RECALL_DIAGNOSTICS_KEEP = 200
 
 
-def search_brain(memory, db_path, query, limit, *, judge=None, vector=None, date_from='', date_to=''):
-    # Resolve the client only when the index needs a vector. Never retry a paid request.
-    started, fallback = time.monotonic(), {}
-
-    def embed(text):
-        try:
-            if judge:
-                return judge.embed_query(text)
-            client = memory.embedder()
-            return (getattr(client, 'embed', None) or client)(text) if client is not None else ()
-        except Exception as exc:
-            memory._log_failure('brain_retrieval_fallback', exc)
-            fallback.update(degraded='keyword_only', fallback=type(exc).__name__,
-                            failed_after_ms=round((time.monotonic() - started) * 1000, 1))
-            return ()
-
-    rows, meta = brain_retrieval.search_rows(
-        db_path, query, limit=limit, embedder=embed, query_vector=vector,
-        model=str((memory.cfg.memory or {}).get('model') or '').strip(), settings=memory.retrieval_settings,
-        date_from=date_from, date_to=date_to)
-    return rows, {**meta, **fallback}
-
-
 class RecallLifecycle:
-    """Share Memory's mutex, visibility checks and Brain reader throughout the turn."""
+    """Own the read side of a turn, from candidate lookup to delivery and rollback."""
 
     budgets_recall = True
     SURFACED_LIMIT = 40
 
-    def _init_recall(self, cfg, store):
+    def __init__(self, cfg, store, budget, authority):
+        self.cfg, self.store, self.budget, self.brain_authority = cfg, store, budget, authority
+        self.diagnostics = f'{cfg.id}/memory/_agent/diagnostics.jsonl'
+        self.messages, self._turn_local = queue.Queue(), threading.local()
+        self.mutex = threading.RLock()
+        self.last_recall_debug = {}
+        try:
+            self.opening = self._read_opening_rows()
+        except Exception as exc:
+            raise UserError('开场记忆读取失败，请保留记忆库后重开。') from exc
         self._delivery, self.last_context_sources, self.surfaced_versions = None, {}, {}
         self.recall_settings = recall_settings(cfg.memory)
         self.retrieval_settings = brain_retrieval.load_settings((cfg.memory or {}).get('retrieval'))
@@ -58,7 +48,118 @@ class RecallLifecycle:
             saved = []
         self.rotation, self.rng, self._pending_recall, self.judge = Cooldown(saved[-1] if saved else None), random.Random(), None, None
 
+    def _read_opening_rows(self):
+        with BrainRead(self.brain_authority.db_path) as reader:
+            return reader.opening_rows()
+
+    def _brain_read(self, fn, default=None, *, on_error=None):
+        try:
+            with BrainRead(self.brain_authority.db_path) as reader:
+                return fn(reader)
+        except Exception as exc:
+            if on_error is not None:
+                on_error(exc)
+            return default
+
+    @property
+    def replacing_ids(self):
+        return getattr(self._turn_local, 'omitted', frozenset())
+
+    def _notice_once(self, key, text):
+        if (seen := getattr(self._turn_local, 'seen', None)) is None:
+            seen = self._turn_local.seen = set()
+        if key not in seen:
+            seen.add(key)
+            self.messages.put(text)
+
+    def _visible_rows(self, ids, rows):
+        if not ids:
+            return set()
+        visible = {k for k, row in (rows or {}).items() if recall_visible(row)}
+        if rows is None:
+            self._notice_once('visibility', 'Memory visibility could not be confirmed; affected memories were withheld this turn.')
+        return visible - self.replacing_ids
+
+    def visible_records(self, ids, *, visibility_only=False):
+        ids = tuple(dict.fromkeys(ids))
+        if not ids:
+            return {}
+        rows = self._brain_read(lambda r: r.memories(ids, visibility_only=visibility_only))
+        visible = self._visible_rows(ids, rows)
+        return {k: rows[k] for k in ids if k in visible and (visibility_only or rows[k]['body'] is not None)}
+
+    @staticmethod
+    def _visibility_reason(row):
+        if row is None:
+            return 'missing'
+        if row.get('type') == 'archived' or row.get('bucket') == 'archive':
+            return 'archived'
+        if row.get('is_tombstone'):
+            return 'tombstone'
+        return 'deleted' if (row.get('is_deleted') or row.get('delete_pending')) else 'unavailable'
+
+    def _log_failure(self, code, exc, **fields):
+        name = type(exc).__name__
+        if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,79}', name):
+            name = 'UnknownError'
+        error = getattr(exc, 'code', None)
+        if error in ('connection', 'tool', 'unknown', 'timeout', 'closed'):
+            fields['error_code'] = error
+        try:
+            self.store.append(self.diagnostics, {'time': self.budget.clock(), 'code': code, 'error_type': name, **fields})
+        except Exception:
+            pass
+        return name, fields.get('error_code')
+
+    def retrieval_failure(self, stage, exc):
+        error_type, error_code = self._log_failure('retrieval_failed', exc, stage=stage)
+        self._notice_once(
+            'retrieval-failed',
+            f'Memory retrieval partly failed at {stage} ({error_type}' + (f'/{error_code}' if error_code else '') + '); '
+            + 'unavailable content was not treated as memory. '
+            'See memory/_agent/diagnostics.jsonl; it contains no chat content or keys.')
+
+    def embedder(self):
+        if getattr(self, '_embedder', None) is None:
+            self._embedder = brain_retrieval.QueryEmbedder(self.cfg, self.budget)
+        return self._embedder
+
+    def refresh_opening(self):
+        self.opening = []
+        try:
+            self.opening = self._read_opening_rows()
+        except Exception as exc:
+            self.retrieval_failure('opening', exc)
+
+    def notices(self):
+        result = []
+        while not self.messages.empty():
+            result.append(self.messages.get_nowait())
+        return result
+
     # ---------- Automatic recall candidate pipeline ----------
+
+    def _search(self, query, limit, *, judge=None, vector=None, date_from='', date_to=''):
+        # Resolve the client only when the index needs a vector. Never retry a paid request.
+        started, fallback = time.monotonic(), {}
+
+        def embed(text):
+            try:
+                if judge:
+                    return judge.embed_query(text)
+                client = self.embedder()
+                return (getattr(client, 'embed', None) or client)(text) if client is not None else ()
+            except Exception as exc:
+                self._log_failure('brain_retrieval_fallback', exc)
+                fallback.update(degraded='keyword_only', fallback=type(exc).__name__,
+                                failed_after_ms=round((time.monotonic() - started) * 1000, 1))
+                return ()
+
+        rows, meta = brain_retrieval.search_rows(
+            self.brain_authority.db_path, query, limit=limit, embedder=embed, query_vector=vector,
+            model=str((self.cfg.memory or {}).get('model') or '').strip(), settings=self.retrieval_settings,
+            date_from=date_from, date_to=date_to)
+        return rows, {**meta, **fallback}
 
     def _find_recall_candidates(self, query, recent, recall_cfg, opening, *, rotate, widen, wake):
         ret_cfg = self.retrieval_settings
@@ -105,17 +206,19 @@ class RecallLifecycle:
                 debug['association']['sampled'] = sample
             except (OSError, sqlite3.Error, ValueError, ImportError) as exc:
                 self.retrieval_failure('natural_association', exc)
-        normal, association, snapshot = self._recall_snapshot(normal, association)
-        seen = set(normal)
-        association = [key for key in association if key not in seen]
+        limit = max(3, recall_cfg['rotation_candidates']) if wake else max(candidate_k, judge.settings['ombre_candidates'])
         try:
-            judge_limit = (max(3, recall_cfg['rotation_candidates']) if wake
-                           else max(candidate_k, judge.settings['ombre_candidates']))
-            normal = judge.choose(
-                query, normal[:judge_limit] + association, vector, wake=wake,
-                candidate_limit=judge_limit + len(association),
-                recent=recent, excluded=snapshot.get('cold', set()).union(self.replacing_ids),
-                associate=association_enabled)
+            extra = judge.vector_candidates(vector, set(normal[:limit]).union(association, self.replacing_ids))
+            # All origins share one visibility check after vector I/O and before the model call.
+            cards = self._recall_cards(normal, association + extra)
+            normal = [k for k in normal if k in cards]
+            pool = {k: cards[k] for k in normal[:limit]}
+            associated = [k for k in association if k in cards and k not in normal]
+            pool.update((k, cards[k]) for k in associated)
+            vectors = [k for k in extra if k in cards and k not in pool]
+            judge.last_choice.update(hybrid_limit=limit + len(associated), hybrid_candidates=len(pool), vector=vectors)
+            pool.update((k, cards[k]) for k in vectors)
+            normal = judge.choose(query, pool, wake=wake, recent=recent, associate=association_enabled)
         except JudgeFailed:
             pass  # The judge has recorded its failure. The visible direct hits remain available.
         except Exception as exc:
@@ -129,15 +232,12 @@ class RecallLifecycle:
         return normal, True
 
     def search_candidates(self, query, asked, *, vector=None):
-        if getattr(self, 'last_recall_debug', None) is None:
-            self.last_recall_debug = {}
         debug = self.last_recall_debug['retrieval'] = {'backend': 'brain'}
-        brain_db = self.store.root / self.cfg.id / 'brain.db'
-        if not brain_db.is_file():
+        if not self.brain_authority.db_path.is_file():
             debug['failed'] = 'FileNotFoundError'
             return []
         try:
-            rows, meta = search_brain(self, brain_db, query, asked, judge=getattr(self, 'judge', None), vector=vector)
+            rows, meta = self._search(query, asked, judge=self.judge, vector=vector)
         except Exception as exc:
             debug['failed'] = type(exc).__name__
             self._log_failure('brain_retrieval_unavailable', exc)
@@ -145,46 +245,45 @@ class RecallLifecycle:
         debug.update(meta)
         return rows
 
-    def _recall_snapshot(self, normal, opening, config=None, *, judged=False):
-        ids = set(normal + opening)
+    def _recall_cards(self, normal, other, config=None, *, judged=False):
+        ids = set(normal).union(other)
 
         def read(reader):
             reader.connection.execute('BEGIN')
-            rows = reader.memories(ids, visibility_only=config is None)
+            rows = reader.memories(ids)
             try:
-                ledger = reader.recall_ownership(ids, narratives=config is not None)
+                for key, fields in reader.recall_ownership(rows, narratives=config is not None).items():
+                    rows[key].update(fields)
             except (sqlite3.Error, OSError, ValueError) as exc:
                 self.retrieval_failure('event_ownership', exc)
-                ledger = {}
             if config and config['directory'] and normal:
                 try:
                     chains = reader.experience_links(normal, chains=True)
                     if neighbours := set().union(*chains.values()) - ids:
                         rows.update(reader.memories(neighbours, visibility_only=True))
-                    ledger['chains'] = chains
+                    for key, chain in chains.items():
+                        if key in rows:
+                            rows[key]['chain'] = chain
                 except (sqlite3.Error, OSError, ValueError) as exc:
                     self.retrieval_failure('experience_directory', exc)
             if config and config['dedup']:
                 try:
-                    ledger['vectors'] = reader.all_vectors(k for k in normal if recall_visible(rows.get(k)))
+                    for key, vector in reader.all_vectors(k for k in normal if recall_visible(rows.get(k))).items():
+                        rows[key]['vector'] = vector
                 except (sqlite3.Error, ValueError) as exc:
                     self.retrieval_failure('recall_vectors', exc)
-            return rows, ledger
+            return rows
 
-        rows, snapshot = self._brain_read(read, default=(None, {}),
-                                          on_error=lambda exc: self.retrieval_failure('recall_visibility', exc))
-        visible, cold = self._visible_rows(ids, rows), snapshot.get('cold', set())
+        rows = self._brain_read(read, on_error=lambda exc: self.retrieval_failure('recall_visibility', exc))
+        visible = self._visible_rows(ids, rows)
         if not judged:
             debug = self.last_recall_debug
-            debug['ombre'] = [k for k in normal if k not in cold]
+            debug['ombre'] = [k for k in normal if not (rows or {}).get(k, {}).get('cold')]
             debug['hidden'] = [
                 {'id': k, 'reason': self._visibility_reason(rows.get(k)) if rows is not None else 'unavailable'}
                 for k in debug['ombre'] if k not in visible
             ]
-        if config is not None:
-            snapshot['cards'] = {key: rows[key] for key in visible}
-        eligible = visible - cold
-        return [k for k in normal if k in eligible], [k for k in opening if k in eligible], snapshot
+        return {key: rows[key] for key in visible if not rows[key].get('cold')}
 
     def context(self, query, *, include_opening=True, recent=None, rotate=False, wake=False, defer=False):
         self._turn_local.seen = set()
@@ -203,7 +302,9 @@ class RecallLifecycle:
             self.rotation.turn += 1
         opening = {row['id']: row['title'] for row in self.opening}
         normal, judged = self._find_recall_candidates(query, recent, recall_cfg, opening, rotate=rotate, widen=widen, wake=wake)
-        normal, visible, snapshot = self._recall_snapshot(normal, list(opening) if include_opening else [], recall_cfg, judged=judged)
+        if not include_opening:
+            opening.clear()
+        cards = self._recall_cards(normal, opening, recall_cfg, judged=judged)
         debug = self.last_recall_debug
         choice = debug['judge'] if recall_cfg['association_enabled'] else {}
         status = choice.get('status', 'disabled')
@@ -218,11 +319,11 @@ class RecallLifecycle:
         debug['association'].update(mode=mode, reason=reason, candidates=choice.get('candidates', 0),
                                     picked=choice.get('picked', []))
         blocks_out, dropped = select_blocks(
-            normal, {k: opening[k] for k in visible}, snapshot, recall_cfg,
+            [k for k in normal if k in cards], {k: v for k, v in opening.items() if k in cards}, cards, recall_cfg,
             rotation=self.rotation.last, judge=debug['judge'], widen=widen, wake=wake)
         debug['dropped'].extend(dropped)
         self._pending_recall = {'blocks': blocks_out, 'include_opening': include_opening,
-                                'revisions': {b['id']: card_revision(snapshot['cards'][b['id']]) for b in blocks_out}}
+                                'revisions': {b['id']: card_revision(cards[b['id']]) for b in blocks_out}}
         return [] if defer else self.finish_recall()
 
     def finish_recall(self, *, space=None, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,

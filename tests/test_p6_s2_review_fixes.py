@@ -87,16 +87,21 @@ class TestEventWriteGuards(BrainMemoryFixture):
     def test_bundle_conflict_is_reported_as_a_version_conflict(self):
         saved = self._one_event()
         memory_id = saved['memory_id']
-        with closing(sqlite3.connect(str(self.memory.brain_authority.db_path))) as connection:
-            connection.execute("UPDATE memories SET body='Lan saved something else' WHERE id=?",
-                               (memory_id,))
-            connection.commit()
-        with patch.object(self.memory, 'content_for', lambda *a, **k: 'stale read'):
+        authority = self.memory.brain_authority
+        commit = authority.commit_event_bundle
+
+        def edit_before_commit(**kwargs):
+            with closing(sqlite3.connect(str(authority.db_path))) as connection, connection:
+                connection.execute("UPDATE memories SET body='Lan saved something else' WHERE id=?", (memory_id,))
+            return commit(**kwargs)
+
+        with patch.object(authority, 'commit_event_bundle', side_effect=edit_before_commit):
             result = self.events.record('a later stage on the same day', 'Old harbour',
                                         at='2026-11-25T11:05:00+08:00',
                                         event_id=saved['event_id'])
         self.assertTrue(result.get('version_conflict'))
         self.assertFalse(result.get('changed'))
+        self.assertEqual(self.memory.content_for(memory_id), 'Lan saved something else')
 
     def test_locked_event_leaves_the_readable_body_unchanged(self):
         saved = self._one_event()

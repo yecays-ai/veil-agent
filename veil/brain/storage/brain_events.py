@@ -536,11 +536,11 @@ def retire_pending(connection, stage_ids):
         (_as_json(list(stage_ids)),))
 
 
-def journal_stage(connection, stage, event, obsolete):
+def journal_stage(connection, stage, obsolete):
     # The replacement and retirement of older retries are one recoverable journal write.
     if obsolete:
         retire_pending(connection, obsolete)
-    upsert_stage(connection, {**stage, 'state': 'pending', 'event_row': event}, commit=False, ensure=False)
+    upsert_stage(connection, {**stage, 'state': 'pending'}, commit=False, ensure=False)
 
 
 def read_event(connection, event_id):

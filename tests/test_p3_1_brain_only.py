@@ -135,7 +135,7 @@ class BrainOnlyTests(BrainFixture):
             self.assertIn(memory_id, pool)
             NativeMemoryTools(self.memory)._save_delete_request({
                 'request_id': 'r-late', 'memory_id': memory_id, 'status': 'pending'})
-            return pool
+            return list(pool)
 
         judge.choose = Mock(side_effect=delete_during_judge)
         with patch.object(self.memory, 'search_candidates', return_value=[
@@ -145,7 +145,7 @@ class BrainOnlyTests(BrainFixture):
             self.assertTrue(self.memory.is_hidden(memory_id))
             with closing(sqlite3.connect(self.db)) as db, db:
                 db.execute("UPDATE delete_requests SET status='rejected' WHERE request_id='r-late'")
-            judge.choose.side_effect = lambda _query, pool, *_args, **_kwargs: pool
+            judge.choose.side_effect = lambda _query, pool, *_args, **_kwargs: list(pool)
             messages = self.memory.context('lantern')
             self.assertIn(marker, str(messages))
             self.assertFalse(self.memory.is_hidden(memory_id))
@@ -165,7 +165,7 @@ class BrainOnlyTests(BrainFixture):
             ok, message = NativeMemoryTools(self.memory).panel_edit(
                 memory_id, {'content': new, 'title': 'New title'})
             self.assertTrue(ok, message)
-            return pool
+            return list(pool)
 
         judge.choose = Mock(side_effect=edit_during_judge)
         with patch.object(self.memory, 'search_candidates', return_value=hits):
@@ -222,12 +222,12 @@ class BrainOnlyTests(BrainFixture):
             'status': 'open', 'first_at': '2026-01-01', 'last_at': '2026-01-01',
             'source_memory_ids': ['m-source']})
         claims = lambda: self.memory._brain_read(lambda reader: reader.recall_ownership({'m-source', 'm-source-2'}))
-        self.assertEqual({'m-source': {'e-test'}}, claims()['owners'])
+        self.assertEqual({'m-source': 'e-test'}, {k: v['event_id'] for k, v in claims().items()})
         fixture_event_append(events.memory, 'events', {
             'event_id': 'e-test', 'memory_id': owner, 'title': 'New', 'story': 'new story',
             'status': 'open', 'first_at': '2026-01-01', 'last_at': '2026-01-02',
             'source_memory_ids': ['m-source', 'm-source-2']})
-        self.assertEqual({'m-source': {'e-test'}, 'm-source-2': {'e-test'}}, claims()['owners'])
+        self.assertEqual({'m-source': 'e-test', 'm-source-2': 'e-test'}, {k: v['event_id'] for k, v in claims().items()})
 
 class BrainInitializationTests(RoleFixture):
     """P3-1: a fresh role initializes Brain; a lost existing database stops loudly."""
