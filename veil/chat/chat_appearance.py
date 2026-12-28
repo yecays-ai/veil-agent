@@ -2,7 +2,6 @@
 import re
 import time
 
-
 TOOL = {
     'type': 'function', 'function': {
         'name': 'decorate_chat',
