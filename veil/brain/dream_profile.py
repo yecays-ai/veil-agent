@@ -263,8 +263,8 @@ class DreamProfile:
         if hasattr(self.profile, 'reverify_relationship_evidence'):
             try:
                 summary['reverify'] = {'checked': True, 'changed': bool(self.profile.reverify_relationship_evidence().get('changed'))}
-            except Exception:
-                pass
+            except Exception as exc:
+                summary['reverify']['error'] = type(exc).__name__
 
         self._revise_stories(parsed.get('event_revisions') or [], batch, mem_by_id, summary)
         for upd in sorted(parsed['cognition_updates'], key=lambda it: it.get('kind') not in ('revision', 'rewrite')):

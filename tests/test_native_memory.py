@@ -359,6 +359,34 @@ class MemoryToolGuardTests(Fixture):
         self.assertEqual(self.memory._brain_read(snapshot), before)
         self.assertEqual(self.memory.content_for('mem001'), 'updated body')
 
+    def test_history_can_read_every_version_and_rejects_a_stale_cursor(self):
+        for i in range(12):
+            body = f'past-{i:02d} ' + '河' * 300
+            self.assertEqual(self.call('trace_mem', {'bucket_id': 'mem001', 'content': body})[1], '成功')
+        args = {'memory_id': 'mem001'}
+        parts = []
+        while True:
+            text, state, _ = self.call('memory_history', args)
+            self.assertEqual(state, '成功', text)
+            page = json.loads(text)
+            parts.append(page['text'])
+            if page['next_offset'] is None:
+                break
+            self.assertGreater(page['next_offset'], page['offset'])
+            args.update(offset=page['next_offset'], version=page['version'])
+        self.assertGreater(len(parts), 1)
+        history = ''.join(parts)
+        for i in range(11):
+            self.assertEqual(history.count(f'past-{i:02d} ' + '河' * 300), 1)
+        self.assertIn('old memory body', history)
+        self.assertEqual(self.call('trace_mem', {'bucket_id': 'mem001', 'content': 'changed'})[1], '成功')
+        self.assertEqual(self.call('memory_history', args)[1], '被拒绝')
+
+    def test_commands_distinguish_unreadable_storage_from_missing_memories(self):
+        with patch.object(brain_read, 'connect_readonly', side_effect=sqlite3.OperationalError('locked')):
+            for command in ('/memory', '/delete mem001'):
+                self.assertIn('无法读取', self.memory.command(command))
+
     def test_archive_restore_and_pending_delete_control_history_and_previously_seen_cards(self):
         self.assertEqual(self.call('trace_mem', {'bucket_id': 'mem001', 'content': 'Current body'})[1], '成功')
         self.assertEqual(self.call('read_memory', {'memory_id': 'mem001'})[1], '成功')

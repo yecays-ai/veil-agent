@@ -5,18 +5,20 @@ import hashlib
 import hmac
 import json
 import re
+import sqlite3
 import uuid
 from contextlib import closing
 from pathlib import Path
 
 from veil.brain.consolidation_state import experience_cap, load_experience_settings
+from veil.brain.memory_tool_protocol import MemoryToolResult
 from veil.brain.recall.recall_lifecycle import RecallLifecycle
 from veil.brain.experience_batch import chat_source_guard
 from veil.brain.storage import brain_writer
 from veil.brain.storage.brain_authority import Sidecar, attach_authority, prepare_write_receipts
 from veil.brain.storage.brain_lock import event_write_lock, write_lock
 from veil.brain.storage.brain_migrate import migrate_role
-from veil.brain.storage.brain_read import memory_story
+from veil.brain.storage.brain_read import BrainRead, memory_story
 from veil.brain.storage.primitives import event_edit_state, is_retired, json_load, recall_visible
 from veil.core.agent_types import RequestNotSent, UserError
 
@@ -166,7 +168,7 @@ class Memory(RecallLifecycle):
                       if name == 'hold' and ('link_to' in args or 'meaning' in args)
                       else self.write_fingerprint({k: v for k, v in args.items() if k != '_panel_edit'})
                       if name == 'trace_mem' and args.get('_panel_edit') is False else None)
-            reply, seq, op_id = authority.call(name, args, embedder=embedder, via=via,
+            reply, seq, op_id, key = authority.call(name, args, embedder=embedder, via=via,
                                                if_current=chat_source_guard(self, args.get('_source_versions')),
                                                claim=(op_id, self.write_fingerprint(args), legacy))
             authority.acknowledge(seq, op_id)
@@ -175,7 +177,7 @@ class Memory(RecallLifecycle):
             raise
         if self.runtime_monitor is not None:
             self.runtime_monitor.observe_memory({'code': 'memory_operation_verified', 'operation_id': op_id})
-        return reply
+        return MemoryToolResult(reply, key) if name == 'hold' else reply
 
     def title_for(self, memory_id):
         return self._brain_read(lambda r: r.title(memory_id))
@@ -251,10 +253,8 @@ class Memory(RecallLifecycle):
                 pass
 
     @staticmethod
-    def created_id(text):
-        if not (match := re.search(r'(?:新建|feel|合并|钉选)→([\w-]+)', text)):
-            raise ValueError('memory save not confirmed')
-        return match.group(1)
+    def created_id(reply):
+        return reply.memory_receipt[0]
 
     # ---------- Erasure & slash commands ----------
 
@@ -306,24 +306,28 @@ class Memory(RecallLifecycle):
             brain_writer.confirm_delete_pending(db, memory_id)
 
     def command(self, text):
-        if text == '/memory':
-            rows = self._brain_read(lambda r: r.panel_entries(limit=20, active_only=True), default=[])
-            lines = [f"{it['memory_id']} | {it['time']} | {it['title']}" for it in rows] or ['还没有保存任何记忆。']
-            return '\n'.join([*lines, '删除：/delete 编号，再按提示确认。'])
         command, _, key = text.partition(' ')
         if command in ('/forget', '/restore'):
             return '隐藏功能已取消；不想要的记忆请用 /delete 编号 删除。'
+        if text != '/memory' and command != '/delete':
+            return '没有这个记忆编号；输入 /memory 查看。'
         key, confirmed = key.strip(), False
-        if command == '/delete' and key.endswith(' 确认'):
+        if key.endswith(' 确认'):
             key = key[:-3].strip()
             confirmed = key == self.delete_asked
-        if command != '/delete':
-            return '没有这个记忆编号；输入 /memory 查看。'
-        entry = self._brain_read(lambda r: r.memory(key))
-        if not entry or entry.get('is_deleted') or entry.get('is_tombstone'):
-            return '没有这个记忆编号；输入 /memory 查看。'
+        try:
+            with BrainRead(self.brain_authority.db_path) as reader:
+                if text == '/memory':
+                    rows = reader.panel_entries(limit=20, active_only=True)
+                    lines = [f"{it['memory_id']} | {it['time']} | {it['title']}" for it in rows] or ['还没有保存任何记忆。']
+                    return '\n'.join([*lines, '删除：/delete 编号，再按提示确认。'])
+                entry = reader.memory(key)
+                if not entry or entry.get('is_deleted') or entry.get('is_tombstone'):
+                    return '没有这个记忆编号；输入 /memory 查看。'
+                retry = reader.confirmed_delete_pending(key)
+        except (sqlite3.Error, OSError, RuntimeError):
+            return '暂时无法读取记忆库，请稍后再试。'
         title = entry.get('title') or entry.get('name') or key
-        retry = self._brain_read(lambda r: r.confirmed_delete_pending(key), default=False)
         if not (confirmed or retry):
             self.delete_asked = key
             return f'要删除这条记忆吗：{key} | {title}\n确认请输入：/delete {key} 确认。删除以后不能恢复。'

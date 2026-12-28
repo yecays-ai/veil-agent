@@ -168,6 +168,7 @@ export function MemoryVaultView({
     if (!memory) { clearDetail(); return false; }
     detailSeq.current++;
     setSelected(memory);
+    setVersions(null);
     setRaw("");
     setRawLoading(false);
     return true;

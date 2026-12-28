@@ -212,14 +212,14 @@ class BrainAuthority:
         while True:
             with self._writer() as db:
                 if claim:
-                    pending = db.execute("SELECT seq,detail_json FROM write_journal WHERE json_extract(detail_json,'$.pending_fingerprint') IN (?,?) "
+                    pending = db.execute("SELECT seq,detail_json,memory_id FROM write_journal WHERE json_extract(detail_json,'$.pending_fingerprint') IN (?,?) "
                                          "ORDER BY json_extract(detail_json,'$.pending_fingerprint') != ? LIMIT 1", (fingerprint, legacy_fp, fingerprint)).fetchone()
                     if pending:
                         detail = json.loads(pending[1])
                         if 'reply' not in detail or (name == 'hold' and detail['pending_fingerprint'] != fingerprint):
                             raise UnconfirmedWrite(detail['operation_id'])
                         reply = detail['reply']
-                        return (EditedMemoryBody(reply) if detail.get('edited') else reply), pending[0], detail['operation_id']
+                        return (EditedMemoryBody(reply) if detail.get('edited') else reply), pending[0], detail['operation_id'], pending[2]
                 current = None
                 if key:
                     cursor = db.cursor()
@@ -273,7 +273,7 @@ class BrainAuthority:
             vector = brain_writer._vector(body, None, embed)
         if ready and embed is not None:
             self._retry_pending(embed)
-        return (result, row, operation_id) if claim else result
+        return (result, row, operation_id, key) if claim else result
 
     def acknowledge(self, seq, operation_id):
         with self._writer() as db, db:

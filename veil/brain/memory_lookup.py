@@ -102,7 +102,7 @@ class MemoryLookup:
 
     def read(self, args, result_limit, *, panel=False):
         key, offset = args.get('memory_id'), args.get('offset', 0)
-        if not isinstance(key, str) or type(offset) is not int or offset < 0:
+        if not isinstance(key, str):
             return 'The memory ID or content offset is invalid.', '被拒绝', 'read_memory'
         with BrainRead(self.memory.brain_authority.db_path) as reader:
             reader.connection.execute('BEGIN')
@@ -116,21 +116,29 @@ class MemoryLookup:
                 if event := linked_events(reader.connection, (key,)).get(key):
                     record['why_remembered'] = stage_reasons(reader.connection, [event[0]]).get(event[0], '')
             raw = raw_markdown(record) or ''
-            version = hashlib.sha256(raw.encode('utf-8')).hexdigest()
-            if (offset and args.get('version') != version) or (args.get('version') and args['version'] != version):
-                return 'The memory changed or its version is missing. Re-read it from offset=0, then retry.', '被拒绝', 'read_memory'
-            if offset > len(raw):
-                return 'The requested offset is beyond the current memory length. Re-read it from offset=0.', '被拒绝', 'read_memory'
             try:
                 related = [r for r in reader.related_memory_refs(key) if r['memory_id'] not in self.memory.replacing_ids] if not offset else []
             except SQLiteError:
                 related = []
+        result = self._page(args, raw, related, result_limit, f'{title[:80]}（{key}）')
+        if not panel and result[1] == '成功':
+            self.memory.mark_surfaced({key: revision})
+        return result
+
+    @staticmethod
+    def _page(args, raw, related, result_limit, summary):
+        key, offset = args['memory_id'], args.get('offset', 0)
+        if type(offset) is not int or offset < 0:
+            return 'The memory offset is invalid.', '被拒绝', summary
+        version = hashlib.sha256(raw.encode('utf-8')).hexdigest()
+        if (offset and args.get('version') != version) or (args.get('version') and args['version'] != version):
+            return 'The memory changed or its version is missing. Re-read it from offset=0, then retry.', '被拒绝', summary
+        if offset > len(raw):
+            return 'The requested offset is beyond the current memory length. Re-read it from offset=0.', '被拒绝', summary
         result = render_memory_read_page(key, raw, offset, version, related, result_limit)
         if result is None:
-            return 'The result limit is too small to return the requested memory content.', '出错', 'read_memory'
-        if not panel:
-            self.memory.mark_surfaced({key: revision})
-        return result, '成功', f'{title[:80]}（{key}）'
+            return 'The result limit is too small to return the requested memory content.', '出错', summary
+        return result, '成功', summary
 
     def timeline(self, args, events):
         event_id = args.get('event_id')
@@ -165,5 +173,5 @@ class MemoryLookup:
             f"Why this memory matters (why_remembered): {row.get('why_remembered') or 'not provided'}\n"
             + (f"Legacy undifferentiated reason field: {row['reason']}\n" if row.get('reason') else '')
             + f"Complete memory before the change:\n{row['old_content']}"
-            for row in rows)
-        return bound_memory_result(rendered, result_limit), '成功', f'历史：{summary}（{len(rows)} 个旧版本）'
+            for row in reversed(rows))
+        return self._page(args, rendered, [], result_limit, f'历史：{summary}（{len(rows)} 个旧版本）')
