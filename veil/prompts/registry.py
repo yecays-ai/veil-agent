@@ -206,7 +206,7 @@ ENTRIES = (
     _text('autonomy.wake.header', 'autonomy', '醒来提示的过渡句',
           '醒来提示（当轮用户消息）中段', max_bytes=1000),
     _text('autonomy.wake.rules', 'autonomy', '醒来提示的行为段',
-          '醒来提示里「Time is yours…」那一段', max_bytes=8000,
+          '自主活动时怎样看待生活动态、决定是否联系或继续自己的事', max_bytes=8000,
           note='这一段可以随便改；程序按实际工具调用与送达记录事实，不再强制四行汇报。'),
     _text('autonomy.threads.frame', 'autonomy', '跨唤醒线索的开头',
           '醒来提示里；[autonomy] threads 关闭时不带', max_bytes=1500),

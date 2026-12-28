@@ -169,6 +169,10 @@ class MetricsGatewayTests(unittest.TestCase):
         data = self.admin('metrics_query', topic='usage', period='30d', app='地图')
         self.assertEqual(data['current']['recorded_seconds'], 720)
         self.assertEqual(data['current']['app']['opens'], 1)
+        self.admin('metrics_settings', apps=False)
+        hidden = self.admin('metrics_query', topic='usage', period='30d', app='地图')
+        self.assertNotIn('opens', hidden['current']['app'])
+        self.assertEqual(hidden['current']['app']['covered_days'], 0)
         self.assertNotIn('地图', str(self.admin('list')))
         step = dict(
             metric='steps',
@@ -624,6 +628,25 @@ class MetricsGatewayTests(unittest.TestCase):
             self.assertEqual(row['nap_seconds'], 3600)
             self.assertNotIn('pending', self.admin('metrics_info')['rule'])
 
+    def test_historical_pulse_does_not_use_upload_time_as_measurement(self):
+        self.admin('metrics_settings', enabled=['heart'])
+        stamp = (self.now - timedelta(days=2)).isoformat()
+        row = dict(
+            metric='heart',
+            day=stamp[:10],
+            unit='bpm',
+            source='band',
+            complete=True,
+            value=dict(latest=75, min=60, max=110),
+            observed_at=self.now.isoformat(),
+        )
+        self.report(metrics=row)
+        self.assertIsNone(self.admin('metrics_query', topic='heart')['current']['last_sample']['measured_at'])
+        self.report(400, metrics=dict(row, value=dict(latest=75, measured_at=self.now.isoformat())))
+        self.now += timedelta(minutes=1)
+        self.report(metrics=dict(row, observed_at=self.now.isoformat(), value=dict(row['value'], measured_at=stamp)))
+        self.assertEqual(self.admin('metrics_query', topic='heart')['current']['last_sample']['measured_at'], stamp)
+
     def test_daily_heart_range_keeps_last_measurement(self):
         self.admin('metrics_settings', enabled=['heart'])
         self.report(
@@ -769,8 +792,10 @@ class MetricsGatewayTests(unittest.TestCase):
                 )
             rows.append(night(at, 0, value=dict(stages=intervals)))
         self.report(metrics=rows)
-        self.assertIn('more recorded awakenings', life_care.wake_hint(self.root, self.now))
-        self.assertIn('more recorded awakenings', life_care.wake_hint(self.root, self.now))
+        self.assertIn('Sleep log updated', life_care.wake_hint(self.root, self.now))
+        summary = self.admin('metrics_query', topic='sleep')
+        self.assertEqual(summary['current']['mean_seconds'], summary['previous']['mean_seconds'])
+        self.assertEqual((summary['current']['mean_awakenings'], summary['previous']['mean_awakenings']), (1, 0))
         self.report(metrics=[night(self.now, 420)])
         current = self.admin('metrics_query', topic='sleep')['current']
         self.assertEqual((current['valid'], current['awakening_nights'], current['mean_awakenings']), (7, 6, 1))
@@ -814,23 +839,41 @@ class CareFlowTests(unittest.TestCase):
 
         return activity(self.root, 'report', device='fixture', key=self.key, body={'metrics': rows})
 
-    def test_hint_is_confirmed_only_after_visible_success_and_handles_further_decline(self):
+    def test_sleep_update_waits_for_delivery_and_does_not_judge_or_repeat(self):
         from tests.chat_fixture import _text_message
         from veil.autonomy.autonomy import AutonomyController
         from veil.core.agent_types import RequestNotSent
 
-        self.upload([night(self.now - timedelta(days=i), 360 if i < 7 else 420) for i in range(14)])
-        self.assertIn('Sleep trend:', self.controller._context())
+        first = night(self.now - timedelta(seconds=4), 240)
+        self.upload([first])
+        cue = 'Sleep log updated'
+        self.assertIn(cue, self.controller._context())
         self.chat.model.side_effect = RequestNotSent('synthetic outage')
         self.controller.run()
         self.hub.autonomy = self.controller = AutonomyController(self.chat, self.hub)
         self.chat.model.side_effect = None
         self.chat.model.return_value = (_text_message('Quiet.'), 10, 2, 0)
         self.controller.run()
-        self.assertIn('Sleep trend:', str(self.chat.model.call_args.args[0]))
-        self.assertNotIn('Sleep trend:', self.controller._context())
-        self.upload([night(self.now - timedelta(days=i), 240, observed_at=self.now.isoformat()) for i in range(1, 7)])
-        self.assertIn('Sleep trend:', self.controller._context())
+        visible = str(self.chat.model.call_args.args[0])
+        self.assertIn(cue, visible)
+        self.assertNotIn('"seconds": 14400', visible)
+        self.upload([dict(first, observed_at=(self.now - timedelta(seconds=2)).isoformat())])
+        self.assertNotIn(cue, self.controller._context())
+        self.upload([night(self.now, 241)])
+        self.assertIn(cue, self.controller._context())
+
+    def test_snoozed_commitment_does_not_hide_new_sleep(self):
+        from veil.life import life_care
+
+        tomorrow = self.now + timedelta(days=1)
+        life_care.manage(
+            self.root, dict(action='followup', followup_status='snoozed', snoozed_until=tomorrow.isoformat()), self.now
+        )
+        self.upload([night(self.now - timedelta(days=i), 420 if i else 240) for i in range(14)])
+        hint = life_care.wake_hint(self.root, self.now)
+        self.assertIn('Sleep log updated', hint)
+        self.assertIn(tomorrow.isoformat(), hint)
+        self.assertNotIn('care_ref=', hint)
 
     def test_yesterday_is_the_same_anchor_for_wake_rule_and_tool(self):
         from veil.life import life_care
@@ -995,7 +1038,7 @@ class CareFlowTests(unittest.TestCase):
         )
         self.hub.autonomy = AutonomyController(self.chat, self.hub)
         with patch('veil.autonomy.phone_push.notify') as push:
-            life_care.poll(self.hub)
+            self.assertNotIn('care_ref=', self.hub.autonomy._context())
             push.assert_not_called()
         rule = life_care.info(self.root, self.now)['rule']
         self.assertEqual(rule['last']['message_id'], 'saved-message')
@@ -1022,7 +1065,9 @@ class CareFlowTests(unittest.TestCase):
         self.assertIn('pending', life_care.info(self.root, self.now)['rule'])
         self.assertNotIn('last', life_care.info(self.root, self.now)['rule'])
 
-    def test_local_fallback_is_durable_and_deferral_does_not_wake_a_model(self):
+    def test_unspoken_review_waits_for_a_normal_wake_without_system_reminders(self):
+        from tests.chat_fixture import _text_message
+        from veil.autonomy.autonomy import AutonomyController
         from veil.life import life_care
 
         past = self.now - timedelta(hours=3)
@@ -1033,23 +1078,16 @@ class CareFlowTests(unittest.TestCase):
             ),
             past,
         )
-        with patch.object(self.controller, 'in_quiet', return_value=True):
-            life_care.poll(self.hub)
-        self.assertNotIn('last', life_care.info(self.root, self.now)['rule'])
-        self.hub._care_checked = None
+        self.chat.model.return_value = (_text_message('Quiet.'), 10, 2, 0)
         with patch('veil.autonomy.phone_push.notify') as push:
-            life_care.poll(self.hub)
-            self.hub._care_checked = None
-            life_care.poll(self.hub)
-            push.assert_called_once()
-        rule = life_care.info(self.root, self.now)['rule']
-        self.assertEqual(rule['last']['via'], 'system')
-        self.assertIn('review', rule)
-        self.assertNotIn('care_ref=', self.controller._context())
-        self.upload([night(self.now, 450)])
-        from veil.autonomy.autonomy import AutonomyController
-
-        self.hub.autonomy = self.controller = AutonomyController(self.chat, self.hub)
-        self.assertIn('care_ref=', self.controller._context())
-        self.assertEqual(len([x for x in self.hub.events if '约定复查' in x.get('text', '')]), 1)
-        self.chat.model.assert_not_called()
+            self.controller.run()
+            self.assertIn('waiting for sleep data', str(self.chat.model.call_args.args[0]))
+            rule = life_care.info(self.root, self.now)['rule']
+            self.assertIn('pending', rule)
+            self.assertNotIn('last', rule)
+            self.upload([night(self.now, 450)])
+            restarted = AutonomyController(self.chat, self.hub)
+            self.assertIn('Sleep commitment due', restarted._context())
+            self.assertIn('data available', restarted._context())
+            push.assert_not_called()
+        self.assertFalse(any('生活提醒' in e.get('text', '') for e in self.hub.events))

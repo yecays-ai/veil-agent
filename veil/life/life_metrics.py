@@ -131,9 +131,22 @@ def normalize(row, now):
             raise ValueError('步数需要非负整数')
         body = {'count': value}
     else:
-        if not isinstance(value, dict) or not value or not value.keys() <= {'min', 'max', 'avg', 'latest', 'count'}:
+        if (
+            not isinstance(value, dict)
+            or not value
+            or not value.keys() <= {'min', 'max', 'avg', 'latest', 'count', 'measured_at'}
+        ):
             raise ValueError('心率请传日统计或最近一次测量')
-        body = {k: number(v, ceiling=1000 if k != 'count' else 10000000, allow_zero=False) for k, v in value.items()}
+        body = {
+            k: number(v, ceiling=1000 if k != 'count' else 10000000, allow_zero=False)
+            for k, v in value.items()
+            if k != 'measured_at'
+        }
+        if 'measured_at' in value:
+            measured = instant(value['measured_at'])
+            if 'latest' not in value or measured.date() != day or measured > observed:
+                raise ValueError('心率测量时间与记录不符')
+            body['measured_at'] = measured.isoformat()
         if 'count' in value and type(value['count']) is not int:
             raise ValueError('心率样本数需要整数')
         if not ('latest' in value or {'min', 'max'} <= value.keys()) or ('min' in value) != ('max' in value):
@@ -414,6 +427,8 @@ def records(db, kind, start, end, settings):
         else:
             reason = '来源冲突' if eligible else '所选来源无记录'
             rows[day] = dict(day=day, complete=False, incomplete=reason, sources=sources)
+        if kind == 'usage' and not settings['apps']:
+            rows[day].pop('apps', None)
         if len(candidates) > 1 or not eligible:
             rows[day]['available_sources'] = [r['source'] for r in candidates]
     return rows
@@ -501,15 +516,12 @@ def aggregate(rows, kind, start, end, settings, app=None):
         latest=max((r['observed_at'] for r in rows.values() if 'observed_at' in r), key=instant, default=None),
     )
     if kind == 'heart':
-        sample = max(
-            (r for r in rows.values() if 'latest' in r),
-            key=lambda r: instant(r.get('measured_at', r['observed_at'])),
-            default=None,
-        )
+        sample = max((r for r in rows.values() if 'latest' in r), key=lambda r: r['day'], default=None)
         if sample:
             result['last_sample'] = dict(
                 bpm=sample['latest'],
-                measured_at=sample.get('measured_at', sample['observed_at']),
+                day=sample['day'],
+                measured_at=sample.get('measured_at'),
                 sources=sample['sources'],
             )
     if not valid:
@@ -549,9 +561,14 @@ def aggregate(rows, kind, start, end, settings, app=None):
             basis='仅已记录的完整区间，非系统屏幕时间',
         )
         if app:
-            found = [a for r in valid for a in r.get('apps', []) if a['name'] == app]
+            covered = [r['apps'] for r in valid if 'apps' in r]
+            if not covered:
+                result['app'] = dict(name=app, covered_days=0, unavailable='该时段没有可用的 App 明细')
+                return result
+            found = [a for apps in covered for a in apps if a['name'] == app]
             result['app'] = dict(
                 name=app,
+                covered_days=len(covered),
                 days=len(found),
                 opens=sum(a['opens'] for a in found),
                 seconds=sum(a['seconds'] or 0 for a in found) if any(a['seconds'] is not None for a in found) else None,
@@ -576,12 +593,9 @@ def summary(root, args, today, *, mobile=False):
         anchor = sleep_end(db, today) if kind == 'sleep' and rolling else today
         start, end, before, until = period_bounds(args, anchor)
         rows = records(db, kind, start, end, settings)
-        if not settings['apps'] and kind == 'usage':
-            for row in rows.values():
-                row.pop('apps', None)
         current = aggregate(rows, kind, start, end, settings, app)
         prev = records(db, kind, before, until, settings)
-        prior = aggregate(prev, kind, before, until, settings, app if settings['apps'] else None)
+        prior = aggregate(prev, kind, before, until, settings, app)
         out = dict(metric=kind, current=current, previous=prior)
         if mobile:
             dates = (
@@ -608,35 +622,18 @@ def summary(root, args, today, *, mobile=False):
             # Compare sleep ending on day D with activity before sleep, not after waking.
             values = records(db, other, start - DAY, end - DAY, settings)
             pairs = []
-            for day, row in rows.items():
+            field = 'count' if other == 'steps' else 'recorded_seconds'
+            for day, row in reversed(rows.items()):
                 prior_day = str(day_of(day) - DAY)
                 value = values.get(prior_day)
                 if row['complete'] and value and value['complete']:
-                    pairs.append(
-                        [
-                            day,
-                            row['seconds'],
-                            prior_day,
-                            value['count' if other == 'steps' else 'recorded_seconds'],
-                            bedtime(row),
-                        ]
-                    )
-            pairs.reverse()
-            cut = mean(v[4] for v in pairs) if pairs else 0
-            groups = [[v[3] for v in pairs if (v[4] > cut) == flag] for flag in (True, False)]
-            for item in pairs:
-                item[4] = as_clock(item[4])
+                    pairs.append([day, row['seconds'], prior_day, value[field], as_clock(bedtime(row))])
             out['overlap'] = dict(
                 metric=other,
                 unit=UNITS[other],
                 count=len(pairs),
-                basis='醒来日、睡眠秒、前一日、前一日值、入睡时间。按重合夜的平均入睡时间分组，不能证明因果',
-                bedtime_cutoff=as_clock(cut) if pairs else None,
-                later_days=len(groups[0]),
-                other_days=len(groups[1]),
+                basis='醒来日、睡眠秒、前一日、前一日值、入睡时间。仅含双方都有完整记录的日期。',
                 pairs=pairs[offset : offset + limit],
-                later_mean=mean(groups[0]) if groups[0] else None,
-                other_mean=mean(groups[1]) if groups[1] else None,
             )
         if kind == 'sleep' and db is not None and start == end and start >= today - 6 * DAY:
             row = rows.get(str(start))

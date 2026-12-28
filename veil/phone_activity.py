@@ -440,7 +440,7 @@ def _snapshot_history(directory, events, topic, day, now, offset, limit, *, mobi
                 elif 'min' in row:
                     detail = f'心率 {row["min"]:g}–{row["max"]:g} 次/分'
                 elif 'latest' in row:
-                    detail = f'最近心率 {row["latest"]:g} 次/分 · {row.get("measured_at",row["observed_at"])}'
+                    detail = f'最近心率 {row["latest"]:g} 次/分 · {row.get("measured_at","测量时间未知")}'
                 else:
                     detail = f'{name} {row.get("count", "—")}' + ('（待核对）' if row.get('unverified') else '')
                 lines.append(detail)
@@ -490,7 +490,7 @@ def query_history(directory, args):
             return '生活统计读取失败。', '出错', name
         return (
             wrap_untrusted_tool_data(
-                'phone_activity', '生活统计，缺测不计为零', json.dumps(summary, ensure_ascii=False)
+                'phone_activity', '生活统计，缺测不计为零，连续晚数限查询区间', json.dumps(summary, ensure_ascii=False)
             ),
             '成功',
             name,

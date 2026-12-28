@@ -1,7 +1,7 @@
 """One sleep agreement per role, with an independent next review and durable delivery proof."""
 
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from veil.core.facts import stable_hash
 from veil.life import life_metrics as m
@@ -86,7 +86,7 @@ def status(db, s, rule, now):
     result['enabled'] = enabled(s)
     if rule.get('nights') and not rule.get('cancelled'):
         result['streak'] = _current_streak(db, s, rule, now.date())
-        result['window'] = '从约定时间起交给正常自主活动，满一小时仍未发出则在允许时段发本地提醒'
+        result['window'] = '约定时间后的正常自主活动中处理，未发送时保留'
     return result
 
 
@@ -122,7 +122,9 @@ def pairing_changed(db):
 
 
 def delete_sleep(db, day):
-    m.save(db, 'trend', None)
+    seen = m.get(db, 'sleep_seen') or {}
+    seen.pop(day, None)
+    m.save(db, 'sleep_seen', seen if day else None)
     if not day:
         m.save(db, 'care', None)
         settings = m.prefs(db)
@@ -187,70 +189,57 @@ def evaluate(db, now):
     return pending if pending and m.instant(pending['due']) <= now else None
 
 
-def wake_hint(root, now, background=None):
+def wake_hint(root, now, chat=None):
     if not (root / m.DB_NAME).is_file() or not (root / 'phone-activity.json').is_file():
         return ''
     with m.database(root, write=True) as db:
         s = m.prefs(db)
         if not enabled(s):
             return ''
-        if due := evaluate(db, now):
-            state = 'awaiting the missing sleep data' if due.get('waiting') else 'check the latest readings'
-            return (
-                f'Sleep commitment due ({due["reason"]}, {due["day"]}): {state}. '
-                f'Use care_ref={due["ref"]} only on the bubble fulfilling this commitment.'
-            )
+        due = _current(db, chat, now)
         rule = m.get(db, 'care') or {}
-        if rule.get('review') or rule.get('paused') or rule.get('episode'):
+        if rule.get('paused'):
             return ''
-        last = m.sleep_end(db, now.date())
-        start, end, before, until = m.period_bounds({}, last)
-        rows = m.records(db, 'sleep', before, end, s)
-        weeks = [
-            m.aggregate({k: r for k, r in rows.items() if str(a) <= k <= str(b)}, 'sleep', a, b, s)
-            for a, b in ((start, end), (before, until))
-        ]
-        if min(w['valid'] for w in weeks) < 5:
+        end = m.sleep_end(db, now.date())
+        rows = m.records(db, 'sleep', end - 6 * m.DAY, end, s)
+        # Ignore repeat syncs and dates that simply fell out of the window.
+        seen = m.get(db, 'sleep_seen') or {}
+        current = {
+            d: stable_hash([r.get(k) for k in ('start', 'end', 'seconds', 'stages')])
+            for d, r in rows.items()
+            if r['complete']
+        }
+        changed = [day for day in current if seen.get(day) != current[day]]
+        if due:
+            state = 'waiting for sleep data' if due.get('waiting') else 'data available'
+            if rule.get('notified'):
+                state += ', reminder already sent'
+            hint = f'Sleep commitment due ({due["reason"]}, {due["day"]}, {state}). care_ref={due["ref"]}'
+        elif changed:
+            hint = f'Sleep log updated: {", ".join(changed)}.'
+            if until := rule.get('review') or rule.get('pending', {}).get('due'):
+                hint += f' Agreed follow-up: {until}.'
+        else:
             return ''
-        previous = m.get(db, 'trend') or {}
-        changes = []
-        current = {}
-        for key, label, step, days in [
-            ('mean_seconds', 'shorter sleep duration', 1800, 'valid'),
-            ('mean_awakenings', 'more recorded awakenings', 1, 'awakening_nights'),
-        ]:
-            old = previous.get(key, 0)
-            if min(w[days] for w in weeks) < 5:
-                current[key] = old
-                continue
-            delta = (weeks[1][key] - weeks[0][key]) if key == 'mean_seconds' else (weeks[0][key] - weeks[1][key])
-            current[key] = delta if delta >= step else 0
-            if current[key] and (not old or delta >= old + step):
-                changes.append(label)
-            elif old and not current[key]:
-                changes.append('easing: ' + label)
-        if not changes:
-            return ''
-        hint = f'Sleep trend: {", ".join(changes)}. Compare {start} to {end} with {before} to {until} via check_phone.'
-        if background is not None:
-            background.sleep_offer = (hint, current)
+        if changed and chat is not None and chat.bg is not None:
+            chat.bg.sleep_offer = (hint, current)
         return hint
 
 
-def confirm_trend(root, offer, messages):
+def confirm_sleep_update(root, offer, messages):
     hint, current = offer
     if any(hint in str(msg.get('content', '')) for msg in messages if msg.get('role') == 'user'):
         with m.database(root, write=True) as db:
             if enabled(m.prefs(db)):
-                m.save(db, 'trend', current)
+                m.save(db, 'sleep_seen', current)
 
 
-def _receipt(db, rule, event_id, source, now):
+def _receipt(db, rule, event_id, now):
     pending = rule.pop('pending')
     rule['last'] = dict(
-        ref=pending['ref'], reason=pending['reason'], at=now.isoformat(), message_id=event_id, via=source
+        ref=pending['ref'], reason=pending['reason'], at=now.isoformat(), message_id=event_id, via='chat'
     )
-    if pending['reason'] == 'review' and (source == 'system' or pending.get('waiting')):
+    if pending.get('waiting'):
         rule['notified'] = True
     else:
         rule.pop('review', None)
@@ -266,7 +255,7 @@ def _allowed(chat, now):
 def _current(db, chat, now):
     rule = m.get(db, 'care') or {}
     pending = rule.get('pending')
-    if not pending:
+    if not pending or chat is None:
         return evaluate(db, now)
     # A crash may have committed chat.jsonl just before the SQLite transaction.
     for row in reversed(chat.store.read_incremental(chat.path)):
@@ -275,7 +264,7 @@ def _current(db, chat, now):
             and row.get('role') == 'assistant'
             and not row.get('delivery_rejected')
         ):
-            _receipt(db, rule, row['message_id'], 'chat', now)
+            _receipt(db, rule, row['message_id'], now)
             break
     return evaluate(db, now)
 
@@ -289,40 +278,7 @@ def save_bubble(chat, event, save):
             if pending and pending['ref'] == event['care_ref']:
                 projected = save(chat, event)
                 if not event.get('delivery_rejected'):
-                    _receipt(db, m.get(db, 'care'), event['message_id'], 'chat', now)
+                    _receipt(db, m.get(db, 'care'), event['message_id'], now)
                 return projected
     event['delivery_rejected'] = 'care_no_longer_due'
     return True
-
-
-def poll(hub):
-    chat = hub.chat
-    root = chat.store.root / chat.cfg.id
-    if not (root / m.DB_NAME).is_file() or not (root / 'phone-activity.json').is_file():
-        return
-    now = datetime.now().astimezone()
-    stamp = ((root / m.DB_NAME).stat().st_mtime_ns, now.replace(second=0, microsecond=0))
-    if getattr(hub, '_care_checked', None) == stamp:
-        return
-    hub._care_checked = stamp
-    if not chat.user_notices or not _allowed(chat, now):
-        return
-    with m.database(root, write=True) as db:
-        pending = _current(db, chat, now)
-        if not pending or m.get(db, 'care').get('notified') or now < m.instant(pending['due']) + timedelta(hours=1):
-            return
-        if hub.is_user_composing() or hub.stopped or hub.stopping or not hub.input_coordinator.is_empty():
-            return
-        event_id = 'care-' + pending['ref']
-        text = (
-            '生活提醒 · 到了约定复查作息的时间，请查看足迹。'
-            if pending['reason'] == 'review'
-            else '生活提醒 · 最近的睡眠已达到你设置的提醒条件，请查看足迹。'
-        )
-        row = chat.user_notices.record_timeline(text, kind='life_care', event_id=event_id)
-        _receipt(db, m.get(db, 'care'), event_id, 'system', now)
-    if row:
-        from veil.autonomy import phone_push
-
-        eid = hub.push('system', row['content'], time=row['time'], message_id=event_id)
-        phone_push.notify(chat.cfg, 'chat', store=chat.store, view=(hub, eid))

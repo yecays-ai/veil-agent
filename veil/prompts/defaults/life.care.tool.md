@@ -1,1 +1,1 @@
-Sleep care only on explicit request. Use kind=care with create/update (goal_minutes, nights, earliest time HH:MM), list, or followup. Set followup_status to completed to acknowledge once, snoozed with snoozed_until to review later, or cancelled to stop.
+Use check_phone for observations. Only change a sleep agreement on the owner’s request. Use kind=care with list (full streak), create/update (goal_minutes, nights, earliest time HH:MM), or followup (followup_status: completed, snoozed with snoozed_until, or cancelled).
