@@ -2,7 +2,7 @@
 import re
 
 from veil.brain.recall.brain_retrieval import cosine, format_hit
-from veil.brain.storage.primitives import created_key
+from veil.brain.storage.primitives import card_revision, created_key
 
 DEFAULTS = {
     'dedup': True,
@@ -220,7 +220,7 @@ def select_blocks(normal, opening, cards, recall_cfg, *, rotation, judge, widen,
             priority = 10 + index if group == 'recall' else (0 if pinned else 500 + index)
             directory = [(mid, str(row['created'] or ''), str(row['title'] or row['name'] or ''))
                          for mid in cards[key].get('chain', ()) if (row := cards.get(mid))]
-            blocks.append({'id': key, 'group': group, 'text': text, 'priority': priority,
+            blocks.append({'id': key, 'revision': card_revision(cards[key]), 'group': group, 'text': text, 'priority': priority,
                            'source': kind, 'event_id': event_id, 'limit': limit,
                            'directory': directory_line(key, directory, recall_cfg['directory_members'])
                                         if group == 'recall' else '', 'pinned': pinned,

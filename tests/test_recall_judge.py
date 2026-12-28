@@ -113,8 +113,8 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         self.assertIn('mint needs a schedule', text)
         self.assertNotIn('weather', text)
         self.assertEqual('ok', memory.judge.last['kind'])
-        self.assertEqual('chosen', memory.judge.last_choice['status'])
-        self.assertIn('cactus', memory.judge.last_choice['picked'])
+        self.assertEqual('chosen', memory.last_recall_debug['judge']['status'])
+        self.assertIn('cactus', memory.last_recall_debug['judge']['picked'])
 
     def test_regeneration_excludes_replaced_reply_even_from_vector_only_candidates(self):
         memory = self.memory()
@@ -138,7 +138,7 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
             self.assertEqual(memory.last_context_refs, [])
             lookup.assert_called_once()
         self.assertEqual(self.model.calls, [])
-        self.assertEqual(memory.judge.last_choice['outcome'], 'no_candidates')
+        self.assertEqual(memory.last_recall_debug['judge']['outcome'], 'no_candidates')
 
     def test_it_may_pick_every_candidate_it_judges_relevant(self):
         """Ticket 419: no hard cap of two; the whole-round budget decides how many fit."""
@@ -146,7 +146,7 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
                              recall={'cooldown_turns': 0, 'association_enabled': False, 'dedup': False})
         with patch.object(memory.judge._pool, 'submit', side_effect=completed_submit):
             refs, _ = self.recall(memory)
-        self.assertEqual('chosen', memory.judge.last_choice['status'])
+        self.assertEqual('chosen', memory.last_recall_debug['judge']['status'])
         self.assertCountEqual(['cactus', 'second', 'quake', 'junk'], refs)
 
     def test_none_is_an_answer_nothing_is_filled_back_from_ombre(self):
@@ -155,8 +155,8 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual([], refs)
         self.assertIn('No memories were recalled for this turn', text)
         self.assertEqual('empty', memory.judge.last['kind'])
-        self.assertEqual('empty', memory.judge.last_choice['status'])
-        self.assertEqual([], memory.judge.last_choice['picked'])
+        self.assertEqual('empty', memory.last_recall_debug['judge']['status'])
+        self.assertEqual([], memory.last_recall_debug['judge']['picked'])
         self.assertEqual(0, memory.judge.failures)
 
     def test_legacy_hidden_and_digested_reach_the_judge_but_archived_and_plan_do_not(self):
@@ -509,7 +509,7 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         memory.judge._index = lambda: broken_index
         try:
             with self.assertLogs('veil.brain.recall.recall_judge', level='WARNING') as captured:
-                self.assertEqual(memory.judge.prepare('my private diary query'), ())
+                self.assertEqual(memory.judge.prepare('my private diary query', {}), ())
         finally:
             memory.judge.close()
         joined = '\n'.join(captured.output)

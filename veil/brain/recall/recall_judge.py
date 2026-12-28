@@ -116,7 +116,6 @@ class RecallJudge:
         self.memory, self.cfg, self.model, self.settings = memory, cfg, model, settings
         self.switch_path, self.clock = f'{memory.cfg.id}/recall-judge.json', time.monotonic
         self.failures, self.open_until, self.last = 0, 0.0, None
-        self.last_choice = {'status': 'skipped', 'candidates': 0, 'picked': [], 'vector': []}
         self._lock = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix='recall-judge')
         self._last_turn, self._keeper = 0.0, None
@@ -233,18 +232,19 @@ class RecallJudge:
             return None
         return get_index(authority.db_path, self.memory.retrieval_settings)
 
-    def vector_candidates(self, query_vector, taken):
+    def vector_candidates(self, query_vector, taken, report):
         started = self.clock()
         note = {'skipped_dim': 0, 'skipped_model': False}
-        self.last_choice.update(vector_limit=self.settings['vector_candidates'], vector_note=note)
+        report.update(vector_limit=self.settings['vector_candidates'], vector_note=note)
         try:
             if (index := self._index()) is None:
                 return []
             return index.vector_candidates(query_vector, model=self.memory.brain_authority.embedding_model(),
                                            limit=self.settings['vector_candidates'], excluded=taken, diagnostics=note)
         except Exception as exc:
-            self._failed('vectors_unreadable', started, 0, type(exc).__name__)
-            raise JudgeFailed('vectors_unreadable', type(exc).__name__) from exc
+            failure = JudgeFailed('vectors_unreadable', type(exc).__name__)
+            self._record(started, report, failure)
+            raise failure from exc
 
     def _ask(self, messages):
         cfg = request_config(self.cfg, 'background', MAX_OUTPUT_TOKENS, ceiling=True)
@@ -274,11 +274,9 @@ class RecallJudge:
             timings['model_seconds'] = round(self.clock() - model_started, 3)
         return parse_choice(text, letters), usage
 
-    def prepare(self, query, *, wake=False):
-        """Resolve one embedding for both search and judgment, with its own deadline."""
+    def prepare(self, query, report):
+        """Share one embedding across search and judgment, with its own deadline."""
         started = self.clock()
-        self.last_choice = {'status': 'running', 'picked': [], 'vector': [], 'candidates': 0,
-                            'context_mode': 'wake' if wake else 'chat', 'model_seconds': 0.0}
         try:
             self._touch_connections()
             if self._refresh_index() is False:
@@ -286,44 +284,45 @@ class RecallJudge:
             return self._request(self.embed_query, query, 'embedding') or ()
         except Exception as exc:
             failure = exc if isinstance(exc, JudgeFailed) else JudgeFailed('embedding_error', type(exc).__name__)
-            self._failed(failure.reason, started, 0, failure.detail, embedding_seconds=round(self.clock() - started, 3))
+            report['embedding_seconds'] = round(self.clock() - started, 3)
+            self._record(started, report, failure)
             if failure is exc:
                 raise
             raise failure from exc
         finally:
             elapsed = self.clock() - started
-            self.last_choice.update(embedding_wait_ms=round(elapsed * 1000, 1), embedding_seconds=round(elapsed, 3))
+            report.update(embedding_wait_ms=round(elapsed * 1000, 1), embedding_seconds=round(elapsed, 3))
 
-    def choose(self, query, rows, *, wake=False, recent=None, associate=False):
+    def choose(self, query, rows, report, *, wake=False, recent=None, associate=False):
         started = self.clock()
-        timings = {'embedding_seconds': self.last_choice.get('embedding_seconds', 0.0), 'model_seconds': 0.0}
-        self.last_choice['candidates'] = len(rows)
-        try:
-            if not rows:
-                self.last_choice.update(status='empty', outcome='no_candidates', **timings)
-                self._record('empty', started, candidates=0, picked=0, outcome='no_candidates', **timings)
-                return []
-            keys, usage = self._select(query, rows, timings, wake=wake, associate=associate, recent=recent)
-            outcome = 'chosen' if keys else 'normal_empty'
-            self.last_choice.update(status='chosen' if keys else 'empty', outcome=outcome, usage=usage, picked=keys, **timings)
-        except JudgeFailed as failure:
-            self._failed(failure.reason, started, len(rows), failure.detail, **timings)
-            raise
-        with self._lock:
-            self.failures = 0
-        self._record('ok' if keys else 'empty', started, candidates=len(rows), picked=len(keys), outcome=outcome, usage=usage, **timings)
-        return keys
+        report.update(candidates=len(rows), model_seconds=0.0)
+        if not rows:
+            report.update(status='empty', outcome='no_candidates', picked=[])
+        else:
+            try:
+                keys, usage = self._select(query, rows, report, wake=wake, associate=associate, recent=recent)
+            except JudgeFailed as failure:
+                self._record(started, report, failure)
+                raise
+            report.update(status='chosen' if keys else 'empty', outcome='chosen' if keys else 'normal_empty',
+                          usage=usage, picked=keys)
+        self._record(started, report)
+        return report['picked']
 
-    def _failed(self, reason, started, candidates, detail='', **timings):
-        self.last_choice.update(status='failed', reason=reason, detail=detail, candidates=candidates, picked=[], **timings)
+    def _record(self, started, report, failure=None):
         with self._lock:
-            self.failures += 1
-            if self.failures >= self.settings['breaker_failures']:
-                self.open_until = self.clock() + self.settings['breaker_seconds']
-        self._record('failed', started, reason=reason, detail=detail, candidates=candidates, picked=0, **timings)
-
-    def _record(self, kind, started, **detail):
-        self.last = {'time': self.memory.budget.clock(), 'kind': kind, 'seconds': round(self.clock() - started, 3), **detail}
+            if failure:
+                report.update(status='failed', reason=failure.reason, detail=failure.detail, picked=[])
+                self.failures += 1
+                if self.failures >= self.settings['breaker_failures']:
+                    self.open_until = self.clock() + self.settings['breaker_seconds']
+            elif report['candidates']:
+                self.failures = 0
+        # The durable log contains counts and timings only, never candidate IDs or text.
+        detail = {k: report[k] for k in ('reason', 'detail', 'outcome', 'usage', 'embedding_seconds', 'model_seconds') if k in report}
+        self.last = {'time': self.memory.budget.clock(), 'kind': 'ok' if report['picked'] else report['status'],
+                     'seconds': round(self.clock() - started, 3), 'candidates': report.get('candidates', 0),
+                     'picked': len(report['picked']), **detail}
         try:
             self.memory.store.append(self.memory.diagnostics, {'code': 'recall_judge', **self.last})
         except Exception:

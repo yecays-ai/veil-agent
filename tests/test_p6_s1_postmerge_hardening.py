@@ -77,15 +77,13 @@ class ModelSwitchRetryTests(MemoryFixture):
 
 
 class DiagnosticsVisibilityTests(MemoryFixture):
-    def _judge(self, model, timeout=0.2):
-        judge = self.memory.attach_recall_judge(
-            self.cfg, model, {**JUDGE_DEFAULTS, 'timeout_seconds': timeout, 'enabled': True})
-        return judge
-
     def test_a_timed_out_judge_keeps_candidates_and_records_the_shared_embedding_wait(self):
         self.memory.call('hold', {'content': '蓝色风筝挂在墙上', 'title': '风筝'})
         self.memory._embedder.calls = 0
-        self._judge(FakeJudgeModel(delay=0.9), timeout=0.2)
+        worker = self.memory.attach_recall_judge(
+            self.cfg, FakeJudgeModel(delay=0.9), {**JUDGE_DEFAULTS, 'timeout_seconds': 0.2})
+        # The timed-out request still writes usage. Drain it before deleting the test store.
+        self.addCleanup(worker._pool.shutdown, wait=True)
         self.memory.context('风筝')
         judge = self.memory.last_recall_debug['judge']
         self.assertEqual(judge['status'], 'failed')

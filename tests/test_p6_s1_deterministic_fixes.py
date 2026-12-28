@@ -261,19 +261,20 @@ class JudgeTimerTests(unittest.TestCase):
             return [0.0]
 
         judge.embed_query = slow_embedding
-        judge.prepare('q')
-        self.assertEqual(judge.choose('q', {'a': {'body': 'body a'}}), [])
+        report = {}
+        judge.prepare('q', report)
+        self.assertEqual(judge.choose('q', {'a': {'body': 'body a'}}, report), [])
         elapsed = time.monotonic() - started
         self.assertLess(elapsed, 1.6)
-        self.assertEqual(judge.last_choice['status'], 'empty')
-        self.assertGreater(judge.last_choice['embedding_seconds'], 0.6)
-        self.assertGreater(judge.last_choice['model_seconds'], 0.2)
+        self.assertEqual(report['status'], 'empty')
+        self.assertGreater(report['embedding_seconds'], 0.6)
+        self.assertGreater(report['model_seconds'], 0.2)
 
     def test_a_slow_model_fails_as_a_model_timeout(self):
         judge = self._judge(SimpleNamespace(delay=0.9), timeout=0.2)
         with self.assertRaises(JudgeFailed) as caught:
-            judge.choose('q', {'a': {'body': 'body a'}})
+            judge.choose('q', {'a': {'body': 'body a'}}, {'embedding_seconds': 0.0})
         self.assertEqual(caught.exception.reason, 'timeout')
         self.assertEqual(caught.exception.detail, 'model')
-        self.assertEqual(judge.last_choice['status'], 'failed')
-        self.assertEqual(judge.last_choice['reason'], 'timeout')
+        self.assertEqual(judge.last['kind'], 'failed')
+        self.assertEqual(judge.last['reason'], 'timeout')

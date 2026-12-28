@@ -48,13 +48,14 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual(row['association']['mode'], 'disabled')
         self.assertEqual(row['association']['picked'], [])
         self.memory.context('garden roses')
-        self.memory.note_budget_dropped(['rose', 'train'])
+        self.memory.retain_recall([])
+        self.memory.retain_recall([])  # A second trim doesn't report a drop twice.
         self.memory.save_recall_debug('r2')
         self.assertEqual(len(self.store.read('fake/recall-diagnostics.jsonl')), 1)
         self.memory.bind_recall_request('r2')
         self.memory.save_recall_debug('r2')
         persisted = self.store.read('fake/recall-diagnostics.jsonl')[-1]
-        self.assertEqual(persisted['budget_dropped'], ['rose', 'train'])
+        self.assertEqual(persisted['budget_dropped'], ['train', 'rose'])
         self.assertEqual(persisted['injected'], ['rose'])  # caller records the actual cut
 
     def test_association_reports_the_judgment_not_search_fallback(self):
@@ -272,7 +273,7 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         self.assertTrue(self.memory.last_recall_debug['final_trim'])
         self.assertIn('rose', self.memory.last_recall_debug['budget_dropped'])
         self.assertNotIn('rose', self.memory.last_recall_debug['lifecycle']['received'])
-        self.assertNotIn('rose', [item['id'] for item in self.memory._pending_recall['selected']])
+        self.assertEqual(self.memory.without_recalled_notes('Notes\nRose', [('rose', 'garden roses', 'Rose', None)]), 'Notes\nRose')
         self.assertNotIn('rose', self.memory.surfaced_versions)
         self.assertEqual(-5, self.memory.rotation.last['rose'])
 

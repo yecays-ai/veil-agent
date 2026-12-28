@@ -94,7 +94,7 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
     def test_a_tight_budget_keeps_whole_memories_and_drops_only_the_rest(self):
         memory = self.memory(five_events())
         memory.context('video night brass lamp', include_opening=False, defer=True)
-        whole = memory._pending_recall['blocks'][:2]
+        whole = memory._blocks[:2]
         allowance = tokens_for_messages([{'role': 'system', 'content':
             '\n'.join([prompts.text('memory.recall.head'), *(block['text'] for block in whole)])}], 0.4)
         rows = memory.finish_recall(space=allowance, history_tokens=0, protected_tokens=0, calibration=0.4)
@@ -168,7 +168,7 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
                                    {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
         memory.embedder = lambda: FakeEmbedder()
         # This fictional vault has no embeddings.db; the vector channel is not what this covers.
-        memory.judge.vector_candidates = lambda query_vector, taken: []
+        memory.judge.vector_candidates = lambda query_vector, taken, report: []
         memory.context('brass lamp film', include_opening=False)
         # Search returned its eight hits; the association candidate was appended after them and
         # must still be on the card list the judge sees.
@@ -187,7 +187,7 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
         model = FakeJudgeModel(pick=['Paper boat'])
         memory.attach_recall_judge(memory.cfg, model, {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
         memory.embedder = lambda: FakeEmbedder()
-        memory.judge.vector_candidates = lambda query_vector, taken: []
+        memory.judge.vector_candidates = lambda query_vector, taken, report: []
         memory.context('哈哈', include_opening=False)
         self.assertEqual(['old'], memory.last_context_refs)
         self.assertNotIn('old', memory.last_recall_debug['ombre'])
@@ -218,7 +218,7 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
         model = FakeJudgeModel(pick=['Brass lamp'])
         memory.attach_recall_judge(memory.cfg, model, {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
         memory.embedder = lambda: FakeEmbedder()
-        memory.judge.vector_candidates = lambda query_vector, taken: []
+        memory.judge.vector_candidates = lambda query_vector, taken, report: []
         with patch.object(BrainIndex, 'association_candidate', side_effect=ImportError('rank_bm25')):
             memory.context('brass lamp', include_opening=False)
         self.assertEqual(['lamp'], memory.last_context_refs)
@@ -425,7 +425,7 @@ class FinalStateTests(MemoryLevelFixture, unittest.TestCase):
         from veil import prompts
         actual = [{'role': 'system', 'content':
                    prompts.text('memory.recall.head') + '\n'
-                   + memory._pending_recall['blocks'][0]['text']}]
+                   + memory._blocks[0]['text']}]
         allowance = estimate_message_tokens(actual, 0.4)
         out = memory.finish_recall(space=86 + allowance, history_tokens=86, protected_tokens=86)
         self.assertIn('Tiny fact.', '\n'.join(row['content'] for row in out))
@@ -438,7 +438,7 @@ class FinalStateTests(MemoryLevelFixture, unittest.TestCase):
         block = {'id': 'opening', 'group': 'opening', 'priority': 500,
                  'text': '[bucket_id:opening]\n' + 'A long complete sentence. ' * 100,
                  'tokens': 10000, 'complete': True}
-        memory._pending_recall['blocks'] = [block]
+        memory._blocks = [block]
         out = memory.finish_recall(space=128, history_tokens=110, protected_tokens=110, auxiliary_tokens=0)
         self.assertNotIn('opening', memory.last_context_refs)
         self.assertLessEqual(estimate_message_tokens(out, 0.4),
@@ -480,16 +480,17 @@ class BoundaryTests(unittest.TestCase):
 
     def test_no_complete_sentence_fits_so_only_the_pointer_is_sent(self):
         text = 'one very long sentence without punctuation that keeps going and going ' * 40
-        messages, _, selected, dropped, plan, _ = assemble(
+        messages, groups, dropped, plan = assemble(
             [{'id': 'x', 'group': 'recall', 'text': '[bucket_id:x]\n' + text,
               'pointer': '(Use read_memory with memory_id "x" for the rest.)', 'priority': 1}],
             False, space=180, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
             calibration=0.4, read_tools={'read_memory': 'read_memory'})
+        selected = groups['recall']
         self.assertEqual(1, len(selected))
         self.assertTrue(selected[0]['not_shown'])
         self.assertFalse(dropped)
-        self.assertIn('read_memory', messages[0]['content'])
-        self.assertNotIn('one very long sentence', messages[0]['content'])
+        self.assertIn('read_memory', messages['recall']['content'])
+        self.assertNotIn('one very long sentence', messages['recall']['content'])
         self.assertLessEqual(plan['memory_used'], 180)
 
 

@@ -121,8 +121,8 @@ def project_blocks(blocks, space, tools):
     return projected
 
 
-def without_recalled_notes(content, entries, pending):
-    shown = {it['id']: ' '.join(it['text'].split()) for it in (pending or {}).get('selected', ()) if not it.get('not_shown')}
+def without_recalled_notes(content, entries, selected):
+    shown = {it['id']: ' '.join(it['text'].split()) for it in selected if not it.get('not_shown')}
     linked = [content.partition('\n')[0], *(line for key, body, line, _ in entries
               if not (key in shown and all(p.strip() in shown[key] for p in body.split('[…]'))))]
     return '\n'.join(linked) if len(linked) > 1 else ''
@@ -214,11 +214,8 @@ def assemble(blocks_out, include_opening, *, space, history_tokens, protected_to
     if fitting is not None:
         rendered = messages_for(selected)
         actual = tokens_for_messages(rendered.values(), calibration)
-    messages = list(rendered.values())
-    sources = {id(msg): ('memory.opening' if n == 'opening' else 'memory.recalled',
-                         {it['id']: it.get('kind', 'search') for it in by_group[n]}) for n, msg in rendered.items()}
     if space is not None:
         auxiliary_allowance = min(max(0, int(auxiliary_tokens)), plan['auxiliary'], max(0, space - actual - protected_tokens))
         history_allowance = max(0, int(space) - actual - auxiliary_allowance)
     plan.update(memory_allowance=memory_allowance, memory_used=actual, history_allowance=history_allowance, auxiliary_allowance=auxiliary_allowance)
-    return messages, by_group.get('opening', []), by_group['recall'], dropped, plan, sources
+    return rendered, by_group, dropped, plan

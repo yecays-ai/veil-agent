@@ -118,20 +118,23 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
         vector = [0.4, 0.6]
         calls = []
 
-        def choose(query, pool, **options):
+        def prepare(query, report):
+            report['embedding_wait_ms'] = 30
+            return vector
+
+        def choose(query, pool, report, **options):
+            report.update(status='chosen', picked=['garden'])
             calls.append((query, pool, options))
             return [key for key in pool if key == 'garden']
 
-        memory.judge = SimpleNamespace(active=lambda: True, prepare=lambda *a, **kw: vector, choose=choose,
+        memory.judge = SimpleNamespace(active=lambda: True, prepare=prepare, choose=choose,
                                        vector_candidates=Mock(return_value=[]),
-                                       close=Mock(), settings={'ombre_candidates': 10, 'timeout_seconds': 1},
-                                       last_choice={'status': 'chosen', 'picked': ['garden'], 'embedding_wait_ms': 30})
+                                       close=Mock(), settings={'ombre_candidates': 10, 'timeout_seconds': 1})
         result = memory.context('roses', recent=recent, include_opening=False)
         (query, pool, options), = calls
         self.assertEqual(query, 'roses')
         self.assertIs(memory.judge.vector_candidates.call_args.args[0], vector)
         self.assertEqual(memory.last_recall_debug['judge']['hybrid_limit'], 10)
-        self.assertNotIn('hybrid_limit', memory.judge.last_choice)
         self.assertEqual(options, dict(wake=False, recent=recent, associate=False))
         self.assertIn('garden', pool)
         self.assertIn('garden roses planted together in spring', str(result))
