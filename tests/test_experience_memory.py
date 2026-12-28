@@ -969,15 +969,23 @@ class RealMemoryTests(test_native_memory.Fixture):
         feature._save_review('chat:batch:mem001', [draft], {}, chat_source(feature.pending()))
         return feature
 
-    def test_declined_autonomous_deletion_resumes_the_pending_draft(self):
+    def test_pending_deletion_only_pauses_its_own_drafts(self):
         feature = self._deferred_update()
-        tools = test_native_memory.NativeMemoryTools(self.memory)
-        tools.autonomy_mode = True
+        tools = NativeMemoryTools(self.memory)
         mid = json.loads(tools.invoke('mem_shelf', {})[0])['items'][0]['memory_id']
+        tools.invoke('hold', {'title': 'Lamp', 'content': 'Blue lamp.'})
+        shelf = json.loads(tools.invoke('mem_shelf', {})[0])['items']
+        other = next(row['memory_id'] for row in shelf if row['memory_id'] != mid)
+        for i, target in enumerate((mid, mid, other)):
+            draft = {'ref': 'deferred', 'kind': 'update', 'id': target, 'deferred': True,
+                     'seen': self.memory.content_for(target), 'draft': 'New lamp.' if target == other else 'recovered body'}
+            feature._save_review(f'batch-{i}', [draft], {}, chat_source(feature.pending()))
+        tools.autonomy_mode = True
         result = tools.invoke('trace_mem', {'bucket_id': mid, 'delete': True, 'delete_reason': 'duplicate'})
         self.assertEqual(result[1], '成功', result)
-        self.assertEqual(feature._recover_pending()['written'], 0)
-        self.assertEqual(feature.recovery_items()[0]['status'], 'pending')
+        self.assertEqual(feature.run_if_due(), 'written')
+        self.assertEqual(self.memory.content_for(other), 'New lamp.')
+        self.assertEqual(feature.recovery_summary()['pending'], 3)
         tools.process_pending_deletions(lambda *_: 'n')
         self.assertEqual(feature._recover_pending()['written'], 1)
         self.assertEqual(self.memory.content_for(mid), 'recovered body')
@@ -985,10 +993,15 @@ class RealMemoryTests(test_native_memory.Fixture):
     def test_unreadable_update_target_stays_pending_until_storage_recovers(self):
         from veil.brain.storage.brain_read import BrainRead
         feature = self._deferred_update()
+        now = feature._now()
+        feature.budget.clock = lambda: now.isoformat()
         with mock.patch.object(BrainRead, 'memories', side_effect=OSError('unavailable')):
-            self.assertEqual(feature._recover_pending(force=True)['written'], 0)
-        self.assertEqual(feature.recovery_items()[0]['status'], 'pending')
-        self.assertEqual(feature._recover_pending(force=True)['written'], 1)
+            for _ in range(3):
+                self.assertEqual(feature.run_if_due(), 'not_due')
+                now += timedelta(hours=1)
+        item = feature.recovery_items()[0]
+        self.assertEqual((item['status'], item['attempts']), ('pending', 3))
+        self.assertEqual(feature.run_if_due(), 'written')
         self.assertEqual(self.memory.content_for('mem001'), 'recovered body')
 
     def test_update_rewrites_through_trace_and_archives_the_old_version(self):

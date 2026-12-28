@@ -310,6 +310,21 @@ def chat_source(batch, refs=None):
             'version': chat_source_version(versions, ids)}
 
 
+def recovery_source(item, visible, saved_at):
+    key, ids = item['source_key'], item['message_ids']
+    # Legacy keys include the full input window, even when only one line was cited.
+    if key.startswith('chat:') and not item.get('deferred'):
+        ids = [part.split('#', 1)[0].split('@', 1)[0] for part in key[5:].split('|')]
+    if not key or not ids:
+        return None
+    source = item['source'] if isinstance(item.get('source'), dict) else {}
+    versions = verified_versions(visible, ids, source.get('versions'), saved_at)
+    if not versions:
+        return None
+    evidence = chat_source([visible[mid] for mid in dict.fromkeys(ids)])
+    return {**source, **evidence, 'versions': versions}
+
+
 def source_key(batch, ids):
     parts = []
     for row in batch:
@@ -421,11 +436,3 @@ def recovery_items(rows):
                     memory_id=str(state.get('memory_id') or item.get('id') or ''),
                     event_id=str(state.get('event_id') or ''))
     return sorted(reviews.values(), key=lambda it: it['time'])
-
-
-def recovery_counts(items):
-    counts = dict.fromkeys(('pending', 'needs-review', 'needs-source', 'recovered', 'covered', 'historical', 'archived'), 0)
-    for it in items:
-        if it['status'] in counts:
-            counts[it['status']] += 1
-    return {'total': len(items), **counts}

@@ -74,8 +74,6 @@ class A05RecoveryTests(Fixture):
             self.recovery_state(source, ref, 'needs-review')
         self.review('legacy-batch', dict(ref='later', kind='entry', title='Visible', draft='Visible evidence.'),
                     message_ids=['12-valid'], time=f'{DAY1}T11:00:00+08:00')
-        self.assertEqual(self.feature.run_if_due(), 'not_due')
-        self.feature = self.make()  # historical draft imported at startup
         self.assertEqual(self.feature.run_if_due(), 'written')
         self.assertEqual(self.feature.recovery_summary()['recovered'], 1)
         self.assertEqual(self.memory.items['locked']['content'], 'Original')
