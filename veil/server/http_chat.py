@@ -256,7 +256,7 @@ class ChatRoutes:
             return http_response(503, {'error': '聊天记录还没准备好。'})
         status, result = chat_timeline.archive_together(self.hub.chat, body)
         if status == 200:
-            self.hub.push('together_updated', '', since=result['since'], days=result['days'])
+            self.hub.push('together_updated', '')
         return http_response(status, result)
 
     def _post_translate(self, body):

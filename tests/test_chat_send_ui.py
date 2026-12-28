@@ -210,6 +210,37 @@ class ChatSendUITests(unittest.TestCase):
             expect(page.get_by_text('最近 7 天快照', exact=True)).to_be_visible()
             fixture.model.assert_not_called()
 
+    def test_late_together_save_response_cannot_overwrite_newer_phone_change(self):
+        fixture, token, request = self.paired_chat()
+        with chat_browser(fixture, token) as (browser, port, expect):
+            desk = desktop_page(browser, request, '?view=life')
+            phone = browser.new_page(viewport={'width': 430, 'height': 932}, is_mobile=True, has_touch=True)
+            phone.goto(f'http://127.0.0.1:{port}/mobile/?t={token}&view=life')
+            desk.get_by_role('button', name='纪念日', exact=True).click()
+            dialog = desk.get_by_role('dialog', name='纪念日')
+            dialog.locator('input[type=date]').fill('2026-01-01')
+            desk.evaluate("""() => {
+              const original = window.veilDesktop.request;
+              window.veilDesktop.request = async (path, body) => {
+                const result = await original(path, body);
+                if (path === '/api/chat/together' && body?.since === '2026-01-01')
+                  return await new Promise(resolve => window.releaseSince = () => resolve(result));
+                return result;
+              };
+            }""")
+            dialog.get_by_role('button', name='保存', exact=True).click()
+            desk.wait_for_function('!!window.releaseSince')
+            result = phone.evaluate('async () => await window.veilDesktop.request("/api/chat/together", {since:"2026-02-01"})')
+            self.assertTrue(result['ok'])
+            days = result['data']['days']
+            newest = desk.get_by_role('main').get_by_text(re.compile(r'在一起第\s*'+str(days)+r'\s*天'))
+            expect(newest).to_be_visible(timeout=14000)
+            desk.evaluate('window.releaseSince()')
+            expect(dialog).to_have_count(0)
+            expect(newest).to_be_visible()
+            self.assertEqual(request('/api/chat/together')['data']['days'], days)
+            fixture.model.assert_not_called()
+
     def test_phone_recovers_after_a_lazy_module_has_been_replaced(self):
         fixture, token, _ = self.paired_chat()
         with chat_browser(fixture, token) as (browser, port, expect):

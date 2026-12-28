@@ -96,6 +96,25 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
         memory.receive_recall('long')
         self.assertIn('long', memory.surfaced_versions)
 
+    def test_one_long_hit_cannot_consume_a_short_independent_hit(self):
+        memory = self.memory({
+            'first': {'title': 'Needle special', 'content': 'x' * 6000 + ' needle special ' + 'y' * 6000,
+                      'vector': [1, 0]},
+            'second': {'title': 'Needle second', 'content': 'The second relevant fact is here. Needle.',
+                       'vector': [0.9, 0.1]},
+        })
+        memory.embedder = lambda: lambda _: [1, 0]
+        memory.context('needle special', include_opening=False, defer=True)
+        self.assertEqual(['first', 'second'], [item['id'] for item in memory._blocks])
+        for space in (150, 200, 300, 500):
+            with self.subTest(space=space):
+                sent = memory.finish_recall(space=space, calibration=0.4)
+                text = message_text(sent)
+                self.assertIn('needle special', text)
+                self.assertIn('The second relevant fact is here.', text)
+                self.assertCountEqual(memory.last_context_refs, ['first', 'second'])
+                self.assertLessEqual(estimate_message_tokens(sent, 0.4), space)
+
     def test_pointer_without_body_does_not_count_as_read(self):
         memory = self.memory({'long': {'content': 'observatory ' * 200}})
         memory.context('observatory', include_opening=False, defer=True)

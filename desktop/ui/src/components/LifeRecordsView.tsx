@@ -44,7 +44,7 @@ function TicketStub({ left, right }: { left: React.ReactNode; right: React.React
   );
 }
 
-function useLifeRecords({revision, epoch, targetRecord, together, onTogetherChange}: Props) {
+function useLifeRecords({revision, epoch, targetRecord, together}: Props) {
   const [data, setData] = useState<Life | null>(null);
   const { busy, error, setError, run } = useAsyncTask(true);
   const [sinceDraft, setSinceDraft] = useState("");
@@ -123,8 +123,7 @@ function useLifeRecords({revision, epoch, targetRecord, together, onTogetherChan
 
   const saveSince = async () => {
     await run(async () => {
-      const { since, days } = await api<{ since: string; days: number | null }>("/api/chat/together", { since: sinceDraft });
-      onTogetherChange?.({ since, days });
+      await api("/api/chat/together", { since: sinceDraft });
       setOverlay(null);
     });
   };

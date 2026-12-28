@@ -73,7 +73,6 @@ export type Props = {
   revision?: number;
   epoch?: number;
   together?: Together | null;
-  onTogetherChange?: (next: Pick<Together, "since" | "days">) => void;
   targetRecord?: {id: string};
   favoriteQuoteMessages?: ChatMessage[];
   onJumpToChatMessage?: (messageId: string) => void;
