@@ -762,8 +762,11 @@ class ToolTurn:
         args, summary, cp_name, classified = self._preview_call(call, canonical_name)
         private_browser = private_browser_tool(self.mcp_services, cp_name)
         phone_lookup = cp_name == 'check_phone'
-        if private_browser or phone_lookup:
+        if private_browser:
             summary = cp_name
+        elif phone_lookup:
+            from veil.phone_activity import phone_query_summary
+            summary = phone_query_summary(args)
         if refusal:
             self._trace(display_call(self.cfg, call.function.name, summary, '被拒绝', refusal), 'tool')
             self.log_tool(call.function.name, summary, '被拒绝', call_id=call_id, detail=refusal)

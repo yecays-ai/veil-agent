@@ -2,6 +2,7 @@
 import base64
 import hmac
 import json
+import math
 import re
 import secrets
 import threading
@@ -39,7 +40,7 @@ def _lock_state(value):
 
 def _parse(line, now, yesterday):
     stamp = now
-    if '|' in line and not line.lstrip().startswith('记录 '):
+    if '|' in line and not line.lstrip().startswith(('记录 ', '快照 ')):
         date, line = line.split('|', 1)
         moment = datetime.fromisoformat(date.strip())
         if moment.tzinfo is None:
@@ -70,9 +71,12 @@ def _parse(line, now, yesterday):
                 value += ' · 正在充电'
             elif plugged:
                 value += ' · 已接入电源'
-    elif kind == '记录':
+    elif kind in ('记录', '快照'):
         label, _, content = value.partition(' ')
-        if not label or len(label) > 32 or not content.strip() or len(content) > 240 or not value.isprintable():
+        if kind == '快照' and stamp != now:
+            raise ValueError
+        limit = 4096 if kind == '快照' else 240
+        if not label or len(label) > 32 or not content.strip() or len(content) > limit or not value.isprintable():
             raise ValueError
     elif kind == '位置':
         if not re.fullmatch(r'-?[0-9]{1,3}(?:[.][0-9]+)?[,， ] *-?[0-9]{1,3}(?:[.][0-9]+)?', value):
@@ -93,6 +97,7 @@ def _valid_target(target):
 def _read(directory, now):
     midnight = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0)
     yesterday = (midnight - timedelta(days=1)).timestamp()
+    snapshot_start = (midnight - timedelta(days=6)).timestamp()
     try:
         data = json.loads((directory / ACTIVITY_FILE).read_text(encoding='utf-8'))
     except FileNotFoundError:
@@ -113,7 +118,8 @@ def _read(directory, now):
         if not (isinstance(row, list) and len(row) == 3 and type(row[0]) in (int, float)
                 and isinstance(row[1], str) and isinstance(row[2], str)):
             raise ValueError
-        if yesterday <= row[0] <= now + 60:
+        earliest = snapshot_start if row[1] == '快照' else yesterday
+        if earliest <= row[0] <= now + 60:
             rows.append(tuple(row))
     return data, rows, midnight.timestamp(), yesterday
 
@@ -191,7 +197,8 @@ def _app_battery(events):
 
 def _timeline(events, midnight, app=None):
     """Fold each interval once, then project both local days from the same matched events."""
-    events = list(_observations(events))
+    yesterday_start = (datetime.fromtimestamp(midnight) - timedelta(days=1)).timestamp()
+    events = list(_observations(row for row in events if row[0] >= yesterday_start))
     starts, exits = _sessions(events)
     battery = _app_battery(events)
     latest = next((i for i in reversed(range(len(events))) if events[i][1] in _APPS), None)
@@ -206,9 +213,10 @@ def _timeline(events, midnight, app=None):
         if app and (kind not in _APPS or value != app):
             continue
         day = yesterday if stamp < midnight else today
-        if kind == '记录':
+        if kind in ('记录', '快照'):
             label, _, content = value.partition(' ')
-            day[index] = dict(title=label, time=_clock(stamp), kind=kind, detail=content)
+            detail = content if kind == '记录' else '已更新，按名称和日期查询详情'
+            day[index] = dict(title=label, time=_clock(stamp), kind=kind, detail=detail)
             continue
         if start is None:
             day[index] = dict(title=_battery_display(value) if kind == '电量' else value or kind,
@@ -285,31 +293,116 @@ def daily_phone_stats(data, events, start, end):
 
 PHONE_TOOL = {'type': 'function', 'function': {
     'name': 'check_phone',
-    'description': '查看 {user_name} 手机最近上报的 App、电量/充电、锁屏等活动，不是实时屏幕。默认今天最新3条，昨天传 yesterday；topic 查自定义记录名称；view=stats 查当日 App 排名及 VEIL 前台、聊天页停留。',
+    'description': '查看 {user_name} 手机最近上报的 App、电量/充电、锁屏等活动，不是实时屏幕。默认今天最新3条，昨天传 yesterday；topic 查自定义记录或快照（如睡眠、心率步数、位置天气）。快照默认列最近7天摘要，day=YYYY-MM-DD 展开单日；均为上报记录而非实时。view=stats 查当日 App 排名及 VEIL 前台、聊天页停留。',
     'parameters': {'type': 'object', 'properties': {
         'view': {'type': 'string', 'enum': ['recent', 'stats']},
-        'day': {'type': 'string'},
+        'day': {'type': 'string', 'description': 'today、yesterday；快照可用 recent 或 YYYY-MM-DD'},
         'app': {'type': 'string'},
-        'topic': {'type': 'string', 'description': '自定义记录名称，如天气；仅 recent 查询'},
+        'topic': {'type': 'string', 'description': '自定义记录或快照名称，如睡眠、心率步数、位置天气；仅 recent 查询'},
         'offset': {'type': 'integer'},
         'limit': {'type': 'integer'},
     }},
 }}
 
 
+_HEALTH_STAMP = r'\d{4}年\d{1,2}月\d{1,2}日\s+\d{1,2}:\d{2}'
+_HEALTH_DATE = '%Y年%m月%d日 %H:%M'
+_NOT_ASLEEP = {'Awake', 'In Bed'}
+
+
+def _sleep_intervals(content):
+    pattern = rf'({_HEALTH_STAMP})\s*→\s*({_HEALTH_STAMP})\s*(Core|Deep|REM|Awake|In Bed|Asleep)'
+    try:
+        intervals = sorted((datetime.strptime(start, _HEALTH_DATE),
+                            datetime.strptime(end, _HEALTH_DATE), stage)
+                           for start, end, stage in re.findall(pattern, content))
+    except ValueError:
+        return []
+    if any(start >= end for start, end, _ in intervals) or any(
+            a[1] > b[0] for a, b in zip(intervals, intervals[1:])):
+        return []
+    return intervals
+
+
+def _sleep_heart_range(sleep, samples):
+    asleep = [(start, end) for start, end, stage in _sleep_intervals(sleep) if stage not in _NOT_ASLEEP]
+    values = []
+    for sample in samples:
+        match = re.fullmatch(rf'({_HEALTH_STAMP})\s*\|\s*(\d+(?:\.\d+)?)\s*(?:bpm|count/min|次/分)?', sample.strip())
+        if not match:
+            continue
+        try:
+            at, value = datetime.strptime(match[1], _HEALTH_DATE), float(match[2])
+        except ValueError:
+            continue
+        if math.isfinite(value) and value > 0 and any(start <= at < end for start, end in asleep):
+            values.append(value)
+    if not values:
+        return '睡眠心率：暂无可匹配的样本'
+    return f'睡眠心率：{min(values):g}–{max(values):g} 次/分（{len(values)} 个睡着时样本）'
+
+
+def _snapshot_summary(topic, content):
+    if topic in ('步数', '心率', '心率步数', '位置天气') and len(content) <= 120:
+        return content
+    if topic not in ('健康', '睡眠'):
+        return '已更新'
+    fields = [part.strip() for part in content.split('；')
+              if part.strip().startswith(('今日步数', '最近心率', '睡眠心率')) and len(part.strip()) <= 80]
+    intervals = _sleep_intervals(content)
+    if intervals:
+        slept = sum((end - start).total_seconds() for start, end, stage in intervals
+                    if stage not in _NOT_ASLEEP)
+        awake = sum((end - start).total_seconds() for start, end, stage in intervals if stage == 'Awake')
+        fields.insert(0, f'已记录睡眠 {_duration(slept)}，清醒 {_duration(awake)}，{len(intervals)} 段')
+    return '；'.join(fields) or '已更新，详见单日'
+
+
+def _snapshot_history(events, topic, day, now, offset, limit):
+    entries = [(datetime.fromtimestamp(stamp), value.partition(' ')[2])
+               for stamp, kind, value in reversed(events)
+               if kind == '快照' and value.partition(' ')[0] == topic]
+    if day in ('today', 'yesterday'):
+        day = (datetime.fromtimestamp(now) - timedelta(days=day == 'yesterday')).date().isoformat()
+    if day in ('', 'recent'):
+        header = f'{topic} · 最近7个自然日，按日期展开详情（day=YYYY-MM-DD）'
+        lines = [f'{stamp:%Y-%m-%d %H:%M} {_snapshot_summary(topic, body)}'
+                 for stamp, body in entries[offset:offset + limit]]
+    else:
+        header = f'{topic} · {day} 的上报快照'
+        lines = [f'{stamp:%H:%M:%S} {body}' for stamp, body in entries
+                 if stamp.date().isoformat() == day]
+    return header, '\n'.join(lines) or '没有符合条件的上报记录。'
+
+
+def phone_query_summary(args):
+    if not isinstance(args, dict):
+        return 'check_phone'
+    topic = args.get('topic')
+    labels = {'睡眠': '睡眠', '心率步数': '心率与步数', '位置天气': '位置与天气',
+              '屏幕使用时间': '屏幕使用时间', '心率': '心率', '步数': '步数'}
+    if isinstance(topic, str) and topic.strip() in labels:
+        return labels[topic.strip()]
+    return '使用统计' if args.get('view') == 'stats' else 'check_phone'
+
+
 def query_history(directory, args):
     from veil.core.facts import wrap_untrusted_tool_data
-    name = 'check_phone'
+    name = phone_query_summary(args)
     if not isinstance(args, dict) or not args.keys() <= PHONE_TOOL['function']['parameters']['properties'].keys():
         return '只支持 view、day、app、topic、offset、limit。', '被拒绝', name
-    view, day, app = args.get('view', 'recent'), args.get('day', 'today'), args.get('app', '')
+    view, day, app = args.get('view', 'recent'), args.get('day', ''), args.get('app', '')
     topic = args.get('topic', '')
     offset, limit = args.get('offset', 0), args.get('limit', 3)
-    if (view not in ('recent', 'stats') or day not in ('today', 'yesterday')
+    if (view not in ('recent', 'stats') or not isinstance(day, str)
             or not isinstance(app, str) or not isinstance(topic, str)
             or topic and (app or view == 'stats') or type(offset) is not int
             or offset < 0 or type(limit) is not int or not 1 <= limit <= 20):
         return '请选择今天或昨天、应用名或自定义记录名称、非负偏移量和 1–20 条记录。', '被拒绝', name
+    topic = topic.strip()
+    if day not in ('', 'today', 'yesterday') and (not topic or view == 'stats'
+            or day != 'recent' and not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day)):
+        return '请选择今天、昨天，或指定快照名称及日期。', '被拒绝', name
     try:
         now = time.time()
         data, events, midnight, yesterday = _read(directory, now)
@@ -317,6 +410,11 @@ def query_history(directory, args):
         return '手机活动记录读取失败。', '出错', name
     if not data:
         return '手机活动感知未配对或已停用。', '被拒绝', name
+    if topic and (day not in ('', 'today', 'yesterday') or any(
+            kind == '快照' and value.partition(' ')[0] == topic for _, kind, value in events)):
+        header, body = _snapshot_history(events, topic, day, now, offset, args.get('limit', 7))
+        return wrap_untrusted_tool_data('phone_activity', header, body), '成功', name
+    day = day or 'today'
     if view == 'stats':
         start, end = (midnight, now) if day == 'today' else (yesterday, midnight)
         stats = daily_phone_stats(data, events, start, end)
@@ -324,8 +422,8 @@ def query_history(directory, args):
         header = f'{day} · recorded completed intervals only, not system Screen Time; seconds'
         return wrap_untrusted_tool_data('phone_activity', header, json.dumps(stats, ensure_ascii=False)), '成功', name
     rows = _timeline(events, midnight, app.strip())[day]
-    if topic.strip():
-        rows = [row for row in rows if row['kind'] == '记录' and row['title'] == topic.strip()]
+    if topic:
+        rows = [row for row in rows if row['kind'] in ('记录', '快照') and row['title'] == topic]
     header = ('昨天' if day == 'yesterday' else '今天') + f' · 倒序共 {len(rows)} 条，间隔不等于使用时长'
     if offset + limit < len(rows):
         header += f' · 下一页 offset={offset + limit}'
@@ -364,20 +462,45 @@ def verify_report_key(token, key):
         raise PairingError('配对码与当前设备不匹配或已停用。')
 
 
-def _merge_report(events, token, key, report, locked, now, yesterday):
+def _merge_report(events, token, key, report, locked, now, midnight, yesterday):
     verify_report_key(token, key)
     if isinstance(report, (bool, int)):
         report = _lock_state(report)
     lines = report.splitlines() if isinstance(report, str) else []
-    if locked is not None and lines:
+    if not lines or len(lines) > (2048 if lines[0].startswith('快照 ') else 128):
+        raise ValueError
+    # One upload can contain several named, multiline snapshots.
+    if lines[0].startswith('快照 '):
+        sections = []
+        for line in lines:
+            if line.startswith('快照 '):
+                sections.append([line])
+            elif line.strip():
+                sections[-1].append(line)
+        lines = []
+        for section in sections:
+            if section[0].split()[:2] == ['快照', '睡眠']:
+                split = next((i for i, line in enumerate(section) if line.startswith('睡眠心率样本')), None)
+                if split is not None:
+                    sleep = '；'.join(section[:split])
+                    first = section[split].removeprefix('睡眠心率样本').strip()
+                    samples = [first, *section[split + 1:]]
+                    section = section[:split] + [_sleep_heart_range(sleep, samples)]
+            lines.append(section[0] + ' ' + '；'.join(section[1:]))
+    if locked is not None:
         lines.append(_lock_state(locked))
-    if not 1 <= len(lines) <= 128:
+    if len(lines) > 128:
         raise ValueError
     # Match earlier uploads without erasing distinct events in a single batch.
     existing = Counter(events)
     for line in lines:
         row = _parse(line, now, yesterday)
-        if existing[row]:
+        if row[1] == '快照':
+            label = row[2].partition(' ')[0]
+            events[:] = [old for old in events if not (old[0] >= midnight and old[1] == '快照'
+                        and old[2].partition(' ')[0] == label)]
+            events.append(row)
+        elif existing[row]:
             existing[row] -= 1
         else:
             events.append(row)
@@ -452,7 +575,7 @@ def activity(directory, action, *, device, key='', report='', locked=None, targe
             scope = f"phone-report:{directory.name}:{data['nonce']}".encode()
             token = base64.urlsafe_b64encode(hmac.digest(device.encode(), scope, 'sha256')).decode().rstrip('=')
         if action == 'report':
-            _merge_report(events, token, key, report, locked, now, yesterday)
+            _merge_report(events, token, key, report, locked, now, midnight, yesterday)
             _save(directory, data, events)
             return {'ok': True}
         if action != 'list' and data:

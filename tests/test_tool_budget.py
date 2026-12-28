@@ -188,6 +188,7 @@ tool_groups = [{groups}]
         root = self.chat.store.root / self.cfg.id
         key = activity(root, 'pair', device='fixture')['key']
         activity(root, 'report', device='fixture', key=key, report='位置 31.22220,121.23333\n打开 样例相册')
+        activity(root, 'report', device='fixture', key=key, report='快照 睡眠 synthetic_private_sleep_data')
 
         def model(messages, **kwargs):
             tools = {item['function']['name']: item['function'] for item in kwargs['tools']}
@@ -196,22 +197,29 @@ tool_groups = [{groups}]
                 self.assertNotIn('31.222200', str(messages))
                 self.assertIn('check_phone', tools)
                 self.assertIn('ask_phone_screen', tools)
-                reply = _tool_msg([_call('check_phone', {}, 'read')])
+                reply = _tool_msg([_call('check_phone', {}, 'read'),
+                                   _call('check_phone', {'topic': '睡眠', 'day': 'today'}, 'sleep')])
             else:
                 receipt = next(m['content'] for m in messages if m.get('tool_call_id') == 'read')
                 self.assertIn('31.222200', receipt)
+                self.assertNotIn('synthetic_private_sleep_data', receipt)
+                detail = next(m['content'] for m in messages if m.get('tool_call_id') == 'sleep')
+                self.assertIn('synthetic_private_sleep_data', detail)
                 reply = _text_msg('Read it.')
             return reply, 10, 2, 0
 
         self.chat.model.side_effect = model
         self.chat.send('Check recent activity.')
         self.assertEqual(self.chat.model.call_count, 2)
+        receipts = self.chat.store.read_incremental(f'{self.cfg.id}/tools.jsonl')
+        self.assertTrue(any(r.get('tool') == 'check_phone' and r.get('path') == '睡眠' for r in receipts))
         activity(root, 'disable', device='fixture')
         for path in root.rglob('*'):
             if path.is_file():
                 data = path.read_bytes()
                 self.assertNotIn(b'31.222200', data, path.name)
                 self.assertNotIn('样例相册'.encode(), data, path.name)
+                self.assertNotIn(b'synthetic_private_sleep_data', data, path.name)
 
     def test_retired_desktop_group_does_not_break_upgraded_role(self):
         from veil.core.agent_types import UserError
