@@ -274,11 +274,6 @@ def fit_initial_context(
                  search_evidence=search_evidence, auxiliary=auxiliary, recalled=recalled)
 
 
-def empty_memory_notice(message):
-    return isinstance(message, dict) and message.get('role') == 'system' and message.get('content') in {
-        prompts.text(f'memory.{k}.head') + '\n' + prompts.text(f'memory.{k}.empty') for k in ('recall', 'opening')}
-
-
 def message_field(message, name):
     if not isinstance(name, str) or not name:
         return None

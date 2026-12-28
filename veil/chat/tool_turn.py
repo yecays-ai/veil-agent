@@ -18,7 +18,6 @@ from veil.chat.request_context import (
     assistant_retry_turn,
     content_parts,
     copy_reasoning,
-    empty_memory_notice,
     message_field,
     raw_tool_call_text_format,
     reasoning_field_for,
@@ -81,7 +80,7 @@ class ToolTurn:
         self.final = self.continuation_prefix = ''
         self.output_recovered = self.short_receipt = False
         self.snapshot_step_no, self.autonomy_tool_steps = int(self.tools_enabled), self.journal.resumed_steps
-        self.no_progress_batches = self.no_progress_nudges = self.empty_memory_notices_omitted = 0
+        self.no_progress_batches = self.no_progress_nudges = 0
         self.turn.next_reservation = self.turn.request_id
 
     def _log_step_context(self, offered, step, estimated_tokens, **extra):
@@ -90,7 +89,7 @@ class ToolTurn:
         with suppress(OSError, UserError):
             append_context_log(self.chat.store, self.context.cfg.id, {
                 'kind': 'tool_step_context', 'request_id': self.turn.request_id, 'step': step, 'time': now(), 'sent': True,
-                'usage_status': 'reported', 'finish_reason': '', 'empty_memory_notices_omitted': self.empty_memory_notices_omitted,
+                'usage_status': 'reported', 'finish_reason': '',
                 'model': self.context.cfg.provider['model'], 'model_input_limit': self.context.cfg.provider['max_input_tokens'],
                 'estimated_input_tokens': estimated_tokens, 'tool_schema_bytes': len(json.dumps(offered or [], ensure_ascii=False).encode('utf-8')),
                 **defaults, **extra,
@@ -233,10 +232,6 @@ class ToolTurn:
                     if step == 0 and not self.turn.autonomy:
                         while (prepared := self._claim_steer()) is not None:
                             self._take_steer(prepared)
-                    if step > 0:
-                        before = len(self.messages)
-                        self.messages[:] = [m for m in self.messages if not empty_memory_notice(m)]
-                        self.empty_memory_notices_omitted += before - len(self.messages)
                     if self._stopped_by_user():
                         break
                     limit_hit = self.tools_enabled and self.turn.autonomy and self.autonomy_tool_steps >= self.autonomy_tool_limit

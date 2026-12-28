@@ -244,7 +244,7 @@ def routes_cooling(chat):
 
 def _previous_activity(row, tool_limit):
     if row is None:
-        return 'System record | Last autonomous activity | No previous activity record.', 0
+        return '', 0
     previous = activity_view(row)
     tools = previous.get('tools', [])
     successful = [item for item in tools if item.get('state') == '成功']
@@ -285,7 +285,7 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
     stamp = stamp or datetime.now().astimezone()
     rows = controller.chat.store.read(controller.chat.path)
     from veil.life.life_state import gap_text
-    elapsed = gap_text(rows, stamp.isoformat(), cfg=controller.chat.cfg) or 'No previous visible user message is recorded.'
+    elapsed = gap_text(rows, stamp.isoformat(), cfg=controller.chat.cfg)
     threads_enabled = controller.chat.cfg.autonomy.get('threads', True) and len(controller.rows) >= 2
     count = max(1 + earlier_activity_count, THREAD_WAKES if threads_enabled else 0)
     recent = list(activity_deliveries(controller.chat.store, controller.chat.cfg, controller.rows[-count:]))
@@ -322,11 +322,12 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
                         + json.dumps(wake_reason, ensure_ascii=False) + '\n') if wake_reason else ''
     presence = presence_text(controller, rows, stamp)
     sections = {
-        'start': (f'This autonomous activity started at {stamp.isoformat()}. {elapsed}\n'
+        'start': (f'This autonomous activity started at {stamp.isoformat()}.\n'
+                  + (f'{elapsed}\n' if elapsed else '')
                   + (f'{presence}\n' if presence else '') + scheduled_reason + task_text),
         'life': life_text,
-        'lab': lab_context + '\n',
-        'previous': previous_text + '\n',
+        'lab': lab_context + '\n' if lab_context else '',
+        'previous': previous_text + '\n' if previous_text else '',
         'earlier': earlier_text,
         'threads': threads_text(*thread_lines(recent)) if threads_enabled else '',
         'reads': reads_text,
@@ -338,7 +339,7 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
     }
     replacements = {
         'reads': '', 'earlier': '', 'life': '',
-        'lab': 'Recent lab output: use the available read-only tools to inspect it as needed while preserving task and prior activity context.\n',
+        'lab': '',
         'threads': '',
         'previous': (f'Last autonomous activity: {unconfirmed} unconfirmed actions. '
                      'Use my_log to read it.\n'),

@@ -584,13 +584,13 @@ class AutonomyController:
     def _lab_context(self):
         lab = getattr(self.chat.files, 'lab', None)
         if not lab or not lab.is_dir() or lab.is_symlink():
-            return 'Recent lab output: unavailable.'
+            return ''
         try:
             root = lab.resolve(strict=True)
             candidates = sorted(((p.stat().st_mtime, p) for p in root.rglob('*')
                                  if p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(root)), reverse=True)
             if not candidates:
-                return 'Recent lab output: no files are available.'
+                return ''
             lines = [f'- {p.relative_to(root).as_posix()} ({p.stat().st_size} bytes, changed {datetime.fromtimestamp(mt).astimezone().strftime("%Y-%m-%d %H:%M")})'
                      for mt, p in candidates[:LAB_LIST_LIMIT]]
             newest = candidates[0][1]
@@ -611,7 +611,7 @@ class AutonomyController:
             name = newest.relative_to(root).as_posix()
             return listing + '\n' + prompts.fill(prompts.text('autonomy.lab.newest'), {'name': name}) + '\n' + raw.decode('utf-8', errors='replace')
         except OSError:
-            return 'Recent lab output: temporarily unreadable.'
+            return ''
 
     def _recall_query(self, wake_reason=None):
         stamp = datetime.now().astimezone()

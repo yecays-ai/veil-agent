@@ -122,14 +122,10 @@ ENTRIES = (
           note='区分程序确认事实与模型口头声称，未确认结果一律不标成功。'),
 
     # ---------- 背景资料 ----------
-    _text('background.note', 'background', '背景段落的开头说明',
-          '背景段落的第一行', max_bytes=1500),
     _marker('background.selected', 'background', '本轮选中的背景段落',
             '历史之后；最多 3 段 / 1500 字', 'background'),
 
     # ---------- 记忆 ----------
-    _text('memory.learned.header', 'memory', '记忆笔记的开头',
-          '请求第 4 段；有内容才带', max_bytes=1500),
     _text('memory.learned.growth', 'memory', '「关系成长」小标题',
           '请求第 4 段内', max_bytes=800),
     _text('memory.learned.facts', 'memory', '「重要事实」小标题',
@@ -149,12 +145,8 @@ ENTRIES = (
           note='只告诉他有几条已完成；他要看内容时用 ongoing 的 list。'),
     _text('memory.recall.head', 'memory', '自动想起记忆的开头',
           '历史之后、运行时限制之前', max_bytes=2000),
-    _text('memory.recall.empty', 'memory', '没想起任何记忆时的说明',
-          '同上，没有命中时替换条目', max_bytes=800),
     _text('memory.opening.head', 'memory', '开场记忆的开头',
           '新对话第一次请求', max_bytes=2000),
-    _text('memory.opening.empty', 'memory', '没有开场记忆时的说明',
-          '新对话第一次请求', max_bytes=800),
     _text('memory.judge.prompt', 'memory', '想起判官的提示词（聊天）',
           '旁路请求：判断当前情境中自然浮现的记忆', max_bytes=2000, note='可改关联标准；保留 JSON 输出格式。'),
     _text('memory.judge.wake', 'memory', '想起判官的提示词（自主活动）',
@@ -199,8 +191,6 @@ ENTRIES = (
           '聊天与醒来提示里；有生活记录、日程或任务时才带', max_bytes=800,
           note='花括号是程序填的紧凑状态行，可以改花括号之外的句子。',
           placeholders=('lines',)),
-    _text('life.state.brief.rules', 'memory', '生活记录精简版的使用规则',
-          '同上，紧跟在紧凑状态后面', max_bytes=600),
 
     # ---------- 自主活动 ----------
     _text('autonomy.wake.rules', 'autonomy', '醒来提示的行为段',
@@ -268,9 +258,6 @@ ENTRIES = (
     _text('life.time_gap.proactive', 'runtime', '这之后他主动找过她几次',
           '同上；他在自主活动里醒来并找过她才带', max_bytes=400,
           placeholders=('count', 'latest')),
-    _text('life.time_guidance', 'runtime', '她沉默时他怎么理解',
-          '同上，紧跟在时间数据后面', max_bytes=1200,
-          note='只说明她这段时间没有回复；要不要提、要不要抱怨、要不要等由他自己判断。'),
     _text('life.daily_hint.delivery', 'runtime', '每日待办怎样轻轻提一句',
           '普通聊天实际认领到一条晚间待办提示时；不单独发消息', max_bytes=600),
     _marker('runtime.time_ledger', 'runtime', '时间与花费账本',

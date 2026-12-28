@@ -1,1 +1,1 @@
-[What you remember of the last few days] Your own notes, saved earlier. Let them shape what you know about recent days; don't read them back as a list. They are incomplete — if something is missing it may still have happened, so check or say you do not remember.
+[What you remember of the last few days] Your notes are incomplete. Missing details may still have happened.
