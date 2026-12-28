@@ -40,12 +40,6 @@ def _full_section(section, before_bytes, after_bytes, limit, tool='jot_about_lan
             f'Nothing was changed. The {section} limit is {limit} UTF-8 bytes; merge, shorten or retire existing text with {tool} first. Other sections are unaffected.')
 
 
-def _change_text(before, after):
-    freed = before - after
-    text = f'freed {freed} UTF-8 bytes' if freed > 0 else (f'used {-freed} more UTF-8 bytes' if freed < 0 else 'no net byte change')
-    return freed, text
-
-
 def _fingerprint(data, section):
     block = data.get(section) or {}
     if section in _FP_FIELDS:
@@ -284,7 +278,7 @@ class ProfileMaintenance:
             'ok': True, 'base': base, 'needs_approval': bool(protected), 'protected': protected,
             'summary': f'{action} {item_id}', 'diff': '\n'.join(changes),
             'approval_prompt': identity_text('{character_name} wants to change text {user_name} wrote in ', self.cfg) + 'ongoing:',
-            'approval_message': f'Nothing changed. This would change text written by {self._user_name()}. She has to approve it first.',
+            'approval_message': f'Nothing changed. This would change text written by {user_name(self.cfg)}. She has to approve it first.',
         }
 
     def save_ongoing(self, items, expected_updated_at=None, force=False):
@@ -434,12 +428,12 @@ class ProfileMaintenance:
             plan = self._plan_edit(data, args, allow_protected=allow_protected)
             if plan.get('error'):
                 return refused(plan['error'], plan.get('code', 'rejected'))
-            if plan['needs_approval']:
+            if 'approval_prompt' in plan:
                 if approval_preview:
-                    return {**{k: plan[k] for k in ('summary', 'diff', 'approval_prompt', 'approval_message')},
-                            'base': {'section': section, 'updated_at': block.get('updated_at', ''), 'fingerprint': _fingerprint(data, section)}}
+                    return {**plan, 'base': {'section': section, 'updated_at': block.get('updated_at', ''),
+                                             'fingerprint': _fingerprint(data, section)}}
                 return refused(plan['approval_message'], 'blocked_sovereignty')
-            result, sources = self._edit_receipt(plan, allow_protected), ()
+            sources = ()
             if section == 'facts':
                 refs = [ref for op in ops for ref in (op.get('sources') or []) if isinstance(ref, str) and ref.startswith('chat:')]
                 if refs:
@@ -450,252 +444,192 @@ class ProfileMaintenance:
                 return refused('Evidence changed.', 'stale_evidence')
             self._commit_with_version('profile_edit', data, plan['data'], sources=sources)
             if not dream:
-                return result
-            old_ids = {row['id'] for row in data['relationship']['items']}
-            item = next((row for row in plan['data']['relationship']['items']
-                         if row['id'] not in old_ids and row.get('status') != 'outdated'), None)
-            return result[0], result[1], {'code': 'accepted', 'item': item}
+                return plan['message'], '成功', 'jot_about_lan'
+            items = plan['data']['relationship']['items']
+            added = items[len(data['relationship']['items']):]
+            item = next((row for row in added if row.get('status') != 'outdated'), None)
+            return plan['message'], '成功', {'code': 'accepted', 'item': item}
 
     # ---------------------------------------------------------------- planning
 
     def _plan_edit(self, data, args, allow_protected):
-        section, ops, work = args.get('section'), args.get('ops'), deepcopy(data)
-        return self._plan_relationship(work, ops, allow_protected) if section == 'relationship' else self._plan_section(work, section, ops, allow_protected)
-
-    def _plan_section(self, work, section, ops, allow_protected):
-        block, before, limit = work.get(section) or {}, self._section_bytes(work, section), self.section_budgets[section]
-        originals = [{'text': text, 'lan': False} for text in _paragraphs(block.get('text'))]
-        remaining_lan = _owned_paragraphs(block.get('lan_text'), Counter(e['text'] for e in originals))
-        for entry in originals:
-            entry['lan'] = bool(remaining_lan[entry['text']])
-        removed, replaced, additions, changes, protected = set(), {}, [], [], []
+        section, ops = args['section'], args['ops']
         for op in ops:
             if not isinstance(op, dict) or op.get('op') not in ('add', 'replace', 'retire'):
                 return {'error': 'Each op needs op = add, replace or retire. Nothing was changed.'}
-            kind = op['op']
-            if kind in ('add', 'replace'):
-                text = op.get('text')
-                parts = _paragraphs(text) if isinstance(text, str) else []
-                if not parts:
-                    return {'error': f'{kind} needs non-empty text. Nothing was changed.'}
-                for part in parts:
-                    if error := self._automatic_write_error(work, part):
-                        return {'error': error + ' Nothing was changed.', 'code': 'blocked_sovereignty'}
+            if op['op'] != 'retire' and (not isinstance(op.get('text'), str) or not op['text'].strip()):
+                return {'error': f"{op['op']} needs non-empty text. Nothing was changed."}
+            if op['op'] != 'add' and not isinstance(op.get('id'), str):
+                return {'error': f'Missing id for {section}. Nothing was changed.'}
+
+        work = deepcopy(data)
+        plan = self._plan_relationship(work, ops) if section == 'relationship' else self._plan_section(work, section, ops)
+        if 'error' in plan:
+            return plan
+        before, after = self._section_bytes(data, section), self._section_bytes(work, section)
+        limit = self.section_budgets[section]
+        if after > limit and after > before:
+            return {'error': _full_section(section, before, after, limit), 'code': 'rejected_budget'}
+        freed = before - after
+        change = f'freed {freed} UTF-8 bytes' if freed > 0 else (f'used {-freed} more UTF-8 bytes' if freed < 0 else 'no net byte change')
+        if plan['protected'] and not allow_protected:
+            return {
+                'summary': f'{len(ops)} change(s) to {section}; {change}', 'diff': '\n'.join(plan['changes']),
+                'approval_message': f'Nothing changed. This would replace text written by {user_name(self.cfg)}. She has to approve it first.',
+                'approval_prompt': identity_text('{character_name} wants to change text {user_name} wrote in ', self.cfg) + section + ':',
+            }
+        work[section]['updated_at'] = now()
+        parts = [f'Saved {len(ops)} change(s) in one save.',
+                 f'{section}: {before} → {after} UTF-8 bytes ({change}); {max(0, limit - after)} of {limit} remain.']
+        if plan['protected']:
+            parts.append('The user approved replacing her text.')
+        parts.extend(note for note in plan.get('notes', ()) if note)
+        return {'data': work, 'message': ' '.join(parts)}
+
+    def _plan_section(self, work, section, ops):
+        block = work[section]
+        originals = {row['id']: row for row in text_entries(section, block)}
+        edits, additions, changes = {}, [], []
+        protected = False
+        for op in ops:
+            kind, text = op['op'], op.get('text')
+            parts = [] if kind == 'retire' else _paragraphs(text)
+            for part in parts:
+                if error := self._automatic_write_error(work, part):
+                    return {'error': error + ' Nothing was changed.', 'code': 'blocked_sovereignty'}
             if kind == 'add':
-                additions.extend({'text': part, 'lan': False} for part in parts)
+                additions.extend(parts)
                 changes.append('add: ' + text)
                 continue
-            index, error = self._locate_section(section, op.get('id'), originals)
-            if error:
-                return {'error': error}
-            if index in removed or index in replaced:
-                return {'error': f'Entry {op.get("id")} is targeted twice. Nothing was changed.'}
-            target = originals[index]
-            if kind == 'replace':
-                if target['lan'] and parts != [target['text']]:
-                    protected.append(target['text'])
-                replaced[index] = [{'text': part, 'lan': target['lan']} for part in parts]
-                changes.append(f'replace {op["id"]}: {target["text"]} -> {text}')
-            else:
-                if target['lan']:
-                    protected.append(target['text'])
-                removed.add(index)
-                changes.append(f'retire {op["id"]}: {target["text"]}')
-        entries = []
-        for index, original in enumerate(originals):
-            if index in removed:
-                continue
-            if index in replaced:
-                entries.extend(replaced[index])
-            else:
-                part = original['text']
-                entries.append({'text': part, 'lan': bool(remaining_lan[part])})
-                if remaining_lan[part]:
-                    remaining_lan[part] -= 1
-        entries.extend(additions)
-        after_text = '\n\n'.join(e['text'] for e in entries)
-        after = _bytes(after_text)
-        if after > limit and after > before:
-            return {'error': self._budget_error(section, before, after, limit), 'code': 'rejected_budget'}
-        work[section].update(text=after_text, lan_text=[e['text'] for e in entries if e['lan']], updated_at=now())
-        return self._plan_result(work, section, ops, before, after, limit, list(dict.fromkeys(protected)), allow_protected, changes=changes)
+            key = op['id']
+            if key not in originals:
+                return {'error': f'No current {section} paragraph with id {key}. Nothing was changed; read profile_sheet again.'}
+            if key in edits:
+                return {'error': f'Entry {key} is targeted twice. Nothing was changed.'}
+            row = originals[key]
+            if row['requires_approval'] and parts != [row['text']]:
+                protected = True
+            edits[key] = parts
+            changes.append(f"{kind} {key}: {row['text']}" + (f' -> {text}' if parts else ''))
 
-    def _plan_relationship(self, work, ops, allow_protected):
+        remaining = Counter(t for t in (block.get('lan_text') or ()) if isinstance(t, str))
+        paragraphs, owned = [], []
+        for key, row in originals.items():
+            text = row['text']
+            if key in edits:
+                paragraphs.extend(edits[key])
+                if row['requires_approval']:
+                    owned.extend(edits[key])
+            else:
+                paragraphs.append(text)
+                if remaining[text]:
+                    owned.append(text)
+                    remaining[text] -= 1
+        block.update(text='\n\n'.join(paragraphs + additions), lan_text=owned)
+        return {'protected': protected, 'changes': changes}
+
+    def _plan_relationship(self, work, ops):
         block = work.get('relationship') or {}
         items = block.setdefault('items', [])
         current = {str(it.get('id')): it for it in items if isinstance(it, dict) and it.get('status') != 'outdated'}
-        before, limit = self._section_bytes(work, 'relationship'), self.section_budgets['relationship']
-        protected, notes, changes, superseding = [], [], [], []
+        protected, notes, changes, superseding = False, [], [], []
         for op in ops:
-            if not isinstance(op, dict) or op.get('op') not in ('add', 'replace', 'retire'):
-                return {'error': 'Each op needs op = add, replace or retire. Nothing was changed.'}
-            kind = op['op']
+            kind, key = op['op'], op.get('id')
+            inherited = []
             if kind == 'add':
-                text = op.get('text').strip() if isinstance(op.get('text'), str) else ''
-                if not text:
-                    return {'error': 'add needs non-empty text. Nothing was changed.'}
+                text = op['text'].strip()
                 if any(_norm_text(r.get('text')) == _norm_text(text) for r in current.values()):
                     return {'error': 'An identical current relationship note already exists. Nothing was changed.'}
-                status = op.get('status') if op.get('status') in ('confirmed', 'uncertain') else 'uncertain'
-                sources = op.get('sources') if isinstance(op.get('sources'), list) else []
-                if not all(isinstance(r, str) for r in sources):
-                    return {'error': 'sources must be a list of strings. Nothing was changed.'}
-                provenance = self._relationship_provenance(status, sources, claim_text=text, data=work)
-                if error := self._automatic_write_error(work, text, source=provenance['source']):
-                    return {'error': error + ' Nothing was changed.', 'code': 'blocked_sovereignty'}
-                item = self._new_relationship_item(text, provenance, notes)
-                items.append(item)
-                current[item['id']] = item
-                changes.append('add: ' + text)
-                continue
-            item_id, target = op.get('id'), current.get(op.get('id'))
-            if target is None:
-                return {'error': f'No current relationship note with id {item_id}. Nothing was changed.'}
-            if target.get('locked'):
-                return {'error': f'{item_id} is locked by {self._user_name()}. Nothing was changed.', 'code': 'blocked_sovereignty'}
-            if kind == 'retire':
-                if target.get('source') == 'user':
-                    protected.append(target.get('text', ''))
-                changes.append(f'retire {item_id}: {target.get("text", "")}')
-                target.update(status='outdated', updated_at=now())
-                current.pop(item_id, None)
-                notes.append(f'Retired {item_id}.')
-                continue
-            text = op.get('text').strip() if isinstance(op.get('text'), str) else ''
-            if not text:
-                return {'error': 'replace needs non-empty text. Nothing was changed.'}
-            inherit_ids = op.get('inherit_from') or []
-            if not isinstance(inherit_ids, list) or not all(isinstance(r, str) for r in inherit_ids):
-                return {'error': 'inherit_from must be a list of ids. Nothing was changed.'}
-            inherited = [target]
-            for ref in dict.fromkeys(r for r in inherit_ids if r != item_id):
-                if (row := current.get(ref)) is None:
-                    return {'error': f'No current relationship note with id {ref}. Nothing was changed.'}
-                inherited.append(row)
-            protected.extend(r.get('text', '') for r in inherited if r.get('source') == 'user')
-            replacement, note = self._replacement(target, inherited, text, op, work)
-            if replacement.get('error'):
-                return {**replacement, 'error': replacement['error'] + ' Nothing was changed.'}
-            new_item = replacement['item']
-            items.append(new_item)
-            current[new_item['id']] = new_item
-            changes.append(f'replace {item_id}: {target.get("text", "")} -> {text}')
-            superseding.append((new_item['id'], [r for r in inherit_ids if r != item_id]))
-            target.update(status='outdated', updated_at=now(), superseded_by=new_item['id'])
-            current.pop(item_id, None)
-            notes.append(note)
-        by_id = {it['id']: it for it in items if isinstance(it, dict) and 'id' in it}
-        for new_id, refs in superseding:
-            for ref in refs:
-                if (row := by_id.get(ref)) and row.get('status') == 'outdated' and not row.get('superseded_by'):
+            else:
+                target = current.get(key)
+                if target is None:
+                    return {'error': f'No current relationship note with id {key}. Nothing was changed.'}
+                if target.get('locked'):
+                    return {'error': f'{key} is locked by {user_name(self.cfg)}. Nothing was changed.', 'code': 'blocked_sovereignty'}
+                protected |= target.get('source') == 'user'
+                if kind == 'retire':
+                    changes.append(f'retire {key}: {target.get("text", "")}')
+                    target.update(status='outdated', updated_at=now())
+                    current.pop(key)
+                    notes.append(f'Retired {key}.')
+                    continue
+                refs = op.get('inherit_from') or []
+                if not isinstance(refs, list) or not all(isinstance(r, str) for r in refs):
+                    return {'error': 'inherit_from must be a list of ids. Nothing was changed.'}
+                for ref in dict.fromkeys([key, *refs]):
+                    if ref not in current:
+                        return {'error': f'No current relationship note with id {ref}. Nothing was changed.'}
+                    inherited.append(current[ref])
+                protected |= any(r.get('source') == 'user' for r in inherited)
+
+            result = self._plan_relationship_item(work, op, inherited)
+            if 'error' in result:
+                return result
+            item = result['item']
+            items.append(item)
+            current[item['id']] = item
+            notes.append(result['note'])
+            if kind == 'add':
+                changes.append('add: ' + item['text'])
+            else:
+                changes.append(f'replace {key}: {target.get("text", "")} -> {item["text"]}')
+                superseding.append((item['id'], inherited[1:]))
+                target.update(status='outdated', updated_at=now(), superseded_by=item['id'])
+                current.pop(key)
+        for new_id, inherited in superseding:
+            for row in inherited:
+                if row.get('status') == 'outdated' and not row.get('superseded_by'):
                     row['superseded_by'] = new_id
         self._validate_items('relationship', items)
-        after = self._section_bytes(work, 'relationship')
-        if after > limit and after > before:
-            return {'error': self._budget_error('relationship', before, after, limit), 'code': 'rejected_budget'}
-        block['updated_at'] = now()
-        return self._plan_result(work, 'relationship', ops, before, after, limit, list(dict.fromkeys(protected)), allow_protected, notes, changes=changes)
+        return {'protected': protected, 'changes': changes, 'notes': notes}
 
-    @staticmethod
-    def _make_rel_item(text, status, source, sources, *, evidence_state=None, missing_refs=(), stale=False):
+    def _plan_relationship_item(self, work, op, inherited):
+        text = op['text'].strip()
+        explicit = op.get('sources') if isinstance(op.get('sources'), list) else []
+        if not all(isinstance(ref, str) for ref in explicit):
+            return {'error': 'sources must be a list of strings. Nothing was changed.'}
+        # A replacement may cite an edited message again, but cannot inherit its old version.
+        sources = {ref for row in inherited for ref in row.get('sources', ())
+                   if not (ref.startswith('chat:') and ref in row.get('missing_refs', ()))}
+        requested = op.get('status')
+        confirmed = requested == 'confirmed' and all(row.get('status') == 'confirmed' for row in inherited)
+        origins = [row['source'] for row in inherited]
+        note = ''
+        if explicit or not inherited:
+            prov = self._relationship_provenance(requested, explicit, claim_text=text, data=work)
+            confirmed &= prov['status'] == 'confirmed'
+            origins.append(prov['source'])
+            evidence_state, missing = prov.get('evidence_state'), prov.get('missing_refs')
+            if inherited:
+                sources = sorted(sources.union(prov['sources']))
+                note = 'Checked the new evidence reference.'
+            else:
+                sources = prov['sources']
+                if not confirmed and not sources:
+                    note = 'The new note is uncertain because no evidence was supplied.'
+        else:
+            sources = sorted(sources)
+            confirmed &= bool(sources)
+            evidence_state = 'valid' if all(r.get('evidence_state') in (None, 'valid', 'none') for r in inherited) else 'partial_stale'
+            missing = sorted({ref for r in inherited for ref in (r.get('missing_refs') or [])})
+            note = (f'Carried {len(sources)} source reference(s) from the notes being organized.'
+                    if sources else f'Replaced {op["id"]}.')
+
+        source = max(origins, key=lambda value: SOURCE_RANK.get(value, 0))
+        if source != 'user':
+            previous = inherited[0] if inherited else None
+            if error := self._automatic_write_error(work, text, source=source, previous=previous):
+                return {'error': error, 'code': 'blocked_sovereignty'}
         stamp = now()
-        item = {'id': uuid.uuid4().hex[:12], 'text': text, 'status': status, 'source': source,
-                'sources': sources, 'authored_by': 'character', 'created_at': stamp, 'updated_at': stamp}
+        item = {'id': uuid.uuid4().hex[:12], 'text': text, 'status': 'confirmed' if confirmed else 'uncertain',
+                'source': source, 'sources': sources, 'authored_by': 'character', 'created_at': stamp, 'updated_at': stamp}
         if evidence_state and evidence_state != 'none':
             item['evidence_state'] = evidence_state
-        if missing_refs:
-            item['missing_refs'] = list(missing_refs)
+        if missing:
+            item['missing_refs'] = list(missing)
+        if missing or any(row.get('stale_ref') for row in inherited):
             item['stale_ref'] = True
-        elif stale:
-            item['stale_ref'] = True
-        return item
-
-    def _replacement(self, target, inherited, text, op, work):
-        # A replacement may cite the edited message explicitly, but cannot inherit its old version.
-        inherited_sources = sorted({ref for row in inherited for ref in row.get('sources', ())
-                                    if not (ref.startswith('chat:') and ref in row.get('missing_refs', ()))})
-        explicit = op.get('sources') if isinstance(op.get('sources'), list) and op.get('sources') else None
-        requested = op.get('status') if op.get('status') in ('confirmed', 'uncertain') else None
-        notes = []
-        if explicit:
-            if not all(isinstance(r, str) for r in explicit):
-                return {'error': 'sources must be a list of strings.'}
-            prov = self._relationship_provenance(requested or 'uncertain', explicit, claim_text=text, data=work)
-            sources = sorted(set(prov['sources']) | set(inherited_sources))
-            source = self._best_source([prov['source'], *(r.get('source') for r in inherited)])
-            status = 'confirmed' if requested == 'confirmed' and prov['status'] == 'confirmed' and all(r.get('status') == 'confirmed' for r in inherited) else 'uncertain'
-            evidence_state, missing_refs = prov.get('evidence_state'), prov.get('missing_refs') or []
-            notes.append('Checked the new evidence reference.')
-        else:
-            source = self._best_source(r.get('source') for r in inherited)
-            status = 'confirmed' if requested == 'confirmed' and inherited_sources and all(r.get('status') == 'confirmed' for r in inherited) else 'uncertain'
-            sources = inherited_sources
-            evidence_state = 'valid' if all(r.get('evidence_state') in (None, 'valid', 'none') for r in inherited) else 'partial_stale'
-            missing_refs = sorted({ref for r in inherited for ref in (r.get('missing_refs') or [])})
-            if inherited_sources:
-                notes.append(f'Carried {len(inherited_sources)} source reference(s) from the notes being organized.')
-        if source != 'user':
-            if error := self._automatic_write_error(work, text, source=source, previous=target):
-                return {'error': error, 'code': 'blocked_sovereignty'}
-        item = self._make_rel_item(text, status, source, sources, evidence_state=evidence_state,
-                                   missing_refs=missing_refs, stale=any(r.get('stale_ref') for r in inherited))
-        return {'item': item}, ' '.join(notes) or f'Replaced {target.get("id")}.'
-
-    def _new_relationship_item(self, text, provenance, notes):
-        if provenance.get('status') == 'uncertain' and not provenance.get('sources'):
-            notes.append('The new note is uncertain because no evidence was supplied.')
-        return self._make_rel_item(text, provenance['status'], provenance['source'], provenance['sources'],
-                                   evidence_state=provenance.get('evidence_state'), missing_refs=provenance.get('missing_refs') or ())
-
-    @staticmethod
-    def _best_source(values):
-        return max(values, key=lambda v: SOURCE_RANK.get(v, 0), default='character') or 'character'
-
-    def _plan_result(self, work, section, ops, before, after, limit, protected, allow_protected, notes=(), changes=()):
-        protected = list(dict.fromkeys(p for p in protected if p))
-        needs = bool(protected) and not allow_protected
-        freed, change = _change_text(before, after)
-        return {
-            'data': work, 'section': section, 'before_bytes': before, 'after_bytes': after, 'limit': limit,
-            'freed': freed, 'protected': protected, 'needs_approval': needs, 'allow_protected': allow_protected,
-            'summary': f'{len(ops)} change(s) to {section}; {change}',
-            'diff': '\n'.join(changes if changes else [f'- {p[:140]}' for p in protected[:5]]),
-            'approval_message': (f'Nothing changed. This would replace text written by {self._user_name()}. She has to approve it first.' if needs else ''),
-            'approval_prompt': identity_text('{character_name} wants to change text {user_name} wrote in ', self.cfg) + section + ':',
-            'notes': list(notes), 'ops_count': len(ops),
-        }
-
-    def _edit_receipt(self, plan, allow_protected):
-        _, change = _change_text(plan['before_bytes'], plan['after_bytes'])
-        remaining = max(0, plan['limit'] - plan['after_bytes'])
-        parts = [
-            f"Saved {plan['ops_count']} change(s) in one save.",
-            f"{plan['section']}: {plan['before_bytes']} → {plan['after_bytes']} UTF-8 bytes ({change}); {remaining} of {plan['limit']} remain.",
-            *(('The user approved replacing her text.',) if allow_protected and plan['protected'] else ()),
-            *(note for note in plan['notes'] if note),
-        ]
-        return ' '.join(parts), '成功', 'jot_about_lan'
-
-    def _locate_section(self, section, entry_id, entries):
-        if not isinstance(entry_id, str):
-            return None, f'Missing id for {section}. Nothing was changed.'
-        try:
-            prefix, index_text, digest = entry_id.rsplit(':', 2)
-            index = int(index_text) - 1
-        except (ValueError, AttributeError):
-            return None, f'Unknown {section} id {entry_id}. Nothing was changed.'
-        if prefix != section or not 0 <= index < len(entries):
-            return None, f'No current {section} paragraph with id {entry_id}. Nothing was changed.'
-        if _sha(entries[index]['text']) != digest:
-            return None, f'{section} changed where {entry_id} points. Nothing was changed; read profile_sheet again.'
-        return index, ''
-
-    def _budget_error(self, section, before, after, limit):
-        return (f'{section} is full: {before} of {limit} UTF-8 bytes used; this batch would reach {after}. '
-                'Nothing was changed. Shorten or retire more entries in the same jot_about_lan call; profile_sheet lists their ids.')
-
-    def _user_name(self):
-        return user_name(self.cfg)
+        return {'item': item, 'note': note}
 
     def _capacity_receipt(self, data, section, result):
         used, limit = self._section_bytes(data, section), self.section_budgets[section]

@@ -1,11 +1,11 @@
 """Retrieve memory candidates from the local Brain index."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from functools import lru_cache
 import hashlib
-import json
 import math
 from operator import mul
 from pathlib import Path
@@ -15,10 +15,8 @@ import threading
 import time
 
 from veil.brain.storage.brain_read import BrainRead
-from veil.brain.storage.primitives import lexical_tokens
 from veil.core.agent_types import RequestNotSent
 
-RESULT_IDS_MARKER = '=== brain:result-ids ==='
 SEARCH_SPARE_HITS = 5
 DEFAULTS = {'backend': 'brain', 'weight_vector': 0.65, 'weight_keyword': 0.35, 'stopwords_enabled': False, 'candidate_k': 8}
 WORD = re.compile(r'[\u4e00-\u9fffA-Za-z0-9_]')
@@ -67,9 +65,13 @@ def tokenize(text, *, stopwords_enabled=False):
             if (p := raw.strip().lower()) and WORD.search(p) and p not in stopwords]
 
 
-class RecallVector(tuple):
-    """One prefetched embedding; its hybrid and judge passes may share scores for one row snapshot."""
-    scored = None
+@dataclass
+class RecallVector:
+    """Scores belong to this query and this exact index snapshot."""
+    values: tuple
+    rows: list | None = None
+    scores: dict | None = None
+    skipped_dim: int = 0
 
 
 class BrainIndex:
@@ -136,10 +138,12 @@ class BrainIndex:
     def _vector_scores(self, query_vector, rows, embedding_model, diag):
         if not query_vector or not rows:
             return {}
-        shared = isinstance(query_vector, RecallVector)
-        if shared and (prev := query_vector.scored) and prev[0] is rows and prev[1] == embedding_model:
-            diag['skipped_dim'] = prev[3]
-            return prev[2]
+        shared = query_vector if isinstance(query_vector, RecallVector) else None
+        if shared:
+            if shared.rows is rows:
+                diag['skipped_dim'] = shared.skipped_dim
+                return shared.scores
+            query_vector = shared.values
         scores = {}
         try:
             query_norm = math.sqrt(sum(map(mul, query_vector, query_vector)))
@@ -155,7 +159,7 @@ class BrainIndex:
                     continue
                 scores[key] = max(0.0, cosine(query_vector, vector, query_norm=query_norm))
         if shared:
-            query_vector.scored = rows, embedding_model, scores, diag['skipped_dim']
+            shared.rows, shared.scores, shared.skipped_dim = rows, scores, diag['skipped_dim']
         return scores
 
     def _keyword_scores(self, bm25, rows, query):
@@ -245,10 +249,7 @@ class BrainIndex:
             if not choices:
                 return []
             row = rng.choice(choices)
-        if not (content := self._winner_content([row])).get(row[0]):
-            return []
-        title, body = content[row[0]]
-        return [(row[0], format_hit({'id': row[0], 'title': title, 'body': body}))]
+        return [row[0]] if row[0] in self._winner_content([row]) else []
 
     def vector_candidates(self, query_vector, *, model='', limit=8, excluded=(), diagnostics=None, _retry=True):
         diag = diagnostics if isinstance(diagnostics, dict) else {}
@@ -271,7 +272,7 @@ class BrainIndex:
         if len(content) != len(keys) and _retry:
             self.refresh(force=True)
             return self.vector_candidates(query_vector, model=model, limit=limit, excluded=taken, diagnostics=diag, _retry=False)
-        return [(k, f'[bucket_id:{k}]\n{content[k][1].strip()}') for k in keys if k in content]
+        return [k for k in keys if k in content]
 
 
 @lru_cache(maxsize=32)
@@ -287,13 +288,6 @@ def format_hit(item):
     return f"[bucket_id:{item['id']}] {item['title']}\n{item['body']}"
 
 
-def render(results):
-    if not results:
-        return ''
-    ids = json.dumps({'bucket_ids': [it['id'] for it in results]}, ensure_ascii=False)
-    return '\n\n'.join(format_hit(it) for it in results) + f'\n\n{RESULT_IDS_MARKER}\n```json\n{ids}\n```'
-
-
 def search_rows(db_path, query, limit=8, embedder=None, settings=None, *, query_vector=None, model='', date_from='', date_to=''):
     settings, started, diagnostics = settings or DEFAULTS, time.monotonic(), {}
     results = get_index(db_path, settings).search(
@@ -301,62 +295,6 @@ def search_rows(db_path, query, limit=8, embedder=None, settings=None, *, query_
         date_to=date_to, diagnostics=diagnostics, weights=(settings['weight_vector'], settings['weight_keyword']))
     return results, {'elapsed_ms': round((time.monotonic() - started) * 1000, 1), 'count': len(results),
                      'ids': [it['id'] for it in results], **diagnostics}
-
-
-def search_text(db_path, query, limit=8, embedder=None, settings=None, *, query_vector=None, model='', date_from='', date_to=''):
-    results, details = search_rows(db_path, query, limit, embedder, settings, query_vector=query_vector,
-                                   model=model, date_from=date_from, date_to=date_to)
-    return render(results), details
-
-
-def active_search(db_path, query, limit=8, embedder=None, *, memory_cfg=None, settings=None,
-                  model='', date_from='', date_to='', rows=True):
-    cfg = memory_cfg if isinstance(memory_cfg, dict) else {}
-    fn = search_rows if rows else search_text
-    results, _ = fn(db_path, query, limit=limit, embedder=embedder,
-                    settings=settings if settings is not None else load_settings(cfg.get('retrieval')),
-                    model=str(model or cfg.get('model') or '').strip(), date_from=date_from, date_to=date_to)
-    return results
-
-
-def dream_anchors(db, chosen_new, old_mems, chosen_auto, sources, anchor_limit, completed):
-    matched = {}
-    if sources and db:
-        old_by_id = {m['id']: m for m in old_mems}
-        for source in sources.values():
-            try:
-                rows, _ = search_rows(db, source['text'], limit=anchor_limit + len(chosen_new))
-            except (OSError, sqlite3.Error):
-                break
-            for row in rows:
-                if row['id'] in old_by_id:
-                    matched.setdefault(row['id'], old_by_id[row['id']])
-            if len(matched) >= anchor_limit:
-                break
-    new_tokens, linked_ids, linked_events = set(), set(), set()
-    for m in chosen_new:
-        new_tokens.update(lexical_tokens(f"{m['title']} {m['body'][:240]} {m['why_remembered']}"))
-        linked_ids.update(m.get('links') or ())
-        linked_events.update(m.get('candidate_links') or ())
-    for a in chosen_auto:
-        new_tokens.update(lexical_tokens(f"{a['decision']} {a['focus']}"))
-
-    def anchor_score(m):
-        toks = lexical_tokens(f"{m['title']} {m['body'][:200]} {m['why_remembered']}")
-        return ((10.0 if m['id'] in linked_ids or m['event_id'] in linked_events else 0.0)
-                + min(8.0, float(len(toks & new_tokens)) * 1.2)
-                + (2.0 if m['importance'] >= 7 or m['pinned'] else 0.0))
-
-    old_scored = sorted(((s, m) for m in old_mems if (s := anchor_score(m)) >= 2.0),
-                        key=lambda p: (-p[0], -p[1]['importance'], p[1]['id']))
-    chosen_anchors = [m for _, m in old_scored[:anchor_limit]]
-    quiet = sorted((m for m in old_mems if m.get('event_status') in ('open', 'uncertain')),
-                   key=lambda m: (m['last_active'] or m['created'], m['id']))
-    window = ([quiet[(completed % len(quiet) + i) % len(quiet)] for i in range(min(2, max(1, anchor_limit - 1), len(quiet)))]
-              if quiet and anchor_limit else [])
-    hits = list(matched.values())
-    ordered = hits[:anchor_limit - len(window)] + window + chosen_anchors + hits
-    return list({m['id']: m for m in ordered}.values())[:anchor_limit]
 
 
 def cosine(a, b, *, query_norm=None):

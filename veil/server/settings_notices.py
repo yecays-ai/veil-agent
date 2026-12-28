@@ -340,66 +340,25 @@ def publish_maintenance(hub):
         logging.getLogger(__name__).exception('Cannot publish maintenance observations')
 
 
-def _discard_experience_draft(worker, item):
-    source, ref = item['source_key'], item['ref']
-    matches, refs = [], {ref}
-    for index, row in enumerate(worker.store.read(worker.failures_path)):
-        if (row.get('source_key') or '') != source or not row.get('draft'):
-            continue
-        from veil.brain.recent_experiences import legacy_failure_ref
-        legacy_ref = legacy_failure_ref(row)
-        if ref in (row.get('ref'), legacy_ref):
-            matches.append(index)
-            refs.update((legacy_ref, row.get('ref') or legacy_ref))
-    if matches:
-        worker.store.remove_records(worker.failures_path, matches)
-
-    stamp = worker.budget.clock()
-    for index, row in enumerate(worker.store.read(worker.path)):
-        if (row.get('source_key') or '') != source:
-            continue
-        if row.get('kind') == 'manual-review':
-            items = list(row.get('items') or [])
-            changed = False
-            for i, entry in enumerate(items):
-                if not isinstance(entry, dict):
-                    continue
-                key = entry.get('ref') or f"{row.get('time') or ''}:{i}"
-                if key in refs:
-                    items[i] = {'ref': key, 'kind': entry.get('kind'), 'id': entry.get('id'),
-                                'failure_time': entry.get('failure_time'), 'dismissed_at': stamp}
-                    changed = True
-            if changed:
-                worker.store.update_record(worker.path, index, {'items': items})
-
-
 def memory_review_action(hub, body=None):
     """List or close drafts in the original recovery ledger, never in diagnostics exports."""
     from veil.brain.content_safety import contains_secret, safe_tool_activity_detail
 
     worker = getattr(hub.chat, 'experience', None)
-    if worker is None or not callable(getattr(worker, 'recovery_items', None)):
+    if worker is None or not callable(getattr(worker, 'review_queue', None)):
         return (503, {'error': '经历整理记录还没准备好。'})
-    statuses = {'needs-review', 'needs-source'}
     if body is not None:
         if body.get('action') != 'dismiss' or not all(isinstance(body.get(k), str) for k in ('source_key', 'ref')):
             return (400, {'error': '未指定要关闭的整理草稿。'})
-        with worker._lock:
-            item = next((row for row in worker.recovery_items()
-                         if row['status'] in statuses and row['ref'] == body['ref']
-                         and row['source_key'] == body['source_key']), None)
-            if item is None:
+        try:
+            if not worker.dismiss_review(body['source_key'], body['ref']):
                 return (409, {'error': '这条草稿已处理，请刷新清单。'})
-            try:
-                _discard_experience_draft(worker, item)
-            except (UserError, OSError):
-                return (500, {'error': '没能关闭经历草稿，请重试。'})
+        except (UserError, OSError):
+            return (500, {'error': '没能关闭经历草稿，请重试。'})
         return (200, {'ok': True})
 
     rows = []
-    for item in reversed(worker.recovery_items()):
-        if item['status'] not in statuses:
-            continue
+    for item in reversed(worker.review_queue()):
         draft = item.get('draft')
         row = {k: item[k] for k in ('ref', 'source_key', 'status', 'time', 'memory_id')}
         row['message_count'] = len(item['message_ids'])

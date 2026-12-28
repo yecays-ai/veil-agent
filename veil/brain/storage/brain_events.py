@@ -25,6 +25,7 @@ EVENT_LEDGER_FILES = {
     'event-dream-report.jsonl': 'event-dream-report',
 }
 EVENT_STATE_FILE = 'event-dream.json'
+PENDING_DIGEST = 'experience-pending'
 EVENT_LEDGER_SCHEMA = """
 CREATE TABLE IF NOT EXISTS event_ledger(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -178,38 +179,42 @@ def chat_revisions(connection, event_ids, *, cards=(), event_payload=True):
     return revisions
 
 
+# A merged story still cites its original stages. Only recovery also visits superseded copies.
+CHAT_STAGES = """
+    SELECT event_id,stage_id,at,payload_json FROM event_stages
+    WHERE state='committed' AND json_valid(payload_json) AND json_extract(payload_json,'$.source_key') LIKE 'chat:%'
+    UNION ALL
+    SELECT e.event_id,s.stage_id,s.at,s.payload_json
+    FROM events e JOIN json_each(e.payload_json,'$.story_coverage') old JOIN event_stages s ON s.stage_id=old.value
+    WHERE ((e.status='merged' AND s.state='committed')
+           OR (:recover AND s.state='superseded' AND e.event_id=s.event_id))
+      AND json_valid(s.payload_json) AND json_extract(s.payload_json,'$.source_key') LIKE 'chat:%'
+"""
+
+
 def chat_drafts(db, message_ids, retry_stage=None):
     """One source lookup for a chat change and for recovery after an interrupted change."""
     if retry_stage:
         yield retry_stage['event_id'], retry_stage['stage_id'], None, None, None
         return
-    # Merged copies still cite moved stages. Old archives could still cover superseded stages.
-    rows = db.execute("""
+    rows = db.execute(f"""
         WITH drafts AS (
-            SELECT event_id,stage_id,NULL AS memory_id,NULL AS seq,payload_json FROM event_stages
-            WHERE state='committed' AND json_extract(payload_json,'$.source_key') LIKE 'chat:%'
-            UNION ALL
-            SELECT e.event_id,s.stage_id,e.memory_id,NULL,s.payload_json
-            FROM events e JOIN json_each(e.payload_json,'$.story_coverage') old
-            JOIN event_stages s ON s.stage_id=old.value
-            WHERE json_extract(s.payload_json,'$.source_key') LIKE 'chat:%'
-              AND ((e.status='merged' AND s.state='committed')
-                   OR (?1 IS NULL AND s.state='superseded' AND e.event_id=s.event_id))
+            SELECT event_id,stage_id,NULL AS memory_id,NULL AS seq,payload_json FROM ({CHAT_STAGES})
             UNION ALL
             SELECT r.event_id,NULL,r.memory_id,
                    CASE WHEN r.event_id IS NULL THEN r.id ELSE json_extract(r.payload_json,'$.revision_id') END,
                    r.payload_json FROM event_ledger r
             LEFT JOIN events e ON e.event_id=r.event_id
             WHERE r.kind='event-revision' AND json_extract(r.payload_json,'$.source_key') LIKE 'chat:%'
-              AND (json_extract(r.payload_json,'$.state')='done' OR (?1 IS NULL AND e.story_source='tidy'
+              AND (json_extract(r.payload_json,'$.state')='done' OR (:recover AND e.story_source='tidy'
                    AND json_extract(r.payload_json,'$.state')='superseded'
                    AND json_extract(r.payload_json,'$.revision_id')=json_extract(e.payload_json,'$.revision_id')))
         )
         SELECT d.event_id,d.stage_id,coalesce(d.memory_id,e.memory_id),d.seq,d.payload_json
         FROM drafts d LEFT JOIN events e ON e.event_id=d.event_id
-        WHERE ?1 IS NULL OR EXISTS (SELECT 1 FROM json_each(d.payload_json,'$.source.message_ids')
-                                    WHERE value IN (SELECT value FROM json_each(?1)))
-    """, (None if message_ids is None else _as_json(list(message_ids)),))
+        WHERE :recover OR EXISTS (SELECT 1 FROM json_each(d.payload_json,'$.source.message_ids')
+                                    WHERE value IN (SELECT value FROM json_each(:ids)))
+    """, {"recover": message_ids is None, "ids": _as_json(list(message_ids or ()))})
     for eid, sid, mid, seq, raw in rows:
         yield eid, sid, mid, seq, json.loads(raw or '{}') if message_ids is None else None
 
@@ -390,6 +395,24 @@ def read_ledger(connection, kind, limit=None, *, event_id=None, stage_ids=None):
     return rows if limit is None else list(reversed(rows))
 
 
+def experience_entry_key(source_key, index):
+    return f'{source_key}:entry:{index}' if source_key else ''
+
+
+def erase_pending_entries(db, memory_id):
+    saved = read_state(db, PENDING_DIGEST)
+    if not saved:
+        return
+    # A stage can be durable before the experience ledger receives its memory ID.
+    keys = {r[0] for r in db.execute("""
+        SELECT json_extract(s.payload_json,'$.source_key') FROM event_stages s
+        JOIN events e USING(event_id) WHERE e.memory_id=?""", (memory_id,))}
+    saved['decisions'] = [d for d in saved['decisions']
+                          if memory_id not in (d.get('id'), d.get('continues'))
+                          and (d['kind'] != 'entry' or experience_entry_key(d['source_key'], d['entry_index']) not in keys)]
+    write_state(db, PENDING_DIGEST, saved)
+
+
 def write_state(connection, key, value):
     connection.execute(
         'INSERT INTO event_state(key,payload_json,updated_at) VALUES(?,?,?) '
@@ -468,6 +491,11 @@ _RUNNABLE_STAGES = f"""{_UNFINISHED_STAGES} AND NOT EXISTS (
 )"""
 
 
+def has_unfinished_stages(db, event_ids):
+    return db.execute(f"SELECT 1 FROM event_stages WHERE {_UNFINISHED_STAGES} "
+                      "AND event_id IN (SELECT value FROM json_each(?)) LIMIT 1", (_as_json(list(event_ids)),)).fetchone() is not None
+
+
 def _duplicate_memories(status):
     return ("SELECT memory_id FROM events WHERE memory_id IS NOT NULL AND "
             + current_event_sql(status) + " GROUP BY memory_id HAVING COUNT(*) > 1")
@@ -532,11 +560,18 @@ def retire_pending(connection, stage_ids):
         (_as_json(list(stage_ids)),))
 
 
-def journal_stage(connection, stage, event, obsolete):
+def journal_stage(connection, stage, obsolete):
     # The replacement and retirement of older retries are one recoverable journal write.
     if obsolete:
         retire_pending(connection, obsolete)
-    upsert_stage(connection, {**stage, 'state': 'pending', 'event_row': event}, commit=False, ensure=False)
+    upsert_stage(connection, {**stage, 'state': 'pending'}, commit=False, ensure=False)
+    return event_snapshot(connection, stage['event_id'])
+
+
+def event_snapshot(connection, event_id):
+    event = next(iter(read_rows(connection, 'events', event_id)), None)
+    stages = read_rows(connection, 'event-stages', event_id, stage_scope='committed')
+    return event, ordered_stages(stages)
 
 
 def read_event(connection, event_id):
@@ -594,15 +629,17 @@ REVISION_INDEX = ("CREATE INDEX IF NOT EXISTS event_revision_states ON event_led
 
 
 def pending_revisions(connection):
-    # Cold/imported non-standard JSON keeps SQLite's original interpretation and error reporting.
+    # Pre-transaction imports can contain nonstandard JSON. Keep the normal lookup indexed.
     legacy = connection.execute("SELECT 1 FROM event_ledger WHERE kind='event-revision' AND json_valid(payload_json)=0 LIMIT 1").fetchone()
     fields = _REVISION_FIELDS.format('payload_json' if legacy else _VALID_REVISION)
-    return [json.loads(r[0]) for r in connection.execute(f"""
-        WITH r(id,seq,raw,state,rid) AS NOT MATERIALIZED (SELECT id,ledger_seq,payload_json,{fields}
-            FROM event_ledger WHERE kind='event-revision' {'' if legacy else 'AND json_valid(payload_json)=1'}),
-        pending AS MATERIALIZED (SELECT * FROM r b WHERE state='begin' AND NOT EXISTS (
-            SELECT 1 FROM r WHERE rid IS b.rid AND state IN ('done','superseded')))
-        SELECT raw FROM pending ORDER BY seq,id""")]
+    rows = connection.execute(f"""
+        WITH revisions(id,seq,raw,state,rid) AS NOT MATERIALIZED (
+            SELECT id,ledger_seq,payload_json,{fields}
+            FROM event_ledger WHERE kind='event-revision' {'' if legacy else 'AND json_valid(payload_json)=1'})
+        SELECT raw FROM revisions b WHERE state='begin' AND NOT EXISTS (
+            SELECT 1 FROM revisions WHERE rid IS b.rid AND state IN ('done','superseded'))
+        ORDER BY seq,id""")
+    return [json.loads(raw) for raw, in rows]
 
 
 def has_pending_recovery(connection, *, check_duplicates=False):

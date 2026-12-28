@@ -90,12 +90,12 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
         version = query.get('version', [None])[0]
         if version is not None:
             args['version'] = version
-        rendered, state, _ = tools.invoke('read_memory', args)
-        if state != '成功':
-            return http_response(404 if state == '被拒绝' else 503, {'error': rendered})
         try:
+            rendered, state, _ = tools.lookup.read(args, tools.max_result_bytes, panel=True)
+            if state != '成功':
+                return http_response(404 if state == '被拒绝' else 503, {'error': rendered})
             return http_response(200, json.loads(rendered))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OSError, sqlite3.Error):
             return http_response(503, {'error': 'Brain memory could not be read right now.'})
 
     def _post_memory_change(self, body):
@@ -152,7 +152,7 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
                 moved = (events.move_stage(memory_id, body.get('to'))
                          if events is not None and isinstance(body.get('to'), str) else False)
                 if not moved:
-                    error = identity_text('这段经历被 {user_name} 改过或锁定，不能移动。', getattr(self.hub.chat, 'cfg', None))
+                    error = identity_text('暂时不能移动。请等续写保存完毕，再确认这段经历是否被 {user_name} 修改或锁定。', getattr(self.hub.chat, 'cfg', None))
                     return http_response(409, {'error': error})
                 return http_response(200, {'ok': True, 'message': ''})
             else:

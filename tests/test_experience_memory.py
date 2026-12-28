@@ -21,7 +21,7 @@ from veil.brain.experience_memory import (
     load_settings,
 )
 from veil.brain.memory_native import NativeMemoryTools
-from veil.brain.storage.brain_authority import Sidecar, initialize
+from veil.brain.storage.brain_authority import BrainAuthority, Sidecar, initialize
 from veil.chat.chat_search import search_chat
 from veil.core.agent_types import (
     QQ_CHANNEL_TAG,
@@ -40,10 +40,15 @@ class FakeMemory:
     """The slice of memory_agent.Memory this feature uses."""
 
     def visible_records(self, ids, *, visibility_only=False):
-        return {k: {'body': self.content_for(k), 'title': self.items[k]['title']} for k in ids if self.refresh_visibility(k)}
+        from veil.brain.storage.brain_read import BrainRead
+        with BrainRead(self.db) as reader:
+            return {k: {'body': self.content_for(k), 'title': self.items[k]['title'], 'locked': reader.state(k)['locked']}
+                    for k in ids if self.refresh_visibility(k)}
 
-    def context_visible(self, hits):
-        return [(key, text) for key, text in hits if self.refresh_visibility(key)]
+    def revision_target(self, memory_id):
+        return self.visible_records([memory_id]).get(memory_id)
+
+    replacing_ids = frozenset()
 
     def experience_candidates(self, keys, *, events):
         from veil.brain.storage.brain_read import BrainRead
@@ -59,8 +64,7 @@ class FakeMemory:
         self.items, self.writes = {}, []
         self.searches, self.found = [], []
 
-    def search(self, query, *, limit, rows):
-        assert rows
+    def search(self, query, *, limit):
         self.searches.append(query)
         return [{'id': key} for key in self.found[:limit]]
 
@@ -124,8 +128,8 @@ class Fixture(unittest.TestCase):
 
     def _event_stub(self, model):
         self.memory.store, self.memory.cfg = self.store, self.cfg
-        self.memory.brain_authority = Mock()  # this story-budget fixture never opens or writes SQLite
-        sidecar = Sidecar(self.store, self.cfg.id, self.budget.clock)
+        self.memory.brain_authority = BrainAuthority(self.cfg, self.store)
+        self.memory.sidecar = Sidecar(self.store, self.cfg.id)
         if not (self.cfg.memory or {}).get('events'):
             def record(text, title, *, source_key, related_memory_id=None, **_):
                 if source_key and source_key in self.stages:
@@ -140,10 +144,10 @@ class Fixture(unittest.TestCase):
                     self.stages[source_key] = receipt
                 return receipt
 
-            return SimpleNamespace(sidecar=sidecar, record=record, event_for_memory=lambda _: None,
+            return SimpleNamespace(record=record, event_for_memory=lambda _: None,
                                    event_row_for_memory=lambda _: None, revision_recorded=lambda _: False,
                                    dream_pass=lambda _: 0)
-        return EventMemory(self.memory, model=model, sidecar=sidecar, budget=self.budget,
+        return EventMemory(self.memory, model=model, budget=self.budget,
                            cost_category='experience_memory',
                            daily_cap=lambda: experience_cap(self.store, 'fake/experience-memory.json', None))
 
@@ -475,6 +479,15 @@ class WritingTests(Fixture):
         self.assertEqual(self.feature._recover_pending()['written'], 0)
         self.assertEqual(self.memory.items['m1']['content'], lan_text)
         self.assertEqual(self.feature.recovery_items()[0]['last_error'], 'target changed since the draft')
+
+    def test_library_fills_from_visible_hits_before_requesting_more_searches(self):
+        self.memory.items = {str(i): {'title': str(i), 'content': 'Old note'} for i in range(8)}
+        self.memory.replacing_ids = {'0'}
+        self.feature.sidecar.set_locked('1', True)
+        self.memory.found = list(self.memory.items)
+        offers = self.feature._candidates([], [{'text': 'lamp ' * 900}])
+        self.assertEqual({m['id'] for m in offers}, set('234567'))
+        self.assertEqual(len(self.memory.searches), 2)
 
     def test_locked_memories_are_not_offered_and_overlong_ones_only_to_continue(self):
         # a memory too long to be read whole may be continued but never rewritten from a clipped view.
@@ -929,6 +942,68 @@ class RealMemoryTests(test_native_memory.Fixture):
     """The update path against real memory_agent.Memory (BrainAuthority SQLite)."""
     setUp = test_native_memory.MemoryToolGuardTests.setUp
 
+    def test_echoing_a_standalone_card_advances_the_batch_without_reporting_an_update(self):
+        def echo(messages, **kwargs):
+            card = json.loads(messages[-1]['content'])['earlier_entries'][0]
+            return json.dumps({'entries': [], 'updates': [{'id': card['id'], 'text': card['text']}]}), 2000, 100, 0
+
+        budget = Budget(self.store, clock=lambda: '2026-11-20T16:00:00+08:00')
+        feature = ExperienceMemory(self.cfg, self.store, budget, echo, 'fake/chat.jsonl',
+                                   self.memory, load_settings({'enabled': True}))
+        self.store.append(feature.path, {'kind': 'entry', 'memory_id': 'mem001', 'time': budget.clock()})
+        self.store.append(feature.path, {'kind': 'checkpoint', 'through_position': 0, 'through_message_id': None})
+        for row in long_talk('2026-11-20', 14):
+            self.store.append(feature.chat_path, row)
+        self.assertEqual(feature.run_if_due(force=True), 'skipped')
+        self.assertEqual(feature.status()['last']['updated'], 0)
+        self.assertFalse(any(row.get('kind') == 'update' for row in feature._events()))
+        self.assertFalse(feature.pending())
+
+    def _deferred_update(self):
+        feature = ExperienceMemory(self.cfg, self.store, Budget(self.store), Mock(),
+                                   'fake/chat.jsonl', self.memory, load_settings({'enabled': True}))
+        self.store.append(feature.path, {'kind': 'checkpoint', 'through_position': 0})
+        self.store.append(feature.chat_path, long_talk(DAY1)[0])
+        draft = {'ref': 'deferred', 'kind': 'update', 'id': 'mem001', 'draft': 'recovered body',
+                 'seen': 'old memory body', 'deferred': True}
+        feature._save_review('chat:batch:mem001', [draft], {}, chat_source(feature.pending()))
+        return feature
+
+    def test_pending_deletion_only_pauses_its_own_drafts(self):
+        feature = self._deferred_update()
+        tools = NativeMemoryTools(self.memory)
+        mid = json.loads(tools.invoke('mem_shelf', {})[0])['items'][0]['memory_id']
+        tools.invoke('hold', {'title': 'Lamp', 'content': 'Blue lamp.'})
+        shelf = json.loads(tools.invoke('mem_shelf', {})[0])['items']
+        other = next(row['memory_id'] for row in shelf if row['memory_id'] != mid)
+        for i, target in enumerate((mid, mid, other)):
+            draft = {'ref': 'deferred', 'kind': 'update', 'id': target, 'deferred': True,
+                     'seen': self.memory.content_for(target), 'draft': 'New lamp.' if target == other else 'recovered body'}
+            feature._save_review(f'batch-{i}', [draft], {}, chat_source(feature.pending()))
+        tools.autonomy_mode = True
+        result = tools.invoke('trace_mem', {'bucket_id': mid, 'delete': True, 'delete_reason': 'duplicate'})
+        self.assertEqual(result[1], '成功', result)
+        self.assertEqual(feature.run_if_due(), 'written')
+        self.assertEqual(self.memory.content_for(other), 'New lamp.')
+        self.assertEqual(feature.recovery_summary()['pending'], 3)
+        tools.process_pending_deletions(lambda *_: 'n')
+        self.assertEqual(feature._recover_pending()['written'], 1)
+        self.assertEqual(self.memory.content_for(mid), 'recovered body')
+
+    def test_unreadable_update_target_stays_pending_until_storage_recovers(self):
+        from veil.brain.storage.brain_read import BrainRead
+        feature = self._deferred_update()
+        now = feature._now()
+        feature.budget.clock = lambda: now.isoformat()
+        with mock.patch.object(BrainRead, 'memories', side_effect=OSError('unavailable')):
+            for _ in range(3):
+                self.assertEqual(feature.run_if_due(), 'not_due')
+                now += timedelta(hours=1)
+        item = feature.recovery_items()[0]
+        self.assertEqual((item['status'], item['attempts']), ('pending', 3))
+        self.assertEqual(feature.run_if_due(), 'written')
+        self.assertEqual(self.memory.content_for('mem001'), 'recovered body')
+
     def test_update_rewrites_through_trace_and_archives_the_old_version(self):
         clock = ['2026-11-20T16:00:00+08:00']
         budget = Budget(self.store, clock=lambda: clock[0])
@@ -975,7 +1050,7 @@ class RealMemoryTests(test_native_memory.Fixture):
         with mock.patch.object(self.memory.brain_authority, 'commit_event_bundle', side_effect=OSError('interrupted')):
             with self.assertRaisesRegex(UserError, '还在等待恢复'):
                 feature._save_entry(entry, None, 'chat:new-message', 0)
-        self.assertEqual(feature.events.recovery.retry_pending(), 1)
+        self.assertEqual(feature.events.retry_pending(), 1)
         mid = feature._save_entry(entry, None, 'chat:new-message', 0)
         self.assertEqual(feature._save_entry({**entry, 'text': 'Another extraction phrasing.'}, None,
                                              'chat:new-message', 0), mid)
@@ -1021,7 +1096,7 @@ class RealMemoryTests(test_native_memory.Fixture):
         self.store.update_record(feature.chat_path, 0, changes)
         embed = Mock()
         with mock.patch.object(self.memory, 'embedder', return_value=embed):
-            self.assertEqual(feature.events.recovery.retry_pending(), 0)
+            self.assertEqual(feature.events.retry_pending(), 0)
         embed.embed.assert_not_called()
         self.assertFalse(feature.events.story.read_events('event-stages', stage_scope='runnable'))
         self.assertFalse(feature.events.stages())
@@ -1065,7 +1140,7 @@ class RealMemoryTests(test_native_memory.Fixture):
         pending = feature.events.story.read_events('event-stages', stage_scope='runnable')
         self.assertEqual(len(pending), 2)
         self.assertTrue(all('related_memory_id' not in row for row in pending))
-        self.assertEqual(feature.events.recovery.retry_pending(), 2)
+        self.assertEqual(feature.events.retry_pending(), 2)
         mid = feature._save_entry(entry, None, 'chat:first', 0)
         self.assertEqual(self.memory.content_for(mid), entry['text'])
         self.assertTrue(self.memory.deleted_for('mem001'))
@@ -1083,11 +1158,11 @@ class RealMemoryTests(test_native_memory.Fixture):
         self.assertEqual(status, '成功', reply)
         self.assertIn('memory_id: ', reply)
         self.assertFalse(events.event_for_memory(reply.split('memory_id: ')[1].split()[0]))
-        self.assertEqual(events.recovery.retry_pending(), 0)
+        self.assertEqual(events.retry_pending(), 0)
         event_id = next(iter(events.events()))
         projection = events.detail(event_id)['memory_id']
         self.assertIn('I walked home in the rain.', self.memory.content_for(projection))
-        self.memory.mark_surfaced((projection,))
+        self.assertEqual(tools.invoke('read_memory', {'memory_id': projection})[1], '成功')
         for settings in (None, {'enabled': False}):
             with self.subTest(link_settings=settings):
                 if settings is not None:
@@ -1124,7 +1199,7 @@ class RealMemoryTests(test_native_memory.Fixture):
     def test_committed_event_update_is_replayed_from_sqlite_after_receipt_write_fails(self):
         feature = ExperienceMemory(self.cfg, self.store, Budget(self.store), None,
                                    'fake/chat.jsonl', self.memory, load_settings({'enabled': True}))
-        feature.events = EventMemory(self.memory, {'enabled': True}, sidecar=feature.sidecar)
+        feature.events = EventMemory(self.memory, {'enabled': True})
         saved = feature.events.record('We thought the blue lamp had gone missing.', 'Blue lamp')
         mid = saved['memory_id']
         old = self.memory.content_for(mid)
@@ -1140,11 +1215,11 @@ class RealMemoryTests(test_native_memory.Fixture):
                 feature._save_update(first, seen=old, source_key=key)
         self.assertFalse(any(row.get('kind') == 'update' for row in feature._events()))
         self.assertTrue(feature.events.revision_recorded(key))
-        self.assertTrue(feature._save_update({**first, 'text': 'A reworded answer from another model call.'},
-                                             seen=old, source_key=key))
+        self.assertEqual(feature._save_update({**first, 'text': 'A reworded answer from another model call.'},
+                                             seen=old, source_key=key), 'covered')
         self.assertEqual(self.memory.content_for(mid), first['text'])
         self.assertEqual(len(feature.events.story.read_ledger('event-revision')), 1)
-        self.assertTrue(feature._save_update(first, seen=old, source_key=key))
+        self.assertEqual(feature._save_update(first, seen=old, source_key=key), 'covered')
         self.assertEqual([(row['source_key'], row['memory_id']) for row in feature._events()
                           if row.get('kind') == 'update'], [(key, mid)])
 
@@ -1159,7 +1234,7 @@ class RealMemoryTests(test_native_memory.Fixture):
             return trace(name, args, **kwargs)
 
         with mock.patch.object(self.memory, 'call', side_effect=edit_first):
-            self.assertFalse(feature._save_update({'id': 'mem001', 'text': 'older model draft'}, seen=old))
+            self.assertEqual(feature._save_update({'id': 'mem001', 'text': 'older model draft'}, seen=old, source_key='late-edit'), 'changed')
         self.assertEqual(self.memory.content_for('mem001'), 'Lan edited just before the write')
         self.assertFalse(any(row.get('kind') == 'update' for row in feature._events()))
 

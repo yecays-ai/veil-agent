@@ -11,7 +11,7 @@ from veil.brain.memory_tool_protocol import MemoryToolResult, render_memory_read
 from veil.brain.storage.brain_read import (
     BrainRead, linked_events, raw_markdown, stage_reasons,
 )
-from veil.brain.storage.primitives import public_memory_visible, record_wall_time
+from veil.brain.storage.primitives import archived_card, card_revision, public_memory_visible, record_wall_time
 
 CATALOG_PAGE = 5
 
@@ -100,34 +100,45 @@ class MemoryLookup:
         empty = {'stats': stats, 'total': len(matching), 'items': [], 'next_after': ''}
         return result or json.dumps(empty, ensure_ascii=False), '成功', '记忆目录'
 
-    def read(self, args, result_limit):
+    def read(self, args, result_limit, *, panel=False):
         key, offset = args.get('memory_id'), args.get('offset', 0)
-        if not isinstance(key, str) or type(offset) is not int or offset < 0:
+        if not isinstance(key, str):
             return 'The memory ID or content offset is invalid.', '被拒绝', 'read_memory'
         with BrainRead(self.memory.brain_authority.db_path) as reader:
             reader.connection.execute('BEGIN')
             record = reader.memory(key)
-            if key in self.memory.replacing_ids or not public_memory_visible(record):
+            visible = public_memory_visible(record) or (panel and archived_card(record) and not record.get('is_hidden'))
+            if not visible or key in self.memory.replacing_ids:
                 return 'This memory does not exist or cannot be read.', '被拒绝', 'read_memory'
+            revision = card_revision(record)
             title = record.get('title') or record.get('name') or key
             if record['raw_markdown'] == b'' and not record['why_remembered']:
                 if event := linked_events(reader.connection, (key,)).get(key):
                     record['why_remembered'] = stage_reasons(reader.connection, [event[0]]).get(event[0], '')
             raw = raw_markdown(record) or ''
-            version = hashlib.sha256(raw.encode('utf-8')).hexdigest()
-            if (offset and args.get('version') != version) or (args.get('version') and args['version'] != version):
-                return 'The memory changed or its version is missing. Re-read it from offset=0, then retry.', '被拒绝', 'read_memory'
-            if offset > len(raw):
-                return 'The requested offset is beyond the current memory length. Re-read it from offset=0.', '被拒绝', 'read_memory'
             try:
                 related = [r for r in reader.related_memory_refs(key) if r['memory_id'] not in self.memory.replacing_ids] if not offset else []
             except SQLiteError:
                 related = []
+        result = self._page(args, raw, related, result_limit, f'{title[:80]}（{key}）')
+        if not panel and result[1] == '成功':
+            self.memory.mark_surfaced({key: revision})
+        return result
+
+    @staticmethod
+    def _page(args, raw, related, result_limit, summary):
+        key, offset = args['memory_id'], args.get('offset', 0)
+        if type(offset) is not int or offset < 0:
+            return 'The memory offset is invalid.', '被拒绝', summary
+        version = hashlib.sha256(raw.encode('utf-8')).hexdigest()
+        if (offset and args.get('version') != version) or (args.get('version') and args['version'] != version):
+            return 'The memory changed or its version is missing. Re-read it from offset=0, then retry.', '被拒绝', summary
+        if offset > len(raw):
+            return 'The requested offset is beyond the current memory length. Re-read it from offset=0.', '被拒绝', summary
         result = render_memory_read_page(key, raw, offset, version, related, result_limit)
         if result is None:
-            return 'The result limit is too small to return the requested memory content.', '出错', 'read_memory'
-        self.memory.mark_surfaced([key])
-        return result, '成功', f'{title[:80]}（{key}）'
+            return 'The result limit is too small to return the requested memory content.', '出错', summary
+        return result, '成功', summary
 
     def timeline(self, args, events):
         event_id = args.get('event_id')
@@ -160,7 +171,6 @@ class MemoryLookup:
             f"Time: {row['time']}\nChanged fields: {', '.join(row['fields']) or 'not recorded'}\n"
             f"Reason for this operation: {row.get('operation_reason') or 'not provided'}\n"
             f"Why this memory matters (why_remembered): {row.get('why_remembered') or 'not provided'}\n"
-            + (f"Legacy undifferentiated reason field: {row['reason']}\n" if row.get('reason') else '')
-            + f"Complete memory before the change:\n{row['old_content']}"
+            f"Complete memory before the change:\n{row['old_content']}"
             for row in rows)
-        return bound_memory_result(rendered, result_limit), '成功', f'历史：{summary}（{len(rows)} 个旧版本）'
+        return self._page(args, rendered, [], result_limit, f'历史：{summary}（{len(rows)} 个旧版本）')

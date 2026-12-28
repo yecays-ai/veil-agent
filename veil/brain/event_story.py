@@ -1,4 +1,4 @@
-"""Compose event stories, capture stage evidence, render timelines, and replay unfinished writes."""
+"""Compose event stories, capture stage evidence and render timelines."""
 from __future__ import annotations
 
 import json
@@ -7,55 +7,37 @@ import re
 from datetime import datetime, timedelta
 
 from veil import prompts
-from veil.brain.consolidation_state import record_failure
 from veil.tools.recorded_tools import recorded_tool_name
 from veil.brain.content_safety import redact_event_evidence_text
-from veil.brain.event_changes import repair_duplicate_events
 from veil.brain.learned_evidence import LearnedEvidence, current_chat_evidence
 from veil.brain.memory_tool_protocol import is_memory_tool_record
-from veil.brain.recent_experiences import chat_source_guard
 from veil.brain.storage import brain_events
-from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
 from veil.brain.storage.brain_read import BrainRead
 from veil.brain.storage.primitives import (
-    is_finished, is_retired, json_fingerprint, narrative_parts, parse_json_object,
-    event_clock_time, record_time, reopened, story_projection,
+    is_retired, narrative_parts, parse_json_object,
+    event_clock_time, record_time, story_projection,
 )
 from veil.core.agent_types import character_chat_text, is_shared_chat_message, message_id_for, whisper_payload
-from veil.core.facts import activity_deliveries, estimate_request_tokens
+from veil.core.facts import activity_deliveries, disable_thinking_for_story, estimate_request_tokens
+from veil.core.model_settings import request_config
 
 _NUMBER = re.compile(r'(?<![\w.])\d+(?:\.\d+)?(?![\w])(?!\.\d)')
 _FILE = re.compile(r'[\w\-. \u4e00-\u9fff]{1,80}\.(?:txt|md|html|svg|png|jpg|json|csv|pdf|py|js|css|docx|xlsx)')
-_DATE_NUM = re.compile(r'(?:(?P<year>\d{4})\s*[-/年]\s*)?(?P<month>\d{1,2})\s*[-/月]\s*(?P<day>\d{1,2})\s*日?')
+_DATE_NUM = re.compile(r'(?<!\d)(?:(?P<year>\d{4})\s*[-/年]\s*)?(?P<month>\d{1,2})\s*[-/月]\s*(?P<day>\d{1,2})\s*日?(?!\d)')
 _DATE_MON = re.compile(r'\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2})\b', re.I)
-_MONTHS = {m: i for i, m in enumerate(('jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'), 1)}
 
 
 def _tokens_for_chars(chars):
     return max(0, int(chars)) // 2
 
 
-def _extract_date_parts(text):
-    text, found = text or '', []
-    for m in _DATE_NUM.finditer(text):
-        s, e = m.span()
-        if (s and text[s - 1].isdigit()) or (e < len(text) and text[e].isdigit()):
-            continue
-        month, day = int(m.group('month')), int(m.group('day'))
-        if 1 <= month <= 12 and 1 <= day <= 31:
-            found.append((month, day, int(m.group('year')) if m.group('year') else None, (s, e)))
-    for m in _DATE_MON.finditer(text):
-        month, day = _MONTHS.get(m.group(1).lower()[:3]), int(m.group(2))
-        if month and 1 <= day <= 31:
-            found.append((month, day, None, m.span()))
-    return found
-
-
 def facts(text):
     text = text or ''
-    dates = [text[s:e].strip() for _, _, _, (s, e) in _extract_date_parts(text)]
-    return {'dates': sorted({d for d in dates if d}), 'numbers': sorted(set(_NUMBER.findall(text))),
-            'files': sorted({m.group(0).strip() for m in _FILE.finditer(text)})}
+    dates = {m.group().strip() for m in _DATE_NUM.finditer(text)
+             if 1 <= int(m['month']) <= 12 and 1 <= int(m['day']) <= 31}
+    dates.update(m.group() for m in _DATE_MON.finditer(text) if 1 <= int(m[2]) <= 31)
+    return {'dates': sorted(dates), 'numbers': sorted(set(_NUMBER.findall(text))),
+            'files': sorted({m.group().strip() for m in _FILE.finditer(text)})}
 
 
 def preview(text, limit):
@@ -104,19 +86,22 @@ def narrative_fields(story, source, pending, stages):
     return fields
 
 
-def event_snapshot(db_path, event_id):
-    with BrainRead(db_path) as reader:
-        db = reader.connection
-        db.execute('BEGIN')
-        events = brain_events.read_rows(db, 'events', event_id)
-        stages = brain_events.read_rows(db, 'event-stages', event_id, stage_scope='committed')
-    return next(iter(events), None), brain_events.ordered_stages(stages)
-
-
 class EventStory:
-    def __init__(self, cfg, store, settings, db_path, visible, model, request_model):
-        self.cfg, self.store, self.settings = cfg, store, settings
-        self.db_path, self.visible, self.model, self.request_model = db_path, visible, model, request_model
+    def __init__(self, memory, settings, model=None, *, budget=None, cost_category=None, daily_cap=None):
+        self.cfg, self.store, self.settings = memory.cfg, memory.store, settings
+        self.db_path = memory.store.root / memory.cfg.id / 'brain.db'
+        self.memory, self.model = memory, model if callable(model) else None
+        self.budget = budget if budget is not None else getattr(memory, 'budget', None)
+        self.cost_category, self.daily_cap = cost_category, daily_cap
+
+    def visible(self, event):
+        return not event.get('memory_id') or self.memory.refresh_visibility(event['memory_id'])
+
+    def request_model(self, messages, accounting, default):
+        cfg = request_config(self.cfg, 'peter', default, ceiling=True, chat_limit=accounting != 'event-story')
+        options = {'thinking': 'disabled'} if (accounting == 'event-story' and disable_thinking_for_story(cfg.provider)) else {}
+        return self.budget.request_model(cfg, self.model, messages, accounting=accounting,
+                                         category=self.cost_category or accounting, category_daily=self.daily_cap, detail=True, **options)
 
     def read_events(self, table, event_id=None, **filters):
         with BrainRead(self.db_path) as reader:
@@ -308,7 +293,7 @@ class EventStory:
                 continue
             parts = narrative_parts(text, budget)
             for idx, part in enumerate(parts):
-                piece = {**stage, 'text': part, 'facts': facts(part), 'part': f'{idx + 1}/{len(parts)}'}
+                piece = {**stage, 'text': part, 'part': f'{idx + 1}/{len(parts)}'}
                 if idx:
                     piece.pop('interpretation', None)
                     piece.pop('nearby_records', None)
@@ -424,6 +409,13 @@ class EventStory:
 
     @staticmethod
     def evidence_ledger(stage, collected, explicit_quotes, saved_at):
+        if collected and not stage.get('source'):
+            stamps = [r['at'] for r in collected]
+            ids = dict.fromkeys(str(r['message_id']) for r in collected if r.get('message_id'))
+            stage['source'] = {'kind': '+'.join(sorted({r['kind'] for r in collected})),
+                               'from': min(stamps), 'to': max(stamps), 'count': len(collected)}
+            if ids:
+                stage['source']['message_ids'] = list(ids)[:40]
         sid = stage.get('stage_id')
         at = stage.get('at') or (saved_at.isoformat() if saved_at is not None else '')
         rows = [('stage-evidence', {**it, 'stage_id': sid}) for it in collected]
@@ -467,204 +459,3 @@ class EventStory:
                     seen_keys.add(key)
                     picked.append(item)
         return sorted(picked, key=lambda x: x['at'])
-
-
-class EventRecovery:
-    """Replay unfinished event writes and publish recovery results using Brain transactions."""
-
-    def __init__(self, memory, story, *, locked, edited, embedder):
-        self.memory, self.story, self.locked, self.edited = memory, story, locked, edited
-        self.embedder = embedder
-
-    @property
-    def authority(self):
-        return self.memory.brain_authority
-
-    def retry_pending(self, limit=10, *, errors=None):
-        authority, fixed, attempted = self.authority, 0, 0
-        pending = sorted(self.story.read_events('event-stages', stage_scope='runnable'),
-                         key=lambda r: str(r.get('saved_at') or r.get('at') or ''))
-        chosen, older = {}, []
-        for stage in pending:
-            key = ('source', stage['source_key']) if stage.get('source_key') else ('stage', stage.get('stage_id'))
-            if key in chosen:
-                older.append(chosen[key]['stage_id'])
-            chosen[key] = stage
-        if older:
-            authority.write_event_rows(lambda db: brain_events.retire_pending(db, older))
-        for stage in chosen.values():
-            if attempted >= limit:
-                break
-            if not isinstance(snapshot := stage.get('event_row'), dict):
-                continue
-            clean = {k: v for k, v in stage.items() if k != 'event_row'}
-            versions = clean.pop('source_versions', None)
-            source = clean.get('source') or {}
-            current, stages = event_snapshot(authority.db_path, clean.get('event_id'))
-            if current:
-                event = reopened(current) if is_finished(current) else dict(current)
-                if not event.get('memory_id') and snapshot.get('memory_id'):
-                    event['memory_id'] = snapshot['memory_id']
-            else:
-                event = dict(snapshot, story=snapshot.get('story') or clean['text'])
-            event.update(brain_events.stage_summary([*stages, clean]), story_pending=True, dirty=True)
-            if not event.get('memory_id'):
-                rows = self.story.read_ledger('event-projection', stage_ids=(clean['stage_id'],))
-                if projected := next((r['memory_id'] for r in reversed(rows) if isinstance(r, dict) and r.get('stage_id') and r.get('memory_id')), None):
-                    event['memory_id'] = projected
-            if self.locked(event.get('memory_id')):
-                continue
-            attempted += 1
-            collected, explicit_quotes, _ = self.story.stage_evidence(clean)
-            stamp = record_time(clean.get('saved_at')) or record_time(clean.get('at')) or datetime.now().astimezone()
-            need_proj = not event.get('memory_id')
-            try:
-                saved = authority.commit_event_bundle(
-                    event=event, stage={**clean, 'state': 'committed'},
-                    if_current=chat_source_guard(self.memory, versions, message_ids=source.get('message_ids'),
-                                                 saved_at=clean.get('saved_at')),
-                    projection=self.story.projection(event['story']) if need_proj else None,
-                    title=(event.get('title') or 'Event') if need_proj else '',
-                    importance=event.get('importance'), pinned=event.get('pinned'),
-                    embedder=self.embedder() if need_proj else None, old_story='', operation_reason='待提交阶段恢复',
-                    ledger_rows=self.story.evidence_ledger(clean, collected, explicit_quotes, stamp),
-                    abort_on_locked=True, seen_event=current)
-                fixed += saved is not None
-            except (ProjectionLocked, ProjectionConflict):
-                continue
-            except Exception as exc:
-                if errors is None:
-                    raise
-                errors.append(type(exc).__name__)
-        return fixed
-
-    def _recover_revisions(self):
-        with BrainRead(self.authority.db_path) as reader:
-            rows = brain_events.pending_revisions(reader.connection)
-        resolved = set()
-        for row in rows:
-            rev_id = row.get('revision_id')
-            if rev_id in resolved or (event := self.story.event(row.get('event_id'))) is None:
-                continue
-            mid, story, started = event.get('memory_id'), str(row.get('story') or ''), record_time(row.get('at'))
-            latest, written = record_time(event.get('last_story_at')), self.memory.content_for(mid) if mid else None
-            receipt = {'event_id': event['event_id'], 'revision_id': rev_id, 'at': datetime.now().astimezone().isoformat()}
-            if (not written or not story or not started or written.strip() != self.story.projection(story)
-                    or (latest and latest.astimezone() > started.astimezone())):
-                self.authority.write_event_rows(lambda db: brain_events.append_ledger(db, 'event-revision', {**receipt, 'state': 'superseded'}))
-                resolved.add(rev_id)
-                continue
-            if self.edited(event):
-                continue
-            try:
-                self.authority.commit_event_bundle(
-                    event={**event, 'story': story, 'dirty': False, 'last_story_at': row['at']},
-                    seen_event=event, seen_projection=written, abort_on_locked=True,
-                    ledger_rows=(('event-revision', {**receipt, 'state': 'done'}),))
-                resolved.add(rev_id)
-            except (ProjectionConflict, ProjectionLocked):
-                continue
-
-    def retry_dirty(self, *, errors, retries, limit=10):
-        authority = self.authority
-        try:
-            self._recover_revisions()
-        except Exception as exc:
-            errors.append(type(exc).__name__)
-        fixed = self.retry_pending(limit, errors=errors)
-        if fixed >= limit:
-            return fixed
-        dirty = self.story.read_events('events', event_scope='dirty')
-        for key in retries.keys() - {e['event_id'] for e in dirty}:
-            del retries[key]
-        for event in dirty:
-            mid = event.get('memory_id')
-            if self.locked(mid):
-                continue
-            try:
-                if mid and (self.edited(event) or not self.memory.refresh_visibility(mid)):
-                    continue
-                seen_event, event = event, dict(event)
-                before, old_story = self.memory.content_for(mid) if mid else None, event.get('story') or ''
-                eid = event['event_id']
-                if event.get('story_pending'):
-                    retry = retries.get(eid, {})
-                    if retry.get('version') != (version := json_fingerprint(event)):
-                        retry = {'version': version}
-                    elif (until := record_time(retry.get('cooldown_until'))) and datetime.now().astimezone() < until:
-                        continue
-                stages_now = (brain_events.ordered_stages(self.story.read_events('event-stages', eid, stage_scope='committed'))
-                              if not old_story or event.get('story_pending') else ())
-                story = old_story or render_stages(stages_now)
-                if event.get('story_pending'):
-                    rebuilt, source_name, pending = self.story.compose(stages_now, story, event)
-                    if pending:
-                        if self.story.model and stages_now:
-                            record_failure(retry, 'failures', datetime.now().astimezone().isoformat())
-                            retries[eid] = retry
-                        continue
-                    story = rebuilt
-                    event.update(narrative_fields(story, source_name, False, stages_now), belief_history=None)
-                event['dirty'] = bool(event.get('story_pending'))
-                event.pop('pending_review', None)
-                authority.commit_event_bundle(
-                    event=event, projection=self.story.projection(story), embedder=self.embedder(),
-                    old_story=old_story, operation_reason='事件故事重写',
-                    seen_projection=before, seen_event=seen_event, abort_on_locked=True)
-            except (ProjectionLocked, ProjectionConflict):
-                continue
-            except Exception as exc:
-                errors.append(type(exc).__name__)
-                continue
-            retries.pop(eid, None)
-            fixed += 1
-            if fixed >= limit:
-                break
-        return fixed
-
-    def dream_pass(self, why='tick'):
-        check_dupes = why == 'startup'
-        with BrainRead(self.authority.db_path) as reader:
-            if not brain_events.has_pending_recovery(reader.connection, check_duplicates=check_dupes):
-                return 0
-        write = self.authority.write_event_rows
-
-        retries = {}
-
-        def claim(db):
-            state = brain_events.read_state(db, 'event-dream')
-            if not isinstance(state, dict):
-                raise ValueError('unreadable event-dream lease')
-            now, lease = datetime.now().astimezone(), record_time(state.get('lease_until'))
-            if state.get('status') == 'running' and lease and now < lease:
-                return False
-            retries.update(state.get('story_retries') or {})
-            brain_events.write_state(db, 'event-dream', {'status': 'running', 'story_retries': retries,
-                                                         'lease_until': (now + timedelta(minutes=5)).isoformat()})
-            return True
-
-        if not write(claim):
-            return 0
-        errors, fixed = [], None
-        try:
-            fixed = self.retry_dirty(errors=errors, retries=retries)
-            if check_dupes:
-                if moved := self.authority.write_event_rows(repair_duplicate_events):
-                    fixed += moved
-                    self.retry_dirty(errors=errors, retries=retries)
-            with BrainRead(self.authority.db_path) as reader:
-                pending = brain_events.has_pending_recovery(reader.connection, check_duplicates=check_dupes)
-            outcome = ('partial' if fixed else 'pending') if pending else 'succeeded'
-        except Exception as exc:
-            errors.append(type(exc).__name__)
-        if errors:
-            outcome = 'partial' if fixed else 'failed'
-        report = {'at': datetime.now().astimezone().isoformat(), 'why': why, 'outcome': outcome,
-                  'fixed': fixed, 'error': ', '.join(dict.fromkeys(errors))}
-
-        def finish(db):
-            brain_events.write_state(db, 'event-dream', {'status': 'idle', 'story_retries': retries})
-            brain_events.append_ledger(db, 'event-dream-report', report)
-
-        write(finish)
-        return fixed or 0

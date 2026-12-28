@@ -283,7 +283,7 @@ window.veilDesktop = new Proxy({
         events.settings['summary_chars'] = 120
         tale = 'The familiar observatory open at night. ' + 'x' * 170 + (
             '\n\nThe middle says indigo, not red.\n\n') + 'z' * 215 + ' The anniversary ended calmly.'
-        result = events.record(tale, '[one,two]')
+        result = events.record(tale, '[one,two]', source_key='chat:fixture-message:entry:0')
         memory_id, event_id = result['memory_id'], result['event_id']
         full = events.events()[event_id]['story']
         index = fixture.memory.content_for(memory_id)
@@ -294,6 +294,16 @@ window.veilDesktop = new Proxy({
         page, _, errors = self.open_page(browser, '', detached=True, request=request)
         page.on('dialog',lambda d:d.accept())
         current=request('/api/memory/library?id='+memory_id)['data']['items'][0]
+        page.get_by_role('tab', name='记忆档案').click()
+        source = page.get_by_role('button', name='记忆来源')
+        source.click()
+        page.get_by_role('option', name='经历整理').click()
+        page.get_by_role('button').filter(has_text=current['title']).first.click()
+        page.get_by_text('原始文件与来源', exact=True).click()
+        expect(page.get_by_text('来源 · 经历整理', exact=True)).to_be_visible()
+        page.get_by_role('button', name='返回列表').click()
+        source.click()
+        page.get_by_role('option', name='全部来源').click()
         editor=self.open_memory(page,current['title'])
         expect(editor).to_have_value(full)
         from veil.brain.storage.brain_writer import memory_edit_revision
@@ -366,6 +376,12 @@ window.veilDesktop = new Proxy({
         edit = page.get_by_role('button', name='编辑', exact=True)
         expect(edit).to_be_disabled()
         self.assertTrue(fixture.memory.is_archived(memory_id))
+        self.assertNotIn(memory_id, fixture.memory.surfaced_versions)
+        raw = request('/api/memory/read?id=' + memory_id)
+        self.assertEqual(raw['status'], 200)
+        self.assertIn('The familiar observatory', raw['data']['text'])
+        self.assertEqual(fixture.native.invoke('read_memory', {'memory_id': memory_id})[1], '被拒绝')
+        self.assertNotIn(memory_id, fixture.memory.surfaced_versions)
         expect(self.versions(page)).to_be_disabled()
         page.get_by_role('button', name='恢复活跃', exact=True).click()
         expect(edit).to_be_enabled()

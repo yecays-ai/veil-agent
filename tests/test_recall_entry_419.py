@@ -38,11 +38,45 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
         self.assertLess(tool_results[0].count('Z'), 30000)     # real result survived, trimmed
         self.assertTrue(chat.turn.memory_refs)
         self.assertEqual(chat.turn.memory_kinds, memory.last_context_kinds)
-        self.assertTrue(set(chat.turn.memory_refs) <= memory.surfaced_ids.keys())
+        self.assertTrue(set(chat.turn.memory_refs) <= memory.surfaced_versions.keys())
         self.assertTrue(memory.last_memory_budget)
 
 
 class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
+    def _send_similar_experiences(self, pinned):
+        self.rows = {
+            'early': {'title': 'First picnic', 'created': '2026-10-11T09:00:00',
+                      'content': 'Oct 11: I loved our picnic by the river.', 'vector': [1, 0, 0]},
+            'later': {'title': 'Second picnic', 'created': '2026-11-18T09:00:00',
+                      'content': 'Nov 18: I regretted our picnic by the river.', 'vector': [1, 0.001, 0],
+                      'pinned': pinned},
+        }
+        from veil.brain.storage import brain_events
+
+        def add_events(db):
+            for key, row in self.rows.items():
+                brain_events.upsert_event(db, {'event_id': 'picnic-' + key, 'memory_id': key,
+                                               'title': row['title'], 'story': row['content'], 'status': 'open',
+                                               'first_at': row['created'], 'story_source': 'final-import'},
+                                         commit=False, ensure=False)
+
+        chat, model, memory = self.build(30000)
+        memory.brain_authority.write_event_rows(add_events)
+        chat.send('How did I feel about the picnic by the river?', message_id='picnic')
+        sent = message_text(model.call_args.args[0])
+        self.assertCountEqual(memory.last_recall_debug['judge']['picked'], self.rows)
+        self.assertCountEqual(chat.turn.memory_refs, self.rows)
+        self.assertCountEqual([it['event'] for it in memory.last_recall_debug['items']], ['picnic-early', 'picnic-later'])
+        for key, row in self.rows.items():
+            self.assertEqual(sent.count(row['content']), 1, key)
+        self.assertNotIn('same_event', str(memory.last_recall_debug['dropped']))
+
+    def test_chat_receives_both_similar_experiences(self):
+        self._send_similar_experiences(False)
+
+    def test_chat_receives_both_when_the_later_experience_is_pinned(self):
+        self._send_similar_experiences(True)
+
     def test_search_keeps_each_database_row_even_when_a_body_quotes_another_id(self):
         self.rows = {
             'a': {'title': 'Observatory window', 'content': 'We saw a comet.'},

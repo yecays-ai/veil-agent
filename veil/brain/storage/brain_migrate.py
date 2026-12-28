@@ -15,7 +15,7 @@ from veil.brain.storage import brain_writer
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.primitives import (
     FAILURE_LEDGER, LOOKUP_TYPES, REVIEW_ARCHIVE_PREFIX, REVIEW_LEDGER,
-    legacy_failure_ref, parse_frontmatter, record_time, sha256_hex,
+    legacy_failure_ref, parse_frontmatter, record_time, review_slots, sha256_hex,
 )
 from veil.core.agent_types import UserError
 from veil.paths import atomic_write_bytes
@@ -401,20 +401,17 @@ def migrate_experience_reviews(store, role):
             if kind in ('deferred-update', 'update-pending-review'):
                 # Keep the draft only inside the review, so dismissing it actually removes it.
                 row = {k: v for k, v in row.items() if k not in ('text', 'draft', 'seen')}
-            if not row.get('source_key') and failures:
-                if row.get('kind') == 'recovery-state' and (f := failures.get(row.get('ref'))):
-                    row = {**row, 'source_key': f.get('source_key') or ''}
-                if row.get('kind') == 'manual-review' and any(
-                        isinstance(i, dict) and i.get('ref') in failures for i in row.get('items') or []):
-                    for i, item in enumerate(row['items']):
-                        if not isinstance(item, dict):
-                            continue
-                        f = failures.get(item.get('ref')) or {}
-                        key = item.get('ref') or f"{row.get('time') or ''}:{i}"
-                        rewritten.append({**row, 'items': [{**item, 'ref': key, 'entry_index': item.get('entry_index', i)}],
-                                          'source_key': f.get('source_key') or '',
-                                          'message_ids': f.get('message_ids') or row.get('message_ids') or []})
-                    continue
+            if failures and not row.get('source_key'):
+                if row.get('kind') == 'recovery-state' and (failure := failures.get(row.get('ref'))):
+                    row = {**row, 'source_key': failure.get('source_key') or ''}
+                elif row.get('kind') == 'manual-review':
+                    items = [it for _, it in review_slots(row) if isinstance(it, dict)]
+                    if any(it['ref'] in failures for it in items):
+                        for item in items:
+                            failure = failures.get(item['ref'], {})
+                            rewritten.append({**row, 'items': [item], 'source_key': failure.get('source_key') or '',
+                                              'message_ids': failure.get('message_ids') or row.get('message_ids') or []})
+                        continue
             rewritten.append(row)
         known = {i.get('ref') for r in rewritten if r.get('kind') == 'manual-review'
                  for i in r.get('items') or [] if isinstance(i, dict)}
@@ -522,6 +519,8 @@ def migrate_role(store, role, archive_root=None):
     kinds = {'events.jsonl': 'events', 'event-stages.jsonl': 'event-stages',
              **brain_events.EVENT_LEDGER_FILES, brain_events.EVENT_STATE_FILE: 'event-state'}
     with write_lock(store, role), closing(sqlite3.connect(db_path, timeout=30)) as db:
+        draft = role_dir / (brain_events.PENDING_DIGEST + '.json')
+        legacy_draft = draft.read_bytes() if draft.is_file() else None
         files = {name: path.read_bytes() for name in kinds if (path := role_dir / name).is_file()}
         brain_writer.ensure_schema(db)
         reconcile_sidecar_state(db)
@@ -555,10 +554,21 @@ def migrate_role(store, role, archive_root=None):
                 brain_writer.verify_trusted_digest(db)
                 manifest = {name: _import_file(db, name, kinds[name], raw, stamp) for name, raw in files.items()}
                 brain_writer.apply_digest(db)
+            if legacy_draft is not None:
+                # A crash after commit can leave an identical copy. Never replace a different batch.
+                saved, = _read_records(legacy_draft, draft.name, state=True)
+                current = brain_events.read_state(db, brain_events.PENDING_DIGEST)
+                if current and current != saved:
+                    raise ValueError('Conflicting pending experience batches')
+                brain_writer.verify_trusted_digest(db)
+                brain_events.write_state(db, brain_events.PENDING_DIGEST, saved)
+                brain_writer.apply_digest(db)
             _reconcile_panel_stories(db)
             _promote_event_history(db, imported='event-versions.jsonl' in files)
             _migrate_experience_revisions(db, store, role)
             index_library_text(db)
+        if legacy_draft is not None and draft.read_bytes() == legacy_draft:
+            draft.unlink()
         if not manifest:
             return {'migrated_files': 0, 'rows': 0}
 

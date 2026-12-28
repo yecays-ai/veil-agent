@@ -748,7 +748,7 @@ daily_budget_cny = "2"
         self.assertTrue(self.controller.claim_due(allow_periodic=False))
 
     def test_event_story_requests_keep_their_module_limit_during_a_wake(self):
-        from veil.brain.event_memory import EventMemory
+        from veil.brain.event_story import EventStory
 
         category = 'experience_memory'
         accounting = 'event-story'
@@ -758,17 +758,17 @@ daily_budget_cny = "2"
         with self.budget.autonomous(self.cfg.id):
             before = len(self.store.read('costs.jsonl'))
             with self.assertRaises(BudgetExceeded):
-                EventMemory._event_model(events, messages, accounting, 512)
+                EventStory.request_model(events, messages, accounting, 512)
             self.model.assert_not_called()
             self.assertEqual(len(self.store.read('costs.jsonl')), before)
             events.daily_cap = self.budget.estimate_reserve_amount(self.cfg, messages=messages)
-            EventMemory._event_model(events, messages, accounting, 512)
+            EventStory.request_model(events, messages, accounting, 512)
             amount, pending = self.budget.category_totals(self.cfg.id, category=category)
             self.assertGreater(amount, 0)
             self.assertEqual(pending, 0)
             events.daily_cap = amount
             with self.assertRaises(BudgetExceeded):
-                EventMemory._event_model(events, messages, accounting, 512)
+                EventStory.request_model(events, messages, accounting, 512)
             self.model.assert_called_once()
         restarted = Budget(self.store)
         self.assertEqual(restarted.totals(), (amount, amount, Decimal(0)))

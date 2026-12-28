@@ -85,9 +85,9 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         self.embedder = embedder or FakeEmbedder()
         if judge:
             merged = {**DEFAULTS, 'timeout_seconds': 0.4, **(settings or {})}
-            memory.attach_recall_judge(cfg, self.model, merged)
             client = embedding_client(cfg, memory.budget, self.embedder.embed)
             memory.embedder = lambda: client
+            memory.attach_recall_judge(cfg, self.model, merged)
         return memory
 
     def recall(self, memory, query=QUERY, **kwargs):
@@ -113,8 +113,8 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         self.assertIn('mint needs a schedule', text)
         self.assertNotIn('weather', text)
         self.assertEqual('ok', memory.judge.last['kind'])
-        self.assertEqual('chosen', memory.judge.last_choice['status'])
-        self.assertIn('cactus', memory.judge.last_choice['picked'])
+        self.assertEqual('chosen', memory.last_recall_debug['judge']['status'])
+        self.assertIn('cactus', memory.last_recall_debug['judge']['picked'])
 
     def test_regeneration_excludes_replaced_reply_even_from_vector_only_candidates(self):
         memory = self.memory()
@@ -129,11 +129,46 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         memory = self.memory()
         def archive(*_):
             memory.call('trace_mem', {'bucket_id': 'cactus', 'archive': True})
-            return [('cactus', 'stale vector result')]
-        with patch.object(memory.judge, '_vector_candidates', side_effect=archive):
-            self.assertEqual(memory.judge.choose('plants', [], [1.0]), [])
+            return ['cactus']
+        with patch.object(memory.judge, 'vector_candidates', side_effect=archive) as lookup, \
+                patch.object(memory, 'search_candidates', return_value=[]):
+            memory.recall_settings['association_enabled'] = False
+            messages = memory.context('plants', include_opening=False)
+            self.assertNotIn('cactus', str(messages))
+            self.assertEqual(memory.last_context_refs, [])
+            lookup.assert_called_once()
         self.assertEqual(self.model.calls, [])
-        self.assertEqual(memory.judge.last_choice['outcome'], 'no_candidates')
+        self.assertEqual(memory.last_recall_debug['judge']['outcome'], 'no_candidates')
+
+    def test_failed_vector_lookup_keeps_direct_and_hidden_diagnostics(self):
+        memory = self.memory()
+        with patch.object(memory, 'search_candidates', return_value=[{'id': 'junk'}, {'id': 'gone'}]), \
+                patch.object(memory.judge.index, 'vector_candidates', side_effect=sqlite3.OperationalError):
+            refs, _ = self.recall(memory)
+        debug = memory.last_recall_debug
+        self.assertEqual(refs, ['junk'])
+        self.assertEqual(debug['degraded']['reason'], 'vectors_unreadable')
+        self.assertEqual(debug['ombre'], ['junk', 'gone'])
+        self.assertEqual(debug['hidden'][0]['id'], 'gone')
+        self.assertFalse(self.model.calls)
+
+    def test_judge_reuses_cards_unless_a_concurrent_commit_changes_visibility(self):
+        from veil.brain.storage.brain_read import BrainRead
+        memory = self.memory()
+        with patch.object(BrainRead, 'recall_ownership', autospec=True, side_effect=BrainRead.recall_ownership) as reads:
+            self.assertEqual(self.recall(memory)[0], ['cactus'])
+            self.assertEqual(reads.call_count, 1)
+        choose = memory.judge.choose
+
+        def archive(*args, **kwargs):
+            picked = choose(*args, **kwargs)
+            memory.call('trace_mem', {'bucket_id': 'cactus', 'archive': True})
+            return picked
+
+        with patch.object(memory.judge, 'choose', side_effect=archive):
+            refs, text = self.recall(memory)
+        self.assertNotIn('cactus', refs)
+        self.assertNotIn('Kills plants', text)
 
     def test_it_may_pick_every_candidate_it_judges_relevant(self):
         """Ticket 419: no hard cap of two; the whole-round budget decides how many fit."""
@@ -141,7 +176,7 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
                              recall={'cooldown_turns': 0, 'association_enabled': False, 'dedup': False})
         with patch.object(memory.judge._pool, 'submit', side_effect=completed_submit):
             refs, _ = self.recall(memory)
-        self.assertEqual('chosen', memory.judge.last_choice['status'])
+        self.assertEqual('chosen', memory.last_recall_debug['judge']['status'])
         self.assertCountEqual(['cactus', 'second', 'quake', 'junk'], refs)
 
     def test_none_is_an_answer_nothing_is_filled_back_from_ombre(self):
@@ -150,8 +185,8 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual([], refs)
         self.assertEqual('', text.strip())
         self.assertEqual('empty', memory.judge.last['kind'])
-        self.assertEqual('empty', memory.judge.last_choice['status'])
-        self.assertEqual([], memory.judge.last_choice['picked'])
+        self.assertEqual('empty', memory.last_recall_debug['judge']['status'])
+        self.assertEqual([], memory.last_recall_debug['judge']['picked'])
         self.assertEqual(0, memory.judge.failures)
 
     def test_legacy_hidden_and_digested_reach_the_judge_but_archived_and_plan_do_not(self):
@@ -203,7 +238,7 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual(['cactus'], self.recall(memory)[0])
 
     # --- failures keep ticket 381's recall, quickly ---------------------------------------------------------------
-    def assert_falls_back(self, memory, reason, limit=1.5, expected=('hidden', 'junk', 'quake')):
+    def assert_falls_back(self, memory, reason, limit=1.5, expected=('hidden', 'digested', 'cactus')):
         started = time.monotonic()
         refs, _ = self.recall(memory)
         self.assertLess(time.monotonic() - started, limit)
@@ -222,7 +257,7 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
             ('embedding_error', {'embedder': FakeEmbedder(error=ConnectionError('no route'))}),
         ):
             with self.subTest(reason=reason):
-                expected = ('hidden', 'junk') if reason == 'embedding_error' else ('hidden', 'junk', 'quake')
+                expected = ('hidden', 'junk') if reason == 'embedding_error' else ('hidden', 'digested', 'cactus')
                 self.assert_falls_back(self.memory(**provider), reason, limit=1.2, expected=expected)
 
     def test_an_exhausted_budget_keeps_todays_recall_and_sends_nothing(self):
@@ -291,17 +326,16 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         memory.judge.clock = lambda: now[0]
         for _ in range(3):
             refs = self.recall(memory)[0]
-            self.assertEqual(['hidden', 'junk', 'quake'], refs)
+            self.assertEqual(['hidden', 'digested', 'cactus'], refs)
         self.assertEqual(3, len(self.model.calls))
         self.assertTrue(memory.judge.breaker_open())
         self.assertEqual(memory.set_association_enabled(True)['effective_mode'], 'disabled')
-        calls = len(self.model.calls)
-        started = time.monotonic()
-        refs = self.recall(memory)[0]
-        self.assertEqual(['hidden', 'junk', 'quake'], refs)
+        with patch.object(memory.judge, '_request', wraps=memory.judge._request) as request:
+            refs = self.recall(memory)[0]
+            request.assert_not_called()
+        self.assertEqual(['hidden', 'digested', 'cactus'], refs)
         self.assertEqual(memory.last_recall_debug['judge']['reason'], 'breaker_open')
-        self.assertLess(time.monotonic() - started, 0.3)
-        self.assertEqual(calls, len(self.model.calls))   # paused: no request, no delay
+        self.assertEqual(3, len(self.model.calls))
         now[0] += 61
         self.model.error = None
         self.model.pick = ['Kills plants']
@@ -314,7 +348,7 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual(['cactus'], self.recall(memory)[0])
         embeds, calls = self.embedder.calls, len(self.model.calls)
         memory.judge.set_enabled(False)
-        self.assertEqual(['hidden', 'junk', 'quake'], self.recall(memory)[0])
+        self.assertEqual(['hidden', 'digested', 'cactus', 'second', 'junk', 'quake'], self.recall(memory)[0])
         self.assertEqual((embeds + 1, calls), (self.embedder.calls, len(self.model.calls)))
         self.assertFalse(memory.judge.status()['enabled'])
         self.assertEqual(memory.set_association_enabled(True)['effective_mode'], 'disabled')
@@ -433,7 +467,7 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         future = Mock()
         future.result.side_effect = TimeoutError
         memory.judge._refresh_index = lambda: True
-        memory.judge._submit = lambda fn, query: future
+        memory.judge._pool.submit = lambda fn, query: future
         refs, _ = self.recall(memory)
         waits = [call.kwargs['timeout'] for call in future.result.call_args_list]
         self.assertEqual([1.4], waits)
@@ -502,10 +536,10 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         memory = self.memory()
         broken_index = Mock()
         broken_index.refresh.side_effect = OSError('secret-db-path-123')
-        memory.judge._index = lambda: broken_index
+        memory.judge.index = broken_index
         try:
             with self.assertLogs('veil.brain.recall.recall_judge', level='WARNING') as captured:
-                self.assertEqual(memory.judge.prepare('my private diary query'), ())
+                self.assertEqual(memory.judge.prepare('my private diary query')[0], ())
         finally:
             memory.judge.close()
         joined = '\n'.join(captured.output)
