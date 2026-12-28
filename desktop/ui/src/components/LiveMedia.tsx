@@ -397,7 +397,7 @@ function LiveMediaItem({
 
   if (isVoice(media)) {
     return (
-      <div className="max-w-full" data-voice-transcript-available={Boolean(transcript) || undefined}>
+      <div className={`max-w-full min-w-0 flex flex-col gap-1.5 ${message.sender === "user" ? "items-end" : "items-start"}`} data-voice-transcript-available={Boolean(transcript) || undefined}>
         <div
           className="inline-flex items-center gap-3 rounded-[18px] px-3 py-2 bg-surface-strong border border-hairline text-ink"
         >
@@ -442,7 +442,7 @@ function LiveMediaItem({
           {failed && <span role="status" className="text-[11px] text-danger">录音不可用</span>}
         </div>
         {!compact && showTranscript && (
-          <p className="mt-1.5 text-[13px] leading-relaxed whitespace-pre-wrap text-ink-secondary">
+          <p data-voice-transcript className={`max-w-full rounded-[18px] px-4 py-2.5 chat-bubble-content leading-[1.6] whitespace-pre-wrap break-words ${message.sender === "user" ? "veil-bubble-user" : "veil-bubble-ai"}`}>
             {transcript || transcriptStatus || (media.transcription_pending ? "正在转写…" : media.transcription_error || "暂无转写")}
           </p>
         )}

@@ -112,6 +112,26 @@ class WebTests(unittest.TestCase):
             return exc.code, json.loads(exc.read() or b'{}')
 
 
+    def test_sticker_pack_order_persists_without_rewriting_stickers(self):
+        from veil.chat.stickers import StickerLibrary
+        library = self.hub.sticker_library = StickerLibrary(self.store.root / 'stickers')
+        first, second, third = [library.add_pack(name) for name in ('one', 'two', 'three')]
+        sticker = library.add_bytes('three', 'one', b'GIF89a' + b'0' * 30)
+        status, response = self.call('/api/stickers', {
+            'action': 'move_pack', 'id': third['id'], 'target_id': first['id']})
+        self.assertEqual(status, 200)
+        self.assertEqual([p['name'] for p in response['packs']], ['three', 'one', 'two'])
+        reopened = StickerLibrary(library.root)
+        self.assertEqual(reopened.snapshot(), self.call('/api/stickers')[1])
+        self.assertEqual(reopened.find('three', 'one')['file'], sticker['file'])
+        self.assertEqual(self.call('/api/stickers', {
+            'action': 'move_pack', 'id': third['id'], 'target_id': second['id']})[0], 200)
+        self.assertEqual([p['name'] for p in reopened.snapshot()['packs']], ['one', 'two', 'three'])
+        before = reopened.snapshot()
+        self.assertEqual(self.call('/api/stickers', {
+            'action': 'move_pack', 'id': third['id'], 'target_id': 'missing'})[0], 400)
+        self.assertEqual(reopened.snapshot(), before)
+
     def test_tight_chat_drops_decoration_only_for_the_turn_that_needs_space(self):
         from tests.chat_fixture import _text_message
 
@@ -199,7 +219,8 @@ class WebTests(unittest.TestCase):
             self.assertEqual(self.store.read(chat.path)[-1]['delivery_rejected'], 'blocked')
             self.assertFalse(chat.turn.delivered)
             self.assertIn('later', reply_cadence.pending_reply_later_context(chat))
-        self.assertFalse(any(e['kind'] in ('message_read', 'error') for e in self.hub.events))
+        self.assertEqual([e['message_id'] for e in self.hub.events if e['kind'] == 'message_read'], ['source'])
+        self.assertFalse(any(e['kind'] == 'error' for e in self.hub.events))
 
     def test_bidirectional_block_preserves_rejected_attempts_but_does_not_queue_user(self):
         from veil.server.chat_timeline import restore_chat_timeline
@@ -2775,8 +2796,10 @@ class WebTests(unittest.TestCase):
         users = [r['content'] for r in self.store.read('test/chat.jsonl') if r['role'] == 'user']
         self.assertEqual(users, ['first', 'second', 'retry-target'])
         rows = self.store.read('test/message-processing.jsonl')
-        self.assertEqual([r['state'] for r in rows if r['batch_id'] == 'retry-target'],
-                         ['pending', 'failed', 'replied'])
+        retry = [r for r in rows if r['batch_id'] == 'retry-target']
+        self.assertEqual([r['state'] for r in retry], ['pending', 'pending', 'failed', 'replied'])
+        self.assertEqual(retry[1]['read_message_id'], 'retry-target')
+        self.assertEqual([e['message_id'] for e in self.hub.events if e['kind'] == 'message_read'].count('retry-target'), 1)
         self.assertEqual(self.hub.chat.budget.totals()[2], 0)
         charges = [r for r in self.store.read('costs.jsonl') if r['type'] == 'settle' and float(r['amount']) > 0]
         self.assertEqual(len(charges), 4)

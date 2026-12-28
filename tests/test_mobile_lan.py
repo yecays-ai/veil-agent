@@ -1003,6 +1003,63 @@ class MobileLanTest(TestCase):
 
 
     @skipUnless(os.environ.get('VEIL_REQUIRE_CHAT_UI') == '1', 'requires a local browser')
+    def test_sticker_pack_pointer_reorder_persists_across_phone_and_desktop(self):
+        import test_web as web
+        from playwright.sync_api import expect, sync_playwright
+
+        from veil.chat.stickers import StickerLibrary
+
+        fixture = web.WebTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        library = fixture.hub.sticker_library = StickerLibrary(fixture.store.root / 'stickers')
+        for name in ('One', 'Two', 'Three', 'Four', 'Five', 'Six'):
+            library.add_pack(name)
+        (fixture.store.root / 'web_service.json').write_text(json.dumps({
+            'port': fixture.port, 'token': web.TOKEN, 'gateway_token': fixture.server.gateway_token,
+        }), encoding='utf-8')
+
+        def scenario(_):
+            self.assertTrue(fixture.wait(lambda: fixture.call('/api/events')[1].get('ready')))
+            phone = create_server('127.0.0.1', 0, '127.0.0.0/24', fixture.store.root, KEY, 'test')
+            with serve(phone) as port, sync_playwright() as pw:
+                browser = pw.chromium.launch(executable_path=os.environ.get('VEIL_CHROMIUM_PATH') or None)
+                for width, height, touch in ((390, 844, True), (430, 932, True), (1280, 900, False)):
+                    page = browser.new_page(viewport={'width': width, 'height': height}, has_touch=touch, is_mobile=touch)
+                    page.goto(f'http://127.0.0.1:{port}/mobile/?t={KEY}')
+                    page.locator('.dock-bar .app-tile').first.click()
+                    page.locator('.imsg-pinned-card').first.click()
+                    page.get_by_role('button', name='更多功能').click()
+                    page.get_by_role('button', name='表情包', exact=True).click()
+                    tabs = page.get_by_role('tab')
+                    expect(tabs).to_have_count(6)
+                    before = tabs.all_text_contents()
+                    page.get_by_role('button', name='管理', exact=True).click()
+
+                    def center(locator):
+                        bounds = locator.bounding_box()
+                        return {'x': bounds['x'] + bounds['width'] / 2, 'y': bounds['y'] + bounds['height'] / 2}
+
+                    source, target = center(tabs.last.locator('[data-pack-grip]')), center(tabs.first)
+                    if touch:
+                        cdp = page.context.new_cdp_session(page)
+                        cdp.send('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': [source]})
+                        cdp.send('Input.dispatchTouchEvent', {'type': 'touchMove', 'touchPoints': [target]})
+                        cdp.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []})
+                    else:
+                        page.mouse.move(**source)
+                        page.mouse.down()
+                        page.mouse.move(**target, steps=5)
+                        page.mouse.up()
+                    expect(tabs).to_have_text([before[-1], *before[:-1]])
+                    self.assertEqual([p['name'] for p in fixture.call('/api/stickers')[1]['packs']],
+                                     [before[-1], *before[:-1]])
+                    page.close()
+                browser.close()
+
+        fixture.run_loop(scenario)
+
+    @skipUnless(os.environ.get('VEIL_REQUIRE_CHAT_UI') == '1', 'requires a local browser')
     def test_sticker_panel_replaces_measured_keyboard_without_moving_composer(self):
         import test_web as web
         from playwright.sync_api import expect, sync_playwright

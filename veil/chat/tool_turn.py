@@ -164,6 +164,7 @@ class ToolTurn:
         self.snapshot_step_no += 1
         steered_ids = self.pending_steer[2] if self.pending_steer else self.turn.steered_message_ids
         self.snapshots.tool_step(self.snapshot_step_no, model_messages, self.offered, cfg, message_ids=steered_ids or None)
+        processing.mark_input_read(self.chat)
         return request_byte_size(model_messages, self.offered)
 
     def _confirm_delivery(self, model_messages):

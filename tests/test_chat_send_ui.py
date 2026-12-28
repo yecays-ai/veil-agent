@@ -174,8 +174,9 @@ class ChatSendUITests(unittest.TestCase):
             page = browser.new_page(viewport={'width': 320, 'height': 740}, is_mobile=True, has_touch=True)
             page.goto(f'http://127.0.0.1:{port}/mobile/?view=footprints&t={token}')
             page.get_by_text('配对快捷指令', exact=True).click()
-            nav = page.get_by_role('navigation', name='足迹')
-            expect(nav.get_by_role('button')).to_have_text(['时间线', '统计', '关心', '连接'])
+            nav = page.get_by_role('tablist', name='足迹')
+            expect(nav.get_by_role('tab')).to_have_text(['时间线', '统计', '关心', '连接'])
+            self.assertTrue(all(tab.bounding_box()['height'] >= 44 for tab in nav.get_by_role('tab').all()))
             page.get_by_role('switch', name='长期保存睡眠').click()
             expect(page.get_by_role('switch', name='长期保存睡眠')).to_be_checked()
             nav.get_by_text('统计').click()
@@ -207,7 +208,34 @@ class ChatSendUITests(unittest.TestCase):
             nav.get_by_text('关心').click()
             expect(page.get_by_text('12/31 20:30', exact=False)).to_be_visible()
             nav.get_by_text('时间线').click()
-            expect(page.get_by_text('最近 7 天快照', exact=True)).to_be_visible()
+            fixture.model.assert_not_called()
+
+    def test_footprints_snapshot_uses_dismissible_shared_modal(self):
+        from veil.phone_activity import activity
+
+        fixture, token, _ = self.paired_chat()
+        folder = fixture.store.root / 'test'
+        key = activity(folder, 'pair', device=token)['key']
+        activity(folder, 'report', device=token, key=key, report='快照 位置天气 虚构天气 多云；虚构地点 家')
+        with chat_browser(fixture, token) as (browser, port, expect):
+            page = browser.new_page(viewport={'width': 430, 'height': 932}, is_mobile=True, has_touch=True)
+            with page.expect_response(lambda r: '/api/mobile/activity' in r.url and 'pwa_view' in (r.request.post_data or '')):
+                page.goto(f'http://127.0.0.1:{port}/mobile/?view=footprints&t={token}')
+            # The first foreground report changes the revision; wait for its polling update.
+            for _ in range(2):
+                with page.expect_response(lambda r: '/api/events?' in r.url):
+                    pass
+            page.get_by_role('button', name=re.compile('位置天气')).tap()
+            detail = page.get_by_role('dialog', name='位置天气')
+            expect(detail).to_be_visible()
+            expect(detail.get_by_text('虚构天气 多云', exact=False)).to_be_visible()
+            detail.get_by_role('button', name='关闭详情').tap()
+            expect(detail).to_have_count(0)
+            page.get_by_role('button', name='最近 7 天快照').tap()
+            page.get_by_role('button', name=re.compile(r'^\d{4}-\d{2}-\d{2}\s+位置天气$')).tap()
+            expect(detail).to_be_visible()
+            page.keyboard.press('Escape')
+            expect(detail).to_have_count(0)
             fixture.model.assert_not_called()
 
     def test_phone_recovers_after_a_lazy_module_has_been_replaced(self):
@@ -1047,7 +1075,9 @@ class ChatSendUITests(unittest.TestCase):
                     self.assertEqual(cross_status, 200, cross_response)
                     cross = page.locator(f'[data-message-id="{cross_id}"]')
                     expect(cross).to_be_visible()
-                    expect(cross.get_by_text(re.compile('^已(送达|读)$'))).to_be_visible()
+                    expect(cross.get_by_text('已送达', exact=True)).to_be_visible()
+                    expect(page.locator('.typing-indicator')).to_have_count(0)
+                    expect(page.locator('[data-mode=stop]')).to_have_count(0)
                     fixture.hub.push('assistant', 'Reply from the other device')
                     later_reply = page.locator('[data-message-id]').filter(has_text='Reply from the other device').first
                     expect(later_reply).to_be_visible()
@@ -1062,12 +1092,22 @@ class ChatSendUITests(unittest.TestCase):
                               [(e.get('kind'), e.get('message_id')) for e in fixture.hub.events[-12:]],
                               page.locator('[data-message-id]').last.inner_text())
                         raise
+                    expect(cross.get_by_text('已读', exact=True)).to_be_visible()
+                    expect(page.locator('[data-mode=stop]')).to_be_visible()
                     users = [row for row in fixture.store.read('test/chat.jsonl') if row.get('role') == 'user']
                     reply.set()
                     expected = ['[图片]', 'Image sent first', 'Text sent second', 'Later from the other device']
                     self.assertEqual([row['content'] for row in users], expected)
                     expect(page.get_by_text('A fictional reply', exact=True).first).to_be_visible()
                     expect(page.locator('.typing-indicator')).to_have_count(0)
+                    for i in range(12):
+                        fixture.hub.push('trace', f'Fixture tool {i}', trace='tool', request_id='long-trace')
+                    fixture.hub.push('assistant', 'After tools', request_id='long-trace')
+                    page.get_by_role('button', name=re.compile('用了 12 个工具')).click()
+                    trace = page.get_by_role('list', name='执行记录')
+                    expect(trace.get_by_role('listitem')).to_have_count(12)
+                    expect(trace.locator('.veil-card-strong')).to_have_count(0)
+                    self.assertTrue(trace.evaluate('(el) => el.scrollHeight > el.clientHeight && el.getBoundingClientRect().right <= innerWidth'))
                     # Actual grouped-photo taps select that photo only, and the native lightbox owns focus.
                     image_media = users[0]['media']
                     for index in range(2):
@@ -1175,10 +1215,15 @@ class ChatSendUITests(unittest.TestCase):
                            for part in msg['content'] if part.get('type')=='input_audio']
                     self.assertEqual([base64.b64decode(part['input_audio']['data']) for part in parts],[raw])
                     balloon = page.locator('[data-message-id]').filter(has=page.locator('[data-voice-clock]')).last
-                    expect(balloon.get_by_text('已送达', exact=True)).to_be_visible()
+                    expect(balloon.get_by_text('已读', exact=True)).to_be_visible()
                     release.set()
                     expect(balloon.get_by_text('已读', exact=True)).to_be_visible()
                     expect(page.locator('.typing-indicator')).to_have_count(0)
+                    balloon.locator('[data-message-bubble]').click(button='right')
+                    page.get_by_text('转文字', exact=True).click()
+                    transcript = balloon.locator('[data-voice-transcript].veil-bubble-user')
+                    expect(transcript).to_be_visible()
+                    self.assertTrue(transcript.evaluate('(el) => Math.abs(el.getBoundingClientRect().right - el.previousElementSibling.getBoundingClientRect().right) < 2'))
             finally:
                 release.set()
 

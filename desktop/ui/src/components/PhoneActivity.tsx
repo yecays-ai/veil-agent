@@ -2,15 +2,16 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, Footprints, RefreshCw } from "lucide-react";
 import LifeMetrics from "./LifeMetrics";
 import { MobileActivityTimeline } from "./MobileActivityTimeline";
-import { HairlineSwitch, useAsyncTask, VEIL_ACCENT_STYLE, VEIL_PANEL_STYLE } from "./uiPrimitives";
+import { ModalShell } from "./OverlayShells";
+import { HairlineSwitch, UnderlineTabs, useAsyncTask, VEIL_ACCENT_STYLE, VEIL_PANEL_STYLE } from "./uiPrimitives";
 import { api, copyText } from "../liveChat";
 
 type Row = { title: string; time: string; detail: string; kind: string };
 type Activity = { pulse?: boolean; wifi?: boolean; wifi_status?: string; key?: string; rows: Row[]; yesterday?: Row[]; damaged?: boolean };
 const endpoint = "/api/mobile/activity";
 
-const views = { timeline: "时间线", stats: "统计", care: "关心", connect: "连接" } as const;
-type View = keyof typeof views;
+const views = [["timeline", "时间线"], ["stats", "统计"], ["care", "关心"], ["connect", "连接"]] as const;
+type View = typeof views[number][0];
 type Props = { userName: string; characterName: string; onBack: () => void; revision?: string };
 
 export default function PhoneActivity({ userName, characterName, onBack, revision }: Props) {
@@ -45,7 +46,7 @@ export default function PhoneActivity({ userName, characterName, onBack, revisio
           body: JSON.stringify({ event: "前台 VEIL" }),
         });
         if (!response.ok) throw Error((await response.json()).error || "上报失败，请检查配对");
-        setNote("连接成功，已收到这台手机的前台记录");
+        setNote("已收到前台记录");
       }
       let body: Record<string, unknown> | undefined = action === "list" || action === "test" ? undefined : { action };
       if (action === "pulse_on") {
@@ -118,7 +119,7 @@ export default function PhoneActivity({ userName, characterName, onBack, revisio
   }]);
   const today = state?.rows || [];
   const latest = today[0]?.time.split("–").at(-1);
-  const emptyText = paired ? "今天还没有新足迹" : "从第一次打开 App 开始";
+  const emptyText = paired ? "今天暂无足迹" : "尚未配对";
   const panel = "veil-card-strong rounded-2xl p-4 space-y-3";
   const action = "rounded-xl px-4 min-h-11 text-[14px] font-medium veil-press disabled:opacity-50";
   function navigate(next: View) {
@@ -141,14 +142,8 @@ export default function PhoneActivity({ userName, characterName, onBack, revisio
           <RefreshCw size={18} className={busy ? "animate-spin" : ""} />
         </button>
       </header>
-      {paired && <nav aria-label="足迹" className="grid grid-cols-4 border-b border-hairline mb-3 shrink-0">
-        {(Object.keys(views) as View[]).map(id => <button key={id} type="button"
-          aria-current={view === id ? "page" : undefined} className="relative min-h-11 text-[15px] veil-press"
-          onClick={()=>navigate(id)}>
-          <span className={view === id ? "font-semibold" : "text-ink-secondary"}>{views[id]}</span>
-          {view === id && <span className="absolute inset-x-1/4 bottom-0 h-[3px] rounded-full bg-accent"/>}
-        </button>)}
-      </nav>}
+      {paired && <UnderlineTabs tabs={views} active={view} onSelect={navigate} ariaLabel="足迹"
+        className="grid grid-cols-4 border-b border-hairline mb-3 shrink-0 [&>button]:min-h-11 [&>button]:pb-0" />}
       <div key={view} className="flex-1 min-h-0 min-w-0 overflow-y-auto veil-scroll space-y-4 pt-1 text-[14px] leading-relaxed"
         style={{ paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 28px)" }}>
         {error && <p role="alert" className="px-1">{error}</p>}
@@ -192,7 +187,7 @@ export default function PhoneActivity({ userName, characterName, onBack, revisio
                 <button type="button" className={action} style={VEIL_ACCENT_STYLE} onClick={() => copy(key, "配对码")}>复制配对码</button>
               </div>
               <button type="button" className="min-h-11 text-accent"
-                disabled={busy} onClick={() => update("test")}>测试连接 · 上报当前页面</button>
+                disabled={busy} onClick={() => update("test")}>测试连接（上报当前页）</button>
             </>}
           </section>
           {paired && <section className={panel}>
@@ -209,13 +204,11 @@ export default function PhoneActivity({ userName, characterName, onBack, revisio
               <HairlineSwitch ariaLabel="手环实时心率" checked={!!state.pulse} disabled={busy}
                 onChange={()=>update(state.pulse ? "pulse_off" : "pulse_on")}/>
             </div>
-            <p className="text-[13px] text-ink-secondary">{state.pulse
-              ? "已绑定，查询时才连接，读完断开。关闭此项即可解除绑定。"
-              : "开启华为手环的心率广播，靠近电脑后打开此项。"}</p>
-            <p className="text-[13px] text-ink-secondary">读数会发给当前模型，不计入日统计。暂停手机采集时停用。</p>
+            <p className="text-[13px] text-ink-secondary">{state.pulse ? "已绑定 · 按需连接，读完断开；关即解绑。" : "开启华为手环心率广播并靠近电脑。"}
+              <br/>读数发送给当前模型，不入日统计；暂停采集时停用。</p>
           </section>}
         </>}
-        {paired && view !== "timeline" && <LifeMetrics section={view} characterName={characterName}
+        {paired && view !== "timeline" && <LifeMetrics section={view}
           revision={String(revision) + "/" + refresh} onConnect={()=>navigate("connect")}/>}
         {((settings && paired) || state?.damaged) && <details className={panel}>
           <summary className="font-medium cursor-pointer">配对与清除记录</summary>
@@ -226,13 +219,11 @@ export default function PhoneActivity({ userName, characterName, onBack, revisio
           </div>
         </details>}
       </div>
-      {snapshot && <div className="absolute inset-0 z-50 flex flex-col justify-end bg-black/25" role="dialog" aria-label={snapshot.title} aria-modal="true">
-        <section className="max-h-[75%] overflow-y-auto rounded-t-3xl p-5 space-y-4" style={VEIL_PANEL_STYLE}>
-          <h2 className="font-semibold">{snapshot.title}</h2>
-          <div className="whitespace-pre-wrap break-words text-sm leading-relaxed">{snapshot.detail.replaceAll("；","\n")}</div>
-          <button type="button" autoFocus className={action} style={VEIL_ACCENT_STYLE} onClick={()=>setSnapshot(undefined)}>关闭详情</button>
-        </section>
-      </div>}
+      {snapshot && <ModalShell open onClose={()=>setSnapshot(undefined)} ariaLabel={snapshot.title} panelClassName="rounded-[26px] p-5 space-y-4">
+        <h2 className="font-semibold">{snapshot.title}</h2>
+        <div className="whitespace-pre-wrap break-words text-sm leading-relaxed">{snapshot.detail.replaceAll("；","\n")}</div>
+        <button type="button" autoFocus className={action} style={VEIL_ACCENT_STYLE} onClick={()=>setSnapshot(undefined)}>关闭详情</button>
+      </ModalShell>}
     </div>
   );
 }

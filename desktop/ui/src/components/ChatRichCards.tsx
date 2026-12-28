@@ -428,35 +428,13 @@ export function ToolReasoningBlock({ steps, durationSec }: { steps: ReasoningSte
       </button>
 
       {open && (
-        <div className="veil-pop-enter veil-card mt-1.5 px-3 py-2.5 rounded-[16px] max-h-[260px] overflow-y-auto veil-scroll">
-          <div className="relative pl-4 space-y-2.5">
-            <div className="absolute left-[5px] top-1.5 bottom-1.5 w-px bg-hairline" aria-hidden="true" />
-            {steps.map((step) => {
-              const isTool = step.type === "tool";
-              return (
-                <div key={step.id} className="relative">
-                  <span
-                    className="absolute -left-4 top-[6px] w-[11px] h-[11px] rounded-full flex items-center justify-center"
-                    style={{
-                      backgroundColor: isTool ? "var(--veil-accent-soft)" : "var(--veil-surface-strong)",
-                      border: `1.5px solid ${isTool ? "var(--veil-accent)" : "var(--veil-border-strong)"}`,
-                    }}
-                    aria-hidden="true"
-                  />
-                  {isTool ? (
-                    <div className="veil-card-strong inline-flex items-start gap-1.5 px-2.5 py-1.5 rounded-[12px] text-[12px] leading-relaxed text-accent">
-                      <Wrench className="w-3 h-3 mt-1 shrink-0" />
-                      <span className="whitespace-pre-wrap break-words">{step.text}</span>
-                    </div>
-                  ) : (
-                    <p className="text-[12.5px] leading-relaxed whitespace-pre-wrap break-words text-ink-secondary">
-                      {step.text}
-                    </p>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+        <div role="list" aria-label="执行记录" className="veil-pop-enter veil-card mt-1.5 w-fit max-w-full px-3 py-1 rounded-xl max-h-[260px] overflow-y-auto veil-scroll divide-y divide-hairline">
+          {steps.map((step) => (
+            <div key={step.id} role="listitem" className="flex items-start gap-2 py-1.5 text-[12px] leading-relaxed text-ink-secondary">
+              {step.type === "tool" && <Wrench className="w-3 h-3 mt-1 shrink-0 text-accent" />}
+              <span className="min-w-0 whitespace-pre-wrap break-words">{step.text}</span>
+            </div>
+          ))}
         </div>
       )}
     </div>

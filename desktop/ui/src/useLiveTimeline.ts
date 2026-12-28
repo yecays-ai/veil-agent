@@ -5,7 +5,7 @@ import type { LiveContext } from "./components/ContextOverview";
 import { api, changesQuote, isSubmission, projectEvents, type Snapshot, type TimelineEvent } from "./liveChat";
 
 const immediates = new Set([
-  "message_read", "message_processing", "message_removed", "message_recalled",
+  "message_read", "message_removed", "message_recalled",
   "message_updated", "voice_status", "reset",
 ]);
 
@@ -92,6 +92,7 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
       else reveal();
     }
     function receiveEvent(e: TimelineEvent) {
+      if (e.kind === "message_processing") return;
       const fromUser = isSubmission(e);
       if (e.kind === "reset") {
         clearTimeout(revealTimer);

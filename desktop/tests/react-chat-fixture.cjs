@@ -30,7 +30,7 @@ contextBridge.exposeInMainWorld('fixtureCalls',()=>calls);
 contextBridge.exposeInMainWorld('fixtureFailVoiceSend',()=>{failVoiceSend=true});
 contextBridge.exposeInMainWorld('fixtureChatActions',()=>{
   event('user',{message_id:'action-u',request_id:'client-action-req',text:'Fictional question'});
-  event('trace',{trace:'tool',request_id:'model-action-req',text:'Fixture tool receipt'});
+  for (let i=0;i<12;i++) event('trace',{trace:'tool',request_id:'model-action-req',text:'Fixture tool receipt '+i});
   event('interaction_activity',{message_id:'action-u',optional_interaction:true,text:'Fixture optional interaction'});
   event('assistant',{message_id:'action-a',request_id:'model-action-req',input_message_ids:['action-u'],reply_to:'action-u',quote_text:'Fictional question',text:'Fictional **reply**',favorite:true,character_favorite:true,reactions:{user:'❤️',character:'❤️'}});
 });

@@ -16,6 +16,7 @@ class TurnState:
     regeneration_replaced_ids: frozenset = frozenset()
     input_message_ids: tuple = ()
     processing_batch: str | None = None
+    read_message_id: str | None = None
     reply_route: Any = None
     reply_origin: str | None = None
     persisted: bool = False

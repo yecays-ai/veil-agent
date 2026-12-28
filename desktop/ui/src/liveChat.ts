@@ -429,9 +429,8 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
       continue;
     }
     if (old?.recalled && !e.recalled) continue;
-    if (e.kind === "message_read" || e.kind === "message_processing") {
-      if (old && old.sender === "user")
-        rows.set(id, { ...old, ...(e.kind === "message_read" ? { read: true } : { processing: true }) });
+    if (e.kind === "message_read") {
+      if (old?.sender === "user") rows.set(id, { ...old, read: true });
       continue;
     }
     const update = e.kind === "message_updated",
@@ -474,10 +473,7 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
     if (e.has_heart !== undefined) msg.hasHeart = e.has_heart;
     if (e.kind === "approval") msg.approvalId = e.id;
     if (fromUser || e.delivery_rejected) msg.deliveryRejected = e.delivery_rejected;
-    if (msg.deliveryRejected) {
-      msg.read = false;
-      msg.processing = false;
-    }
+    if (msg.deliveryRejected) msg.read = false;
     if (e.reply_to) {
       const quote = rows.get(e.reply_to);
       msg.quote = quote?.recalled || (!quote && !e.quote_text) ? { preview: "原消息不可用" } : {

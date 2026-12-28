@@ -43,8 +43,8 @@ function value(key: Metric, v:Values) {
 
 type Change = (action:string, fields:Record<string,unknown>, text?:string)=>void;
 
-function SleepCare({ rule, settings, name, change, busy, onConnect }: {
-  rule: NonNullable<Info["rule"]>; settings: Info["settings"]; name: string;
+function SleepCare({ rule, settings, change, busy, onConnect }: {
+  rule: NonNullable<Info["rule"]>; settings: Info["settings"];
   change: Change; busy: boolean; onConnect: ()=>void;
 }) {
   const blocked = settings.paused || !settings.enabled.includes("sleep");
@@ -59,9 +59,7 @@ function SleepCare({ rule, settings, name, change, busy, onConnect }: {
       </div>
       {blocked ? <button className="text-accent mt-3 min-h-11" onClick={onConnect}>
         {settings.paused ? "去连接页恢复采集" : "去连接页开启长期保存睡眠"}
-      </button> : <p className="text-ink-secondary mt-3">
-        {settings.care ? name+" 会留意你的睡眠变化。"+(!rule.nights ? "不设目标也可以。" : "") : "已关闭主动关心，仍可以在聊天里问睡眠。"}
-      </p>}
+      </button> : !settings.care && <p className="text-ink-secondary mt-3">仍可在聊天中查询睡眠。</p>}
     </section>
     <section className="veil-card-strong rounded-2xl px-4 divide-y divide-hairline">
       <details key={[rule.goal_minutes,rule.nights,rule.time].join("-")}>
@@ -70,7 +68,7 @@ function SleepCare({ rule, settings, name, change, busy, onConnect }: {
           <span className="flex-1 min-w-0"><strong className="block text-[15px]">睡眠约定</strong>
             <span className="text-ink-secondary">{rule.nights
               ? "连续 "+rule.nights+" 晚不足 "+duration((rule.goal_minutes ?? 0)*60)+"，"+rule.time+" 后提醒"
-              : "连续几晚没睡够时提醒我"}</span>
+              : "未设置"}</span>
           </span>
           <ChevronDown className="shrink-0 text-ink-secondary" size={18}/>
         </summary>
@@ -89,7 +87,7 @@ function SleepCare({ rule, settings, name, change, busy, onConnect }: {
         <summary className="flex items-center min-h-16 gap-3 py-3">
           <CalendarClock size={19} className="text-accent shrink-0"/>
           <span className="flex-1 min-w-0"><strong className="block text-[15px]">下次复查</strong>
-            <span className="text-ink-secondary">{rule.review ? short(rule.review) : "选一天，再一起看看"}</span>
+            <span className="text-ink-secondary">{rule.review ? short(rule.review) : "未安排"}</span>
           </span>
           <ChevronDown size={18} className="shrink-0 text-ink-secondary"/>
         </summary>
@@ -103,12 +101,12 @@ function SleepCare({ rule, settings, name, change, busy, onConnect }: {
         </form>
       </details>
     </section>
-    {!rule.enabled && !blocked && <p className="text-ink-secondary">开启主动关心后可以保存约定。</p>}
+    {!rule.enabled && !blocked && <p className="text-ink-secondary">开启主动关心后可保存约定。</p>}
     {rule.cancelled && <p>已停止提醒</p>}
     {rule.last && <p className="px-1">{short(rule.last.at)} 已提醒{rule.last.revised && "，之后数据有修订"}</p>}
     {!!(rule.nights || rule.review) && <section className="space-y-2 px-1">
       <h3 className="font-semibold">{!rule.enabled ? "约定已暂停" : status || "已约好"}</h3>
-      {!!rule.nights && !!rule.streak && <p>已连续 {rule.streak} 晚没睡够，满 {rule.nights} 晚提醒</p>}
+      {!!rule.nights && !!rule.streak && <p>连续 {rule.streak} 晚未达标</p>}
       {rule.review && rule.notified && <p>{rule.pending?.reason==="review" ? "新数据已到，待复查" : "已提醒，等待新睡眠记录"}</p>}
       <div className="flex flex-wrap gap-2">
         {(rule.pending || (rule.last && !rule.acknowledged)) && <button className={button} style={VEIL_PANEL_STYLE} disabled={busy}
@@ -144,10 +142,10 @@ function Week({metric,report}:{metric:Metric;report:Report}) {
 }
 
 type Props = {
-  revision?: string; section:"stats"|"care"|"connect"; characterName:string; onConnect:()=>void;
+  revision?: string; section:"stats"|"care"|"connect"; onConnect:()=>void;
 };
 
-export default function LifeMetrics({ revision, section, characterName, onConnect }: Props) {
+export default function LifeMetrics({ revision, section, onConnect }: Props) {
 
   const [info, setInfo] = useState<Info>();
   const [result, setResult] = useState<Report>();
@@ -223,12 +221,12 @@ export default function LifeMetrics({ revision, section, characterName, onConnec
       {settings?.enabled.includes("usage") && <div className={switchRow}>保存各 App 明细{toggle("apps","保存各 App 明细",settings.apps,{apps:!settings.apps})}</div>}
       {settings && <div className={switchRow}>暂停手机采集{toggle("paused","暂停手机采集",settings.paused,{paused:!settings.paused})}</div>}
     </div>
-    <p className="text-[13px] text-ink-secondary">保存在电脑上，关闭后保留历史。查询结果会发给当前模型。</p>
+    <p className="text-[13px] text-ink-secondary">本机保存，关闭保留历史；查询发给当前模型。</p>
     {feedback}
   </section>;
   if (section==="care") return <>
     {feedback}
-    {rule && <SleepCare rule={rule} settings={info.settings} name={characterName} busy={busy} change={change} onConnect={onConnect}/>}
+    {rule && <SleepCare rule={rule} settings={info.settings} busy={busy} change={change} onConnect={onConnect}/>}
   </>;
   return <div className="space-y-4 pb-5">
     <div className="grid grid-cols-4 gap-1 p-1 rounded-2xl bg-surface" role="group" aria-label="生活指标">
@@ -257,19 +255,19 @@ export default function LifeMetrics({ revision, section, characterName, onConnec
         <p className="text-[13px] text-ink-secondary">{range(current)} · {current.valid} / {current.days} {metric==="sleep"?"晚":"天"}已结算</p>
         <Week metric={metric} report={result}/>
         {current.last_sample && <p>最近测量 {current.last_sample.measured_at ? short(current.last_sample.measured_at) : current.last_sample.day+"（具体时间未知）"} · {current.last_sample.bpm} 次/分</p>}
-        {!!current.goal_nights && <p>有目标的 {current.goal_nights} 晚中，{current.below} 晚低于目标</p>}
+        {!!current.goal_nights && <p>{current.goal_nights} 晚有目标，{current.below} 晚未达标</p>}
         {metric==="sleep" && current.valid>0 && <div className="space-y-1">
           {current.mean_bedtime && <p>平均入睡 {current.mean_bedtime}</p>}
           <p>{current.mean_awakenings==null ? "暂无可核对的夜醒记录":
             "平均每晚清醒 "+current.mean_awakenings+" 次，共 "+duration(current.mean_awake_seconds)+"（"+current.awakening_nights+" 晚有分期）"}</p>
         </div>}
-        {metric==="usage" && <p>只计已结束的使用时段，今天的时长明天结算。</p>}
+        {metric==="usage" && <p>已结束的使用时段 · 次日结算</p>}
         <div className="border-t border-hairline pt-3 text-ink-secondary text-[13px]">
           {result.previous.valid ? <>
             <p>上期 {range(result.previous)} · {result.previous.valid}/{result.previous.days}</p>
             <p>{value(metric,result.previous)}{result.previous.mean_awakenings!=null &&
               " · 每晚清醒 "+result.previous.mean_awakenings+" 次（"+result.previous.awakening_nights+" 晚有分期）"}</p>
-          </> : "上期暂无记录可以比较"}
+          </> : "上期暂无记录"}
         </div>
         {!!current.missing_count && <details><summary>缺失或未结算 {current.missing_count} 天</summary>
           <p>{current.missing.join("、")}{current.missing_count>31?"…请缩小日期范围查看":""}</p>
@@ -288,7 +286,7 @@ export default function LifeMetrics({ revision, section, characterName, onConnec
         </summary>
         <div className="space-y-2 pt-2 break-words">
           <p>{r.day} · {r.sources.join("、")}{r.observed_at && " · 采集于 "+short(r.observed_at)}</p>
-          {r.measured_at && <p>最近测量 {short(r.measured_at)}，不代表全天平均。</p>}
+          {r.measured_at && <p>最近测量 {short(r.measured_at)}（非全天平均）</p>}
           {r.choices?.map(c=><button type="button" key={c.start+c.end} className={button+" block text-left"} style={VEIL_PANEL_STYLE}
             disabled={busy} onClick={()=>change("metrics_main",{day:r.day,source:r.sources[0],observed_at:r.observed_at,start:c.start,end:c.end},"已确认主睡眠，统计已更新")}>
             {short(c.start)} – {short(c.end)} · {duration(c.seconds)}　设为主睡眠
@@ -301,7 +299,7 @@ export default function LifeMetrics({ revision, section, characterName, onConnec
             setSegments({day:r.day,list:data.rows[0]?.segments});
           })}>查看阶段时间</button>}
           {segments?.day===r.day && (segments.list?.map(([a,b,k],i)=><p key={i}>{short(a)} – {short(b)} · {units[k] || k}</p>) ||
-            <p>暂无分段明细。仅保留近七天的阶段时间，日汇总仍可查看。</p>)}
+            <p>阶段明细仅保留近 7 天，日汇总仍可查看。</p>)}
           {r.nap_seconds!=null && <p>小睡 {duration(r.nap_seconds)}</p>}
           {r.sleep_hr && <p>睡眠心率 {value("heart",r.sleep_hr)} · {r.sleep_hr.count} 次采样</p>}
           {metric==="usage" && <p>VEIL {duration(r.veil_seconds)} · 聊天 {duration(r.chat_seconds)}</p>}
