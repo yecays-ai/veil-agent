@@ -157,18 +157,6 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
         _, refs = self.recall(memory, 'alpha beta gamma delta epsilon')
         self.assertEqual(['a1', 'a2', 'a3', 'a4'], refs)
 
-    def test_same_event_by_stored_vector_similarity(self):
-        rows = {'a': {'content': 'picnic by the river'}, 'b': {'content': 'picnic by the river again'},
-                'c': {'content': 'picnic in the rain'}}
-        memory = self.memory(rows, recall={'association_enabled': False},
-                             vectors={'a': [1, 0, 0], 'b': [0.99, 0.05, 0], 'c': [0, 1, 0]})
-        self.assertEqual(self.recall(memory, 'picnic river')[1], ['a', 'c'])
-        for wake in (False, True):
-            with self.subTest(wake=wake):
-                messages = memory.context('picnic river', include_opening=True, wake=wake)
-                self.assertEqual(memory.last_context_refs, ['a', 'c'])
-                self.assertNotIn('picnic by the river again', str(messages))
-
     def test_long_memory_is_sent_whole_by_default_and_only_a_legacy_limit_cuts(self):
         """Ticket 419: the 600-character opening cut is gone; a memory is read by the request budget, not a
         per-memory character cap. An old config that still sets excerpt_chars keeps cutting, but on a boundary."""

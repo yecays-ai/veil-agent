@@ -636,6 +636,15 @@ class MemoryToolGuardTests(Fixture):
         with closing(sqlite3.connect(separate.brain_authority.db_path)) as db:
             self.assertEqual(db.execute('SELECT count(*) FROM memories WHERE body=?', (args['content'],)).fetchone()[0], 1)
 
+    def test_partial_edit_cannot_silently_override_a_full_rewrite(self):
+        for fields in ({'old_str': 'old', 'new_str': 'different', 'content': 'replacement'},
+                       {'old_str': 'old'}, {'new_str': 'different'}):
+            with self.subTest(fields=fields):
+                reply, state, _ = self.call('trace_mem', {'bucket_id': 'mem001', **fields})
+                self.assertEqual(state, '被拒绝', reply)
+                self.assertEqual(self.memory.content_for('mem001').strip(), 'old memory body')
+                self.assertEqual(self.memory._brain_read(lambda r: r.versions('mem001')), [])
+
     def test_noop_patch_never_reembeds_and_cannot_empty_a_memory(self):
         self.memory.call('trace_mem', {'bucket_id': 'mem001', 'content': 'Whole body'})
         embed = Mock(side_effect=AssertionError('no provider request for an unchanged/rejected body'))

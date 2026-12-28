@@ -565,6 +565,13 @@ def journal_stage(connection, stage, obsolete):
     if obsolete:
         retire_pending(connection, obsolete)
     upsert_stage(connection, {**stage, 'state': 'pending'}, commit=False, ensure=False)
+    return event_snapshot(connection, stage['event_id'])
+
+
+def event_snapshot(connection, event_id):
+    event = next(iter(read_rows(connection, 'events', event_id)), None)
+    stages = read_rows(connection, 'event-stages', event_id, stage_scope='committed')
+    return event, ordered_stages(stages)
 
 
 def read_event(connection, event_id):

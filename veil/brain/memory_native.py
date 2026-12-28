@@ -1,7 +1,7 @@
 """Native Brain memory tools exposed through the shared chat tool loop.
 
 The model decides what is worth keeping; Brain SQLite stores memories, versions and events.
-Deleting is not offered to the model: /delete stays with the user.
+The role can request deletion. The user decides.
 """
 from contextlib import closing
 import logging
@@ -184,10 +184,15 @@ class NativeMemoryTools:
         if (not isinstance(memory_id, str) or not fields or len(fields) != len(changes)
                 or any(not isinstance(v, str) or not v.strip() for v in fields.values())):
             return False, '没有可保存的修改。'
-        limits = {'title': TITLE_LIMIT, 'content': CONTENT_LIMIT, 'why_remembered': WHY_LIMIT}
-        if 'content' in fields and len(fields['content']) > CONTENT_LIMIT and self.memory._brain_read(lambda r: memory_story(r.connection, memory_id)):
-            limits['content'] = MERGED_MEMORY_LIMIT_BYTES
-        too_long = [k for k, v in fields.items() if (len(v.encode('utf-8')) if limits[k] == MERGED_MEMORY_LIMIT_BYTES else len(v)) > limits[k]]
+        limits = {'title': TITLE_LIMIT, 'why_remembered': WHY_LIMIT}
+        too_long = [k for k, limit in limits.items() if len(fields.get(k, '')) > limit]
+        content = fields.get('content', '')
+        if len(content) > CONTENT_LIMIT:
+            with BrainRead(self.memory.brain_authority.db_path) as reader:
+                story = memory_story(reader.connection, memory_id)
+                previous = story[1] if story else reader.body(memory_id)
+            if len(content.encode('utf-8')) > MERGED_MEMORY_LIMIT_BYTES or (not story and len(content) > len(previous or '')):
+                too_long.append('content')
         if too_long:
             names = {'title': '标题', 'content': '内容', 'why_remembered': '为什么记'}
             return False, '、'.join(names[k] for k in too_long) + '太长了，请删短一点再保存。'
@@ -250,9 +255,7 @@ class NativeMemoryTools:
         delete = args.get('delete', False)
         if type(delete) is not bool:
             return 'delete must be a Boolean.', '被拒绝', summary
-        if card['locked'] and any(v is not None and v is not False and v != '' and not (type(v) is int and v == -1)
-                                  for k, v in args.items()
-                                  if k not in ('bucket_id', 'edit_reason', 'reinforce')):
+        if card['locked']:
             return identity_text('{user_name} locked this memory on the memory page, so you cannot change or delete it. Save anything new as a separate memory with hold and link_to.', self.memory.cfg), '被拒绝', summary
         edit_reason = args.get('edit_reason', '')
         if not isinstance(edit_reason, str) or len(edit_reason) > WHY_LIMIT:
@@ -260,25 +263,25 @@ class NativeMemoryTools:
         reason = args.get('delete_reason', '')
         if delete and (not isinstance(reason, str) or not reason.strip() or len(reason) > WHY_LIMIT):
             return f'A delete request must include a reason within the {WHY_LIMIT}-character limit.', '被拒绝', summary
-        if delete and self.autonomy_mode:
-            return self._queue_delete(memory_id, summary, reason)
+        if delete:
+            if self.autonomy_mode:
+                return self._queue_delete(memory_id, summary, reason)
+            return self._approve_delete(memory_id, summary, reason, approval, should_stop)
         if (old := card['body']) is None:
             return 'The target memory could not be read, so it was not changed.', '被拒绝', summary
         old_str, new_str = args.get('old_str'), args.get('new_str')
         patch = isinstance(old_str, str) and bool(old_str) and isinstance(new_str, str)
+        if (old_str or new_str) and (not patch or args.get('content')):
+            return 'Use either content or one old_str/new_str pair, never both.', '被拒绝', summary
         replacement = old.replace(old_str, new_str, 1) if patch else args.get('content')
         if isinstance(replacement, str) and (too_long := self._too_long(replacement.strip())):
             return f'content would be {too_long[0]} characters; the most this model can write in one answer is about {too_long[1]}. Nothing was changed.', '被拒绝', summary
         pin = args.get('pinned')
-        if isinstance(pin, (str, int)) and type(pin) is not bool:
-            value = str(pin).strip().casefold()
-            if value in ('1', 'true', 'yes', '0', 'false', 'no'):
-                pin = value in ('1', 'true', 'yes')
-                args = {**args, 'pinned': pin}
+        if type(pin) in (str, int):
+            pin = {'1': True, 'true': True, 'yes': True, '0': False, 'false': False, 'no': False}.get(str(pin).strip().casefold(), pin)
+            args = {**args, 'pinned': pin}
         if error := self._priority_error(pin, args.get('importance'), edit_reason, memory_id):
             return error, '被拒绝', summary
-        if delete:
-            return self._approve_delete(memory_id, summary, reason, approval, should_stop)
         body_edit = old_str != new_str if patch else isinstance(replacement, str) and replacement.strip() not in ('', old.strip())
         editing = body_edit or 'title' in args or 'why_remembered' in args
         revision = self.memory.surfaced_versions.get(memory_id) if editing else None

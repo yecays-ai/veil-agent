@@ -13,6 +13,7 @@ from veil.brain.storage.primitives import (
     json_fingerprint,
     legacy_failure_ref,
     narrative_parts,
+    review_slots,
     sha256_hex,
 )
 from veil.core.agent_types import (
@@ -327,19 +328,6 @@ def source_key(batch, ids):
     return 'chat:' + '|'.join(parts)
 
 
-def _review_slots(row):
-    for index, item in enumerate(row.get('items') or ()):
-        if not isinstance(item, dict):
-            yield index, item
-            continue
-        kind = item.get('kind') or ('update' if row.get('memory_id') else 'entry')
-        ref = item.get('ref') or f"{row.get('time') or ''}:{index}"
-        item = dict(item, ref=str(ref))
-        if kind == 'entry':
-            item.setdefault('entry_index', index)
-        yield index, item
-
-
 def erase_experience_drafts(store, role, memory_id):
     """Scrub live/legacy ledgers for an erased memory while leaving unrelated drafts intact."""
     from veil.paths import atomic_write_bytes
@@ -374,7 +362,7 @@ def erase_experience_drafts(store, role, memory_id):
                 updates = {k: '' for k in ('title', 'text', 'draft', 'seen', 'output') if target and row.get(k)}
                 items = row.get('items') or []
                 kept = []
-                for i, item in _review_slots(row):
+                for i, item in review_slots(row):
                     if isinstance(item, dict):
                         ref = item['ref']
                         if (item.get('id') or row.get('memory_id')) == memory_id or (source, ref) in refs or ref in legacy_refs:
@@ -400,7 +388,7 @@ def recovery_items(rows):
             states[str(row.get('source_key') or ''), str(row.get('ref') or '')] = row
         if row.get('kind') != 'manual-review':
             continue
-        for _, raw in _review_slots(row):
+        for _, raw in review_slots(row):
             if not isinstance(raw, dict):
                 continue
             item = {

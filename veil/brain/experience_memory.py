@@ -22,7 +22,7 @@ from veil.brain.storage.brain_authority import ProjectionLocked
 from veil.brain.storage.brain_lock import event_write_lock, write_lock
 from veil.brain.storage.brain_read import BrainRead, aware_record_time
 from veil.brain.storage.brain_writer import WriteConflict
-from veil.brain.storage.primitives import FAILURE_LEDGER, REVIEW_LEDGER, legacy_failure_ref, load_json_dict, parse_json_object
+from veil.brain.storage.primitives import FAILURE_LEDGER, REVIEW_LEDGER, legacy_failure_ref, load_json_dict, parse_json_object, review_slots
 from veil.core.agent_types import BudgetExceeded, RequestFailed, UserError, format_cny, message_id_for
 from veil.core.facts import native_token_limits
 from veil.core.model_settings import request_config
@@ -127,11 +127,11 @@ class ExperienceMemory:
     def _events(self):
         return self.store.read_incremental(self.path)
 
-    def pending(self, events=None):
+    def pending(self, events=None, *, begin=False):
         rows = self.store.read_incremental(self.chat_path)
         events = self._events() if events is None else events
         start = experience_batch.cursor(rows, events, self._now())
-        if not any(map(experience_batch.has_cursor, events)):
+        if begin and not any(map(experience_batch.has_cursor, events)):
             self.store.append(self.path, {'kind': 'start', 'through_position': start,
                                           'through_message_id': message_id_for(rows[start - 1]) if start else None,
                                           'time': self.budget.clock()})
@@ -203,7 +203,7 @@ class ExperienceMemory:
                 return 'off'
             events = self._events()
             recovered = self._recover_pending(force=force, rows=events)['written']
-            pending = self.pending(events)
+            pending = self.pending(events, begin=True)
             if saved := self._pending_digest():
                 restored = self._resume_digest(pending, events, saved)
                 if restored and not saved['mark'].get('progress'):
@@ -386,15 +386,15 @@ class ExperienceMemory:
                     item.update(source_key=key, entry_index=index, title=' '.join(row['title'].split())[:TITLE_CHARS],
                                 continues=continues if isinstance(continues, str) and continues in offers else None)
                 if contains_secret(text, item.get('title')):
-                    item.update(ref=f'd{len(review)}', problem='contains secret-like text')
-                    review.append(item)
-                elif kind == 'update':
+                    rejected = {k: item[k] for k in ('kind', 'id', 'source_key', 'entry_index') if k in item}
+                    review.append(dict(rejected, ref=f'd{len(review)}', problem='contains secret-like text', draft=text))
+                    continue
+                if kind == 'update':
                     if item['id'] in updates:
                         dropped += 1
                         continue
                     updates.add(item['id'])
-                if 'problem' not in item:
-                    decisions.append(item)
+                decisions.append(item)
         return decisions, review, dropped + len(review)
 
     def _save_entry(self, entry, source, source_key, index):
@@ -504,6 +504,37 @@ class ExperienceMemory:
     def recovery_items(self, rows=None):
         rows = self._events() if rows is None else rows
         return recovery_items(rows)
+
+    def review_queue(self):
+        return [it for it in self.recovery_items() if it['status'] in ('needs-review', 'needs-source')]
+
+    def dismiss_review(self, source, ref):
+        with self._lock, self.store.mutex:
+            if not any(it['source_key'] == source and it['ref'] == ref for it in self.review_queue()):
+                return False
+            # One old failure can appear under both its original and migrated reference.
+            matches, refs = [], {ref}
+            for i, row in enumerate(self.store.read(self.failures_path)):
+                if (row.get('source_key') or '') != source or not row.get('draft'):
+                    continue
+                legacy = legacy_failure_ref(row)
+                if ref in (row.get('ref'), legacy):
+                    matches.append(i)
+                    refs.update((legacy, row.get('ref') or legacy))
+            if matches:
+                self.store.remove_records(self.failures_path, matches)
+            stamp = self.budget.clock()
+            for index, row in enumerate(self.store.read(self.path)):
+                if row.get('kind') != 'manual-review' or (row.get('source_key') or '') != source:
+                    continue
+                items = list(row.get('items') or [])
+                for i, item in review_slots(row):
+                    if isinstance(item, dict) and item['ref'] in refs:
+                        items[i] = {'ref': item['ref'], 'kind': item.get('kind'), 'id': item.get('id'),
+                                    'failure_time': item.get('failure_time'), 'dismissed_at': stamp}
+                if items != row.get('items', []):
+                    self.store.update_record(self.path, index, {'items': items})
+            return True
 
     def recovery_summary(self, events=None):
         items = self.recovery_items(events)
@@ -615,11 +646,8 @@ class ExperienceMemory:
             if {r['id']: r['version'] for r in current} != source['versions']:
                 return 'skipped'
             if review:
-                mark['unfixed'] = [{k: r[k] for k in ('title', 'id', 'problem') if k in r} for r in review]
-                drafts = [{**{k: v for k, v in r.items() if k not in ('text', 'messages')}, 'draft': r['text'],
-                           'failure_time': self.budget.clock(), 'model': info.get('model', ''), 'what': 'unfixed_draft'}
-                          for r in review]
-                self._save_review(info['source_key'], drafts, info['covers'], source)
+                mark['unfixed'] = [{'ref': item['ref'], 'problem': item['problem']} for item in review]
+                self._save_review(info['source_key'], review, info['covers'], source)
             with event_write_lock(self.cfg.id):
                 if saved:
                     # Erasure can remove slots after the initial recovery read.

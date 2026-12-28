@@ -86,26 +86,6 @@ def narrative_fields(story, source, pending, stages):
     return fields
 
 
-def event_snapshot(db_path, event_id, *, recover_for=None):
-    with BrainRead(db_path) as reader:
-        db = reader.connection
-        db.execute('BEGIN')
-        event = next(iter(brain_events.read_rows(db, 'events', event_id)), None)
-        # Old duplicate repairs moved committed stages only. Never follow a cross-card merge.
-        seen = set()
-        while recover_for and event and event.get('status') == 'merged' and event.get('memory_id') == recover_for:
-            seen.add(event_id)
-            target = event.get('merged_from')
-            if not target or target in seen:
-                break
-            owner = next(iter(brain_events.read_rows(db, 'events', target)), None)
-            if not owner or owner.get('memory_id') != recover_for:
-                break
-            event_id, event = target, owner
-        stages = brain_events.read_rows(db, 'event-stages', event_id, stage_scope='committed')
-    return event, brain_events.ordered_stages(stages)
-
-
 class EventStory:
     def __init__(self, memory, settings, model=None, *, budget=None, cost_category=None, daily_cap=None):
         self.cfg, self.store, self.settings = memory.cfg, memory.store, settings
@@ -429,6 +409,13 @@ class EventStory:
 
     @staticmethod
     def evidence_ledger(stage, collected, explicit_quotes, saved_at):
+        if collected and not stage.get('source'):
+            stamps = [r['at'] for r in collected]
+            ids = dict.fromkeys(str(r['message_id']) for r in collected if r.get('message_id'))
+            stage['source'] = {'kind': '+'.join(sorted({r['kind'] for r in collected})),
+                               'from': min(stamps), 'to': max(stamps), 'count': len(collected)}
+            if ids:
+                stage['source']['message_ids'] = list(ids)[:40]
         sid = stage.get('stage_id')
         at = stage.get('at') or (saved_at.isoformat() if saved_at is not None else '')
         rows = [('stage-evidence', {**it, 'stage_id': sid}) for it in collected]

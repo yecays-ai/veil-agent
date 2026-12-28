@@ -541,6 +541,26 @@ class EventMemoryTests(EventFixture):
         self.events.dream_pass('retry')
         self.assertFalse(self.events.story.event(target)['story_pending'])
 
+    def test_growth_and_overview_follow_each_edit_instead_of_repeating_the_latest_body(self):
+        from veil.brain.brain_growth import overview_data
+        from veil.brain.brain_p4_api import _format_activities
+
+        saved = self.events.record('Blue lamp.', 'Blue')
+        mid = saved['memory_id']
+        for color in ('Red', 'White'):
+            self.assertTrue(self.native.panel_edit(mid, {'title': color, 'content': color + ' lamp.'})[0])
+        db = self.memory.brain_authority.db_path
+        day = datetime.now().astimezone().date().isoformat()
+        rows, _ = memory_changes(db, day, day)
+        for kind in ('added', 'event_created'):
+            self.assertEqual([r['content'].strip() for r in rows if r['kind'] == kind], ['Blue lamp.'])
+        changes = [r for r in rows if r['kind'] == 'updated']
+        self.assertEqual([(r['old_content'].strip(), r['content'].strip()) for r in changes],
+                         [('Red lamp.', 'White lamp.'), ('Blue lamp.', 'Red lamp.')])
+        activities = _format_activities(*overview_data(db)[1])
+        self.assertEqual([r['content'] for r in activities if r['kind'] in ('create', 'update')],
+                         ['White lamp.', 'Red lamp.', 'Blue lamp.'])
+
     def test_panel_title_and_full_story_edit_stay_authoritative_in_dream(self):
         self.events.settings['summary_chars'] = 120
         saved = self.events.record('The lantern first glowed.', 'Lantern')
@@ -708,7 +728,7 @@ class EventMemoryTests(EventFixture):
             with BrainRead(dbpath) as reader:
                 row = reader.event(eid)
                 self.assertEqual((row['title'], row['story']), ('A title from old data', full))
-                self.assertEqual(reader.recall_ownership([mid], narratives=True)[mid]['story'], full)
+                self.assertEqual(reader.recall_ownership([mid])[mid]['story'], full)
                 self.assertEqual(reader.experience_candidates([mid], events=True)[mid]['event_story'], full)
             self.assertEqual(self.events.detail(eid)['story'], full)
             self.assertEqual(read_dream_memories(dbpath, mid)[0]['event_story'], full)
@@ -939,9 +959,9 @@ class EventMemoryTests(EventFixture):
                                  'closed_reason': reason, 'story': 'obsolete narrative', 'story_source': 'final-import'})
             from veil.brain.storage.brain_read import BrainRead
             with BrainRead(self.memory.brain_authority.db_path) as reader:
-                recall = reader.recall_ownership([first['memory_id']], narratives=True)
+                recall = reader.recall_ownership([first['memory_id']])
             self.assertEqual(recall[first['memory_id']]['event_id'], first['event_id'])
-            self.assertNotIn('old-retired', recall[first['memory_id']]['reviewed'])
+            self.assertNotEqual('old-retired', recall[first['memory_id']]['reviewed'])
             self.assertEqual(self.events.event_for_memory(first['memory_id']), first['event_id'])
             from veil.brain.storage.brain_read import memory_story
             with BrainRead(self.memory.brain_authority.db_path) as reader:

@@ -15,7 +15,7 @@ from veil.brain.storage import brain_writer
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.primitives import (
     FAILURE_LEDGER, LOOKUP_TYPES, REVIEW_ARCHIVE_PREFIX, REVIEW_LEDGER,
-    legacy_failure_ref, parse_frontmatter, record_time, sha256_hex,
+    legacy_failure_ref, parse_frontmatter, record_time, review_slots, sha256_hex,
 )
 from veil.core.agent_types import UserError
 from veil.paths import atomic_write_bytes
@@ -401,20 +401,17 @@ def migrate_experience_reviews(store, role):
             if kind in ('deferred-update', 'update-pending-review'):
                 # Keep the draft only inside the review, so dismissing it actually removes it.
                 row = {k: v for k, v in row.items() if k not in ('text', 'draft', 'seen')}
-            if not row.get('source_key') and failures:
-                if row.get('kind') == 'recovery-state' and (f := failures.get(row.get('ref'))):
-                    row = {**row, 'source_key': f.get('source_key') or ''}
-                if row.get('kind') == 'manual-review' and any(
-                        isinstance(i, dict) and i.get('ref') in failures for i in row.get('items') or []):
-                    for i, item in enumerate(row['items']):
-                        if not isinstance(item, dict):
-                            continue
-                        f = failures.get(item.get('ref')) or {}
-                        key = item.get('ref') or f"{row.get('time') or ''}:{i}"
-                        rewritten.append({**row, 'items': [{**item, 'ref': key, 'entry_index': item.get('entry_index', i)}],
-                                          'source_key': f.get('source_key') or '',
-                                          'message_ids': f.get('message_ids') or row.get('message_ids') or []})
-                    continue
+            if failures and not row.get('source_key'):
+                if row.get('kind') == 'recovery-state' and (failure := failures.get(row.get('ref'))):
+                    row = {**row, 'source_key': failure.get('source_key') or ''}
+                elif row.get('kind') == 'manual-review':
+                    items = [it for _, it in review_slots(row) if isinstance(it, dict)]
+                    if any(it['ref'] in failures for it in items):
+                        for item in items:
+                            failure = failures.get(item['ref'], {})
+                            rewritten.append({**row, 'items': [item], 'source_key': failure.get('source_key') or '',
+                                              'message_ids': failure.get('message_ids') or row.get('message_ids') or []})
+                        continue
             rewritten.append(row)
         known = {i.get('ref') for r in rewritten if r.get('kind') == 'manual-review'
                  for i in r.get('items') or [] if isinstance(i, dict)}

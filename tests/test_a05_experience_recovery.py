@@ -18,6 +18,14 @@ class A05RecoveryTests(Fixture):
     def recovery_state(self, source, ref, status, **fields):
         self.store.append(self.feature.path, dict(kind='recovery-state', source_key=source, ref=ref, status=status, **fields))
 
+    def test_viewing_status_before_first_run_does_not_pin_old_chat(self):
+        self.due_english_conversation()
+        self.feature.status()
+        self.assertFalse(self.feature._events())
+        self.clock[0] = '2026-11-30T12:00:00+08:00'
+        self.assertEqual(self.feature.run_if_due(force=True), 'not_due')
+        self.assertEqual(self.requests, [])
+
     def test_missing_message_ids_are_recovered_from_verified_chat_source(self):
         self.add([row(DAY1, '10:00', 'user', 'We finished the small garden plan.', 'u0', edited_at=f'{DAY1}T10:45:00+08:00')])
         self.review('chat:12-u0', dict(ref='d0', kind='entry', title='Garden plan',
@@ -167,9 +175,11 @@ class A05RecoveryTests(Fixture):
         return draft
 
     def test_rejected_entry_survives_checkpoint_without_bypassing_quality_gate(self):
-        self.sensitive_batch()
+        draft = self.sensitive_batch()
         checkpoint = next(r for r in reversed(self.feature._events()) if r['kind'] == 'checkpoint')
         self.assertEqual(len(checkpoint['unfixed']), 1)
+        self.assertNotIn(draft, json.dumps(checkpoint))
+        self.assertNotIn(draft, json.dumps(self.feature.status()))
         self.assertIn('secret-like', self.feature.recovery_items()[0]['problem'])
         restarted = self.make()
         self.assertEqual(restarted.run_if_due(force=True), 'not_due')

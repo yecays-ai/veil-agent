@@ -1,12 +1,11 @@
 """Rotate comparable recall candidates without collapsing linked stages of an experience."""
 import re
 
-from veil.brain.recall.brain_retrieval import cosine, format_hit
+from veil.brain.recall.brain_retrieval import format_hit
 from veil.brain.storage.primitives import card_revision, created_key
 
 DEFAULTS = {
     'dedup': True,
-    'dedup_similarity': 0.88,
     'excerpt_chars': 0,
     'rotation_candidates': 8,
     'directory': True,
@@ -31,9 +30,6 @@ def settings(memory_cfg):
     for key in ('dedup', 'directory', 'association_enabled'):
         if type(raw.get(key)) is bool:
             result[key] = raw[key]
-    similarity = raw.get('dedup_similarity')
-    if type(similarity) in (int, float) and 0 <= similarity <= 1:
-        result['dedup_similarity'] = float(similarity)
     if result['excerpt_chars'] and result['excerpt_chars'] < 120:
         result['excerpt_chars'] = 120  # shorter than this cannot carry a recognisable opening
     return result
@@ -155,45 +151,30 @@ def select_blocks(normal, opening, cards, recall_cfg, *, rotation, judge, widen,
     candidates = list(dict.fromkeys(normal))
     if widen and not wake:
         candidates = rotate(candidates, cards, rotation)
-    threshold = recall_cfg['dedup_similarity']
-
-    def duplicate(key, kept):
-        if not recall_cfg['dedup']:
-            return False
-        card = cards[key]
-        for other in kept:
-            peer = cards[other]
-            if card.get('reviewed') and card['reviewed'].intersection(peer.get('reviewed', ())):
-                return True
-            if 'vector' in card and 'vector' in peer:
-                try:
-                    if cosine(card['vector'], peer['vector']) >= threshold:
-                        return True
-                except ValueError:
-                    continue
-        return False
-
-    kept, dropped = [], []
-    for key in candidates:
-        if duplicate(key, kept):
-            dropped.append({'id': key, 'reason': 'same_event'})
-        else:
-            kept.append(key)
-    vector_hits = set(kept).intersection(judge.get('vector', ()))
-    pinned_keys = {key for key in set(kept).union(opening)
+    vector_hits = set(candidates).intersection(judge.get('vector', ()))
+    pinned_keys = {key for key in set(candidates).union(opening)
                    if cards[key]['pinned'] or '核心准则' in (opening.get(key) or '')
                    or (key not in vector_hits and '核心准则' in (cards[key]['title'] or ''))}
-    if not wake and (judge.get('reason') == 'breaker_open' or judge['status'] == 'failed'):
-        dropped.extend({'id': k, 'reason': 'judge_unavailable'} for k in kept[3:] if k not in pinned_keys)
-        kept = kept[:3] + [k for k in kept[3:] if k in pinned_keys]
-    # Ordinary opening memories have already been offered to the chat judge.
     ordered = [k for k in opening if k in pinned_keys]
     if wake or judge['status'] not in ('chosen', 'empty'):
         ordered.extend(rotate([k for k in opening if k not in pinned_keys], cards, rotation))
-    opening_shown = []
-    for key in ordered:
-        if key not in kept and not duplicate(key, kept + opening_shown):
-            opening_shown.append(key)
+
+    # Reserve a reviewed story for its pinned representative, preserving the judge's order.
+    dropped, duplicates, seen = [], set(), set()
+    if recall_cfg['dedup']:
+        for key in sorted(dict.fromkeys(candidates + ordered), key=lambda k: k not in pinned_keys):
+            event = cards[key].get('reviewed')
+            if not event:
+                continue
+            if event in seen:
+                duplicates.add(key)
+                dropped.append({'id': key, 'reason': 'same_event'})
+            seen.add(event)
+    kept = [k for k in candidates if k not in duplicates]
+    if not wake and (judge.get('reason') == 'breaker_open' or judge['status'] == 'failed'):
+        dropped.extend({'id': k, 'reason': 'judge_unavailable'} for k in kept[3:] if k not in pinned_keys)
+        kept = kept[:3] + [k for k in kept[3:] if k in pinned_keys]
+    opening_shown = [k for k in ordered if k not in kept and k not in duplicates]
     limit = recall_cfg['excerpt_chars']
 
     def resolved(key):
@@ -217,7 +198,7 @@ def select_blocks(normal, opening, cards, recall_cfg, *, rotation, judge, widen,
             text, event_id = resolved(key)
             kind = search_kind if group == 'recall' else 'opening'
             pinned = key in pinned_keys
-            priority = 10 + index if group == 'recall' else (0 if pinned else 500 + index)
+            priority = 0 if pinned else (10 if group == 'recall' else 500) + index
             directory = [(mid, str(row['created'] or ''), str(row['title'] or row['name'] or ''))
                          for mid in cards[key].get('chain', ()) if (row := cards.get(mid))]
             blocks.append({'id': key, 'revision': card_revision(cards[key]), 'group': group, 'text': text, 'priority': priority,

@@ -43,6 +43,8 @@ class RecallLifecycle:
         self._blocks, self._include_opening = [], True
         self.recall_settings = recall_settings(cfg.memory)
         self.retrieval_settings = brain_retrieval.load_settings((cfg.memory or {}).get('retrieval'))
+        self.embedding_model = str((cfg.memory or {}).get('model') or '').strip()
+        self.recall_index = brain_retrieval.get_index(authority.db_path, self.retrieval_settings)
         self.association_path = f'{cfg.id}/recall-association.json'
         self.rotation_path = f'{cfg.id}/memory/_agent/recall-rotation.jsonl'
         try:
@@ -174,7 +176,7 @@ class RecallLifecycle:
 
         rows, meta = brain_retrieval.search_rows(
             self.brain_authority.db_path, query, limit=limit, embedder=embed, query_vector=vector,
-            model=str((self.cfg.memory or {}).get('model') or '').strip(), settings=self.retrieval_settings,
+            model=self.embedding_model, settings=self.retrieval_settings,
             date_from=date_from, date_to=date_to)
         return rows, {**meta, **fallback}
 
@@ -185,7 +187,7 @@ class RecallLifecycle:
         vector = None
         if judge:
             vector, debug['judge'] = judge.prepare(query, wake=wake)
-        candidate_k = int(ret_cfg.get('candidate_k', 8) or 8)
+        candidate_k = ret_cfg['candidate_k']
         asked = recall_cfg['rotation_candidates'] if widen else max(candidate_k, 3 + brain_retrieval.SEARCH_SPARE_HITS)
         normal = [r['id'] for r in self.search_candidates(query, asked, vector=vector)]
         if vector is None:
@@ -206,8 +208,7 @@ class RecallLifecycle:
                 excluded = set(normal).union(opening) | {
                     k for k, turn in self.rotation.last.items() if turn >= self.rotation.turn - 2}
             try:
-                index = brain_retrieval.get_index(self.brain_authority.db_path, ret_cfg)
-                sample = index.association_candidate(self.rng, excluded)
+                sample = self.recall_index.association_candidate(self.rng, excluded)
                 association += sample
                 debug['association']['sampled'] = sample
             except (OSError, sqlite3.Error, ValueError, ImportError) as exc:
@@ -255,7 +256,7 @@ class RecallLifecycle:
     def _recall_cards(self, reader, ids, normal):
         rows = reader.memories(ids)
         try:
-            for key, fields in reader.recall_ownership(rows, narratives=True).items():
+            for key, fields in reader.recall_ownership(rows).items():
                 rows[key].update(fields)
         except (sqlite3.Error, OSError, ValueError) as exc:
             self.retrieval_failure('event_ownership', exc)
@@ -294,12 +295,6 @@ class RecallLifecycle:
                         cards[key]['chain'] = chain
             except (sqlite3.Error, OSError, ValueError) as exc:
                 self.retrieval_failure('experience_directory', exc)
-        if config['dedup']:
-            try:
-                for key, vector in reader.all_vectors(normal).items():
-                    cards[key]['vector'] = vector
-            except (sqlite3.Error, ValueError) as exc:
-                self.retrieval_failure('recall_vectors', exc)
         return normal, cards
 
     def context(self, query, *, include_opening=True, recent=None, rotate=False, wake=False, defer=False):
@@ -324,7 +319,7 @@ class RecallLifecycle:
         try:
             with BrainRead(self.brain_authority.db_path) as reader:
                 normal, cards = self._select_cards(reader, query, recent, candidates, opening, recall_cfg, wake)
-        except (sqlite3.Error, OSError, ValueError) as exc:
+        except (sqlite3.Error, OSError, ValueError, RuntimeError) as exc:
             self.retrieval_failure('recall_visibility', exc)
             normal, cards = [], {}
             self.last_recall_debug.update(ombre=candidates[0], hidden=[{'id': k, 'reason': 'unavailable'} for k in candidates[0]])
@@ -542,7 +537,8 @@ class RecallLifecycle:
         raw = (self.cfg.memory or {}).get('recall_judge')
         self.judge = RecallJudge(cfg, model, settings if settings is not None else judge_settings(raw),
                                  store=self.store, budget=self.budget, embedder=self.embedder,
-                                 index=brain_retrieval.get_index(self.brain_authority.db_path, self.retrieval_settings))
+                                 embedding_model=self.embedding_model, vector_weight=self.retrieval_settings['weight_vector'],
+                                 index=self.recall_index)
         if warm:
             self.judge.warm()
         return self.judge

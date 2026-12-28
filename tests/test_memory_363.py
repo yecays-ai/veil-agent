@@ -59,6 +59,17 @@ class Fixture(unittest.TestCase):
 
 
 class NewSaveTests(Fixture):
+    def test_panel_can_correct_a_long_standalone_memory_without_losing_the_ending(self):
+        body = ('Blue lamp. ' * 145).strip()
+        key = self.saved('Lamp', body)
+        hub = SimpleNamespace(chat=SimpleNamespace(cfg=self.memory.cfg, store=self.store, memory=self.memory))
+        entry = library(hub, {'id': [key]})['items'][0]
+        corrected = body.replace('Blue', 'Gray', 1)
+        ok, message = self.native.panel_edit(key, {'content': corrected}, expected_sha256=entry['edit_revision'])
+        self.assertTrue(ok, message)
+        self.assertEqual(self.memory.content_for(key), corrected)
+        self.assertEqual(self.native.panel_versions(key)[0]['body'].strip(), body)
+
     def test_related_memories_do_not_block_a_new_explicit_save(self):
         key = self.saved('Lamp', 'she showed me the blue lamp on 11-02.')
         self.assertEqual(self.native.sidecar.get(key)['sources'][0]['via'], 'hold')

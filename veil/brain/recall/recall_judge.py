@@ -14,7 +14,7 @@ import time
 from openai import APITimeoutError
 
 from veil import prompts
-from veil.brain.recall.brain_retrieval import QueryEmbedder, RecallVector, load_settings as retrieval_settings
+from veil.brain.recall.brain_retrieval import QueryEmbedder, RecallVector
 from veil.brain.storage.primitives import load_json_dict
 from veil.core.agent_types import RequestNotSent, character_name, identity_text, user_name
 from veil.core.model_client import CONNECTION_WARM_TIMEOUT_SECONDS
@@ -112,12 +112,11 @@ def _not_sent_detail(exc):
 
 
 class RecallJudge:
-    def __init__(self, cfg, model, settings, *, store, budget, embedder, index=None):
+    def __init__(self, cfg, model, settings, *, store, budget, embedder, index=None, embedding_model='', vector_weight=0):
         self.cfg, self.model, self.settings = cfg, model, settings
         self.store, self.budget, self.embedder, self.index = store, budget, embedder, index
-        memory = getattr(cfg, 'memory', None) or {}
-        self.embedding_model = str(memory.get('model') or '').strip()
-        self.vector_on = retrieval_settings(memory.get('retrieval'))['weight_vector'] or settings.get('vector_candidates')
+        self.embedding_model = embedding_model
+        self.vector_on = vector_weight or settings.get('vector_candidates')
         self.switch_path, self.clock = f'{cfg.id}/recall-judge.json', time.monotonic
         self.failures, self.open_until, self.last = 0, 0.0, None
         self._lock = threading.Lock()

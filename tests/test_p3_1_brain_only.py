@@ -82,11 +82,11 @@ class BrainOnlyTests(BrainFixture):
     def test_metadata_trace_keeps_the_existing_vector(self):
         memory_id = self.memory.call('hold', {'content': 'metadata only body', 'title': 'Old'}).split('→')[1]
         with BrainRead(self.db) as reader:
-            before = reader.all_vectors().get(memory_id)
+            before = dict(reader.vector_rows([memory_id])).get(memory_id)
         self.memory.call('trace_mem', {'bucket_id': memory_id, 'title': 'New', 'importance': 7,
                                    'edit_reason': 'rename only'})
         with BrainRead(self.db) as reader:
-            after = reader.all_vectors().get(memory_id)
+            after = dict(reader.vector_rows([memory_id])).get(memory_id)
             row = reader.memory(memory_id)
         self.assertIsNotNone(before)
         self.assertEqual(before, after)

@@ -50,6 +50,20 @@ class EventSourceRecallTests(RecallMemoryFixture, unittest.TestCase):
         return list(memory.last_context_refs), rows[-1]['content']
 
     # ---- a fragment owned by exactly one event ----
+    def test_pinned_owner_wins_even_when_only_its_fragment_matches_search(self):
+        memory = self.memory(rows={**ROWS, 'V1': {**ROWS['V1'], 'pinned': True}})
+        sent = memory.context('fragment alpha beta', include_opening=True)
+        self.assertIn('V1', memory.last_context_refs)
+        self.assertNotIn('frag', memory.last_context_refs)
+        self.assertEqual(str(sent).count('V1STORYMARK'), 1)
+
+    def test_shared_source_cannot_collapse_two_distinct_reviewed_events(self):
+        memory = self.shared()
+        refs, text = self.recalled(memory, 'fragment alpha beta kiln glaze')
+        self.assertCountEqual(refs, ['frag', 'V1', 'V2'])
+        for marker in ('FRAGMARK', 'V1STORYMARK', 'V2STORYMARK'):
+            self.assertEqual(text.count(marker), 1)
+
     def test_a_unique_source_is_not_injected_next_to_its_event(self):
         memory = self.memory()
         refs, text = self.recalled(memory, 'kiln glaze spanish examination')

@@ -271,6 +271,19 @@ FAILURE_LEDGER = 'experience-memory-failures.jsonl'
 REVIEW_ARCHIVE_PREFIX = 'experience-reviews-'
 
 
+def review_slots(row):
+    for index, item in enumerate(row.get('items') or ()):
+        if not isinstance(item, dict):
+            yield index, item
+            continue
+        kind = item.get('kind') or ('update' if row.get('memory_id') else 'entry')
+        ref = item.get('ref') or f"{row.get('time') or ''}:{index}"
+        item = dict(item, ref=str(ref))
+        if kind == 'entry':
+            item.setdefault('entry_index', index)
+        yield index, item
+
+
 def legacy_failure_ref(row):
     """Exact identifier used by older experience-recovery receipts."""
     draft = hashlib.sha1(str(row.get('draft') or '').encode()).hexdigest()

@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime
 
 from veil.brain.storage import brain_events, brain_read, brain_writer
+from veil.brain.storage.brain_authority import ProjectionConflict
 from veil.brain.storage.primitives import (
     CLOSED_EMPTIED,
     CLOSED_FINISHED,
@@ -174,6 +175,34 @@ def validate_attach(source, target, stages, snapshots, projection):
         if projection(row.get('story')).split() != seen['body'].split():
             return 'needs_full_revision'
     return None
+
+
+def recover_stage_owner(db, draft):
+    """Follow historical same-card merges without reviving a retired story."""
+    seed = draft['event_row']
+    mid, eid = seed.get('memory_id'), draft['event_id']
+    seen = set()
+    while True:
+        current, stages = brain_events.event_snapshot(db, eid)
+        if not current or current.get('status') != 'merged':
+            break
+        seen.add(eid)
+        eid = current.get('merged_from')
+        if not eid or eid in seen or not mid or current.get('memory_id') != mid:
+            raise ProjectionConflict('stage owner retired')
+    if seen and (not current or current.get('memory_id') != mid):
+        raise ProjectionConflict('stage owner missing or moved')
+    if is_retired(current) and not (
+        current.get('closed_reason') == CLOSED_EMPTIED and not stages and mid and current.get('memory_id') == mid
+    ):
+        raise ProjectionConflict('stage owner retired')
+    event = current or seed
+    event = reopened(event) if current and current.get('status') == 'closed' else dict(event)
+    if not event.get('memory_id') and not mid:
+        rows = brain_events.read_ledger(db, 'event-projection', stage_ids=(draft['stage_id'],))
+        mid = next((r['memory_id'] for r in reversed(rows) if r.get('memory_id')), None)
+    event['memory_id'] = event.get('memory_id') or mid
+    return event, current, stages
 
 
 def repair_duplicate_events(db):

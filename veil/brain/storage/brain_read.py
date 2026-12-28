@@ -409,9 +409,6 @@ class BrainRead:
                 except TypeError as exc:
                     raise ValueError('invalid embedded vector') from exc
 
-    def all_vectors(self, ids=None):
-        return {k: v.tolist() for k, v in self.vector_rows(ids)}
-
     def embedding_model(self):
         try:
             row = self.connection.execute("SELECT value FROM meta WHERE key='embedding_model'").fetchone()
@@ -419,7 +416,7 @@ class BrainRead:
             return ''
         return str((row[0] if row else '') or '').strip()
 
-    def recall_ownership(self, ids, *, narratives=False):
+    def recall_ownership(self, ids):
         reason_sql = "json_extract(e.payload_json,'$.closed_reason')"
         if not ids:
             return {}
@@ -432,11 +429,11 @@ class BrainRead:
                 WHERE json_type(e.payload_json,'$.source_memory_ids')='array' AND s.type='text' AND s.value IN wanted)
             SELECT c.key, e.event_id, e.memory_id IS c.key AS is_primary, e.status IS 'closed' AS ended,
                    e.story_source='final-import' AND NULLIF(e.story,'') IS NOT NULL AS reviewed,
-                   CASE WHEN ? AND (e.memory_id=c.key OR e.story_source='final-import') THEN e.story END AS narrative
+                   CASE WHEN e.memory_id=c.key OR e.story_source='final-import' THEN e.story END AS narrative
             FROM claims c JOIN events e ON e.event_id=c.event_id LEFT JOIN memories m ON m.id=e.memory_id
             WHERE {current_event_sql('e.status', reason_sql)} AND (nullif(e.memory_id,'') IS NULL OR ({ACTIVE_MEMORY_SQL}))
             ORDER BY is_primary DESC, julianday(e.last_at) DESC, e.event_id
-        """, (json.dumps(sorted(ids)), narratives))
+        """, (json.dumps(sorted(ids)),))
         claims = {}
         for row in rows:
             claims.setdefault(row['key'], []).append(row)
@@ -448,7 +445,7 @@ class BrainRead:
             result[key] = {'event_id': first['event_id'] if unique else '', 'primary': primary,
                            'story': first['narrative'] if unique else None,
                            'cold': bool(first['ended']) if primary else all(r['ended'] for r in group),
-                           'reviewed': {r['event_id'] for r in group if r['reviewed']}}
+                           'reviewed': first['event_id'] if unique and first['reviewed'] else ''}
         return result
 
     def related_memory_refs(self, key):
@@ -619,9 +616,24 @@ def query_library(db_path, *, exact_id='', q='', status='active', kind='all',
                     offset=0 if exact_id else offset, limit=1 if exact_id else limit, source='brain.db')
 
 
-def version_columns(conn):
+def version_snapshots(conn, *, since=None, ids=None, limit=None):
+    """Pre-edit snapshots, newest first. Sequence breaks ties within one second."""
     cols = {row[1] for row in conn.execute('PRAGMA table_info(versions)')}
-    return ('version_id' if 'version_id' in cols else 'seq', 'content' if 'content' in cols else 'old_content')
+    key = 'version_id' if 'version_id' in cols else 'seq'
+    text = 'content' if 'content' in cols else 'old_content'
+    fields = 'fields_json' if 'fields_json' in cols else 'NULL'
+    if ids is None:
+        where, args = 'substr(time,1,10)>=?', (since,)
+    else:
+        where = ('rowid IN (SELECT v.rowid FROM json_each(?) m JOIN versions v ON v.rowid IN '
+                 '(SELECT rowid FROM versions WHERE memory_id=m.value ORDER BY rowid DESC LIMIT ?))')
+        args = (json.dumps(ids), limit)
+    for row in conn.execute(f"""SELECT {key} AS version_id,memory_id,time,operation_reason,{text} AS raw,{fields} AS tags
+                               FROM versions WHERE {where} ORDER BY rowid DESC""", args):
+        meta, body = parse_frontmatter(row['raw'] or '')
+        event = next((k[6:] for k in _json(row['tags'], []) if k.startswith('event:')), '')
+        yield {'id': row['version_id'], 'memory_id': row['memory_id'], 'time': row['time'],
+               'reason': row['operation_reason'], 'title': meta.get('title') or meta.get('name'), 'body': body, 'event_id': event}
 
 
 def query_recent_activity(conn, tables, *, journal_limit=12, event_limit=6):
@@ -631,12 +643,8 @@ def query_recent_activity(conn, tables, *, journal_limit=12, event_limit=6):
                   if ids and 'memories' in tables else {})
     ver_history = {}
     if ids and 'versions' in tables:
-        _, col = version_columns(conn)
-        for mid, text in conn.execute(
-                f'SELECT v.memory_id,v.{col} FROM json_each(?) m JOIN versions v ON v.rowid IN ('
-                'SELECT rowid FROM versions WHERE memory_id=m.value ORDER BY time DESC,rowid DESC LIMIT 2) '
-                'ORDER BY v.time DESC,v.rowid DESC', (json.dumps(ids),)):
-            ver_history.setdefault(mid, []).append((text or '').strip())
+        for version in version_snapshots(conn, ids=ids, limit=journal_limit + 1):
+            ver_history.setdefault(version['memory_id'], []).append(version)
     event_ledger = ([dict(r) for r in conn.execute(
         "SELECT at, kind, event_id, payload_json FROM event_ledger WHERE kind IN ('event-op','event-dream-report','event-update') ORDER BY id DESC LIMIT ?",
         (int(event_limit),))] if 'event_ledger' in tables else [])
