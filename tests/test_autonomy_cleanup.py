@@ -1,4 +1,5 @@
 """Ticket 133: wake count, quiet hours, honest approvals, own-work rewrite/trash, wake input window."""
+from tests.chat_fixture import write_character
 from veil.chat import tool_schemas as chat_tools
 import tempfile
 import unittest
@@ -6,7 +7,6 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from tests.test_wake_control import write_wake_character
 
 from veil.core.agent_types import NOT_ASKED_TEXT, not_asked, TooLong
 from veil.autonomy.autonomy import AutonomyController
@@ -30,7 +30,7 @@ class WakeCountAndQuietHoursTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        self.cfg = write_wake_character(self.root, character='user_name = "Lan"', config=CONFIG)
+        self.cfg = write_character(self.root, character='user_name = "Lan"', config=CONFIG)
         self.store = Store(self.root / 'data')
         self.model = Mock(return_value=('Decision: rest\nReason: nothing\nFocus: none\nNext step: none', 100, 30, 0))
         self.budget = Budget(self.store, autonomy_daily=self.cfg.autonomy['daily_budget_cny'])
@@ -121,7 +121,7 @@ class HonestApprovalTests(unittest.TestCase):
     def test_outside_lab_write_during_autonomy_says_lan_was_not_asked(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            cfg = write_wake_character(root, character='user_name = "Lan"', config='''[tools]
+            cfg = write_character(root, character='user_name = "Lan"', config='''[tools]
 enabled = true
 persistent_append_file = "growth-journal.md"
 ''')

@@ -3,7 +3,7 @@ import {Segmented} from './Segmented';
 import React, { useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, Search, X } from 'lucide-react';
 import {
-  shiftMonth, periodMatches, currentMonthKey,
+  shiftMonth, periodFilter, currentMonthKey,
   formatCurrency,
   getCategoryMeta, groupRecords, totals,
 } from '../ledger/ledger';
@@ -57,8 +57,9 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
   };
   const filteredList = useMemo(() => {
     const q = query.trim().toLowerCase();
+    const matchesPeriod = periodFilter(period);
     return transactions.filter((tx) => {
-      if (!periodMatches(tx, period)) return false;
+      if (!matchesPeriod(tx)) return false;
       if (filter.member !== 'all' && tx.memberId !== filter.member) return false;
       if (filter.type !== 'all' && tx.type !== filter.type) return false;
       if (filter.category !== 'all' && tx.category !== filter.category) return false;

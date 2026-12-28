@@ -296,15 +296,16 @@ function RecallDetails({ turn, setError }: { turn: Turn; setError: (message: str
 export function MemoryEngineView({
   mode,
   onOpenVault,
-  initialTab = "overview",
+  tab,
+  setTab,
   reviewAllowed = true,
 }: {
-  initialTab?: EngineTab;
+  tab: EngineTab;
+  setTab: (tab: EngineTab) => void;
   reviewAllowed?: boolean;
   mode: "desktop" | "mobile";
   onOpenVault?: () => void;
 }) {
-  const [tab, setTab] = useState<EngineTab>(initialTab);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [health, setHealth] = useState<Health | null>(null);
   const dream = overview?.consolidation;

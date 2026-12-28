@@ -1,3 +1,4 @@
+from tests.chat_fixture import write_character
 from veil.chat import delivery as chat_delivery
 from veil.chat import tool_dispatch as chat_dispatch
 from veil.chat import interactions as chat_interactions
@@ -18,7 +19,6 @@ from veil.core.veil_agent import (
     Budget,
     Chat,
     Store,
-    load_character,
 )
 from veil.server.web_agent import Hub
 
@@ -35,27 +35,15 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        (self.root / 'characters' / 'test').mkdir(parents=True)
-        (self.root / 'persona').mkdir()
-        (self.root / 'persona' / 'test.md').write_text('test persona', encoding='utf-8')
-        (self.root / 'characters' / 'test' / 'character.toml').write_text('''name = "Peter"
-provider = "fake"
-persona = "persona/test.md"
-max_output_tokens = 200
-[providers.fake]
-model = "fake"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 12000
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-[tools]
-enabled = true
-max_steps = 4
-max_result_bytes = 500
-''', encoding='utf-8')
-        self.cfg = load_character(self.root, 'test')
+        self.cfg = write_character(
+            self.root,
+            name='Peter',
+            persona='test persona',
+            model='fake',
+            input_tokens=12000,
+            output_tokens=200,
+            config='[tools]\nenabled = true\nmax_steps = 4\nmax_result_bytes = 500',
+        )
         self.store = Store(self.root / 'data')
         self.budget = Budget(self.store)
 

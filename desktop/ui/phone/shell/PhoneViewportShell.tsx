@@ -3,11 +3,15 @@ import type { CSSProperties, ReactNode } from "react";
 import { legacyThemeColors } from "../model/presets";
 import type { LayoutPresetId, ThemeId } from "../model/types";
 
-interface PhoneViewportShellProps {
+export interface PhoneWallpaper {
   wallpaperUrl: string | null;
   wallpaperBlur: number;
   wallpaperScrim: number;
   wallpaperFit?: "cover" | "contain";
+}
+
+interface PhoneViewportShellProps {
+  wallpaper: PhoneWallpaper;
   legacyDecoration?: Record<string, unknown>;
   children: ReactNode;
 }
@@ -42,13 +46,7 @@ export function PhoneWallpaperBackdrop({
   wallpaperScrim,
   wallpaperFit = "cover",
   inset = "-24px",
-}: {
-  wallpaperUrl: string | null;
-  wallpaperBlur: number;
-  wallpaperScrim: number;
-  wallpaperFit?: "cover" | "contain";
-  inset?: string;
-}) {
+}: PhoneWallpaper & { inset?: string }) {
   if (!wallpaperUrl) return null;
   return (
     <>
@@ -66,11 +64,11 @@ export function PhoneWallpaperBackdrop({
   );
 }
 
-export function PhoneViewportShell({ wallpaperUrl, wallpaperBlur, wallpaperScrim, wallpaperFit, legacyDecoration, children }: PhoneViewportShellProps) {
+export function PhoneViewportShell({ wallpaper, legacyDecoration, children }: PhoneViewportShellProps) {
   return (
     <div className="stage-root">
-      <div className="phone-screen" style={legacyThemeColors(legacyDecoration) as CSSProperties} data-phone-screen data-has-wallpaper={wallpaperUrl ? "true" : undefined}>
-        <PhoneWallpaperBackdrop wallpaperUrl={wallpaperUrl} wallpaperBlur={wallpaperBlur} wallpaperScrim={wallpaperScrim} wallpaperFit={wallpaperFit} />
+      <div className="phone-screen" style={legacyThemeColors(legacyDecoration) as CSSProperties} data-phone-screen data-has-wallpaper={wallpaper.wallpaperUrl ? "true" : undefined}>
+        <PhoneWallpaperBackdrop {...wallpaper} />
         {children}
       </div>
     </div>

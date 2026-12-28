@@ -36,9 +36,9 @@ def _ledger_route(row):
 def today_model_costs(run, stamp, *, by_route=False):
     totals = {}
     for k, row in run.reserves.items():
-        if row['period'][:10] != stamp[:10]:
-            continue
         settled = run.settles.get(k)
+        if settled is not None and row['period'][:10] != stamp[:10]:
+            continue
         if row.get('accounting') == 'bubble-translation' or (settled is None and not by_route):
             continue
         if ((settled or {}).get('accounting') or row.get('accounting')) in NOT_SENT_ACCOUNTINGS:

@@ -4,8 +4,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.chat_fixture import write_character
 from veil.core.agent_types import UserError
-from veil.core.veil_agent import Budget, Chat, Store, load_character
+from veil.core.veil_agent import Budget, Chat, Store
 from veil import prompts
 from veil.persona.voice_style import MAX_CHARS, VoiceStyle, clean, sample_count, voice_path
 
@@ -53,30 +54,13 @@ class ChatTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
-        (root / 'characters' / 'test').mkdir(parents=True)
-        (root / 'persona').mkdir()
-        (root / 'persona' / 'test.md').write_text('Fictional test persona', encoding='utf-8')
-        (root / 'characters' / 'test' / 'character.toml').write_text('''name = "Test"
-user_name = "Mira"
-provider = "fake"
-persona = "persona/test.md"
-max_output_tokens = 50
-[providers.fake]
-model = "fake-model"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-''', encoding='utf-8')
         self.root = root
         self.seen = []
 
         def model(messages, **kwargs):
             self.seen.append([dict(item) for item in messages])
             return 'ok', 10, 2, 0
-        cfg = load_character(root, 'test')
+        cfg = write_character(root, character='user_name = "Mira"')
         store = Store(root / 'data')
         self.chat = Chat(cfg, store, Budget(store), model, output=lambda *_: None)
 

@@ -1,17 +1,10 @@
-"""Ticket 121: the role's background library, injected a few paragraphs at a time.
-
-Port of 小手机 (yecays-ai/veil) lib/chat/character-background.ts and the text matcher in
-lib/memory/context.ts. The file is local (persona/<role>.background.md, not in the repo), split
-on blank lines and re-read on every request. A paragraph may carry a `关键词：` / `Keywords:` line
-(never sent) and a leading `[常驻]` marker (sent every request). Other paragraphs are sent only
-when the current input or the last two rounds point at them. Deterministic, local, no model call.
-"""
-import os
+"""Select local background paragraphs from the current input and recent conversation."""
 import re
 import unicodedata
 from pathlib import Path
 
 from veil import prompts
+from veil.paths import atomic_write_bytes
 
 LIMITS = {'items': 3, 'characters': 1500, 'chunk': 700, 'chunks_per_paragraph': 2,
           'keywords': 30, 'keyword_characters': 40}
@@ -299,12 +292,7 @@ def append_context_log(store, character_id, row, keep=CONTEXT_LOG_KEEP):
         lines = path.read_bytes().splitlines(keepends=True)
         if len(lines) <= keep + keep // 5:
             return
-        temporary = path.with_suffix('.tmp')
-        data = b''.join(lines[-keep:])
-        with temporary.open('wb', buffering=0) as handle:
-            handle.write(data)
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        atomic_write_bytes(path, b''.join(lines[-keep:]), mode=None, sync_parent=False)
 
 
 def request_kind(chat, autonomy):

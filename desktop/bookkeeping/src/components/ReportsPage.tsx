@@ -5,7 +5,7 @@ import { Calendar, ChevronLeft, ChevronRight, X } from 'lucide-react';
 import {BottomSheet, sheetPanelClass} from './BottomSheet';
 import {SpendingBars} from './CoupleSpendingChart';
 import {
-  currentMonthKey, shiftMonth, periodMatches, totals,
+  currentMonthKey, shiftMonth, periodFilter,
   formatCurrency,
   getCategoryMeta, categoryTotals,
 } from '../ledger/ledger';
@@ -136,7 +136,7 @@ function PeriodPicker({period, onSelect, onClose}: {
 }
 
 function CategoryBreakdown({slices, reportType, onDrill}: {
-  slices: ReturnType<typeof categoryTotals>;
+  slices: ReturnType<typeof categoryTotals>['slices'];
   reportType: 'expense' | 'income';
   onDrill: (id: TransactionCategory) => void;
 }) {
@@ -255,7 +255,8 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   };
 
   const {totalAmount, txCount, lanTotal, peterTotal, sharedTotal, slices, barBuckets, topItems} = useMemo(() => {
-    const list = transactions.filter(tx => tx.type === reportType && periodMatches(tx, drillKey));
+    const matchesPeriod = periodFilter(drillKey);
+    const list = transactions.filter(tx => tx.type === reportType && matchesPeriod(tx));
     const bucketMap = new Map<string, ChartPoint>();
 
     for (const tx of list) {
@@ -266,19 +267,14 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         id: key,
         shortLabel: monthly ? `${Number(tx.dateKey.slice(8))}日` : `${month}月`,
         fullLabel: monthly ? tx.dateGroupLabel : `${selectedYear}年${month}月`,
-        lanAmount: 0, peterAmount: 0,
+        cents: {lan: 0, peter: 0},
       };
-      b[tx.memberId === 'lan' ? 'lanAmount' : 'peterAmount'] += tx.amount;
+      b.cents[tx.memberId] += tx.original.amount_cents;
       bucketMap.set(key, b);
     }
 
     return {
-      totalAmount: totals(list)[reportType],
-      txCount: list.length,
-      lanTotal: totals(list.filter(tx => tx.memberId === 'lan'))[reportType],
-      peterTotal: totals(list.filter(tx => tx.memberId === 'peter'))[reportType],
-      sharedTotal: totals(list.filter(tx => tx.isShared))[reportType],
-      slices: categoryTotals(categories, list),
+      ...categoryTotals(categories, list),
       barBuckets: Array.from(bucketMap.values()).sort((a, b) => a.id.localeCompare(b.id)),
       topItems: list.sort((a, b) => b.amount - a.amount).slice(0, 3),
     };

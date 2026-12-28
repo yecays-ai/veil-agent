@@ -1,10 +1,4 @@
-"""Tickets 400-402: the instructions page for one role, and saving an edit.
-
-Two kinds of rows: registered text entries (prompts/registry.py) and tool descriptions, which are
-managed as a class by prompts/tools.py so a new tool appears without registration. Persona,
-background, talking samples and his notes are deliberately absent: each has its own page, and two
-editable copies of the same text is how versions get confused.
-"""
+"""Read and edit registered instructions and live tool descriptions."""
 from datetime import datetime
 
 from veil.core.agent_types import UserError

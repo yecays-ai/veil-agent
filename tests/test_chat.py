@@ -1,3 +1,4 @@
+from tests.chat_fixture import _model_script, _text_message, _tool_message, write_character
 from tests.file_tool_fixture import file_tool_options
 from veil.chat.delivery import BackgroundContext
 from veil.chat import delivery as chat_delivery
@@ -15,7 +16,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tests.test_free_reply import _model_script, _text_message, _tool_message
 from tests.timeline_support import without_time
 from veil.chat.request_context import message_field, model_tool_result, copy_reasoning, reasoning_field_for
 from veil.core.veil_agent import (
@@ -173,25 +173,7 @@ class ChatTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        (self.root / 'characters' / 'test').mkdir(parents=True)
-        (self.root / 'persona').mkdir()
-        (self.root / 'persona' / 'test.md').write_text('Fictional test persona', encoding='utf-8')
-        (self.root / 'characters' / 'test' / 'character.toml').write_text('''name = "Test"
-user_name = "Lan"
-provider = "fake"
-persona = "persona/test.md"
-history_rounds = 20
-max_output_tokens = 50
-[providers.fake]
-model = "fake-model"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-''', encoding='utf-8')
-        self.cfg = load_character(self.root, 'test')
+        self.cfg = write_character(self.root, character='user_name = "Lan"\nhistory_rounds = 20')
         self.store = Store(self.root / 'data')
         self.budget = Budget(self.store)
         self.model = Mock(return_value=('A fictional reply', 100, 20, 10))
@@ -1221,7 +1203,7 @@ output_cny_per_million = "8"
                 context = TurnContext('', role='peter', cfg=SimpleNamespace(provider={'max_input_tokens': 700}),
                                       memory=None, history=[], observed_ratio=1.0, opening_turn=False, autonomy=False, memory_query=None)
                 context.messages = [message]
-                context.bind_tool_loop(degrade_photo=Mock(), log_tool=Mock())
+                context.bind_tool_loop(log_tool=Mock())
                 context.request_size = lambda _tools: len(context.messages[0]['content'])
                 self.assertTrue(context.fit_old_tool_results([]))
                 clipped = context.messages[0]['content']
@@ -1352,7 +1334,7 @@ output_cny_per_million = "8"
                 reopened.send('continue with text')
 
     def test_photo_file_limit_checked_before_read_and_read_is_bounded(self):
-        from veil.core.veil_agent import MAX_PHOTO_BYTES
+        from veil.chat.message_media import MAX_PHOTO_BYTES
         folder = self.store.root / self.cfg.id / 'media'
         folder.mkdir(parents=True)
         image = folder / 'fictional.png'
@@ -1362,7 +1344,7 @@ output_cny_per_million = "8"
         with patch.object(Path, 'open') as opened:
             opened.return_value.__enter__.return_value.read = Mock()
             with self.assertRaises(UserError):
-                self.chat._photo_content('caption', media)
+                self.chat.message_media.content('caption', media)
             opened.return_value.__enter__.return_value.read.assert_not_called()
         self.store.append(self.chat.path, {'role': 'user', 'content': 'caption', 'media': media})
         reopened = Chat(self.cfg, self.store, self.budget, self.model)
@@ -1372,10 +1354,10 @@ output_cny_per_million = "8"
         # Simulate a file growing between stat and read.
         with patch.object(Path, 'stat', return_value=SimpleNamespace(st_size=1)):
             with self.assertRaises(UserError):
-                self.chat._photo_content('caption', media)
-        with patch('veil.core.veil_agent.MAX_PHOTO_BYTES', 8):
+                self.chat.message_media.content('caption', media)
+        with patch('veil.chat.message_media.MAX_PHOTO_BYTES', 8):
             image.write_bytes(b'12345678')
-            self.assertIsInstance(self.chat._photo_content('caption', media), list)
+            self.assertIsInstance(self.chat.message_media.content('caption', media), list)
 
     def test_one_expression_keeps_every_photo_and_line_in_order(self):
         # P2-1: three photos and the line she writes after them are one user message with ordered parts.

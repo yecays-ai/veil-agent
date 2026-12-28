@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 import test_web as web
 from test_mobile_lan import serve
+from tests.chat_fixture import _text_message, _tool_message
 from veil.server.mobile_gateway import create_server
 
 
@@ -209,7 +210,6 @@ class ChatSendUITests(unittest.TestCase):
             expect(phone.get_by_text('我主动分享的图片', exact=False)).to_have_count(0)
 
     def test_live_answer_and_quote_follow_edit_and_deletion(self):
-        from tests.test_free_reply import _text_message, _tool_message
         fixture, token, request = self.paired_chat(tools={'enabled': True, 'max_steps': 4})
         chat = fixture.hub.chat
         chat.cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 12000}}})
@@ -266,7 +266,6 @@ class ChatSendUITests(unittest.TestCase):
             expect(page.locator('.veil-quote-block').filter(has_text='原消息不可用')).to_have_count(2)
 
     def test_live_search_when_desktop_message_is_committed(self):
-        from tests.test_free_reply import _text_message
         fixture, token, request = self.paired_chat()
         chat = fixture.hub.chat
         fixture._attach_chat(chat)
@@ -540,8 +539,10 @@ class ChatSendUITests(unittest.TestCase):
             main.get_by_role('button', name='回到本月').click()
             expect(main.get_by_text('2026年12月', exact=True)).to_be_visible()
             desktop.clock.set_fixed_time('2027-01-15T12:00:00+08:00')
-            dfr.locator('body').evaluate("el => el.ownerDocument.defaultView.dispatchEvent(new Event('focus'))")
-            expect(main.get_by_text('2027年1月', exact=True)).to_be_visible()
+            expect(main.get_by_text('2027年1月', exact=True)).to_be_visible(timeout=10000)
+            summary = dfr.get_by_role('region', name='双人周期收支汇总')
+            expect(summary).to_contain_text('01-15')
+            expect(summary).to_contain_text('2027年')
             expect(main.get_by_text('Meal 2026', exact=True)).to_have_count(0)
             main.get_by_role('button', name='上一个月').click()
             dfr.locator('body').evaluate("el => el.ownerDocument.defaultView.dispatchEvent(new Event('focus'))")
@@ -723,7 +724,10 @@ class ChatSendUITests(unittest.TestCase):
             cells = [page.locator(f'button[title*="{count} 条消息"]') for count in counts.values()]
             for cell in cells:
                 expect(cell).to_be_visible()
-            colors = [cell.evaluate("el => getComputedStyle(el).backgroundColor") for cell in cells]
+            colors = [cell.evaluate('''async el => {
+                await Promise.all(el.getAnimations().map(animation => animation.finished))
+                return getComputedStyle(el).backgroundColor
+            }''') for cell in cells]
             self.assertEqual(len(set(colors)), 4, colors)
 
         with patch('veil.server.chat_timeline.archive_together', return_value=(200, together)), chat_browser(fixture, token) as (browser, port, expect):
@@ -1072,8 +1076,12 @@ class ChatSendUITests(unittest.TestCase):
         with chat_browser(fixture, token) as (browser, port, expect):
             page = browser.new_page(viewport={'width':430, 'height':932}, has_touch=True, is_mobile=True)
             url = f'http://127.0.0.1:{port}/mobile/?t={token}&view=chat'
+            page.add_init_script('''if (!localStorage.getItem("veil.desktop.appearance"))
+                localStorage.setItem("veil.desktop.appearance", JSON.stringify({wallpaperOpacity: 1, bubbleOpacity: 0.55}))''')
             page.goto(url)
             page.get_by_role('button', name='聊天设置').click()
+            expect(page.get_by_role('slider', name='背景显示浓度')).to_have_value('100')
+            expect(page.get_by_role('slider', name='消息气泡不透明度')).to_have_value('55')
             css = page.locator('section').filter(has=page.get_by_role('heading', name='聊天专属 CSS'))
             expect(css.locator('textarea')).to_be_visible()
             css.locator('textarea').fill(':root { --fixture-chat-marker: passed; }')

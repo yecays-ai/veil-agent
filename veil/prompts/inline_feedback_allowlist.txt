@@ -1,12 +1,9 @@
-# Ticket 402/404: runtime feedback, tool-parameter text and user-facing errors still inline.
-# NOT preset prompts: these are short program messages. New prompt prose belongs in
-# veil/prompts/defaults (call prompts.text) or in a tool description (managed by prompts/tools.py).
+# Reviewed runtime feedback. Put prompt prose in veil/prompts/defaults.
 # Format: <sha1-12> <reason:...> <file>:<line> <preview>
 4127627e9424 feedback:runtime veil/brain/memory_agent.py:604 unavailable content was not treated as memory. See memory/_agent/diagnostics.jso
 1fdb5f8687a8 feedback:runtime veil/brain/memory_native.py:140 This tool is not authorized for the current role. Choose an available tool; perm
 819880ff86d9 feedback:runtime veil/brain/memory_native.py:288 This delete operation or argument combination is not available. Use the supporte
 a6282cef9663 feedback:runtime veil/brain/memory_native.py:306 {user_name} locked this memory on the memory page, so you cannot change or delet
-1aebbf8d771d feedback:runtime veil/brain/memory_native.py:253  memories are already pinned. Unpin one first (trace_mem pinned=0 with importanc
 5769618de057 feedback:runtime veil/brain/memory_native.py:629  on the memory page, so you cannot change, merge or archive it. Save what is new
 6b2eac58245e feedback:runtime veil/brain/memory_native.py:683 merge_ids must be a list of distinct IDs of memories you were shown. Search agai
 202bb1b1c2d4 feedback:runtime veil/brain/memory_native.py:507 Every merge_id must be a memory you were shown (automatic recall or recall in th

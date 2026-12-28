@@ -48,7 +48,7 @@ async function setup(overrides = {}, confirm = () => false) {
           : { items: [memory("A"), memory("B")], filtered: 2 };
       throw Error("unexpected " + path);
     },
-    { mode: "desktop" },
+    { mode: "desktop", tab: "memories" },
     { window: { confirm } },
   );
   await f.settle();
@@ -160,7 +160,7 @@ test("lock writes serialize without losing newer B selection", async()=>{
 });
 test("health schedule serializes save and scan, protects draft, renders returned settings",async()=>{
   const pending=deferred(),requests=[];
-  const f=fixture("MemoryEngineView",async(p,b)=>{requests.push([p,b]);if(p==="/api/brain/health/settings")return pending.promise;if(p.includes("/api/brain/health"))return {settings:{enabled:true,schedule:"daily_night"},report:{checks:[]}};throw Error(p);},{mode:"desktop",initialTab:"health"});await f.settle();
+  const f=fixture("MemoryEngineView",async(p,b)=>{requests.push([p,b]);if(p==="/api/brain/health/settings")return pending.promise;if(p.includes("/api/brain/health"))return {settings:{enabled:true,schedule:"daily_night"},report:{checks:[]}};throw Error(p);},{mode:"desktop",tab:"health"});await f.settle();
   await change(f,"检查频率","every_6h");await f.act(f.button("保存"));assert.equal(requests.at(-1)[0],"/api/brain/health/settings");assert.equal(requests.at(-1)[1].schedule,"every_6h");assert.equal(input(f,"检查频率").props.value,"every_6h");assert.equal(input(f,"检查频率").props.disabled,true);
   assert.equal(f.button("立即检查").props.disabled,true);assert.equal(f.button("检查日期范围").props.disabled,true);assert.equal(f.button("运行与健康").props.disabled,true);assert.ok(!f.all().some(n=>n.type==="button"&&f.text(n).trim()==="重试"&&!n.props.disabled));const n=requests.length;await f.act(f.button("立即检查"));await f.act(f.button("检查日期范围"));await f.act(f.button("运行与健康"));assert.equal(requests.length,n);assert.equal(input(f,"检查频率").props.value,"every_6h");
   pending.resolve({settings:{enabled:true,schedule:"daily_night"}});await f.settle();assert.equal(input(f,"检查频率").props.value,"daily_night");assert.equal(input(f,"检查频率").props.disabled,false);assert.equal(f.button("立即检查").props.disabled,false);
@@ -177,7 +177,7 @@ test("overview refresh preserves displayed result until new response arrives", a
           ? pending.promise
           : { counts: { active: 53, archived: 6 }, layers: [] }
         : { available: false },
-    { mode: "desktop" },
+    { mode: "desktop", tab: "overview" },
   );
   await f.settle();
   assert.ok(f.text(f.tree).includes("53"));
@@ -201,9 +201,9 @@ test("raw paging rejects changed revisions and stops after selecting another rec
   await open(f,"A");await f.act(f.find(n=>n.type==="details"&&f.text(n).includes("原始文件与来源")),"onToggle",{currentTarget:{open:true}});
   await open(f,"B");first.resolve({text:"old",version:"one",next_offset:3});await f.settle();assert.equal(pages.length,1);
 });
-test("restricted scope suppresses cognition navigation and unauthorized reads",async()=>{const paths=[];const f=fixture("MemoryVaultView",async p=>{paths.push(p);return {items:[],filtered:0}},{mode:"desktop",scope:"memory",initialTab:"cognition"});await f.settle();assert.equal(paths.length,1);assert.match(paths[0],/memory\/library/);assert.doesNotMatch(f.text(f.tree),/习得认知/);});
+test("restricted scope suppresses cognition navigation and unauthorized reads",async()=>{const paths=[];const f=fixture("MemoryVaultView",async p=>{paths.push(p);return {items:[],filtered:0}},{mode:"desktop",scope:"memory",tab:"cognition"});await f.settle();assert.equal(paths.length,1);assert.match(paths[0],/memory\/library/);assert.doesNotMatch(f.text(f.tree),/习得认知/);});
 test("event list resolves formal events/id and filters title or summary",async()=>{const paths=[];const f=fixture("MemoryEventsPanel",async p=>{paths.push(p);return p==="/api/memory/events"?{events:[{id:"e1",title:"fixture event",summary:"travel"}]}:{event_id:"e1",title:"fixture event",story:"event story"}},{mode:"desktop",onOpenMemory:()=>{}});await f.settle();assert.match(f.text(f.tree),/fixture event/);await f.act(input(f,"搜索经历"),"onChange",{target:{value:"missing"}});assert.doesNotMatch(f.text(f.tree),/fixture event/);await f.act(input(f,"搜索经历"),"onChange",{target:{value:"travel"}});await f.act(f.find(n=>n.type==="button"&&f.text(n).includes("fixture event")));assert.ok(paths.some(p=>p==="/api/memory/event?id=e1"));assert.match(f.text(f.tree),/event story/);});
 
 test("event stage selection guard asks before navigation",async()=>{let approve=false;const f=fixture("MemoryEventsPanel",async p=>p==="/api/memory/events"?{events:[{id:"e",title:"story"}]}:{event_id:"e",title:"story",stages:[{stage_id:"stage",text:"fixture stage"}]},{mode:"desktop",onOpenMemory:()=>{}},{window:{confirm:()=>approve}});await f.settle();await f.act(f.find(n=>n.type==="button"&&f.text(n).includes("story")));assert.equal(f.navigate(),true);await f.act(f.find(n=>n.type==="input"&&n.props.type==="checkbox"),"onChange",{target:{checked:true}});assert.equal(f.navigate(),false);approve=true;assert.equal(f.navigate(),true);});
 
-test("rejected health settings write retains chosen draft for retry",async()=>{const f=fixture("MemoryEngineView",async(p)=>{if(p==="/api/brain/health/settings")throw Error("fixture save rejected");return {settings:{enabled:true,schedule:"daily_night"},report:{checks:[]}};},{mode:"desktop",initialTab:"health"});await f.settle();await change(f,"检查频率","every_6h");await f.act(f.button("保存"));assert.match(f.text(f.tree),/fixture save rejected/);assert.equal(input(f,"检查频率").props.value,"every_6h");assert.equal(input(f,"检查频率").props.disabled,false);});
+test("rejected health settings write retains chosen draft for retry",async()=>{const f=fixture("MemoryEngineView",async(p)=>{if(p==="/api/brain/health/settings")throw Error("fixture save rejected");return {settings:{enabled:true,schedule:"daily_night"},report:{checks:[]}};},{mode:"desktop",tab:"health"});await f.settle();await change(f,"检查频率","every_6h");await f.act(f.button("保存"));assert.match(f.text(f.tree),/fixture save rejected/);assert.equal(input(f,"检查频率").props.value,"every_6h");assert.equal(input(f,"检查频率").props.disabled,false);});

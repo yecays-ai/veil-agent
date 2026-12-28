@@ -5,8 +5,8 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 
-from tests.test_wake_control import write_wake_character
 
+from tests.chat_fixture import write_character
 from veil.core.veil_agent import Budget, Chat, Store
 
 
@@ -20,7 +20,7 @@ class WorkCheckpointChatTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        self.cfg = write_wake_character(self.root, character='history_rounds = 20')
+        self.cfg = write_character(self.root, character='history_rounds = 20')
         self.store = Store(self.root / 'data')
         self.budget = Budget(self.store)
         self.model = Mock(return_value=('A fictional reply', 100, 20, 10))

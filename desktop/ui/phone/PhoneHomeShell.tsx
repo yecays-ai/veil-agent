@@ -6,8 +6,7 @@ import type { MobilePushState } from "../src/mobileTransport";
 import type { BuiltinAppId, DesktopState, FolderId, LayoutPresetId, LivePhoneSummary, ThemeId } from "./model/types";
 import { APP_REGISTRY } from "./model/apps";
 import {
-  addWidgetToDesktop,
-  restoreShortcut,
+  addToDesktop,
   loadDesktopState,
   removeAppFromFolder,
   saveDesktopState,
@@ -108,25 +107,20 @@ export function PhoneHomeShell({
 
   const handleOpenApp = (appId: BuiltinAppId) => {
     setEditMode(false);
-    if (appId === "messages") {
-      setOverlay("messages");
-      return;
-    }
-    if (appId === "appearance") {
-      setOverlay("appearance");
-      return;
-    }
-    const def = APP_REGISTRY[appId];
-    onOpenView(def.view);
+    if (appId === "messages" || appId === "appearance") setOverlay(appId);
+    else onOpenView(APP_REGISTRY[appId].view);
   };
 
-  const effectiveWallpaper = localWallpaper || summary.wallpaperUrl;
-  const wallpaperBlur = state.wallpaperBlur ?? 6;
-  const wallpaperScrim = state.wallpaperScrim ?? 38;
+  const wallpaper = {
+    wallpaperUrl: localWallpaper || summary.wallpaperUrl,
+    wallpaperBlur: state.wallpaperBlur ?? 6,
+    wallpaperScrim: state.wallpaperScrim ?? 38,
+    wallpaperFit: state.wallpaperFit,
+  };
   const openFolder = openFolderId ? state.folders[openFolderId] ?? null : null;
 
   return (
-    <PhoneViewportShell wallpaperUrl={effectiveWallpaper} wallpaperBlur={wallpaperBlur} wallpaperScrim={wallpaperScrim} wallpaperFit={state.wallpaperFit} legacyDecoration={state.legacyDecoration}>
+    <PhoneViewportShell wallpaper={wallpaper} legacyDecoration={state.legacyDecoration}>
       {layoutError && <p role="alert">{layoutError}</p>}
       <DesktopWorkspace
         state={state}
@@ -137,7 +131,7 @@ export function PhoneHomeShell({
         onChangeEditMode={setEditMode}
         onUpdateState={setState}
         onOpenApp={handleOpenApp}
-        onOpenFolder={(folderId) => setOpenFolderId(folderId)}
+        onOpenFolder={setOpenFolderId}
         onOpenWidgetPicker={() => setShowWidgetPicker(true)}
       />
 
@@ -180,15 +174,8 @@ export function PhoneHomeShell({
             !state.dock.includes(id) && !state.icons.some(icon => icon.id === id) &&
             !Object.values(state.folders).some(folder => folder.apps.includes(id))
           )}
-          onAddApp={(id) => {
-            const added = restoreShortcut(state, id, currentPage);
-            if (!added) return false;
-            setState(added.state);
-            setCurrentPage(added.addedPage);
-            return true;
-          }}
-          onAddWidget={(kind, size) => {
-            const added = addWidgetToDesktop(state, kind, size, currentPage);
+          onAdd={(item) => {
+            const added = addToDesktop(state, item, currentPage);
             if (!added) return false;
             setState(added.state);
             setCurrentPage(added.addedPage);
@@ -209,15 +196,10 @@ export function PhoneHomeShell({
       {overlay === "appearance" && (
         <AppearanceSheet
           theme={theme}
-          preset={state.preset}
           desktopState={state}
           onApplyTheme={handleApplyTheme}
-          wallpaperUrl={effectiveWallpaper}
+          wallpaper={wallpaper}
           hasLocalWallpaper={Boolean(localWallpaper)}
-          iconImages={state.iconImages}
-          wallpaperBlur={wallpaperBlur}
-          wallpaperScrim={wallpaperScrim}
-          wallpaperFit={state.wallpaperFit}
           phonePush={phonePush}
           onPhonePush={onPhonePush}
           onClose={() => { setOverlay(null); onCloseAppearance(); }}

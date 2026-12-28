@@ -96,7 +96,6 @@ class EmptyReplyError(UserError):
     """The provider returned an empty or whitespace-only text reply."""
 
 
-# Ticket 133: during Peter's own autonomous activity nobody is asked; tools report that truthfully.
 NOT_ASKED = 'not asked'
 NOT_ASKED_TEXT = ('The user is not asked during your own autonomous activity, so this was not done. '
                   'It needs her approval: ask her later in chat.')
@@ -146,12 +145,6 @@ def format_cny(value):
 
 class ModelStopped(RequestFailed):
     """Lan pressed stop while a model request was still in flight; the request was abandoned."""
-
-
-def url_request_not_sent(exc):
-    from socket import gaierror
-    from urllib.error import URLError
-    return isinstance(exc.reason if isinstance(exc, URLError) else exc, (gaierror, ConnectionRefusedError))
 
 
 class RequestNotSent(UserError):
@@ -205,7 +198,7 @@ class _ToolExecution:
 
 
 class LifeNotice(str):
-    """Ticket 385: a grey notice about a shared calendar record; `life_id` lets the chat open it."""
+    """Calendar notice linked to its record."""
     def __new__(cls, text, life_id=None):
         value = super().__new__(cls, text)
         value.life_id = life_id if isinstance(life_id, str) else None

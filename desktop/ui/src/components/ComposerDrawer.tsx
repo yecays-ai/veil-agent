@@ -1,6 +1,6 @@
 import React, { useRef, useState } from "react";
 import { ChevronLeft, SlidersHorizontal, Upload } from "lucide-react";
-import type { ReasoningEffort, StickerPack, StickerPayload } from "../types/veil";
+import type { useChatDelivery } from "../useChatDelivery";
 import {ModelChoices, ProviderChoices, type ModelPickerProps} from "./TopModelIsland";
 import {
   CoinDecisionIcon,
@@ -16,16 +16,12 @@ import { VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
 
 export type TrayTab = "main" | "stickers" | "media" | "transfer" | "gift" | "whisper" | "decision" | "sticky" | "models";
 
-export interface DrawerActions {
-  stickerPacks: StickerPack[];
-  onStickerCatalog?: React.ComponentProps<typeof StickerTray>["change"];
-  onStickerUpload?: React.ComponentProps<typeof StickerTray>["upload"];
-  onSendSticker: (sticker: StickerPayload) => void;
-  onSendTransfer: (amount: number, note: string) => Promise<boolean> | void;
-  onSendGift: (emoji: string, content: string) => Promise<boolean> | void;
-  onSendWhisper: (secret: string, hint: string, confirm: () => void) => Promise<boolean> | void;
-  onSendDecision: (question: string, options: string[], confirm?: () => void) => Promise<boolean> | void;
-  onAddStickyNote: (content: string) => Promise<boolean> | void;
+export interface DrawerProps {
+  delivery: ReturnType<typeof useChatDelivery>;
+  compactMobile: boolean;
+  peterName: string;
+  modelPicker: ModelPickerProps;
+  onOpenChatSettings?: () => void;
 }
 
 const QUICK_AMOUNTS = [0.5, 1.0, 5.2, 13.14];
@@ -50,21 +46,13 @@ const FIELD = "veil-card-strong focus:outline-none min-w-0";
 
 export function ComposerDrawer({
   trayTab, setTrayTab, onChooseFiles, compactMobile, peterName, modelPicker, onOpenChatSettings,
-  reasoningEffort, reasoningEffortOptions, onChangeReasoningEffort,
-  stickerPacks, onStickerCatalog, onStickerUpload, onSendSticker, onSendTransfer,
-  onSendGift, onSendWhisper, onSendDecision, onAddStickyNote,
-}: DrawerActions & {
+  delivery,
+}: DrawerProps & {
   trayTab: TrayTab;
   setTrayTab: React.Dispatch<React.SetStateAction<TrayTab>>;
   onChooseFiles: (files: File[]) => void;
-  compactMobile: boolean;
-  peterName: string;
-  reasoningEffort: ReasoningEffort;
-  reasoningEffortOptions: ReasoningEffort[];
-  onChangeReasoningEffort: (effort: ReasoningEffort) => void;
-  modelPicker?: ModelPickerProps;
-  onOpenChatSettings?: () => void;
 }) {
+  const { reasoningEffort, effortOptions, onChangeEffort } = modelPicker;
   const [transfer, setTransfer] = useState({amount: "1.00", note: "今日零花钱"});
   const {amount: transferAmount, note: transferNote} = transfer;
   const [giftEmoji, setGiftEmoji] = useState("🎁");
@@ -81,11 +69,11 @@ export function ComposerDrawer({
   };
   const notePanel =
     trayTab === "gift"
-      ? { title: "送一份礼物", value: giftContent, set: setGiftContent, placeholder: "写下礼物内容…", send: "送出礼物", submit: () => onSendGift(giftEmoji.trim() || "🎁", giftContent.trim()) }
+      ? { title: "送一份礼物", value: giftContent, set: setGiftContent, placeholder: "写下礼物内容…", send: "送出礼物", submit: () => delivery.sendGift(giftEmoji.trim() || "🎁", giftContent.trim()) }
       : trayTab === "whisper"
-        ? { title: "悄悄话", value: whisperSecret, set: setWhisperSecret, placeholder: "写下悄悄话…", send: "折好发送", submit: () => onSendWhisper(whisperSecret.trim(), whisperHint.trim(), clearWhisper) }
+        ? { title: "悄悄话", value: whisperSecret, set: setWhisperSecret, placeholder: "写下悄悄话…", send: "折好发送", submit: () => delivery.sendWhisper(whisperSecret.trim(), whisperHint.trim(), clearWhisper) }
         : trayTab === "sticky"
-          ? { title: "贴便签", value: stickyText, set: setStickyText, placeholder: "写一张便签，会同步贴进生活记录…", send: "贴上去", submit: () => onAddStickyNote(stickyText.trim()) }
+          ? { title: "贴便签", value: stickyText, set: setStickyText, placeholder: "写一张便签，会同步贴进生活记录…", send: "贴上去", submit: () => delivery.addStickyNote(stickyText.trim()) }
           : null;
 
   const finish = () => setTrayTab(active => active === trayTab ? "main" : active);
@@ -95,7 +83,7 @@ export function ComposerDrawer({
     if (trayTab === "transfer") {
       const amount = Number(transferAmount);
       if (!Number.isFinite(amount) || amount <= 0) return;
-      if ((await onSendTransfer(amount, transferNote.trim() || "零花钱")) === false) return;
+      if ((await delivery.sendTransfer(amount, transferNote.trim() || "零花钱")) === false) return;
       setTransfer(value => value === transfer ? {amount: "", note: ""} : value);
     } else if (notePanel) {
       if (!notePanel.value.trim() || (await notePanel.submit()) === false) return;
@@ -163,15 +151,15 @@ export function ComposerDrawer({
             <span className="w-10" aria-hidden="true" />
           </div>
 
-          {trayTab === "models" && modelPicker && (
+          {trayTab === "models" && compactMobile && (
             <div className="flex-1 flex flex-col min-h-0 gap-2.5">
-              {reasoningEffortOptions.length > 0 && (
+              {effortOptions.length > 0 && (
                 <div className="flex items-center gap-2 min-w-0 shrink-0">
                   <span className="text-[11.5px] font-medium shrink-0 text-ink-muted">思考</span>
                   <div className="flex-1 min-w-0 flex gap-0.5 p-0.5 rounded-full overflow-x-auto veil-no-scrollbar bg-surface-muted">
-                    {reasoningEffortOptions.map(opt => (
+                    {effortOptions.map(opt => (
                       <button key={opt || "default"} type="button" aria-pressed={reasoningEffort === opt}
-                        onClick={() => onChangeReasoningEffort(opt)}
+                        onClick={() => onChangeEffort(opt)}
                         className="flex-1 min-w-[44px] h-7 px-2 rounded-full text-[11.5px] font-mono-num font-medium
                           text-ink-secondary aria-pressed:bg-surface-strong aria-pressed:text-accent aria-pressed:shadow-xs">
                         {opt || "默认"}
@@ -190,12 +178,7 @@ export function ComposerDrawer({
           )}
 
           {trayTab === "stickers" && (
-            <StickerTray
-              packs={stickerPacks}
-              send={onSendSticker}
-              change={onStickerCatalog}
-              upload={onStickerUpload}
-            />
+            <StickerTray send={delivery.sendSticker} />
           )}
 
           {trayTab === "transfer" && (
@@ -334,7 +317,7 @@ export function ComposerDrawer({
                   <button
                     key={preset.question}
                     type="button"
-                    onClick={async () => { if ((await onSendDecision(preset.question, preset.options)) !== false) finish(); }}
+                    onClick={async () => { if ((await delivery.sendDecision(preset.question, preset.options)) !== false) finish(); }}
                     className="veil-card-strong p-2.5 rounded-[14px] text-left cursor-pointer hover:bg-black/[0.03]"
                   >
                     <div className="text-[12px] font-medium">{preset.question}</div>
@@ -348,7 +331,7 @@ export function ComposerDrawer({
                   if (!customDecisionQ.trim()) return;
                   const clear = () => setCustomDecisionQ((value) => value === customDecisionQ ? "" : value);
                   const options = ["好呀，听你的", "再考虑五分钟", `交由 ${peterName} 买单`];
-                  if ((await onSendDecision(customDecisionQ.trim(), options, clear)) === false) return;
+                  if ((await delivery.sendDecision(customDecisionQ.trim(), options, clear)) === false) return;
                   finish();
                 }}
                 className="flex items-center gap-2 shrink-0"

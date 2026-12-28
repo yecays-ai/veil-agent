@@ -43,12 +43,7 @@ def _thread_key(raw):
 
 
 def thread_lines(rows, *, limit=THREAD_LIMIT):
-    """Facts about work that spans more than one or two wakes (ticket 389).
-
-    Only program records are used: files a wake actually saved, the wake result the program verified,
-    its recorded next step, and how many actions were left unconfirmed. Nothing here is inferred from a
-    tool name, and nothing asks Peter to continue. Returns (lines, omitted_count).
-    """
+    """Summarize verified work across wakes, including unconfirmed actions and omitted threads."""
     threads = {}
     for index, row in enumerate(rows[-THREAD_WAKES:]):
         try:
@@ -99,12 +94,7 @@ def thread_lines(rows, *, limit=THREAD_LIMIT):
 
 
 def unchanged_read_lines(rows, tool_rows, workspace, *, limit=READ_LIMIT):
-    """Files whose last successful read is still valid because the file has not changed since (ticket 389).
-
-    Evidence only: a successful read_notes in a recent wake, the file still inside the workspace, and
-    a modification time no later than that wake's start. A file changed during or after the read, a
-    truncated read, a missing file, or a status-like tool call is never claimed as unchanged.
-    """
+    """Only complete workspace reads still unchanged since the start of their wake qualify."""
     if not rows or not isinstance(workspace, (str, os.PathLike)):
         return []
     root = Path(workspace)
@@ -151,7 +141,6 @@ def unchanged_read_lines(rows, tool_rows, workspace, *, limit=READ_LIMIT):
 
 
 def threads_text(lines, omitted):
-    from veil import prompts
     if not lines:
         return ''
     more = f'\n({omitted} more thread(s) are in my_log.)' if omitted else ''
@@ -159,7 +148,6 @@ def threads_text(lines, omitted):
 
 
 def reads_text(lines):
-    from veil import prompts
     return prompts.text('autonomy.reads.frame') + '\n' + '\n'.join(lines) + '\n' if lines else ''
 
 
@@ -313,9 +301,11 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
     life_text = ''
     try:
         from veil.life.life_state import state_brief
-        life_text = state_brief(life_rows=controller.chat.life_records.read(), today=stamp.date().isoformat(),
-                                moods=controller.chat.life_records.moods(), reference=stamp.isoformat(),
-                                cfg=controller.chat.cfg, checks=controller.chat.life_records.daily_checks())
+        life = controller.chat.life_records
+        life_rows = life.read()
+        life_text = state_brief(life_rows=life_rows, today=stamp.date().isoformat(),
+                                moods=life.moods(), reference=stamp.isoformat(),
+                                cfg=controller.chat.cfg, checks=life.daily_checks(life_rows))
         life_text = life_text + '\n' if life_text else ''
     except (OSError, ValueError, AttributeError):
         pass

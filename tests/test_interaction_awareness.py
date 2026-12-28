@@ -1,4 +1,5 @@
 """End-to-end tests for unified bidirectional interaction awareness (from the character's perspective)."""
+from tests.chat_fixture import write_character
 from veil.chat import interactions as chat_interactions
 from datetime import datetime, timedelta, timezone
 import json
@@ -17,25 +18,16 @@ from veil.chat.interactions import (
     record_user_reaction,
     record_voice_state,
 )
-from veil.core.veil_agent import Budget, Chat, Store, load_character
+from veil.core.veil_agent import Budget, Chat, Store
 from veil.server.mobile_gateway import valid_message_action
 
 
 def _make_chat(root, *, history_rounds=4, model_reply=None):
-    char_dir = root / 'characters' / 'test'
-    char_dir.mkdir(parents=True, exist_ok=True)
-    (root / 'persona').mkdir(parents=True, exist_ok=True)
-    (root / 'persona' / 'test.md').write_text('You are Peter.', encoding='utf-8')
-    (char_dir / 'character.toml').write_text(
-        f'id = "test"\nname = "Peter"\nuser_name = "Lan"\nprovider = "fake"\nhistory_rounds = {history_rounds}\n'
-        'persona = "persona/test.md"\nmax_output_tokens = 200\n'
-        '[providers.fake]\nmodel = "fake-model"\nbase_url = "https://example.invalid/v1"\n'
-        'api_key_env = "FAKE_KEY"\nmax_input_tokens = 6000\n'
-        'input_cny_per_million = "2"\ncached_input_cny_per_million = "1"\noutput_cny_per_million = "8"\n'
-        '[tools]\nenabled = true\nmax_steps = 4\n',
-        encoding='utf-8',
+    cfg = write_character(
+        root, name='Peter', persona='You are Peter.', output_tokens=200,
+        character=f'id = "test"\nuser_name = "Lan"\nhistory_rounds = {history_rounds}',
+        config='[tools]\nenabled = true\nmax_steps = 4',
     )
-    cfg = load_character(root, 'test')
     store = Store(root / 'data')
     budget = Budget(store, 100.0, 100.0)
     calls = []
@@ -377,8 +369,8 @@ class InteractionAwarenessTests(unittest.TestCase):
 
         # Active old chat review triggers soft notice once within cooldown, never lock-screen push.
         events_seen.clear()
-        record_character_chat_review(chat, since='2026-12-01', until='2026-12-08', found=True)
-        record_character_chat_review(chat, since='2026-12-01', until='2026-12-08', found=True)
+        record_character_chat_review(chat, since='2026-12-01', until='2026-12-08')
+        record_character_chat_review(chat, since='2026-12-01', until='2026-12-08')
         self.assertEqual(len(events_seen), 1)
         self.assertEqual(events_seen[0]['kind'], 'chat_review')
         self.assertTrue(events_seen[0]['soft_notice'])
@@ -399,9 +391,10 @@ class InteractionAwarenessTests(unittest.TestCase):
         from veil.chat.chat_search import query_chat_history
 
         chat, _ = _make_chat(self.root)
+        chat.cfg.tools['max_result_bytes'] = 12000
         chat.store.append(chat.path, {'role': 'assistant', 'id': 'retired-id',
                                      'time': '2026-12-10T09:00:00+00:00',
-                                     'content': 'A fictional green piano.'})
+                                     'content': 'A fictional green piano.' + '中文' * 1800})
         def wrap(_kind, _label, text):
             return text
 
@@ -409,6 +402,7 @@ class InteractionAwarenessTests(unittest.TestCase):
         ref = re.search(r'\[(chat:[^\]]+)\]', result).group(1)
         result, _ = query_chat_history(chat, {'message_id': ref}, wrap)
         self.assertIn(f'[{ref}] A fictional green piano.', result)
+        self.assertTrue(result.endswith('中文' * 1800))
 
     def test_recent_reuses_chat_rows_for_interaction_notice(self):
         chat, _ = _make_chat(self.root)

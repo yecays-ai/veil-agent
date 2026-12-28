@@ -1,17 +1,4 @@
-"""Automatic recall ordering, event deduplication and bounded rendering.
-
-Pure helpers used by `memory_agent.Memory.context()`. Nothing here rewrites a memory: it only
-decides which of the retrieved candidates are shown this turn, and how much of each.
-
-- Same event: two candidates count as one event (a repeat) when their stored content vectors have
-  cosine similarity at least `dedup_similarity`; only the first is shown.
-- Stages (ticket 369): memories joined by `continuation_of`, `continues` or link_to notes are
-  different stages of one experience, not repeats. Each may be recalled within the shared memory budget.
-- Rotation (opening and autonomous wakes, whose query does not name a topic): candidates are
-  ordered by importance, and among equal importance the one shown longest ago comes first.
-- Recall budgets reuse these passage boundaries for long previews. Old ``excerpt_chars`` settings
-  still use their configured cut and explicit read pointer.
-"""
+"""Rotate comparable recall candidates without collapsing linked stages of an experience."""
 import re
 
 from veil.brain.recall.brain_retrieval import cosine, format_hit

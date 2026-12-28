@@ -1,6 +1,6 @@
-from tests.test_wake_control import write_wake_character
 """Ticket 357: every tool is registered in one table, rarely used ones are opened on demand, and the text carried
 on every request has a ceiling. Fictional tools and a fake model only."""
+from tests.chat_fixture import _call, _text_message, tool_response, write_character
 from veil.chat import tool_schemas as chat_tools
 import importlib
 import json
@@ -108,7 +108,7 @@ class ChatTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
         groups = ', '.join(f'"{name}"' for name in PETER_GROUPS)
-        self.cfg = write_wake_character(root, config=f'''[tools]
+        self.cfg = write_character(root, config=f'''[tools]
 enabled = true
 max_steps = 4
 tool_groups = [{groups}]
@@ -182,7 +182,6 @@ tool_groups = [{groups}]
         self.assertEqual(stats['least'], {'name':'peek_screen', 'count':1})
 
     def test_phone_tool_reaches_model_without_logging_activity(self):
-        from tests.test_subagents import _call, _text_msg, _tool_msg
         from veil.phone_activity import activity
         self.cfg.provider['max_input_tokens'] = 65536
         root = self.chat.store.root / self.cfg.id
@@ -197,7 +196,7 @@ tool_groups = [{groups}]
                 self.assertNotIn('31.222200', str(messages))
                 self.assertIn('check_phone', tools)
                 self.assertIn('ask_phone_screen', tools)
-                reply = _tool_msg([_call('check_phone', {}, 'read'),
+                reply = tool_response([_call('check_phone', {}, 'read'),
                                    _call('check_phone', {'topic': '睡眠', 'day': 'today'}, 'sleep')])
             else:
                 receipt = next(m['content'] for m in messages if m.get('tool_call_id') == 'read')
@@ -205,7 +204,7 @@ tool_groups = [{groups}]
                 self.assertNotIn('synthetic_private_sleep_data', receipt)
                 detail = next(m['content'] for m in messages if m.get('tool_call_id') == 'sleep')
                 self.assertIn('synthetic_private_sleep_data', detail)
-                reply = _text_msg('Read it.')
+                reply = _text_message('Read it.')
             return reply, 10, 2, 0
 
         self.chat.model.side_effect = model
@@ -245,7 +244,6 @@ tool_groups = [{groups}]
     def test_first_autonomous_request_can_search_and_read_public_pages(self):
         from contextlib import ExitStack
 
-        from tests.test_subagents import _call, _text_msg, _tool_msg
         from veil.integrations.web_tools import WebTools
         from veil.tools.tools_agent import FilesystemTools, open_tool_services
 
@@ -269,14 +267,14 @@ tool_groups = [{groups}]
             if len(seen) == 1:
                 self.assertTrue({'rabbit_hole', 'skim_page', 'expand_capability'} <= names)
                 self.assertTrue({'dig_deep', 'shell'}.isdisjoint(names))
-                reply = _tool_msg([_call('rabbit_hole', {'query': 'fictional example'}, 'search')])
+                reply = tool_response([_call('rabbit_hole', {'query': 'fictional example'}, 'search')])
             elif len(seen) == 2:
                 self.assertTrue(any(result_url in str(row['content']) for row in messages if row['role'] == 'tool'))
-                reply = _tool_msg([_call('skim_page', {'url': result_url}, 'read')])
+                reply = tool_response([_call('skim_page', {'url': result_url}, 'read')])
             else:
                 self.assertTrue(any('Fictional public page excerpt.' in str(row['content'])
                                     for row in messages if row['role'] == 'tool'))
-                reply = _text_msg('Read it.')
+                reply = _text_message('Read it.')
             return reply, 10, 2, 0
 
         chat = Chat(self.cfg, store, Budget(store), model, tools=tools, files=files, output=lambda *_: None)
@@ -331,6 +329,7 @@ tool_groups = [{groups}]
         enum = expand['function']['parameters']['properties']['groups']['items']['enum']
         self.assertLessEqual({'memory_admin', 'garden_forum', 'garden_play', 'nowhere',
                               'mcp_weather'}, set(enum))
+        self.assertIn('swap_brain', expand['function']['description'])
         self.assertIn('editing or deleting one', expand['function']['description'])
         self.assertIn('tools from the weather service', expand['function']['description'])
 

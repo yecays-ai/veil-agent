@@ -10,6 +10,7 @@ import time
 
 from veil.brain.content_safety import redact_text
 from veil.core.facts import UNCONFIRMED_STATES
+from veil.system.ledger_recovery import reverse_lines
 from veil.tools.recorded_tools import recorded_tool_name
 
 TAIL_ROWS = 4000
@@ -138,26 +139,8 @@ def read_observations(path, limit=None, predicate=None, deadline=None, *, tail_b
     rows = []
     try:
         with Path(path).open('rb') as handle:
-            def tail_lines():
-                pos = handle.seek(0, os.SEEK_END)
-                floor = max(0, pos - tail_bytes) if tail_bytes is not None else 0
-                remainder = []
-                while pos > floor:
-                    if deadline is not None and time.monotonic() >= deadline:
-                        raise TimeoutError
-                    size = min(pos - floor, 64 * 1024)
-                    pos -= size
-                    handle.seek(pos)
-                    head, *lines = handle.read(size).split(b'\n')
-                    if lines:
-                        yield lines.pop() + b''.join(reversed(remainder))
-                        yield from reversed(lines)
-                        remainder.clear()
-                    remainder.append(head)
-                if not floor:
-                    yield b''.join(reversed(remainder))
-
-            for raw in (tail_lines() if limit else handle):
+            lines = reverse_lines(handle, tail_bytes=tail_bytes, deadline=deadline) if limit else handle
+            for raw in lines:
                 if deadline is not None and time.monotonic() >= deadline:
                     raise TimeoutError
                 try:
@@ -232,8 +215,6 @@ def provider_path(root, role):
 def service_error_path(root):
     return Path(root) / 'web_service_error.txt'
 
-
-# --------------------------------------------------------------- denials
 
 def _state_files(root, role, tool_rows, *, include_unconfirmed=True):
     base = _role_dir(root, role)
@@ -352,8 +333,6 @@ def trace(root, role, request_id='', run_id='', call_id=''):
                              for key in keys}
     return chain
 
-
-# -------------------------------------------------------------- overview
 
 def _git_info(project_root):
     """Read (commit, branch, origin/main) from a regular repo or git worktree."""

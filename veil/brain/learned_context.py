@@ -1,10 +1,4 @@
-"""Ticket 394 / P6-S3: Learned Context for Peter.
-
-Four sections with independent UTF-8 byte budgets (facts, growth, relationship, ongoing).
-Facts, growth, and relationship sit in the stable prefix; ongoing is injected near the user
-message so frequent updates do not invalidate the provider's prefix cache.
-Lan's edits, locks, corrections, and deletions always win.
-"""
+"""Keep ongoing work outside the stable facts, growth and relationship prefix."""
 import copy
 import json
 import re
@@ -63,6 +57,10 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
     def __init__(self, data_root, character_id, settings, cfg=None):
         if not isinstance(settings, dict) or not isinstance(settings.get('file'), str):
             raise UserError('Learned Context 配置不完整。')
+        if not settings.get('learned') and settings['file'].endswith('.md'):
+            settings = dict(settings, file=Path(settings['file']).with_suffix('.json').name,
+                            legacy_file=settings.get('legacy_file', settings['file']),
+                            facts_max_bytes=settings.get('facts_max_bytes') or settings.get('max_bytes', 3000))
         self.root, self.cfg = Path(data_root) / character_id, cfg
         self._legacy_body = self.root / settings['file']
         self.path = self._legacy_body.with_suffix('.sqlite3')

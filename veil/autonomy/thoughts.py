@@ -1,11 +1,11 @@
 """One private note can leave a passing idea that outlives the feeling."""
 import json
-import os
 import random
 import threading
 from datetime import datetime, timedelta
 
 from veil.core.agent_types import UserError
+from veil.paths import atomic_write_bytes
 
 MAX_TEXT_CHARACTERS = 160
 MAX_ACTIVE = 40
@@ -67,13 +67,8 @@ class ThoughtIndex:
             return False
 
     def _save(self, thoughts):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_name(self.path.name + '.tmp')
-        with temporary.open('w', encoding='utf-8', newline='\n') as handle:
-            handle.write(json.dumps({'thoughts': thoughts}, ensure_ascii=False, indent=2) + '\n')
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, self.path)
+        data = (json.dumps({'thoughts': thoughts}, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+        atomic_write_bytes(self.path, data, mode=None, sync_parent=False)
 
     def _settle(self, thoughts, stamp):
         """Passing thoughts left alone fade; old closed ones are forgotten. Ombre is untouched."""

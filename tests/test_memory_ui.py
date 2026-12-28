@@ -46,6 +46,7 @@ class MemoryUIFlowTests(unittest.TestCase):
 window.veilDesktop = new Proxy({
             request: (path, body) => window.fixtureRequest(path, body),
             detachedViews: async () => [], getVisualTheme: async () => 'rose',
+            onShowView: show => { window.showView = show; },
             getAvatar: async () => '',
             getPinned: async () => false,
         }, {get: (target, key) => target[key] || (async () => null)});""")
@@ -143,6 +144,10 @@ window.veilDesktop = new Proxy({
             editor = self.open_memory(page,title)
             editor.wait_for()
             if not detached:
+                page.get_by_role('button', name='取消', exact=True).click()
+                page.get_by_role('button', name='关联经历：').click()
+                expect(page.get_by_role('checkbox')).to_have_count(3)
+                editor = self.open_memory(page, title)
                 editor.fill('My unsaved draft')
                 ok, message = fixture.native.panel_edit(
                     memory_id, {'content': 'Background correction', 'title': 'Updated title',
@@ -459,6 +464,21 @@ window.veilDesktop = new Proxy({
         for path in ('/api/diagnostics/overview?failures=1','/api/diagnostics/issues?failures=1&hours=720'):
             self.assertNotIn(target,json.dumps(rpc(path)['data']))
 
+        home = phone.url
+        phone.goto(home + '&view=memory')
+        phone.get_by_role('tab', name='共同经历').click()
+        expect(phone).to_have_url(home + '&view=workspace-events')
+        phone.reload()
+        expect(phone.get_by_role('tab', name='共同经历', selected=True)).to_be_visible()
+        phone.get_by_role('tab', name='记忆档案').click()
+        expect(phone).to_have_url(home + '&view=memory')
+        phone.goto(home + '&view=brain-recall')
+        expect(phone.get_by_role('tab', name='召回链路', selected=True)).to_be_visible()
+        phone.get_by_role('tab', name='健康检查').click()
+        expect(phone).to_have_url(home + '&view=brain-health')
+        phone.reload()
+        expect(phone.get_by_role('tab', name='健康检查', selected=True)).to_be_visible()
+        phone.goto(home)
         phone.locator('[data-app-id="diagnostics"]').click()
         phone.get_by_role('tab',name='系统诊断').click()
         expect(phone.get_by_text('Fictional read failure',exact=True)).to_be_visible()
@@ -473,20 +493,25 @@ window.veilDesktop = new Proxy({
         self.assertFalse(next(row for row in notices.maintenance_items() if row['source']=='fixture').get('handled_at'))
         self.assertEqual(fixture.store.read(f'{role}/tools.jsonl')[0]['state'],'结果未确认')
 
-        # Date range and review controls were not ported to the React health screen.
-        # Keep the server's date range, report and writing semantics exercised without
-        # pretending the new screen currently exposes the old workflow.
-        review=rpc('/api/diagnostics/memory-review')['data']['items']
-        draft=next(x for x in review if x['title']=='Fictional draft')
-        self.assertEqual(draft['draft'],'Fictional review content')
-        self.assertTrue(rpc('/api/diagnostics/memory-review',{'action':'dismiss',
-            'source_key':draft['source_key'],'ref':draft['ref']})['ok'])
+        health, _, errors = self.open_page(browser, '', request=rpc, view='brain-health', detached=True)
+        health.get_by_role('button', name='待核查草稿').click()
+        dialog = health.get_by_role('dialog', name='待核查的记忆草稿')
+        draft = dialog.locator('article').filter(has_text='Fictional draft')
+        draft.get_by_text('查看草稿').click()
+        expect(draft.get_by_text('Fictional review content')).to_be_visible()
+        health.once('dialog', lambda d: d.accept())
+        draft.get_by_role('button', name='关闭草稿').click()
+        expect(dialog.get_by_text('没有待核查的草稿')).to_be_visible()
         self.assertFalse(rpc('/api/diagnostics/memory-review')['data']['items'])
-        period=rpc('/api/brain/health/scan',{'from':'2026-12-15','to':'2026-12-16','format':'markdown'})
-        self.assertTrue(period['ok'])
-        self.assertTrue(any('期间新增记忆' in line for line in period['data']['period_lines']))
-        self.assertEqual(load_latest_report(root,role)['from_date'],'2026-12-15')
-        health,_,errors=self.open_page(browser,'',request=rpc,view='brain-health',detached=True)
+        dialog.get_by_role('button', name='关闭', exact=True).click()
+
+        health.get_by_text('按日期范围巡检').click()
+        health.get_by_label('巡检开始日期').fill('2026-12-15')
+        health.get_by_label('巡检结束日期').fill('2026-12-16')
+        health.get_by_role('button', name='检查日期范围').click()
+        expect(health.get_by_text('期间新增记忆', exact=False).first).to_be_visible()
+        self.assertEqual(load_latest_report(root, role)['from_date'], '2026-12-15')
+        health.reload()
         health.get_by_role('button',name='立即检查',exact=True).click()
         expect(health.get_by_text('检查完成',exact=True)).to_be_visible()
         self.assertEqual(load_latest_report(root,role)['from_date'],'')
@@ -522,7 +547,7 @@ window.veilDesktop = new Proxy({
                 delayedReads.splice(newest?matches.at(-1):matches[0],1)[0].finish(data);
             }""",[key,data,newest])
         def library(*ids):
-            return {'items':[{'memory_id':x,'title':x} for x in ids],'total':len(ids),'filtered':len(ids)}
+            return {'items':[{'memory_id':x,'title':x,'bucket':'dynamic'} for x in ids],'total':len(ids),'filtered':len(ids)}
         finish('list',library('A','B','C'))
         page.get_by_role('button',name='A',exact=True).click()
         page.get_by_role('button',name='B',exact=True).click()
@@ -543,6 +568,21 @@ window.veilDesktop = new Proxy({
         finish('list',library('old list'))
         expect(page.get_by_role('button',name='C',exact=True)).to_be_visible()
         expect(page.get_by_role('button',name='old list',exact=True)).to_have_count(0)
+
+        page.get_by_role('button', name='C', exact=True).click()
+        finish('C', library('C'))
+        page.get_by_role('button', name='编辑', exact=True).click()
+        editor = page.get_by_role('textbox', name='记忆正文', exact=True)
+        editor.fill('discard only after confirmation')
+        page.evaluate("() => { window.prompts = 0; window.confirm = () => ++window.prompts === 2; }")
+        self.assertFalse(page.evaluate("showView('workspace-events')"))
+        expect(editor).to_have_value('discard only after confirmation')
+        self.assertTrue(page.evaluate("showView('workspace-events')"))
+        expect(page.get_by_role('tab', name='共同经历', selected=True)).to_be_visible()
+        self.assertTrue(page.evaluate("showView('memory')"))
+        expect(page.get_by_role('tab', name='记忆档案', selected=True)).to_be_visible()
+        expect(editor).to_have_count(0)
+        self.assertEqual(page.evaluate("window.prompts"), 2)
         self.assertFalse(errors,errors)
 
     def test_mobile_memory_tabs_are_local_after_profile_navigation(self):

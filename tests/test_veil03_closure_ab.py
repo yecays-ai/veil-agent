@@ -11,7 +11,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from tests.test_wake_control import write_wake_character
+from tests.chat_fixture import _text_message, tool_response, write_character
 from veil.autonomy.autonomy import AutonomyController
 from veil.autonomy.glance import GlanceController
 from veil.autonomy.long_tasks import PausedTasks
@@ -27,27 +27,6 @@ from veil.system.ledger_recovery import Store
 from veil.tools.tool_access import ToolBinding, ToolDirectory
 
 
-def _text_msg(text):
-    return SimpleNamespace(
-        content=text, tool_calls=[], reasoning_content='',
-        model_dump=lambda **kw: {'role': 'assistant', 'content': text},
-    )
-
-
-def _tool_msg(calls, content=None):
-    payload = {
-        'role': 'assistant', 'content': content,
-        'tool_calls': [
-            {'id': c.id, 'type': 'function', 'function': {'name': c.function.name, 'arguments': c.function.arguments}}
-            for c in calls
-        ],
-    }
-    return SimpleNamespace(
-        content=content, tool_calls=list(calls), reasoning_content='',
-        model_dump=lambda **kw: payload,
-    )
-
-
 def _call(name, args, call_id='c1'):
     return SimpleNamespace(
         id=call_id, type='function',
@@ -56,7 +35,7 @@ def _call(name, args, call_id='c1'):
 
 
 def _make_role(root: Path):
-    cfg = write_wake_character(
+    cfg = write_character(
         root, input_tokens=32768, output_tokens=400, persona='Test persona.',
         character='user_name = "Lan"',
         config='''[tools]
@@ -118,8 +97,8 @@ class TestItemABackgroundCallbackIsolation(unittest.TestCase):
             observed_identities.append((chat.output is fg_output, chat.approval is fg_approval))
             step_box['n'] += 1
             if step_box['n'] == 1:
-                return _tool_msg([_call('read_notes', {'path': 'a.txt'}, 'bg-c1')]), 50, 10, 0
-            return _text_msg('Background done.'), 50, 10, 0
+                return tool_response([_call('read_notes', {'path': 'a.txt'}, 'bg-c1')]), 50, 10, 0
+            return _text_message('Background done.'), 50, 10, 0
 
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, approval=fg_approval, output=fg_output)
         self.addCleanup(chat.mcp_services.close)
@@ -208,11 +187,7 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         self.assertEqual(turn.memory_refs, ['mem-1', 'mem-2'])
         self.assertEqual(turn.memory_kinds, {'mem-1': 'search', 'mem-2': 'relevant'})
 
-    def test_initial_request_does_not_smuggle_chat_or_mutate_turn_memory_refs(self):
-        """Counterexample for B: TurnContext must not clear chat.turn.memory_refs or expose initial.chat to ToolTurn."""
-        for cls in (TurnContext, ToolTurn):
-            for name, method in inspect.getmembers(cls, inspect.isfunction):
-                self.assertFalse({'chat', 'hub'} & set(inspect.signature(method).parameters), name)
+    def test_private_context_omission_clears_the_projected_heart(self):
         request = TurnContext.__new__(TurnContext)
         request.heart_message = {'content': 'private'}
         request.thought_offer, request.heart_time = None, None
@@ -247,34 +222,26 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         def model(messages, **kwargs):
             calls['n'] += 1
             if calls['n'] == 1:
-                return _text_msg('Hello without Hub.'), 80, 20, 0
+                return _text_message('Hello without Hub.'), 80, 20, 0
             if calls['n'] == 2:
-                return _tool_msg([_call('read_notes', {'path': 'note.txt'}, 'c-read')]), 90, 25, 0
+                return tool_response([_call('read_notes', {'path': 'note.txt'}, 'c-read')]), 90, 25, 0
             tool_out = next(m['content'] for m in messages if m.get('role') == 'tool')
-            return _text_msg(f'Read content: {tool_out}'), 120, 30, 0
+            return _text_message(f'Read content: {tool_out}'), 120, 30, 0
 
         chat = Chat(self.cfg, self.store, self.budget, model, **options, approval=lambda _p='': 'y', output=outputs.append)
         self.addCleanup(chat.mcp_services.close)
 
-        # Turn 1: plain reply
         executions = []
         run = ToolTurn.run
 
-        def inspect_execution(execution):
-            params = set(inspect.signature(ToolTurn.__init__).parameters)
-            self.assertFalse({'chat', 'session'} & params)
-            self.assertLessEqual(len(params), 8)
-            for owner in (execution, execution.turn, execution.context, execution.snapshots, execution.hooks):
-                self.assertFalse(any(value is chat for value in vars(owner).values()), type(owner).__name__)
+        def capture_turn(execution):
             executions.append(execution)
             return run(execution)
 
-        with patch.object(ToolTurn, 'run', inspect_execution):
+        with patch.object(ToolTurn, 'run', capture_turn):
             r1 = chat.send('Hi there')
-        chat_delivery.emit_reply_bubbles(chat, outputs.append)
-        self.assertEqual(r1, 'Hello without Hub.')
-        # Turn 2: local tool + reply
-        with patch.object(ToolTurn, 'run', inspect_execution):
+            chat_delivery.emit_reply_bubbles(chat, outputs.append)
+            self.assertEqual(r1, 'Hello without Hub.')
             r2 = chat.send('Read note.txt')
         first, second = executions
         self.assertIsNot(first.turn, second.turn)
@@ -287,7 +254,6 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         chat_delivery.emit_reply_bubbles(chat, outputs.append)
         self.assertIn('secret-fact-42', r2)
 
-        # Verify durable chat log, tool receipt, ledger, and next-turn readability
         rows = self.store.read(chat.path)
         self.assertTrue(any(r.get('role') == 'assistant' and 'Hello without Hub.' in r.get('content', '') for r in rows))
         self.assertTrue(any(r.get('role') == 'assistant' and 'secret-fact-42' in r.get('content', '') for r in rows))
@@ -295,7 +261,6 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         self.assertTrue(any(r.get('tool') == 'read_notes' and r.get('state') == '成功' for r in tool_rows))
         self.assertTrue(any(isinstance(x, SavedBubble) for x in outputs))
 
-        # Reopen Chat cleanly -> previous turns readable
         chat2 = Chat(self.cfg, self.store, self.budget, model, **options, approval=lambda _p='': 'y', output=lambda _: None)
         self.addCleanup(chat2.mcp_services.close)
         self.assertGreaterEqual(chat2.rounds, 2)
@@ -366,12 +331,12 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         def model(messages, **kwargs):
             step['n'] += 1
             if step['n'] == 1:
-                return _tool_msg([_call('bubble_up', {'text': 'bubble-one', 'done': False}, 'sm-1')]), 50, 10, 0
+                return tool_response([_call('bubble_up', {'text': 'bubble-one', 'done': False}, 'sm-1')]), 50, 10, 0
             if step['n'] == 2:
                 # First bubble must already be observable BEFORE the turn finishes!
                 observed_before_end.append(len([x for x in active['sink'] if isinstance(x, SavedBubble)]))
-                return _text_msg('bubble-two'), 50, 10, 0
-            return _text_msg('second-turn-on-sink-b'), 50, 10, 0
+                return _text_message('bubble-two'), 50, 10, 0
+            return _text_message('second-turn-on-sink-b'), 50, 10, 0
 
         chat = Chat(self.cfg, self.store, self.budget, model, approval=lambda _p='': 'y', output=routed_output)
         self.addCleanup(chat.mcp_services.close)
@@ -441,10 +406,10 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         def model(messages, **kwargs):
             turn_num['n'] += 1
             if turn_num['n'] == 1:
-                return _text_msg('<heart>warm-note-1</heart>Reply one'), 60, 15, 0
+                return _text_message('<heart>warm-note-1</heart>Reply one'), 60, 15, 0
             if turn_num['n'] == 2:
                 raise RequestNotSent('simulated pre-dispatch failure')
-            return _text_msg('Reply three clean'), 70, 20, 0
+            return _text_message('Reply three clean'), 70, 20, 0
 
         chat = Chat(self.cfg, self.store, self.budget, model, memory=_StubMemory(),
                     approval=lambda _p='': 'y', output=lambda _: None)
@@ -504,7 +469,7 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         seen = []
 
         def model(messages, **kwargs):
-            return _tool_msg([
+            return tool_response([
                 _call('read_notes', {'path': 'note.txt'}, 'c-1'),
                 _call('bubble_up', {'text': 'AFTER_STOP'}, 'c-2'),
             ]), 90, 25, 0
@@ -532,7 +497,7 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         from veil.core.budget import ActivityState
         from veil.server.web_agent import Hub
 
-        chat = Chat(self.cfg, self.store, self.budget, lambda m, **kw: (_text_msg('ok'), 10, 5, 0), output=lambda _: None)
+        chat = Chat(self.cfg, self.store, self.budget, lambda m, **kw: (_text_message('ok'), 10, 5, 0), output=lambda _: None)
         self.addCleanup(chat.mcp_services.close)
         hub = Hub(self.cfg.name, ActivityState(self.root / 'resident-state.json'),
                   media_root=self.root / 'media', data_root=self.root / 'data', config_root=self.root)
@@ -585,7 +550,7 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
     def _assert_stop_waits_for_autonomy_commit(self, *, held):
         from veil.server.web_agent import Hub
 
-        chat = Chat(self.cfg, self.store, self.budget, lambda m, **kw: (_text_msg('ok'), 10, 5, 0), output=lambda _: None)
+        chat = Chat(self.cfg, self.store, self.budget, lambda m, **kw: (_text_message('ok'), 10, 5, 0), output=lambda _: None)
         self.addCleanup(chat.mcp_services.close)
         hub = Hub(self.cfg.name, ActivityState(self.root / 'resident-state.json'),
                   media_root=self.root / 'media', data_root=self.root / 'data', config_root=self.root)

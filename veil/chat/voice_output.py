@@ -14,8 +14,8 @@ import urllib.request
 from urllib.request import Request, getproxies, urlopen
 import uuid
 
-from veil.core.agent_types import url_request_not_sent
 from veil.core.runtime_env import env_file
+from veil.core.url_requests import NoRedirect, url_request_not_sent
 from veil.paths import atomic_write_bytes
 
 MAX_AUDIO_BYTES = 25 * 1024 * 1024
@@ -25,12 +25,7 @@ CJK = re.compile(r'[\u3400-\u9fff\U00020000-\U000323af]')
 logger = logging.getLogger(__name__)
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *_):
-        return None
-
-
-DEFAULT_OPEN = urllib.request.build_opener(_NoRedirect()).open
+DEFAULT_OPEN = urllib.request.build_opener(NoRedirect()).open
 
 
 @dataclass(frozen=True)

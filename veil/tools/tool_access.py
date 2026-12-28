@@ -7,6 +7,7 @@ This module owns registration policy and model-facing availability. Implementati
 """
 from dataclasses import dataclass
 from collections.abc import Callable, Iterable
+from types import SimpleNamespace
 from typing import Protocol
 
 # Only these built-in tools can enter the service directory. Per-turn tools are
@@ -27,6 +28,13 @@ LOCAL_TOOL_POLICIES = {
 
 def tool_policy(name):
     return 'allow' if name in ('set_my_alarm', 'adjust_my_clock', 'beg_lan') else LOCAL_TOOL_POLICIES.get(name, 'deny')
+
+
+def local_tool(name, description, properties, required=()):
+    schema = {'type': 'object', 'properties': properties, 'additionalProperties': False}
+    if required:
+        schema['required'] = list(required)
+    return SimpleNamespace(name=name, description=description, inputSchema=schema)
 
 
 def function_schema(tool):
@@ -94,6 +102,13 @@ SIDE_EFFECT_TOOLS = tools_with('w')
 READ_ONLY_TOOLS = tools_with('r')
 REPLAY_READ_ONLY_TOOLS = READ_ONLY_TOOLS | tools_with('p')
 POLLING_TOOLS = tools_with('o')
+STICKER_MANAGEMENT_ACTIONS = ('rename', 'delete', 'rename_pack', 'delete_pack')
+
+
+def sticker_write_requested(args):
+    return isinstance(args, dict) and (
+        args.get('add') is not None or any(key in args for key in STICKER_MANAGEMENT_ACTIONS)
+    )
 
 
 def valid_call_ids(calls):

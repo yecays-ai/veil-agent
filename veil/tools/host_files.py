@@ -17,6 +17,7 @@ from zipfile import BadZipFile, ZipFile
 from veil.chat.attachment_utils import MAX_DOCUMENT_TEXT, extract_pdf
 from veil.core.agent_types import TruncatedToolResult
 from veil.paths import atomic_write_bytes, check_unchanged, file_identity, is_reparse_or_link
+from veil.tools.tool_access import local_tool
 from veil.tools.tool_failures import ArgumentError
 
 DEFAULT_MAX_RESULT_BYTES = 8192
@@ -50,30 +51,23 @@ _ALLOWED_FILE_TOOL_KEYS = {
 }
 
 
-def _tool(name, description, properties, required=None):
-    schema = {'type': 'object', 'properties': properties, 'additionalProperties': False}
-    if required:
-        schema['required'] = list(required)
-    return SimpleNamespace(name=name, description=description, inputSchema=schema)
-
-
 HOST_FILE_TOOLS = (
-    _tool('case_the_lab',
+    local_tool('case_the_lab',
           'Browse any host path. list by default; sizes sorts by name/size, find uses a glob, info inspects one path. tree/find can exclude patterns.',
           {'operation': {'type': 'string', 'enum': list(BROWSE_OPERATIONS)},
            'path': {'type': 'string', 'description': 'Absolute path or relative to workspace. Defaults to workspace except info.'},
            'sortBy': {'type': 'string', 'enum': ['name', 'size']},
            'pattern': {'type': 'string', 'description': 'Glob for find, e.g. **/*.md.'},
            'excludePatterns': {'type': 'array', 'items': {'type': 'string'}}}),
-    _tool('read_notes',
+    local_tool('read_notes',
           'Read UTF-8 text, DOCX or text-based PDF at any host path. Use path with head/tail/offset, or paths alone for a batch.',
           {'path': {'type': 'string'}, 'paths': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1},
            'head': {'type': 'integer', 'minimum': 1}, 'tail': {'type': 'integer', 'minimum': 1},
            'offset': {'type': 'integer', 'minimum': 0, 'description': 'Character offset in the selected text.'}}),
-    _tool('look_pic',
+    local_tool('look_pic',
           'View an image file (JPG, PNG, WebP, or GIF, up to 5 MB) at any host path (absolute or relative to workspace). The image is attached to the current request as visual input for the model.',
           {'path': {'type': 'string', 'description': 'Image file path.'}}, required=('path',)),
-    _tool('scribble',
+    local_tool('scribble',
           'Change any host path: write (default) or append content, edit exact text (dryRun previews), delete one file, or mkdir. Journal appends outside owner tasks need approval.',
           {'operation': {'type': 'string', 'enum': list(WRITE_OPERATIONS)},
            'path': {'type': 'string', 'description': 'Absolute path or relative to workspace.'},

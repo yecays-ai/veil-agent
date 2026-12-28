@@ -97,7 +97,7 @@ VEIL-03 将记忆底层共享基础原语下沉至无内聚依赖的 `veil/brain
 | 存储读取 / 档案查询 / 概览快照 | `veil/brain/storage/brain_read.py` | 仅存储读取层，不依赖召回/学习/API | `test_brain_store`, `test_p4_p5_brain_routes` |
 | 事务写入 / 锁与乐观锁 / 权威初始化 | `veil/brain/storage/brain_writer.py`, `brain_authority.py` | 仅持久化与冲突保护 | `test_brain_writer`, `test_p6_s2_write_and_recovery` |
 | 自动召回与主动检索（排序/预算/判官） | `veil/brain/recall/brain_retrieval.py`, `recall_rotation.py`, `recall_budget.py`, `recall_judge.py` | 仅召回策略，不改存储与管理页 | `test_brain_retrieval`, `test_recall_rotation`, `test_recall_judge`, `test_recall_diagnostics` |
-| 管理接口与前端记忆面板呈现 | `veil/brain/brain_p4_api.py`, `desktop/workspace-brain.js`, `desktop/workspace-memory-editors.js` | 展示改字只改前端与 UI 测试，不改 API 原始数值与召回 | `test_memory_ui`, `desktop/tests/workspace-memory-selection.test.cjs` |
+| 管理接口与前端记忆面板呈现 | `veil/brain/brain_p4_api.py`, `desktop/ui/src/components/MemoryVaultView.tsx`, `desktop/ui/src/components/MemoryEventsPanel.tsx`, `desktop/ui/src/components/MemoryCognitionPanel.tsx` | 展示改字只改前端与 UI 测试，不改 API 原始数值与召回 | `test_memory_ui`, `desktop/tests/workspace-memory-selection.test.cjs` |
 | `veil/autonomy/`（5） | `autonomy`, `thoughts`, `long_tasks`, `work_checkpoint`, `investigation_checkpoint` |
 | `veil/life/`（7） | `life_state`, `life_records`, `calendar_agreements`, `virtual_cards`, `lab_games`, `lab_preview`, `nowhere_integration` |
 | `veil/chat/`（5） | `bubble_split`, `chat_search`, `attachment_utils`, `stickers`, `voice_output` |

@@ -23,10 +23,6 @@ EXCLUDED_PREFIXES = (
     '.agents/',
     'desktop/ui/src/components/vendor/',
 )
-ROOT_PRODUCTION = {
-    'backup_restore.py', 'data_repair.py', 'setup_fetch.py', 'veil_agent.py', 'veil_brain.py',
-    'web_agent.py', 'web_launcher.py',
-}
 ARCHIVE_PREFIXES = ('docs/tickets/', 'docs/reports/', 'docs/archive/')
 
 CATEGORY_INFO = {
@@ -106,8 +102,6 @@ def category_of(path):
         # modules. Counting them keeps the historical production curve honest.
         return 'production', False
     if path.startswith('prompts/') and suffix == '.py':
-        return 'production', False
-    if path in ROOT_PRODUCTION and suffix in SOURCE_SUFFIXES:
         return 'production', False
     if path.startswith(('scripts/', '.github/workflows/', 'maintenance/')):
         return ('automation', False) if suffix in SOURCE_SUFFIXES or suffix in {'.yml', '.yaml'} else ('other', False)
@@ -283,10 +277,6 @@ def last_before(day):
     boundary = datetime.combine(day, dt_time.min, tzinfo=timezone.utc).isoformat()
     value = git('rev-list', '--first-parent', '-1', f'--before={boundary}', 'HEAD').decode().strip()
     return value or None
-
-
-def truncate_day(day):
-    return datetime.combine(day, dt_time.min, tzinfo=timezone.utc)
 
 
 def build_series(head, head_date, weeks, cache):

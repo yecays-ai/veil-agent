@@ -1,4 +1,3 @@
-from tests.test_wake_control import write_wake_character
 import json
 import os
 import tempfile
@@ -10,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from tests.chat_fixture import write_character
 from tests.timeline_support import timeline_payload, without_time
 from tests.file_tool_fixture import file_tool_options
 from veil.tools import tool_failures
@@ -348,7 +348,7 @@ class ToolLoopTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.cfg = write_wake_character(self.root, name='Peter', model='fake', persona='test persona', config='''[tools]
+        self.cfg = write_character(self.root, name='Peter', model='fake', persona='test persona', config='''[tools]
 enabled = true
 max_steps = 3
 max_result_bytes = 200

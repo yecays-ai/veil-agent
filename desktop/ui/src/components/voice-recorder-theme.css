@@ -18,10 +18,9 @@
 }
 .veil-voice-recorder .audio-recorder-mic { width: 36px; }
 .veil-voice-recorder .audio-recorder.recording .audio-recorder-mic {
-  order: 4; width: auto; padding: 0 12px; border-radius: 12px;
+  order: 4; width: auto; padding: 0 12px;
   background: var(--veil-accent); color: var(--veil-accent-ink);
 }
-.veil-voice-recorder .audio-recorder-options ~ .audio-recorder-options { padding: 0 8px; border-radius: 12px; }
 .veil-voice-recorder [data-testid=ar_cancel] { color: var(--veil-danger); }
 .veil-voice-recorder .audio-recorder-timer {
   flex: none; margin-left: 4px; font-family: inherit; color: var(--veil-ink-muted);

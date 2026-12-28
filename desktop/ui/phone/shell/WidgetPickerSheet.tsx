@@ -1,17 +1,16 @@
 import { PhonePresetButtons, PhoneThemeButtons } from "./PhoneViewportShell";
 import { useState } from "react";
 import { Plus, Sparkles, X } from "lucide-react";
-import { WIDGETS, type BuiltinAppId, type LayoutPresetId, type ThemeId, type WidgetKind, type WidgetSize } from "../model/types";
+import { WIDGETS, type BuiltinAppId, type LayoutPresetId, type ThemeId, type DesktopAddition } from "../model/types";
 
 import { APP_REGISTRY } from "../model/apps";
 
 interface WidgetPickerSheetProps {
   missingApps: BuiltinAppId[];
-  onAddApp: (id: BuiltinAppId) => boolean;
+  onAdd: (item: DesktopAddition) => boolean;
   theme: ThemeId;
   preset: LayoutPresetId;
   onClose: () => void;
-  onAddWidget: (kind: WidgetKind, size: WidgetSize) => boolean;
   onSelectPreset: (preset: LayoutPresetId) => void;
   onSelectTheme: (theme: ThemeId) => void;
 }
@@ -20,14 +19,13 @@ export function WidgetPickerSheet({
   theme,
   preset,
   onClose,
-  onAddWidget,
+  onAdd,
   missingApps,
-  onAddApp,
   onSelectPreset,
   onSelectTheme,
 }: WidgetPickerSheetProps) {
   const [full, setFull] = useState(false);
-  const add = (success: boolean) => success ? onClose() : setFull(true);
+  const add = (item: DesktopAddition) => onAdd(item) ? onClose() : setFull(true);
   return (
     <div className="sheet-overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="sheet-panel" role="dialog" aria-modal="true" aria-label="桌面与小组件"
@@ -58,7 +56,7 @@ export function WidgetPickerSheet({
             <div className="preview-section-label">添加应用</div>
             <div className="preview-pill-row">
               {missingApps.map((id) => (
-                <button key={id} type="button" className="preview-pill" onClick={() => add(onAddApp(id))}>{APP_REGISTRY[id].name}</button>
+                <button key={id} type="button" className="preview-pill" onClick={() => add(id)}>{APP_REGISTRY[id].name}</button>
               ))}
             </div>
           </div>
@@ -72,7 +70,7 @@ export function WidgetPickerSheet({
               <button
                 key={item.kind}
                 type="button"
-                onClick={() => add(onAddWidget(item.kind, item.size))}
+                onClick={() => add(item)}
                 className="text-left px-3 py-[11px] rounded-2xl cursor-pointer flex flex-col gap-1"
                 style={{ border: "1px solid var(--veil-border)", background: "var(--veil-surface)", color: "var(--veil-ink)" }}
               >

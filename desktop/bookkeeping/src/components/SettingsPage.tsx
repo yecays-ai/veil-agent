@@ -18,8 +18,7 @@ interface SettingsPageProps {
   homeHeadline: string;
   monthStartDay: number;
   categories: CategoryMeta[];
-  lanWallet: WalletProfile;
-  peterWallet: WalletProfile;
+  wallets: Record<MemberId, WalletProfile>;
   apiLink: React.ReactNode;
   accountCount: number;
   onChangeBookName: (name: string) => Promise<boolean>;
@@ -38,8 +37,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   homeHeadline,
   monthStartDay,
   categories,
-  lanWallet,
-  peterWallet,
+  wallets: { lan: lanWallet, peter: peterWallet },
   apiLink,
   accountCount,
   onChangeBookName,

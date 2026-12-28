@@ -1,10 +1,10 @@
 import React, { useMemo } from 'react';
-import { currentMonthKey, formatCurrency, localDate, periodMatches, weekStart, totals } from '../ledger/ledger';
-import { PeriodSummaryItem, TransactionItem } from '../types/ledger';
+import { currentMonthKey, formatCurrency, localDate, periodFilter, weekStart, totals } from '../ledger/ledger';
+import { TransactionItem } from '../types/ledger';
 
 interface PeriodSummaryCardProps {
   transactions: TransactionItem[];
-  onSelectPeriod?: (periodId: 'today' | 'week' | 'year') => void;
+  onSelectPeriod: (periodId: 'today' | 'week' | 'year') => void;
 }
 
 
@@ -12,11 +12,15 @@ export const PeriodSummaryCard: React.FC<PeriodSummaryCardProps> = ({
   transactions,
   onSelectPeriod,
 }) => {
-  const summaries = useMemo<PeriodSummaryItem[]>(() => {
-    const today=localDate();
-    return ([['today','今日',today.slice(5)],['week','本周',weekStart().slice(5)+'起'],['year','本年',currentMonthKey().slice(0,4)+'年']] as const).map(([id,label,subLabel])=>{
-      return {id,label,subLabel,...totals(transactions.filter(tx=>periodMatches(tx,id)))};
-    });
+  const summaries = useMemo(() => {
+    const periods = [
+      ['today', '今日', localDate().slice(5)],
+      ['week', '本周', weekStart().slice(5) + '起'],
+      ['year', '本年', currentMonthKey().slice(0, 4) + '年'],
+    ] as const;
+    return periods.map(([id, label, subLabel]) => ({
+      id, label, subLabel, ...totals(transactions.filter(periodFilter(id))),
+    }));
   }, [transactions]);
 
   return (
@@ -29,7 +33,7 @@ export const PeriodSummaryCard: React.FC<PeriodSummaryCardProps> = ({
           <button
             key={item.id}
             type="button"
-            onClick={() => onSelectPeriod?.(item.id)}
+            onClick={() => onSelectPeriod(item.id)}
             className="px-2.5 py-0.5 text-left rounded-[12px] hover:bg-ledger-shell-solid active:bg-ledger-surface-muted transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C8645E]/25"
           >
             <div className="flex items-baseline justify-between gap-1">

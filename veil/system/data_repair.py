@@ -32,17 +32,11 @@ def _resolve(root, file):
         raise BackupError('文件是符号链接，已停止。')
     path = raw.resolve()
     data = (root / 'data').resolve()
-    try:
-        path.relative_to(data)
-    except ValueError:
-        raise BackupError('只能处理项目 data 文件夹里的文件。') from None
+    if not path.is_relative_to(data):
+        raise BackupError('只能处理项目 data 文件夹里的文件。')
     if path.suffix != '.jsonl' or not path.is_file():
         raise BackupError('请指定 data 文件夹里已存在的 .jsonl 文件。')
     return path
-
-
-def _describe(problem):
-    return ledger.PROBLEM_TEXT.get(problem, problem)
 
 
 def diagnose(root, file, limit=20):
@@ -60,12 +54,12 @@ def _report(path, raw, lines, problems, cost, limit=20):
     if not problems:
         out.append('没有发现问题。')
     for line, problem in problems[:limit]:
-        out.append(f'  第 {line.number} 行（从第 {line.offset} 字节起）：{_describe(problem)}')
+        reason = ledger.PROBLEM_TEXT.get(problem, problem)
+        out.append(f'  第 {line.number} 行（从第 {line.offset} 字节起）：{reason}')
         out.append(f'    内容开头：{line.preview!r}')
     if len(problems) > limit:
         out.append(f'  …还有 {len(problems) - limit} 行未列出。')
-    serious = [item for item in problems if item[1] != 'no-newline']
-    if serious:
+    if any(problem != 'no-newline' for _, problem in problems):
         out.append('修复时：先保存原文件，再把这些行原样移到隔离文件，其余记录一字不动；不会删除任何东西。')
         if cost:
             out.append('这是费用账本：被隔离的行可能对应真实花费，修复后会暂停所有付费请求，'
@@ -108,13 +102,12 @@ def repair(root, file, *, confirm=input, notice=print):
         if sha256_file(original_copy) != scan_hash or sha256_file(path) != scan_hash:
             original_copy.unlink(missing_ok=True)
             raise BackupError('原文件备份校验失败，已停止，文件没有改动。')
-        bad = {id(line) for line, _ in serious}
+        bad = {line.number for line, _ in serious}
         quarantine = path.with_name(f'{path.stem}.quarantine-{stamp}.jsonl')
         atomic_write_bytes(quarantine, b''.join(line.raw for line, _ in serious), mode=None, sync_parent=False)
-        repaired = b''.join(ledger.terminated_line(line.raw) for line in lines if id(line) not in bad)
+        repaired = b''.join(ledger.terminated_line(line.raw) for line in lines if line.number not in bad)
         if cost:
             ledger.validate_cost_ledger(repaired)
-        if cost:
             # Pause paid requests first: if we stop after replacing the file, costs stay blocked.
             if os.path.islink(path.parent / ledger.UNVERIFIED_EVIDENCE) or \
                     os.path.islink(ledger.marker_path(path.parent)):

@@ -1,3 +1,4 @@
+from tests.chat_fixture import write_character
 from veil.chat.delivery import BackgroundContext
 """Ticket 355 + P2-1: every line of a normal reply is its own bubble, with no cap and no merging."""
 from veil.chat import delivery as chat_delivery
@@ -8,7 +9,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from veil.core.veil_agent import Budget, Chat, Store, load_character
+from veil.core.veil_agent import Budget, Chat, Store
 
 
 class ChatSplitTests(unittest.TestCase):
@@ -16,24 +17,8 @@ class ChatSplitTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
-        (root / 'characters' / 'test').mkdir(parents=True)
-        (root / 'persona').mkdir()
-        (root / 'persona' / 'test.md').write_text('Fictional test persona', encoding='utf-8')
-        (root / 'characters' / 'test' / 'character.toml').write_text('''name = "Test"
-provider = "fake"
-persona = "persona/test.md"
-max_output_tokens = 50
-[providers.fake]
-model = "fake-model"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-''', encoding='utf-8')
         self.shown = []
-        cfg = load_character(root, 'test')
+        cfg = write_character(root)
         store = Store(root / 'data')
         self.budget = Budget(store)
         self.chat = Chat(cfg, store, self.budget, lambda *a, **k: ('ok', 10, 2, 0),

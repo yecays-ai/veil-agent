@@ -49,7 +49,6 @@ interface ChatStageProps extends ChatHeaderProps {
   onNudgePeter: () => Promise<boolean>;
   jumpToMessageId?: string | null;
   onLocateArchive: (id: string) => void;
-  chatActivity?: Record<string, number>;
   onClearJumpToMessage?: () => void;
   searchInitialDateKey?: string | null;
   userName?: string;
@@ -153,7 +152,7 @@ export function ChatStage(props: ChatStageProps) {
     messages, arrivalReady, approvalSlot, showTranslation, isPeterTyping, searchOpen,
     onToggleSearch, archiveRevision, onToggleBookmark, onQuoteMessage, onReactMessage,
     onDeleteMessage, onRecallMessage, onRegenerateMessage, onRevealWhisper, jumpToMessageId, onLocateArchive,
-    chatActivity, onClearJumpToMessage, searchInitialDateKey, compactMobile = false,
+    onClearJumpToMessage, searchInitialDateKey, compactMobile = false,
     userName = "用户", peterName = "角色", peterAvatarUrl, patEnabled,
   } = props;
   const {activePat, nudgedMsgId, handleAvatarTap} = useAvatarTap(props);
@@ -574,7 +573,7 @@ export function ChatStage(props: ChatStageProps) {
         mode={compactMobile ? "mobile" : "desktop"}
         userName={userName}
         peterName={peterName}
-        activity={chatActivity}
+        activity={props.together.activity}
         initialDateKey={searchInitialDateKey}
         onClose={onToggleSearch}
         onJumpToMessage={onLocateArchive}

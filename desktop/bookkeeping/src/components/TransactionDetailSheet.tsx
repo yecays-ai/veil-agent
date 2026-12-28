@@ -9,7 +9,7 @@ import { MinimalSpiderMark, SilkHeartMark } from './SpiderMotifs';
 interface TransactionDetailSheetProps {
   categories: CategoryMeta[];
   accounts:RealAccount[];
-  transaction: TransactionItem | null;
+  transaction: TransactionItem;
   onClose: () => void;
   onSave:(t:TransactionDraft)=>void;
   onDelete:(id:string)=>void;
@@ -21,12 +21,13 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
   transaction,
   onClose,onSave,onDelete,onOpenReceipt,
 }) => {
-  const [amount,setAmount]=useState(String(transaction?.amount||""));
   const names = useMemberNames();
-  const [note,setNote]=useState(transaction?.note||"");
-  const [title,setTitle]=useState(transaction?.title||"");
-  const [accountId,setAccountId]=useState(accounts.some(a=>a.id===transaction?.accountId)?transaction!.accountId!:"");
-  if (!transaction) return null;
+  const [amount, setAmount] = useState(String(transaction.amount));
+  const [note, setNote] = useState(transaction.note || '');
+  const [title, setTitle] = useState(transaction.title || '');
+  const [accountId, setAccountId] = useState(() =>
+    accounts.find(a => a.id === transaction.accountId)?.id ?? ''
+  );
 
   const isIncome = transaction.type === 'income';
   const isPeter = transaction.memberId === 'peter';

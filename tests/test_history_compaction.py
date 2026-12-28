@@ -1,4 +1,5 @@
 """End-to-end tests for the rolling 20-round transition summary."""
+from tests.chat_fixture import write_character
 from veil.chat import interactions as chat_interactions
 from dataclasses import replace
 import json
@@ -16,24 +17,15 @@ from veil.chat.history_compaction import (
     compact_pending_chunks,
     compacted_history_context,
 )
-from veil.core.veil_agent import Budget, Chat, Store, load_character
+from veil.core.veil_agent import Budget, Chat, Store
 
 
 def _make_chat(root, *, history_rounds=4, chat_model=None, bg_model=None, daily_budget=100.0):
-    char_dir = root / 'characters' / 'test'
-    char_dir.mkdir(parents=True, exist_ok=True)
-    (root / 'persona').mkdir(parents=True, exist_ok=True)
-    (root / 'persona' / 'test.md').write_text('You are Peter.', encoding='utf-8')
-    (char_dir / 'character.toml').write_text(
-        f'id = "test"\nname = "Peter"\nuser_name = "Lan"\nprovider = "fake"\nhistory_rounds = {history_rounds}\n'
-        'persona = "persona/test.md"\nmax_output_tokens = 200\n'
-        '[providers.fake]\nmodel = "fake-model"\nbase_url = "https://example.invalid/v1"\n'
-        'api_key_env = "FAKE_KEY"\nmax_input_tokens = 12000\n'
-        'input_cny_per_million = "2"\ncached_input_cny_per_million = "1"\noutput_cny_per_million = "8"\n'
-        '[tools]\nenabled = true\nmax_steps = 4\n',
-        encoding='utf-8',
+    cfg = write_character(
+        root, name='Peter', persona='You are Peter.', input_tokens=12000, output_tokens=200,
+        character=f'id = "test"\nuser_name = "Lan"\nhistory_rounds = {history_rounds}',
+        config='[tools]\nenabled = true\nmax_steps = 4',
     )
-    cfg = load_character(root, 'test')
     if bg_model:
         cfg = replace(cfg, background_provider=cfg.provider)
     store = Store(root / 'data')

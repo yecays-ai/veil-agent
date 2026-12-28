@@ -1,5 +1,6 @@
 """QQ withdrawal updates the shared timeline only after an owned remote receipt."""
 
+from tests.chat_fixture import _tool_message
 from veil.chat import interactions as chat_interactions
 import json
 from types import SimpleNamespace
@@ -7,7 +8,6 @@ from unittest.mock import patch
 
 from aiohttp import web
 from tests.qq_fixture import QQFixture, eventually
-from tests.test_free_reply import _tool_message
 from veil.chat.interactions import RecallRejected
 from veil.chat.tool_dispatch import invoke_mcp
 from veil.core.agent_types import RequestFailed, now

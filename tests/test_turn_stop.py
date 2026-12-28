@@ -6,22 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from veil.core.veil_agent import Budget, Chat, RequestFailed, Store, load_character
-
-TOML = '''name = "Test"
-provider = "fake"
-persona = "persona/test.md"
-history_rounds = 20
-max_output_tokens = 50
-[providers.fake]
-model = "fake-model"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-'''
+from tests.chat_fixture import write_character
+from veil.core.veil_agent import Budget, Chat, RequestFailed, Store
 
 
 def sends(*items, step=0):
@@ -39,11 +25,10 @@ class TurnStopTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        (self.root / 'characters' / 'test').mkdir(parents=True)
-        (self.root / 'persona').mkdir()
-        (self.root / 'persona' / 'test.md').write_text('Fictional test persona', encoding='utf-8')
-        (self.root / 'characters' / 'test' / 'character.toml').write_text(TOML, encoding='utf-8')
-        self.cfg = replace(load_character(self.root, 'test'), tools={'enabled': True, 'max_steps': 20})
+        self.cfg = replace(write_character(
+            self.root,
+            character='history_rounds = 20',
+        ), tools={'enabled': True, 'max_steps': 20})
         self.store = Store(self.root / 'data')
         self.budget = Budget(self.store)
 

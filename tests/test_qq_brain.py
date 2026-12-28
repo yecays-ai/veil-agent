@@ -3,8 +3,8 @@
 import re
 from types import SimpleNamespace
 
+from tests.chat_fixture import _tool_message
 from tests.qq_fixture import QQFixture, eventually
-from tests.test_free_reply import _tool_message
 from veil.autonomy.autonomy import AutonomyController
 
 

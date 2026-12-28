@@ -2,34 +2,21 @@ import { useEffect, useRef, useState } from "react";
 import { AudioRecorder, useAudioRecorder } from "./vendor/audio-recorder";
 import "./voice-recorder-theme.css";
 import { ChevronDown, Plus, Sparkles, Square, X } from "lucide-react";
-import type { ChatMessage, ChatUploads, ReasoningEffort } from "../types/veil";
+import type { ReasoningEffort } from "../types/veil";
 import { RequestReplyStarIcon, SendSoftIcon, TranslateSoftIcon } from "./icons/VeilIcons";
 import { prepareChatFile } from "./LiveMedia";
-import { ComposerDrawer, type DrawerActions, type TrayTab } from "./ComposerDrawer";
+import { ComposerDrawer, type DrawerProps, type TrayTab } from "./ComposerDrawer";
 import type { useChatDraft } from "../useChatDelivery";
-import type { ModelPickerProps } from "./TopModelIsland";
 import { errorMessage, VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
 
-interface ChatComposerProps extends DrawerActions {
-  draft: Pick<ReturnType<typeof useChatDraft>, "text" | "files">;
-  onSend: (text: string, setText: React.Dispatch<React.SetStateAction<string>>, uploads?: ChatUploads) => Promise<void>;
-  onDraftChange: (text: string) => void;
-  onSendVoice?: (blob: Blob, duration: number) => Promise<void>;
+interface ChatComposerProps extends DrawerProps {
+  draft: ReturnType<typeof useChatDraft>;
   onReplyAction: (action: "request-reply" | "stop") => void;
   onTrayOpenChange: (open: boolean) => void;
   showTranslation: boolean;
   onToggleTranslation: () => void;
-  reasoningEffort: ReasoningEffort;
-  reasoningEffortOptions: ReasoningEffort[];
-  onChangeReasoningEffort: (effort: ReasoningEffort) => void;
-  quotedMessage: ChatMessage | null;
-  onClearQuote: () => void;
   disabled?: boolean;
   isBusy?: boolean;
-  compactMobile?: boolean;
-  peterName?: string;
-  modelPicker?: ModelPickerProps;
-  onOpenChatSettings?: () => void;
 }
 
 const effortLabel = (effort: ReasoningEffort) => effort || "默认";
@@ -52,7 +39,7 @@ function FilePreview({ file, remove }: { file: File; remove: () => void }) {
   );
 }
 
-function useVoiceMessage({onSendVoice, onTrayOpenChange, disabled}: ChatComposerProps, closeMenus: () => void) {
+function useVoiceMessage({delivery, onTrayOpenChange, disabled}: ChatComposerProps, closeMenus: () => void) {
   const [voiceSending, setVoiceSending] = useState(false);
   const [voiceError, setVoiceError] = useState("");
   const voiceIntent = useRef<"start" | "send" | null>(null);
@@ -70,7 +57,7 @@ function useVoiceMessage({onSendVoice, onTrayOpenChange, disabled}: ChatComposer
       return;
     }
     try {
-      await onSendVoice?.(blob, Math.max(1, voiceDuration.current));
+      await delivery.sendVoice(blob, Math.max(1, voiceDuration.current));
     } finally {
       setVoiceSending(false);
       onTrayOpenChange(false);
@@ -111,7 +98,7 @@ function useVoiceMessage({onSendVoice, onTrayOpenChange, disabled}: ChatComposer
   return {voiceRecorder, voiceActive, voiceError, setVoiceError};
 }
 
-function useFileDraft({draft, onSend}: ChatComposerProps, setTrayTab: (tab: TrayTab) => void) {
+function useFileDraft({draft, delivery}: ChatComposerProps, setTrayTab: (tab: TrayTab) => void) {
   const { text: [text, setText], files: [files, setFiles] } = draft;
   const [preparingFiles, setPreparingFiles] = useState(false);
   const [fileError, setFileError] = useState("");
@@ -144,17 +131,18 @@ function useFileDraft({draft, onSend}: ChatComposerProps, setTrayTab: (tab: Tray
   function send() {
     setFileError("");
     const accepted = (file: File) => setFiles((current) => current.filter((item) => item !== file));
-    void onSend(text, setText, files.length ? { files, accepted } : undefined);
+    void delivery.sendText(text, setText, files.length ? { files, accepted } : undefined);
   };
   return {preparingFiles, fileError, chooseFiles, send};
 }
 
 export function ChatComposer(props: ChatComposerProps) {
   const {
-    draft, onDraftChange, onReplyAction, onTrayOpenChange, showTranslation, onToggleTranslation,
-    reasoningEffort, reasoningEffortOptions, onChangeReasoningEffort, quotedMessage, onClearQuote,
-    disabled, isBusy = false, compactMobile = false, peterName = "角色", modelPicker, onOpenChatSettings,
+    draft, delivery, onReplyAction, onTrayOpenChange, showTranslation, onToggleTranslation,
+    disabled, isBusy = false, compactMobile, peterName, modelPicker, onOpenChatSettings,
   } = props;
+  const { reasoningEffort, effortOptions, onChangeEffort } = modelPicker;
+  const { quote: quotedMessage, setQuote } = draft;
   const { text: [text, setText], files: [files, setFiles] } = draft;
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [trayOpen, setTrayOpen] = useState(false);
@@ -289,9 +277,9 @@ export function ChatComposer(props: ChatComposerProps) {
       </button>
       {depthMenuOpen && (
         <div className="veil-pop-enter veil-glass-strong absolute bottom-[calc(100%+10px)] right-0 min-w-[116px] rounded-[16px] p-1 z-40">
-          {reasoningEffortOptions.map(opt => (
+          {effortOptions.map(opt => (
             <button key={opt || "default"} type="button" aria-pressed={reasoningEffort === opt}
-              onClick={() => { onChangeReasoningEffort(opt); setDepthMenuOpen(false); }}
+              onClick={() => { onChangeEffort(opt); setDepthMenuOpen(false); }}
               className="w-full text-left px-3 py-1.5 rounded-xl text-[12.5px] font-mono-num cursor-pointer hover:bg-black/5
                 text-ink aria-pressed:bg-accent-soft aria-pressed:text-accent aria-pressed:font-semibold">
               {effortLabel(opt)}
@@ -315,7 +303,7 @@ export function ChatComposer(props: ChatComposerProps) {
       rows={compactMobile ? 1 : 2}
       value={text}
       onChange={(e) => {
-        onDraftChange(e.target.value);
+        delivery.editDraft(e.target.value);
         setText(e.target.value);
       }}
       onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
@@ -350,7 +338,7 @@ export function ChatComposer(props: ChatComposerProps) {
           <button
             type="button"
             onPointerDown={keepDraftFocus}
-            onClick={onClearQuote}
+            onClick={() => setQuote(null)}
             className={(compactMobile ? "w-7 h-7" : "w-6 h-6 hover:bg-black/5") + " rounded-full flex items-center justify-center shrink-0 cursor-pointer"}
             style={VEIL_MUTED}
             aria-label="取消引用"
@@ -382,11 +370,11 @@ export function ChatComposer(props: ChatComposerProps) {
     ? "0px"
     : compactMobile && trayTab === "main" ? "340px" : panelHeight;
 
-  const activeModel = modelPicker?.models.find((m) => m.id === modelPicker.activeModelId);
+  const activeModel = modelPicker.models.find((m) => m.id === modelPicker.activeModelId);
   const compactModelLabel =
     activeModel?.shortName?.replace(/^\[[^\]]+\]\s*/, "").trim() || activeModel?.shortName || "选择模型";
   const mobileModelButton =
-    compactMobile && modelPicker && modelPicker.models.length > 0 ? (
+    compactMobile && modelPicker.models.length > 0 ? (
       <button
         type="button"
         disabled={voiceActive}
@@ -427,7 +415,8 @@ export function ChatComposer(props: ChatComposerProps) {
       }}
     >
       <ComposerDrawer
-        {...props}
+        delivery={delivery}
+        modelPicker={modelPicker}
         trayTab={trayTab}
         setTrayTab={setTrayTab}
         onChooseFiles={(picked) => void chooseFiles(picked)}

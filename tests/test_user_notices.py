@@ -1,3 +1,4 @@
+from tests.chat_fixture import write_character
 from veil.chat.delivery import BackgroundContext
 """A setting change reaches Peter once, as a system turn with a durable receipt."""
 from veil.chat import delivery as chat_delivery
@@ -16,7 +17,7 @@ from unittest.mock import Mock, patch
 
 from veil.autonomy.autonomy import AutonomyController
 from veil.core.agent_types import ModelStopped, UserError
-from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character, run_chat
+from veil.core.veil_agent import ActivityState, Budget, Chat, Store, run_chat
 from veil.server.web_agent import ChatInput, Hub
 from veil.tools import pending_approvals, user_notices
 from veil.server import settings_notices
@@ -25,35 +26,17 @@ from veil.tools.pending_approvals import read_activity
 from veil.tools.user_notices import UserNotices
 
 
-CHARACTER = '''name = "Test"
-provider = "fake"
-persona = "persona/test.md"
-max_output_tokens = 50
-[providers.fake]
-model = "fake-model"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-[autonomy]
-interval_minutes = 1
-daily_max_runs = 5
-daily_budget_cny = "2"
-'''
-
 
 class NoticeFixture(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        (self.root / 'characters' / 'test').mkdir(parents=True)
-        (self.root / 'persona').mkdir()
-        (self.root / 'persona' / 'test.md').write_text('Fictional persona', encoding='utf-8')
-        (self.root / 'characters' / 'test' / 'character.toml').write_text(CHARACTER, encoding='utf-8')
-        self.cfg = load_character(self.root, 'test')
+        self.cfg = write_character(
+            self.root,
+            persona='Fictional persona',
+            config='[autonomy]\ninterval_minutes = 1\ndaily_max_runs = 5\ndaily_budget_cny = "2"',
+        )
         self.store = Store(self.root / 'data')
         self.budget = Budget(self.store)
         self.model = Mock(return_value=('ok', 100, 30, 0))
@@ -255,12 +238,7 @@ class UserNoticeTests(NoticeFixture):
         restored = UserNotices(self.store.root, self.cfg.id)
         self.assertEqual(restored.with_history([]), [])
         self.assertEqual(restored.chat_context(), '')
-        self.assertEqual(restored.maintenance_attention(), 1)
         self.assertEqual(restored.maintenance_items()[0]['id'], item['id'])
-        item['handled_at'] = item['at']
-        write_items(notices.path, data)
-        restored = UserNotices(self.store.root, self.cfg.id)
-        self.assertEqual(restored.maintenance_attention(), 0)
 
     def test_bad_notice_file_is_not_overwritten_by_a_new_notice(self):
         notices = UserNotices(self.store.root, self.cfg.id)
@@ -276,7 +254,7 @@ class UserNoticeTests(NoticeFixture):
         for state in ('old list', [1], {'health': 'bad row'}):
             with self.subTest(state=state):
                 write_items(notices.path, {'version': 1, 'items': [], 'maintenance': state})
-                self.assertEqual(self.hub.snapshot(0)['maintenance_attention'], 0)
+                self.assertIn('runtime_status', self.hub.snapshot(0))
                 self.assertEqual(notices.with_history([]), [])
 
     def test_startup_console_line_hidden_without_hiding_real_notices(self):
@@ -639,7 +617,7 @@ class UserNoticesUnitTests(unittest.TestCase):
             self.assertEqual(1, write.call_count)
             self.notices.maintenance_transition(changes)
             self.assertEqual(1, write.call_count)
-        self.assertEqual(2, self.notices.maintenance_attention())
+        self.assertEqual({item['source'] for item in self.notices.maintenance_items()}, {'experience_review', 'mcp:fixture'})
         self.notices.maintenance_transition([('experience_review', '', ''), ('mcp:fixture', '', '')])
         self.assertEqual([], self.notices.maintenance_items())
 

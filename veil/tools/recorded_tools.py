@@ -1,4 +1,5 @@
 """Read names in persisted receipts and description overrides, never in live dispatch."""
+import ntpath
 
 LEGACY_NAMES = {
     'ambush_your_screen': 'ambush_screen',
@@ -91,3 +92,9 @@ def recorded_tool_name(row):
 def recorded_target(row, target):
     """A tool name used as its own summary isn't a second target."""
     return '' if target in (row.get('tool'), row.get('canonical_name'), row.get('canonical_tool'), recorded_tool_name(row)) else target
+
+
+def normalized_target(target):
+    """Keep replay keys identical for historical long tasks and new receipts."""
+    value = ntpath.normcase(ntpath.normpath(str(target).strip()))
+    return value.replace('\\', '/').casefold().rstrip('/')

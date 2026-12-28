@@ -13,10 +13,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from aiohttp import web
+from tests.chat_fixture import write_chat_character
 from tests.file_tool_fixture import file_tool_options
-from tests.test_free_reply import TOML
 from veil.core.budget import ActivityState
-from veil.core.veil_agent import Budget, Chat, Store, load_character
+from veil.core.veil_agent import Budget, Chat, Store
 from veil.server.web_agent import Hub, serve_chat
 
 
@@ -165,18 +165,9 @@ class QQFixture(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        char = self.root / 'characters/test'
-        char.mkdir(parents=True)
-        (self.root / 'persona').mkdir()
-        (self.root / 'persona/test.md').write_text('Synthetic companion.', encoding='utf-8')
-        (char / 'character.toml').write_text(
-            TOML.replace(
-                'max_input_tokens = 6000', 'max_input_tokens = 70000\ninput_modalities = ["text","image"]'
-            ),
-            encoding='utf-8',
-        )
         cfg = replace(
-            load_character(self.root, 'test'),
+            write_chat_character(self.root, input_tokens=70000, persona='Synthetic companion.',
+                                 config='input_modalities = ["text","image"]'),
             tools={'enabled': True, 'max_steps': 20, 'lab': False,
                    'tool_groups': ['other', 'memory_admin'] if self.use_brain else ['other']},
         )

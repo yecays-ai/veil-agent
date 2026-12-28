@@ -64,15 +64,19 @@ def planning_output(cfg, role, *, tool_turn):
     return replace(cfg, max_output_tokens=1) if request_output_capacity(cfg, role, tool_turn)[0] else cfg
 
 
+def remaining_wake_budget(chat):
+    bg = chat.bg
+    if bg and bg.run_id and bg.run_budget is not None:
+        return bg.run_budget - chat.budget.wake_cost(chat.cfg.id, bg.run_id)
+
+
 def fit_attempt_output(chat, turn, cfg, role, model_messages, tools, *, tool_turn, reserved, input_tokens, short_receipt=False):
     ceiling, window = request_output_capacity(cfg, role, tool_turn or tools is not None)
     thinking_wake = role == 'autonomy' and tool_turn and not is_openai_official(cfg.provider) and thinking_enabled(cfg.provider)
     base_ceiling = ceiling or cfg.max_output_tokens
     ceiling = min(base_ceiling, 512) if (short_receipt or (thinking_wake and tools is None)) else base_ceiling
-    bg, notices = getattr(chat, 'bg', None), getattr(chat, 'user_notices', None)
-    wake_room = None
-    if role == 'autonomy' and tools is not None and bg and bg.run_id and bg.run_budget is not None:
-        wake_room = bg.run_budget - chat.budget.wake_cost(cfg.id, bg.run_id)
+    notices = getattr(chat, 'user_notices', None)
+    wake_room = remaining_wake_budget(chat) if role == 'autonomy' and tools is not None else None
     has_bg = any(m and m.active_context() for m in (getattr(notices, 'subagents', None), getattr(notices, 'host_jobs', None)))
     tokens, input_tokens = chat.budget.fit_request(
         cfg, ceiling, messages=model_messages, tools=tools, reserved=reserved or Decimal(0), remaining_cny=wake_room,

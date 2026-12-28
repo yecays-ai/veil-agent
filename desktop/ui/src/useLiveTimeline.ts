@@ -188,6 +188,7 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
             today = day;
             togetherDirty = true;
             setLifeRevision((v) => v + 1);
+            setLedgerRevision((v) => v + 1);
           }
           if (togetherScope && togetherDirty) {
             togetherDirty = false;

@@ -1,6 +1,6 @@
 import { useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { ChatMessage, ChatMedia, ChatUploads, StickerPayload } from "./types/veil";
-import { api, encodeWhisper, messageStamp } from "./liveChat";
+import { api, createRecord, encodeWhisper, messageStamp } from "./liveChat";
 import { errorMessage } from "./components/uiPrimitives";
 
 export type SelectedQuote = ChatMessage & { selection: symbol };
@@ -361,8 +361,18 @@ export function useChatDelivery({
     }
   }
 
+  function record(action: Parameters<typeof createRecord>[0], data: Record<string, unknown>) {
+    return createRecord(action, data).catch((error) => {
+      setError(errorMessage(error));
+      return false;
+    });
+  }
+
   return {
     send,
+    sendTransfer: (amount: number, note: string) => record("create_transfer", {amount: amount.toFixed(2), note}),
+    sendGift: (icon: string, content: string) => record("create_gift", {icon, content}),
+    addStickyNote: (content: string) => record("life", {kind: "sticky", content}),
     sendText,
     editDraft,
     sendWhisper: (secret: string, hint: string, confirm: () => void) =>

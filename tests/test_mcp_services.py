@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests.chat_fixture import write_character
 from veil.integrations import mcp_services, mcp_stdio
 from veil.integrations.mcp_schema import normalize_schema
 from veil.integrations.mcp_local import validate_config
@@ -126,14 +127,13 @@ asyncio.run(run())
         config['services'][0]['args'] = [str(launcher)]
         self.manager.save(config)
         self.await_status('connected')
-        from tests.test_wake_control import write_wake_character
         from veil.chat.tool_dispatch import invoke_mcp
         from veil.chat.tool_schemas import expand_capability, tool_schemas
         from veil.core.veil_agent import Budget, Chat, Store
         from veil.tools.subagents import _build_subagent_tools
 
         root = Path(self.tmp.name)
-        cfg = write_wake_character(root, config='[tools]\nenabled=true\nmax_steps=5\ntool_groups=["other"]')
+        cfg = write_character(root, config='[tools]\nenabled=true\nmax_steps=5\ntool_groups=["other"]')
         store = Store(root / 'data')
         chat = Chat(cfg, store, Budget(store), Mock(), output=lambda *_: None)
         chat.mcp_services = self.manager

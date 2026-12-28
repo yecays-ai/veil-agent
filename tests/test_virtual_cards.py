@@ -1,3 +1,4 @@
+from tests.chat_fixture import write_character
 from veil.chat.delivery import BackgroundContext
 from veil.chat import delivery as chat_delivery
 from veil.chat import tool_schemas as chat_tools
@@ -10,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from veil.core.veil_agent import Chat, Budget, Store, UserError, load_character
+from veil.core.veil_agent import Chat, Budget, Store, UserError
 from veil.chat.tool_schemas import send_message_schema
 from veil.life import wallet
 from veil.life.virtual_cards import VirtualCardError, normalize_amount, normalize_gift, normalize_icon, normalize_note
@@ -43,25 +44,7 @@ class VirtualCardChatTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        (self.root / 'characters' / 'test').mkdir(parents=True)
-        (self.root / 'persona').mkdir()
-        (self.root / 'persona' / 'test.md').write_text('Fictional test persona', encoding='utf-8')
-        (self.root / 'characters' / 'test' / 'character.toml').write_text('''name = "Test"
-user_name = "Lan"
-provider = "fake"
-persona = "persona/test.md"
-history_rounds = 20
-max_output_tokens = 50
-[providers.fake]
-model = "fake-model"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-''', encoding='utf-8')
-        self.cfg = load_character(self.root, 'test')
+        self.cfg = write_character(self.root, character='user_name = "Lan"\nhistory_rounds = 20')
         self.store = Store(self.root / 'data')
         self.budget = Budget(self.store)
         self.model = Mock(return_value=('A fictional reply', 100, 20, 10))

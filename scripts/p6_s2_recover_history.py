@@ -100,10 +100,6 @@ def _review_counts(rows):
     return recovery_counts(recovery_items(reviews))
 
 
-def audit_recovery(role_dir: str | Path) -> dict[str, Any]:
-    return _review_counts(_read_jsonl(Path(role_dir) / 'experience-memory.jsonl'))
-
-
 def audit_failures(role_dir: str | Path) -> dict[str, Any]:
     """Audit historical unfixed_draft and update-conflict batches in role_dir."""
     role = Path(role_dir)

@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { ChevronLeft, MoreHorizontal, Search } from "lucide-react";
 import { FavoritesSoftIcon, PeterAvatar, SparkFlameIcon } from "./icons/VeilIcons";
 import { formatCurrency, useDismiss, VEIL_MUTED } from "./uiPrimitives";
+import type { Together } from "./lifeRecordsModel";
 
 export interface ChatHeaderProps {
   autonomousMode: boolean;
@@ -12,10 +13,7 @@ export interface ChatHeaderProps {
   onOpenLedger: () => void;
   onOpenFavorites: () => void;
   onOpenJournal?: () => void;
-  daysTogether: number;
-  streakDays: number;
-  streakLitToday: boolean;
-  todayMessageCount: number;
+  together: Together;
   compactMobile?: boolean;
   onBackMobile?: () => void;
   peterName?: string;
@@ -32,10 +30,7 @@ export function ChatHeader({
   onOpenLedger,
   onOpenFavorites,
   onOpenJournal,
-  daysTogether,
-  streakDays,
-  streakLitToday,
-  todayMessageCount,
+  together,
   onBackMobile,
   isBlocked,
   onOpenChatSettings,
@@ -46,6 +41,9 @@ export function ChatHeader({
   peterAvatarUrl,
   onOpenPeterProfile,
 }: ChatHeaderProps) {
+  const { streak: streakDays, lit_today: streakLitToday } = together;
+  const daysTogether = together.days || 0;
+  const todayMessageCount = together.activity?.[together.today] || 0;
   const [sparkOpen, setSparkOpen] = useState(false);
   const sparkRef = useRef<HTMLDivElement>(null);
   useDismiss(sparkOpen, () => setSparkOpen(false), sparkRef);

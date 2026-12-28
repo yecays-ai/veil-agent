@@ -1,8 +1,4 @@
-"""Ticket 430 / P1: retrieval from VEIL Brain's own store.
-
-Brain is the only retrieval backend; the recall judge, dedup, cooldown, budget and authoritative
-read/write path share this index.
-"""
+"""Retrieve memory candidates from the local Brain index."""
 from __future__ import annotations
 
 from datetime import date

@@ -344,9 +344,7 @@ export function DesktopWorkspace({
           <div className="app-icon-box">
             <div className="folder-mini-grid">
               {preview.map((appId) => (
-                <div key={appId} className="folder-mini-cell">
-                  <AppIconGraphic id={appId} size={12} source={state.iconImages?.[appId]} />
-                </div>
+                <AppIconGraphic key={appId} id={appId} mini source={state.iconImages?.[appId]} />
               ))}
             </div>
           </div>
@@ -355,13 +353,10 @@ export function DesktopWorkspace({
       );
     }
 
-    const app = APP_REGISTRY[tileId];
     return (
       <>
-        <div className={`app-icon-box ${app.tone === "alt" ? "tone-alt" : ""}`}>
-          <AppIconGraphic id={tileId} size={24} source={state.iconImages?.[tileId]} />
-        </div>
-        {!inDock && <span className="app-icon-label">{app.name}</span>}
+        <AppIconGraphic id={tileId} source={state.iconImages?.[tileId]} />
+        {!inDock && <span className="app-icon-label">{APP_REGISTRY[tileId].name}</span>}
       </>
     );
   };

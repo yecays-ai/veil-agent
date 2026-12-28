@@ -185,12 +185,10 @@ def _push_receipt(hub, row):
 
 
 def chat_status(hub):
-    notices = getattr(hub.chat, 'user_notices', None)
     tasks = getattr(hub.chat, 'paused_tasks', None)
     return {'runtime_status': hub.runtime_status(),
             'has_paused_tasks': bool(tasks and tasks.has_paused_tasks()),
-            'started_at': getattr(hub, 'started_at', 0),
-            'maintenance_attention': notices.maintenance_attention() if notices is not None else 0}
+            'started_at': getattr(hub, 'started_at', 0)}
 
 
 def start_maintenance(hub):

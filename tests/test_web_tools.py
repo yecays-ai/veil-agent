@@ -222,10 +222,8 @@ class WebToolsTests(unittest.TestCase):
         opener.open.return_value = response
         with patch('veil.integrations.web_tools.urllib.request.build_opener', return_value=opener) as build:
             found = web_tools.deepseek_search('查' * 300, 'sk-k', timeout=7)
-        # Redirects are refused so the Authorization header never reaches another host.
-        self.assertTrue(any(isinstance(h, web_tools._NoRedirect) for h in build.call_args.args))
-        self.assertIsNone(web_tools._NoRedirect().redirect_request(
-            Mock(), None, 302, 'Found', {}, 'https://evil.example/'))
+        handler = next(h for h in build.call_args.args if isinstance(h, web_tools.NoRedirect))
+        self.assertIsNone(handler.redirect_request(Mock(), None, 302, 'Found', {}, 'https://other.example/'))
         self.assertEqual(found, [{'title': 'A', 'href': 'https://a.example/', 'body': 'long summary'},
                                  {'title': 'B', 'href': 'https://b.example/', 'body': 'only snippet'}])
         request = opener.open.call_args.args[0]

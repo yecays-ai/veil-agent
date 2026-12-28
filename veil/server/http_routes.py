@@ -24,19 +24,16 @@ from veil.tools.tool_facts import (
 logger = logging.getLogger(__name__)
 profile_page_write_lock = threading.Lock()
 
-MEMORY_CHANGE_PATHS = ('/api/memory/edit', '/api/memory/delete', '/api/memory/versions',
-                       '/api/memory/restore-version', '/api/memory/archive',
-                       '/api/memory/unarchive',
-                       '/api/memory/lock', '/api/memory/seen', '/api/memory/event/split',
-                       '/api/memory/event/move')
-
 
 class ApiRoutes(ChatRoutes, WorkspaceRoutes):
     """Build HTTP responses from the bound application hub."""
 
-    def _get_health(self):
-        return http_response(200, {'name': self.hub.name, 'character_name': self.hub.name,
-                         'user_name': user_name(getattr(self.hub.chat, 'cfg', None)), 'ready': self.hub.ready, 'stopped': self.hub.stopped})
+    def _get_health(self, _query):
+        return http_response(200, {
+            'name': self.hub.name, 'character_name': self.hub.name,
+            'user_name': user_name(getattr(self.hub.chat, 'cfg', None)),
+            'ready': self.hub.ready, 'stopped': self.hub.stopped,
+        })
 
     def _get_memory(self, url, query):
         if url.path == '/api/memory/library':
@@ -44,8 +41,7 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
                 result = brain.library(self.hub, query)
                 if query.get('id', [''])[0] and not result['items']:
                     return http_response(404, {'error': '找不到这条记忆。'})
-                else:
-                    return http_response(200, result)
+                return http_response(200, result)
             except sqlite3.Error:
                 return http_response(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
         if self.hub.memory_tools is None:
@@ -82,26 +78,26 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
         rendered, state, _ = self.hub.memory_tools.invoke('read_memory', args)
         if state != '成功':
             return http_response(404 if state == '被拒绝' else 503, {'error': rendered})
-        else:
-            try:
-                return http_response(200, json.loads(rendered))
-            except (TypeError, ValueError):
-                return http_response(503, {'error': 'Brain memory could not be read right now.'})
+        try:
+            return http_response(200, json.loads(rendered))
+        except (TypeError, ValueError):
+            return http_response(503, {'error': 'Brain memory could not be read right now.'})
 
-    def _post_memory_change(self, url, body):
-        if not isinstance(body.get('id'), str):
+    def _post_memory_change(self, body):
+        path = self.request.url.path
+        memory_id = body.get('id')
+        if not isinstance(memory_id, str):
             return http_response(400, {'error': '无效请求。'})
-        if self.hub.memory_tools is None:
+        tools = self.hub.memory_tools
+        if tools is None:
             return http_response(404, {'error': '记忆服务暂不可用。'})
         try:
-            tools = self.hub.memory_tools
-            extra = {}
-            if url.path in ('/api/memory/edit', '/api/memory/restore-version', '/api/memory/delete'):
+            if path in ('/api/memory/edit', '/api/memory/restore-version', '/api/memory/delete'):
                 expected_sha = body.get('expected_sha256')
                 if not isinstance(expected_sha, str) or not expected_sha:
                     return http_response(400, {'error': '缺少内容校验值，请刷新记忆页后重试。'})
-            if url.path == '/api/memory/edit':
-                current_sha = brain.memory_sha256(self.hub, body['id'], full=expected_sha.startswith('v2:'))
+            if path == '/api/memory/edit':
+                current_sha = brain.memory_sha256(self.hub, memory_id, full=expected_sha.startswith('v2:'))
                 if not current_sha:
                     return http_response(409, {
                         'error': '这条记忆当前读不到（可能已被删除），这次没有保存。',
@@ -113,49 +109,53 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
                         'conflict': True,
                         'server_sha256': current_sha,
                     })
-                ok, message = tools.panel_edit(body['id'], body.get('changes') or {}
-                                               if isinstance(body.get('changes'), dict) else {},
+                changes = body.get('changes')
+                ok, message = tools.panel_edit(memory_id, changes if isinstance(changes, dict) else {},
                                                expected_sha256=expected_sha)
-            elif url.path == '/api/memory/delete':
-                ok, message = tools.panel_delete(body['id'], expected_sha256=expected_sha)
-            elif url.path == '/api/memory/versions':
-                versions = tools.panel_versions(body['id'], compare=True)
-                extra = {'versions': versions or []}
-                ok, message = (True, '') if versions is not None else (False, '这条记忆不存在或已经删除。')
-            elif url.path == '/api/memory/restore-version':
+            elif path == '/api/memory/delete':
+                ok, message = tools.panel_delete(memory_id, expected_sha256=expected_sha)
+            elif path == '/api/memory/versions':
+                versions = tools.panel_versions(memory_id, compare=True)
+                if versions is None:
+                    return http_response(409, {'error': '这条记忆不存在或已经删除。'})
+                return http_response(200, {'ok': True, 'message': '', 'versions': versions or []})
+            elif path == '/api/memory/restore-version':
                 index = body.get('index')
-                ok, message = (tools.panel_restore_version(body['id'], index, expected_sha256=expected_sha)
+                ok, message = (tools.panel_restore_version(memory_id, index, expected_sha256=expected_sha)
                                if type(index) is int
                                else (False, '无效请求。'))
-            elif url.path == '/api/memory/archive':
-                ok, message = tools.panel_archive(body['id'])
-            elif url.path == '/api/memory/unarchive':
-                ok, message = tools.panel_unarchive(body['id'])
-            elif url.path == '/api/memory/lock':
-                ok, message = tools.panel_lock(body['id'], body.get('locked') is True)
-            elif url.path == '/api/memory/event/split':
+            elif path == '/api/memory/archive':
+                ok, message = tools.panel_archive(memory_id)
+            elif path == '/api/memory/unarchive':
+                ok, message = tools.panel_unarchive(memory_id)
+            elif path == '/api/memory/lock':
+                ok, message = tools.panel_lock(memory_id, body.get('locked') is True)
+            elif path == '/api/memory/event/split':
                 events = getattr(tools, 'events', None)
                 stage_ids = body.get('stage_ids')
-                new_id = (events.split_event(body['id'], stage_ids, body.get('title') or '')
+                new_id = (events.split_event(memory_id, stage_ids, body.get('title') or '')
                           if events is not None and isinstance(stage_ids, list) else None)
-                ok, message, extra = bool(new_id), ('没有可拆出的阶段。' if not new_id else ''), (
-                    {'event_id': new_id} if new_id else {})
-            elif url.path == '/api/memory/event/move':
+                if not new_id:
+                    return http_response(409, {'error': '没有可拆出的阶段。'})
+                return http_response(200, {'ok': True, 'message': '', 'event_id': new_id})
+            elif path == '/api/memory/event/move':
                 events = getattr(tools, 'events', None)
-                moved = (events.move_stage(body['id'], body.get('to'))
+                moved = (events.move_stage(memory_id, body.get('to'))
                          if events is not None and isinstance(body.get('to'), str) else False)
-                ok, message = bool(moved), (identity_text('这段经历被 {user_name} 改过或锁定，不能移动。', getattr(self.hub.chat, 'cfg', None)) if not moved else '')
+                if not moved:
+                    error = identity_text('这段经历被 {user_name} 改过或锁定，不能移动。', getattr(self.hub.chat, 'cfg', None))
+                    return http_response(409, {'error': error})
+                return http_response(200, {'ok': True, 'message': ''})
             else:
-                ok, message = tools.panel_seen(body['id'])
+                ok, message = tools.panel_seen(memory_id)
         except Exception:
-            logger.exception('Memory change failed: %s', url.path)
-            ok, message, extra = False, '记忆操作未完成，请刷新核对后重试。', {}
-        return http_response(200 if ok else 409, {'ok': True, 'message': message, **extra} if ok else {'error': message})
+            logger.exception('Memory change failed: %s', path)
+            return http_response(409, {'error': '记忆操作未完成，请刷新核对后重试。'})
+        if not ok:
+            return http_response(409, {'error': message})
+        return http_response(200, {'ok': True, 'message': message})
 
-    def _get_memory_review(self):
-        return http_response(*settings_notices.memory_review_action(self.hub))
-
-    def _post_memory_review(self, body):
+    def _memory_review(self, body=None):
         return http_response(*settings_notices.memory_review_action(self.hub, body))
 
     def _post_experience_memory(self, body):
@@ -179,7 +179,8 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
             except (OSError, UserError) as exc:
                 return http_response(500, {'error': str(exc)})
 
-    def _get_brain(self, url, query):
+    def _get_brain(self, query):
+        url = self.request.url
         path = url.path
         if path in ('/api/brain/health', '/api/brain/health/export'):
             return self._get_brain_health(query, export=path.endswith('/export'))
@@ -228,8 +229,8 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
             return http_response(400, {'error': str(exc)})
         return http_response(200, result)
 
-    def _post_brain(self, url, body):
-        path = url.path
+    def _post_brain(self, body):
+        path = self.request.url.path
         if path == '/api/brain/health/scan':
             return self._post_brain_health_scan(body)
         elif path == '/api/brain/health/settings':
@@ -331,9 +332,6 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
             return http_response(400, {'error': str(exc)})
         except OSError as exc:
             return http_response(500, {'error': identity_text(f'读取 {{character_name}} 页失败：{exc}', getattr(self.hub.chat, 'cfg', None))})
-
-    def _get_peter_page_versions(self):
-        return http_response(200, {'items': brain.learned_versions(self.hub)})
 
     def _post_peter_page(self, body):
         # The page body is only allowed past the normal JSON bound for the optional identity image.
@@ -449,7 +447,8 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
                     if not failures_only and getattr(chat, 'user_notices', None):
                         data['maintenance'] = chat.user_notices.maintenance_items()
                         data['unverified_actions'] = list(unresolved_autonomous_actions(
-                            chat.store, role, bg.run_id if (bg := getattr(chat, 'bg', None)) else None, recent_limit=20))
+                            chat.store, role, bg.run_id if (bg := getattr(chat, 'bg', None)) else None,
+                            recent_limit=20, long_tasks=getattr(chat, 'long_tasks', None)))
                         if not self.hub.chat_occupied:
                             subagents = getattr(chat.user_notices, 'subagents', None)
                             data['unverified_actions'].extend(unresolved_foreground_actions(

@@ -1,4 +1,4 @@
-"""Ticket 419: one whole-round budget for the memories sent with one request."""
+"""Fit recalled memories into the shared request budget."""
 import math
 import re
 

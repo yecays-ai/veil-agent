@@ -1,25 +1,11 @@
+from tests.chat_fixture import write_character
 from veil.chat import delivery as chat_delivery
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
-from veil.core.veil_agent import Budget, Chat, Store, UserError, load_character
-
-TOML = '''name = "Test"
-provider = "fake"
-persona = "persona/test.md"
-history_rounds = 20
-max_output_tokens = 50
-[providers.fake]
-model = "fake-model"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-'''
+from veil.core.veil_agent import Budget, Chat, Store, UserError
 
 
 class RegenerationTests(unittest.TestCase):
@@ -29,11 +15,7 @@ class RegenerationTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
-        (root / 'characters' / 'test').mkdir(parents=True)
-        (root / 'persona').mkdir()
-        (root / 'persona' / 'test.md').write_text('Fictional test persona', encoding='utf-8')
-        (root / 'characters' / 'test' / 'character.toml').write_text(TOML, encoding='utf-8')
-        self.cfg = load_character(root, 'test')
+        self.cfg = write_character(root, character='history_rounds = 20')
         self.store = Store(root / 'data')
 
     def chat(self, rows):

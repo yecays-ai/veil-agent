@@ -117,7 +117,7 @@ export function FavoritesPanelContent({
 
 export function SecondaryDrawer({ activeSection, onClose, ...rest }: FavoritesProps & { activeSection: NavId; onClose: () => void }) {
   return (
-    <DrawerShell open={activeSection === "favorites"} onClose={onClose} title="收藏" ariaLabel="收藏">
+    <DrawerShell open={activeSection === "favorites"} onClose={onClose} title="收藏">
       <FavoritesPanelContent {...rest} />
     </DrawerShell>
   );
