@@ -3,26 +3,24 @@ import os
 import tempfile
 import threading
 import unittest
-import json
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import Mock
-from unittest.mock import patch
+from unittest.mock import ANY, Mock, patch
 
-from tests.chat_fixture import write_character
+from tests.chat_fixture import _model_script, _text_message, _tool_message, write_chat_character
+from veil.core.agent_types import RequestFailed
+from veil.core.model_client import ProviderHTTPError
+from veil.core.model_request import is_image_input_rejection
+from veil.core.veil_agent import Budget, Chat, Store
 from veil.life.lab_preview import (
     image_prompt,
     MAX_ITERATIONS,
     MAX_RESOURCE_REQUESTS,
     LabPreview,
-    LabPreviewResult,
     _preview_resources,
     _safe_lab_file,
 )
-from veil.tools.tool_access import permitted_tools, tool_policy
-from veil.core.agent_types import RequestFailed
-from veil.core.veil_agent import Budget, Chat, Store
+from veil.tools.tool_access import ToolBinding, ToolDirectory, permitted_tools, tool_policy
 from veil.windows.windows_observer import observation_image_message
 
 
@@ -120,6 +118,39 @@ class LabPreviewToolTests(unittest.TestCase):
         self.lab.mkdir()
         (self.lab / "game.html").write_text("<button>go</button>", encoding="utf-8")
 
+    def test_preview_route_serves_only_the_https_preview_origin(self):
+        with patch("playwright.sync_api.sync_playwright") as start:
+            playwright = start.return_value.__enter__.return_value
+            context = playwright.chromium.launch.return_value.new_context.return_value
+            page = context.new_page.return_value
+            page.goto.return_value.status = 200
+            page.screenshot.return_value = b"preview"
+            preview = LabPreview(self.root, platform_enabled=True)
+            result, state, _ = preview.invoke({"path": "lab/game.html"})
+            self.assertEqual(state, "成功", result)
+
+        pattern, handle = context.route.call_args.args
+        self.assertEqual(pattern, "**/*")
+
+        def request(origin):
+            route = Mock()
+            route.request.url = origin + "/lab/game.html"
+            route.request.method = "GET"
+            handle(route)
+            return route
+
+        for origin in ("https://veil-preview.invalid", "https://veil-preview.invalid:443"):
+            with self.subTest(origin=origin):
+                route = request(origin)
+                route.abort.assert_not_called()
+                route.fulfill.assert_called_once_with(status=200, headers=ANY, body=b"<button>go</button>")
+        for origin in ("https://veil-preview.invalid:8443", "http://veil-preview.invalid",
+                       "https://example.invalid"):
+            with self.subTest(origin=origin):
+                route = request(origin)
+                route.abort.assert_called_once_with("blockedbyclient")
+                route.fulfill.assert_not_called()
+
     def test_preview_is_lab_scoped_two_per_request_and_sends_image_only_as_model_content(self):
         png = b"fake jpeg bytes"
         calls = []
@@ -182,53 +213,35 @@ class LabPreviewToolTests(unittest.TestCase):
 
 class LabPreviewChatImageTests(unittest.TestCase):
     def test_preview_image_is_sent_to_the_current_model_and_never_persisted(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            cfg = replace(write_character(
-                root,
-                persona='Fictional persona',
-                model='fake-vision-model',
-                output_tokens=80,
-                character='user_name = "Lan"\nhistory_rounds = 20',
-            ), tools={
-                "enabled": True, "folder": "data/test/workspace", "max_steps": 3,
-                "max_result_bytes": 8192,
-            })
-            store = Store(root / "data")
-            image_uri = "data:image/jpeg;base64," + base64.b64encode(b"transient preview").decode("ascii")
-            call = SimpleNamespace(id="preview-call", function=SimpleNamespace(
-                name="test_drive", arguments=json.dumps({"path": "lab/game.html"})))
-            first = SimpleNamespace(content=None, tool_calls=[call], model_dump=lambda exclude_none=True: {
-                "role": "assistant", "content": None, "tool_calls": [{
-                    "id": "preview-call", "type": "function", "function": {
-                        "name": "test_drive", "arguments": call.function.arguments}}]})
-            final = SimpleNamespace(content="I can see the rendered Lab page.", tool_calls=[],
-                                    model_dump=lambda exclude_none=True: {
-                                        "role": "assistant", "content": "I can see the rendered Lab page."})
-            requests = []
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cfg = replace(write_chat_character(root, model='fake-vision-model', output_tokens=80), tools={
+            "enabled": True, "folder": "data/test/workspace", "max_steps": 3,
+            "max_result_bytes": 8192,
+        })
+        store = Store(root / "data")
+        workspace = root / cfg.tools["folder"]
+        (workspace / "lab").mkdir(parents=True)
+        (workspace / "lab/game.html").write_text("<h1>game</h1>", encoding="utf-8")
+        screenshot = b"transient preview"
+        image_uri = "data:image/jpeg;base64," + base64.b64encode(screenshot).decode("ascii")
+        preview = LabPreview(workspace, platform_enabled=True,
+                             runner=lambda *_: {"loaded": True, "screenshot": screenshot})
+        tools = ToolDirectory([ToolBinding(
+            lambda: preview.tools,
+            lambda name, args, approval, stop, owner: preview.invoke(args, should_stop=stop),
+            lambda name, args: args.get("path", name),
+        )], begin=lambda autonomy: preview.begin_request())
+        first = _tool_message(("preview-call", "test_drive", {"path": "lab/game.html"}))
+        final = _text_message("I can see the rendered Lab page.")
+        model, requests = _model_script(first, final, usage=(100, 20, 0))
+        chat = Chat(cfg, store, Budget(store), model, tools=tools, output=lambda _: None)
+        self.addCleanup(chat.mcp_services.close)
 
-            from veil.tools.tool_access import ToolBinding, ToolDirectory
-            schema = SimpleNamespace(name="test_drive", description="preview", inputSchema={
-                "type": "object", "properties": {"path": {"type": "string"}},
-                "required": ["path"], "additionalProperties": False,
-            })
-            tools = ToolDirectory([ToolBinding(
-                lambda: [schema],
-                lambda name, args, approval, stop, owner: (
-                    LabPreviewResult("Page loaded: yes. Screenshot captured: yes.", image_uri), "成功", args["path"]),
-                lambda name, args: args.get("path", name),
-            )])
-
-            def model(messages, **kwargs):
-                requests.append([dict(message) for message in messages])
-                return (first if len(requests) == 1 else final), 100, 20, 0, "stop"
-
-            chat = Chat(cfg, store, Budget(store), Mock(side_effect=model), tools=tools, output=lambda _: None)
-            reply = chat.send("Preview my Lab page.")
-
-            self.assertEqual(reply, "I can see the rendered Lab page.")
-            self.assertEqual(len(requests), 2)
-            images = [message for message in requests[1]
+        def assert_transient_preview(sent):
+            self.assertEqual(len(sent), 2)
+            (_, offered), (messages, _) = sent
+            self.assertIn("test_drive", {tool["function"]["name"] for tool in offered})
+            images = [message for message in messages
                       if message.get("role") == "user" and isinstance(message.get("content"), list)
                       and any(part.get("type") == "image_url" for part in message["content"])]
             self.assertEqual(len(images), 1)
@@ -238,46 +251,16 @@ class LabPreviewChatImageTests(unittest.TestCase):
             self.assertNotIn(image_uri, str(store.read("test/chat.jsonl")))
             self.assertNotIn(image_uri, str(store.read("test/tools.jsonl")))
 
-            class VisionRejected(Exception):
-                status_code = 400
-                message = "This model does not support image input."
+        self.assertEqual(chat.send("Preview my Lab page."), final.content)
+        assert_transient_preview(requests)
 
-            requests.clear()
-
-            def rejecting_model(messages, **kwargs):
-                requests.append([dict(message) for message in messages])
-                if len(requests) == 2:
-                    raise VisionRejected()
-                return (first if len(requests) == 1 else final), 100, 20, 0, "stop"
-
-            chat.model = rejecting_model
-            with self.assertRaises(RequestFailed):
-                chat.send("Preview this Lab page again.")
-            self.assertEqual(len(requests), 2)
-            self.assertTrue(any(item.get("type") == "image_url"
-                                for message in requests[1] if isinstance(message.get("content"), list)
-                                for item in message["content"]))
-
-    def test_image_rejection_is_reported_as_not_visually_verified(self):
-        class ProviderError(Exception):
-            status_code = 400
-            message = "This model does not support image input."
-
-        from veil.core.model_request import is_image_input_rejection
-        self.assertTrue(is_image_input_rejection(ProviderError()))
+        rejection = ProviderHTTPError(400, "This model does not support image input.")
+        self.assertTrue(is_image_input_rejection(rejection))
         self.assertFalse(is_image_input_rejection(RuntimeError("connection timed out")))
-
-
-    def test_preview_route_rejects_non_443_port_on_preview_host(self):
-        from urllib.parse import urlsplit
-        import inspect
-        from veil.life import lab_preview
-
-        src = inspect.getsource(lab_preview._playwright_render)
-        self.assertIn('parts.hostname == "veil-preview.invalid"', src)
-        self.assertIn('parts.port in (None, 443)', src)
-        bad = urlsplit("https://veil-preview.invalid:8443/index.html")
-        self.assertFalse(bad.hostname == "veil-preview.invalid" and bad.port in (None, 443))
+        chat.model, requests = _model_script(first, rejection, usage=(100, 20, 0))
+        with self.assertRaises(RequestFailed):
+            chat.send("Preview this Lab page again.")
+        assert_transient_preview(requests)
 
 
 @unittest.skipUnless(

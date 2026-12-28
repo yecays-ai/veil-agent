@@ -388,7 +388,7 @@ class TestNativeHoldKeepsOldTitle(unittest.TestCase):
                 embedder=lambda _text: [0.5] * 1024)['memory_id']
         tools = NativeMemoryTools(memory)
         # Peter may only rewrite a memory he was shown in this conversation.
-        tools.search_results = {target: 'the first body'}
+        self.assertEqual(tools.invoke('read_memory', {'memory_id': target})[1], '成功')
         result = tools._hold({'content': 'a rewritten body', 'title': 'New title', 'target_id': target})
         if result[1] == '待选择':
             result = tools._hold({'content': 'a rewritten body', 'title': 'New title',

@@ -123,7 +123,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     else if(u.pathname==='/api/diagnostics/trace') data={chain:{request_id:u.searchParams.get('request_id'),note:'trace-'+u.searchParams.get('request_id')}};
     else if(u.pathname==='/api/diagnostics/memory-review') data={items:[{ref:'r1',source_key:'k1',title:'核查草稿1',draft:'草稿正文',status:'pending',reason:'测试',message_count:2,time:'2026-12-26T10:00:00Z'}]};
     else if(u.pathname==='/api/memory/library') data={items:[{memory_id:'mem_fixture',title:'Fictional memory title',body:'Fictional memory detail'}],filtered:1};
-    else if(u.pathname==='/api/memory/events') data={events:[{event_id:'evt_fixture',title:'Fictional event'}]};
+    else if(u.pathname==='/api/memory/events') data={items:[{event_id:'evt_fixture',title:'Fictional event'}],count:1};
     else if(u.pathname==='/api/brain/overview') data={counts:{active:1,archived:0},layers:[]};
     else if(u.pathname==='/api/brain/consolidation') data={available:true};
     else if(u.pathname==='/api/brain/health') data={report:{summary:{status_label:'Fictional health status'},checks:[]},markdown:'Fictional health report',settings:{enabled:true,schedule:'manual_only'}};

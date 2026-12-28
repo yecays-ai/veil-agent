@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from veil.brain.content_safety import resource_location
 from veil.chat.attachment_utils import printer_image_result
 from veil.core.agent_types import RequestNotSent, TruncatedToolResult
+from veil.core.facts import mcp_result_object, requests_write_confirmation
 from veil.integrations.mcp_local import CHROME_BRIDGE_SERVICE, MCPConfigError
 
 CALL_TIMEOUT, START_TIMEOUT, START_WATCHDOG = 20, 60, 65
@@ -207,15 +208,20 @@ class StdioWorker:
                                 reason = text.removeprefix(f'Error executing tool {name}: ') if name != 'read_print' else ''
                                 raise RuntimeError(_PRINTER_PREVIEW_ERRORS.get(reason, 'The printer could not return a proof.'))
                             raise RuntimeError(('MCP 工具返回错误：' + text)[:300])
-                        if not text and resp.structuredContent is not None:
-                            text = json.dumps(resp.structuredContent, ensure_ascii=False)
+                        structured = resp.structuredContent
+                        if structured is not None and (not text or requests_write_confirmation(structured)):
+                            text = json.dumps(structured, ensure_ascii=False)
+                        confirmation = False
                         if self.result_limit is not None and len(text) > self.result_limit:
+                            confirmation = requests_write_confirmation(mcp_result_object(text))
                             marker = '\n[已截断，请缩小查询范围。]'[:self.result_limit]
                             text = TruncatedToolResult(text[:self.result_limit - len(marker)] + marker)
-                        reply.set_result(printer_image_result(text, resp.content) if private
-                                         else _mcp_result_value(text, resp.content, browser_capture=(
-                                             self.service.get('managed') == CHROME_BRIDGE_SERVICE
-                                             and name == 'browser_screenshot')))
+                        screenshot = self.service.get('managed') == CHROME_BRIDGE_SERVICE and name == 'browser_screenshot'
+                        result = (printer_image_result(text, resp.content) if private
+                                  else _mcp_result_value(text, resp.content, browser_capture=screenshot))
+                        if confirmation and not private:
+                            result.fact_status = 'confirmation_required'
+                        reply.set_result(result)
                     except TimeoutError:
                         reply.set_exception(MCPCallUncertain('MCP 工具调用超时，执行结果未知。'))
                         if not self.survive_timeout:

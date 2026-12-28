@@ -422,6 +422,19 @@ class EventMemoryTests(EventFixture):
             migrate_role(self.store, self.cfg.id)
             self.assertEqual(bool(self.native.sidecar.get(mid).get('lan_edited')), edited)
 
+    def test_failed_rebuilds_share_the_pass_limit_and_leave_room_next_time(self):
+        for text in ('Lantern', 'Guitar'):
+            eid = self.events.record(text, text)['event_id']
+            fixture_event_append(self.memory, 'events', dict(self.events.story.event(eid), story_pending=True, dirty=True))
+        retries, errors = {}, []
+        with patch.object(self.events.story, 'model', Mock()), patch.object(self.events.story, 'compose',
+                return_value=('', 'composed', True)) as compose:
+            for count in (1, 2, 2):
+                self.events.recovery.retry_dirty(errors=errors, retries=retries, limit=1)
+                self.assertEqual(compose.call_count, count)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(retries), 2)
+
     def test_same_pending_story_backs_off_but_a_new_revision_can_run(self):
         eid = self.events.record('The lantern first glowed.', 'Lantern')['event_id']
         dirty = {**self.events.story.event(eid), 'story_pending': True, 'dirty': True}
@@ -936,7 +949,7 @@ class EventMemoryTests(EventFixture):
         other = self.events.record('A recipe for seven oranges.', 'Recipe', source_key='chat:two')
         self.assertNotEqual(first['event_id'], other['event_id'])
         replay = self.events.record('The model reworded the scene.', 'Somewhere else', source_key='chat:one',
-                               event_id=other['event_id'], interpretation='A second interpretation.', resume_batch=True)
+                               event_id=other['event_id'], interpretation='A second interpretation.', from_experience=True)
         self.assertEqual((replay['event_id'], replay['stage_id']), (first['event_id'], first['stage_id']))
         self.assertTrue(replay['duplicate'])
         self.assertEqual(self.events.stages(first['event_id'])[0]['text'], 'The blackout began at the pier.')
@@ -946,7 +959,7 @@ class EventMemoryTests(EventFixture):
         event_id, event = next(iter(self.events.events().items()))
         key = event['memory_id']
         original = self.memory.content_for(key)
-        self.native.search_results[key] = original
+        self.assertEqual(self.native.invoke('read_memory', {'memory_id': key})[1], '成功')
         result, state, _ = self.native.invoke('hold', {
             'content': 'She worked on the charcoal note and we updated our understanding.',
             'title': 'The charcoal note', 'target_id': key,
@@ -959,7 +972,7 @@ class EventMemoryTests(EventFixture):
         self.assertEqual(fixture_event_read(self.memory, 'event-version'), [])
         self.assertTrue(any(v['restorable'] and '30 yuan' in v['body'] for v in self.native.panel_versions(key)))
 
-        self.native.search_results[key] = current
+        self.assertEqual(self.native.invoke('read_memory', {'memory_id': key})[1], '成功')
         result, state, _ = self.native.invoke('hold', {
             'content': 'A later part of the same note day.', 'title': 'The charcoal note',
             'link_to': key, 'interpretation': 'I thought she had forgiven me.',
@@ -1148,7 +1161,7 @@ class EventMemoryTests(EventFixture):
         self.assertIn(note, events.timeline(new)[0])
         self.assertEqual(events.timeline(new)[0].count('[chat:blue-ring]'), 1)
         handler = SimpleNamespace(hub=SimpleNamespace(memory_tools=self.native))
-        response = ApiRoutes._get_memory(handler, SimpleNamespace(path='/api/memory/event'), {'id': [new]})
+        response = ApiRoutes._get_memory_event(handler, {'id': [new]})
         code, detail = response.status_code, json.loads(response.body)
         self.assertEqual((code, detail['linked_memories'][0]['memory_id']), (200, moved['memory_id']))
         self.assertNotIn('chat:blue-ring', read_dream_memories(dbpath, old['memory_id'])[0]['chat_refs'])
@@ -1269,8 +1282,7 @@ class EventMemoryTests(EventFixture):
     def test_continuation_reports_pending_without_idle_dream_embedding(self):
         self.save('The rooftop telescope broke.', 'Telescope')
         text, state, _ = self.native.invoke('recall', {'query': 'telescope'})
-        key = next(iter(self.native.search_results))
-        self.assertIn(key, text)
+        key = text.split('Memory ID: ')[1].split(' |')[0]
         text, state, _ = self.native.invoke('hold', {
             'title': 'Telescope', 'content': 'We repaired the lens.', 'link_to': key})
         self.assertEqual(state, '成功', text)

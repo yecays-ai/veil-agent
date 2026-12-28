@@ -305,20 +305,8 @@ class CognitiveConsolidator:
 
     # Incremental batch selection
     @staticmethod
-    def _pick_memories(changed, load, limit, now_dt):
-        """Fill half by recency, then by value. Load bodies only for candidates we actually examine."""
-        def value_rank(m):
-            score = float(m['importance']) * 2.0
-            if m['event_id']:
-                score += 4.0 + min(6.0, float(m['stage_count']) * 1.5)
-            if m['meaning'] or m['why_remembered']:
-                score += 2.0
-            if m['chat_refs']:
-                score += 2.0
-            if now_dt and (created := _parse_dt(m['created'])):
-                score += max(0.0, 3.0 - max(0.0, (now_dt - created).total_seconds() / 86400.0) * 0.2)
-            return -score, m['created'], m['id']
-
+    def _pick_memories(changed, load, limit):
+        """Take recent arrivals first, then pinned and important memories, oldest first on ties."""
         chosen, examined = [], set()
 
         def take(order, target):
@@ -330,7 +318,9 @@ class CognitiveConsolidator:
                 chosen.extend(m for m in chunk if not _contains_secret(m['title'], m['body'], m['event_story']))
 
         take(sorted(changed, key=lambda m: (m['created'], m['id']), reverse=True), min(limit, max(1, limit // 2)))
-        take(sorted((m for m in changed if m['id'] not in examined), key=value_rank), limit)
+        if len(chosen) < limit:
+            take(sorted((m for m in changed if m['id'] not in examined),
+                        key=lambda m: (not m['pinned'], -m['importance'], m['created'], m['id'])), limit)
         return chosen, examined
 
     def _select_anchors(self, chosen, pool, activities, sources, limit, completed):
@@ -367,13 +357,11 @@ class CognitiveConsolidator:
             changed = [m for m in eligible if processed_mem.get(m['id']) != m['fingerprint']]
             requested = [m for m in changed if m['id'] == retry_id] if retry_id else changed
             # The minimum applies to waiting material, before either per-request limit.
-            chosen, examined = self._pick_memories(requested, load, max(memory_limit, min_items), _parse_dt(self._now()))
+            chosen, examined = self._pick_memories(requested, load, max(memory_limit, min_items))
             available = len(chosen) + len(chosen_auto if retry_id else new_auto)
             if available < min_items:
                 return {'new_count': available}
             pool = [m for m in eligible if m['id'] not in examined] if anchor_limit else []
-            if pool:
-                load(pool, preview=True)
             more = len(changed) > len(examined) or len(chosen) > memory_limit
             return chosen[:memory_limit], pool, [m['id'] for m in memories], more, available
 

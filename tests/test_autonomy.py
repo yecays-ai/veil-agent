@@ -799,7 +799,7 @@ daily_budget_cny = "2"
             self.assertIn(reason, controller.rows[-1]['result_reason'])
 
     def test_wake_stops_when_it_has_spent_the_run_budget_not_after_twenty_steps(self):
-        # Ticket 217: ¥0.25 per wake; each fixture step costs about ¥0.04, so it runs past 20 steps and then stops.
+        # ¥0.25 per wake; each fixture step costs about ¥0.04, so it runs past 20 steps and then stops.
         controller, tools, model = self.wake_with_endless_reads(
             {'run_budget_cny': Decimal('0.01'), 'max_tool_steps': 60}, completion=5000,
             limits={'autonomy': '3', 'daily_max_runs': 12})
@@ -1077,7 +1077,7 @@ daily_budget_cny = "2"
         self.assertEqual([alarm['state'] for alarm in saved['alarms']], ['pending', 'pending'])
 
         restarted = AutonomyController(self.chat, self.hub)
-        # Natural wakes vary (ticket 139); keep the next one far away so the alarms decide.
+        # Natural wakes vary; keep the next one far away so the alarms decide.
         far = datetime.now().astimezone() + timedelta(days=2)
         restarted._periodic_next_wake = lambda state: far
         status = restarted.status()
@@ -1591,6 +1591,8 @@ daily_budget_cny = "2"
             return unchanged_read_lines([row], [{**read, **override}], workspace)
 
         self.assertIn('lab/notes.html', listed({})[0])
+        full = dict(read, call_id='read')
+        self.assertEqual(unchanged_read_lines([row], [full, dict(full, result_state='已截断')], workspace), [])
         for receipt in ({'result_state': '已截断'}, {'tool': 'nostos_status'}, {'path': '../outside.txt'},
                         {'tool': 'binge_read', 'path': 'lab/notes.html, lab/other.html'},
                         {'batch_read': True}):
@@ -1717,12 +1719,22 @@ daily_budget_cny = "2"
         row = self.store.read('test/tools.jsonl')[-1]
         self.assertEqual(row['state'], '成功')
         self.assertEqual(row['result_state'], '已截断')
-        recovered = AutonomyController(chat, self.hub)
+        self.assertEqual(row['fact_status'], 'succeeded')
+        cfg.models.save({"builtin_overrides": {"fake": {"max_input_tokens": 12000}}})
+        store = Store(self.store.root)
+        restarted = Chat(cfg, store, Budget(store), model, tools=_directory(tools), output=lambda _: None)
+        recovered = AutonomyController(restarted, self.hub)
         self.assertEqual(recovered.status()['last_activity']['result'], '部分完成')
         self.assertIn('lab/progress.md', recovered._context())
         self.assertEqual(recovered.rows[-1]['lab_files_changed'], ['lab/progress.md'])
         self.assertEqual(recovered.rows[-1]['tools'][-1]['state'], '成功')
         self.assertEqual(recovered.rows[-1]['tools'][-1]['result_state'], '已截断')
+        model.side_effect = [(helper.message([calls[-1]]), 100, 20, 0), (helper.message(content='Done.'), 120, 10, 0)]
+        self.activity.set(True)
+        recovered.run()
+        self.assertEqual(model.call_count, 4, recovered.rows[-1])
+        self.assertIn('already succeeded', next(m['content'] for m in model.call_args.args[0] if m['role'] == 'tool'))
+        self.assertEqual(self.store.read('test/tools.jsonl')[-1]['state'], '已存在')
         self.assertEqual(target.read_text(encoding='utf-8'), 'confirmed\n')
         self.assertEqual(tools.invoke.call_count, 2)
 

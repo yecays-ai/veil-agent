@@ -175,17 +175,10 @@ class EmbeddingDimensionTests(BrainFixture):
 
 class ConfigAndDateTests(BrainFixture):
     def test_breath_search_uses_the_configured_weights_and_dates(self):
-        authority = self.memory.brain_authority
-        captured = {}
-
-        def fake_search_text(db_path, query, limit=8, embedder=None, settings=None, **kwargs):
-            captured.update({'query': query, 'limit': limit, 'settings': settings, **kwargs})
-            return 'ok', {'ids': []}
-        with patch('veil.brain.recall.brain_retrieval.search_text', fake_search_text):
-            self.assertEqual(brain_retrieval.active_search(
-                authority.db_path, 'q', 5, CountingEmbedder([1.0], 'model-a'),
-                memory_cfg=self.cfg.memory, date_from='2026-11-01',
-                date_to='2026-11-30', rows=False), 'ok')
+        with patch.object(brain_retrieval, 'search_rows', return_value=([], {})) as search:
+            self.memory.search('q', limit=5, date_from='2026-11-01', date_to='2026-11-30', rows=False)
+        captured = search.call_args.kwargs
+        self.assertEqual(captured['settings'], self.memory.retrieval_settings)
         self.assertEqual(captured['date_from'], '2026-11-01')
         self.assertEqual(captured['date_to'], '2026-11-30')
         self.assertEqual(captured['model'], 'fake-embedding')
@@ -200,15 +193,11 @@ class ConfigAndDateTests(BrainFixture):
                 seed_memory(
                     connection, {'body': body, 'title': body, 'created': created},
                     embedder=CountingEmbedder([0.4] * 1024, 'fake-embedding').embed)
-        authority = self.memory.brain_authority
-        text = brain_retrieval.active_search(authority.db_path, '十一月', 10, self.memory._embedder,
-                                             memory_cfg=self.cfg.memory,
-                                             date_from='2026-11-10', date_to='2026-11-30', rows=False)
+        text = self.memory.search('十一月', limit=10, date_from='2026-11-10', date_to='2026-11-30', rows=False)
         self.assertIn('十一月二十号的事', text)
         self.assertNotIn('十一月一号的事', text)
         with self.assertRaises(ValueError):
-            brain_retrieval.active_search(authority.db_path, '十一月', 10, self.memory._embedder,
-                                          memory_cfg=self.cfg.memory, date_from='2026-13-40', rows=False)
+            self.memory.search('十一月', limit=10, date_from='2026-13-40', rows=False)
 
 
 class SharedEmbeddingTests(BrainFixture):

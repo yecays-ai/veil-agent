@@ -5,7 +5,6 @@ import json
 import random
 import sqlite3
 import time
-from functools import partial
 
 from veil.brain.recall import brain_retrieval, recall_budget
 from veil.brain.recall.recall_judge import JudgeFailed, RecallJudge
@@ -24,6 +23,29 @@ from veil.paths import atomic_write_bytes
 RECALL_DIAGNOSTICS_KEEP = 200
 
 
+def search_brain(memory, db_path, query, limit, *, judge=None, vector=None, date_from='', date_to=''):
+    # Resolve the client only when the index needs a vector. Never retry a paid request.
+    started, fallback = time.monotonic(), {}
+
+    def embed(text):
+        try:
+            if judge:
+                return judge.embed_query(text)
+            client = memory.embedder()
+            return (getattr(client, 'embed', None) or client)(text) if client is not None else ()
+        except Exception as exc:
+            memory._log_failure('brain_retrieval_fallback', exc)
+            fallback.update(degraded='keyword_only', fallback=type(exc).__name__,
+                            failed_after_ms=round((time.monotonic() - started) * 1000, 1))
+            return ()
+
+    rows, meta = brain_retrieval.search_rows(
+        db_path, query, limit=limit, embedder=embed, query_vector=vector,
+        model=str((memory.cfg.memory or {}).get('model') or '').strip(), settings=memory.retrieval_settings,
+        date_from=date_from, date_to=date_to)
+    return rows, {**meta, **fallback}
+
+
 class RecallLifecycle:
     """Share Memory's mutex, visibility checks and Brain reader throughout the turn."""
 
@@ -31,7 +53,7 @@ class RecallLifecycle:
     SURFACED_LIMIT = 40
 
     def _init_recall(self, cfg, store):
-        self._delivery, self.last_context_sources, self.surfaced_ids = None, {}, {}
+        self._delivery, self.last_context_sources, self.surfaced_bodies = None, {}, {}
         self.recall_settings = recall_settings(cfg.memory)
         self.retrieval_settings = brain_retrieval.load_settings((cfg.memory or {}).get('retrieval'))
         self.association_path = f'{cfg.id}/recall-association.json'
@@ -125,31 +147,12 @@ class RecallLifecycle:
         if not brain_db.is_file():
             debug['failed'] = 'FileNotFoundError'
             return []
-        search = partial(brain_retrieval.search_rows, brain_db, query, limit=asked,
-                         settings=getattr(self, 'retrieval_settings', None),
-                         model=str((getattr(self.cfg, 'memory', None) or {}).get('model') or '').strip())
-
-        started = time.monotonic()
         try:
-            if vector is None:
-                judge = getattr(self, 'judge', None)
-                embedder = judge.embed_query if judge else self.embedder()
-                if embedder is None:
-                    raise RuntimeError('embedder unavailable')
-                rows, meta = search(embedder=embedder)
-            else:
-                rows, meta = search(query_vector=vector)
+            rows, meta = search_brain(self, brain_db, query, asked, judge=getattr(self, 'judge', None), vector=vector)
         except Exception as exc:
-            debug.update(fallback=type(exc).__name__, failed_after_ms=round((time.monotonic() - started) * 1000, 1))
-            self._log_failure('brain_retrieval_fallback', exc)
-            try:
-                rows, meta = search()
-                debug['degraded'] = 'keyword_only'
-            except Exception as error:
-                debug.clear()
-                debug.update(backend='brain', failed=type(error).__name__)
-                self._log_failure('brain_retrieval_unavailable', error)
-                return []
+            debug['failed'] = type(exc).__name__
+            self._log_failure('brain_retrieval_unavailable', exc)
+            return []
         debug.update(meta)
         return rows
 
@@ -265,7 +268,8 @@ class RecallLifecycle:
             judge_status=debug['judge']['status'], widen=widen, wake=wake, chains=chains,
             paused=debug['judge'].get('reason') == 'breaker_open')
         debug['dropped'].extend(dropped)
-        self._pending_recall = {'blocks': blocks_out, 'include_opening': include_opening}
+        self._pending_recall = {'blocks': blocks_out, 'include_opening': include_opening,
+                                'bodies': {b['id']: metas[b['id']]['body'] for b in blocks_out}}
         return [] if defer else self.finish_recall()
 
     def finish_recall(self, *, space=None, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
@@ -284,6 +288,7 @@ class RecallLifecycle:
             receipt = self._delivery = {'id': request_id, 'seen': {}}
         else:
             receipt.pop('attempt', None)
+        receipt['bodies'] = pending.get('bodies', {})
         debug.update(
             request_id=request_id, injected=[it['id'] for it in recall_items], opening=[it['id'] for it in opening_items],
             dropped=list(debug.get('dropped') or []) + dropped,
@@ -333,11 +338,13 @@ class RecallLifecycle:
             seen = receipt['seen']
             for key, kind in receipt.pop('attempt', {}).items():
                 if key not in seen:
-                    seen[key] = (self.rotation.last.get(key), key not in self.surfaced_ids, kind)
-                    self.mark_surfaced((key,))
+                    body = receipt['bodies'].get(key)
+                    seen[key] = (self.rotation.last.get(key), self.surfaced_bodies.get(key), body, kind)
+                    if body is not None:
+                        self.mark_surfaced({key: body})
                     self.rotation.mark((key,))
             self._record_lifecycle(received=list(seen))
-            return {k: kind for k, (_, _, kind) in seen.items()}
+            return {k: kind for k, (_, _, _, kind) in seen.items()}
 
     def release_recall(self, keys):
         with self.mutex:
@@ -357,9 +364,12 @@ class RecallLifecycle:
             if not receipt or (request_id and receipt['id'] != request_id) or (not request_id and receipt.get('persisted')):
                 return False
             self._delivery = None
-            for key, (previous, fresh, _) in receipt['seen'].items():
-                if fresh:
-                    self.surfaced_ids.pop(key, None)
+            for key, (previous, body, delivered, _) in receipt['seen'].items():
+                if delivered is not None and self.surfaced_bodies.get(key) == delivered:
+                    if body is None:
+                        self.surfaced_bodies.pop(key, None)
+                    else:
+                        self.surfaced_bodies[key] = body
                 if previous is None:
                     self.rotation.forget(key)
                 else:
@@ -398,14 +408,14 @@ class RecallLifecycle:
             for msg, (label, items) in self.last_context_sources.items()
         }
 
-    def mark_surfaced(self, memory_ids):
+    def mark_surfaced(self, bodies):
+        """Keep the original projection for the write transaction, even for an excerpt."""
         with self.mutex:
-            for key in memory_ids:
-                if isinstance(key, str) and key:
-                    self.surfaced_ids.pop(key, None)
-                    self.surfaced_ids[key] = True
-            while len(self.surfaced_ids) > self.SURFACED_LIMIT:
-                self.surfaced_ids.pop(next(iter(self.surfaced_ids)))
+            for key, body in bodies.items():
+                self.surfaced_bodies.pop(key, None)
+                self.surfaced_bodies[key] = body
+            while len(self.surfaced_bodies) > self.SURFACED_LIMIT:
+                self.surfaced_bodies.pop(next(iter(self.surfaced_bodies)))
 
     # ---------- Recall switches, judge & diagnostics ----------
 

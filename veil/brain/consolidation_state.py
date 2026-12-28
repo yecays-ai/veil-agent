@@ -189,10 +189,10 @@ def finish_batch(state, batch=None):
             del retry['blocked']
 
 
-def record_failure(state, streak, stamp, *, backoff=True):
+def record_failure(state, streak, stamp, *, backoff=True, max_doublings=3):
     state[streak] = int(state.get(streak) or 0) + 1
     if backoff and (now := _parse_dt(stamp)) is not None:
-        state['cooldown_until'] = (now + timedelta(minutes=15 * 2 ** min(state[streak] - 1, 3))).isoformat(timespec='seconds')
+        state['cooldown_until'] = (now + timedelta(minutes=15 * 2 ** min(state[streak] - 1, max_doublings))).isoformat(timespec='seconds')
 
 
 def _unique_object(pairs):

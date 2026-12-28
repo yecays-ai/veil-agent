@@ -85,10 +85,7 @@ def reply_later(chat, arguments):
             dropped = cancel_reply_later(chat)
         except UserError as exc:
             return str(exc), '出错', 'reply_later'
-        if chat.turn.reply_later_called:
-            chat.turn.reply_later_called = False
-            if not chat.turn.message_turn_done and not chat.turn.silent_chosen:
-                chat.turn.turn_done = False
+        chat.turn.reply_later_called = False
         msg = f'Cancelled {dropped} pending reply_later reminder(s).' if dropped else 'No reply_later is pending.'
         return msg, '成功', 'reply_later'
     valid_args = (
@@ -142,9 +139,7 @@ def reply_later(chat, arguments):
         }
     )
     _save_reply_later(chat, {'pending': rows, 'wake_log': saved.get('wake_log', [])})
-    chat.turn.reply_later_called = True
-    if not chat.turn.autonomy:
-        chat.turn.turn_done = True
+    turn.reply_later_called = True
     return f'Reminder saved for {due.isoformat()}.', '成功', 'reply_later'
 
 
@@ -156,7 +151,7 @@ def stay_silent(chat):
     if chat.turn.force_reply:
         msg = identity_text('{user_name} pressed Request Reply, so this turn needs actual message text.', chat.cfg)
         return msg, '被拒绝', 'stay_silent'
-    chat.turn.silent_chosen = chat.turn.turn_done = True
+    chat.turn.silent_chosen = True
     return 'Staying silent. Your turn ends here.', '成功', 'stay_silent'
 
 

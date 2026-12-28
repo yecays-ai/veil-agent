@@ -1304,34 +1304,20 @@ class WebTests(unittest.TestCase):
         self.assertTrue(fresh.input_coordinator.is_empty())
 
     def test_memory_read_endpoint_is_authenticated_and_read_only(self):
-        calls = []
-
-        class FixtureMemoryTools:
-            def invoke(self, name, args):
-                calls.append((name, args))
-                if name == 'read_memory':
-                    return json.dumps({'memory_id': args['memory_id'], 'offset': args['offset'],
-                                       'text': 'Fictional exact memory text', 'next_offset': None,
-                                       'version': 'a' * 64}), '成功', 'Fictional memory'
-                raise AssertionError('unexpected memory tool')
-
         self.assertEqual(self.call('/api/memory/read')[0], 404)
-        self.hub.memory_tools = FixtureMemoryTools()
+        tools = self.hub.memory_tools = Mock(max_result_bytes=8192)
+        tools.lookup.read.return_value = ('{"text":"Fictional exact memory text"}', '成功', '')
         status, memory = self.call('/api/memory/read?id=fixture-id&offset=0&version=' + ('a' * 64))
         self.assertEqual(status, 200)
         self.assertEqual(memory['text'], 'Fictional exact memory text')
-        self.assertEqual(calls, [('read_memory', {'memory_id': 'fixture-id', 'offset': 0,
-                                                  'version': 'a' * 64})])
+        tools.lookup.read.assert_called_once_with(
+            {'memory_id': 'fixture-id', 'offset': 0, 'version': 'a' * 64}, 8192, panel=True)
+        tools.invoke.assert_not_called()
 
     def test_event_timeline_endpoints_are_routed_and_authenticated(self):
-        """Ticket 425: the memory page's 经历 tab calls these two GET routes; they must reach _get_memory."""
         class FixtureEvents:
             def visible_events(self):
-                return [{'event_id': 'V01', 'title': 'Fictional event', 'status': 'open',
-                         'first_at': '', 'last_at': '', 'stage_count': 1, 'confidence': 1.0,
-                         'story_pending': False, 'dirty': False, 'pending_review': False,
-                         'story_source': 'final-import', 'first_at_known': False,
-                         'last_at_known': False}]
+                return [{'event_id': 'V01', 'title': 'Fictional event', 'story': 'Detail only.'}]
 
             def detail(self, event_id):
                 if event_id != 'V01':
@@ -1345,6 +1331,7 @@ class WebTests(unittest.TestCase):
         status, listing = self.call('/api/memory/events')
         self.assertEqual(status, 200)
         self.assertEqual((listing['count'], listing['items'][0]['event_id']), (1, 'V01'))
+        self.assertNotIn('story', listing['items'][0])
         status, detail = self.call('/api/memory/event?id=V01')
         self.assertEqual(status, 200)
         self.assertEqual(detail['story'], 'Fictional story.')
@@ -1359,19 +1346,19 @@ class WebTests(unittest.TestCase):
         self.hub.memory_tools = tools
         path = '/api/memory/read'
         for state, status in (('被拒绝', 404), ('失败', 503)):
-            tools.invoke.return_value = ('fixture error', state, '')
+            tools.lookup.read.return_value = ('fixture error', state, '')
             self.assertEqual(self.call(path), (status, {'error': 'fixture error'}))
         for rendered in ('not json', None):
-            tools.invoke.return_value = (rendered, '成功', '')
+            tools.lookup.read.return_value = (rendered, '成功', '')
             self.assertEqual(self.call(path),
                              (503, {'error': 'Brain memory could not be read right now.'}))
-        tools.invoke.reset_mock()
+        tools.lookup.read.reset_mock()
         self.assertEqual(self.call('/api/memory/read?offset=bad'),
                          (400, {'error': 'Invalid memory offset.'}))
-        tools.invoke.assert_not_called()
-        tools.invoke.return_value = ('{}', '成功', '')
+        tools.lookup.read.assert_not_called()
+        tools.lookup.read.return_value = ('{}', '成功', '')
         self.assertEqual(self.call(path), (200, {}))
-        tools.invoke.assert_called_with('read_memory', {'memory_id': '', 'offset': 0})
+        tools.lookup.read.assert_called_with({'memory_id': '', 'offset': 0}, tools.max_result_bytes, panel=True)
 
     def test_memory_page_list_edit_and_delete_endpoints(self):
         calls = []
@@ -1387,7 +1374,7 @@ class WebTests(unittest.TestCase):
 
         self.hub.memory_tools = FixtureMemoryTools()
         self.assertEqual(self.call('/api/memory/edit', {'id': 'fixture-id', 'changes': {'title': 'New'}}, token='wrong')[0], 403)
-        # Ticket 456 review: an edit without a concurrency token is refused, never written blindly.
+        # an edit without a concurrency token is refused, never written blindly.
         self.assertEqual(self.call('/api/memory/edit', {'id': 'fixture-id', 'changes': {'title': 'New'}})[0], 400)
         with patch('veil.brain.brain_p4_api.memory_sha256', return_value='a' * 64):
             self.assertEqual(self.call('/api/memory/edit', {'id': 'fixture-id', 'changes': {'title': 'New'},
@@ -2359,12 +2346,10 @@ class WebTests(unittest.TestCase):
 
         get_paths = set(LocalRequestHandler.GET_ROUTES)
         get_paths.update(('/api/brain/health', '/api/brain/health/export', '/media/missing', '/sticker/missing'))
-        post_paths = set(LocalRequestHandler.POST_ROUTES)
-        post_paths.update(('/api/brain/health/scan', '/api/brain/health/settings'))
         for path in sorted(get_paths):
             with self.subTest(method='GET', path=path):
                 self.assertEqual(self.call(path, token='wrong')[0], 403)
-        for path in sorted(post_paths):
+        for path in sorted(LocalRequestHandler.POST_ROUTES):
             with self.subTest(method='POST', path=path):
                 # Authorization is checked before the body; do not race an early close with a second write.
                 self.assertEqual(self.call(path, b'', token='wrong')[0], 403)
@@ -3440,7 +3425,13 @@ class WebTests(unittest.TestCase):
         steer = self.hub.claim_steer(wait=False)
         self.assertIsNotNone(steer)
         self.hub.chat = reopened
-        parts = chat_delivery.accept_steer(reopened, steer, 'current-autonomy')['content']
+        from veil.chat.request_context import accept_steer
+        incoming, events = accept_steer(reopened, steer, 'current-autonomy')
+        self.assertEqual(self.hub.input_coordinator.queued_message_ids(), ['phone-steer'])
+        self.assertFalse(any(r.get('message_id') == 'phone-steer' for r in self.store.read(chat.path)))
+        chat_delivery.commit_steer(reopened, events, 'current-autonomy', steer.complete, read_ids=('phone-steer',))
+        self.assertTrue(self.hub.input_coordinator.is_empty())
+        parts = incoming['content']
         self.assertEqual([part['text'] for part in parts if part['type'] == 'text'],
                          ['[from phone] What do you see in this photo?'])
         last = self.store.read('test/chat.jsonl')[-1]

@@ -78,8 +78,10 @@ const formatCost = (v: Money | null | undefined) => {
   const n = Number(v);
   return Number.isFinite(n) ? n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 8 }) : '—';
 };
-function UsageBar({cap, color, height}: {cap: Cap; color: string; height: number}) {
-  const ratio = Number(cap.limit_cny) > 0 ? Number(cap.spent_cny) / Number(cap.limit_cny) : 0;
+export function UsageBar({cap, color, height}: {cap?: Cap; color: string; height: number}) {
+  const limit = Number(cap?.limit_cny);
+  const spent = Number(cap?.spent_cny);
+  const ratio = limit > 0 && Number.isFinite(spent) ? spent / limit : 0;
   return (
     <div className="rounded-full bg-ledger-surface-muted overflow-hidden" style={{height}}>
       <div className="h-full rounded-full transition-all duration-300"

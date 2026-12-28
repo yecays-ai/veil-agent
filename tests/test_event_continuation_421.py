@@ -321,10 +321,10 @@ class ContinuationTests(Fixture):
         self.assertEqual(state, '成功', result)
         event_id = next(iter(self.events.events()))
         key = self.events.events()[event_id]['memory_id']
+        self.assertEqual(self.native.invoke('read_memory', {'memory_id': key})[1], '成功')
         # Archived target: an explicit link_to must not silently write into something Lan cannot see.
         self.memory.call('trace_mem', {'bucket_id': key, 'archive': True})
         self.assertFalse(self.memory.refresh_visibility(key))
-        self.native.search_results[key] = self.rows()[key]['content']
         result, state, _ = self.save('A hidden continuation.', 'The blue lamp', link_to=key)
         self.assertEqual(state, '被拒绝', result)
         self.assertEqual(len(self.events.stages(event_id)), 1)
@@ -795,6 +795,14 @@ class BackgroundFlowTests(Fixture):
         self.assertEqual(revisions[-1]['source']['message_ids'], ['m0'])
         self.assertNotIn('story', revisions[-1])
         self.assertEqual(len(self.rows()), 3)
+        self.assertEqual(self.model.group_decisions, [])
+        self.assertEqual(self.model.story_calls, 0)
+        from veil.brain.storage.brain_read import query_library
+        library = query_library(self.memory.brain_authority.db_path, source='experience')
+        self.assertEqual(library['filtered'], 3)
+        sources = {r['memory_id']: r['sources'][-1]['via'] for r in library['items']}
+        self.assertEqual(sources.pop(shown['id']), 'experience-rewrite')
+        self.assertEqual(set(sources.values()), {'experience'})
         for word, other in [('garden', 'ocean'), ('ocean', 'garden')]:
             found, status, _ = self.native.invoke('recall', {'query': word})
             self.assertEqual(status, '成功', found)
@@ -849,6 +857,10 @@ class BackgroundFlowTests(Fixture):
         stages = self.events.stages(event['event_id'])
         self.assertEqual(len(stages), 1)
         stage = stages[0]
+        self.assertEqual(self.model.story_calls, 0)
+        self.assertEqual(event['story'], self.model.entries[0]['text'])
+        self.assertEqual(event['story_coverage'], [stage['stage_id']])
+        self.assertFalse(event['story_pending'])
         self.assertTrue(stage['at_known'])
         self.assertTrue(stage['at'].startswith('2026-11-20T10:07'))
         self.assertEqual(stage['source']['kind'], 'chat')

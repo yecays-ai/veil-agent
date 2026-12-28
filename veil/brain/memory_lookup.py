@@ -11,7 +11,7 @@ from veil.brain.memory_tool_protocol import MemoryToolResult, render_memory_read
 from veil.brain.storage.brain_read import (
     BrainRead, linked_events, raw_markdown, stage_reasons,
 )
-from veil.brain.storage.primitives import public_memory_visible, record_wall_time
+from veil.brain.storage.primitives import archived_card, public_memory_visible, record_wall_time
 
 CATALOG_PAGE = 5
 
@@ -100,14 +100,15 @@ class MemoryLookup:
         empty = {'stats': stats, 'total': len(matching), 'items': [], 'next_after': ''}
         return result or json.dumps(empty, ensure_ascii=False), '成功', '记忆目录'
 
-    def read(self, args, result_limit):
+    def read(self, args, result_limit, *, panel=False):
         key, offset = args.get('memory_id'), args.get('offset', 0)
         if not isinstance(key, str) or type(offset) is not int or offset < 0:
             return 'The memory ID or content offset is invalid.', '被拒绝', 'read_memory'
         with BrainRead(self.memory.brain_authority.db_path) as reader:
             reader.connection.execute('BEGIN')
             record = reader.memory(key)
-            if key in self.memory.replacing_ids or not public_memory_visible(record):
+            visible = public_memory_visible(record) or (panel and archived_card(record) and not record.get('is_hidden'))
+            if not visible or key in self.memory.replacing_ids:
                 return 'This memory does not exist or cannot be read.', '被拒绝', 'read_memory'
             title = record.get('title') or record.get('name') or key
             if record['raw_markdown'] == b'' and not record['why_remembered']:
@@ -126,7 +127,8 @@ class MemoryLookup:
         result = render_memory_read_page(key, raw, offset, version, related, result_limit)
         if result is None:
             return 'The result limit is too small to return the requested memory content.', '出错', 'read_memory'
-        self.memory.mark_surfaced([key])
+        if not panel:
+            self.memory.mark_surfaced({key: record['body']})
         return result, '成功', f'{title[:80]}（{key}）'
 
     def timeline(self, args, events):

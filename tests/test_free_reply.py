@@ -387,7 +387,7 @@ class FreeReplyTests(ChatTestCase):
                                        _text_message('revised wording'))
         chat = Chat(self.cfg, self.store, Budget(self.store), model)
         chat.send('question', message_id='source')
-        chat.send(**chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id))
+        chat.send(**chat_delivery.prepare_regeneration(chat, chat_delivery.latest_reply_message_id(chat)))
         self.assertEqual(self.store.read(chat.path)[-1]['content'], 'initial wording')
         reopened = Chat(self.cfg, self.store, Budget(self.store), model)
         with patch.object(chat_cadence, 'datetime', wraps=datetime) as clock:
@@ -411,7 +411,7 @@ class FreeReplyTests(ChatTestCase):
                                      _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'discard this'})))
             chat = Chat(self.cfg, self.store, Budget(self.store), model)
             chat.send('question', message_id=source)
-            original = chat.turn.reply_message_id
+            original = chat_delivery.latest_reply_message_id(chat)
             chat.send(**chat_delivery.prepare_regeneration(chat, original))
             self.assertIn('discard this', chat_cadence.pending_reply_later_context(chat))
             delete_messages(chat, [original if remove_answer else source])
@@ -464,23 +464,20 @@ class FreeReplyTests(ChatTestCase):
         path.write_bytes(intact)
         self.assertEqual(user_notices.claim_due_scheduled_work(chat)[0], 'reply_later_due')
 
-class _Said(str):
-    """A steered Lan message as the hub hands it over."""
-
-
 class LanWroteMeanwhileTests(ChatTestCase):
     def chat_with(self, replies, waiting):
         prompts = []
 
         def model(messages, **kwargs):
+            if not prompts:
+                for i, text in enumerate(waiting):
+                    self.assertEqual(hub.submit(text, f'extra-{i}').status, 'accepted')
             prompts.append(list(messages))
-            return (replies[len(prompts) - 1], 10, 2, 0)
+            return replies[len(prompts) - 1], 10, 2, 0
 
-        shown = []
-        chat = Chat(self.cfg, self.store, Budget(self.store), model, output=shown.append)
-        queue = [_Said(text) for text in waiting]
-        chat.steer_pending = lambda: bool(prompts and queue)
-        chat.claim_steer = lambda: queue.pop(0) if prompts and queue else None
+        hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'))
+        chat = hub.chat = Chat(self.cfg, self.store, Budget(self.store), model, output=hub.output)
+        chat.claim_steer, chat.steer_pending = hub.claim_steer, hub.input_coordinator.steer_pending
         return chat, prompts
 
     def assistant_rows(self):

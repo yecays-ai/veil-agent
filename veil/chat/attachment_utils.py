@@ -398,11 +398,9 @@ def render_garden_thread_png(thread_data, *, capture_floor=None, renderer=None):
         renderer=renderer)
 
 
-def register_tool_captures(chat, result):
+def register_tool_captures(captures, result):
     if not (payloads := getattr(result, 'capture_payload', None)):
         return result
-    captures = chat.turn.captures if isinstance(chat.turn.captures, dict) else {}
-    chat.turn.captures = captures
     notes, skipped = [], 0
     remaining = 8 * MAX_ATTACHMENT_BYTES - sum(len(p.data) for p in captures.values())
     for payload in payloads:

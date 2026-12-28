@@ -12,9 +12,9 @@ import time
 from uuid import uuid4
 
 from veil import prompts
-from veil.tools.tool_activity import PRIVATE_BROWSER_RESULT, private_browser_tool, tool_activity_metadata
+from veil.tools.tool_activity import PRIVATE_BROWSER_RESULT, private_browser_tool, tool_activity_facts
 from veil.tools.tool_facts import (
-    is_file_overwrite, receipt_hashes, record_tool_activity, replay_receipt, requires_replay_guard, tool_fact_rows,
+    is_file_overwrite, receipt_hashes, record_tool_activity, replay_receipt, replay_refusal, requires_replay_guard, tool_fact_rows,
 )
 from veil.chat.request_context import copy_reasoning, first_exchange_end, model_tool_result, reasoning_field_for
 from veil.core.agent_types import RequestNotSent, SubagentResult, TruncatedToolResult, UserError, identity_names, now
@@ -422,27 +422,34 @@ class Subagents(JobRecords):
         hashes = receipt_hashes(name, args, workspace=deps.get('workspace'))
         private_browser = private_browser_tool(mcp, name)
 
-        def record(state, summary, result=None, delivered=None):
+        def record(state, summary, result=None):
             detail = str(result)[:400] if result is not None else None
             if private_browser:
                 from veil.tools.tool_failures import Refusal
                 detail = result.detail if isinstance(result, Refusal) else PRIVATE_BROWSER_RESULT
-            meta = tool_activity_metadata(name, args, result, state, private=private_browser)
-            if delivery := getattr(delivered, 'result_state', None):
-                meta['result_state'] = delivery
+            state, meta = tool_activity_facts(name, args, result, state, private=private_browser)
+            delivered = None
+            if state != '进行中':
+                text = model_tool_result(name, str(result), state, private_browser=private_browser)
+                delivered = truncate_utf8_middle(text, MAX_TOOL_RESULT_BYTES)
+                if getattr(result, 'result_state', None) == '已截断':
+                    delivered = TruncatedToolResult(delivered)
+                if delivery := getattr(delivered, 'result_state', None):
+                    meta['result_state'] = delivery
             record_tool_activity(
                 store, self.role, sub_id, name, str(summary)[:180], state,
                 call_id=_call_id(sub_id, step, index), detail=detail, stamp=now(),
                 metadata={**meta, 'execution_task_id': data['execution_task_id'], 'subagent_id': sub_id,
                           'category': 'delegate', 'side_effect': side_effect, **hashes})
+            return delivered, state
 
         if side_effect:
             rows = (row for row in store.read_incremental(f'{self.role}/tools.jsonl')
                     if isinstance(row, dict) and row.get('request_id') == sub_id)
             # Later steps can retest a command or restore a previous version of a file.
             repeatable = name == 'shell' or is_file_overwrite(name, args)
-            if replay_receipt(tool_fact_rows(rows), name, recovering=not repeatable, **hashes):
-                result = 'The earlier side effect completed or is unconfirmed; check its receipt and do not replay.'
+            if prior := replay_receipt(tool_fact_rows(rows), name, recovering=not repeatable, **hashes):
+                result = replay_refusal(prior)
                 record('被拒绝', name, result)
                 return result, '被拒绝', name, [], False
             record('进行中', name)
@@ -464,11 +471,7 @@ class Subagents(JobRecords):
             state = '结果未知' if side_effect else '出错'
             result, summary = f'Tool error ({type(exc).__name__}).', name
         summary = name if private_browser else summary
-        text = model_tool_result(name, str(result), state, private_browser=private_browser)
-        delivered = truncate_utf8_middle(text, MAX_TOOL_RESULT_BYTES)
-        if getattr(result, 'result_state', None) == '已截断':
-            delivered = TruncatedToolResult(delivered)
-        record(state, summary, result, delivered)
+        delivered, state = record(state, summary, result)
         image = observation_image_message(result, identity_names(deps['step_cfg'])) if state == '成功' else None
         return delivered, state, summary, [image] if image else [], is_live_job_poll(name, args, result)
 

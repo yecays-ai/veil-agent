@@ -295,13 +295,12 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual(3, len(self.model.calls))
         self.assertTrue(memory.judge.breaker_open())
         self.assertEqual(memory.set_association_enabled(True)['effective_mode'], 'disabled')
-        calls = len(self.model.calls)
-        started = time.monotonic()
-        refs = self.recall(memory)[0]
+        with patch.object(memory.judge, '_request', wraps=memory.judge._request) as request:
+            refs = self.recall(memory)[0]
+            request.assert_not_called()
         self.assertEqual(['hidden', 'junk', 'quake'], refs)
         self.assertEqual(memory.last_recall_debug['judge']['reason'], 'breaker_open')
-        self.assertLess(time.monotonic() - started, 0.3)
-        self.assertEqual(calls, len(self.model.calls))   # paused: no request, no delay
+        self.assertEqual(3, len(self.model.calls))
         now[0] += 61
         self.model.error = None
         self.model.pick = ['Kills plants']

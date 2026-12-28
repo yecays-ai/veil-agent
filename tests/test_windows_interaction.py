@@ -421,7 +421,7 @@ class WindowsInteractionTests(unittest.TestCase):
                 self.assertEqual(monitor.current['code'], 'side_effect_result_unknown')
                 rejected = dict(rows[-1], state='被拒绝')
                 self.assertFalse(list(side_effect_receipts([rejected])))
-                self.assertIn('status: failed', search_tool_history(
+                self.assertIn('status: rejected', search_tool_history(
                     [rejected], name, '', sanitize=safe_tool_activity_detail, wrap_result=str))
         self.assertIn('do not repeat', result)
         self.assertEqual(len(backend.actions), 1)

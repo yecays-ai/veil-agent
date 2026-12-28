@@ -65,7 +65,7 @@ class InvestigationCheckpointTests(unittest.TestCase):
             self.store.append('test/tools.jsonl', {
                 'request_id': 'request-1', 'call_id': call_id, 'tool': 'scribble', 'state': '结果未知',
                 'arguments_hash': tool_arguments_hash(json.dumps(args)), 'foreground_unknown': True,
-                'side_effect': True, 'path': args['path'],
+                'side_effect': True, 'path': args['path'], 'result_state': '已截断',
             })
         historical_user_receipt(self.store, 'test', 'request-1', 'a',
                                                 'not_executed', 'Confirmed in fixture')
@@ -162,9 +162,9 @@ class InvestigationCheckpointTests(unittest.TestCase):
         self.store.append('test/tools.jsonl', row)
         return row
 
-    def wake_guard(self, current=()):
+    def wake_guard(self):
         return InvestigationCheckpoint(self.store, 'test').tool_replay_guard(
-            autonomy=True, checkpoint_resuming=False, history_events=[], current_rows=current,
+            autonomy=True, checkpoint_resuming=False, history_events=[],
             regeneration_parent_message_id=None, retry_of_request_id=None)
 
     def test_partial_wake_blocks_replayed_write_but_allows_read_only(self):
@@ -189,8 +189,8 @@ class InvestigationCheckpointTests(unittest.TestCase):
             with self.subTest(tool=tool):
                 row = self.record_wake_receipt(tool, args, '成功', minute=30)
                 self.assertIsNone(self.wake_guard()(tool, args, True))
-                current = [dict(row, request_id='current', call_id='current-c1')]
-                self.assertEqual(self.wake_guard(current)(tool, args, True).state, '已存在')
+                current = [(dict(row, request_id='current', call_id='current-c1'), False)]
+                self.assertEqual(self.wake_guard()(tool, args, True, current=current).state, '已存在')
                 self.record_wake_receipt(tool, args, '结果未确认', minute=40)
                 self.assertIn('do not replay', self.wake_guard()(tool, args, True))
 

@@ -118,8 +118,6 @@ class LearnedContextTests(unittest.TestCase):
         self.assertEqual(self.ctx.read()['facts']['text'], new)
 
     def test_append_and_replace_report_a_three_value_success(self):
-        # Ticket 409: the save path returned a 1-tuple, so the caller's three-value unpack
-        # raised and every successful save was reported as invalid JSON.
         result, state, name = add_note(self.ctx, 'growth', 'She hates being managed.')
         self.assertEqual((state, name), ('成功', 'jot_about_lan'))
         self.assertIn('Saved', result)
@@ -133,27 +131,28 @@ class LearnedContextTests(unittest.TestCase):
         add_note(self.ctx, 'growth', 'When she is angry, do not explain like a report.')
         self.ctx.invoke('ongoing', {'action': 'add', 'text': 'We argued about the desk; she has not replied.',
                                            'sources': ['chat:m1']})
-        stable = self.ctx.context()
+        prompt = self.ctx.build_prompt()
+        stable = prompt['stable']
         self.assertIn('RELATIONSHIP GROWTH', stable)
         self.assertIn('do not explain', stable)
         self.assertIn('IMPORTANT FACTS', stable)
         self.assertIn('Lan likes blue.', stable)
-        dynamic = self.ctx.dynamic_context()
+        dynamic = prompt['ongoing']
         self.assertIn('We argued about the desk', dynamic)
         self.assertNotIn('We argued about the desk', stable)
         self.assertEqual(self.ctx.status()['ongoing']['items'][0]['sources'], ['chat:m1'])
 
     def test_finished_items_are_not_injected_but_their_count_is(self):
-        # Ticket 413: archived is gone; finished items leave the context but he is told how many exist.
+        # archived is gone; finished items leave the context but he is told how many exist.
         self.ctx.invoke('ongoing', {'action': 'add', 'text': 'unfinished'})
         item_id = self.ctx.read()['ongoing']['items'][0]['id']
         self.ctx.invoke('ongoing', {'action': 'complete', 'id': item_id})
-        dynamic = self.ctx.dynamic_context()
+        dynamic = self.ctx.build_prompt()['ongoing']
         self.assertNotIn('unfinished', dynamic)
         self.assertIn('1 finished item(s)', dynamic)
         self.assertIn('ongoing', dynamic)
         self.ctx.invoke('ongoing', {'action': 'reopen', 'id': item_id})
-        reopened = self.ctx.dynamic_context()
+        reopened = self.ctx.build_prompt()['ongoing']
         self.assertIn('unfinished', reopened)
         self.assertNotIn('finished item(s)', reopened)
 
@@ -178,7 +177,7 @@ class LearnedContextTests(unittest.TestCase):
         self.assertIn('No active', active)
 
     def test_old_archived_entries_read_as_completed(self):
-        # Ticket 413 removed the archived state. Old files must not become unreadable.
+        # Files saved with archived entries must remain readable.
         path = self.root / 'test' / 'learned-context.json'
         path.parent.mkdir(exist_ok=True)
         data = self.ctx._empty(self.legacy)
@@ -188,12 +187,12 @@ class LearnedContextTests(unittest.TestCase):
         item = self.ctx.read()['ongoing']['items'][0]
         self.assertEqual(item['status'], 'completed')
         self.assertIn('2026-11-21', item['completed_at'])
-        dynamic = self.ctx.dynamic_context()
+        dynamic = self.ctx.build_prompt()['ongoing']
         self.assertNotIn('old archived thing', dynamic)
         self.assertIn('1 finished item(s)', dynamic)
 
     def test_finished_items_do_not_use_the_shared_budget(self):
-        # Ticket 413: what the model never sees must not block new ongoing items.
+        # what the model never sees must not block new ongoing items.
         small = LearnedContext(self.root, 'test', {
             'file': 'learned-context.json', 'legacy_file': 'about-lan.md', 'max_bytes': 100})
         small.invoke('ongoing', {'action': 'add', 'text': 'a' * 40})
@@ -238,7 +237,7 @@ class LearnedContextTests(unittest.TestCase):
     def test_corrupt_file_falls_back_and_logs(self):
         path = self.root / 'test' / 'learned-context.json'
         path.write_text('{not json', encoding='utf-8')
-        self.assertIn('Lan likes blue.', self.ctx.context())
+        self.assertIn('Lan likes blue.', self.ctx.build_prompt()['stable'])
         self.assertFalse(self.ctx.status()['available'])
         self.assertTrue((self.root / 'test' / 'peter-page-errors.jsonl').exists())
         with self.assertRaises(Exception):
@@ -303,10 +302,10 @@ class LearnedContextTests(unittest.TestCase):
 
     def test_restore_legacy_facts_authorship_degrades_on_sqlite_error(self):
         import sqlite3
-        from unittest.mock import patch
 
         self.ctx.legacy_path.write_text('Legacy paragraph.', encoding='utf-8')
         facts = {'text': 'Legacy paragraph.\n\nNew note.'}
-        with patch.object(self.ctx, '_storage', side_effect=sqlite3.OperationalError('database is locked')):
-            self.ctx._restore_legacy_facts_authorship(facts)
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        self.ctx._restore_legacy_facts_authorship(db, facts)  # No revisions table in this snapshot.
         self.assertEqual(facts['lan_text'], ['Legacy paragraph.'])

@@ -280,7 +280,9 @@ class RecallJudge:
         except Exception as exc:
             failure = exc if isinstance(exc, JudgeFailed) else JudgeFailed('embedding_error', type(exc).__name__)
             self._failed(failure.reason, started, 0, failure.detail, embedding_seconds=round(self.clock() - started, 3))
-            raise failure
+            if failure is exc:
+                raise
+            raise failure from exc
         finally:
             elapsed = self.clock() - started
             self.last_choice.update(embedding_wait_ms=round(elapsed * 1000, 1), embedding_seconds=round(elapsed, 3))

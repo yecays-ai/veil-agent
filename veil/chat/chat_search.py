@@ -10,7 +10,7 @@ from veil.chat.interactions import (
 from veil.core.agent_types import UserError, character_can_read_chat, character_chat_text, user_name, whisper_payload
 from veil.tools.recorded_tools import recorded_tool_name
 from veil.tools.tool_facts import (
-    DEFAULT_RESULT_BYTES, _clip_result, classify_tool_fact_row, strip_link_credentials,
+    DEFAULT_RESULT_BYTES, RESULT_VISIBILITY, _clip_result, classify_tool_fact_row, strip_link_credentials,
     tool_fact_rows, tool_fact_status,
 )
 
@@ -368,6 +368,8 @@ def search_tool_history(rows, tool, keywords, since=None, until=None, *, sanitiz
         artifacts = '; '.join(paths)
         if words and not any(w in ' '.join([*names, target, rid, artifacts, detail, clean(str(r.get('tool_input') or ''))]).casefold() for w in words):
             continue
+        if visibility := RESULT_VISIBILITY.get(r.get('result_state')):
+            status += ' | ' + visibility
         action = names[0]
         result = '; '.join(filter(None, [rid, artifacts, detail if detail != rid else '']))
         lines.append(sanitize(f'{when.strftime("%Y-%m-%d %H:%M:%S") if when else "unknown time"} | {action} | status: {status} | '

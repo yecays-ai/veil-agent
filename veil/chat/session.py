@@ -148,8 +148,7 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                         if user_events and chat.user_stop.is_set():
                             raise RequestNotSent('本轮已停止，消息已保留。')
                         ctxs = (
-                            pending_deletion_context(chat), getattr(raw_text, 'runtime_context', None),
-                            chat_cadence.pending_reply_later_context(chat),
+                            pending_deletion_context(chat), chat_cadence.pending_reply_later_context(chat),
                             getattr(chat, 'pending_calendar_context', None), chat.life_records.claim_daily_hint(),
                         )
                         chat.pending_calendar_context = None
@@ -157,11 +156,11 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                                           message_id=message_id, user_events=user_events, on_input_committed=complete)
                     except RequestNotSent as exc:
                         if user_events and not chat.turn.persisted and chat.user_stop.is_set():
-                            chat_delivery.commit_steer(chat, raw_text, message_id)
+                            chat_delivery.commit_steer(chat, user_events, message_id, complete)
                             chat_delivery.record_processing(chat, user_events[0]['message_id'], 'failed', request_id=message_id,
                                                             message_ids=[r['message_id'] for r in user_events], reason=str(exc))
                             chat.history, chat.rounds = chat.recent()
-                            done = chat.turn.persisted = True
+                            chat.turn.persisted = True
                         raise
                     finally:
                         complete(chat.turn.persisted)

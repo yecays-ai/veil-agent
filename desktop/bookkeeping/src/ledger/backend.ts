@@ -34,7 +34,7 @@ export function request<T = unknown>(path: string, body?: unknown) {
 }
 
 type LedgerSnapshot = {
-  accounts: RealAccount[];
+  accounts: Required<RealAccount>[];
   transactions: TransactionItem[];
   categories: CategoryMeta[];
   prefs: {bookName: string; homeHeadline: string; monthStartDay: number;

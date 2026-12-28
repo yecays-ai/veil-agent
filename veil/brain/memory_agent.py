@@ -14,7 +14,7 @@ from pathlib import Path
 
 from veil.brain.consolidation_state import experience_cap, load_experience_settings
 from veil.brain.recall import brain_retrieval
-from veil.brain.recall.recall_lifecycle import RecallLifecycle
+from veil.brain.recall.recall_lifecycle import RecallLifecycle, search_brain
 from veil.brain.recent_experiences import chat_source_guard
 from veil.brain.storage import brain_events, brain_writer
 from veil.brain.storage.brain_authority import Sidecar, attach_authority, prepare_write_receipts
@@ -41,16 +41,19 @@ def record_memory(memory, fields, *, events, via, source=None, source_key=''):
     """Choose one write path. An explicit link to a standalone note is not an event."""
     link, settings = fields.get('link_to'), (memory.cfg.memory or {}).get('events')
     target = events.event_for_memory(link) if events and link else None
-    from_chat = via == 'experience'
-    if events and (from_chat or (isinstance(settings, dict) and (not link or (target and settings.get('enabled', True))))):
-        return events.record(fields['content'], fields['title'], why='经历整理' if from_chat else fields.get('why_remembered', ''),
-                             importance=fields.get('importance'), pinned=fields.get('pinned'),
-                             interpretation=fields.get('meaning', ''), event_id=target,
-                             at=(source or {}).get('to'), source=source, source_key=source_key, resume_batch=from_chat,
-                             related_memory_id=link if from_chat and not target else None)
-    if from_chat:
-        raise UserError('经历整理需要事件写入；这批消息尚未保存。')
-    return {'memory_id': memory.created_id(memory.call('hold', fields, via=via))}
+    from_experience = via == 'experience'
+    if from_experience:
+        if not events:
+            raise UserError('经历整理需要事件写入；这批消息尚未保存。')
+    elif not events or not isinstance(settings, dict) or (link and not (target and settings.get('enabled', True))):
+        return {'memory_id': memory.created_id(memory.call('hold', fields, via=via))}
+
+    return events.record(fields['content'], fields['title'], event_id=target,
+                         why='经历整理' if from_experience else fields.get('why_remembered', ''),
+                         importance=fields.get('importance'), pinned=fields.get('pinned'),
+                         interpretation=fields.get('meaning', ''), at=(source or {}).get('to'),
+                         source=source, source_key=source_key, from_experience=from_experience,
+                         related_memory_id=link if not target else None)
 
 
 def revise_memory(memory, memory_id, text, seen, *, events, via, reason, title='', why='',
@@ -157,14 +160,10 @@ class Memory(RecallLifecycle):
 
     def search(self, query, *, limit=8, date_from='', date_to='', rows=True, use_vectors=True):
         try:
-            embedder = self.embedder() if use_vectors else None
-        except (AttributeError, RequestNotSent):
-            embedder = None
-        try:
-            return brain_retrieval.active_search(
-                self.brain_authority.db_path, query or '', limit=limit or 8, embedder=embedder,
-                memory_cfg=getattr(self.cfg, 'memory', None), settings=getattr(self, 'retrieval_settings', None),
-                date_from=str(date_from or ''), date_to=str(date_to or ''), rows=rows)
+            results, _ = search_brain(self, self.brain_authority.db_path, query or '', limit or 8,
+                                      vector=None if use_vectors else (), date_from=str(date_from or ''),
+                                      date_to=str(date_to or ''))
+            return results if rows else brain_retrieval.render(results)
         except Exception as exc:
             self.tool_failure('recall', exc, None)
             raise
@@ -271,10 +270,6 @@ class Memory(RecallLifecycle):
         rows = self._brain_read(lambda r: r.memories(ids, visibility_only=visibility_only))
         visible = self._visible_rows(ids, rows)
         return {k: rows[k] for k in ids if k in visible and (visibility_only or rows[k]['body'] is not None)}
-
-    def context_visible(self, candidates):
-        visible = self.visible_records((k for k, _ in candidates), visibility_only=True)
-        return [(k, body) for k, body in candidates if k in visible]
 
     @staticmethod
     def _visibility_reason(row):

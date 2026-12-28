@@ -1,6 +1,5 @@
 from tests.file_tool_fixture import file_tool_options
 from veil.chat.delivery import BackgroundContext, flush_autonomy_messages
-"""G2-02 end-to-end tests: real make_model + OpenAI SDK + isolated fake providers (zero network/paid API)."""
 from veil.chat import tool_schemas as chat_tools
 from veil.server.chat_timeline import post_message_action
 from contextlib import nullcontext
@@ -1268,6 +1267,9 @@ class G202ModelRoutingTests(unittest.TestCase):
                 self.assertEqual(chat.send('Try again.', persist_user=False,
                                            retry_of_request_id=original['request_id']), 'Done.')
                 self.assertEqual(len(tools.invocations), 1)
+                result = next(m['content'] for m in harness.calls[-1]['messages'] if m.get('tool_call_id') == 'duplicate')
+                self.assertIn('already completed' if state == '成功' else 'unconfirmed', result)
+                self.assertNotIn('unconfirmed' if state == '成功' else 'already completed', result)
 
     def test_request_reply_only_reuses_the_matching_append(self):
         def write(model, *entries):
@@ -1323,14 +1325,28 @@ class G202ModelRoutingTests(unittest.TestCase):
         cfg.autonomy['max_tool_steps'] = 8
         log = chat.files.workspace / 'log.txt'
         log.write_text('')
+        from veil.core.agent_types import TruncatedToolResult
+        invoke = chat.tools.invoke
+
+        def short_receipt(name, args, *pos, **kw):
+            text, state, path = invoke(name, args, *pos, **kw)
+            if args.get('operation') == 'append':
+                text = TruncatedToolResult(text[:5])
+            return text, state, path
+
         runner = self._activity_runner(chat)
-        runner.run()
+        with patch.object(chat.tools, 'invoke', short_receipt):
+            runner.run()
         self.assertEqual(harness.calls[-1]['model'], 'fake-backup')
+        result = next(m['content'] for m in harness.calls[-1]['messages'] if m.get('tool_call_id') == 'append-5')
+        self.assertIn('already succeeded', result)
+        self.assertNotIn('unverified', result)
         self.assertEqual((chat.files.workspace / 'draft.txt').read_text(), 'A')
         self.assertEqual(log.read_text(), 'entry')
         self.assertEqual(runner.status()['last_activity']['result'], '完成')
-        states = [r['state'] for r in store.read('test/tools.jsonl') if r['state'] != '进行中']
-        self.assertEqual(states, ['成功', '成功', '成功', '已存在', '成功', '成功', '已存在'])
+        rows = [r for r in store.read('test/tools.jsonl') if r['state'] != '进行中']
+        self.assertEqual([r['state'] for r in rows], ['成功', '成功', '成功', '已存在', '成功', '成功', '已存在'])
+        self.assertEqual((rows[2]['fact_status'], rows[2]['result_state']), ('succeeded', '已截断'))
         self._assert_complete_after_restart()
 
     def test_missing_file_can_be_created_and_edited_once_across_failover(self):
@@ -1783,7 +1799,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         harness, recover = _offline_until_recovered('Recovered.')
         _, store, _, chat, _ = self._make_chat(harness)
         # The recall window in production uses real time; the fake clock must be near it so the
-        # stored row time (ticket 597 writes the request clock) is inside the two-minute window.
+        # stored row time is inside the two-minute window.
         self.now_dt = datetime.now().astimezone()
         with self.assertRaises(RequestFailed):
             chat.send(marker, message_id='recall-test')

@@ -14,6 +14,7 @@ import threading
 import time
 
 from veil.core.agent_types import RequestNotSent, identity_text
+from veil.core.facts import decode_tool_arguments
 from veil.integrations.mcp_local import (
     BUILTIN_ADAPTERS, CHROME_BRIDGE_PORT, CHROME_BRIDGE_SERVICE, GITHUB_SERVICE,
     MCPConfigError, TOOL_PREFIX, default_services, editable_config, local_failure, local_script, local_source,
@@ -524,7 +525,7 @@ class MCPServices:
 
     def status_tool(self, arguments, *, can_request=True):
         try:
-            args = json.loads(arguments or '{}')
+            args = decode_tool_arguments(arguments)
         except ValueError:
             args = {}
         args = {} if args is None else args

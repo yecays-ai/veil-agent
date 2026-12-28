@@ -15,7 +15,6 @@ import threading
 import time
 
 from veil.brain.storage.brain_read import BrainRead
-from veil.brain.storage.primitives import lexical_tokens
 from veil.core.agent_types import RequestNotSent
 
 RESULT_IDS_MARKER = '=== brain:result-ids ==='
@@ -309,53 +308,29 @@ def search_text(db_path, query, limit=8, embedder=None, settings=None, *, query_
     return render(results), details
 
 
-def active_search(db_path, query, limit=8, embedder=None, *, memory_cfg=None, settings=None,
-                  model='', date_from='', date_to='', rows=True):
-    cfg = memory_cfg if isinstance(memory_cfg, dict) else {}
-    fn = search_rows if rows else search_text
-    results, _ = fn(db_path, query, limit=limit, embedder=embedder,
-                    settings=settings if settings is not None else load_settings(cfg.get('retrieval')),
-                    model=str(model or cfg.get('model') or '').strip(), date_from=date_from, date_to=date_to)
-    return results
-
-
 def dream_anchors(db, chosen_new, old_mems, chosen_auto, sources, anchor_limit, completed):
-    matched = {}
-    if sources and db:
-        old_by_id = {m['id']: m for m in old_mems}
-        for source in sources.values():
-            try:
-                rows, _ = search_rows(db, source['text'], limit=anchor_limit + len(chosen_new))
-            except (OSError, sqlite3.Error):
-                break
-            for row in rows:
-                if row['id'] in old_by_id:
-                    matched.setdefault(row['id'], old_by_id[row['id']])
-            if len(matched) >= anchor_limit:
-                break
-    new_tokens, linked_ids, linked_events = set(), set(), set()
-    for m in chosen_new:
-        new_tokens.update(lexical_tokens(f"{m['title']} {m['body'][:240]} {m['why_remembered']}"))
-        linked_ids.update(m.get('links') or ())
-        linked_events.update(m.get('candidate_links') or ())
-    for a in chosen_auto:
-        new_tokens.update(lexical_tokens(f"{a['decision']} {a['focus']}"))
-
-    def anchor_score(m):
-        toks = lexical_tokens(f"{m['title']} {m['body'][:200]} {m['why_remembered']}")
-        return ((10.0 if m['id'] in linked_ids or m['event_id'] in linked_events else 0.0)
-                + min(8.0, float(len(toks & new_tokens)) * 1.2)
-                + (2.0 if m['importance'] >= 7 or m['pinned'] else 0.0))
-
-    old_scored = sorted(((s, m) for m in old_mems if (s := anchor_score(m)) >= 2.0),
-                        key=lambda p: (-p[0], -p[1]['importance'], p[1]['id']))
-    chosen_anchors = [m for _, m in old_scored[:anchor_limit]]
+    pool = {m['id']: m for m in old_mems}
+    linked_ids = {key for m in chosen_new for key in m.get('links') or ()}
+    linked_events = {key for m in chosen_new for key in m.get('candidate_links') or ()}
+    linked = [m for m in old_mems if m['id'] in linked_ids or m['event_id'] in linked_events]
     quiet = sorted((m for m in old_mems if m.get('event_status') in ('open', 'uncertain')),
                    key=lambda m: (m['last_active'] or m['created'], m['id']))
-    window = ([quiet[(completed % len(quiet) + i) % len(quiet)] for i in range(min(2, max(1, anchor_limit - 1), len(quiet)))]
-              if quiet and anchor_limit else [])
-    hits = list(matched.values())
-    ordered = hits[:anchor_limit - len(window)] + window + chosen_anchors + hits
+    window = [quiet[(completed + i) % len(quiet)] for i in range(min(2, max(1, anchor_limit - 1), len(quiet)))]
+    hits = []
+    if db and (sources or len({m['id'] for m in linked + window}) < anchor_limit):
+        query = [s['text'] for s in sources.values()]
+        if not query:
+            query = [f"{m['title']} {m['body'][:240]} {m['why_remembered']}" for m in chosen_new]
+            query.extend(f"{a['decision']} {a['focus']}" for a in chosen_auto)
+        try:
+            rows, _ = search_rows(db, '\n'.join(query), limit=anchor_limit + len(chosen_new))
+            hits = [pool[r['id']] for r in rows if r['id'] in pool]
+        except (OSError, sqlite3.Error):
+            pass
+    important = sorted((m for m in old_mems if m['pinned'] or m['importance'] >= 7),
+                       key=lambda m: (not m['pinned'], -m['importance'], m['id']))
+    direct = hits[:anchor_limit - len(window)] if sources else []
+    ordered = direct + window + linked + hits + important
     return list({m['id']: m for m in ordered}.values())[:anchor_limit]
 
 

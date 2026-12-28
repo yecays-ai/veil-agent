@@ -247,7 +247,6 @@ print(json.dumps({{'active': len(active['items']), 'all': len(all_res['items'])}
 
         # 1. Native trace refuses locked memory.
         native = NativeMemoryTools(mem)
-        native.search_results[mid] = 'User curated tea note.'
         _, state, _ = native.invoke('trace_mem', {
             'bucket_id': mid, 'content': 'Automated overwrite attempt', 'edit_reason': 'auto',
         })
