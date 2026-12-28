@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { GripVertical } from "lucide-react";
 import type { StickerPayload } from "../types/veil";
 import { fetchStickerCatalog, useStickerCatalog } from "../stickerCatalog";
@@ -21,7 +21,6 @@ export function StickerTray({ send }: { send: (sticker: StickerPayload) => void 
   const [links, setLinks] = useState("");
   const [status, setStatus] = useState("");
   const [pendingDelete, setPendingDelete] = useState("");
-  const drag = useRef<{ pointerId: number; x: number; y: number } | null>(null);
   const [dropTarget, setDropTarget] = useState("");
   const { busy, error, run } = useAsyncTask(true);
   const pack = packs.find((p) => p.id === packId) || packs[0];
@@ -43,16 +42,9 @@ export function StickerTray({ send }: { send: (sticker: StickerPayload) => void 
   const movePack = (id: string, targetId: string) => {
     if (id !== targetId) void write({ action: "move_pack", id, target_id: targetId });
   };
-  const clearDrag = (e: React.PointerEvent<HTMLButtonElement>) => {
-    if (drag.current?.pointerId !== e.pointerId) return;
-    drag.current = null;
-    setDropTarget("");
-  };
-  const dragTarget = (e: React.PointerEvent<HTMLButtonElement>) => {
-    const start = drag.current;
-    if (!start || Math.hypot(e.clientX - start.x, e.clientY - start.y) < 6) return "";
+  const dragTarget = (e: React.PointerEvent<HTMLSpanElement>) => {
     const target = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>("[data-pack-id]");
-    return target && e.currentTarget.parentElement?.contains(target) ? target.dataset.packId || "" : "";
+    return target && e.currentTarget.closest("[role=tablist]")?.contains(target) ? target.dataset.packId || "" : "";
   };
   const rename = (target: HTMLInputElement, original: string, action: "rename" | "rename_pack", id: string) => {
     const name = target.value.trim();
@@ -106,23 +98,18 @@ export function StickerTray({ send }: { send: (sticker: StickerPayload) => void 
                 outline: dropTarget === p.id ? "1px solid var(--veil-accent)" : undefined,
               }}
               disabled={busy}
-              onPointerDown={(e) => {
-                if (!manage || e.button !== 0 || !e.isPrimary || !(e.target as Element).closest("[data-pack-grip]")) return;
-                drag.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
-                e.currentTarget.setPointerCapture(e.pointerId);
-              }}
-              onPointerMove={(e) => { if (drag.current?.pointerId === e.pointerId) setDropTarget(dragTarget(e)); }}
-              onPointerUp={(e) => {
-                if (drag.current?.pointerId !== e.pointerId) return;
-                const targetId = dragTarget(e);
-                clearDrag(e);
-                if (targetId) movePack(p.id, targetId);
-              }}
-              onPointerCancel={clearDrag}
-              onLostPointerCapture={clearDrag}
               onClick={() => { setPackId(p.id); setPendingDelete(""); }}
             >
-              {manage && <span data-pack-grip className="touch-none select-none cursor-grab active:cursor-grabbing" aria-hidden="true"><GripVertical className="w-4 h-4" /></span>}
+              {manage && <span data-pack-grip className="touch-none select-none cursor-grab active:cursor-grabbing" aria-hidden="true"
+                onPointerDown={(e) => { if (e.isPrimary && e.button === 0) e.currentTarget.setPointerCapture(e.pointerId); }}
+                onPointerMove={(e) => { if (e.isPrimary && e.currentTarget.hasPointerCapture(e.pointerId)) setDropTarget(dragTarget(e)); }}
+                onPointerUp={(e) => {
+                  if (!e.isPrimary || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+                  const target = dragTarget(e);
+                  if (target) movePack(p.id, target);
+                }}
+                onLostPointerCapture={(e) => { if (e.isPrimary) setDropTarget(""); }}
+              ><GripVertical className="w-4 h-4" /></span>}
               {p.name}
             </button>
           ))}

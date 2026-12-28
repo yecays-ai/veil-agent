@@ -111,7 +111,6 @@ export interface ChatMessage {
   timestamp: string;
   dateKey?: string; // e.g. '2026-12-24'
   read?: boolean;
-  processing?: boolean;
   pendingVoice?: boolean;
   pending?: boolean;
   requestId?: string;
