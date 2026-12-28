@@ -594,13 +594,22 @@ class AutonomyController:
             lines = [f'- {p.relative_to(root).as_posix()} ({p.stat().st_size} bytes, changed {datetime.fromtimestamp(mt).astimezone().strftime("%Y-%m-%d %H:%M")})'
                      for mt, p in candidates[:LAB_LIST_LIMIT]]
             newest = candidates[0][1]
-            raw = newest.read_bytes()
-            head = (raw.decode('utf-8', errors='replace') if len(raw) <= LAB_PREVIEW_BYTES + LAB_PREVIEW_HEAD_BYTES else
-                    raw[:LAB_PREVIEW_HEAD_BYTES].decode('utf-8', errors='replace') + '\n...\n' + raw[-LAB_PREVIEW_BYTES:].decode('utf-8', errors='replace'))
             more = len(candidates) - LAB_LIST_LIMIT
-            return (prompts.text('autonomy.lab.frame') + '\n' + '\n'.join(lines)
-                    + ('\n' + prompts.fill(prompts.text('autonomy.lab.more'), {'count': more}) if more > 0 else '')
-                    + '\n' + prompts.fill(prompts.text('autonomy.lab.newest'), {'name': newest.relative_to(root).as_posix()}) + '\n' + head)
+            listing = prompts.text('autonomy.lab.frame') + '\n' + '\n'.join(lines)
+            if more > 0:
+                listing += '\n' + prompts.fill(prompts.text('autonomy.lab.more'), {'count': more})
+            limit = LAB_PREVIEW_HEAD_BYTES + LAB_PREVIEW_BYTES
+            with newest.open('rb') as stream:
+                raw = stream.read(limit + 1)
+                if b'\x00' in raw:
+                    return listing
+                if len(raw) > limit:
+                    stream.seek(-LAB_PREVIEW_BYTES, 2)
+                    raw = raw[:LAB_PREVIEW_HEAD_BYTES] + b'\n...\n' + stream.read(LAB_PREVIEW_BYTES)
+            if b'\x00' in raw:
+                return listing
+            name = newest.relative_to(root).as_posix()
+            return listing + '\n' + prompts.fill(prompts.text('autonomy.lab.newest'), {'name': name}) + '\n' + raw.decode('utf-8', errors='replace')
         except OSError:
             return 'Recent lab output: temporarily unreadable.'
 

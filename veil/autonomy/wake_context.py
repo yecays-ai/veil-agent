@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 from veil import prompts
-from veil.core.agent_types import UserError, identity_text, is_shared_chat_message
+from veil.core.agent_types import UserError, is_shared_chat_message
 from veil.core.facts import UNCONFIRMED_STATES, activity_deliveries, activity_note, activity_view, short_activity_text as _short_context_value
 from veil.core.model_settings import SettingsError
 from veil.tools.recorded_tools import recorded_tool_name
@@ -77,7 +77,7 @@ def thread_lines(rows, *, limit=THREAD_LIMIT):
         result = RESULT_WORDS.get(view.get('result'), str(view.get('result') or 'unknown'))
         if view.get('result') == '完成':
             done_lines.append(f'- {key} - {count} wake{plural} since {since}; '
-                              f'last {stamp} ended complete. That record is history, not a task you owe.')
+                              f'last {stamp} ended complete.')
             continue
         line = (f'- {key} - {count} wake{plural} since {since}; '
                 f'last {stamp} {result}')
@@ -320,24 +320,16 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
         approvals_text = ''
     scheduled_reason = ('Scheduled wake note: '
                         + json.dumps(wake_reason, ensure_ascii=False) + '\n') if wake_reason else ''
-    mcp_config = getattr(controller.chat, 'mcp_services', None)
-    travel_option = ''
-    if (mcp_config and mcp_config.config.get('enabled')
-            and any(service.get('managed') == 'nowhere' and service.get('enabled')
-                    for service in mcp_config.config.get('services', []))):
-        travel_option = identity_text(prompts.text('autonomy.travel.option'), controller.chat.cfg) + '\n'
     presence = presence_text(controller, rows, stamp)
     sections = {
         'start': (f'This autonomous activity started at {stamp.isoformat()}. {elapsed}\n'
-                  + (f'{presence}\n' if presence else '') + scheduled_reason
-                  + prompts.text('autonomy.wake.header') + '\n' + task_text),
+                  + (f'{presence}\n' if presence else '') + scheduled_reason + task_text),
         'life': life_text,
         'lab': lab_context + '\n',
         'previous': previous_text + '\n',
         'earlier': earlier_text,
         'threads': threads_text(*thread_lines(recent)) if threads_enabled else '',
         'reads': reads_text,
-        'travel': travel_option,
         'end': (prompts.fill(prompts.text('autonomy.budget.line'), {
             'used': f'{auto_day:.6f}', 'pending': f'{auto_pending:.6f}',
             'left': f'{remaining:.6f}', 'cap': controller.daily_budget}) + '\n'
@@ -347,7 +339,7 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
     replacements = {
         'reads': '', 'earlier': '', 'life': '',
         'lab': 'Recent lab output: use the available read-only tools to inspect it as needed while preserving task and prior activity context.\n',
-        'travel': '', 'threads': '',
+        'threads': '',
         'previous': (f'Last autonomous activity: {unconfirmed} unconfirmed actions. '
                      'Use my_log to read it.\n'),
     }

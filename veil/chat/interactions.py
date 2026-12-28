@@ -940,9 +940,7 @@ def recall_context(chat):
     lines = '\n'.join(
         f"- message_id={r['message_id']}: {character_chat_text(r['content'], r['message_id'])[:300]}"
         for r in cands)
-    return ('Internal recall candidates for your unsend tool only. Never show these IDs to the user. '
-            'You may decide to retract your own eligible recent message without waiting for user approval. '
-            'Use the tool only when you personally decide to withdraw that message.\n' + lines)
+    return 'Internal recall candidates for unsend. Keep IDs out of chat.\n' + lines
 
 
 def memory_mode(memory):
@@ -961,7 +959,7 @@ def self_facts(cfg, budget, memory=False, capabilities=None, voice=False):
                                  '"remember"); relevant memories are also recalled automatically each turn; '
                                  '{user_name} can read, edit and delete them on the memory page. ', cfg)
                    if memory else 'You have no long-term memory; after restart you know only restored recent rounds. '),
-        'tools': ('Current tool availability is described by the runtime capability block. ' if capabilities else
+        'tools': ('' if capabilities else
                   'Tools are enabled for this role, but the tool runtime is not available in this request; no tools can be called. '
                   if tools_on else 'You have no tools (cannot open files/folders or run scripts). '),
         'voice': 'You can speak in voice messages with bubble_up voice: true. ' if voice and capabilities else 'You have no voice. ',

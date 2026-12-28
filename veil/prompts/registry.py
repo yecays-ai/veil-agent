@@ -203,8 +203,6 @@ ENTRIES = (
           '同上，紧跟在紧凑状态后面', max_bytes=600),
 
     # ---------- 自主活动 ----------
-    _text('autonomy.wake.header', 'autonomy', '醒来提示的过渡句',
-          '醒来提示（当轮用户消息）中段', max_bytes=1000),
     _text('autonomy.wake.rules', 'autonomy', '醒来提示的行为段',
           '自主活动时怎样看待生活动态、决定是否联系或继续自己的事', max_bytes=8000,
           note='这一段可以随便改；程序按实际工具调用与送达记录事实，不再强制四行汇报。'),
@@ -241,9 +239,6 @@ ENTRIES = (
           '瞄一眼请求的 system 上下文', max_bytes=3000),
     _text('autonomy.previous.frame', 'autonomy', '上一次自主活动的简短说明',
           '醒来提示里', max_bytes=900, editable=False),
-    _text('autonomy.travel.option', 'autonomy', '乌有乡旅行提示',
-          '醒来提示里；只有配置了乌有乡才带', max_bytes=1500,
-          note='这一段是行为建议，可以改。'),
     _text('autonomy.glance.note', 'autonomy', '瞄一眼的收尾要求',
           '瞄一眼请求的 system 上下文末尾', max_bytes=1500),
     _marker('autonomy.previous', 'autonomy', '上一次自主活动',
