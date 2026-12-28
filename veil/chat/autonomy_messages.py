@@ -1,8 +1,9 @@
 """Serialize autonomous bubbles, deferring them while the user is composing."""
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from threading import Condition, RLock
 
 from veil.chat.delivery import discard_message, save_message
+from veil.chat.interactions import is_private_note_reply
 from veil.chat.turn import turn_output
 from veil.core.agent_types import ChatOutput, UserError
 from veil.tools.tool_groups import origin_note
@@ -16,39 +17,66 @@ class AutonomyOutbox:
 
     def __init__(self, chat):
         self.chat = chat
-        self.pending = {}
-        self.lock = RLock()
-        self.committing = None
+        self._pending = {}
+        self._lock = RLock()
+        self._committing = None
 
-    def cancel(self):
-        pending, self.pending = self.pending, {}
+    def cancel(self, cond=None, *, reply_only=False):
+        """Hub holds its condition here. Stop must not take the writer lock."""
+        writing = self._committing
+        if reply_only and writing is None:
+            return False
+        pending, self._pending = self._pending, {}
         for event, _ in pending.values():
             discard_message(self.chat, event)
-        return bool(pending)
+        if writing is not None and cond is not None:
+            cond.wait_for(lambda: self._committing is not writing)
+        return bool(pending or writing)
 
-    def saved_calls(self, request_id):
-        run_id = getattr(self.chat.bg, 'run_id', None)
-        return {r.get('autonomy_tool_call_id') for r in self.chat.store.read_incremental(self.chat.path)
-                if r.get('autonomy_run_id') == run_id and r.get('request_id') == request_id}
+    def attach_note(self, request_id, note):
+        # If a flush already claimed the bubble, let the caller update the durable row.
+        with self._lock:
+            for row, _ in reversed(self._pending.values()):
+                if row.get('request_id') == request_id and is_private_note_reply(self.chat, row):
+                    row['heart_followup'] = note
+                    return True
+        return False
 
-    def check(self, key, saved):
-        bg = self.chat.bg
-        if not bg or not all(isinstance(value, str) and value for value in key):
-            return 'The current autonomous wake or tool-call identifier is missing; nothing was sent.', '被拒绝', 'bubble_up'
-        with bg.message_lock or nullcontext():
-            if bg.should_yield and bg.should_yield():
-                self.chat.turn.autonomy_interrupted = True
-                return _YIELDED
-            if key in self.pending:
-                return _QUEUED
-        if key[2] in saved:
-            self.chat.history, self.chat.rounds = self.chat.recent()
-            return 'This message was already saved and will not be sent again.', '已存在', 'bubble_up'
+    @contextmanager
+    def batch(self, request_id, call_id):
+        """Keep split bubbles in order and read the replay history once per tool call."""
+        chat = self.chat
+        run = getattr(chat.bg, 'run_id', None)
 
-    def save_or_hold(self, key, event):
+        def send(suffix, prepare):
+            if not all(isinstance(value, str) and value for value in (run, request_id, call_id)):
+                return None, ('The current autonomous wake or tool-call identifier is missing; nothing was sent.',
+                              '被拒绝', 'bubble_up')
+            key = run, request_id, call_id + suffix
+            bg = chat.bg
+            with bg.message_lock or nullcontext():
+                if bg.should_yield and bg.should_yield():
+                    chat.turn.autonomy_interrupted = True
+                    return None, _YIELDED
+                if key in self._pending:
+                    return None, _QUEUED
+            if key[2] in saved:
+                chat.history, chat.rounds = chat.recent()
+                return None, ('This message was already saved and will not be sent again.', '已存在', 'bubble_up')
+            event, fallback = prepare()
+            if event is not None and (status := self._save_or_hold(key, event)):
+                return None, status
+            return event, fallback
+
+        with self._lock:
+            saved = {r.get('autonomy_tool_call_id') for r in chat.store.read_incremental(chat.path)
+                     if r.get('autonomy_run_id') == run and r.get('request_id') == request_id}
+            yield send
+
+    def _save_or_hold(self, key, event):
         chat = self.chat
         bg = chat.bg
-        event.update(autonomy_run_id=bg.run_id, autonomy_tool_call_id=key[2])
+        event.update(autonomy_run_id=key[0], autonomy_tool_call_id=key[2])
         if note := origin_note(chat.turn.tool_summaries):
             event['autonomy_origin'] = note
         output = bg.on_message or chat.output
@@ -59,12 +87,12 @@ class AutonomyOutbox:
                 chat.turn.autonomy_interrupted = True
                 discard_message(chat, event)
                 return _YIELDED
-            if self.pending or (bg.composing_active and bg.composing_active()):
-                self.pending[key] = event, output
+            if self._pending or (bg.composing_active and bg.composing_active()):
+                self._pending[key] = event, output
                 chat.turn.queued_message_ids.append(event['message_id'])
                 return _QUEUED
             if cond is not None:
-                self.committing = object()
+                self._committing = object()
         self._commit(event, output, cond, track=True)
 
     def _commit(self, event, output, cond, *, track):
@@ -74,18 +102,18 @@ class AutonomyOutbox:
         finally:
             if cond is not None:
                 with cond:
-                    self.committing = None
+                    self._committing = None
                     cond.notify_all()
 
     def flush(self, cond=None, can_deliver=None):
-        with self.lock:
+        with self._lock:
             while True:
                 with cond or nullcontext():
-                    if not self.pending or (can_deliver and not can_deliver()):
+                    if not self._pending or (can_deliver and not can_deliver()):
                         return
-                    event, output = self.pending.pop(next(iter(self.pending)))
+                    event, output = self._pending.pop(next(iter(self._pending)))
                     if cond is not None:
-                        self.committing = object()
+                        self._committing = object()
                 try:
                     self._commit(event, output, cond, track=False)
                 except (OSError, UserError):

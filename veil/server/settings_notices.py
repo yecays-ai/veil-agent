@@ -426,9 +426,6 @@ def stop_turn(hub, scope=None):
         stop_wake = hub.autonomy_busy and scope != 'reply'
         active = stop_wake or (hub.busy and not hub.autonomy_busy)
         stop_all = scope == 'all' or (scope is None and not active)
-        outbox = getattr(chat, 'outbox', None)
-        delivering = outbox and outbox.committing
-        cancelled_delivery = bool(outbox and (scope != 'reply' or delivering) and outbox.cancel())
         stopped_job = cancelled = False
         if stop_wake:
             if (bg := getattr(chat, 'bg', None)) is not None:
@@ -446,10 +443,8 @@ def stop_turn(hub, scope=None):
         hub.cond.notify_all()
         if active and hub.pending is not None:
             hub.answer(hub.pending, 'cancel')  # stopping is distinct from Lan clicking Reject
-        # A claimed bubble may be committing outside the input lock. Let it finish
-        # before acknowledging Stop; the remaining held bubbles were cancelled above.
-        if delivering:
-            hub.cond.wait_for(lambda: outbox.committing is not delivering)
+        outbox = getattr(chat, 'outbox', None)
+        cancelled_delivery = outbox and outbox.cancel(hub.cond, reply_only=scope == 'reply')
         if stop_all:
             notices = getattr(chat, 'user_notices', None)
             if notices is not None:
@@ -457,6 +452,6 @@ def stop_turn(hub, scope=None):
             tasks = getattr(chat, 'paused_tasks', None)
             cancelled = tasks is not None and tasks.cancel_paused_task('user_stop')
         if not active:
-            return bool(stopped_job or cancelled or cancelled_delivery or delivering)
+            return bool(stopped_job or cancelled or cancelled_delivery)
         hub.push('notice', '已叫停，等这一步说完就停。')
         return True

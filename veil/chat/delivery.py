@@ -97,7 +97,7 @@ def publish_reply(chat, reply, opening_turn):
             turn.autonomy_reply_delivered = bool(reply.strip())
         else:
             sent = turn.bubbles_since_input
-            parts = reply_text.unsent_bubbles(reply, chat.cfg.tools, sent)
+            parts = reply_text.split_bubbles(reply, chat.cfg.tools, sent=sent)
             if parts:
                 _save_text(chat, parts)
             elif sent:

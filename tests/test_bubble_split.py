@@ -99,6 +99,23 @@ class ChatSplitTests(unittest.TestCase):
         self.assertEqual(reopened.send('next message'), 'next reply')
         self.assertTrue(all(any(line in m['content'] for m in seen if m['role'] == 'assistant') for line in lines))
 
+    def test_reply_preserves_intentional_repetition_and_whole_blocks(self):
+        from veil.chat.reply_text import split_bubbles
+
+        code = '~~~\nagain\n\nend\n~~~'
+        quote = '> again\n> end'
+        text = f'again\nagain\n{code}\n{quote}\nagain'
+        self.assertEqual(split_bubbles(text, {}, sent=['again']), ['again', code, quote, 'again'])
+        self.assertEqual(split_bubbles(text, {'split_bubbles': False}, sent=['again']), text.split('\n', 1)[1:])
+
+    def test_interleaved_old_lines_do_not_duplicate_or_split_new_paragraphs(self):
+        from veil.chat.reply_text import split_bubbles
+
+        text = 'first\nnew line\n\nsecond\nlast line'
+        sent = ['first\nsecond']
+        self.assertEqual(split_bubbles(text, {}, sent=sent), ['new line', 'last line'])
+        self.assertEqual(split_bubbles(text, {'split_bubbles': False}, sent=sent), ['new line\n\nlast line'])
+
     def test_plain_reply_keeps_code_and_quote_blocks_whole(self):
         intro = '看 [文档](https://example.com/v1/chat.json) 和 `foo. bar`，版本号 3.14。'
         reply = intro + '\n```\nx = 1\n\ny = 2\n```\n> 引用一句\n> 引用第二句\n收尾'

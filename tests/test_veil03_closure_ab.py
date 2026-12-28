@@ -490,12 +490,12 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
                   media_root=self.root / 'media', data_root=self.root / 'data', config_root=self.root)
         hub.chat = chat
         emitted = []
-        chat.outbox.pending = {
-            ('run-1', 'c1'): ({'role': 'assistant', 'content': 'first', 'request_id': 'r1', 'message_id': 'm1', 'autonomy_run_id': 'run-1'},
-                              lambda b: emitted.append(b.row['content'])),
-            ('run-1', 'c2'): ({'role': 'assistant', 'content': 'second', 'request_id': 'r1', 'message_id': 'm2', 'autonomy_run_id': 'run-1'},
-                              lambda b: emitted.append(b.row['content'])),
-        }
+        chat.turn.autonomy = True
+        with chat.background_turn('run-1', message_lock=hub.cond, composing_active=lambda: True,
+                                  on_message=lambda b: emitted.append(b.row['content'])):
+            for text in ('first', 'second'):
+                self.assertEqual(bubbles.send_message(chat, {'text': text}, 'r1', text)[1], '已暂缓')
+        chat.turn = TurnState()
 
         entered_write = threading.Event()
         release_write = threading.Event()
@@ -548,11 +548,11 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
             emitted.append(bubble.row['content'])
 
         if held:
-            chat.outbox.pending = {
-                ('run', str(n)): ({'role': 'assistant', 'content': f'bubble {n}', 'request_id': 'r',
-                                   'message_id': f'm{n}'}, record)
-                for n in (1, 2)
-            }
+            chat.turn.autonomy = True
+            with chat.background_turn('run', message_lock=hub.cond, composing_active=lambda: True, on_message=record):
+                for text in ('bubble 1', 'bubble 2'):
+                    self.assertEqual(bubbles.send_message(chat, {'text': text}, 'r', text)[1], '已暂缓')
+            chat.turn = TurnState()
             deliver = hub._flush_autonomy_messages
             interrupted = chat.user_stop
         else:
@@ -588,14 +588,15 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
             try:
                 self.assertTrue(interrupted.wait(2))
                 self.assertFalse(acknowledged.is_set(), 'Stop acknowledged a bubble that was still committing')
-                self.assertFalse(chat.outbox.pending)
             finally:
                 release_write.set()
                 flush.join(2)
                 halt.join(2)
 
         self.assertTrue(acknowledged.is_set())
+        hub._flush_autonomy_messages()
         self.assertEqual(emitted, ['bubble 1'])
+        self.assertEqual([r['content'] for r in self.store.read(chat.path)], emitted)
 
 
 if __name__ == '__main__':

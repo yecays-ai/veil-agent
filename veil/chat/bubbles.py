@@ -167,8 +167,7 @@ def send_message(chat, arguments, request_id, tool_call_id=None):
     saved = False
     if chat.wait_for_composer and not chat.wait_for_composer():
         return _STOPPED
-    with chat.outbox.lock if turn.autonomy else nullcontext():
-        previous = chat.outbox.saved_calls(request_id) if turn.autonomy else None
+    with chat.outbox.batch(request_id, tool_call_id) if turn.autonomy else nullcontext() as send:
         try:
             for index, (piece, suffix) in enumerate(messages):
                 if index and chat.wait_for_composer and not chat.wait_for_composer():
@@ -178,9 +177,8 @@ def send_message(chat, arguments, request_id, tool_call_id=None):
                     return _MISSING_QUOTE
                 if last and args.get('done'):
                     piece['done'] = True
-                call_id = f'{tool_call_id}{suffix}' if tool_call_id and suffix else tool_call_id
-                outcome = _deliver_message(chat, piece, request_id, call_id, previous,
-                                           capture if last else None, include_heart=last)
+                outcome = _deliver_message(chat, piece, request_id, capture if last else None,
+                                           send=send, suffix=suffix, last=last)
                 saved |= outcome[1] in ('成功', '已暂缓')
                 if outcome[1] not in ('成功', '已存在', '已暂缓'):
                     break
@@ -249,25 +247,20 @@ def _bubble_receipt(turn, event, cfg, *, done, fallback):
 _STOPPED = 'This turn was stopped; no message was sent.', '被拒绝', 'bubble_up'
 
 
-def _deliver_message(chat, args, request_id, tool_call_id, previous, capture_payload, *, include_heart):
-    turn = chat.turn
-    if turn.autonomy:
-        key = getattr(chat.bg, 'run_id', None), request_id, tool_call_id
-        if status := chat.outbox.check(key, previous):
-            return status
+def _deliver_message(chat, args, request_id, capture, *, send, suffix, last):
+    def prepare():
+        event, fallback = _prepare_message(chat, args, request_id, capture)
+        if event is not None and last:
+            event.update(delivery_heart(chat))
+        return event, fallback
 
-    event, fallback = _prepare_message(chat, args, request_id, capture_payload)
+    event, fallback = send(suffix, prepare) if send else prepare()
     if event is None:
         return fallback
-    if include_heart:
-        event.update(delivery_heart(chat))
-    if turn.autonomy:
-        if status := chat.outbox.save_or_hold(key, event):
-            return status
-    elif chat.user_stop.is_set():
-        discard_message(chat, event)
-        return _STOPPED
-    else:
+    if not send:
+        if chat.user_stop.is_set():
+            discard_message(chat, event)
+            return _STOPPED
         save_message(chat, event, chat.output)
-    done = args.get('done') and (event.get('delivery_rejected') or not turn.autonomy or chat.bg.is_glance)
-    return _bubble_receipt(turn, event, chat.cfg, done=done, fallback=fallback)
+    done = args.get('done') and (event.get('delivery_rejected') or not chat.turn.autonomy or chat.bg.is_glance)
+    return _bubble_receipt(chat.turn, event, chat.cfg, done=done, fallback=fallback)

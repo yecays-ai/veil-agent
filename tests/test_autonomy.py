@@ -381,7 +381,8 @@ daily_budget_cny = "2"
                 (_text_message('Done.' if inline else tag), 100, 20, 0),
             ]
             self.controller.run()
-            self.assertTrue(self.chat.outbox.pending, i)
+            self.assertTrue(any(row.get('queued_ids') for row in self.store.read('test/tools.jsonl')
+                                if row.get('call_id', '').endswith(f':held-{i}')), i)
             if flush:
                 with patch.object(self.store, 'append', side_effect=OSError('disk write failed')):
                     self.chat.outbox.flush()

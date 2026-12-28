@@ -94,8 +94,16 @@ def receipt_digest(row, media_info=None):
     return submission_digest(row.get('content') or '', media_ids(row.get('media')), row.get('reply_to'))
 
 
+def chat_event(row):
+    # Old printer receipts live in chat.jsonl. Derive the ID before changing their display role.
+    event = {**row, 'message_id': message_id_for(row)}
+    if row.get('print_receipt'):
+        event.update(role='system', origin='tool_receipt')
+    return event
+
+
 def chat_rows(chat):
-    return [{**row, 'message_id': message_id_for(row)} for row in chat.store.read_incremental(chat.path)]
+    return [chat_event(row) for row in chat.store.read_incremental(chat.path)]
 
 
 def quote_sources(chat, rows):
@@ -123,7 +131,7 @@ def quote_sources(chat, rows):
 def find_chat_row(chat, message_id):
     if not (message_id := _clean_message_id(message_id)):
         return None
-    return next(({**row, 'message_id': message_id} for row in reversed(chat.store.read_incremental(chat.path))
+    return next((chat_event(row) for row in reversed(chat.store.read_incremental(chat.path))
                  if not row.get('deleted') and message_id_for(row) == message_id), None)
 
 
@@ -672,11 +680,8 @@ def private_note_sources(chat, replies=None):
 
 
 def attach_private_note(chat, request_id, message_ids, note):
-    if chat.turn.autonomy:
-        for row, _ in reversed(tuple(chat.outbox.pending.values())):
-            if row.get('request_id') == request_id and is_private_note_reply(chat, row):
-                row['heart_followup'] = note
-                return True
+    if chat.turn.autonomy and chat.outbox.attach_note(request_id, note):
+        return True
     target = None
     with chat.store.mutex:
         rows = chat.store.read_incremental(chat.path)
@@ -703,7 +708,7 @@ def attach_private_note(chat, request_id, message_ids, note):
 def message_record(chat, message_id, *, archive=False):
     if not archive and message_id not in {r.get('message_id') for r in chat.history_events}:
         raise MessageNotFound('这条消息不在当前对话中，请重新打开菜单后再试。')
-    if match := next(((i, {**row, 'message_id': message_id}) for i, row in enumerate(chat.store.read_incremental(chat.path))
+    if match := next(((i, chat_event(row)) for i, row in enumerate(chat.store.read_incremental(chat.path))
                       if not row.get('deleted') and message_id_for(row) == message_id), None):
         return match
     raise MessageNotFound('找不到这条消息，请重新打开菜单后再试。')
@@ -719,7 +724,7 @@ def _change_messages(chat, selected, save):
         with chat.store.mutex:
             current = chat.store.read_incremental(chat.path)
             for i, row in selected:
-                if i >= len(current) or {**current[i], 'message_id': message_id_for(current[i])} != row:
+                if i >= len(current) or chat_event(current[i]) != row:
                     raise RecallRejected('这条消息已变化，请刷新后重试。')
             retire_submissions(chat, rows)
             save()
@@ -879,7 +884,7 @@ def favorite_message(chat, message_id, favorite):
 
 
 def answers(reply, row):
-    if reply.get('role') != 'assistant':
+    if reply.get('role') != 'assistant' or reply.get('print_receipt'):
         return False
     if ids := reply.get('input_message_ids'):
         return row['message_id'] in ids
@@ -1022,6 +1027,6 @@ def record_read_receipts(chat, message_ids):
     # A tool bubble can already be on screen before the turn refreshes in-memory history.
     visible = {message_id_for(r) for r in chat.store.read_incremental(chat.path)[chat.session_start:]
                if r.get('role') == 'assistant' and r.get('origin', 'reply') == 'reply'
-               and is_shared_chat_message(r)}
+               and not r.get('print_receipt') and is_shared_chat_message(r)}
     if new := (set(message_ids) & visible) - read_receipts(chat).keys():
         chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'viewed_message_ids': sorted(new)})

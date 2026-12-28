@@ -1,5 +1,6 @@
 """Parse assistant text and keep private notes off the public timeline."""
 import re
+from collections import Counter
 
 from veil.brain.recent_experiences import record_experience
 from veil.chat import interactions
@@ -11,49 +12,64 @@ _HEART_RE = re.compile(
     r'(?P<body>.*?)(?:(?P<end></heart\s*>)|\Z)|[^>]*\Z)|</heart\s*>', re.I | re.S)
 
 
-def split_bubbles(text, tools):
-    """Split replies at authored line breaks, keeping fenced code and consecutive quotes together."""
-    if not isinstance(text, str) or not (tools or {}).get('split_bubbles', True):
+def _blocks(text):
+    """Yield original line offsets and display text, keeping fences and consecutive quotes intact."""
+    lines = text.splitlines(keepends=True)
+    index = offset = 0
+    while index < len(lines):
+        start = offset
+        raw = lines[index]
+        index += 1
+        offset += len(raw)
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith(('~~~', '```')):
+            code = [raw.rstrip()]
+            while index < len(lines):
+                raw = lines[index]
+                index += 1
+                offset += len(raw)
+                code.append(raw.rstrip())
+                if raw.strip().startswith(line[:3]):
+                    break
+            line = '\n'.join(code)
+        elif line.startswith('>'):
+            quote = [line]
+            while index < len(lines) and lines[index].lstrip().startswith('>'):
+                quote.append(lines[index].strip())
+                offset += len(lines[index])
+                index += 1
+            line = '\n'.join(quote)
+        yield start, line
+
+
+def split_bubbles(text, tools, *, sent=()):
+    if not isinstance(text, str) or not text.strip():
+        return []
+    split = (tools or {}).get('split_bubbles', True)
+    if not split and not sent:
         return [text]
-    bubbles, block, fence = [], [], None
 
-    def flush():
-        if block:
-            bubbles.append('\n'.join(block))
-            block.clear()
-
-    for raw in text.splitlines():
-        line = raw.rstrip()
-        s = line.strip()
-        if fence is not None:
-            block.append(line)
-            if s.startswith(fence):
-                flush()
-                fence = None
-        elif s.startswith(('```', '~~~')):
-            flush()
-            fence, block = s[:3], [line]
-        elif s.startswith('>'):
-            block.append(s)
+    # Match authored blocks independently of how the tool grouped or displayed them.
+    # Each earlier occurrence can account for only one repeated block.
+    delivered = Counter(block.strip() for body in sent for _, block in _blocks(body))
+    blocks = list(_blocks(text))
+    kept = []
+    for index, (start, block) in enumerate(blocks):
+        key = block.strip()
+        if delivered[key]:
+            delivered[key] -= 1
+        elif split:
+            kept.append(block)
         else:
-            flush()
-            if s:
-                bubbles.append(s)
-    flush()
-    return bubbles if len(bubbles) >= 2 else [text]
-
-
-def unsent_bubbles(text, tools, sent):
-    if not text.strip():
-        return []
-    parts = split_bubbles(text, tools)
-    if not sent:
-        return parts
-    delivered = {body.strip() for body in sent if body.strip()}
-    if text.strip() in delivered:
-        return []
-    # Compare only with earlier tool output, never collapse repetitions within this text.
-    return [part for part in parts if part.strip() not in delivered]
+            end = blocks[index + 1][0] if index + 1 < len(blocks) else len(text)
+            kept.append(text[start:end])
+    if len(kept) == len(blocks) and (not split or len(blocks) == 1):
+        return [text]
+    if split or not kept:
+        return kept
+    return [''.join(kept).rstrip()]
 
 
 def join_reply_continuation(previous, continuation):

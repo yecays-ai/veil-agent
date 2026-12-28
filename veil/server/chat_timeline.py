@@ -423,7 +423,7 @@ def message_memory(hub, message_id):
 
 def _archive_rows(chat):
     rows = [r for r in chat_interactions.chat_rows(chat)
-            if r.get('role') in ('user', 'assistant') and not r.get('recalled') and not r.get('print_receipt')]
+            if r.get('role') in ('user', 'assistant') and not r.get('recalled')]
     if lookup := getattr(chat, 'voice_info', None):
         for row in rows:
             if row['role'] == 'user' and row.get('media'):

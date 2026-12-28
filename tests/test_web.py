@@ -999,6 +999,51 @@ class WebTests(unittest.TestCase):
                 self.assertIn('sandbox allow-scripts', preview.headers['Content-Security-Policy'])
                 self.assertEqual(preview.read(), raw)
 
+    def test_quoted_multiline_reply_only_appends_new_text(self):
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 6})
+        cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 24000}}})
+        early = 'First fact.\nSecond fact.'
+        seen = []
+
+        def model(messages, **kwargs):
+            seen.append([m.get('content') for m in messages if m['role'] == 'assistant'])
+            if len(seen) == 1:
+                ids = next(m['content'] for m in messages if str(m.get('content')).startswith('Current user message IDs'))
+                target = ids.split('): ', 1)[1]
+                return _tool_message(('q', 'bubble_up', {'text': early, 'reply_to': target, 'done': False})), 100, 20, 0
+            return _text_message(early + '\nLast fact.' if len(seen) == 2 else 'OK'), 100, 20, 0
+
+        chat = Chat(cfg, self.store, Budget(self.store), model, output=self.hub.output)
+        self._attach_chat(chat)
+        self.assertEqual(self.call('/api/send', {'text': 'Quote this.'})[0], 200)
+        self._run_one_chat_input(chat)
+        rows = [e for e in self.call('/api/events?after=0')[1]['events'] if e['kind'] == 'assistant']
+        self.assertEqual([e['text'] for e in rows], [early, 'Last fact.'])
+        self.assertEqual(rows[0]['quote_text'], 'Quote this.')
+        reopened = Chat(cfg, self.store, Budget(self.store), model)
+        self.assertEqual([r['message_id'] for r in reopened.history_events if r['role'] == 'assistant'],
+                         [r['message_id'] for r in rows])
+        reopened.send('Continue.')
+        self.assertEqual(str(seen[-1]).count('First fact.'), 1)
+
+    def test_legacy_print_is_not_an_answer_to_the_user(self):
+        from veil.core.agent_types import now
+
+        stamp = now()
+        self.store.append('test/chat.jsonl', dict(role='user', content='Print', time=stamp,
+                                                 request_id='r', message_id='question'))
+        self.store.append('test/chat.jsonl', dict(role='assistant', content='Printed', time=stamp, request_id='r',
+                                                 message_id='receipt', input_message_ids=['question'], print_receipt=True))
+        path = self.store.root / 'test/chat.jsonl'
+        before = path.read_bytes()
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        self._attach_chat(chat)
+        self.hub.ready, self.hub.busy = True, False
+        self.assertEqual([e['kind'] for e in self.hub.events if e.get('message_id') == 'receipt'], ['system'])
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(chat.rounds, 0)
+        self.assertEqual(self.call('/api/message/action', {'action': 'recall', 'message_id': 'question'})[0], 200)
+
     def test_quote_file_and_regeneration_round_trip(self):
         from veil.chat.attachment_utils import inspect_attachment
 

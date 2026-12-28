@@ -412,11 +412,22 @@ class ConversationConsistencyTests(ChatTestCase):
     def test_repeated_bubbles_do_not_hide_a_new_line(self):
         self.check_bubbles_after_restart('first bubble', 'first bubble\nnew bubble', ['first bubble', 'new bubble'])
 
+    def test_unsplit_restatement_does_not_create_a_third_message(self):
+        self.cfg.tools['split_bubbles'] = False
+        lines = ['first bubble', 'second bubble']
+        self.check_bubbles_after_restart(lines, '\n\n'.join(lines), lines)
+
+    def test_unsplit_restatement_preserves_new_paragraphs(self):
+        self.cfg.tools['split_bubbles'] = False
+        new = 'second bubble\n\n  indented last bubble'
+        self.check_bubbles_after_restart('first bubble', 'first bubble\n' + new, ['first bubble', new])
+
     def check_bubbles_after_restart(self, early, final, expected):
         from veil.server.chat_timeline import archive_search, restore_chat_timeline
 
+        lines = [early] if isinstance(early, str) else early
         model, requests = _model_script(
-            _tool_message(('first', 'bubble_up', {'text': early, 'done': False})),
+            *(_tool_message((f'send{i}', 'bubble_up', {'text': part, 'done': False})) for i, part in enumerate(lines)),
             _text_message(final + '<heart>private afterthought</heart>'), _text_message('next answer'))
         chat, hub, _ = self.make_chat(model)
         chat.output = hub.output

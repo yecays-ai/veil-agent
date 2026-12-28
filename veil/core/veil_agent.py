@@ -223,7 +223,8 @@ class Chat:
             raise UserError('新对话状态无法读取，已停止；请保留 data 文件夹。') from exc
         try:
             self.session_start = start
-            groups = conversation_groups(events, start)
+            notices = []
+            groups = conversation_groups(events, start, notices=notices)
         except (KeyError, ValueError, TypeError) as exc:
             raise UserError('聊天记录无法读取，已停止；请保留 data 文件夹。') from exc
         total, keep = len(groups), history_keep(len(groups), self.cfg.history_rounds)
@@ -234,10 +235,7 @@ class Chat:
         cutoff = groups[0][0].get('time', '') if dropped else (state.get('started_at') or (events[start - 1].get('time', '') if start else ''))
         self.history_window = {'total_rounds': total, 'kept_rounds': keep, 'dropped_rounds': len(dropped), 'dropped_since': oldest, 'cutoff': cutoff}
         history = [{**m, 'message_id': chat_interactions.message_id_for(m), 'origin': m.get('origin', 'reply')} for g in groups for m in g]
-        # Older builds stored printer confirmations as assistant bubbles.
-        for row in history:
-            if row.get('print_receipt'):
-                row.update(role='system', origin='tool_receipt')
+        history.extend(row for row in notices if not cutoff or timeline_time(row.get('time')) > timeline_time(cutoff))
         self.history_events = sorted([
             *self.user_notices.with_history(history, after=cutoff), *self.pending_approvals.timeline(cutoff),
             *visible_tool_timeline(self.store.read_incremental(f'{self.cfg.id}/tools.jsonl'), cutoff),
