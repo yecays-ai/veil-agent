@@ -9,14 +9,17 @@ type Row = { title: string; time: string; detail: string; kind: string };
 type Activity = { wifi?: boolean; wifi_status?: string; key?: string; rows: Row[]; yesterday?: Row[]; damaged?: boolean };
 const endpoint = "/api/mobile/activity";
 
-type Props = { userName: string; onBack: () => void; revision?: string };
+const views = { timeline: "时间线", stats: "统计", care: "关心", connect: "连接" } as const;
+type View = keyof typeof views;
+type Props = { userName: string; characterName: string; onBack: () => void; revision?: string };
 
-export default function PhoneActivity({ userName, onBack, revision }: Props) {
+export default function PhoneActivity({ userName, characterName, onBack, revision }: Props) {
   const [state, setState] = useState<Activity>();
-  const [metrics, setMetrics] = useState(false);
+  const [view, setView] = useState<View>("timeline");
+  const [refresh, setRefresh] = useState(0);
+  const settings = view === "connect";
   const [index, setIndex] = useState<{day:string;topic:string}[]>();
   const [snapshot, setSnapshot] = useState<{title:string;detail:string}>();
-  const [settings, setSettings] = useState(false);
   const [note, setNote] = useState("");
   const { busy, error, run, runLatest } = useAsyncTask();
   const version = useRef(0);
@@ -48,8 +51,8 @@ export default function PhoneActivity({ userName, onBack, revision }: Props) {
       const next = await api<Activity>(endpoint, body);
       ++version.current;
       setState(next);
-      if (action === "pair") setSettings(true);
-      if (action === "disable") setSettings(false);
+      if (action === "pair") setView("connect");
+      if (action === "disable") setView("timeline");
     });
   }
 
@@ -109,33 +112,42 @@ export default function PhoneActivity({ userName, onBack, revision }: Props) {
   const today = state?.rows || [];
   const latest = today[0]?.time.split("–").at(-1);
   const emptyText = paired ? "今天还没有新足迹" : "从第一次打开 App 开始";
-  const panel = "veil-card-strong rounded-[20px] p-4 space-y-3";
-  const action = "rounded-full px-4 py-2.5 text-[13px] font-medium veil-press disabled:opacity-50";
+  const panel = "veil-card-strong rounded-2xl p-4 space-y-3";
+  const action = "rounded-xl px-4 min-h-11 text-[14px] font-medium veil-press disabled:opacity-50";
+  function navigate(next: View) {
+    setNote("");
+    setSnapshot(undefined);
+    setView(next);
+  }
   return (
-    <div className="flex-1 flex flex-col min-h-0 px-4 pt-1.5 pb-2">
-      <header className="flex items-center gap-1 shrink-0 pb-2.5">
+    <div className="footprints flex-1 flex flex-col w-full min-w-0 min-h-0 px-4 pt-1.5 pb-2">
+      <header className="flex items-center justify-between shrink-0">
         <button type="button" aria-label="返回桌面" onClick={onBack}
-          className="w-9 h-10 -ml-2 inline-flex items-center justify-center veil-press text-accent">
+          className="size-11 -ml-2 inline-flex items-center justify-center veil-press text-accent">
           <ChevronLeft size={22} />
         </button>
-        <h1 className="font-editorial text-[22px] font-semibold truncate flex-1">{metrics?"生活统计":settings?"连接设置":<><span className="hidden min-[450px]:inline">{userName}’s </span>Footprints</>}</h1>
-        {paired && !settings && <button type="button" className="px-3 h-9 text-[13px] font-medium veil-press" onClick={()=>setMetrics(!metrics)}>{metrics?"时间线":"统计"}</button>}
-        {paired && <button type="button" onClick={() => {setSettings(!settings);setMetrics(false);}}
-          className="px-3 h-9 text-[13px] font-medium rounded-full veil-card-strong">
-          {settings ? "时间线" : "连接"}
-        </button>}
-        {!metrics && <button type="button" aria-label="刷新记录" disabled={busy} onClick={() => update()}
-          className="veil-card-strong rounded-full w-9 h-9 inline-flex items-center justify-center">
-          <RefreshCw size={15} className={busy ? "animate-spin" : ""} />
-        </button>}
+        <h1 className="text-[18px] font-semibold truncate">
+          <span className="hidden min-[450px]:inline">{userName} 的</span>足迹
+        </h1>
+        <button type="button" aria-label="刷新记录" disabled={busy} onClick={() => { update(); setRefresh(n=>n+1); }}
+          className="size-11 -mr-2 inline-flex items-center justify-center veil-press text-accent">
+          <RefreshCw size={18} className={busy ? "animate-spin" : ""} />
+        </button>
       </header>
-      <div className="flex-1 min-h-0 overflow-y-auto veil-scroll space-y-4 pt-1 text-[13px] leading-relaxed"
+      {paired && <nav aria-label="足迹" className="grid grid-cols-4 border-b border-hairline mb-3 shrink-0">
+        {(Object.keys(views) as View[]).map(id => <button key={id} type="button"
+          aria-current={view === id ? "page" : undefined} className="relative min-h-11 text-[15px] veil-press"
+          onClick={()=>navigate(id)}>
+          <span className={view === id ? "font-semibold" : "text-ink-secondary"}>{views[id]}</span>
+          {view === id && <span className="absolute inset-x-1/4 bottom-0 h-[3px] rounded-full bg-accent"/>}
+        </button>)}
+      </nav>}
+      <div key={view} className="flex-1 min-h-0 min-w-0 overflow-y-auto veil-scroll space-y-4 pt-1 text-[14px] leading-relaxed"
         style={{ paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 28px)" }}>
         {error && <p role="alert" className="px-1">{error}</p>}
         {!error && note && <p role="status" className="px-1">{note}</p>}
         {!state && !error && !note && <p className="text-center pt-10">正在读取足迹…</p>}
-        {paired && metrics && !settings && <LifeMetrics revision={revision}/>}
-        {state && !settings && !metrics && <>
+        {state && view === "timeline" && <>
           <section className="veil-accent-hero relative overflow-hidden rounded-[24px] px-5 py-5">
             <div className="flex items-center gap-2 text-[12px] opacity-90">
               <Footprints size={16} />{new Date().toLocaleDateString("zh-CN", {month:"long", day:"numeric", weekday:"long"})}
@@ -162,6 +174,20 @@ export default function PhoneActivity({ userName, onBack, revision }: Props) {
           {paired && <MobileActivityTimeline groups={groups} />}
         </>}
         {state && (settings || !paired) && <>
+          <section className={panel}>
+            <h2 className="font-semibold text-[16px]">快捷指令</h2>
+            {state.damaged && <p role="alert">记录损坏，请重新配对或停用并清空。</p>}
+            {!paired && <button type="button" className={action} style={VEIL_ACCENT_STYLE}
+              disabled={busy} onClick={() => update("pair")}>配对快捷指令</button>}
+            {key && <>
+              <div className="grid grid-cols-2 gap-2">
+                <button type="button" className={action} style={VEIL_PANEL_STYLE} onClick={() => copy(url, "地址")}>复制上报地址</button>
+                <button type="button" className={action} style={VEIL_ACCENT_STYLE} onClick={() => copy(key, "配对码")}>复制配对码</button>
+              </div>
+              <button type="button" className="min-h-11 text-accent"
+                disabled={busy} onClick={() => update("test")}>测试连接 · 上报当前页面</button>
+            </>}
+          </section>
           {paired && <section className={panel}>
             <div className="flex items-center justify-between gap-3">
               <h2 className="font-semibold text-[16px]">Wi-Fi 锁屏感知</h2>
@@ -170,29 +196,17 @@ export default function PhoneActivity({ userName, onBack, revision }: Props) {
             </div>
             {state.wifi && <p role="status">{state.wifi_status}</p>}
           </section>}
-          <section className={panel}>
-            <h2 className="font-semibold text-[16px]">连接快捷指令</h2>
-            {state.damaged && <p role="alert">记录损坏，请重新配对或停用并清空。</p>}
-            {!paired && <button type="button" className={action} style={VEIL_ACCENT_STYLE}
-              disabled={busy} onClick={() => update("pair")}>配对快捷指令</button>}
-            {key && <>
-              <div className="flex flex-wrap gap-2">
-                <button type="button" className={action} style={VEIL_PANEL_STYLE} onClick={() => copy(url, "地址")}>复制上报地址</button>
-                <button type="button" className={action} style={VEIL_ACCENT_STYLE} onClick={() => copy(key, "配对码")}>复制配对码</button>
-              </div>
-              <button type="button" className="underline underline-offset-4"
-                disabled={busy} onClick={() => update("test")}>测试连接 · 上报当前页面</button>
-            </>}
-          </section>
-          {(paired || state.damaged) && <section className={panel}>
-            <div className="flex gap-3 justify-between flex-wrap">
-              {paired && <button type="button" disabled={busy} onClick={() => update("pair")}>重新配对</button>}
-              {paired && <button type="button" disabled={busy}
-                onClick={() => update("clear")}>清空记录</button>}
-              <button type="button" disabled={busy} style={{color:"var(--veil-danger)"}} onClick={() => update("disable")}>停用并清空</button>
-            </div>
-          </section>}
         </>}
+        {paired && view !== "timeline" && <LifeMetrics section={view} characterName={characterName}
+          revision={String(revision) + "/" + refresh} onConnect={()=>navigate("connect")}/>}
+        {((settings && paired) || state?.damaged) && <details className={panel}>
+          <summary className="font-medium cursor-pointer">配对与清除记录</summary>
+          <div className="grid divide-y divide-hairline">
+            {paired && <button type="button" className="min-h-11 text-left" disabled={busy} onClick={() => update("pair")}>重新配对</button>}
+            {paired && <button type="button" className="min-h-11 text-left" disabled={busy} onClick={() => update("clear")}>清空记录</button>}
+            <button type="button" className="min-h-11 text-left" disabled={busy} style={{color:"var(--veil-danger)"}} onClick={() => update("disable")}>停用并清空</button>
+          </div>
+        </details>}
       </div>
       {snapshot && <div className="absolute inset-0 z-50 flex flex-col justify-end bg-black/25" role="dialog" aria-label={snapshot.title} aria-modal="true">
         <section className="max-h-[75%] overflow-y-auto rounded-t-3xl p-5 space-y-4" style={VEIL_PANEL_STYLE}>
