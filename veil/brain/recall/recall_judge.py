@@ -297,13 +297,12 @@ class RecallJudge:
         self._vector_note = {'skipped_dim': 0, 'skipped_model': False}
         try:
             try:
-                extra = self._vector_candidates(query_vector, {k for k, _ in pool}.union(excluded))
+                extra = self._vector_candidates(query_vector, set(pool).union(excluded))
             except Exception as exc:
                 raise JudgeFailed('vectors_unreadable', type(exc).__name__) from exc
             # A card can be archived or deleted while its embedding is in flight.
-            bodies = dict(pool + extra)
-            rows = self.memory.visible_records(bodies)
-            vector_keys = [k for k, _ in extra if k in rows]
+            rows = self.memory.visible_records(pool + extra)
+            vector_keys = [k for k in extra if k in rows]
             self.last_choice.update(candidates=len(rows), hybrid_candidates=len(rows) - len(vector_keys),
                                     vector=vector_keys, vector_note=dict(self._vector_note))
             if not rows:
@@ -311,7 +310,6 @@ class RecallJudge:
                 self._record('empty', started, candidates=0, picked=0, outcome='no_candidates', **timings)
                 return []
             keys, usage = self._select(query, rows, timings, wake=wake, associate=associate, recent=recent)
-            picked = [(k, bodies[k]) for k in keys]
             outcome = 'chosen' if keys else 'normal_empty'
             self.last_choice.update(status='chosen' if keys else 'empty', outcome=outcome, usage=usage, picked=keys, **timings)
         except JudgeFailed as failure:
@@ -319,8 +317,8 @@ class RecallJudge:
             raise
         with self._lock:
             self.failures = 0
-        self._record('ok' if picked else 'empty', started, candidates=len(rows), picked=len(picked), outcome=outcome, usage=usage, **timings)
-        return picked
+        self._record('ok' if keys else 'empty', started, candidates=len(rows), picked=len(keys), outcome=outcome, usage=usage, **timings)
+        return keys
 
     def _failed(self, reason, started, candidates, detail='', **timings):
         self.last_choice.update(status='failed', reason=reason, detail=detail, candidates=candidates, picked=[], **timings)

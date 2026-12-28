@@ -120,7 +120,7 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
 
         def choose(query, pool, shared, **options):
             calls.append((query, pool, shared, options))
-            return [(key, body) for key, body in pool if key == 'garden']
+            return [key for key in pool if key == 'garden']
 
         memory.judge = SimpleNamespace(active=lambda: True, prepare=lambda *a, **kw: vector, choose=choose,
                                        close=Mock(), settings={'ombre_candidates': 10, 'timeout_seconds': 1},
@@ -130,7 +130,8 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual(query, 'roses')
         self.assertIs(shared, vector)
         self.assertEqual(options, dict(wake=False, candidate_limit=10, recent=recent, excluded=set(), associate=False))
-        self.assertIn('garden roses planted together in spring', dict(pool)['garden'])
+        self.assertIn('garden', pool)
+        self.assertIn('garden roses planted together in spring', str(result))
         self.assertFalse(memory.last_recall_debug['failure'])
         self.assertEqual(memory.last_recall_debug['retrieval']['embedding_wait_ms'], 30)
         self.assertTrue(any('[bucket_id:garden]' in msg['content'] for msg in result))
@@ -314,8 +315,8 @@ class HelperTests(unittest.TestCase):
 
     def test_rotate(self):
         metas = {'a': {'importance': 5}, 'b': {'importance': 5}, 'c': {'importance': 9}}
-        order = rotate([('a', ''), ('b', ''), ('c', '')], metas, {'a': 3})
-        self.assertEqual([key for key, _ in order], ['c', 'b', 'a'])
+        order = rotate(['a', 'b', 'c'], metas, {'a': 3})
+        self.assertEqual(order, ['c', 'b', 'a'])
 
     def test_cooldown_ignores_damaged_state(self):
         state = Cooldown({'turn': 'x', 'last': {'a': 99, 'b': 'y'}})

@@ -242,10 +242,7 @@ class BrainIndex:
             if not choices:
                 return []
             row = rng.choice(choices)
-        if not (content := self._winner_content([row])).get(row[0]):
-            return []
-        title, body = content[row[0]]
-        return [(row[0], format_hit({'id': row[0], 'title': title, 'body': body}))]
+        return [row[0]] if row[0] in self._winner_content([row]) else []
 
     def vector_candidates(self, query_vector, *, model='', limit=8, excluded=(), diagnostics=None, _retry=True):
         diag = diagnostics if isinstance(diagnostics, dict) else {}
@@ -268,7 +265,7 @@ class BrainIndex:
         if len(content) != len(keys) and _retry:
             self.refresh(force=True)
             return self.vector_candidates(query_vector, model=model, limit=limit, excluded=taken, diagnostics=diag, _retry=False)
-        return [(k, f'[bucket_id:{k}]\n{content[k][1].strip()}') for k in keys if k in content]
+        return [k for k in keys if k in content]
 
 
 @lru_cache(maxsize=32)

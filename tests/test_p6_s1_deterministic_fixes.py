@@ -137,9 +137,9 @@ class EmbeddingDimensionTests(BrainFixture):
         self.assertEqual(meta['skipped_dim'], 1)
         self.assertIn(matching, {row['id'] for row in rows})
         index = brain_retrieval.BrainIndex(self.db)
-        self.assertEqual([mid for mid, _ in index.vector_candidates([0.4] * 1024)], [matching])
+        self.assertEqual(index.vector_candidates([0.4] * 1024), [matching])
         diag = {}
-        self.assertEqual([mid for mid, _ in index.vector_candidates([0.4] * 1024, diagnostics=diag)], [matching])
+        self.assertEqual(index.vector_candidates([0.4] * 1024, diagnostics=diag), [matching])
         self.assertEqual(diag['skipped_dim'], 1)
 
     def test_a_different_embedding_model_is_never_mixed(self):
@@ -221,11 +221,11 @@ class SharedEmbeddingTests(BrainFixture):
         a = self.create('first bird', created='2026-11-01', embedder=embed)
         b = self.create('later bird', created='2026-12-01', embedder=embed)
         index.search('bird', query_vector=query, date_to='2026-11-02')
-        self.assertEqual({k for k, _ in index.vector_candidates(query)}, {a, b})
+        self.assertEqual(set(index.vector_candidates(query)), {a, b})
         with self.db_conn() as db:
             db.execute('UPDATE memories SET is_deleted=1 WHERE id=?', (a,))
             db.commit()
-        self.assertEqual([k for k, _ in index.vector_candidates(query)], [b])
+        self.assertEqual(index.vector_candidates(query), [b])
         self.assertEqual(index.vector_candidates(query, model='different'), [])
 
 class JudgeTimerTests(unittest.TestCase):
@@ -262,7 +262,7 @@ class JudgeTimerTests(unittest.TestCase):
             return [0.0]
 
         judge.embed_query = slow_embedding
-        self.assertEqual(judge.choose('q', [('a', 'body a')], judge.prepare('q')), [])
+        self.assertEqual(judge.choose('q', ['a'], judge.prepare('q')), [])
         elapsed = time.monotonic() - started
         self.assertLess(elapsed, 1.6)
         self.assertEqual(judge.last_choice['status'], 'empty')
@@ -272,7 +272,7 @@ class JudgeTimerTests(unittest.TestCase):
     def test_a_slow_model_fails_as_a_model_timeout(self):
         judge = self._judge(SimpleNamespace(delay=0.9), timeout=0.2)
         with self.assertRaises(JudgeFailed) as caught:
-            judge.choose('q', [('a', 'body a')], [0.0])
+            judge.choose('q', ['a'], [0.0])
         self.assertEqual(caught.exception.reason, 'timeout')
         self.assertEqual(caught.exception.detail, 'model')
         self.assertEqual(judge.last_choice['status'], 'failed')

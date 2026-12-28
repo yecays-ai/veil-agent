@@ -96,6 +96,7 @@ class Memory(RecallLifecycle):
             migrate_role(store, cfg.id)
         except Exception as exc:
             raise UserError('事件附账本迁移失败，已停止；原文件仍保留：%s' % exc) from exc
+        self.sidecar = Sidecar(store, cfg.id)
         self.runtime_monitor = runtime_monitor
         memory_dir(store.root, cfg.id)
         self.diagnostics = f'{cfg.id}/memory/_agent/diagnostics.jsonl'
@@ -128,17 +129,14 @@ class Memory(RecallLifecycle):
             if not hasattr(self, '_event_memory'):
                 from veil.brain.event_memory import EventMemory
 
-                sidecar = Sidecar(self.store, self.cfg.id, self.budget.clock)
-
                 def daily_cap():
                     exp = (self.cfg.memory or {}).get('experience')
                     fallback = load_experience_settings(exp)['daily_budget_cny'] if exp is not None else None
                     return experience_cap(self.store, f'{self.cfg.id}/experience-memory.json', fallback)
                 self._event_memory = EventMemory(
                     self, settings, model=(model if model is not None else self.model)
-                    if explicit and settings.get('enabled', True) else None, sidecar=sidecar,
+                    if explicit and settings.get('enabled', True) else None,
                     budget=self.budget, cost_category='experience_memory', daily_cap=daily_cap)
-                self._event_memory.locked = sidecar.locked
                 if (self.store.root / self.cfg.id / 'chat.jsonl').is_file():
                     self.recovered_chat_changes = self._event_memory.retire_chat_drafts(None)
                     if self.recovered_chat_changes and self.reverify_relationship_evidence:

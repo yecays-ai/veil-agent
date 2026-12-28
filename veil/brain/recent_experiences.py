@@ -3,9 +3,7 @@ import json
 from datetime import timedelta
 
 from veil import prompts
-from veil.brain.content_safety import contains_secret, safe_tool_activity_detail
 from veil.brain.learned_evidence import chat_unchanged_since
-from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.primitives import (
     FAILURE_LEDGER, REVIEW_ARCHIVE_PREFIX, REVIEW_LEDGER, aware_record_time, json_fingerprint, legacy_failure_ref, sha256_hex, short_text,
 )
@@ -19,9 +17,6 @@ MAX_ITEMS = 5
 MAX_CONTEXT_BYTES = 18000
 RECENT_AUTONOMY_LIMIT = 3
 RECENT_AUTONOMY_HOURS = 48
-RECOVERY_ATTEMPTS = 3
-RECOVERY_RETRY = timedelta(hours=1)
-RECOVERY_BATCH = 3
 _OUTCOME_LABELS = {'完成': 'completed', '部分完成': 'partially completed', '搁置': 'quiet/paused', '失败': 'failed', '被打断': 'interrupted'}
 _GLANCE_ERROR_NOTES = (
     ('image_unsupported', '这条模型线路未启用图片输入，后续请求没有发出'),
@@ -62,7 +57,7 @@ def chat_source_version(versions, ids):
     return json_fingerprint([versions.get(mid) for mid in ids])[:16]
 
 
-def _verified_versions(visible, ids, versions, saved_at):
+def verified_versions(visible, ids, versions, saved_at):
     if versions:
         if not set(ids).issubset(versions):
             return None
@@ -91,7 +86,7 @@ def stale_chat_drafts(memory, drafts):
             if version != chat_source_version(versions, ids):
                 yield item
         elif saved := draft.get('saved_at') or draft.get('at'):
-            if not _verified_versions(visible, ids, None, saved):
+            if not verified_versions(visible, ids, None, saved):
                 yield item
 
 
@@ -105,7 +100,7 @@ def chat_source_guard(memory, versions, *, message_ids=(), saved_at=None):
         nonlocal versions
         rows = memory.store.read_incremental(f'{memory.cfg.id}/chat.jsonl')
         live = {r['id']: r for r in visible_chat(rows, ids=ids)}
-        verified = _verified_versions(live, ids, versions, saved_at)
+        verified = verified_versions(live, ids, versions, saved_at)
         if not verified:
             return False
         versions = verified
@@ -450,109 +445,3 @@ def recovery_counts(items):
         if it['status'] in counts:
             counts[it['status']] += 1
     return {'total': len(items), **counts}
-
-
-class ExperienceRecoveryMixin:
-    def _set_recovery_state(self, review, status, *, attempts, last_error='', memory_id='', next_retry_at=''):
-        self.store.append(self.path, {
-            'kind': 'recovery-state', 'source_key': review.get('source_key') or '', 'ref': review.get('ref') or '',
-            'status': status, 'attempts': int(attempts or 0), 'last_error': str(last_error or '')[:300],
-            'memory_id': memory_id or review.get('id') or '', 'next_retry_at': next_retry_at or '', 'time': self.budget.clock(),
-        })
-
-    def _save_review(self, source_key, items, *, covers=(), message_ids=(), source=None):
-        row = {'kind': 'manual-review', 'source_key': source_key, 'items': items, 'covers': covers,
-               'message_ids': message_ids, 'time': self.budget.clock(), **({'source': source} if source is not None else {})}
-        with write_lock(self.store, self.cfg.id):
-            alive_items = [it for it in items if not it.get('id') or self.memory.refresh_visibility(it['id'])]
-            if not alive_items:
-                return None
-            row['items'] = alive_items
-            self.store.append(self.path, row)
-        return row
-
-    def recovery_items(self, rows=None):
-        rows = self._events() if rows is None else rows
-        return recovery_items(rows)
-
-    def recovery_summary(self, events=None):
-        items = self.recovery_items(events)
-        clean = [{'ref': it['ref'], 'kind': it['kind'], 'status': it['status'],
-                  'title': safe_tool_activity_detail(str(it.get('title') or ''), limit=80),
-                  'memory_id': it['memory_id'], 'time': str(it.get('time') or '')[:19],
-                  'attempts': it['attempts'], 'chars': len(str(it.get('draft') or '')),
-                  'last_error': it['last_error'][:120]} for it in items[:12]]
-        return {**recovery_counts(items), 'items': clean}
-
-    def _recover_item(self, item):
-        source_key, draft = item['source_key'], str(item.get('draft') or '').strip()
-        if contains_secret(draft, item.get('title')):
-            return 'archived', 'draft cannot be verified for automatic recovery', ''
-        if item['kind'] == 'entry' and item.get('title'):
-            mid = self._save_entry({**item, 'text': draft}, item['source'], source_key, item['entry_index'])
-            return ('recovered', '', mid) if mid else ('covered', 'already written', '')
-        if item['kind'] != 'update':
-            return 'archived', 'missing title or unknown recovery kind', ''
-        mid = item['memory_id']
-        res = self._save_update({'id': mid, 'text': draft}, item.get('seen'), source=item['source'],
-                                source_key=source_key if item.get('deferred') else f'{source_key}:{mid}', recovery=True)
-        if res is True:
-            return 'recovered', '', mid
-        status, reason = {
-            'locked': ('pending', 'target locked'), 'closed': ('historical', 'target event merged or closed'),
-            'missing': ('historical', 'target missing or hidden'), 'covered': ('covered', 'already in the target experience'),
-            'no-version': ('archived', 'missing source version'), 'changed': ('archived', 'target changed since the draft'),
-        }.get(res, ('archived', 'target changed or update not saved'))
-        return status, reason, ''
-
-    def _verified_recovery_item(self, item, visible):
-        source_key, ids = item.get('source_key') or '', item.get('message_ids') or []
-        if source_key.startswith('chat:') and not item.get('deferred'):
-            ids = [part.split('#', 1)[0].split('@', 1)[0] for part in source_key[5:].split('|')]
-        if not source_key or not ids:
-            return None
-        ids = list(dict.fromkeys(ids))
-        source = item['source'] if isinstance(item.get('source'), dict) else {}
-        saved_at = item['time']
-        if item['ref'].startswith('legacy:') and not item.get('failure_time'):
-            # Old imports sometimes stamped the review with the import time.
-            saved_at = next((r.get('time') for r in self.failures() if legacy_failure_ref(r) == item['ref']), None)
-        versions = _verified_versions(visible, ids, source.get('versions'), saved_at)
-        if not versions:
-            return None
-        start, end = visible[ids[0]]['time'], visible[ids[-1]]['time']
-        return {**item, 'message_ids': ids, 'covers': [start.isoformat(timespec='minutes'), end.isoformat(timespec='minutes')],
-                'source': {**source, 'kind': 'chat', 'versions': versions, 'version': chat_source_version(versions, ids),
-                           'from': start.isoformat(), 'to': end.isoformat(), 'message_ids': ids, 'count': len(ids)}}
-
-    def _recover_pending(self, force=False, rows=None):
-        attempted = written = 0
-        visible = None
-        for item in self.recovery_items(rows):
-            if item['status'] not in ('pending', 'needs-source', 'needs-review'):
-                continue
-            if item.get('deferred') and item.get('memory_id') and self.sidecar.locked(item['memory_id']):
-                continue
-            if not force and (nr := aware_record_time(item.get('next_retry_at'))) is not None and self._now() < nr:
-                continue
-            if attempted == RECOVERY_BATCH:
-                break
-            attempted += 1
-            attempts, memory_id = item['attempts'], ''
-            try:
-                if not item.get('draft') or item.get('problem'):
-                    status, reason = 'archived', 'draft cannot be verified for automatic recovery'
-                else:
-                    if visible is None:
-                        visible = {r['id']: r for r in visible_chat(self.store.read_incremental(self.chat_path))}
-                    if (verified := self._verified_recovery_item(item, visible)) is None:
-                        status, reason = 'archived', 'source messages missing or changed'
-                    else:
-                        status, reason, memory_id = self._recover_item(verified)
-            except Exception as exc:
-                attempts += 1
-                status, reason = ('pending' if attempts < RECOVERY_ATTEMPTS else 'archived'), type(exc).__name__
-            written += status == 'recovered'
-            next_at = (self._now() + RECOVERY_RETRY).isoformat(timespec='seconds') if status == 'pending' else ''
-            self._set_recovery_state(item, status, attempts=attempts, last_error=reason, memory_id=memory_id, next_retry_at=next_at)
-        return {'attempted': attempted, 'written': written}

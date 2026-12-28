@@ -101,7 +101,7 @@ class TestEventWriteGuards(BrainMemoryFixture):
     def test_locked_event_leaves_the_readable_body_unchanged(self):
         saved = self._one_event()
         committed = self.memory.content_for(saved['memory_id'])
-        self.events.locked = lambda _memory_id: True
+        self.memory.sidecar.set_locked(saved['memory_id'], True)
         outcome = self.events.record('Lan locked this story and then Peter added a chapter',
                                      'Old harbour', at='2026-11-25T12:05:00+08:00',
                                      event_id=saved['event_id'])
@@ -217,7 +217,7 @@ class TestRetryPendingRecovery(BrainMemoryFixture):
         }
         fixture_event_append(self.events.memory, 'event-stages',
                                  {**stage, 'state': 'pending', 'event_row': event})
-        fixed = self.events.recovery.retry_pending()
+        fixed = self.events.retry_pending()
         self.assertEqual(fixed, 1)
         with closing(sqlite3.connect(str(self.memory.brain_authority.db_path))) as connection:
             connection.row_factory = sqlite3.Row
@@ -405,12 +405,10 @@ class P6S2SecondReviewFixesTests(BrainMemoryFixture):
     def test_4_and_5_record_baseline_conflict_and_locked_preserves_last_story_at(self):
         memory = self.open_brain()
         em = EventMemory(memory, {'enabled': True, 'min_chars': 1}, model=Mock(),
-                         sidecar=SimpleNamespace(get=lambda _key: {}),
                          budget=memory.budget)
         created = em.record('initial stage', 'Trip')
         memory_id = created['memory_id']
         # #4 concurrent panel edit during _write_story triggers ProjectionConflict
-        em.sidecar = SimpleNamespace(get=lambda _key: {})
         orig_write_story = em.story.compose
         def sneaky_edit(*args, **kwargs):
             memory.brain_authority.call('trace_mem', {'bucket_id': memory_id, 'content': 'Lan manual edit'})
@@ -446,7 +444,7 @@ class P6S2SecondReviewFixesTests(BrainMemoryFixture):
                             source={'kind': 'chat', 'message_ids': ['m-q1']})
         self.assertTrue(res.get('pending'))
         self.assertIsNone(res.get('memory_id'))
-        fixed = em.recovery.retry_pending()
+        fixed = em.retry_pending()
         self.assertEqual(fixed, 1)
         ev = next(iter(em.events().values()))
         self.assertTrue(ev.get('memory_id'))

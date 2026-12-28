@@ -228,9 +228,8 @@ class ContinuationTests(Fixture):
         first = self.events.record('OLD-STAGE-MARK.', 'The lamp', at='2026-11-20T10:00:00+08:00')
         before = self.events.events()[first['event_id']]['story_through_id']
         guarded = EventMemory(self.memory, {'enabled': True}, model=RouterModel(),
-                              sidecar=self.native.sidecar, budget=self.budget,
+                              budget=self.budget,
                               cost_category='experience_memory', daily_cap=Decimal('0'))
-        guarded.locked = self.native.sidecar.locked
         guarded.record('NEW-STAGE-MARK.', 'The lamp', event_id=first['event_id'],
                        at='2026-11-21T10:00:00+08:00')
         pending = guarded.events()[first['event_id']]
@@ -391,7 +390,7 @@ class ContinuationTests(Fixture):
         self.assertEqual(event.get('story'), 'A newer story from another save.')
         self.assertEqual(len(self.events.pending_stages()), 1)
         # Recovery folds the journaled stage into the newer version without losing it.
-        self.events.recovery.retry_pending()
+        self.events.retry_pending()
         self.assertEqual(self.events.events()[event_id]['story'], 'A newer story from another save.')
         self.events.dream_pass('tidy')
         self.assertEqual(json.loads(self.events.model.requests[-1][-1]['content'])['existing_story'],
@@ -411,7 +410,7 @@ class ContinuationTests(Fixture):
                           {**base, 'stage_id': 's-older', 'text': 'The older wording.', 'saved_at': '2026-11-20T10:00:00+08:00'})
         fixture_event_append(self.memory, 'event-stages',
                           {**base, 'stage_id': 's-newer', 'text': 'The newer wording.', 'saved_at': '2026-11-20T11:00:00+08:00'})
-        self.assertEqual(self.events.recovery.retry_pending(), 1)
+        self.assertEqual(self.events.retry_pending(), 1)
         stages = self.events.stages('e-20261120-test')
         self.assertEqual(len(stages), 1)
         self.assertEqual(stages[0]['text'], 'The newer wording.')
@@ -573,7 +572,7 @@ class ContinuationTests(Fixture):
         before = self.model.story_calls
         self.events.dream_pass('tidy')
         self.assertEqual(self.model.story_calls, before)
-        with patch('veil.brain.event_story.datetime', wraps=datetime) as clock:
+        with patch('veil.brain.event_memory.datetime', wraps=datetime) as clock:
             clock.now.return_value = datetime.now().astimezone() + timedelta(minutes=16)
             self.events.dream_pass('tidy')
         rebuilt = self.events.events()[event['event_id']]
@@ -724,8 +723,8 @@ class RepairTests(Fixture):
         self.assertEqual(len(self.events.pending_stages()), 1)
         event_id = self.events.pending_stages()[0]['event_id']
         self.assertEqual(len(self.rows()), 0)
-        self.assertEqual(self.events.recovery.retry_pending(), 1)
-        self.assertEqual(self.events.recovery.retry_pending(), 0)
+        self.assertEqual(self.events.retry_pending(), 1)
+        self.assertEqual(self.events.retry_pending(), 0)
         result, state, _ = self.save('Later the charcoal note was still on the desk.', 'The charcoal note')
         self.assertEqual(state, '成功', result)
         event = self.events.events()[event_id]

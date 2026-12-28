@@ -4,7 +4,6 @@ The model decides what is worth keeping; Brain SQLite stores memories, versions 
 Deleting is not offered to the model: /delete stays with the user.
 """
 from contextlib import closing
-import json
 import logging
 import re
 from sqlite3 import Error as SQLiteError
@@ -19,7 +18,7 @@ from veil.brain.memory_tool_protocol import (
 )
 from veil.brain.recall.brain_retrieval import SEARCH_SPARE_HITS
 from veil.brain.storage.brain_authority import (
-    AmbiguousMemoryPassage, EditedMemoryBody, ProjectionLocked, Sidecar, UnconfirmedWrite, trace_changes,
+    AmbiguousMemoryPassage, EditedMemoryBody, ProjectionLocked, UnconfirmedWrite, trace_changes,
 )
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import BrainRead, memory_story, recall_visible
@@ -42,7 +41,7 @@ class NativeMemoryTools:
         self.lookup, self.model = MemoryLookup(memory), model if callable(model) else None
         self.description, self.autonomy_mode = DESCRIPTION, False
         self.events = memory.event_memory(self.model)
-        self.sidecar = self.events.sidecar if self.events is not None else Sidecar(memory.store, memory.cfg.id, memory.budget.clock)
+        self.sidecar = memory.sidecar
         if self.events is not None:
             try:
                 self.events.dream_pass('startup')
@@ -252,7 +251,7 @@ class NativeMemoryTools:
         if not by_lan:
             changes = [k for k, v in args.items() if k not in ('bucket_id', 'edit_reason', 'reinforce')
                        and not (v is None or v is False or v == '' or (type(v) is int and v == -1))]
-            if changes and self.sidecar.locked(memory_id):
+            if changes and card['locked']:
                 return identity_text('{user_name} locked this memory on the memory page, so you cannot change or delete it. Save anything new as a separate memory with hold and link_to.', self.memory.cfg), '被拒绝', summary
             if isinstance(body := args.get('content'), str) and (too_long := self._too_long(body.strip())):
                 return f'content would be {too_long[0]} characters; the most this model can write in one answer is about {too_long[1]}. Nothing was changed.', '被拒绝', summary
@@ -451,14 +450,6 @@ class NativeMemoryTools:
         self.memory.mark_surfaced({k: card_revision(rows[k]) for k in found if k not in self.memory.surfaced_versions})
         return found
 
-    def _locked_refusal(self, memory_ids):
-        with BrainRead(self.sidecar.db) as reader:
-            locked = [r[0] for r in reader.connection.execute(
-                'SELECT value FROM json_each(?) JOIN sidecar_state ON memory_id=value WHERE locked=1 ORDER BY key',
-                (json.dumps(memory_ids),))]
-        return (identity_text('{user_name} locked ', self.memory.cfg) + ', '.join(locked)
-                + ' on the memory page, so you cannot change, merge or archive it. Save what is new as a separate memory with link_to instead.') if locked else None
-
     @staticmethod
     def _event_note(saved):
         return ((' Story revision pending.' if saved.get('story_pending') else '')
@@ -523,7 +514,9 @@ class NativeMemoryTools:
         cards = self.memory.visible_records(ids)
         if any(k not in seen for k in source_ids) or len(cards) != len(ids):
             return 'Use only memories you were shown and can still read. Search again before retrying.', '被拒绝', summary
-        if refusal := self._locked_refusal(ids):
+        if locked := [key for key in ids if cards[key]['locked']]:
+            refusal = (identity_text('{user_name} locked ', self.memory.cfg) + ', '.join(locked)
+                       + ' on the memory page, so you cannot change, merge or archive it. Save what is new as a separate memory with link_to instead.')
             return refusal, '被拒绝', summary
         if any(card_revision(cards[key]) != seen[key] for key in ids):
             return 'A memory changed after you read it. Read it again before rewriting or merging.', '被拒绝', summary

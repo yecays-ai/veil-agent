@@ -60,9 +60,8 @@ class RecallLifecycle:
 
     # ---------- Automatic recall candidate pipeline ----------
 
-    def _find_recall_candidates(self, query, recent, recall_cfg, *, rotate, widen, wake):
+    def _find_recall_candidates(self, query, recent, recall_cfg, opening, *, rotate, widen, wake):
         ret_cfg = self.retrieval_settings
-        normal = []
         judge = self.judge if (wake or not rotate) and query.strip() else None
         vector = None
         debug = self.last_recall_debug
@@ -75,51 +74,47 @@ class RecallLifecycle:
                 debug['degraded'] = {'stage': 'judge', 'reason': exc.reason, 'detail': exc.detail, 'fallback': 'search_pool'}
         elif judge and judge.breaker_open():
             debug['judge']['reason'] = 'breaker_open'
-        breath_blocks = [(r['id'], brain_retrieval.format_hit(r)) for r in self.opening]
         candidate_k = int(ret_cfg.get('candidate_k', 8) or 8)
+        asked = recall_cfg['rotation_candidates'] if widen else max(candidate_k, 3 + brain_retrieval.SEARCH_SPARE_HITS)
         try:
-            asked = recall_cfg['rotation_candidates'] if widen else max(candidate_k, 3 + brain_retrieval.SEARCH_SPARE_HITS)
-            hits = self.search_candidates(query, asked, vector=vector)
-            normal = [(r['id'], brain_retrieval.format_hit(r)) for r in hits]
+            normal = [r['id'] for r in self.search_candidates(query, asked, vector=vector)]
         except Exception as exc:
             debug.update(failure='breath_search', degraded={'stage': 'retrieval', 'error': type(exc).__name__})
             self.retrieval_failure('breath_search', exc)
-
+            normal = []
         if vector is None:
-            return normal, breath_blocks, False
+            return normal, False
         debug['retrieval']['embedding_wait_ms'] = judge.last_choice['embedding_wait_ms']
         if debug['judge']['status'] == 'failed':
             error = debug['judge']['detail']
             debug['retrieval'].update(shared_embedding='failed', degraded='keyword_only',
                                       embedding_failure='TimeoutError' if error == 'embedding' else error)
-            return normal, breath_blocks, False
+            return normal, False
         debug['retrieval']['embedding'] = 'shared' if vector else 'skipped'
 
         association_enabled = recall_cfg['association_enabled'] and self._recall_enabled()
-        association = list(breath_blocks) if association_enabled else []
+        association = list(opening) if association_enabled else []
         if association_enabled and not wake:
             with self.mutex:
-                excluded = {k for k, _ in normal + breath_blocks} | {
+                excluded = set(normal).union(opening) | {
                     k for k, turn in self.rotation.last.items() if turn >= self.rotation.turn - 2}
             try:
                 index = brain_retrieval.get_index(self.brain_authority.db_path, ret_cfg)
                 sample = index.association_candidate(self.rng, excluded)
                 association += sample
-                debug['association']['sampled'] = [k for k, _ in sample]
+                debug['association']['sampled'] = sample
             except (OSError, sqlite3.Error, ValueError, ImportError) as exc:
                 self.retrieval_failure('natural_association', exc)
-        normal, association, _, _, _, ledger = self._recall_snapshot(normal, association)
-        cold = ledger.get('cold', set())
-        breath_blocks = [(k, b) for k, b in breath_blocks if k not in cold]
-        seen = {k for k, _ in normal}
-        association = [item for item in association if item[0] not in seen]
+        normal, association, snapshot = self._recall_snapshot(normal, association)
+        seen = set(normal)
+        association = [key for key in association if key not in seen]
         try:
             judge_limit = (max(3, recall_cfg['rotation_candidates']) if wake
                            else max(candidate_k, judge.settings['ombre_candidates']))
             normal = judge.choose(
                 query, normal[:judge_limit] + association, vector, wake=wake,
                 candidate_limit=judge_limit + len(association),
-                recent=recent, excluded=cold.union(self.replacing_ids),
+                recent=recent, excluded=snapshot.get('cold', set()).union(self.replacing_ids),
                 associate=association_enabled)
         except JudgeFailed:
             pass  # The judge has recorded its failure. The visible direct hits remain available.
@@ -131,7 +126,7 @@ class RecallLifecycle:
             debug['degraded'] = {'stage': 'judge', 'reason': choice['reason'], 'detail': choice['detail'], 'fallback': 'search_pool'}
         else:
             debug['vector'] = choice.get('vector', [])
-        return normal, breath_blocks, True
+        return normal, True
 
     def search_candidates(self, query, asked, *, vector=None):
         if getattr(self, 'last_recall_debug', None) is None:
@@ -151,7 +146,7 @@ class RecallLifecycle:
         return rows
 
     def _recall_snapshot(self, normal, opening, config=None, *, judged=False):
-        ids = {k for k, _ in normal + opening}
+        ids = set(normal + opening)
 
         def read(reader):
             reader.connection.execute('BEGIN')
@@ -161,36 +156,35 @@ class RecallLifecycle:
             except (sqlite3.Error, OSError, ValueError) as exc:
                 self.retrieval_failure('event_ownership', exc)
                 ledger = {}
-            chains, vectors = {}, {}
-            if config is None:
-                return ledger, chains, rows, vectors
-            if config['directory'] and normal:
+            if config and config['directory'] and normal:
                 try:
-                    chains = reader.experience_links((k for k, _ in normal), chains=True)
-                except Exception as exc:
+                    chains = reader.experience_links(normal, chains=True)
+                    if neighbours := set().union(*chains.values()) - ids:
+                        rows.update(reader.memories(neighbours, visibility_only=True))
+                    ledger['chains'] = chains
+                except (sqlite3.Error, OSError, ValueError) as exc:
                     self.retrieval_failure('experience_directory', exc)
-                if neighbours := set().union(*chains.values()) - ids:
-                    rows.update(reader.memories(neighbours, visibility_only=True))
-            if config['dedup']:
+            if config and config['dedup']:
                 try:
-                    vectors = reader.all_vectors(k for k, _ in normal if recall_visible(rows.get(k)))
+                    ledger['vectors'] = reader.all_vectors(k for k in normal if recall_visible(rows.get(k)))
                 except (sqlite3.Error, ValueError) as exc:
                     self.retrieval_failure('recall_vectors', exc)
-            return ledger, chains, rows, vectors
+            return rows, ledger
 
-        ledger, chains, rows, vectors = self._brain_read(read, default=({}, {}, None, {}),
-                                                         on_error=lambda exc: self.retrieval_failure('recall_visibility', exc))
-        visible, cold = self._visible_rows(ids, rows), ledger.get('cold', set())
+        rows, snapshot = self._brain_read(read, default=(None, {}),
+                                          on_error=lambda exc: self.retrieval_failure('recall_visibility', exc))
+        visible, cold = self._visible_rows(ids, rows), snapshot.get('cold', set())
         if not judged:
             debug = self.last_recall_debug
-            debug['ombre'] = [k for k, _ in normal if k not in cold]
+            debug['ombre'] = [k for k in normal if k not in cold]
             debug['hidden'] = [
                 {'id': k, 'reason': self._visibility_reason(rows.get(k)) if rows is not None else 'unavailable'}
                 for k in debug['ombre'] if k not in visible
             ]
+        if config is not None:
+            snapshot['cards'] = {key: rows[key] for key in visible}
         eligible = visible - cold
-        return ([item for item in normal if item[0] in eligible], [item for item in opening if item[0] in eligible],
-                {k: rows[k] for k in visible}, vectors, chains, ledger)
+        return [k for k in normal if k in eligible], [k for k in opening if k in eligible], snapshot
 
     def context(self, query, *, include_opening=True, recent=None, rotate=False, wake=False, defer=False):
         self._turn_local.seen = set()
@@ -207,9 +201,9 @@ class RecallLifecycle:
         widen = (rotate or wake) and recall_cfg['rotation_candidates'] > 3
         with self.mutex:
             self.rotation.turn += 1
-        normal, breath_blocks, judged = self._find_recall_candidates(query, recent, recall_cfg, rotate=rotate, widen=widen, wake=wake)
-        normal, opening, metas, vectors, chains, ledger = self._recall_snapshot(
-            normal, breath_blocks if include_opening else [], recall_cfg, judged=judged)
+        opening = {row['id']: row['title'] for row in self.opening}
+        normal, judged = self._find_recall_candidates(query, recent, recall_cfg, opening, rotate=rotate, widen=widen, wake=wake)
+        normal, visible, snapshot = self._recall_snapshot(normal, list(opening) if include_opening else [], recall_cfg, judged=judged)
         debug = self.last_recall_debug
         choice = debug['judge'] if recall_cfg['association_enabled'] else {}
         status = choice.get('status', 'disabled')
@@ -224,12 +218,11 @@ class RecallLifecycle:
         debug['association'].update(mode=mode, reason=reason, candidates=choice.get('candidates', 0),
                                     picked=choice.get('picked', []))
         blocks_out, dropped = select_blocks(
-            normal, opening, metas, vectors, ledger, recall_cfg, rotation=self.rotation.last,
-            judge_status=debug['judge']['status'], widen=widen, wake=wake, chains=chains,
-            paused=debug['judge'].get('reason') == 'breaker_open')
+            normal, {k: opening[k] for k in visible}, snapshot, recall_cfg,
+            rotation=self.rotation.last, judge=debug['judge'], widen=widen, wake=wake)
         debug['dropped'].extend(dropped)
         self._pending_recall = {'blocks': blocks_out, 'include_opening': include_opening,
-                                'revisions': {b['id']: card_revision(metas[b['id']]) for b in blocks_out}}
+                                'revisions': {b['id']: card_revision(snapshot['cards'][b['id']]) for b in blocks_out}}
         return [] if defer else self.finish_recall()
 
     def finish_recall(self, *, space=None, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,

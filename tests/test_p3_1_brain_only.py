@@ -132,7 +132,7 @@ class BrainOnlyTests(BrainFixture):
         judge = self.memory.attach_recall_judge(self.cfg, Mock())
 
         def delete_during_judge(_query, pool, *_args, **_kwargs):
-            self.assertIn(memory_id, dict(pool))
+            self.assertIn(memory_id, pool)
             NativeMemoryTools(self.memory)._save_delete_request({
                 'request_id': 'r-late', 'memory_id': memory_id, 'status': 'pending'})
             return pool
@@ -160,7 +160,8 @@ class BrainOnlyTests(BrainFixture):
         judge = self.memory.attach_recall_judge(self.cfg, Mock())
 
         def edit_during_judge(_query, pool, *_args, **_kwargs):
-            self.assertIn(old, dict(pool)[memory_id])
+            self.assertIn(memory_id, pool)
+            self.assertEqual(self.memory.visible_records(pool)[memory_id]['body'], old)
             ok, message = NativeMemoryTools(self.memory).panel_edit(
                 memory_id, {'content': new, 'title': 'New title'})
             self.assertTrue(ok, message)

@@ -129,7 +129,7 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         memory = self.memory()
         def archive(*_):
             memory.call('trace_mem', {'bucket_id': 'cactus', 'archive': True})
-            return [('cactus', 'stale vector result')]
+            return ['cactus']
         with patch.object(memory.judge, '_vector_candidates', side_effect=archive):
             self.assertEqual(memory.judge.choose('plants', [], [1.0]), [])
         self.assertEqual(self.model.calls, [])

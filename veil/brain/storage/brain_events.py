@@ -178,38 +178,42 @@ def chat_revisions(connection, event_ids, *, cards=(), event_payload=True):
     return revisions
 
 
+# A merged story still cites its original stages. Only recovery also visits superseded copies.
+CHAT_STAGES = """
+    SELECT event_id,stage_id,at,payload_json FROM event_stages
+    WHERE state='committed' AND json_valid(payload_json) AND json_extract(payload_json,'$.source_key') LIKE 'chat:%'
+    UNION ALL
+    SELECT e.event_id,s.stage_id,s.at,s.payload_json
+    FROM events e JOIN json_each(e.payload_json,'$.story_coverage') old JOIN event_stages s ON s.stage_id=old.value
+    WHERE ((e.status='merged' AND s.state='committed')
+           OR (:recover AND s.state='superseded' AND e.event_id=s.event_id))
+      AND json_valid(s.payload_json) AND json_extract(s.payload_json,'$.source_key') LIKE 'chat:%'
+"""
+
+
 def chat_drafts(db, message_ids, retry_stage=None):
     """One source lookup for a chat change and for recovery after an interrupted change."""
     if retry_stage:
         yield retry_stage['event_id'], retry_stage['stage_id'], None, None, None
         return
-    # Merged copies still cite moved stages. Old archives could still cover superseded stages.
-    rows = db.execute("""
+    rows = db.execute(f"""
         WITH drafts AS (
-            SELECT event_id,stage_id,NULL AS memory_id,NULL AS seq,payload_json FROM event_stages
-            WHERE state='committed' AND json_extract(payload_json,'$.source_key') LIKE 'chat:%'
-            UNION ALL
-            SELECT e.event_id,s.stage_id,e.memory_id,NULL,s.payload_json
-            FROM events e JOIN json_each(e.payload_json,'$.story_coverage') old
-            JOIN event_stages s ON s.stage_id=old.value
-            WHERE json_extract(s.payload_json,'$.source_key') LIKE 'chat:%'
-              AND ((e.status='merged' AND s.state='committed')
-                   OR (?1 IS NULL AND s.state='superseded' AND e.event_id=s.event_id))
+            SELECT event_id,stage_id,NULL AS memory_id,NULL AS seq,payload_json FROM ({CHAT_STAGES})
             UNION ALL
             SELECT r.event_id,NULL,r.memory_id,
                    CASE WHEN r.event_id IS NULL THEN r.id ELSE json_extract(r.payload_json,'$.revision_id') END,
                    r.payload_json FROM event_ledger r
             LEFT JOIN events e ON e.event_id=r.event_id
             WHERE r.kind='event-revision' AND json_extract(r.payload_json,'$.source_key') LIKE 'chat:%'
-              AND (json_extract(r.payload_json,'$.state')='done' OR (?1 IS NULL AND e.story_source='tidy'
+              AND (json_extract(r.payload_json,'$.state')='done' OR (:recover AND e.story_source='tidy'
                    AND json_extract(r.payload_json,'$.state')='superseded'
                    AND json_extract(r.payload_json,'$.revision_id')=json_extract(e.payload_json,'$.revision_id')))
         )
         SELECT d.event_id,d.stage_id,coalesce(d.memory_id,e.memory_id),d.seq,d.payload_json
         FROM drafts d LEFT JOIN events e ON e.event_id=d.event_id
-        WHERE ?1 IS NULL OR EXISTS (SELECT 1 FROM json_each(d.payload_json,'$.source.message_ids')
-                                    WHERE value IN (SELECT value FROM json_each(?1)))
-    """, (None if message_ids is None else _as_json(list(message_ids)),))
+        WHERE :recover OR EXISTS (SELECT 1 FROM json_each(d.payload_json,'$.source.message_ids')
+                                    WHERE value IN (SELECT value FROM json_each(:ids)))
+    """, {"recover": message_ids is None, "ids": _as_json(list(message_ids or ()))})
     for eid, sid, mid, seq, raw in rows:
         yield eid, sid, mid, seq, json.loads(raw or '{}') if message_ids is None else None
 

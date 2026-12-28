@@ -145,10 +145,10 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual(hub.submit('original question', 'first').status, 'accepted')
         initial = hub._chat_batch(hub.input_coordinator.take())
 
+        memory.opening = []  # Only the two scripted searches contribute to delivery receipts.
         batches = iter([('rose',), later])
         def candidates(*_a, **_kw):
-            hits = [(key, ROWS[key]['content']) for key in next(batches)]
-            return hits, [], True
+            return list(next(batches)), True
 
         with patch.object(hub.input_coordinator, 'wait_for_complete_expression'), patch.object(
                 memory, '_find_recall_candidates', side_effect=candidates), patch.dict(

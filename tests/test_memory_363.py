@@ -1,6 +1,7 @@
 """Ticket 363: every explicit save remains distinct, updates rewrite the whole memory,
 merged copies are archived (not deleted), and Lan can lock, restore and see what changed."""
 import sqlite3
+from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,7 +9,6 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from veil.core.agent_types import UserError
 from veil.brain.brain_p4_api import library
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
@@ -212,9 +212,9 @@ class RewriteTests(Fixture):
 
     def test_a_damaged_sidecar_does_not_read_as_unlocked(self):
         self.native.panel_lock(self.a, True)
-        with patch.object(self.native.sidecar, 'locked', side_effect=UserError('damaged sidecar')):
-            with self.assertRaises(UserError):
-                self.native._trace({'bucket_id': self.a, 'content': 'changed'}, None)
+        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
+            db.execute('ALTER TABLE sidecar_state RENAME TO unavailable_sidecar')
+        self.assertEqual(self.native._trace({'bucket_id': self.a, 'content': 'changed'}, None)[1], '被拒绝')
         self.assertNotEqual(self.memory.content_for(self.a), 'changed')
 
     def test_patch_and_whole_body_may_grow_but_failed_patch_keeps_original(self):

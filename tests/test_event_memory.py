@@ -445,7 +445,7 @@ class EventMemoryTests(EventFixture):
         with patch.object(self.events.story, 'model', Mock()), patch.object(self.events.story, 'compose',
                 return_value=('', 'composed', True)) as compose:
             for count in (1, 2, 2):
-                self.events.recovery.retry_dirty(errors=errors, retries=retries, limit=1)
+                self.events.retry_dirty(errors=errors, retries=retries, limit=1)
                 self.assertEqual(compose.call_count, count)
         self.assertEqual(errors, [])
         self.assertEqual(len(retries), 2)
@@ -507,7 +507,7 @@ class EventMemoryTests(EventFixture):
         self.assertEqual(len(self.events.story.read_ledger('event-dream-report')), before)
         self.assertEqual([row['stage_id'] for row in self.events.pending_stages()], [pending_id])
         self.assertTrue(self.native.panel_unarchive(mid)[0])
-        self.assertEqual(self.events.recovery.retry_pending(), 1)
+        self.assertEqual(self.events.retry_pending(), 1)
         self.assertIn(pending_id, [row['stage_id'] for row in self.events.stages(eid)])
 
     def test_committed_split_receipt_survives_story_rebuild_failure(self):
@@ -800,8 +800,8 @@ class EventMemoryTests(EventFixture):
         experiences = ExperienceMemory(self.cfg, self.store, self.budget, Mock(),
                                        f'{self.cfg.id}/chat.jsonl', self.memory, load_settings({}))
         restored = 'I finally finished sketching the telescope, and labelled the lens.'
-        self.assertIs(experiences._save_update({'id': old_mid, 'text': restored}, seen=old_body,
-                                                 source_key='restored-sketch', recovery=True), True)
+        self.assertEqual(experiences._save_update({'id': old_mid, 'text': restored}, seen=old_body,
+                                                 source_key='restored-sketch'), 'revised')
         self.assertEqual(self.memory.content_for(old_mid), restored)
         self.assertEqual(self.memory.content_for(target_mid), target_body)
         self.assertEqual(self.events.story.event(old_eid)['status'], 'merged')
@@ -863,7 +863,7 @@ class EventMemoryTests(EventFixture):
             pending = self.events.record(third, 'The charcoal note')
         self.assertTrue(pending.get('pending'))
         self.open_memory(self.budget)
-        restarted = EventMemory(self.memory, {'enabled': True}, model=StubModel(), sidecar=self.native.sidecar)
+        restarted = EventMemory(self.memory, {'enabled': True}, model=StubModel())
         restarted.dream_pass('startup')
         events = restarted.events()
         self.assertEqual(len(events), 1)
@@ -955,7 +955,7 @@ class EventMemoryTests(EventFixture):
         second = self.events.record('Evening: the charcoal note was still on the desk.',
                                            'The charcoal note', event_id=event_id)
         self.assertEqual(second['event_id'], event_id)
-        self.events.recovery.retry_pending()
+        self.events.retry_pending()
         self.assertTrue(self.events.events()[event_id]['story_pending'])
         self.events.dream_pass('tidy')
         event = self.events.events()[event_id]
@@ -1106,8 +1106,8 @@ class EventMemoryTests(EventFixture):
         projection = self.memory.content_for(key)
         tidy = ExperienceMemory(self.cfg, self.store, self.budget, StubModel(), 'fake/chat.jsonl',
                                 self.memory, {'enabled': True})
-        self.assertTrue(tidy._save_update({'id': key, 'text': '整理后的完整故事：争执、meh、第二天那张纸。'},
-                                          seen=projection))
+        self.assertEqual(tidy._save_update({'id': key, 'text': '整理后的完整故事：争执、meh、第二天那张纸。'},
+                                          seen=projection, source_key='story-rewrite'), 'revised')
         self.assertEqual(len(self.events.stages(event_id)), 3)
 
         # A new process must see the revision and the same three stages, not duplicate them.
@@ -1280,14 +1280,14 @@ class EventMemoryTests(EventFixture):
         # The panel may lock either end after the initial visibility check.
         for key in (old_key, self.events.events()[new_id]['memory_id']):
             self.native.sidecar.set_locked(key, True)
-            with patch.object(self.events, 'locked', return_value=False):
+            with patch.object(self.events, '_edit_state', return_value=None):
                 self.assertFalse(self.events.move_stage(stages[1]['stage_id'], new_id))
             self.native.sidecar.set_locked(key, False)
 
         # The panel can edit the memory after the caller checks it but before starting the transaction.
         self.save_sidecar({'kind': 'lan_edit', 'memory_id': old_key, 'time': '2099-01-01T00:00:00+00:00'})
         self.assertFalse(self.events.move_stage(stages[1]['stage_id'], new_id))
-        with patch.object(self.events, '_lan_edited', return_value=False):
+        with patch.object(self.events, '_edit_state', return_value=None):
             self.assertFalse(self.events.move_stage(stages[1]['stage_id'], new_id))
         self.save_sidecar({'kind': 'lan_edit', 'memory_id': old_key, 'time': '2000-01-01T00:00:00+00:00'})
 

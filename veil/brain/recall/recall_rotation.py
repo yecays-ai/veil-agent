@@ -66,7 +66,7 @@ def rotate(candidates, metas, history):
     def importance(key):
         value = metas.get(key, {}).get('importance')
         return value if type(value) is int else 0
-    return sorted(candidates, key=lambda item: (-importance(item[0]), history.get(item[0], -1)))
+    return sorted(candidates, key=lambda key: (-importance(key), history.get(key, -1)))
 
 
 _SENTENCE_END = re.compile(r'''[.!?](?:["’”'»）)\]}」』】〕］〉》]+|(?=\s|$))|[。！？]["’”'»）)\]}」』】〕］〉》]*''')
@@ -150,20 +150,20 @@ class Cooldown:
         return {'turn': self.turn, 'last': dict(self.last)}
 
 
-def select_blocks(normal, opening_visible, metas, vectors, ledger, recall_cfg, *,
-                  rotation, judge_status, widen, wake, chains, paused=False):
-    """Choose visible stories and their order without mutating recall or delivery state."""
-    candidates = list(dict(normal).items())
+def select_blocks(normal, opening, snapshot, recall_cfg, *, rotation, judge, widen, wake):
+    """Rank IDs, then render the current text from the post-judge snapshot just once."""
+    metas, chains, vectors = snapshot['cards'], snapshot.get('chains', {}), snapshot.get('vectors', {})
+    candidates = list(dict.fromkeys(normal))
     if widen and not wake:
         candidates = rotate(candidates, metas, rotation)
     threshold = recall_cfg['dedup_similarity']
-    event_of, owners = ledger.get('unique', {}), ledger.get('owners', {})
+    event_of, owners = snapshot.get('unique', {}), snapshot.get('owners', {})
 
     def duplicate(key, kept):
         if not recall_cfg['dedup']:
             return False
-        reviewed = owners.get(key, set()).intersection(ledger.get('reviewed', ()))
-        for other, _ in kept:
+        reviewed = owners.get(key, set()).intersection(snapshot.get('reviewed', ()))
+        for other in kept:
             if reviewed.intersection(owners.get(other, ())):
                 return True
             if key in vectors and other in vectors:
@@ -175,50 +175,43 @@ def select_blocks(normal, opening_visible, metas, vectors, ledger, recall_cfg, *
         return False
 
     kept, dropped = [], []
-    for key, body in candidates:
+    for key in candidates:
         if duplicate(key, kept):
             dropped.append({'id': key, 'reason': 'same_event'})
         else:
-            kept.append((key, body))
-    pinned_keys = {key for key, body in kept + opening_visible if '核心准则' in body.split('\n', 1)[0]
-                   or metas[key]['pinned']}
-    # Limit only the unfiltered search fallback, after removing duplicate events.
-    if not wake and (paused or judge_status == 'failed'):
-        dropped.extend({'id': k, 'reason': 'judge_unavailable'} for k, _ in kept[3:] if k not in pinned_keys)
-        kept = kept[:3] + [item for item in kept[3:] if item[0] in pinned_keys]
-    pinned = [item for item in opening_visible if item[0] in pinned_keys]
+            kept.append(key)
+    pinned_keys = {key for key in set(kept).union(opening)
+                   if metas[key]['pinned'] or '核心准则' in (opening.get(key) or '') or '核心准则' in (metas[key]['title'] or '')}
+    if not wake and (judge.get('reason') == 'breaker_open' or judge['status'] == 'failed'):
+        dropped.extend({'id': k, 'reason': 'judge_unavailable'} for k in kept[3:] if k not in pinned_keys)
+        kept = kept[:3] + [k for k in kept[3:] if k in pinned_keys]
     # Ordinary opening memories have already been offered to the chat judge.
-    rest = [] if not wake and judge_status in ('chosen', 'empty') else [
-        item for item in opening_visible if item[0] not in pinned_keys]
-    recalled_keys = {key for key, _ in kept}
-    opening_shown = []
-    for item in pinned + rotate(rest, metas, rotation):
-        if item[0] not in recalled_keys and not duplicate(item[0], kept + opening_shown):
-            opening_shown.append(item)
+    opening_shown = [k for k in opening if k in pinned_keys and k not in kept]
+    if wake or judge['status'] not in ('chosen', 'empty'):
+        rest = [k for k in opening if k not in pinned_keys and k not in kept]
+        opening_shown.extend(rotate(rest, metas, rotation))
     limit = recall_cfg['excerpt_chars']
 
-    def resolved(key, body):
+    def resolved(key):
         event_id = event_of.get(key) or ''
-        meta = metas[key]
-        current = meta['body'] or ''
-        if body.startswith(f'[bucket_id:{key}]\n'):
-            text = f'[bucket_id:{key}]\n{current.strip()}'
-        else:
-            text = format_hit({'id': key, 'title': meta['title'] or meta['name'] or '', 'body': current})
-        story = ledger.get('stories', {}).get(event_id)
-        if story and key in ledger.get('own', ()):
-            # The owning projection's current narrative; panel rewrites update it atomically.
+        story = snapshot.get('stories', {}).get(event_id)
+        if story and key in snapshot.get('own', ()):
             return f'[bucket_id:{key}]\n{story}', event_id
-        if story and event_id in ledger.get('reviewed', ()):
-            # An imported source is still its own memory. Never hide its edits behind another ID.
+        meta = metas[key]
+        body = meta['body'] or ''
+        if key in judge.get('vector', ()):
+            text = f'[bucket_id:{key}]\n{body.strip()}'
+        else:
+            text = format_hit({'id': key, 'title': meta['title'] or meta['name'] or '', 'body': body})
+        if story and event_id in snapshot.get('reviewed', ()):
             text += f'\n\nRelated reviewed event [{event_id}]:\n{story}'
         return text, event_id
 
     search_kind = 'relevant' if wake else ('rotation' if widen else 'search')
     blocks = []
     for group, entries in (('recall', kept), ('opening', opening_shown)):
-        for index, (key, body) in enumerate(entries):
-            text, event_id = resolved(key, body)
+        for index, key in enumerate(entries):
+            text, event_id = resolved(key)
             kind = search_kind if group == 'recall' else 'opening'
             pinned = key in pinned_keys
             priority = 10 + index if group == 'recall' else (0 if pinned else 500 + index)

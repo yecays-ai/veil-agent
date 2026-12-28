@@ -38,6 +38,9 @@ MAX_PROCESSED_MEMORIES = 4000
 MAX_PROCESSED_AUTONOMY = 2000
 
 
+SHARED_LIMITS = (('shared_daily', 'daily_limit'), ('shared_monthly', 'monthly_limit'))
+
+
 def _now():
     return datetime.now().astimezone().isoformat(timespec='seconds')
 
@@ -182,31 +185,24 @@ class CognitiveConsolidator:
             return None
 
     # Budget helpers
-    def _budget_snapshot(self, values=None):
-        vals = self.settings() if values is None else values
-        cap, used, pending, stamp = Decimal(str(vals['daily_budget_cny'])), Decimal('0'), Decimal('0'), self._now()
+    def _budget_snapshot(self, values):
+        cap = Decimal(str(values['daily_budget_cny']))
+        stamp = self._now()
+        used = pending = Decimal('0')
         if self.budget is not None:
             try:
                 stamp = self.budget.clock()
                 used, pending = self.budget.category_totals(self.cfg.id, stamp=stamp, category=COST_CATEGORY)
             except Exception as exc:
-                logging.getLogger(__name__).warning(
-                    'Dream budget category totals query failed (%s)', type(exc).__name__,
-                )
-                return {
-                    'day': stamp[:10],
-                    'daily_cap_cny': format_cny(cap),
-                    'spent_cny': None,
-                    'pending_cny': None,
-                    'remaining_cny': None,
-                    'unavailable': True,
-                }
+                logging.getLogger(__name__).warning('Dream budget category totals query failed (%s)', type(exc).__name__)
+                return {'day': stamp[:10], 'daily_cap_cny': format_cny(cap), 'spent_cny': None,
+                        'pending_cny': None, 'remaining_cny': None, 'unavailable': True}
         return {'day': stamp[:10], 'daily_cap_cny': format_cny(cap), 'spent_cny': format_cny(used),
                 'pending_cny': format_cny(pending), 'remaining_cny': format_cny(max(Decimal('0'), cap - used - pending))}
 
     def _budget_limits_snapshot(self, values):
         shared = {}
-        for key, attr in (('shared_daily', 'daily_limit'), ('shared_monthly', 'monthly_limit')):
+        for key, attr in SHARED_LIMITS:
             try:
                 fn = getattr(self.budget, attr, None)
                 shared[key] = str(fn()) if callable(fn) else None
@@ -232,7 +228,7 @@ class CognitiveConsolidator:
         try:
             if Decimal(str(values['daily_budget_cny'])) > Decimal(str(snap.get('cap') or '0')):
                 return True
-            for key, attr in (('shared_daily', 'daily_limit'), ('shared_monthly', 'monthly_limit')):
+            for key, attr in SHARED_LIMITS:
                 if snap.get(key) is not None and callable(fn := getattr(self.budget, attr, None)):
                     if fn() > Decimal(str(snap[key])):
                         return True

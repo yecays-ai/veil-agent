@@ -13,7 +13,7 @@ import re
 import sqlite3
 
 from veil.brain.content_safety import contains_secret
-from veil.brain.storage.brain_events import STAGE_EVIDENCE, chat_revisions, event_columns, read_event, read_ledger
+from veil.brain.storage.brain_events import CHAT_STAGES, STAGE_EVIDENCE, chat_revisions, event_columns, read_event, read_ledger
 from veil.brain.storage.primitives import (
     ACTIVE_BUCKETS, ACTIVE_MEMORY_SQL, LOOKUP_TYPES, SOURCE_REF, aware_record_time, created_key,
     current_event_sql, json_fingerprint, json_load as _json, memory_edit_revision, parse_frontmatter,
@@ -149,18 +149,10 @@ def _experience_sources(conn, tables, memory_ids=None):
     """, (None if memory_ids is None else json.dumps(memory_ids),)))
     if not ids:
         return {}
-    stages = conn.execute("""
-        WITH covered AS (
-            SELECT event_id,stage_id FROM event_stages WHERE event_id IN (SELECT value FROM json_each(?1))
-            UNION ALL
-            SELECT e.event_id,old.value FROM events e JOIN json_each(e.payload_json,'$.story_coverage') old
-            WHERE e.status='merged' AND e.event_id IN (SELECT value FROM json_each(?1))
-        )
-        SELECT c.event_id,max(coalesce(json_extract(s.payload_json,'$.saved_at'),s.at))
-        FROM covered c JOIN event_stages s ON s.stage_id=c.stage_id
-        WHERE s.state='committed' AND json_valid(s.payload_json)
-          AND json_extract(s.payload_json,'$.source_key') LIKE 'chat:%' GROUP BY c.event_id
-    """, (json.dumps(list(ids)),))
+    stages = conn.execute(f"""
+        SELECT event_id,max(coalesce(json_extract(payload_json,'$.saved_at'),at))
+        FROM ({CHAT_STAGES}) WHERE event_id IN (SELECT value FROM json_each(:ids)) GROUP BY event_id
+    """, {"ids": json.dumps(list(ids)), "recover": False})
     sources = {ids[eid]: {'time': stamp, 'via': 'experience'} for eid, stamp in stages}
     for eid, row in chat_revisions(conn, ids).items():
         if row.get('state') == 'done' and (row.get('source_key') or '').startswith('chat:'):
@@ -210,9 +202,9 @@ class BrainRead:
                                  (json.dumps(ids),), legacy_reader=True)
 
     def opening_rows(self, limit=8):
-        rows = model_recall_rows(self.connection, 'id,title,name,body,importance,pinned,created',
+        rows = model_recall_rows(self.connection, 'id,title,name',
                                  ' ORDER BY pinned DESC, importance DESC, created DESC LIMIT ?', (int(limit),))
-        return [{'id': r['id'], 'title': r['title'] or r['name'] or r['id'], 'body': r['body']} for r in rows]
+        return [{'id': r['id'], 'title': r['title'] or r['name'] or r['id']} for r in rows]
 
     def pending_delete_requests(self):
         return [_json(r[0], {}) for r in self.connection.execute(
@@ -250,10 +242,14 @@ class BrainRead:
         ids = tuple(dict.fromkeys(ids))
         if not ids:
             return {}
-        fields = 'm.id,m.is_deleted,m.is_tombstone,m.bucket,m.type,m.title,m.name,m.created,m.is_hidden,m.dont_surface' if visibility_only else 'm.*'
-        has_del = bool(self.connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='delete_requests'").fetchone())
-        del_expr = "EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending')" if has_del else '0'
-        rows = self.connection.execute(f'SELECT {fields}, {del_expr} AS delete_pending FROM memories m WHERE m.id IN (SELECT value FROM json_each(?))', (json.dumps(ids),))
+        if visibility_only:
+            fields = 'm.id,m.is_deleted,m.is_tombstone,m.bucket,m.type,m.title,m.name,m.created,m.is_hidden,m.dont_surface'
+        else:
+            fields = 'm.*,coalesce((SELECT locked FROM sidecar_state WHERE memory_id=m.id),0) AS locked'
+        has_del = self.connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='delete_requests'").fetchone()
+        pending = "EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending')" if has_del else '0'
+        rows = self.connection.execute(f'SELECT {fields}, {pending} AS delete_pending FROM memories m '
+                                       'WHERE m.id IN (SELECT value FROM json_each(?))', (json.dumps(ids),))
         return {r['id']: dict(r) for r in rows}
 
     def recently_created(self, since, limit=8):
