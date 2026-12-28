@@ -230,6 +230,8 @@ class EventMemoryTests(EventFixture):
         self.assertEqual(self.events.detail(event['event_id'])['story'], story)
         visible = self.memory.content_for(memory_id)
         self.assertEqual(visible, 'First sentence. Second sentence.')
+        # Continuing a story returns its ID, not the rewritten text.
+        self.assertIn(visible, self.native.invoke('read_memory', {'memory_id': memory_id})[0])
         result, state, _ = self.native.invoke('trace_mem', {
             'bucket_id': memory_id, 'old_str': visible, 'new_str': 'Corrected sentence.'})
         self.assertEqual(state, '成功', result)

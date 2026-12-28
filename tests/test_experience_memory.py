@@ -58,8 +58,7 @@ class FakeMemory:
         self.items, self.writes = {}, []
         self.searches, self.found = [], []
 
-    def search(self, query, *, limit, rows):
-        assert rows
+    def search(self, query, *, limit):
         self.searches.append(query)
         return [{'id': key} for key in self.found[:limit]]
 
@@ -1095,7 +1094,7 @@ class RealMemoryTests(test_native_memory.Fixture):
         event_id = next(iter(events.events()))
         projection = events.detail(event_id)['memory_id']
         self.assertIn('I walked home in the rain.', self.memory.content_for(projection))
-        self.memory.mark_surfaced({projection: self.memory.content_for(projection)})
+        self.assertEqual(tools.invoke('read_memory', {'memory_id': projection})[1], '成功')
         for settings in (None, {'enabled': False}):
             with self.subTest(link_settings=settings):
                 if settings is not None:

@@ -245,7 +245,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             if not query:
                 continue
             try:
-                hits = self.memory.search(query, limit=3 + SEARCH_SPARE_HITS, rows=True)
+                hits = self.memory.search(query, limit=3 + SEARCH_SPARE_HITS)
             except Exception:
                 continue
             out.extend(self._ordered_offers((h['id'] for h in hits), taken, min(3, LIBRARY_HITS - len(out))))

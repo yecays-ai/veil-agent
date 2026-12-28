@@ -310,7 +310,7 @@ class NativeMemoryTests(Fixture):
         self.assertIn(entries['a-002'], text)
         self.assertIn('[已截断]', text)
         self.assertLessEqual(len(text.encode('utf-8')), native.max_result_bytes)
-        self.assertEqual(self.memory.surfaced_bodies, entries)
+        self.assertEqual(set(self.memory.surfaced_versions), set(entries))
 
     def test_search_keeps_hits_when_optional_timeline_mapping_cannot_be_read(self):
         native, entries = self._two_search_hits_with_timeline()
@@ -320,7 +320,7 @@ class NativeMemoryTests(Fixture):
         self.assertIn('Memory ID: a-002', text)
         self.assertIn(entries['a-002'], text)
         self.assertNotIn('memory_timeline event_id:', text)
-        self.assertEqual(self.memory.surfaced_bodies, entries)
+        self.assertEqual(set(self.memory.surfaced_versions), set(entries))
 
     def test_only_the_native_memory_tools_are_offered_and_delete_is_not_one_of_them(self):
         self.assertEqual({t['function']['name'] for t in permitted_tools(self.tools.tools)},
@@ -530,7 +530,7 @@ class MemoryToolGuardTests(Fixture):
         self.assertEqual(reopened._fingerprint_key, self.memory._fingerprint_key)
         # A body-only legacy claim must also block a now-atomic hold(link_to) without creating a copy.
         native = NativeMemoryTools(reopened, 500)
-        reopened.surfaced_bodies['mem001'] = reopened.content_for('mem001')
+        self.assertEqual(native.invoke('read_memory', {'memory_id': 'mem001'})[1], '成功')
         linked, state, _ = native.invoke('hold', {**args, 'link_to': 'mem001'})
         self.assertEqual(state, '出错', linked)
         self.assertFalse(source.exists())
@@ -730,15 +730,16 @@ class MemoryToolGuardTests(Fixture):
         self.assertIn('Revised memory', self.call('read_memory', {'memory_id': key})[0])
 
     def test_hold_target_requires_either_recall_or_a_successful_read(self):
-        _seed_brain_md(self.memory, 'readable', self.raw.replace('mem001', 'readable'))
         for key in ('mem001', 'readable'):
+            if key == 'readable':
+                _seed_brain_md(self.memory, key, self.raw.replace('mem001', key))
             args = {'target_id': key, 'content': 'added detail'}
             rejected, state, _ = self.call('hold', args)
             self.assertEqual(state, '被拒绝', rejected)
             self.assertIn('you were shown', rejected)
             self.assertEqual(self.memory.content_for(key).strip(), 'old memory body')
             if key == 'mem001':
-                self.memory.mark_surfaced({key: self.memory.content_for(key)})
+                self.assertEqual(self.call('recall', {'query': 'old memory body'})[1], '成功')
             else:
                 self.assertEqual(self.call('read_memory', {'memory_id': key})[1], '成功')
             self.assertEqual(self.call('hold', args)[1], '成功')

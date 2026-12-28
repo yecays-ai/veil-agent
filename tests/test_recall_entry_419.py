@@ -38,7 +38,7 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
         self.assertLess(tool_results[0].count('Z'), 30000)     # real result survived, trimmed
         self.assertTrue(chat.turn.memory_refs)
         self.assertEqual(chat.turn.memory_kinds, memory.last_context_kinds)
-        self.assertTrue(set(chat.turn.memory_refs) <= memory.surfaced_bodies.keys())
+        self.assertTrue(set(chat.turn.memory_refs) <= memory.surfaced_versions.keys())
         self.assertTrue(memory.last_memory_budget)
 
 

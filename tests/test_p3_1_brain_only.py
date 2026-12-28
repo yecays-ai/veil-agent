@@ -51,10 +51,8 @@ class BrainOnlyTests(BrainFixture):
         text = self.memory.call('hold', {'content': 'pineapple pizza evening', 'title': 'Pizza'})
         self.assertRegex(text, r'^新建→[0-9a-f]{12}$')
         memory_id = text.split('→')[1]
-        from veil.brain.recall.brain_retrieval import render
         hits = self.memory.search('pineapple', limit=5)
         self.assertEqual((hits[0]['id'], hits[0]['body']), (memory_id, 'pineapple pizza evening'))
-        self.assertEqual(self.memory.search('pineapple', limit=5, rows=False), render(hits))
         self.memory.refresh_opening()
         self.assertIn(f'[bucket_id:{memory_id}]', str(self.memory.context('')))
         with BrainRead(self.db) as reader:

@@ -357,7 +357,8 @@ class BrainAuthority:
             story, panel_story = (event[1] if event else None), args.get('_panel_story')
             story_edit = panel_story if panel_story and panel_story != story else None
             if changes:
-                brain_writer._check_expected_sha(conn, memory_id, str(args.get('expected_sha256') or ''), story=story, require_full=bool(panel_story))
+                brain_writer._check_expected_sha(conn, memory_id, str(args.get('expected_sha256') or ''),
+                                                 story=story if panel_edit else None, require_full=bool(panel_story))
                 res = brain_writer.apply_update_memory(
                     conn, memory_id, changes, vector=vector[0], state=vector[1],
                     operation_reason=args.get('edit_reason') or 'trace',

@@ -195,7 +195,20 @@ class RewriteTests(Fixture):
         ok, message = self.native.panel_edit(self.a, {'content': 'Lan fixed this: 11-06, fog tide.'})
         self.assertTrue(ok, message)
         self.native.panel_lock(self.a, False)
-        self.assertEqual(self.native._trace({'bucket_id': self.a, 'content': 'on 11-06 mine'}, None)[1], '成功')
+        args = {'bucket_id': self.a, 'content': 'on 11-06 mine'}
+        self.assertEqual(self.tools.invoke('trace_mem', args, None)[1], '被拒绝')
+        self.assertIn('Lan fixed this', self.tools.invoke('read_memory', {'memory_id': self.a}, None)[0])
+        self.assertEqual(self.tools.invoke('trace_mem', args, None)[1], '成功')
+
+    def test_title_and_reason_edits_are_part_of_the_seen_revision(self):
+        for field in ('title', 'why_remembered'):
+            with self.subTest(field=field):
+                self.tools.invoke('recall', {'query': 'fog'}, None)
+                self.assertTrue(self.native.panel_edit(self.a, {field: 'Corrected by the user'})[0])
+                stale = {'content': 'Old draft', field: 'Earlier metadata'}
+                self.assertEqual(self.hold(target_id=self.a, **stale)[1], '被拒绝')
+                self.assertEqual(self.tools.invoke('trace_mem', dict(stale, bucket_id=self.a), None)[1], '被拒绝')
+                self.assertEqual(self.memory.visible_records([self.a])[self.a][field], 'Corrected by the user')
 
     def test_a_damaged_sidecar_does_not_read_as_unlocked(self):
         self.native.panel_lock(self.a, True)

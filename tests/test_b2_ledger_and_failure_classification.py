@@ -154,7 +154,7 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         reopened.embedder = lambda: None
         self.addCleanup(reopened.__exit__, None, None, None)
         native = NativeMemoryTools(reopened, 500)
-        reopened.mark_surfaced({previous: reopened.content_for(previous)})
+        self.assertEqual(native.invoke('read_memory', {'memory_id': previous})[1], '成功')
         for links in ({}, {'link_to': previous}):
             with self.subTest(links=links):
                 reply, _, _ = native.invoke('hold', {**args, **links, 'interpretation': 'fictional meaning'})

@@ -72,14 +72,12 @@ class BrainRetrievalTests(unittest.TestCase):
         self.embedder = FakeEmbedder()
 
     def search(self, query, limit=8):
-        text, meta = brain_retrieval.search_text(self.db, query, limit=limit,
-                                                 embedder=self.embedder)
-        return text, meta
+        return brain_retrieval.search_rows(self.db, query, limit=limit, embedder=self.embedder)
 
     def test_vector_and_keyword_rank_the_right_memory(self):
-        text, meta = self.search('她最喜欢的颜色')
+        _, meta = self.search('她最喜欢的颜色')
         self.assertEqual(meta['ids'][0], 'blue')
-        text, meta = self.search('我们因为记忆吵架')
+        _, meta = self.search('我们因为记忆吵架')
         self.assertEqual(meta['ids'][0], 'fight')
 
     def test_standalone_search_hides_pending_deletions_when_schema_supports_them(self):
@@ -178,25 +176,15 @@ class BrainRetrievalTests(unittest.TestCase):
     def test_plain_embed_function_is_accepted(self):
         # P2-B: BrainAuthority's writer boundary passes embedder.embed, so retrieval must accept
         # either the provider object or the bare function.
-        text, meta = brain_retrieval.search_text(self.db, '她最喜欢的颜色',
-                                                embedder=self.embedder.embed)
+        rows, meta = brain_retrieval.search_rows(self.db, '她最喜欢的颜色', embedder=self.embedder.embed)
         self.assertEqual(meta['ids'][0], 'blue')
-        self.assertIn('[bucket_id:blue]', text)
+        self.assertIn('[bucket_id:blue]', brain_retrieval.format_hit(rows[0]))
 
     def test_hidden_is_visible_but_tombstone_and_archived_never_enter_results(self):
-        text, _ = self.search('蓝色 吵架 墓碑 隐藏 归档 记忆')
-        self.assertIn('[bucket_id:blue]', text)
-        self.assertIn('[bucket_id:fight]', text)
-        # P3-3: legacy dont_surface no longer withholds a memory.
-        self.assertIn('[bucket_id:hidden]', text)
-        for forbidden in ('dead', 'old'):
-            self.assertNotIn('[bucket_id:%s]' % forbidden, text)
-
-    def test_render_returns_bucket_blocks(self):
-        text, meta = self.search('颜色')
-        for key in meta['ids']:
-            self.assertIn(f'[bucket_id:{key}]', text)
-        self.assertNotIn('ombre:result-ids', text)
+        rows, _ = self.search('蓝色 吵架 墓碑 隐藏 归档 记忆')
+        ids = {row['id'] for row in rows}
+        self.assertTrue({'blue', 'fight', 'hidden'} <= ids)
+        self.assertTrue(ids.isdisjoint({'dead', 'old'}))
 
     def test_index_sees_uncheckpointed_wal_commits(self):
         index = brain_retrieval.BrainIndex(self.db)
@@ -212,7 +200,7 @@ class BrainRetrievalTests(unittest.TestCase):
 
     def test_index_refreshes_when_the_database_changes(self):
         first, _ = self.search('颜色')
-        self.assertNotIn('[bucket_id:new]', first)
+        self.assertNotIn('new', {r['id'] for r in first})
         with closing(sqlite3.connect(self.db)) as connection, connection:
             connection.execute(
                 "INSERT INTO memories(id,bucket,file_rel,title,name,body,body_sha256,raw_markdown,"
@@ -221,7 +209,7 @@ class BrainRetrievalTests(unittest.TestCase):
                 "VALUES('new','dynamic','dynamic/new.md','New colour','', '颜色 新的记忆', '', '', '', '', '', "
                 "'2026-11-20T10:00:00+08:00','dynamic',9,0,0,0,0)")
         second, _ = self.search('colour')
-        self.assertIn('[bucket_id:new]', second)
+        self.assertIn('new', {r['id'] for r in second})
 
     def test_brain_embedding_goes_through_the_budget_lifecycle(self):
         import shutil

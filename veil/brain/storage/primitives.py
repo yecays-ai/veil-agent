@@ -56,6 +56,10 @@ def memory_edit_revision(body, title, why_remembered):
                                          ensure_ascii=False))
 
 
+def card_revision(row):
+    return memory_edit_revision(row.get('body'), row.get('title'), row.get('why_remembered'))
+
+
 def _unquote(value):
     value = value.strip()
     if len(value) >= 2 and value[0] == value[-1] == "'":

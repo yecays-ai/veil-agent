@@ -356,7 +356,7 @@ print(json.dumps({{'active': len(active['items']), 'all': len(all_res['items'])}
             settings={**brain_retrieval.DEFAULTS, 'weight_vector': 0.0, 'weight_keyword': 1.0},
         )
         self.assertNotIn(mid, [r['id'] for r in raw_hits])
-        self.assertNotIn(mid, [r['id'] for r in mem.search('Ephemeral lantern', rows=True)])
+        self.assertNotIn(mid, [r['id'] for r in mem.search('Ephemeral lantern')])
         tool_text, tool_state, _ = native.invoke('recall', {'query': 'Ephemeral lantern'})
         self.assertEqual(tool_state, '成功')
         self.assertNotIn(mid, tool_text)
@@ -365,7 +365,7 @@ print(json.dumps({{'active': len(active['items']), 'all': len(all_res['items'])}
 
         # 2. Rejecting delete request restores visibility in BOTH raw search and product entry.
         native._save_delete_request({'request_id': 'del-1', 'memory_id': mid, 'status': 'rejected'})
-        self.assertIn(mid, [r['id'] for r in mem.search('Ephemeral lantern', rows=True)])
+        self.assertIn(mid, [r['id'] for r in mem.search('Ephemeral lantern')])
         tool_text2, _, _ = native.invoke('recall', {'query': 'Ephemeral lantern'})
         self.assertIn(mid, tool_text2)
 
@@ -392,7 +392,7 @@ print(json.dumps({{'active': len(active['items']), 'all': len(all_res['items'])}
         # 4. Confirm delete & physically erase -> absent from raw search, native search, recall, and DB.
         self.assertTrue(mem.erase(mid))
         self.assertIsNone(mem.content_for(mid))
-        self.assertEqual(mem.search('Ephemeral lantern', rows=True), [])
+        self.assertEqual(mem.search('Ephemeral lantern'), [])
         tool_text3, _, _ = native.invoke('recall', {'query': 'Ephemeral lantern'})
         self.assertNotIn(mid, tool_text3)
         self.assertNotIn('Ephemeral lantern', str(mem.context('Ephemeral lantern')))

@@ -1,7 +1,6 @@
 """Automatic recall selection, delivery receipts and cooldowns for Memory."""
 
 import hashlib
-import json
 import random
 import sqlite3
 import time
@@ -11,12 +10,7 @@ from veil.brain.recall.recall_judge import JudgeFailed, RecallJudge
 from veil.brain.recall.recall_judge import load_settings as judge_settings
 from veil.brain.recall.recall_rotation import Cooldown, select_blocks
 from veil.brain.recall.recall_rotation import settings as recall_settings
-from veil.brain.storage.primitives import (
-    is_retired,
-    load_json_dict,
-    recall_visible,
-    story_edited_after_save,
-)
+from veil.brain.storage.primitives import card_revision, load_json_dict, recall_visible
 from veil.core.agent_types import UserError
 from veil.paths import atomic_write_bytes
 
@@ -53,7 +47,7 @@ class RecallLifecycle:
     SURFACED_LIMIT = 40
 
     def _init_recall(self, cfg, store):
-        self._delivery, self.last_context_sources, self.surfaced_bodies = None, {}, {}
+        self._delivery, self.last_context_sources, self.surfaced_versions = None, {}, {}
         self.recall_settings = recall_settings(cfg.memory)
         self.retrieval_settings = brain_retrieval.load_settings((cfg.memory or {}).get('retrieval'))
         self.association_path = f'{cfg.id}/recall-association.json'
@@ -156,40 +150,6 @@ class RecallLifecycle:
         debug.update(meta)
         return rows
 
-    def experience_candidates(self, keys, *, events):
-        if not keys:
-            return {}
-
-        def read(reader):
-            reader.connection.execute('BEGIN')
-            if not (candidates := reader.experience_candidates(keys, events=events)):
-                return {}
-            chains = reader.experience_links(candidates, chains=True)
-            neighbours = reader.memories((k for ch in chains.values() for k in ch[1:]), visibility_only=True)
-            offers = {}
-            for key, row in candidates.items():
-                if not recall_visible(row) or row['locked'] or not (body := row['body']):
-                    continue
-                try:
-                    event = (dict(json.loads(row['event_json'] or '{}'), event_id=row['event_id'],
-                                  status=row['event_status'], story=row['event_story']) if row['event_id'] else None)
-                except ValueError:
-                    continue
-                if event and (not isinstance(event, dict) or is_retired(event) or story_edited_after_save(row['lan_edited'], event)):
-                    continue
-                stages = [{'id': o, 'title': neighbours[o]['title'] or neighbours[o]['name'] or ''}
-                          for o in chains[key][1:] if recall_visible(neighbours.get(o))]
-                item = {'id': key, 'title': row['title'] or row['name'] or '', 'written': '', 'text': body,
-                        'whole': True, 'rewritten_times': row['versions'], 'full_chars': len(body), 'stages': stages[:4]}
-                if event:
-                    item.update(event_id=event['event_id'], written=event.get('last_saved_at') or '',
-                                stage_count=event.get('stage_count'), story_pending=bool(event.get('story_pending')),
-                                whole=not (bool(event.get('story_pending')) or body.split() != (event.get('story') or '').split()))
-                offers[key] = item
-            return offers
-
-        return self._brain_read(read, default={}, on_error=lambda exc: self.retrieval_failure('experience_candidates', exc))
-
     def _recall_snapshot(self, normal, opening, config=None, *, judged=False):
         ids = {k for k, _ in normal + opening}
 
@@ -269,7 +229,7 @@ class RecallLifecycle:
             paused=debug['judge'].get('reason') == 'breaker_open')
         debug['dropped'].extend(dropped)
         self._pending_recall = {'blocks': blocks_out, 'include_opening': include_opening,
-                                'bodies': {b['id']: metas[b['id']]['body'] for b in blocks_out}}
+                                'revisions': {b['id']: card_revision(metas[b['id']]) for b in blocks_out}}
         return [] if defer else self.finish_recall()
 
     def finish_recall(self, *, space=None, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
@@ -288,7 +248,7 @@ class RecallLifecycle:
             receipt = self._delivery = {'id': request_id, 'seen': {}}
         else:
             receipt.pop('attempt', None)
-        receipt['bodies'] = pending.get('bodies', {})
+        receipt['revisions'] = pending.get('revisions', {})
         debug.update(
             request_id=request_id, injected=[it['id'] for it in recall_items], opening=[it['id'] for it in opening_items],
             dropped=list(debug.get('dropped') or []) + dropped,
@@ -338,10 +298,10 @@ class RecallLifecycle:
             seen = receipt['seen']
             for key, kind in receipt.pop('attempt', {}).items():
                 if key not in seen:
-                    body = receipt['bodies'].get(key)
-                    seen[key] = (self.rotation.last.get(key), self.surfaced_bodies.get(key), body, kind)
-                    if body is not None:
-                        self.mark_surfaced({key: body})
+                    revision = receipt['revisions'].get(key)
+                    seen[key] = (self.rotation.last.get(key), self.surfaced_versions.get(key), revision, kind)
+                    if revision is not None:
+                        self.mark_surfaced({key: revision})
                     self.rotation.mark((key,))
             self._record_lifecycle(received=list(seen))
             return {k: kind for k, (_, _, _, kind) in seen.items()}
@@ -364,12 +324,12 @@ class RecallLifecycle:
             if not receipt or (request_id and receipt['id'] != request_id) or (not request_id and receipt.get('persisted')):
                 return False
             self._delivery = None
-            for key, (previous, body, delivered, _) in receipt['seen'].items():
-                if delivered is not None and self.surfaced_bodies.get(key) == delivered:
-                    if body is None:
-                        self.surfaced_bodies.pop(key, None)
+            for key, (previous, prior, delivered, _) in receipt['seen'].items():
+                if delivered is not None and self.surfaced_versions.get(key) == delivered:
+                    if prior is None:
+                        self.surfaced_versions.pop(key, None)
                     else:
-                        self.surfaced_bodies[key] = body
+                        self.surfaced_versions[key] = prior
                 if previous is None:
                     self.rotation.forget(key)
                 else:
@@ -408,14 +368,14 @@ class RecallLifecycle:
             for msg, (label, items) in self.last_context_sources.items()
         }
 
-    def mark_surfaced(self, bodies):
-        """Keep the original projection for the write transaction, even for an excerpt."""
+    def mark_surfaced(self, revisions):
+        """Keep the revision at delivery, even for an excerpt."""
         with self.mutex:
-            for key, body in bodies.items():
-                self.surfaced_bodies.pop(key, None)
-                self.surfaced_bodies[key] = body
-            while len(self.surfaced_bodies) > self.SURFACED_LIMIT:
-                self.surfaced_bodies.pop(next(iter(self.surfaced_bodies)))
+            for key, revision in revisions.items():
+                self.surfaced_versions.pop(key, None)
+                self.surfaced_versions[key] = revision
+            while len(self.surfaced_versions) > self.SURFACED_LIMIT:
+                self.surfaced_versions.pop(next(iter(self.surfaced_versions)))
 
     # ---------- Recall switches, judge & diagnostics ----------
 

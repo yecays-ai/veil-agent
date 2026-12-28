@@ -132,10 +132,10 @@ class EmbeddingDimensionTests(BrainFixture):
             matching = seed_memory(
                 connection, {'body': '别的记忆', 'title': '1024'},
                 embedder=CountingEmbedder([0.4] * 1024, 'tiny-3d').embed)['memory_id']
-        text, meta = brain_retrieval.search_text(
+        rows, meta = brain_retrieval.search_rows(
             self.db, '别的东西', embedder=CountingEmbedder([0.4] * 1024, 'tiny-3d'))
         self.assertEqual(meta['skipped_dim'], 1)
-        self.assertIn('[bucket_id:', text)
+        self.assertIn(matching, {row['id'] for row in rows})
         index = brain_retrieval.BrainIndex(self.db)
         self.assertEqual([mid for mid, _ in index.vector_candidates([0.4] * 1024)], [matching])
         diag = {}
@@ -147,15 +147,15 @@ class EmbeddingDimensionTests(BrainFixture):
             seed_memory(
                 connection, {'body': '蓝色风筝', 'title': '风筝'},
                 embedder=CountingEmbedder([1.0, 0.0, 0.0], 'model-a').embed)
-        text, meta = brain_retrieval.search_text(
+        rows, meta = brain_retrieval.search_rows(
             self.db, '风筝', embedder=CountingEmbedder([1.0, 0.0, 0.0], 'model-b'), model='model-b')
         self.assertTrue(meta['model_mismatch'])
         self.assertTrue(meta['keyword_only'])
-        self.assertIn('[bucket_id:', text)   # the keyword channel still answers
-        same, same_meta = brain_retrieval.search_text(
+        self.assertIn('风筝', rows[0]['body'])
+        same, same_meta = brain_retrieval.search_rows(
             self.db, '风筝', embedder=CountingEmbedder([1.0, 0.0, 0.0], 'model-a'), model='model-a')
         self.assertFalse(same_meta['model_mismatch'])
-        self.assertIn('风筝', same)
+        self.assertIn('风筝', same[0]['body'])
 
     def test_writer_refuses_a_vector_from_another_embedding_model(self):
         with self.db_conn() as connection:
@@ -176,7 +176,7 @@ class EmbeddingDimensionTests(BrainFixture):
 class ConfigAndDateTests(BrainFixture):
     def test_breath_search_uses_the_configured_weights_and_dates(self):
         with patch.object(brain_retrieval, 'search_rows', return_value=([], {})) as search:
-            self.memory.search('q', limit=5, date_from='2026-11-01', date_to='2026-11-30', rows=False)
+            self.memory.search('q', limit=5, date_from='2026-11-01', date_to='2026-11-30')
         captured = search.call_args.kwargs
         self.assertEqual(captured['settings'], self.memory.retrieval_settings)
         self.assertEqual(captured['date_from'], '2026-11-01')
@@ -193,11 +193,10 @@ class ConfigAndDateTests(BrainFixture):
                 seed_memory(
                     connection, {'body': body, 'title': body, 'created': created},
                     embedder=CountingEmbedder([0.4] * 1024, 'fake-embedding').embed)
-        text = self.memory.search('十一月', limit=10, date_from='2026-11-10', date_to='2026-11-30', rows=False)
-        self.assertIn('十一月二十号的事', text)
-        self.assertNotIn('十一月一号的事', text)
+        hits = self.memory.search('十一月', limit=10, date_from='2026-11-10', date_to='2026-11-30')
+        self.assertEqual([r['body'] for r in hits], ['十一月二十号的事'])
         with self.assertRaises(ValueError):
-            self.memory.search('十一月', limit=10, date_from='2026-13-40', rows=False)
+            self.memory.search('十一月', limit=10, date_from='2026-13-40')
 
 
 class SharedEmbeddingTests(BrainFixture):

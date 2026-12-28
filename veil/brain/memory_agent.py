@@ -21,7 +21,7 @@ from veil.brain.storage.brain_authority import Sidecar, attach_authority, prepar
 from veil.brain.storage.brain_lock import event_write_lock, write_lock
 from veil.brain.storage.brain_migrate import migrate_role
 from veil.brain.storage.brain_read import BrainRead, memory_story
-from veil.brain.storage.primitives import recall_visible
+from veil.brain.storage.primitives import is_retired, json_load, recall_visible, story_edited_after_save
 from veil.core.agent_types import RequestNotSent, UserError
 
 ERASE_NOTE = '记忆文件和程序保存的旧版本都已从硬盘抹掉。'
@@ -57,7 +57,7 @@ def record_memory(memory, fields, *, events, via, source=None, source_key=''):
 
 
 def revise_memory(memory, memory_id, text, seen, *, events, via, reason, title='', why='',
-                  sources=None, source=None, source_key='', archive_raw=False):
+                  sources=None, source=None, source_key='', archive_raw=False, expected_sha=''):
     """Revise event or standalone text without writing a second copy of the current body."""
     event_id = None
     if events and via != 'experience-rewrite':
@@ -75,6 +75,8 @@ def revise_memory(memory, memory_id, text, seen, *, events, via, reason, title='
             return 'unchanged', None, None
     fields = {'bucket_id': memory_id, 'content': text, 'edit_reason': reason,
               '_seen_bodies': {memory_id: seen, **(sources or {})}, 'archive_raw': archive_raw}
+    if expected_sha:
+        fields['expected_sha256'] = expected_sha
     if source and source.get('versions'):
         fields['_source_versions'] = source['versions']
         if source_key:
@@ -158,12 +160,12 @@ class Memory(RecallLifecycle):
         payload = json.dumps(args, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
         return hmac.new(self._fingerprint_key, payload.encode('utf-8'), hashlib.sha256).hexdigest()
 
-    def search(self, query, *, limit=8, date_from='', date_to='', rows=True, use_vectors=True):
+    def search(self, query, *, limit=8, date_from='', date_to='', use_vectors=True):
         try:
             results, _ = search_brain(self, self.brain_authority.db_path, query or '', limit or 8,
                                       vector=None if use_vectors else (), date_from=str(date_from or ''),
                                       date_to=str(date_to or ''))
-            return results if rows else brain_retrieval.render(results)
+            return results
         except Exception as exc:
             self.tool_failure('recall', exc, None)
             raise
@@ -262,6 +264,41 @@ class Memory(RecallLifecycle):
         if rows is None:
             self._notice_once('visibility', 'Memory visibility could not be confirmed; affected memories were withheld this turn.')
         return visible - self.replacing_ids
+
+    def experience_candidates(self, keys, *, events):
+        if not keys:
+            return {}
+
+        def read(reader):
+            reader.connection.execute('BEGIN')
+            if not (candidates := reader.experience_candidates(keys, events=events)):
+                return {}
+            chains = reader.experience_links(candidates, chains=True)
+            neighbours = reader.memories((k for ch in chains.values() for k in ch[1:]), visibility_only=True)
+            offers = {}
+            for key, row in candidates.items():
+                if not recall_visible(row) or row['locked'] or not (body := row['body']):
+                    continue
+                event = None
+                if row['event_id']:
+                    event = json_load(row['event_json'] or '{}', None)
+                    if not isinstance(event, dict):
+                        continue
+                    event.update(event_id=row['event_id'], status=row['event_status'], story=row['event_story'])
+                    if is_retired(event) or story_edited_after_save(row['lan_edited'], event):
+                        continue
+                stages = [{'id': o, 'title': neighbours[o]['title'] or neighbours[o]['name'] or ''}
+                          for o in chains[key][1:] if recall_visible(neighbours.get(o))]
+                item = {'id': key, 'title': row['title'] or row['name'] or '', 'written': '', 'text': body,
+                        'whole': True, 'rewritten_times': row['versions'], 'full_chars': len(body), 'stages': stages[:4]}
+                if event:
+                    item.update(event_id=event['event_id'], written=event.get('last_saved_at') or '',
+                                stage_count=event.get('stage_count'), story_pending=bool(event.get('story_pending')),
+                                whole=not (bool(event.get('story_pending')) or body.split() != (event.get('story') or '').split()))
+                offers[key] = item
+            return offers
+
+        return self._brain_read(read, default={}, on_error=lambda exc: self.retrieval_failure('experience_candidates', exc))
 
     def visible_records(self, ids, *, visibility_only=False):
         ids = tuple(dict.fromkeys(ids))

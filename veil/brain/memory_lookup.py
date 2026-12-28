@@ -11,7 +11,7 @@ from veil.brain.memory_tool_protocol import MemoryToolResult, render_memory_read
 from veil.brain.storage.brain_read import (
     BrainRead, linked_events, raw_markdown, stage_reasons,
 )
-from veil.brain.storage.primitives import archived_card, public_memory_visible, record_wall_time
+from veil.brain.storage.primitives import archived_card, card_revision, public_memory_visible, record_wall_time
 
 CATALOG_PAGE = 5
 
@@ -110,6 +110,7 @@ class MemoryLookup:
             visible = public_memory_visible(record) or (panel and archived_card(record) and not record.get('is_hidden'))
             if not visible or key in self.memory.replacing_ids:
                 return 'This memory does not exist or cannot be read.', '被拒绝', 'read_memory'
+            revision = card_revision(record)
             title = record.get('title') or record.get('name') or key
             if record['raw_markdown'] == b'' and not record['why_remembered']:
                 if event := linked_events(reader.connection, (key,)).get(key):
@@ -128,7 +129,7 @@ class MemoryLookup:
         if result is None:
             return 'The result limit is too small to return the requested memory content.', '出错', 'read_memory'
         if not panel:
-            self.memory.mark_surfaced({key: record['body']})
+            self.memory.mark_surfaced({key: revision})
         return result, '成功', f'{title[:80]}（{key}）'
 
     def timeline(self, args, events):

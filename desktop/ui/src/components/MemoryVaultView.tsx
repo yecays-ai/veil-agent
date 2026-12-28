@@ -25,6 +25,7 @@ type Memory = {
   body_exact?: string;
   why?: string;
   bucket?: string;
+  source_channel?: string;
   archived?: boolean;
   locked?: boolean;
   delete_pending?: boolean;
@@ -42,6 +43,7 @@ type Version = { index: number; time?: string; reason?: string; body?: string; r
 type VaultTab = "memories" | "events" | "cognition";
 
 const PAGE_SIZE = 30;
+const SOURCES = [["all", "全部来源"], ["experience", "经历整理"], ["chat", "日常对话"], ["lan", "手动编辑"]];
 const DRAFT_PROMPT = "有未保存的修改，确定放弃？";
 const EDIT_FIELDS = [
   { key: "title", label: "记忆标题" },
@@ -70,6 +72,7 @@ export function MemoryVaultView({
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("active");
   const [kind, setKind] = useState("all");
+  const [source, setSource] = useState("all");
   const [sort, setSort] = useState("updated");
   const [selected, setSelected] = useState<Memory | null>(null);
   const [editing, setEditing] = useState(false);
@@ -90,7 +93,7 @@ export function MemoryVaultView({
 
   const { loading, reload } = useMemoryRead(
     actualTab === "memories"
-      ? "/api/memory/library?" + new URLSearchParams({ q: search, status, kind, sort, offset: String(offset), limit: String(PAGE_SIZE) })
+      ? "/api/memory/library?" + new URLSearchParams({ q: search, status, kind, source, sort, offset: String(offset), limit: String(PAGE_SIZE) })
       : null,
     (data: { items: Memory[]; filtered: number; source?: string }) => {
       if (data.source === "unavailable") throw Error("记忆库暂不可用");
@@ -269,6 +272,7 @@ export function MemoryVaultView({
               {[
                 { label: "记忆状态", current: status, change: setStatus, options: [["active", "活跃"], ["archived", "归档"], ["locked", "锁定"], ["pending_vector", "待补索引"], ["all", "全部"]] },
                 { label: "记忆类型", current: kind, change: setKind, options: [["all", "全部类型"], ["pinned", "置顶"], ["event_link", "关联经历"], ["fragment", "短片段"]] },
+                { label: "记忆来源", current: source, change: setSource, options: SOURCES },
                 { label: "排序", current: sort, change: setSort, options: [["updated", "最近更新"], ["recalled", "召回频次"], ["importance", "重要度"], ["created", "创建时间"]] },
               ].map(({ label, current, change, options }) => (
                 <VeilSelect
@@ -448,6 +452,9 @@ export function MemoryVaultView({
                         onToggle={(e) => { if (e.currentTarget.open && !raw && !rawLoading) void readRaw(selected.memory_id); }}
                       >
                         <summary className="cursor-pointer">原始文件与来源</summary>
+                        {selected.source_channel && (
+                          <p className="mt-2 text-ink-muted">来源 · {SOURCES.find(([id]) => id === selected.source_channel)?.[1]}</p>
+                        )}
                         <pre className="whitespace-pre-wrap break-words mt-2">{rawLoading ? "读取中…" : raw}</pre>
                       </details>
                       <div className="flex flex-wrap gap-2 mt-6">

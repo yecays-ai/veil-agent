@@ -5,7 +5,6 @@ from datetime import date
 from decimal import Decimal
 from functools import lru_cache
 import hashlib
-import json
 import math
 from operator import mul
 from pathlib import Path
@@ -17,7 +16,6 @@ import time
 from veil.brain.storage.brain_read import BrainRead
 from veil.core.agent_types import RequestNotSent
 
-RESULT_IDS_MARKER = '=== brain:result-ids ==='
 SEARCH_SPARE_HITS = 5
 DEFAULTS = {'backend': 'brain', 'weight_vector': 0.65, 'weight_keyword': 0.35, 'stopwords_enabled': False, 'candidate_k': 8}
 WORD = re.compile(r'[\u4e00-\u9fffA-Za-z0-9_]')
@@ -286,13 +284,6 @@ def format_hit(item):
     return f"[bucket_id:{item['id']}] {item['title']}\n{item['body']}"
 
 
-def render(results):
-    if not results:
-        return ''
-    ids = json.dumps({'bucket_ids': [it['id'] for it in results]}, ensure_ascii=False)
-    return '\n\n'.join(format_hit(it) for it in results) + f'\n\n{RESULT_IDS_MARKER}\n```json\n{ids}\n```'
-
-
 def search_rows(db_path, query, limit=8, embedder=None, settings=None, *, query_vector=None, model='', date_from='', date_to=''):
     settings, started, diagnostics = settings or DEFAULTS, time.monotonic(), {}
     results = get_index(db_path, settings).search(
@@ -300,12 +291,6 @@ def search_rows(db_path, query, limit=8, embedder=None, settings=None, *, query_
         date_to=date_to, diagnostics=diagnostics, weights=(settings['weight_vector'], settings['weight_keyword']))
     return results, {'elapsed_ms': round((time.monotonic() - started) * 1000, 1), 'count': len(results),
                      'ids': [it['id'] for it in results], **diagnostics}
-
-
-def search_text(db_path, query, limit=8, embedder=None, settings=None, *, query_vector=None, model='', date_from='', date_to=''):
-    results, details = search_rows(db_path, query, limit, embedder, settings, query_vector=query_vector,
-                                   model=model, date_from=date_from, date_to=date_to)
-    return render(results), details
 
 
 def dream_anchors(db, chosen_new, old_mems, chosen_auto, sources, anchor_limit, completed):

@@ -23,7 +23,7 @@ from veil.brain.storage.brain_authority import (
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import BrainRead, memory_story, recall_visible
 from veil.brain.storage.brain_writer import WriteConflict, connect_write, save_delete_request
-from veil.brain.storage.primitives import archived_card, is_retired, parse_frontmatter
+from veil.brain.storage.primitives import archived_card, card_revision, is_retired, parse_frontmatter
 from veil.core.agent_types import UserError, identity_text
 from veil.tools import approvals
 
@@ -237,11 +237,13 @@ class NativeMemoryTools:
 
     def _trace(self, args, approval, *, by_lan=False, should_stop=None):
         memory_id = args.get('bucket_id')
-        summary = self.memory.title_for(memory_id) if isinstance(memory_id, str) else None
+        card = self.memory._brain_read(lambda r: r.memory(memory_id)) if isinstance(memory_id, str) else None
+        summary = card and (card['title'] or card['name'])
         if any(args.get(k) not in (None, False, '', [], {}) for k in RETIRED_DELETE_FIELDS):
             return 'This delete operation or argument combination is not available. Use the supported delete flow and its required confirmation.', '被拒绝', str(summary or 'trace_mem')
         restore_requested = args.get('restore') in (1, True)
-        if not summary or (self.memory.is_hidden(memory_id) and not (restore_requested and self.memory.is_archived(memory_id))):
+        if (not summary or memory_id in self.memory.replacing_ids
+                or not (recall_visible(card) or (restore_requested and archived_card(card)))):
             return 'The target memory does not exist, is archived, or is unavailable.', '被拒绝', str(memory_id or 'trace_mem')
         delete = args.get('delete', False)
         if type(delete) is not bool:
@@ -261,7 +263,7 @@ class NativeMemoryTools:
             return f'A delete request must include a reason within the {WHY_LIMIT}-character limit.', '被拒绝', summary
         if delete and self.autonomy_mode:
             return self._queue_delete(memory_id, summary, reason)
-        if (old := self.memory.content_for(memory_id)) is None:
+        if (old := card['body']) is None:
             return 'The target memory could not be read, so it was not changed.', '被拒绝', summary
         old_str, new_str = args.get('old_str'), args.get('new_str')
         patch = isinstance(old_str, str) and bool(old_str) and isinstance(new_str, str)
@@ -282,9 +284,20 @@ class NativeMemoryTools:
             return self._approve_delete(memory_id, summary, reason, approval, should_stop)
         replacement = args.get('content')
         body_edit = (patch and old_str != new_str) or (not patch and isinstance(replacement, str) and bool(replacement.strip()) and replacement.strip() != old.strip())
+        editing = body_edit or any(k in args for k in ('title', 'why_remembered'))
+        revision = self.memory.surfaced_versions.get(memory_id) if editing and not by_lan else None
+        if revision and revision != card_revision(card):
+            return 'This memory changed after you read it. Read it again before editing.', '被拒绝', summary
         if not by_lan and self.events is not None and body_edit and (event_id := self.events.event_for_memory(memory_id)):
-            return self._trace_event_story(memory_id, event_id, args, summary, old, patch, should_stop)
-        return self._apply_trace(args, summary, by_lan)
+            result = self._trace_event_story(memory_id, event_id, args, summary, old, patch, should_stop)
+        else:
+            result = self._apply_trace({**args, 'expected_sha256': revision} if revision else args, summary, by_lan)
+        if revision and result[1] == '成功':
+            if body_edit:
+                card['body'] = old.replace(old_str, new_str, 1) if patch else replacement
+            card.update({k: args[k] for k in ('title', 'why_remembered') if args.get(k) is not None})
+            self.memory.mark_surfaced({memory_id: card_revision(card)})
+        return result
 
     def _apply_trace(self, args, summary, by_lan):
         memory_id, edit_reason = args['bucket_id'], args.get('edit_reason', '')
@@ -424,13 +437,13 @@ class NativeMemoryTools:
 
     def _related(self, title, content, exclude=()):
         try:
-            hits = self.memory.search(f'{title}\n{content}'[:1000], limit=3 + SEARCH_SPARE_HITS, rows=True)
+            hits = self.memory.search(f'{title}\n{content}'[:1000], limit=3 + SEARCH_SPARE_HITS)
             rows = self.memory.visible_records(h['id'] for h in hits if h['id'] not in exclude)
         except Exception:
             return []
-        found = {k: rows[k]['body'] for k in list(rows)[:3]}
-        # The hint lists IDs only. It cannot refresh an earlier read of the text.
-        self.memory.mark_surfaced({k: body for k, body in found.items() if k not in self.memory.surfaced_bodies})
+        found = list(rows)[:3]
+        # An ID-only hint must not refresh an earlier read of the text.
+        self.memory.mark_surfaced({k: card_revision(rows[k]) for k in found if k not in self.memory.surfaced_versions})
         return found
 
     def _locked_refusal(self, memory_ids):
@@ -466,7 +479,7 @@ class NativeMemoryTools:
             return self._rewrite(args, summary)
         if error := self._priority_error(pinned, importance, why):
             return error, '被拒绝', summary
-        if link_to is not None and (not isinstance(link_to, str) or link_to not in self.memory.surfaced_bodies
+        if link_to is not None and (not isinstance(link_to, str) or link_to not in self.memory.surfaced_versions
                                     or not self.memory.refresh_visibility(link_to)):
             return 'link_to must be a memory you were shown: an automatic recall, a recall result or one the program offered. Search again and use its ID.', '被拒绝', summary
         fields = {k: v for k, v in dict(content=content.strip(), title=title.strip(), why_remembered=why.strip(),
@@ -497,21 +510,24 @@ class NativeMemoryTools:
         merge_ids = args.get('merge_ids', [])
         if not isinstance(merge_ids, list) or any(not isinstance(k, str) for k in merge_ids) or len(set(merge_ids)) != len(merge_ids):
             return 'merge_ids must be a list of distinct IDs of memories you were shown. Search again and use only those IDs.', '被拒绝', summary
-        seen = self.memory.surfaced_bodies.copy()
+        seen = self.memory.surfaced_versions.copy()
         if not isinstance(target_id, str) or target_id not in seen:
             return 'target_id must be a memory you were shown. Search again and use its ID.', '被拒绝', summary
         source_ids = [k for k in merge_ids if k != target_id]
         ids = [target_id, *source_ids]
-        if any(k not in seen for k in source_ids) or len(self.memory.visible_records(ids, visibility_only=True)) != len(ids):
+        cards = self.memory.visible_records(ids)
+        if any(k not in seen for k in source_ids) or len(cards) != len(ids):
             return 'Use only memories you were shown and can still read. Search again before retrying.', '被拒绝', summary
         if refusal := self._locked_refusal(ids):
             return refusal, '被拒绝', summary
-        sources = {key: seen[key] for key in source_ids}
+        if any(card_revision(cards[key]) != seen[key] for key in ids):
+            return 'A memory changed after you read it. Read it again before rewriting or merging.', '被拒绝', summary
+        sources = {key: cards[key]['body'] for key in source_ids}
         try:
             reason, event_id, receipt = revise_memory(
-                self.memory, target_id, content, seen[target_id], events=self.events, via='rewrite',
+                self.memory, target_id, content, cards[target_id]['body'], events=self.events, via='rewrite',
                 reason='hold(target_id) 重写', title=title.strip()[:TITLE_LIMIT] if isinstance(title, str) else '',
-                why=why.strip(), sources=sources, archive_raw=True)
+                why=why.strip(), sources=sources, archive_raw=True, expected_sha=seen[target_id])
         except WriteConflict as exc:
             return f"{'The target' if exc.args == (target_id,) else 'A source memory'} changed after search. Nothing was updated; search again before retrying.", '出错', summary
         if reason == 'unchanged':
@@ -528,7 +544,7 @@ class NativeMemoryTools:
         # The receipt confirms a write, not a read. The target is still valid for link_to.
         with self.memory.mutex:
             for key in source_ids:
-                self.memory.surfaced_bodies.pop(key, None)
+                self.memory.surfaced_versions.pop(key, None)
         if event_id:
             return f'Experience story rewritten (event {event_id}).' + (f' Archived duplicates: {", ".join(sources)}.' if sources else ''), '成功', summary
         result = (identity_text('The memory was rewritten; its previous version was archived and {user_name} can restore it.', self.memory.cfg)
@@ -549,7 +565,7 @@ class NativeMemoryTools:
             return 'date_from cannot be later than date_to.', '被拒绝', 'recall'
         hits = self.memory.search(query.strip(), limit=3 + SEARCH_SPARE_HITS,
                                   date_from=args['date_from'].strip() if start else '',
-                                  date_to=args['date_to'].strip() if end else '', rows=True)
+                                  date_to=args['date_to'].strip() if end else '')
         rows = self.memory.visible_records(h['id'] for h in hits)
         found = list(rows)[:3]
         try:
@@ -582,5 +598,5 @@ class NativeMemoryTools:
                 chunks.append(f'{header}\n{excerpt}')
             result = separator.join(chunks) + marker
             found = shown
-        self.memory.mark_surfaced({key: rows[key]['body'] for key in found})
+        self.memory.mark_surfaced({key: card_revision(rows[key]) for key in found})
         return result, '成功', query.strip()[:40]
