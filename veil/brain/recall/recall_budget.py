@@ -136,23 +136,30 @@ def without_recalled_notes(content, entries, selected):
 def fit(blocks, allowance, calibration, groups, shorten):
     chosen, dropped, grouped = {}, [], set()
     used, blank = 0, message_bytes('')
-    for idx, block in sorted(enumerate(blocks), key=lambda pair: pair[1].get('priority', 0)):
-        group = block['group']
-        # A JSON newline costs two bytes. Count the group header only once.
-        base = used - blank + (2 if group in grouped else message_bytes(groups[group]))
+    ordered = sorted(enumerate(blocks), key=lambda pair: pair[1].get('priority', 0))
+    deferred = []
+    for phase in (0, 1):
+        for idx, block in (deferred if phase else ordered):
+            group = block['group']
+            # A JSON newline costs two bytes. Count the group header only once.
+            base = used - blank + (2 if group in grouped else message_bytes(groups[group]))
 
-        def fits(text, offset=base):
-            return math.ceil((offset + message_bytes(text)) * calibration) <= allowance
+            def fits(text, offset=base):
+                return math.ceil((offset + message_bytes(text)) * calibration) <= allowance
 
-        if not fits(block['text']):
-            short = shorten(idx, fits)
-            if not fits(short['text']):
-                dropped.append({'id': block['id'], 'reason': 'budget', 'tokens': tokens_for(block['text'], calibration)})
+            # Keep independent complete hits before stretching an unpinned preview.
+            if not phase and not block.get('pinned') and (block.get('partial') or not fits(block['text'])):
+                deferred.append((idx, block))
                 continue
-            block = short
-        used = base + message_bytes(block['text'])
-        grouped.add(group)
-        chosen[idx] = block
+            if not fits(block['text']):
+                short = shorten(idx, fits)
+                if not fits(short['text']):
+                    dropped.append({'id': block['id'], 'reason': 'budget', 'tokens': tokens_for(block['text'], calibration)})
+                    continue
+                block = short
+            used = base + message_bytes(block['text'])
+            grouped.add(group)
+            chosen[idx] = block
     return [chosen[i] for i in sorted(chosen)], dropped
 
 

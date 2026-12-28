@@ -28,10 +28,6 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
     activity: {} as Record<string, number>,
   });
   const togetherRequest = useRef(0);
-  function updateSince(change: Pick<Together, "since" | "days">) {
-    ++togetherRequest.current;
-    setTogether(old => ({ ...old, ...change }));
-  }
   const [balance, setBalance] = useState<number | null>(null);
   const [queuedReplies, setQueuedReplies] = useState(0);
   const flushReplies = useRef(() => {});
@@ -175,8 +171,8 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
             const { kind } = event;
             if (kind === "relationship_updated" && event.relationship) setRelationship(event.relationship);
             if (kind === "together_updated") {
-              if (event.since === undefined || event.days === undefined) togetherDirty = true;
-              else updateSince({ since: event.since, days: event.days });
+              ++togetherRequest.current;
+              togetherDirty = true;
             }
             // User bubbles can arrive before their rows have been committed.
             if (["user", "assistant", "message_processing", "message_read"].includes(kind)) {
@@ -257,7 +253,6 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
     snapshot,
     setSnapshot,
     together,
-    updateSince,
     balance,
     queuedReplies,
     flushReplies,

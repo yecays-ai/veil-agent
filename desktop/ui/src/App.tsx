@@ -442,7 +442,6 @@ export default function App() {
         revision={timeline.snapshot?.life_revision}
         epoch={timeline.viewEpoch}
         together={timeline.together.today ? timeline.together : null}
-        onTogetherChange={timeline.updateSince}
         targetRecord={navTarget.life}
         favoriteQuoteMessages={favoriteMessages}
         onJumpToChatMessage={chatScope ? jumpToChatMessage : undefined}

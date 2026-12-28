@@ -191,6 +191,29 @@ class EventSourceRecallTests(RecallMemoryFixture, unittest.TestCase):
         self.assertIn('V1STORYMARK', text)                  # the good row still owns its source
         self.recalled(memory, 'grocery list')               # recall keeps working after the bad rows
 
+    def test_bad_event_payload_does_not_hide_unrelated_cards_or_valid_stories(self):
+        import sqlite3
+        from contextlib import closing
+
+        from veil.brain.recall.brain_retrieval import BrainIndex
+
+        rows = {'V1': {'content': 'Old account.'}, 'V2': {'content': 'Old valid card.'},
+                'other': {'content': 'A separate brass lamp.'}}
+        memory = self.memory(rows, [self.event('V1', story='Bad story'),
+                                    self.event('V2', story='Fictional cobalt umbrella.')])
+        path = memory.brain_authority.db_path
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("UPDATE events SET status='closed', payload_json='not-json' WHERE event_id='V1'")
+        hits = BrainIndex(path).search('brass lamp')
+        self.assertIn('other', [hit['id'] for hit in hits])
+        refs, text = self.recalled(memory, 'brass lamp')
+        self.assertIn('other', refs)
+        self.assertIn('A separate brass lamp.', text)
+        refs, text = self.recalled(memory, 'cobalt umbrella')
+        self.assertIn('V2', refs)
+        self.assertIn('Fictional cobalt umbrella.', text)
+        self.assertNotIn('Bad story', text)
+
     # ---- transient disk failure ----
     def test_a_transient_ledger_read_failure_is_retried_next_turn(self):
         memory = self.memory()

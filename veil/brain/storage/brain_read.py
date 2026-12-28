@@ -62,8 +62,11 @@ def raw_markdown(row):
 
 def event_choice_sql(db, fields, condition, *, cols=None, has_meta=True, include_retired=False):
     event = event_columns(db, cols, has_meta=has_meta)
-    reason = "json_extract(payload_json,'$.closed_reason')" if cols is None or 'payload_json' in cols else 'NULL'
+    has_payload = cols is None or 'payload_json' in cols
+    reason = "json_extract(payload_json,'$.closed_reason')" if has_payload else 'NULL'
     active = current_event_sql(event('status'), reason)
+    if has_payload:
+        active = f"CASE WHEN json_valid(payload_json) THEN ({active}) ELSE 0 END"
     order = f"({active}) DESC," if include_retired else ''
     return (f"SELECT {','.join(event(k) for k in fields)} FROM events WHERE {condition}"
             + ('' if include_retired else f" AND ({active})")
@@ -430,13 +433,15 @@ class BrainRead:
             WITH wanted(key) AS (SELECT value FROM json_each(?)),
             claims(event_id,key) AS (
                 SELECT event_id,memory_id FROM events WHERE memory_id IN wanted UNION
-                SELECT e.event_id,s.value FROM events e, json_each(e.payload_json,'$.source_memory_ids') s
-                WHERE json_type(e.payload_json,'$.source_memory_ids')='array' AND s.type='text' AND s.value IN wanted)
+                SELECT e.event_id,s.value FROM events e, json_each(CASE WHEN json_valid(e.payload_json) THEN
+                    CASE WHEN json_type(e.payload_json,'$.source_memory_ids')='array' THEN e.payload_json END END,'$.source_memory_ids') s
+                WHERE s.type='text' AND s.value IN wanted)
             SELECT c.key, e.event_id, e.memory_id IS c.key AS is_primary, e.status IS 'closed' AS ended,
                    e.story_source='final-import' AND NULLIF(e.story,'') IS NOT NULL AS reviewed,
                    CASE WHEN e.memory_id=c.key OR e.story_source='final-import' THEN e.story END AS narrative
             FROM claims c JOIN events e ON e.event_id=c.event_id LEFT JOIN memories m ON m.id=e.memory_id
-            WHERE {current_event_sql('e.status', reason_sql)} AND (nullif(e.memory_id,'') IS NULL OR ({ACTIVE_MEMORY_SQL}))
+            WHERE CASE WHEN json_valid(e.payload_json) THEN ({current_event_sql('e.status', reason_sql)}) ELSE 0 END
+                  AND (nullif(e.memory_id,'') IS NULL OR ({ACTIVE_MEMORY_SQL}))
             ORDER BY is_primary DESC, julianday(e.last_at) DESC, e.event_id
         """, (json.dumps(sorted(ids)),))
         claims = {}
