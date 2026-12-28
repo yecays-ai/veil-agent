@@ -110,6 +110,7 @@ class PeterPageTests(unittest.TestCase):
     def test_response_directive_is_role_specific_and_reaches_only_live_turns(self):
         from dataclasses import replace
         from types import SimpleNamespace
+
         from tests.chat_fixture import _model_script, _text_message, _tool_message
 
         base = self.hub.chat
