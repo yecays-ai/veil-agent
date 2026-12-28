@@ -319,6 +319,14 @@ class StickerLibrary:
             self._save(data)
             return pack
 
+    def move_pack(self, pack_id, target_id):
+        with self._edit() as data:
+            packs = data['packs']
+            ids = [p['id'] for p in packs]
+            if pack_id not in ids or target_id not in ids:
+                raise StickerError('That pack does not exist.')
+            packs.insert(ids.index(target_id), packs.pop(ids.index(pack_id)))
+
     def rename_pack(self, pack_id, name, *, by=None):
         if not (name := clean_name(name, PACK_NAME_MAX)):
             raise StickerError('Give the pack a name.')

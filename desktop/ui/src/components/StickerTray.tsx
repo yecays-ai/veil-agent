@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { GripVertical } from "lucide-react";
 import type { StickerPayload } from "../types/veil";
 import { fetchStickerCatalog, useStickerCatalog } from "../stickerCatalog";
 import { encodeFile } from "../useChatDelivery";
@@ -20,6 +21,8 @@ export function StickerTray({ send }: { send: (sticker: StickerPayload) => void 
   const [links, setLinks] = useState("");
   const [status, setStatus] = useState("");
   const [pendingDelete, setPendingDelete] = useState("");
+  const drag = useRef<{ pointerId: number; x: number; y: number } | null>(null);
+  const [dropTarget, setDropTarget] = useState("");
   const { busy, error, run } = useAsyncTask(true);
   const pack = packs.find((p) => p.id === packId) || packs[0];
 
@@ -37,6 +40,20 @@ export function StickerTray({ send }: { send: (sticker: StickerPayload) => void 
       if (r.pack) { setPackId(r.pack.id); setNewName(""); }
       setPendingDelete("");
     });
+  const movePack = (id: string, targetId: string) => {
+    if (id !== targetId) void write({ action: "move_pack", id, target_id: targetId });
+  };
+  const clearDrag = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (drag.current?.pointerId !== e.pointerId) return;
+    drag.current = null;
+    setDropTarget("");
+  };
+  const dragTarget = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const start = drag.current;
+    if (!start || Math.hypot(e.clientX - start.x, e.clientY - start.y) < 6) return "";
+    const target = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>("[data-pack-id]");
+    return target && e.currentTarget.parentElement?.contains(target) ? target.dataset.packId || "" : "";
+  };
   const rename = (target: HTMLInputElement, original: string, action: "rename" | "rename_pack", id: string) => {
     const name = target.value.trim();
     if (!name || name === original) return void (target.value = original);
@@ -75,18 +92,37 @@ export function StickerTray({ send }: { send: (sticker: StickerPayload) => void 
   return (
     <div className="flex-1 flex flex-col min-h-0 gap-1.5">
       <div className="flex gap-1.5 items-center shrink-0">
-        <div className="flex gap-1 overflow-x-auto veil-scroll flex-1" role="tablist">
+        <div className={`flex gap-1 veil-scroll flex-1 ${manage ? "flex-wrap max-h-28 overflow-y-auto" : "overflow-x-auto"}`} role="tablist">
           {packs.map((p) => (
             <button
               key={p.id}
               type="button"
               role="tab"
               aria-selected={p.id === pack?.id}
-              className={BTN + " whitespace-nowrap"}
-              style={{ background: p.id === pack?.id ? "var(--veil-accent-soft)" : "transparent" }}
+              data-pack-id={p.id}
+              className={BTN + " whitespace-nowrap inline-flex items-center gap-1"}
+              style={{
+                background: p.id === pack?.id ? "var(--veil-accent-soft)" : "transparent",
+                outline: dropTarget === p.id ? "1px solid var(--veil-accent)" : undefined,
+              }}
               disabled={busy}
+              onPointerDown={(e) => {
+                if (!manage || e.button !== 0 || !e.isPrimary || !(e.target as Element).closest("[data-pack-grip]")) return;
+                drag.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+                e.currentTarget.setPointerCapture(e.pointerId);
+              }}
+              onPointerMove={(e) => { if (drag.current?.pointerId === e.pointerId) setDropTarget(dragTarget(e)); }}
+              onPointerUp={(e) => {
+                if (drag.current?.pointerId !== e.pointerId) return;
+                const targetId = dragTarget(e);
+                clearDrag(e);
+                if (targetId) movePack(p.id, targetId);
+              }}
+              onPointerCancel={clearDrag}
+              onLostPointerCapture={clearDrag}
               onClick={() => { setPackId(p.id); setPendingDelete(""); }}
             >
+              {manage && <span data-pack-grip className="touch-none select-none cursor-grab active:cursor-grabbing" aria-hidden="true"><GripVertical className="w-4 h-4" /></span>}
               {p.name}
             </button>
           ))}
@@ -99,6 +135,10 @@ export function StickerTray({ send }: { send: (sticker: StickerPayload) => void 
       <div className="flex-1 min-h-0 overflow-y-auto veil-scroll space-y-2">
         {manage && (
           <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
+              <span>拖动上方图集旁的手柄排序</span>
+              {pack && pack.id !== packs[0]?.id && <button type="button" className={BTN} disabled={busy} onClick={() => movePack(pack.id, packs[0].id)}>移到最前</button>}
+            </div>
             <div className="flex gap-2">
               <input value={newName} onChange={(e) => setNewName(e.target.value)} maxLength={10} placeholder="新图集" className={`${INPUT} flex-1`} />
               <button className={BTN} disabled={busy || !newName.trim()} onClick={() => void write({ action: "add_pack", name: newName })}>新建</button>

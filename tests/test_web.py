@@ -112,6 +112,26 @@ class WebTests(unittest.TestCase):
             return exc.code, json.loads(exc.read() or b'{}')
 
 
+    def test_sticker_pack_order_persists_without_rewriting_stickers(self):
+        from veil.chat.stickers import StickerLibrary
+        library = self.hub.sticker_library = StickerLibrary(self.store.root / 'stickers')
+        first, second, third = [library.add_pack(name) for name in ('one', 'two', 'three')]
+        sticker = library.add_bytes('three', 'one', b'GIF89a' + b'0' * 30)
+        status, response = self.call('/api/stickers', {
+            'action': 'move_pack', 'id': third['id'], 'target_id': first['id']})
+        self.assertEqual(status, 200)
+        self.assertEqual([p['name'] for p in response['packs']], ['three', 'one', 'two'])
+        reopened = StickerLibrary(library.root)
+        self.assertEqual(reopened.snapshot(), self.call('/api/stickers')[1])
+        self.assertEqual(reopened.find('three', 'one')['file'], sticker['file'])
+        self.assertEqual(self.call('/api/stickers', {
+            'action': 'move_pack', 'id': third['id'], 'target_id': second['id']})[0], 200)
+        self.assertEqual([p['name'] for p in reopened.snapshot()['packs']], ['one', 'two', 'three'])
+        before = reopened.snapshot()
+        self.assertEqual(self.call('/api/stickers', {
+            'action': 'move_pack', 'id': third['id'], 'target_id': 'missing'})[0], 400)
+        self.assertEqual(reopened.snapshot(), before)
+
     def test_tight_chat_drops_decoration_only_for_the_turn_that_needs_space(self):
         from tests.chat_fixture import _text_message
 
