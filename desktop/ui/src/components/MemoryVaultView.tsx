@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Archive, ArrowLeft, BookOpen, Lock, Pencil, Search, Trash2, Unlock } from "lucide-react";
 import { api, readMemoryRaw } from "../liveChat";
 import {
@@ -103,7 +103,7 @@ export function MemoryVaultView({
   const changes = Object.fromEntries(
     Object.entries(draft).filter(([k, v]) => v !== originalDraft.current[k as keyof typeof draft]),
   );
-  const dirty = editing && Object.keys(changes).length > 0;
+  const dirty = actualTab === "memories" && editing && Object.keys(changes).length > 0;
   useMemoryDraftGuard(pendingAction !== null && pendingAction !== "versions", dirty, DRAFT_PROMPT);
 
   const checkDraft = () => !dirty || window.confirm(DRAFT_PROMPT);
@@ -207,7 +207,7 @@ export function MemoryVaultView({
     }
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (actualTab !== "events") setInitialStoryId("");
     if (actualTab !== "memories") {
       clearDetail();

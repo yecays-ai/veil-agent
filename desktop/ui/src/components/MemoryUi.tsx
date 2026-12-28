@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { api, copyText } from "../liveChat";
 import { errorMessage, UnderlineTabs, useDismiss, VEIL_ACCENT_STYLE, VEIL_MUTED, VEIL_PANEL_STYLE } from "./uiPrimitives";
@@ -79,7 +79,7 @@ export function VeilSelect({
 }
 
 export function useMemoryDraftGuard(busy: boolean, dirty: boolean, prompt: string) {
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!dirty && !busy) return;
     const guard = (e: Event) => {
       if (busy || (dirty && !window.confirm(prompt))) e.preventDefault();
