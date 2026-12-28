@@ -81,6 +81,18 @@ def read_pointer(key, event_id, tools):
     return '(Use ' + ' or '.join(where) + ' to read the complete record.)' if where else ''
 
 
+def matched_excerpt(body, block, shown, fits):
+    visible = shown.lower()
+    missing = [term for term in block.get('matches', ()) if term not in visible]
+    if not missing:
+        return ''
+    for sentence in sentence_parts(body):
+        plain = sentence.lower()
+        if any(term in plain for term in missing) and fits(sentence):
+            return sentence
+    return ''
+
+
 def project_blocks(blocks, space, tools):
     projected = []
     for block in blocks:
@@ -91,7 +103,12 @@ def project_blocks(blocks, space, tools):
             limit = min(block['limit'] or MEMORY_READ_PAGE_CHARS, MEMORY_READ_PAGE_CHARS)
             header, _, body = block['text'].partition('\n')
             if pointer and (block['limit'] or space is not None) and not block.get('pinned') and len(body) > limit:
-                preview = bookends(body, lambda part: len(part) <= limit)
+                preview = bookends(body, lambda part, n=limit: len(part) <= n)
+                match = matched_excerpt(body, block, preview, lambda s, n=limit: len(s) <= n)
+                if match:
+                    first, sep, last = preview.partition('\n\n[…]\n\n')
+                    combined = sep.join((first, match, last))
+                    preview = combined if sep and len(combined) <= limit else match
                 text = '\n'.join(filter(None, (header, preview, block['pointer'])))
                 block.update(text=text, partial=True, not_shown=not preview, preview_body=preview)
             elif directory:
@@ -111,7 +128,7 @@ def fit(blocks, allowance, calibration, *, framing=None):
     if allowance is None:
         return [dict(b, tokens=tokens_for(b['text'], calibration), complete=not b.get('partial')) for b in blocks], []
     ordered = sorted(enumerate(blocks), key=lambda p: p[1].get('priority', 0))
-    chosen, oversize, grouped = {}, [], set()
+    chosen, dropped, grouped = {}, [], set()
     used, calibration, blank = 0, max(0.15, min(1.0, calibration)), message_bytes('')
 
     def cost(block, text):
@@ -130,24 +147,25 @@ def fit(blocks, allowance, calibration, *, framing=None):
     for idx, block in ordered:
         if fits(block, block['text']):
             keep(idx, block, block['text'], complete=not block.get('partial'))
-        else:
-            oversize.append((idx, block))
-    for idx, block in oversize:
+            continue
         pointer = block.get('pointer') or ''
-        if 'preview_body' in block:
-            header = block['text'].partition('\n')[0]
-            snippet = bookends(block['preview_body'], lambda t: fits(block, '\n'.join((header, t, pointer))))
-            body, pieces = (header + '\n' + snippet if snippet else ''), None
-        else:
-            body, pieces = partial_text(block['text'], lambda text: fits(block, text), pointer)
+        tail = '\n' + pointer if pointer else ''
+        content = block['text'].removesuffix(tail)
+        header, _, original = content.partition('\n')
+        body, pieces = partial_text(content, lambda t, b=block: fits(b, t), pointer)
+        match = matched_excerpt(original, block, body or '',
+                                lambda s, b=block, h=header, t=tail: fits(b, h + '\n' + s + t))
+        if match:
+            body, pieces = header + '\n' + match, 1
         if body:
-            keep(idx, block, body + ('\n' + pointer if pointer else ''), complete=False, paragraphs=pieces)
-            break
+            keep(idx, block, body + tail, complete=False, paragraphs=pieces)
+            continue
         text = not_shown_text(block)
         if fits(block, text):
             keep(idx, block, text, complete=False, not_shown=True)
-    return ([chosen[i] for i in sorted(chosen)],
-            [{'id': b['id'], 'reason': 'budget', 'tokens': tokens_for(b['text'], calibration)} for i, b in oversize if i not in chosen])
+        else:
+            dropped.append({'id': block['id'], 'reason': 'budget', 'tokens': tokens_for(block['text'], calibration)})
+    return [chosen[i] for i in sorted(chosen)], dropped
 
 
 def assemble(blocks_out, include_opening, *, space, history_tokens, protected_tokens, auxiliary_tokens, calibration, read_tools):

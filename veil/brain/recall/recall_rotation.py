@@ -159,21 +159,25 @@ def select_blocks(normal, opening, cards, recall_cfg, *, rotation, judge, widen,
     if wake or judge['status'] not in ('chosen', 'empty'):
         ordered.extend(rotate([k for k in opening if k not in pinned_keys], cards, rotation))
 
-    # Reserve a reviewed story for its pinned representative, preserving the judge's order.
-    dropped, duplicates, seen = [], set(), set()
+    dropped, duplicates, seen, source_only = [], set(), set(), set()
+    if not wake and (judge.get('reason') == 'breaker_open' or judge['status'] == 'failed'):
+        dropped.extend({'id': k, 'reason': 'judge_unavailable'} for k in candidates[3:] if k not in pinned_keys)
+        candidates = candidates[:3] + [k for k in candidates[3:] if k in pinned_keys]
+    # Share the reviewed narrative, not distinct source text.
     if recall_cfg['dedup']:
         for key in sorted(dict.fromkeys(candidates + ordered), key=lambda k: k not in pinned_keys):
-            event = cards[key].get('reviewed')
+            card = cards[key]
+            event = card.get('reviewed')
             if not event:
                 continue
             if event in seen:
-                duplicates.add(key)
-                dropped.append({'id': key, 'reason': 'same_event'})
+                if key in candidates and not card.get('primary') and (card['body'] or '').strip() not in card['story']:
+                    source_only.add(key)
+                else:
+                    duplicates.add(key)
+                    dropped.append({'id': key, 'reason': 'same_event'})
             seen.add(event)
     kept = [k for k in candidates if k not in duplicates]
-    if not wake and (judge.get('reason') == 'breaker_open' or judge['status'] == 'failed'):
-        dropped.extend({'id': k, 'reason': 'judge_unavailable'} for k in kept[3:] if k not in pinned_keys)
-        kept = kept[:3] + [k for k in kept[3:] if k in pinned_keys]
     opening_shown = [k for k in ordered if k not in kept and k not in duplicates]
     limit = recall_cfg['excerpt_chars']
 
@@ -187,7 +191,7 @@ def select_blocks(normal, opening, cards, recall_cfg, *, rotation, judge, widen,
             text = f'[bucket_id:{key}]\n{body.strip()}'
         else:
             text = format_hit({'id': key, 'title': meta['title'] or meta['name'] or '', 'body': body})
-        if story:
+        if story and key not in source_only:
             text += f'\n\nRelated reviewed event [{event_id}]:\n{story}'
         return text, event_id
 
@@ -202,7 +206,7 @@ def select_blocks(normal, opening, cards, recall_cfg, *, rotation, judge, widen,
             directory = [(mid, str(row['created'] or ''), str(row['title'] or row['name'] or ''))
                          for mid in cards[key].get('chain', ()) if (row := cards.get(mid))]
             blocks.append({'id': key, 'revision': card_revision(cards[key]), 'group': group, 'text': text, 'priority': priority,
-                           'source': kind, 'event_id': event_id, 'limit': limit,
+                           'source': kind, 'event_id': event_id, 'limit': limit, 'matches': cards[key].get('matches', ()),
                            'directory': directory_line(key, directory, recall_cfg['directory_members'])
                                         if group == 'recall' else '', 'pinned': pinned,
                            'kind': kind})

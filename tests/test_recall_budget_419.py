@@ -87,6 +87,27 @@ class MemoryLevelFixture(RecallMemoryFixture):
 
 
 class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
+    def test_pointer_without_body_does_not_count_as_read(self):
+        memory = self.memory({'long': {'content': 'observatory ' * 200}})
+        memory.context('observatory', include_opening=False, defer=True)
+        sent = memory.finish_recall(space=3000, request_id='pointer')
+        self.assertIn('read_memory', message_text(sent))
+        self.assertNotIn('observatory ' * 10, message_text(sent))
+        memory.stage_recall_attempt(sent, 'pointer')
+        memory.receive_recall('pointer')
+        self.assertNotIn('long', memory.surfaced_versions)
+        self.assertNotIn('long', memory.rotation.last)
+        self.assertNotIn('long', memory.last_context_refs)
+        self.assertTrue(memory.last_recall_debug['items'][0]['not_shown'])
+
+    def test_pinned_excerpt_precedes_lower_priority_whole_record(self):
+        memory = self.memory({'pin': {'content': '她选了振袖。' + '那天很开心。' * 160, 'pinned': True},
+                              'other': {'content': '晚饭很好吃。' * 46}})
+        memory.context('振袖 晚饭', include_opening=False, defer=True)
+        sent = memory.finish_recall(space=430)
+        self.assertIn('她选了振袖。', message_text(sent))
+        self.assertLessEqual(estimate_message_tokens(sent, 0.4), 430)
+
     def test_a_tight_budget_keeps_whole_memories_and_drops_only_the_rest(self):
         memory = self.memory(five_events())
         memory.context('video night brass lamp', include_opening=False, defer=True)

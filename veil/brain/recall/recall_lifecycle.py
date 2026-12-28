@@ -252,7 +252,7 @@ class RecallLifecycle:
         debug.update(meta)
         return rows
 
-    def _recall_cards(self, reader, ids, normal):
+    def _recall_cards(self, reader, ids, normal, terms):
         rows = reader.memories(ids)
         try:
             for key, fields in reader.recall_ownership(rows).items():
@@ -264,24 +264,33 @@ class RecallLifecycle:
         debug['ombre'] = [k for k in normal if not rows.get(k, {}).get('cold')]
         debug['hidden'] = [{'id': k, 'reason': self._visibility_reason(rows.get(k))}
                            for k in debug['ombre'] if k not in visible]
-        return {k: row for k, row in visible.items() if not row.get('cold')}
+        cards = {k: row for k, row in visible.items() if not row.get('cold')}
+        for row in cards.values():
+            # Keep body intact for revision checks even when the revised story supersedes it.
+            story = row.get('story') if row.get('primary') else None
+            row['display'] = story or row['body'] or ''
+            plain = row['display'].lower()
+            row['matches'] = [term for term in terms if term in plain]
+        return cards
 
     def _select_cards(self, reader, query, recent, candidates, opening, config, wake):
         normal, options = candidates
         ids = set(normal).union(opening)
         if options:
             ids.update(options['association'], options['extra'])
+        terms = sorted(dict.fromkeys(t for t in brain_retrieval.tokenize(query, stopwords_enabled=True)
+                                     if len(t) > 1), key=len, reverse=True)
         db = reader.connection
         db.execute('BEGIN')
         version = db.execute('PRAGMA data_version').fetchone()[0] if options else None
-        cards = self._recall_cards(reader, ids, normal)
+        cards = self._recall_cards(reader, ids, normal, terms)
         if options:
             # Release the snapshot during model I/O. Only a concurrent commit invalidates the cards.
             db.commit()
             picked = self._choose(query, recent, normal, cards, wake, **options)
             db.execute('BEGIN')
             if db.execute('PRAGMA data_version').fetchone()[0] != version:
-                cards = self._recall_cards(reader, ids, normal)
+                cards = self._recall_cards(reader, ids, normal, terms)
             normal = picked
         normal = [k for k in normal if k in cards]
         if config['directory'] and normal:
@@ -356,6 +365,9 @@ class RecallLifecycle:
             self._blocks, self._include_opening, space=space, history_tokens=history_tokens,
             protected_tokens=protected_tokens, auxiliary_tokens=auxiliary_tokens, calibration=calibration, read_tools=read_tools)
         # Keep the exact excerpts and versions attached to each rendered message.
+        items = groups.get('opening', []) + groups['recall']
+        for name, group in groups.items():
+            groups[name] = [it for it in group if not it.get('not_shown')]
         self._shown = {name: (msg, groups[name]) for name, msg in messages.items()}
         opening_items, recall_items = groups.get('opening', []), groups['recall']
         request_id = str(request_id or '')
@@ -370,7 +382,7 @@ class RecallLifecycle:
             budget_dropped=[it['id'] for it in dropped if it.get('reason') == 'budget'],
             items=[{'id': it['id'], 'source': it.get('source'), 'tokens': it.get('tokens'), 'complete': it.get('complete'),
                     'paragraphs': it.get('paragraphs'), 'not_shown': bool(it.get('not_shown')), 'read_id': it['id'],
-                    'event': it.get('event_id') or '', 'story': bool(it.get('event_id'))} for it in opening_items + recall_items],
+                    'event': it.get('event_id') or '', 'story': bool(it.get('event_id'))} for it in items],
             relevant_recall=[it['id'] for it in recall_items if it.get('kind') in ('search', 'context', 'relevant', 'rotation')],
             lifecycle={'delivered': False, 'rolled_back': False, 'received': list(receipt['seen'])}, budget=plan,
         )
