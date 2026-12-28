@@ -463,7 +463,7 @@ class ExperienceMemory:
         if result == 'revised':
             self.store.append(self.path, {'kind': 'update', 'memory_id': mid, 'time': self.budget.clock(),
                                           'source_key': source_key, **({'event_id': event_id} if event_id else {'source': source})})
-        return 'revised' if result == 'unchanged' else result
+        return 'covered' if result == 'unchanged' else result
 
     def _apply_decisions(self, batch, events, decisions, info, counts):
         batch_key, span = info['source_key'], info['covers']

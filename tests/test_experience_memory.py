@@ -939,6 +939,23 @@ class RealMemoryTests(test_native_memory.Fixture):
     """The update path against real memory_agent.Memory (BrainAuthority SQLite)."""
     setUp = test_native_memory.MemoryToolGuardTests.setUp
 
+    def test_echoing_a_standalone_card_advances_the_batch_without_reporting_an_update(self):
+        def echo(messages, **kwargs):
+            card = json.loads(messages[-1]['content'])['earlier_entries'][0]
+            return json.dumps({'entries': [], 'updates': [{'id': card['id'], 'text': card['text']}]}), 2000, 100, 0
+
+        budget = Budget(self.store, clock=lambda: '2026-11-20T16:00:00+08:00')
+        feature = ExperienceMemory(self.cfg, self.store, budget, echo, 'fake/chat.jsonl',
+                                   self.memory, load_settings({'enabled': True}))
+        self.store.append(feature.path, {'kind': 'entry', 'memory_id': 'mem001', 'time': budget.clock()})
+        self.store.append(feature.path, {'kind': 'checkpoint', 'through_position': 0, 'through_message_id': None})
+        for row in long_talk('2026-11-20', 14):
+            self.store.append(feature.chat_path, row)
+        self.assertEqual(feature.run_if_due(force=True), 'skipped')
+        self.assertEqual(feature.status()['last']['updated'], 0)
+        self.assertFalse(any(row.get('kind') == 'update' for row in feature._events()))
+        self.assertFalse(feature.pending())
+
     def test_update_rewrites_through_trace_and_archives_the_old_version(self):
         clock = ['2026-11-20T16:00:00+08:00']
         budget = Budget(self.store, clock=lambda: clock[0])

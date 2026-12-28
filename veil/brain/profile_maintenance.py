@@ -534,119 +534,102 @@ class ProfileMaintenance:
         current = {str(it.get('id')): it for it in items if isinstance(it, dict) and it.get('status') != 'outdated'}
         protected, notes, changes, superseding = False, [], [], []
         for op in ops:
-            kind = op['op']
+            kind, key = op['op'], op.get('id')
+            inherited = []
             if kind == 'add':
                 text = op['text'].strip()
                 if any(_norm_text(r.get('text')) == _norm_text(text) for r in current.values()):
                     return {'error': 'An identical current relationship note already exists. Nothing was changed.'}
-                status = op.get('status') if op.get('status') in ('confirmed', 'uncertain') else 'uncertain'
-                sources = op.get('sources') if isinstance(op.get('sources'), list) else []
-                if not all(isinstance(r, str) for r in sources):
-                    return {'error': 'sources must be a list of strings. Nothing was changed.'}
-                provenance = self._relationship_provenance(status, sources, claim_text=text, data=work)
-                if error := self._automatic_write_error(work, text, source=provenance['source']):
-                    return {'error': error + ' Nothing was changed.', 'code': 'blocked_sovereignty'}
-                item = self._new_relationship_item(text, provenance, notes)
-                items.append(item)
-                current[item['id']] = item
-                changes.append('add: ' + text)
-                continue
-            item_id, target = op.get('id'), current.get(op.get('id'))
-            if target is None:
-                return {'error': f'No current relationship note with id {item_id}. Nothing was changed.'}
-            if target.get('locked'):
-                return {'error': f'{item_id} is locked by {user_name(self.cfg)}. Nothing was changed.', 'code': 'blocked_sovereignty'}
-            if kind == 'retire':
-                if target.get('source') == 'user':
-                    protected = True
-                changes.append(f'retire {item_id}: {target.get("text", "")}')
-                target.update(status='outdated', updated_at=now())
-                current.pop(item_id, None)
-                notes.append(f'Retired {item_id}.')
-                continue
-            text = op['text'].strip()
-            inherit_ids = op.get('inherit_from') or []
-            if not isinstance(inherit_ids, list) or not all(isinstance(r, str) for r in inherit_ids):
-                return {'error': 'inherit_from must be a list of ids. Nothing was changed.'}
-            inherited = [target]
-            for ref in dict.fromkeys(r for r in inherit_ids if r != item_id):
-                if (row := current.get(ref)) is None:
-                    return {'error': f'No current relationship note with id {ref}. Nothing was changed.'}
-                inherited.append(row)
-            protected |= any(r.get('source') == 'user' for r in inherited)
-            replacement, note = self._replacement(target, inherited, text, op, work)
-            if replacement.get('error'):
-                return {**replacement, 'error': replacement['error'] + ' Nothing was changed.'}
-            new_item = replacement['item']
-            items.append(new_item)
-            current[new_item['id']] = new_item
-            changes.append(f'replace {item_id}: {target.get("text", "")} -> {text}')
-            superseding.append((new_item['id'], [r for r in inherit_ids if r != item_id]))
-            target.update(status='outdated', updated_at=now(), superseded_by=new_item['id'])
-            current.pop(item_id, None)
-            notes.append(note)
-        by_id = {it['id']: it for it in items if isinstance(it, dict) and 'id' in it}
-        for new_id, refs in superseding:
-            for ref in refs:
-                if (row := by_id.get(ref)) and row.get('status') == 'outdated' and not row.get('superseded_by'):
+            else:
+                target = current.get(key)
+                if target is None:
+                    return {'error': f'No current relationship note with id {key}. Nothing was changed.'}
+                if target.get('locked'):
+                    return {'error': f'{key} is locked by {user_name(self.cfg)}. Nothing was changed.', 'code': 'blocked_sovereignty'}
+                protected |= target.get('source') == 'user'
+                if kind == 'retire':
+                    changes.append(f'retire {key}: {target.get("text", "")}')
+                    target.update(status='outdated', updated_at=now())
+                    current.pop(key)
+                    notes.append(f'Retired {key}.')
+                    continue
+                refs = op.get('inherit_from') or []
+                if not isinstance(refs, list) or not all(isinstance(r, str) for r in refs):
+                    return {'error': 'inherit_from must be a list of ids. Nothing was changed.'}
+                for ref in dict.fromkeys([key, *refs]):
+                    if ref not in current:
+                        return {'error': f'No current relationship note with id {ref}. Nothing was changed.'}
+                    inherited.append(current[ref])
+                protected |= any(r.get('source') == 'user' for r in inherited)
+
+            result = self._plan_relationship_item(work, op, inherited)
+            if 'error' in result:
+                return result
+            item = result['item']
+            items.append(item)
+            current[item['id']] = item
+            notes.append(result['note'])
+            if kind == 'add':
+                changes.append('add: ' + item['text'])
+            else:
+                changes.append(f'replace {key}: {target.get("text", "")} -> {item["text"]}')
+                superseding.append((item['id'], inherited[1:]))
+                target.update(status='outdated', updated_at=now(), superseded_by=item['id'])
+                current.pop(key)
+        for new_id, inherited in superseding:
+            for row in inherited:
+                if row.get('status') == 'outdated' and not row.get('superseded_by'):
                     row['superseded_by'] = new_id
         self._validate_items('relationship', items)
         return {'protected': protected, 'changes': changes, 'notes': notes}
 
-    @staticmethod
-    def _make_rel_item(text, status, source, sources, *, evidence_state=None, missing_refs=(), stale=False):
+    def _plan_relationship_item(self, work, op, inherited):
+        text = op['text'].strip()
+        explicit = op.get('sources') if isinstance(op.get('sources'), list) else []
+        if not all(isinstance(ref, str) for ref in explicit):
+            return {'error': 'sources must be a list of strings. Nothing was changed.'}
+        # A replacement may cite an edited message again, but cannot inherit its old version.
+        sources = {ref for row in inherited for ref in row.get('sources', ())
+                   if not (ref.startswith('chat:') and ref in row.get('missing_refs', ()))}
+        requested = op.get('status')
+        confirmed = requested == 'confirmed' and all(row.get('status') == 'confirmed' for row in inherited)
+        origins = [row['source'] for row in inherited]
+        note = ''
+        if explicit or not inherited:
+            prov = self._relationship_provenance(requested, explicit, claim_text=text, data=work)
+            confirmed &= prov['status'] == 'confirmed'
+            origins.append(prov['source'])
+            evidence_state, missing = prov.get('evidence_state'), prov.get('missing_refs')
+            if inherited:
+                sources = sorted(sources.union(prov['sources']))
+                note = 'Checked the new evidence reference.'
+            else:
+                sources = prov['sources']
+                if not confirmed and not sources:
+                    note = 'The new note is uncertain because no evidence was supplied.'
+        else:
+            sources = sorted(sources)
+            confirmed &= bool(sources)
+            evidence_state = 'valid' if all(r.get('evidence_state') in (None, 'valid', 'none') for r in inherited) else 'partial_stale'
+            missing = sorted({ref for r in inherited for ref in (r.get('missing_refs') or [])})
+            note = (f'Carried {len(sources)} source reference(s) from the notes being organized.'
+                    if sources else f'Replaced {op["id"]}.')
+
+        source = max(origins, key=lambda value: SOURCE_RANK.get(value, 0))
+        if source != 'user':
+            previous = inherited[0] if inherited else None
+            if error := self._automatic_write_error(work, text, source=source, previous=previous):
+                return {'error': error, 'code': 'blocked_sovereignty'}
         stamp = now()
-        item = {'id': uuid.uuid4().hex[:12], 'text': text, 'status': status, 'source': source,
-                'sources': sources, 'authored_by': 'character', 'created_at': stamp, 'updated_at': stamp}
+        item = {'id': uuid.uuid4().hex[:12], 'text': text, 'status': 'confirmed' if confirmed else 'uncertain',
+                'source': source, 'sources': sources, 'authored_by': 'character', 'created_at': stamp, 'updated_at': stamp}
         if evidence_state and evidence_state != 'none':
             item['evidence_state'] = evidence_state
-        if missing_refs:
-            item['missing_refs'] = list(missing_refs)
+        if missing:
+            item['missing_refs'] = list(missing)
+        if missing or any(row.get('stale_ref') for row in inherited):
             item['stale_ref'] = True
-        elif stale:
-            item['stale_ref'] = True
-        return item
-
-    def _replacement(self, target, inherited, text, op, work):
-        # A replacement may cite the edited message explicitly, but cannot inherit its old version.
-        inherited_sources = sorted({ref for row in inherited for ref in row.get('sources', ())
-                                    if not (ref.startswith('chat:') and ref in row.get('missing_refs', ()))})
-        explicit = op.get('sources') if isinstance(op.get('sources'), list) and op.get('sources') else None
-        requested = op.get('status') if op.get('status') in ('confirmed', 'uncertain') else None
-        notes = []
-        if explicit:
-            if not all(isinstance(r, str) for r in explicit):
-                return {'error': 'sources must be a list of strings.'}
-            prov = self._relationship_provenance(requested or 'uncertain', explicit, claim_text=text, data=work)
-            sources = sorted(set(prov['sources']) | set(inherited_sources))
-            source = self._best_source([prov['source'], *(r.get('source') for r in inherited)])
-            status = 'confirmed' if requested == 'confirmed' and prov['status'] == 'confirmed' and all(r.get('status') == 'confirmed' for r in inherited) else 'uncertain'
-            evidence_state, missing_refs = prov.get('evidence_state'), prov.get('missing_refs') or []
-            notes.append('Checked the new evidence reference.')
-        else:
-            source = self._best_source(r.get('source') for r in inherited)
-            status = 'confirmed' if requested == 'confirmed' and inherited_sources and all(r.get('status') == 'confirmed' for r in inherited) else 'uncertain'
-            sources = inherited_sources
-            evidence_state = 'valid' if all(r.get('evidence_state') in (None, 'valid', 'none') for r in inherited) else 'partial_stale'
-            missing_refs = sorted({ref for r in inherited for ref in (r.get('missing_refs') or [])})
-            if inherited_sources:
-                notes.append(f'Carried {len(inherited_sources)} source reference(s) from the notes being organized.')
-        if source != 'user':
-            if error := self._automatic_write_error(work, text, source=source, previous=target):
-                return {'error': error, 'code': 'blocked_sovereignty'}
-        item = self._make_rel_item(text, status, source, sources, evidence_state=evidence_state,
-                                   missing_refs=missing_refs, stale=any(r.get('stale_ref') for r in inherited))
-        return {'item': item}, ' '.join(notes) or f'Replaced {target.get("id")}.'
-
-    def _new_relationship_item(self, text, provenance, notes):
-        if provenance.get('status') == 'uncertain' and not provenance.get('sources'):
-            notes.append('The new note is uncertain because no evidence was supplied.')
-        return self._make_rel_item(text, provenance['status'], provenance['source'], provenance['sources'],
-                                   evidence_state=provenance.get('evidence_state'), missing_refs=provenance.get('missing_refs') or ())
-
-    @staticmethod
-    def _best_source(values):
-        return max(values, key=lambda v: SOURCE_RANK.get(v, 0), default='character') or 'character'
+        return {'item': item, 'note': note}
 
     def _capacity_receipt(self, data, section, result):
         used, limit = self._section_bytes(data, section), self.section_budgets[section]

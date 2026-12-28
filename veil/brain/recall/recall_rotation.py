@@ -180,16 +180,21 @@ def select_blocks(normal, opening, snapshot, recall_cfg, *, rotation, judge, wid
             dropped.append({'id': key, 'reason': 'same_event'})
         else:
             kept.append(key)
+    vector_hits = set(kept).intersection(judge.get('vector', ()))
     pinned_keys = {key for key in set(kept).union(opening)
-                   if metas[key]['pinned'] or '核心准则' in (opening.get(key) or '') or '核心准则' in (metas[key]['title'] or '')}
+                   if metas[key]['pinned'] or '核心准则' in (opening.get(key) or '')
+                   or (key not in vector_hits and '核心准则' in (metas[key]['title'] or ''))}
     if not wake and (judge.get('reason') == 'breaker_open' or judge['status'] == 'failed'):
         dropped.extend({'id': k, 'reason': 'judge_unavailable'} for k in kept[3:] if k not in pinned_keys)
         kept = kept[:3] + [k for k in kept[3:] if k in pinned_keys]
     # Ordinary opening memories have already been offered to the chat judge.
-    opening_shown = [k for k in opening if k in pinned_keys and k not in kept]
+    ordered = [k for k in opening if k in pinned_keys]
     if wake or judge['status'] not in ('chosen', 'empty'):
-        rest = [k for k in opening if k not in pinned_keys and k not in kept]
-        opening_shown.extend(rotate(rest, metas, rotation))
+        ordered.extend(rotate([k for k in opening if k not in pinned_keys], metas, rotation))
+    opening_shown = []
+    for key in ordered:
+        if key not in kept and not duplicate(key, kept + opening_shown):
+            opening_shown.append(key)
     limit = recall_cfg['excerpt_chars']
 
     def resolved(key):
@@ -199,7 +204,7 @@ def select_blocks(normal, opening, snapshot, recall_cfg, *, rotation, judge, wid
             return f'[bucket_id:{key}]\n{story}', event_id
         meta = metas[key]
         body = meta['body'] or ''
-        if key in judge.get('vector', ()):
+        if key in vector_hits:
             text = f'[bucket_id:{key}]\n{body.strip()}'
         else:
             text = format_hit({'id': key, 'title': meta['title'] or meta['name'] or '', 'body': body})

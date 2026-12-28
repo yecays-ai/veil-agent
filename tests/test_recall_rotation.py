@@ -158,6 +158,11 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
         memory = self.memory(rows, recall={'association_enabled': False},
                              vectors={'a': [1, 0, 0], 'b': [0.99, 0.05, 0], 'c': [0, 1, 0]})
         self.assertEqual(self.recall(memory, 'picnic river')[1], ['a', 'c'])
+        for wake in (False, True):
+            with self.subTest(wake=wake):
+                messages = memory.context('picnic river', include_opening=True, wake=wake)
+                self.assertEqual(memory.last_context_refs, ['a', 'c'])
+                self.assertNotIn('picnic by the river again', str(messages))
 
     def test_long_memory_is_sent_whole_by_default_and_only_a_legacy_limit_cuts(self):
         """Ticket 419: the 600-character opening cut is gone; a memory is read by the request budget, not a
