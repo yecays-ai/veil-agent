@@ -225,6 +225,18 @@ class MetricsGatewayTests(unittest.TestCase):
         rows = [night(self.now.replace(day=i), 400) for i in (28, 29)]
         self.assertEqual([item['status'] for item in self.report(metrics=rows)['items']], ['added', 'excluded'])
 
+    def test_provisional_night_does_not_rearm_an_acknowledged_reminder(self):
+        self.admin('metrics_settings', enabled=['sleep'], care=True)
+        self.admin('care', op='create', goal_minutes=420, nights=1, time='00:00')
+        self.report(metrics=[night(self.now, 360)])
+        self.admin('care', op='followup', followup_status='completed')
+        self.now += timedelta(days=1)
+        self.report(metrics=[night(self.now, 360, complete=False)])
+        self.report(metrics=[night(self.now, 360, observed_at=(self.now + timedelta(seconds=1)).isoformat())])
+        rule = self.admin('metrics_info')['rule']
+        self.assertIn('acknowledged', rule)
+        self.assertNotIn('pending', rule)
+
     def test_new_episode_in_same_batch_and_source_switch(self):
         self.admin('metrics_settings', enabled=['sleep', 'steps'], care=True)
         self.admin('care', op='create', goal_minutes=420, nights=1, time='00:00')
@@ -428,6 +440,47 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertEqual(detail['rows'][0]['nap_seconds'], 3600)
         self.assertEqual(len(detail['rows'][0]['segments']), 1)
         self.assertNotIn('快照 已记录睡眠', query_history(self.root, dict(topic='睡眠'))[0])
+        self.now += timedelta(minutes=5)
+        self.report(
+            event='快照 睡眠\n2026年11月29日 23:00→2026年11月30日 03:00 Core\n'
+            '2026年11月30日 03:00→2026年11月30日 04:00 Awake\n'
+            '2026年11月30日 04:00→2026年11月30日 07:00 Core\n'
+            '2026年11月30日 12:00→2026年11月30日 13:00 Deep'
+        )
+        row = self.admin('metrics_query', topic='sleep')['rows'][0]
+        self.assertEqual([r['seconds'] for r in row['choices']], [25200, 3600])
+        self.admin(
+            'metrics_main', day=row['day'], start=revised['start'], end=revised['end'], observed_at=row['observed_at']
+        )
+        self.assertEqual(self.admin('metrics_query', topic='sleep')['current']['mean_awakenings'], 1)
+
+    def test_replay_after_confirming_an_earlier_wake_day_and_deleting_it(self):
+        self.admin('metrics_settings', enabled=['sleep'])
+
+        def at(day, hour):
+            return self.now.replace(day=day, hour=hour).isoformat()
+
+        stages = [dict(start=at(d, a), end=at(d, b), stage='Core') for d, a, b in [(29, 20, 22), (30, 6, 7)]]
+        row = night(self.now, 0, value=dict(stages=stages))
+        self.report(metrics=[row])
+        self.admin('metrics_main', day=row['day'], observed_at=row['observed_at'], start=at(29, 20), end=at(29, 22))
+        self.assertEqual(self.report(metrics=[row])['items'][0]['status'], 'duplicate')
+        self.assertEqual(len(self.admin('metrics_query', topic='sleep')['rows']), 1)
+        self.admin('metrics_delete', metric='sleep', day='2026-11-29')
+        self.report(metrics=[row])
+        self.assertNotIn(at(29, 20), query_history(self.root, dict(topic='睡眠', day='today'))[0])
+
+    def test_invalid_short_term_history_does_not_block_setup_or_recovery(self):
+        self.report(event='快照 心率步数\n步数日期：2026年11月29日 23:59\n步数：暂无数据')
+        self.assertEqual(
+            self.client.request(self.port, '/api/mobile/activity', dict(action='metrics_settings', enabled=['bad']))[0],
+            400,
+        )
+        self.admin('list')
+        self.admin('metrics_settings', enabled=['sleep'])
+        self.report(event='打开 测试')
+        self.admin('metrics_delete', metric='steps')
+        self.assertNotIn('暂无数据', query_history(self.root, dict(topic='心率步数', day='today'))[0])
 
     def test_shortcut_day_groups_require_a_checked_source_and_complete_calendar_days(self):
         self.admin('metrics_settings', enabled=['steps', 'heart'])
@@ -441,7 +494,9 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertEqual(self.admin('metrics_query', topic='steps')['current']['valid'], 0)
         source = '日结来源：watch\n采集时间：2026年11月30日 11:50\n'
         event = title + values + '\n' + source.rstrip()
+        self.admin('metrics_settings', enabled=['heart'])
         self.report(event=event)
+        self.admin('metrics_settings', enabled=['steps', 'heart'])
         self.assertTrue(all(r['status'] == 'duplicate' for r in self.report(event=event)['items']))
         result = self.admin('metrics_query', topic='steps')
         self.assertEqual((result['current']['valid'], result['current']['total']), (3, 4200))
@@ -489,13 +544,33 @@ class MetricsGatewayTests(unittest.TestCase):
         result = self.admin('metrics_query', topic='steps', period='30d')
         self.assertEqual(result['current']['valid'], 16)
         self.assertEqual(result['current']['mean'], 2345)
-        stamp = self.admin('metrics_info')['last_sync']
+        stamp = self.admin('metrics_query', topic='steps')['sync']['accepted_at']
         self.report(400, metrics=[dict(close(dates[:1])[0], value=-1)])
         self.now += timedelta(hours=1)
         self.report(metrics=[dict(close(dates[:1])[0], observed_at=(self.now - timedelta(days=3)).isoformat())])
-        info = self.admin('metrics_info')
-        self.assertEqual(info['last_sync'], stamp)
-        self.assertTrue(info['last_error'])
+        sync = self.admin('metrics_query', topic='steps')['sync']
+        self.assertEqual(sync['accepted_at'], stamp)
+        self.assertTrue(sync['error'])
+        self.now += timedelta(days=24)
+        gaps = self.report(sync=dict(metric='heart', source='apple_health'))['dates']
+        self.assertEqual(len(gaps), 40)
+        self.assertIn('2026-12-29', gaps)
+        self.report(
+            metrics=[
+                dict(
+                    metric='heart',
+                    source='apple_health',
+                    day=gaps[-1],
+                    unit='bpm',
+                    observed_at=self.now.isoformat(),
+                    complete=True,
+                    value=dict(min=52, max=121, count=817),
+                )
+            ]
+        )
+        detail = self.admin('snapshot', day='yesterday', topic='心率')['detail']
+        self.assertIn('52–121 次/分', detail)
+        self.assertNotIn('817', detail)
 
     def test_failed_delete_keeps_both_views_consistent(self):
         from veil.phone_activity import maintain

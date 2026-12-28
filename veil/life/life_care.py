@@ -96,8 +96,6 @@ def info(root, now):
         return dict(
             settings=settings,
             rule=status(db, settings, m.get(db, 'care') or {}, now),
-            last_sync=m.get(db, 'last_sync'),
-            last_error=m.get(db, 'last_error'),
         )
 
 
@@ -141,7 +139,12 @@ def evaluate(db, now):
     if nights:
         # A recovery or gap inside a catch-up batch starts a new episode.
         count = min(m.streak(rows, last, s), (last - m.day_of(rule['since'])).days + 1)
-        if 'episode' in rule and (count < nights or count < (last - anchor).days + nights):
+        provisional = last > anchor and not rows.get(str(last), {}).get('complete') and last == anchor + m.DAY
+        if provisional and pending and pending['reason'] == 'short_sleep':
+            rule.pop('pending')
+            rule.pop('episode', None)
+            pending = None
+        if 'episode' in rule and not provisional and (count < nights or count < (last - anchor).days + nights):
             rule.pop('episode')
             rule.pop('acknowledged', None)
             if pending and pending['reason'] == 'short_sleep':

@@ -435,8 +435,14 @@ def _snapshot_history(directory, events, topic, day, now, offset, limit, *, mobi
                         detail += f'；夜醒 {row["awakenings"]} 次，共 {_duration(row["night_awake"])}'
                     if hr := row.get('sleep_hr'):
                         detail += f'；睡眠心率 {hr["min"]:g}–{hr["max"]:g} 次/分'
+                elif 'incomplete' in row:
+                    detail = row['incomplete']
+                elif 'min' in row:
+                    detail = f'心率 {row["min"]:g}–{row["max"]:g} 次/分'
+                elif 'latest' in row:
+                    detail = f'最近心率 {row["latest"]:g} 次/分 · {row.get("measured_at",row["observed_at"])}'
                 else:
-                    detail = row.get('incomplete') or f'{name} {row.get("latest", row.get("count", "—"))}'
+                    detail = f'{name} {row.get("count", "—")}' + ('（待核对）' if row.get('unverified') else '')
                 lines.append(detail)
             else:
                 if index:
@@ -644,8 +650,6 @@ def _finish_sync(db, now, items):
     for metric in changed:
         metrics.save(db, 'sync:' + metric, now)
         metrics.save(db, 'error:' + metric, None)
-    metrics.save(db, 'last_sync', now)
-    metrics.save(db, 'last_error', None)
     if 'sleep' in changed:
         evaluate(db, datetime.fromtimestamp(now).astimezone())
 
@@ -664,7 +668,7 @@ def _report(directory, data, events, body, report, locked, now, midnight, yester
                 if structured:
                     receipts = metrics.ingest(db, rows, now)
                 else:
-                    receipts = metrics.import_snapshots(db, incoming, now)
+                    receipts = metrics.import_snapshots(db, incoming, now, incoming=True)
                     if not incoming and all(r['status']=='excluded' for r in receipts):
                         raise ValueError('该日期已删除，需先允许重新导入')
                 _finish_sync(db, now, receipts)
@@ -677,7 +681,6 @@ def _report(directory, data, events, body, report, locked, now, midnight, yester
             kinds = [r.get('metric') for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
             with metrics.database(directory, write=True) as db:
                 error = '上报未保存，请检查日期、来源和单位'
-                metrics.save(db, 'last_error', error)
                 for key, name in metrics.NAMES.items():
                     if key in kinds or snapshots and name in report:
                         metrics.save(db, 'error:' + key, error)
