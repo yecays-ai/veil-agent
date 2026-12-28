@@ -45,8 +45,7 @@ input_cny_per_million = "0"
 # Ticket 353 / 419: automatic recall. On by default with these values; to change one, add the table
 # right here, after the [memory] keys and before the next section. enabled = false restores the old behaviour.
 # [memory.recall]
-# dedup = true              # one memory per event: event continuation links or stored vectors >= dedup_similarity
-# dedup_similarity = 0.88
+# dedup = true              # show a reviewed event only once across its owner and unique sources
 # excerpt_chars = 0         # 0 = whole story; the request budget decides how many fit. An old positive value still limits each memory, cut at a paragraph/sentence boundary
 # rotation_candidates = 8   # candidate pool for autonomous wakes; there is no fixed number shown
 # Optional candidate expansion for the recall judge. The program only widens the pool; the model

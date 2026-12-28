@@ -141,8 +141,8 @@ class Phase4M1BudgetTests(unittest.TestCase):
                 self.store = store
 
         mem = FakeMemory(self.budget, self.cfg, self.store)
-        judge = RecallJudge(mem, self.cfg, lambda *_a, **_kw: (_ for _ in ()).throw(RequestNotSent('no key')),
-                            {'timeout_seconds': 5.0})
+        judge = RecallJudge(self.cfg, lambda *_a, **_kw: (_ for _ in ()).throw(RequestNotSent('no key')),
+                            {'timeout_seconds': 5.0}, store=self.store, budget=self.budget, embedder=None)
         with self.assertRaises(RequestNotSent):
             judge._ask([{'role': 'user', 'content': 'hi'}])
 

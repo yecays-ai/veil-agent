@@ -115,7 +115,7 @@ class Phase4M2MemoryTests(unittest.TestCase):
         primary, copy = events['The charcoal note'], events['Oslo call duplicate']
         main_id, copy_id = primary['memory_id'], copy['memory_id']
         for key in (main_id, copy_id):
-            native.search_results[key] = memory.content_for(key)
+            self.assertEqual(native.invoke('read_memory', {'memory_id': key})[1], '成功')
         story = 'It was a quick reminder, not anger.'
         merge = {'target_id': main_id, 'merge_ids': [copy_id], 'title': primary['title'], 'content': story}
         with patch.object(brain_writer, 'apply_merge_into', side_effect=OSError('test archive failure')):
@@ -124,12 +124,7 @@ class Phase4M2MemoryTests(unittest.TestCase):
         self.assertTrue(memory.refresh_visibility(copy_id))
         self.assertEqual([len(native.events.stages(e['event_id'])) for e in (primary, copy)], [1, 1])
 
-        # The source is surfaced, not in the explicit search results; resolving it evicts the target.
-        native.search_results.clear()
-        native.search_results[main_id] = memory.content_for(main_id)
-        native.search_results.update({f'other-{i}': 'Other visible search result'
-                                      for i in range(native.SEARCH_RESULTS_LIMIT - 1)})
-        memory.mark_surfaced([copy_id])
+        self.assertEqual(native.invoke('read_memory', {'memory_id': copy_id})[1], '成功')
         result, state, _ = native.invoke('hold', merge)
         self.assertEqual(state, '成功', result)
         self.assertTrue(memory.is_archived(copy_id))
@@ -145,7 +140,7 @@ class Phase4M2MemoryTests(unittest.TestCase):
         self.assertIn(story, '\n'.join(m['content'] for m in model.calls[-1] if isinstance(m.get('content'), str)))
 
         native.sidecar.set_locked(main_id, True)
-        native.search_results[main_id] = story
+        self.assertEqual(native.invoke('read_memory', {'memory_id': main_id})[1], '成功')
         self.assertEqual(native.invoke('hold', {'target_id': main_id, 'content': 'Attempt when locked'})[1], '被拒绝')
 
     def test_retired_p7_cannot_return_even_when_old_config_was_enabled(self):

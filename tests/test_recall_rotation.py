@@ -118,19 +118,25 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
         vector = [0.4, 0.6]
         calls = []
 
-        def choose(query, pool, shared, **options):
-            calls.append((query, pool, shared, options))
-            return [(key, body) for key, body in pool if key == 'garden']
+        def prepare(query, *, wake):
+            return vector, {'status': 'skipped', 'embedding_wait_ms': 30}
 
-        memory.judge = SimpleNamespace(active=lambda: True, prepare=lambda *a, **kw: vector, choose=choose,
-                                       close=Mock(), settings={'ombre_candidates': 10, 'timeout_seconds': 1},
-                                       last_choice={'status': 'chosen', 'picked': ['garden'], 'embedding_wait_ms': 30})
+        def choose(query, pool, report, **options):
+            report.update(status='chosen', picked=['garden'])
+            calls.append((query, pool, options))
+            return [key for key in pool if key == 'garden']
+
+        memory.judge = SimpleNamespace(active=lambda: True, prepare=prepare, choose=choose,
+                                       vector_candidates=Mock(return_value=[]),
+                                       close=Mock(), settings={'ombre_candidates': 10, 'timeout_seconds': 1})
         result = memory.context('roses', recent=recent, include_opening=False)
-        (query, pool, shared, options), = calls
+        (query, pool, options), = calls
         self.assertEqual(query, 'roses')
-        self.assertIs(shared, vector)
-        self.assertEqual(options, dict(wake=False, candidate_limit=10, recent=recent, excluded=set(), associate=False))
-        self.assertIn('garden roses planted together in spring', dict(pool)['garden'])
+        self.assertIs(memory.judge.vector_candidates.call_args.args[0], vector)
+        self.assertEqual(memory.last_recall_debug['judge']['hybrid_limit'], 10)
+        self.assertEqual(options, dict(wake=False, recent=recent, associate=False))
+        self.assertIn('garden', pool)
+        self.assertIn('garden roses planted together in spring', str(result))
         self.assertFalse(memory.last_recall_debug['failure'])
         self.assertEqual(memory.last_recall_debug['retrieval']['embedding_wait_ms'], 30)
         self.assertTrue(any('[bucket_id:garden]' in msg['content'] for msg in result))
@@ -150,13 +156,6 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
         memory = self.memory(rows, recall={'cooldown_turns': 0, 'association_enabled': False})
         _, refs = self.recall(memory, 'alpha beta gamma delta epsilon')
         self.assertEqual(['a1', 'a2', 'a3', 'a4'], refs)
-
-    def test_same_event_by_stored_vector_similarity(self):
-        rows = {'a': {'content': 'picnic by the river'}, 'b': {'content': 'picnic by the river again'},
-                'c': {'content': 'picnic in the rain'}}
-        memory = self.memory(rows, recall={'association_enabled': False},
-                             vectors={'a': [1, 0, 0], 'b': [0.99, 0.05, 0], 'c': [0, 1, 0]})
-        self.assertEqual(self.recall(memory, 'picnic river')[1], ['a', 'c'])
 
     def test_long_memory_is_sent_whole_by_default_and_only_a_legacy_limit_cuts(self):
         """Ticket 419: the 600-character opening cut is gone; a memory is read by the request budget, not a
@@ -314,8 +313,8 @@ class HelperTests(unittest.TestCase):
 
     def test_rotate(self):
         metas = {'a': {'importance': 5}, 'b': {'importance': 5}, 'c': {'importance': 9}}
-        order = rotate([('a', ''), ('b', ''), ('c', '')], metas, {'a': 3})
-        self.assertEqual([key for key, _ in order], ['c', 'b', 'a'])
+        order = rotate(['a', 'b', 'c'], metas, {'a': 3})
+        self.assertEqual(order, ['c', 'b', 'a'])
 
     def test_cooldown_ignores_damaged_state(self):
         state = Cooldown({'turn': 'x', 'last': {'a': 99, 'b': 'y'}})

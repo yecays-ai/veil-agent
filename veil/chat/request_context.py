@@ -472,15 +472,14 @@ class TurnContext:
                 calibration=self.calibration, read_tools=self.read_tools)
             budget = getattr(self.memory, 'last_memory_budget', {}) or {}
             history_allowance, auxiliary_allowance = budget.get('history_allowance'), budget.get('auxiliary_allowance')
-        before_trim = self.recalled_memories[:]
+        before_trim = len(self.recalled_memories)
         fit_initial_context(self.history, self.recalled_memories, self.auxiliary_context, search_evidence, history_allowance, auxiliary_allowance,
                             self.calibration, self.image_tokens, lambda: self.bound() > self.limit, self.cfg)
-        sources = srcs if isinstance(srcs := getattr(self.memory, 'last_context_sources', None), dict) else {}
-        if len(self.recalled_memories) != len(before_trim) and sources:
-            retained = {k for m in self.recalled_memories for k in sources.get(id(m), ('', ()))[1]}
-            self.memory.note_budget_dropped(k for m in before_trim for k in sources.get(id(m), ('', ()))[1] if k not in retained)
         if self.defer_recall:
+            self.labels.update(self.memory.retain_recall(self.recalled_memories))
             self.dedup_experience(self.runtime_required)
+        else:
+            self.labels.update({id(m): 'memory.recalled' for m in self.recalled_memories})
         def fmt_usage(comps, pos):
             parts = [f'{n}≈{estimate_message_tokens(items, self.calibration, image_tokens=self.image_tokens)}'
                      for n, items in comps]
@@ -491,11 +490,10 @@ class TurnContext:
             raise TooLong(f'当前输入及必要上下文太长，超过模型上限（上限 {self.limit} tokens，必要估算≈{total_est} tokens）：'
                           + usage + '。已裁剪全部历史与记忆，仍无法容纳；请更换更大输入上限的模型或减少启用的工具。')
         kept, self.trim_note = sum(m['role'] == 'user' for m in self.history), None
-        if (len(self.history) < history_count or len(self.recalled_memories) < len(before_trim)) and not trim_noted:
+        if (len(self.history) < history_count or len(self.recalled_memories) < before_trim) and not trim_noted:
             usage = fmt_usage([('人设/系统', self.head), ('记忆', self.recalled_memories), ('运行上下文', [*self.auxiliary_context, *self.runtime_required]),
                                ('历史', self.history), ('当前消息', [self.user])], 3)
             self.trim_note = f'（长度估算：本轮只带最近 {kept} 轮原文；分项 tokens：{usage}；上限 {self.limit}。完整聊天仍保存在本机。）'
-        self.labels.update({id(m): sources.get(id(m), ('memory.recalled', ()))[0] for m in self.recalled_memories})
         if self.heart_message and self.heart_time and self.history:
             from veil.brain.storage.brain_read import aware_record_time
             src = aware_record_time(self.heart_time)

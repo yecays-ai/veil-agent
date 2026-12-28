@@ -8,7 +8,7 @@ from veil.brain.storage.brain_events import event_columns
 from veil.brain.storage.brain_read import (
     BrainRead,
     query_recent_activity,
-    version_columns,
+    version_snapshots,
 )
 from veil.brain.storage.primitives import json_load as _json_load
 from veil.brain.storage.primitives import record_wall_time
@@ -18,9 +18,9 @@ def _columns(db, table):
     return {row[1] for row in db.execute(f'PRAGMA table_info({table})')}
 
 
-def compute_line_diff(old_text, new_text):
+def compute_line_diff(old_text, new_text, *, target='当前版本'):
     return list(difflib.unified_diff((old_text or '').splitlines(), (new_text or '').splitlines(),
-                                    fromfile='旧版本', tofile='当前版本', lineterm='', n=2))
+                                    fromfile='旧版本', tofile=target, lineterm='', n=2))
 
 
 def _bounds(period, start, end, today):
@@ -235,23 +235,31 @@ def memory_changes(db, start, end, *, snapshot=None):
 
     bounds = start, end
     with (nullcontext(snapshot) if snapshot else _snapshot(db)) as (con, tables):
+        # Walk backward from the live card. A later edit holds the previous edit's result,
+        # even when that later edit falls outside the requested report window.
+        original, event_original = {}, {}
+        body = 'body' if 'body' in _columns(con, 'memories') else 'content'
+        if 'versions' in tables:
+            if 'memories' in tables:
+                original = {mid: (title, text) for mid, title, text in con.execute(
+                    f'SELECT id,title,{body} FROM memories WHERE id IN '
+                    '(SELECT memory_id FROM versions WHERE substr(time,1,10)>=?)', (start,))}
+            for version in version_snapshots(con, since=start):
+                mid, old, time = version['memory_id'], version['body'], version['time']
+                title, new = original.get(mid, ('', ''))
+                original[mid] = version['title'] or title, old
+                if eid := version['event_id']:
+                    event_original[eid] = original[mid]
+                if str(time)[:10] <= end:
+                    records.append(_card('updated', '修订记忆', time, f'版本修订 · {title or mid}', '版本修订',
+                                         version['reason'] or '内容修订', memory_id=mid, version_id=version['id'], old_content=old,
+                                         content=new or '', diff=compute_line_diff(old, new, target='修改后'), reason=version['reason'] or ''))
         if 'memories' in tables:
-            body = 'body' if 'body' in _columns(con, 'memories') else 'content'
             for mid, title, kind, bucket, time, content in con.execute(
                     *_dated('memories', 'created', f'id,title,type,bucket,created,{body}', bounds)):
-                text = content or ''
+                title, text = original.get(mid, (title, content or ''))
                 records.append(_card('added', '新增记忆', time or start, title or mid, '日常对话', text[:160],
                                      memory_id=mid, type=kind or 'memory', bucket=bucket or 'dynamic', content=text))
-        if 'versions' in tables:
-            key, text = version_columns(con)
-            current = (f'm.title, m.{body}' if 'memories' in tables else 'NULL, NULL')
-            join = ' LEFT JOIN memories m ON m.id=v.memory_id' if 'memories' in tables else ''
-            for vid, mid, time, reason, old, title, new in con.execute(
-                    f'SELECT v.{key},v.memory_id,v.time,v.operation_reason,v.{text},{current} '
-                    f'FROM versions v{join} WHERE substr(v.time,1,10) BETWEEN ? AND ?', bounds):
-                records.append(_card('updated', '修订记忆', time or start, f'版本修订 · {title or mid}', '版本修订',
-                                     reason or '内容修订', memory_id=mid, version_id=vid, old_content=old or '',
-                                     content=new or '', diff=compute_line_diff(old, new), reason=reason or ''))
         if 'write_journal' in tables:
             for row, valid in _journals(con, tables, bounds):
                 info = _json_load(row['detail_json'], {})
@@ -270,6 +278,7 @@ def memory_changes(db, start, end, *, snapshot=None):
             for (eid, _, _, title, story, _), time, info in _events(con, tables, body=True):
                 time = str(time)
                 if start <= time[:10] <= end:
+                    title, story = event_original.get(eid, (title, story))
                     text = info.get('summary')
                     records.append(_card('event_created', '新建事件', time, title or eid, '共同经历',
                                          text or '新建事件记录', event_id=eid,

@@ -2385,7 +2385,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                         self.assertIs(model['requires_user_wake'], False)
                         self.assertEqual(model['story_thinking'], 'disabled')
                         events = EventMemory(SimpleNamespace(cfg=reloaded, store=store), model=call, budget=budget)
-                        events._event_model([{'role': 'user', 'content': 'Synthesize this event.'}],
+                        events.story.request_model([{'role': 'user', 'content': 'Synthesize this event.'}],
                                             'event-story', 2048)
                 first, second, *story = harness.calls
                 if label == 'relay':

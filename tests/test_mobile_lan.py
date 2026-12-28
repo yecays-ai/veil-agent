@@ -50,6 +50,8 @@ class FakeDesktop(BaseHTTPRequestHandler):
             content, mime = b'<p>Example attachment</p>', 'application/octet-stream'
         else:
             value = {'items': ['m1']} if self.path == '/api/message/action' else {'ok': True}
+            if self.path.startswith('/api/events?'):
+                value = {'events': [], 'started_at': 1, 'ready': True, 'busy': False}
             if self.path == '/api/peter-page':
                 if raw:
                     self.server.persona = json.loads(raw)['text']
@@ -103,11 +105,22 @@ class MobileLanTest(TestCase):
         connection = HTTPConnection('127.0.0.1', port, timeout=4)
         try:
             connection.request('POST' if data is not None else 'GET', path,
-                               json.dumps(data) if data is not None else None, headers)
+                               data if isinstance(data, bytes) else json.dumps(data) if data is not None else None, headers)
             with connection.getresponse() as response:
                 return response.status, response.headers, response.read()
         finally:
             connection.close()
+
+    def test_invalid_health_json_does_not_blame_the_activity_limit_or_echo_values(self):
+        with TemporaryDirectory() as folder, self.phone(folder) as (port, _):
+            key = json.loads(self.request(port, '/api/mobile/activity', {'action': 'pair'})[2])['key']
+            malformed = b'{"metrics":{"metric":"heart","value":{"min":,"max":113}}}'
+            status, _, body = self.request(port, '/api/mobile/report', malformed, key=key)
+            self.assertEqual(status, 400)
+            error = json.loads(body)['error']
+            self.assertIn('JSON', error)
+            self.assertNotIn('113', error)
+            self.assertNotIn('128', error)
 
     def test_shortcuts_observations_are_scoped_and_revocable(self):
         with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
@@ -528,6 +541,7 @@ class MobileLanTest(TestCase):
             page.reload()
             page.get_by_text('连接', exact=True).click()
             page.get_by_text('复制配对码', exact=True).wait_for()
+            page.get_by_text('配对与清除记录', exact=True).click()
             page.once('dialog', lambda dialog: dialog.accept())
             with page.expect_response(lambda response: response.url.endswith('/api/mobile/activity')
                     and (response.request.post_data_json or {}).get('action') == 'clear') as cleared:

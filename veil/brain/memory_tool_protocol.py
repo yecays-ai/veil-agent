@@ -50,7 +50,7 @@ TRACE = SimpleNamespace(name='trace_mem', inputSchema={
     'type': 'object', 'required': ['bucket_id'], 'additionalProperties': False,
     'properties': {
         'bucket_id': {'type': 'string', 'description':
-            'ID of a memory shown in this conversation (automatic recall or recall).'},
+            'ID of a shown memory. For edits to text or title/reason, read_memory again if its version is missing or changed.'},
         'content': {'type': 'string', 'description':
             'Replace the whole body with this text. Leave it empty with old_str/new_str.'},
         'old_str': {'type': 'string', 'description':
@@ -85,13 +85,6 @@ TRACE = SimpleNamespace(name='trace_mem', inputSchema={
         'delete=true asks the user (autonomous activity creates a pending request).'
         ' edit_reason says why you change it now and is kept only in VEIL history.'))
 
-MEMORY_HISTORY = SimpleNamespace(name='memory_history', inputSchema={
-    'type': 'object', 'required': ['memory_id'], 'additionalProperties': False,
-    'properties': {'memory_id': {'type': 'string', 'description':
-        'Stable memory ID from recall.'}}},
-    description='Read the older versions saved before trace_mem edits or hold(target_id) additions; '
-                'hidden memories are unavailable.')
-
 MEMORY_CATALOG = SimpleNamespace(name='mem_shelf', description=(
     'List visible memory IDs, titles and creation dates, five per page, from local metadata. order: "id" '
     '(default, stable ID order), "newest" or "oldest" by creation time. created_from / created_to '
@@ -113,12 +106,15 @@ MEMORY_TIMELINE = SimpleNamespace(name='memory_timeline', description=(
             'event_id': {'type': 'string'},
             'offset': {'type': 'integer', 'minimum': 0},
             'limit': {'type': 'integer', 'minimum': 1, 'maximum': 60}}})
-MEMORY_READ = SimpleNamespace(name='read_memory', description=(
-    'Read a visible memory and its metadata by memory_id from mem_shelf. For more, pass '
-    'next_offset as offset (Unicode characters), and version. Stop at null; restart if version changes. '
-    'Read-only; no model or embeddings.'), inputSchema={
+_PAGE_SCHEMA = {
         'type': 'object', 'required': ['memory_id'], 'additionalProperties': False,
-        'properties': {'memory_id': {'type': 'string'}, 'offset': {'type': 'integer', 'minimum': 0}, 'version': {'type': 'string'}}})
+        'properties': {'memory_id': {'type': 'string'}, 'offset': {'type': 'integer', 'minimum': 0}, 'version': {'type': 'string'}}}
+_PAGE_HINT = 'Pass next_offset as offset (Unicode characters) and version to continue. Stop at null. Restart if version changes.'
+MEMORY_READ = SimpleNamespace(name='read_memory', inputSchema=_PAGE_SCHEMA, description=(
+    'Read a visible memory and its metadata by memory_id from mem_shelf. Read-only; no model or embeddings. ' + _PAGE_HINT))
+MEMORY_HISTORY = SimpleNamespace(name='memory_history', inputSchema=_PAGE_SCHEMA, description=(
+    'Read older versions of a visible memory by memory_id, newest first. ' + _PAGE_HINT))
+
 
 
 NATIVE_TOOLS = tuple(tool.name for tool in (HOLD, SEARCH, TRACE, MEMORY_HISTORY, MEMORY_CATALOG, MEMORY_READ,

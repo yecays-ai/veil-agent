@@ -23,7 +23,7 @@ from veil.brain.consolidation_state import (
 )
 from veil.brain.content_safety import contains_secret as _contains_secret, redact_text
 from veil.brain.dream_profile import DreamProfile
-from veil.brain.recall.brain_retrieval import dream_anchors
+from veil.brain.dream_batch import dream_anchors
 from veil.brain.storage.brain_lock import write_lock
 from veil.core.agent_types import BudgetExceeded, RequestNotSent, UserError, format_cny, identity_text
 from veil.core.budget import UsageUnavailable
@@ -36,6 +36,9 @@ TICK_SECONDS = 300
 MAX_OUTPUT_TOKENS = 2_048
 MAX_PROCESSED_MEMORIES = 4000
 MAX_PROCESSED_AUTONOMY = 2000
+
+
+SHARED_LIMITS = (('shared_daily', 'daily_limit'), ('shared_monthly', 'monthly_limit'))
 
 
 def _now():
@@ -182,31 +185,24 @@ class CognitiveConsolidator:
             return None
 
     # Budget helpers
-    def _budget_snapshot(self, values=None):
-        vals = self.settings() if values is None else values
-        cap, used, pending, stamp = Decimal(str(vals['daily_budget_cny'])), Decimal('0'), Decimal('0'), self._now()
+    def _budget_snapshot(self, values):
+        cap = Decimal(str(values['daily_budget_cny']))
+        stamp = self._now()
+        used = pending = Decimal('0')
         if self.budget is not None:
             try:
                 stamp = self.budget.clock()
                 used, pending = self.budget.category_totals(self.cfg.id, stamp=stamp, category=COST_CATEGORY)
             except Exception as exc:
-                logging.getLogger(__name__).warning(
-                    'Dream budget category totals query failed (%s)', type(exc).__name__,
-                )
-                return {
-                    'day': stamp[:10],
-                    'daily_cap_cny': format_cny(cap),
-                    'spent_cny': None,
-                    'pending_cny': None,
-                    'remaining_cny': None,
-                    'unavailable': True,
-                }
+                logging.getLogger(__name__).warning('Dream budget category totals query failed (%s)', type(exc).__name__)
+                return {'day': stamp[:10], 'daily_cap_cny': format_cny(cap), 'spent_cny': None,
+                        'pending_cny': None, 'remaining_cny': None, 'unavailable': True}
         return {'day': stamp[:10], 'daily_cap_cny': format_cny(cap), 'spent_cny': format_cny(used),
                 'pending_cny': format_cny(pending), 'remaining_cny': format_cny(max(Decimal('0'), cap - used - pending))}
 
     def _budget_limits_snapshot(self, values):
         shared = {}
-        for key, attr in (('shared_daily', 'daily_limit'), ('shared_monthly', 'monthly_limit')):
+        for key, attr in SHARED_LIMITS:
             try:
                 fn = getattr(self.budget, attr, None)
                 shared[key] = str(fn()) if callable(fn) else None
@@ -232,7 +228,7 @@ class CognitiveConsolidator:
         try:
             if Decimal(str(values['daily_budget_cny'])) > Decimal(str(snap.get('cap') or '0')):
                 return True
-            for key, attr in (('shared_daily', 'daily_limit'), ('shared_monthly', 'monthly_limit')):
+            for key, attr in SHARED_LIMITS:
                 if snap.get(key) is not None and callable(fn := getattr(self.budget, attr, None)):
                     if fn() > Decimal(str(snap[key])):
                         return True
@@ -305,20 +301,8 @@ class CognitiveConsolidator:
 
     # Incremental batch selection
     @staticmethod
-    def _pick_memories(changed, load, limit, now_dt):
-        """Fill half by recency, then by value. Load bodies only for candidates we actually examine."""
-        def value_rank(m):
-            score = float(m['importance']) * 2.0
-            if m['event_id']:
-                score += 4.0 + min(6.0, float(m['stage_count']) * 1.5)
-            if m['meaning'] or m['why_remembered']:
-                score += 2.0
-            if m['chat_refs']:
-                score += 2.0
-            if now_dt and (created := _parse_dt(m['created'])):
-                score += max(0.0, 3.0 - max(0.0, (now_dt - created).total_seconds() / 86400.0) * 0.2)
-            return -score, m['created'], m['id']
-
+    def _pick_memories(changed, load, limit):
+        """Take recent arrivals first, then pinned and important memories, oldest first on ties."""
         chosen, examined = [], set()
 
         def take(order, target):
@@ -330,7 +314,9 @@ class CognitiveConsolidator:
                 chosen.extend(m for m in chunk if not _contains_secret(m['title'], m['body'], m['event_story']))
 
         take(sorted(changed, key=lambda m: (m['created'], m['id']), reverse=True), min(limit, max(1, limit // 2)))
-        take(sorted((m for m in changed if m['id'] not in examined), key=value_rank), limit)
+        if len(chosen) < limit:
+            take(sorted((m for m in changed if m['id'] not in examined),
+                        key=lambda m: (not m['pinned'], -m['importance'], m['created'], m['id'])), limit)
         return chosen, examined
 
     def _select_anchors(self, chosen, pool, activities, sources, limit, completed):
@@ -367,13 +353,11 @@ class CognitiveConsolidator:
             changed = [m for m in eligible if processed_mem.get(m['id']) != m['fingerprint']]
             requested = [m for m in changed if m['id'] == retry_id] if retry_id else changed
             # The minimum applies to waiting material, before either per-request limit.
-            chosen, examined = self._pick_memories(requested, load, max(memory_limit, min_items), _parse_dt(self._now()))
+            chosen, examined = self._pick_memories(requested, load, max(memory_limit, min_items))
             available = len(chosen) + len(chosen_auto if retry_id else new_auto)
             if available < min_items:
                 return {'new_count': available}
             pool = [m for m in eligible if m['id'] not in examined] if anchor_limit else []
-            if pool:
-                load(pool, preview=True)
             more = len(changed) > len(examined) or len(chosen) > memory_limit
             return chosen[:memory_limit], pool, [m['id'] for m in memories], more, available
 

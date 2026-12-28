@@ -26,7 +26,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 
 from test_native_memory import fixture_event_append
 from veil.brain.event_memory import EventMemory
-from veil.brain.storage.brain_authority import Sidecar
 from test_p6_s2_review_fixes import BrainMemoryFixture
 from test_p6_s2_write_and_recovery import RecoveryHistoryFixture
 
@@ -41,9 +40,8 @@ class LengthEmbedder:
 class LockRecheckFixture(BrainMemoryFixture):
     def setUp(self):
         self.memory = self.open_brain()
-        self.sidecar = Sidecar(self.memory.store, self.memory.cfg.id, self.memory.budget.clock)
-        self.events = EventMemory(self.memory, settings={'enabled': True}, sidecar=self.sidecar)
-        self.events.locked = self.sidecar.locked
+        self.sidecar = self.memory.sidecar
+        self.events = EventMemory(self.memory, settings={'enabled': True})
         self.saved = self.events.record('we walked to the old harbour', 'Old harbour',
                                         at='2026-11-25T10:05:00+08:00')
         self.memory_id = self.saved['memory_id']
@@ -159,7 +157,7 @@ class TestLockedRetryPending(LockRecheckFixture):
         event_before = self.events.events()[self.event_id]
         self._journal_pending_stage(event_before)
         self.sidecar.set_locked(self.memory_id, True)
-        self.assertEqual(self.events.recovery.retry_pending(), 0)
+        self.assertEqual(self.events.retry_pending(), 0)
         self.assertEqual(len(self.events.pending_stages()), 1,
                          'a locked target must leave the stage retryable, not drop or commit it')
         self.assertEqual(self.memory.content_for(self.memory_id), body_before)
@@ -168,7 +166,7 @@ class TestLockedRetryPending(LockRecheckFixture):
                          'a locked retry must not replace the reviewed event story')
         # D1: after the unlock the same journal row must still be committable.
         self.sidecar.set_locked(self.memory_id, False)
-        self.assertEqual(self.events.recovery.retry_pending(), 1)
+        self.assertEqual(self.events.retry_pending(), 1)
         self.assertEqual(len(self.events.pending_stages()), 0)
         self.assertEqual(self.events.stages(self.event_id)[-1]['text'],
                          'then we talked about the ferry timetable')
@@ -256,7 +254,7 @@ class TestLockedRetryPendingBatch(LockRecheckFixture):
                               '2026-11-25T11:30:00+08:00', 'unlocked pending stage')
         # 10 older pending stages all point at a locked memory; they must not consume the batch
         # slots, or the 11th (unlocked) stage can never be recovered.
-        self.assertEqual(self.events.recovery.retry_pending(), 1)
+        self.assertEqual(self.events.retry_pending(), 1)
         pending_ids = {row.get('stage_id') for row in self.events.pending_stages()}
         self.assertIn('st-locked-0', pending_ids, 'a locked stage stays retryable')
         self.assertEqual(len(pending_ids), 10)

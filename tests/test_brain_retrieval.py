@@ -13,7 +13,7 @@ from embedding_fixture import embedding_client
 from veil.brain.recall import brain_retrieval
 from veil.brain.storage import brain_writer
 from veil.brain.storage import veil_brain
-from veil.brain.memory_agent import Memory
+from veil.brain.recall.recall_lifecycle import RecallLifecycle
 from veil.core.budget import Budget
 from veil.system.ledger_recovery import Store
 
@@ -72,14 +72,12 @@ class BrainRetrievalTests(unittest.TestCase):
         self.embedder = FakeEmbedder()
 
     def search(self, query, limit=8):
-        text, meta = brain_retrieval.search_text(self.db, query, limit=limit,
-                                                 embedder=self.embedder)
-        return text, meta
+        return brain_retrieval.search_rows(self.db, query, limit=limit, embedder=self.embedder)
 
     def test_vector_and_keyword_rank_the_right_memory(self):
-        text, meta = self.search('她最喜欢的颜色')
+        _, meta = self.search('她最喜欢的颜色')
         self.assertEqual(meta['ids'][0], 'blue')
-        text, meta = self.search('我们因为记忆吵架')
+        _, meta = self.search('我们因为记忆吵架')
         self.assertEqual(meta['ids'][0], 'fight')
 
     def test_standalone_search_hides_pending_deletions_when_schema_supports_them(self):
@@ -178,25 +176,15 @@ class BrainRetrievalTests(unittest.TestCase):
     def test_plain_embed_function_is_accepted(self):
         # P2-B: BrainAuthority's writer boundary passes embedder.embed, so retrieval must accept
         # either the provider object or the bare function.
-        text, meta = brain_retrieval.search_text(self.db, '她最喜欢的颜色',
-                                                embedder=self.embedder.embed)
+        rows, meta = brain_retrieval.search_rows(self.db, '她最喜欢的颜色', embedder=self.embedder.embed)
         self.assertEqual(meta['ids'][0], 'blue')
-        self.assertIn('[bucket_id:blue]', text)
+        self.assertIn('[bucket_id:blue]', brain_retrieval.format_hit(rows[0]))
 
     def test_hidden_is_visible_but_tombstone_and_archived_never_enter_results(self):
-        text, _ = self.search('蓝色 吵架 墓碑 隐藏 归档 记忆')
-        self.assertIn('[bucket_id:blue]', text)
-        self.assertIn('[bucket_id:fight]', text)
-        # P3-3: legacy dont_surface no longer withholds a memory.
-        self.assertIn('[bucket_id:hidden]', text)
-        for forbidden in ('dead', 'old'):
-            self.assertNotIn('[bucket_id:%s]' % forbidden, text)
-
-    def test_render_returns_bucket_blocks(self):
-        text, meta = self.search('颜色')
-        for key in meta['ids']:
-            self.assertIn(f'[bucket_id:{key}]', text)
-        self.assertNotIn('ombre:result-ids', text)
+        rows, _ = self.search('蓝色 吵架 墓碑 隐藏 归档 记忆')
+        ids = {row['id'] for row in rows}
+        self.assertTrue({'blue', 'fight', 'hidden'} <= ids)
+        self.assertTrue(ids.isdisjoint({'dead', 'old'}))
 
     def test_index_sees_uncheckpointed_wal_commits(self):
         index = brain_retrieval.BrainIndex(self.db)
@@ -212,7 +200,7 @@ class BrainRetrievalTests(unittest.TestCase):
 
     def test_index_refreshes_when_the_database_changes(self):
         first, _ = self.search('颜色')
-        self.assertNotIn('[bucket_id:new]', first)
+        self.assertNotIn('new', {r['id'] for r in first})
         with closing(sqlite3.connect(self.db)) as connection, connection:
             connection.execute(
                 "INSERT INTO memories(id,bucket,file_rel,title,name,body,body_sha256,raw_markdown,"
@@ -221,7 +209,7 @@ class BrainRetrievalTests(unittest.TestCase):
                 "VALUES('new','dynamic','dynamic/new.md','New colour','', '颜色 新的记忆', '', '', '', '', '', "
                 "'2026-11-20T10:00:00+08:00','dynamic',9,0,0,0,0)")
         second, _ = self.search('colour')
-        self.assertIn('[bucket_id:new]', second)
+        self.assertIn('new', {r['id'] for r in second})
 
     def test_brain_embedding_goes_through_the_budget_lifecycle(self):
         import shutil
@@ -230,14 +218,11 @@ class BrainRetrievalTests(unittest.TestCase):
         shutil.copyfile(self.db, target)
 
         store = Store(self.root)
-        fake = SimpleNamespace(
-            retrieval_settings={'backend': 'brain', 'weight_vector': 0.65, 'weight_keyword': 0.35},
-            store=store, cfg=SimpleNamespace(
-                id='peter', memory={'base_url': 'https://example.invalid', 'model': 'm', 'input_cny_per_million': '1'}),
-            last_recall_debug={}, budget=Budget(store),
-            call=lambda name, args: 'OMBRE')
+        cfg = SimpleNamespace(id='peter', memory={'base_url': 'https://example.invalid', 'model': 'm', 'input_cny_per_million': '1'})
+        with patch.object(RecallLifecycle, '_read_opening_rows', return_value=[]):
+            fake = RecallLifecycle(cfg, store, Budget(store), SimpleNamespace(db_path=target))
         fake.embedder = lambda: embedding_client(fake.cfg, fake.budget, self.embedder.embed)
-        rows = Memory.search_candidates(fake, '颜色', 5)
+        rows = fake.search_candidates('颜色', 5)
         self.assertIn('blue', {row['id'] for row in rows})
         ledger = store.read('costs.jsonl')
         self.assertEqual([row['type'] for row in ledger], ['reserve', 'dispatch', 'settle'])
@@ -247,7 +232,7 @@ class BrainRetrievalTests(unittest.TestCase):
 
         self.embedder.embed = Mock(side_effect=KeyboardInterrupt)
         with self.assertRaises(KeyboardInterrupt):
-            Memory.search_candidates(fake, 'blue', 5)
+            fake.search_candidates('blue', 5)
         interrupted = store.read('costs.jsonl')[len(ledger):]
         self.assertEqual([row['type'] for row in interrupted], ['reserve', 'dispatch', 'settle'])
         self.assertEqual({row['id'] for row in interrupted}, {interrupted[0]['id']})
@@ -255,13 +240,11 @@ class BrainRetrievalTests(unittest.TestCase):
         self.assertEqual(Decimal(interrupted[-1]['amount']), Decimal(interrupted[0]['amount']))
 
     def test_missing_brain_db_returns_empty_and_records_failure(self):
-        fake = SimpleNamespace(
-            retrieval_settings={'backend': 'brain', 'weight_vector': 0.65, 'weight_keyword': 0.35},
-            store=SimpleNamespace(root=self.root),
-            cfg=SimpleNamespace(id='peter'),
-            last_recall_debug={},
-            embedder=lambda: self.embedder)
-        self.assertEqual(Memory.search_candidates(fake, '颜色', 5), [])
+        authority = SimpleNamespace(db_path=self.db)
+        with patch.object(RecallLifecycle, '_read_opening_rows', return_value=[]):
+            fake = RecallLifecycle(SimpleNamespace(id='peter', memory={}), Store(self.root), None, authority)
+        authority.db_path = self.root / 'missing.db'
+        self.assertEqual(fake.search_candidates('颜色', 5), [])
         self.assertEqual(fake.last_recall_debug['retrieval'], {'backend': 'brain',
                                                                'failed': 'FileNotFoundError'})
         self.assertEqual(brain_retrieval.load_settings({'backend': 'ombre'})['backend'], 'brain')

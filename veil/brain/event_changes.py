@@ -6,15 +6,15 @@ import uuid
 from datetime import datetime
 
 from veil.brain.storage import brain_events, brain_read, brain_writer
+from veil.brain.storage.brain_authority import ProjectionConflict
 from veil.brain.storage.primitives import (
     CLOSED_EMPTIED,
     CLOSED_FINISHED,
+    event_edit_state,
     is_finished,
     is_retired,
-    recall_visible,
     record_time,
     reopened,
-    story_edited_after_save,
 )
 
 
@@ -40,12 +40,7 @@ def _refresh_event(db, event, *, close_empty=False):
 def edit_state(db, event, *, all_panel_edits=False):
     if not (key := event.get('memory_id')):
         return None
-    row = brain_read.memory_edit_guard(db, key)
-    if not row or not recall_visible(row):
-        return 'unknown'
-    if row['locked']:
-        return 'locked'
-    return 'edited' if (row['lan_edited'] and (all_panel_edits or story_edited_after_save(row['lan_edited'], event))) else None
+    return event_edit_state(brain_read.memory_edit_guards(db, [key]).get(key), event, all_panel_edits=all_panel_edits)
 
 
 def regroup_stages(db, stage_ids, why, *, source_id=None, target_id=None, title=''):
@@ -71,10 +66,10 @@ def regroup_stages(db, stage_ids, why, *, source_id=None, target_id=None, title=
         if state:
             return None
     split = target is None
+    count, = db.execute("SELECT COUNT(*) FROM event_stages WHERE event_id=? AND state='committed'", (source_id,)).fetchone()
+    if len(stage_ids) == count and (split or brain_events.has_unfinished_stages(db, [source_id])):
+        return None
     if split:
-        count, = db.execute("SELECT COUNT(*) FROM event_stages WHERE event_id=? AND state='committed'", (source_id,)).fetchone()
-        if len(stage_ids) == count:
-            return None
         when = record_time(min(at or '' for _, at in stages)) or datetime.now().astimezone()
         target_id = f'e-{when:%Y%m%d}-{uuid.uuid4().hex[:12]}'
         target = {'event_id': target_id, 'title': (title or source.get('title') or 'Event')[:100],
@@ -126,7 +121,7 @@ def _withdraw_sources(db, story, event, removed, retired):
     event.update(brain_events.stage_summary(remaining))
     # Source invalidation applies even to a locked/archived card. A hand-written body is independent.
     manual = event.get('story_source') == 'panel'
-    if not manual and (guard := brain_read.memory_edit_guard(db, mid)) and guard['lan_edited']:
+    if not manual and (guard := brain_read.memory_edit_guards(db, [mid]).get(mid)) and guard['lan_edited']:
         manual, titled = brain_events.legacy_panel_edits(db, event)
         if titled:
             event['title_source'] = 'panel'
@@ -182,12 +177,44 @@ def validate_attach(source, target, stages, snapshots, projection):
     return None
 
 
+def recover_stage_owner(db, draft):
+    """Follow historical same-card merges without reviving a retired story."""
+    seed = draft['event_row']
+    mid, eid = seed.get('memory_id'), draft['event_id']
+    seen = set()
+    while True:
+        current, stages = brain_events.event_snapshot(db, eid)
+        if not current or current.get('status') != 'merged':
+            break
+        seen.add(eid)
+        eid = current.get('merged_from')
+        if not eid or eid in seen or not mid or current.get('memory_id') != mid:
+            raise ProjectionConflict('stage owner retired')
+    if seen and (not current or current.get('memory_id') != mid):
+        raise ProjectionConflict('stage owner missing or moved')
+    if is_retired(current) and not (
+        current.get('closed_reason') == CLOSED_EMPTIED and not stages and mid and current.get('memory_id') == mid
+    ):
+        raise ProjectionConflict('stage owner retired')
+    event = current or seed
+    event = reopened(event) if current and current.get('status') == 'closed' else dict(event)
+    if not event.get('memory_id') and not mid:
+        rows = brain_events.read_ledger(db, 'event-projection', stage_ids=(draft['stage_id'],))
+        mid = next((r['memory_id'] for r in reversed(rows) if r.get('memory_id')), None)
+    event['memory_id'] = event.get('memory_id') or mid
+    return event, current, stages
+
+
 def repair_duplicate_events(db):
     groups, moved = {}, 0
     for event in brain_events.read_rows(db, 'events', event_scope='duplicates'):
         groups.setdefault(event['memory_id'], []).append(event)
     for memory_id, group in groups.items():
-        if any(edit_state(db, ev) for ev in group):
+        # A retry must be able to append to its original owner before that owner is retired.
+        guard = brain_read.memory_edit_guards(db, [memory_id]).get(memory_id)
+        if any(event_edit_state(guard, ev) for ev in group):
+            continue
+        if brain_events.has_unfinished_stages(db, (ev['event_id'] for ev in group)):
             continue
         keep = max(group, key=lambda it: int(it.get('stage_count') or 0))
         before, count = {'story': keep.get('story'), 'stage_count': keep.get('stage_count')}, 0

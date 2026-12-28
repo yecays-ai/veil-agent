@@ -1,5 +1,23 @@
 @import "tailwindcss";
 
+/* The intrinsic width of iOS date controls must not expand the mobile shell. */
+.footprints { overflow-wrap: anywhere; }
+.footprints :is(form, label, details, section) { min-inline-size: 0; }
+.footprints label { display: block; }
+.footprints input {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  appearance: none;
+  font-size: 16px;
+}
+.footprints input::-webkit-date-and-time-value { min-height: 1.5em; text-align: left; }
+.footprints :is(input,select,summary,button):focus-visible { outline: 2px solid var(--veil-accent); outline-offset: 1px; }
+.footprints summary { cursor: pointer; }
+.footprints summary.flex::-webkit-details-marker { display: none; }
+.footprints details[open] > summary.flex svg:last-child { transform: rotate(180deg); }
+
 @theme inline {
   --color-accent: var(--veil-accent);
   --color-accent-ink: var(--veil-accent-ink);

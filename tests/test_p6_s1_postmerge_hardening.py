@@ -12,14 +12,13 @@ import json
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from test_p6_s1_deterministic_fixes import BrainFixture as MemoryFixture, CountingEmbedder
 from veil.server.activity_view import live_context, tool_activity_snapshot
 from veil.brain.storage import brain_writer
 from veil.system import diagnostics
 from veil.brain.storage.brain_read import BrainRead
-from veil.brain.memory_agent import Memory
 from veil.brain.recall.recall_judge import DEFAULTS as JUDGE_DEFAULTS
 
 
@@ -78,15 +77,13 @@ class ModelSwitchRetryTests(MemoryFixture):
 
 
 class DiagnosticsVisibilityTests(MemoryFixture):
-    def _judge(self, model, timeout=0.2):
-        judge = self.memory.attach_recall_judge(
-            self.cfg, model, {**JUDGE_DEFAULTS, 'timeout_seconds': timeout, 'enabled': True})
-        return judge
-
     def test_a_timed_out_judge_keeps_candidates_and_records_the_shared_embedding_wait(self):
         self.memory.call('hold', {'content': '蓝色风筝挂在墙上', 'title': '风筝'})
         self.memory._embedder.calls = 0
-        self._judge(FakeJudgeModel(delay=0.9), timeout=0.2)
+        worker = self.memory.attach_recall_judge(
+            self.cfg, FakeJudgeModel(delay=0.9), {**JUDGE_DEFAULTS, 'timeout_seconds': 0.2})
+        # The timed-out request still writes usage. Drain it before deleting the test store.
+        self.addCleanup(worker._pool.shutdown, wait=True)
         self.memory.context('风筝')
         judge = self.memory.last_recall_debug['judge']
         self.assertEqual(judge['status'], 'failed')
@@ -105,20 +102,13 @@ class DiagnosticsVisibilityTests(MemoryFixture):
 
             def embed(self, _text):
                 raise RuntimeError('embedding down')
-        fake = SimpleNamespace(
-            retrieval_settings={'backend': 'brain', 'weight_vector': 0.65, 'weight_keyword': 0.35},
-            store=SimpleNamespace(root=self.store.root),
-            cfg=SimpleNamespace(id='fake', memory={'model': 'fake-embedding',
-                                                   'input_cny_per_million': '0'}),
-            last_recall_debug={}, embedder=lambda: BrokenEmbedder(), budget=None, _log_failure=Mock(),
-            brain_authority=SimpleNamespace(db_path=self.db),
-            call=lambda name, args: '')
-        rows = Memory.search_candidates(fake, '风筝', 5)
+        with patch.object(self.memory, 'embedder', return_value=BrokenEmbedder()), patch.object(self.memory, '_log_failure') as log:
+            rows = self.memory.search_candidates('风筝', 5)
         self.assertEqual(['蓝色风筝挂在墙上'], [row['body'] for row in rows])
-        retrieval = fake.last_recall_debug['retrieval']
+        retrieval = self.memory.last_recall_debug['retrieval']
         self.assertEqual(retrieval.get('degraded'), 'keyword_only')
         self.assertEqual(retrieval.get('fallback'), 'RuntimeError')
-        fake._log_failure.assert_called_once()
+        log.assert_called_once()
 
 class ApiPassThroughTests(MemoryFixture):
     def test_live_context_passes_retrieval_and_degraded_to_the_api(self):

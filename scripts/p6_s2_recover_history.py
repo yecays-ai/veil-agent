@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from veil.brain.content_safety import contains_secret  # noqa: E402
-from veil.brain.recent_experiences import readable_chat_text, recovery_counts, recovery_items  # noqa: E402
+from veil.brain.experience_batch import readable_chat_text, recovery_counts, recovery_items  # noqa: E402
 from veil.brain.storage import brain_events, brain_writer  # noqa: E402
 from veil.brain.storage.brain_lock import write_lock  # noqa: E402
 from veil.brain.storage.brain_migrate import pending_review  # noqa: E402

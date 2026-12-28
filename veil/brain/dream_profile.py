@@ -119,20 +119,17 @@ class DreamProfile:
         if self.profile is None:
             return snap
         try:
-            status = self.profile.status(with_text=True)
+            data = self.profile.read()
+            budgets = self.profile.section_budget_status(data)['sections']
         except Exception:
             return snap
-        if not isinstance(status, dict) or not status.get('available'):
-            return snap
-        sections, rel = status.get('sections') or {}, status.get('relationship') or {}
-        for sec in ('facts', 'growth'):
-            item = sections.get(sec) if isinstance(sections.get(sec), dict) else {}
-            snap[sec] = str(item.get('text') or '')
-            snap['lan_text'][sec] = list(item.get('lan_text') or [])
-            snap['section_capacity'][sec] = {'remaining_bytes': int(item.get('remaining_bytes') or 0), 'degraded': bool(item.get('degraded'))}
-        snap['section_capacity']['relationship'] = {'remaining_bytes': int(rel.get('remaining_bytes') or 0), 'degraded': bool(rel.get('degraded'))}
-        snap['relationship_items'] = relationship_entries(rel.get('items') or [])
-        snap['ongoing_items'] = ongoing_entries((status.get('ongoing') or {}).get('items') or [])
+        for section in ('facts', 'growth'):
+            snap[section] = data[section]['text']
+            snap['lan_text'][section] = list(data[section].get('lan_text') or [])
+        snap['section_capacity'] = {key: {k: budgets[key][k] for k in ('remaining_bytes', 'degraded')}
+                                    for key in ('facts', 'growth', 'relationship')}
+        snap['relationship_items'] = relationship_entries(data['relationship']['items'])
+        snap['ongoing_items'] = ongoing_entries(data['ongoing']['items'])
         return snap
 
     def source_chats(self, memories):
@@ -266,8 +263,8 @@ class DreamProfile:
         if hasattr(self.profile, 'reverify_relationship_evidence'):
             try:
                 summary['reverify'] = {'checked': True, 'changed': bool(self.profile.reverify_relationship_evidence().get('changed'))}
-            except Exception:
-                pass
+            except Exception as exc:
+                summary['reverify']['error'] = type(exc).__name__
 
         self._revise_stories(parsed.get('event_revisions') or [], batch, mem_by_id, summary)
         for upd in sorted(parsed['cognition_updates'], key=lambda it: it.get('kind') not in ('revision', 'rewrite')):
@@ -346,10 +343,9 @@ class DreamProfile:
             summary['event_moves'].append({'memory_ref': op['memory_ref'], 'to_event_ref': op['to_event_ref'], 'outcome': outcome})
         for op in closures:
             ref, quote = op.get('evidence_ref'), op.get('evidence_quote')
-            cited = (next((m for m in shown.values() if 'event:' + m.get('event_id', '') == op['event_ref']
-                           and m.get('ending_evidence', {}).get(ref) == quote), None)
-                     if isinstance(ref, str) and ref.startswith('chat:') and isinstance(quote, str) and quote.strip() else None)
-            if cited is None:
+            cited = targets.get(op['event_ref'])
+            if (not cited or not isinstance(ref, str) or not ref.startswith('chat:') or not isinstance(quote, str)
+                    or not quote.strip() or cited.get('ending_evidence', {}).get(ref) != quote):
                 summary['rejected_ungrounded'] += 1
                 continue
 

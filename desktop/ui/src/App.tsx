@@ -451,7 +451,7 @@ export default function App() {
         }}
       />
     ),
-    footprints: phone && <PhoneActivity userName={userName} onBack={home} revision={timeline.snapshot?.footprint_revision} />,
+    footprints: phone && <PhoneActivity userName={userName} characterName={displayName} onBack={home} revision={timeline.snapshot?.footprint_revision} />,
     activity: (
       <AutonomousActivityView
         mode={compactActivity ? "mobile" : mode}

@@ -1383,24 +1383,15 @@ class WebTests(unittest.TestCase):
         self.assertTrue(fresh.input_coordinator.is_empty())
 
     def test_memory_read_endpoint_is_authenticated_and_read_only(self):
-        calls = []
-
-        class FixtureMemoryTools:
-            def invoke(self, name, args):
-                calls.append((name, args))
-                if name == 'read_memory':
-                    return json.dumps({'memory_id': args['memory_id'], 'offset': args['offset'],
-                                       'text': 'Fictional exact memory text', 'next_offset': None,
-                                       'version': 'a' * 64}), '成功', 'Fictional memory'
-                raise AssertionError('unexpected memory tool')
-
         self.assertEqual(self.call('/api/memory/read')[0], 404)
-        self.hub.memory_tools = FixtureMemoryTools()
+        tools = self.hub.memory_tools = Mock(max_result_bytes=8192)
+        tools.lookup.read.return_value = ('{"text":"Fictional exact memory text"}', '成功', '')
         status, memory = self.call('/api/memory/read?id=fixture-id&offset=0&version=' + ('a' * 64))
         self.assertEqual(status, 200)
         self.assertEqual(memory['text'], 'Fictional exact memory text')
-        self.assertEqual(calls, [('read_memory', {'memory_id': 'fixture-id', 'offset': 0,
-                                                  'version': 'a' * 64})])
+        tools.lookup.read.assert_called_once_with(
+            {'memory_id': 'fixture-id', 'offset': 0, 'version': 'a' * 64}, 8192, panel=True)
+        tools.invoke.assert_not_called()
 
     def test_event_timeline_endpoints_are_routed_and_authenticated(self):
         class FixtureEvents:
@@ -1434,19 +1425,19 @@ class WebTests(unittest.TestCase):
         self.hub.memory_tools = tools
         path = '/api/memory/read'
         for state, status in (('被拒绝', 404), ('失败', 503)):
-            tools.invoke.return_value = ('fixture error', state, '')
+            tools.lookup.read.return_value = ('fixture error', state, '')
             self.assertEqual(self.call(path), (status, {'error': 'fixture error'}))
         for rendered in ('not json', None):
-            tools.invoke.return_value = (rendered, '成功', '')
+            tools.lookup.read.return_value = (rendered, '成功', '')
             self.assertEqual(self.call(path),
                              (503, {'error': 'Brain memory could not be read right now.'}))
-        tools.invoke.reset_mock()
+        tools.lookup.read.reset_mock()
         self.assertEqual(self.call('/api/memory/read?offset=bad'),
                          (400, {'error': 'Invalid memory offset.'}))
-        tools.invoke.assert_not_called()
-        tools.invoke.return_value = ('{}', '成功', '')
+        tools.lookup.read.assert_not_called()
+        tools.lookup.read.return_value = ('{}', '成功', '')
         self.assertEqual(self.call(path), (200, {}))
-        tools.invoke.assert_called_with('read_memory', {'memory_id': '', 'offset': 0})
+        tools.lookup.read.assert_called_with({'memory_id': '', 'offset': 0}, tools.max_result_bytes, panel=True)
 
     def test_memory_page_list_edit_and_delete_endpoints(self):
         calls = []

@@ -1,11 +1,39 @@
 """Dream model input and the receipt of exactly what fit in the request."""
 import json
+import sqlite3
 
 from veil.brain.consolidation_state import inputs_summary_for
 from veil.brain.content_safety import contains_secret
 from veil.brain.event_story import preview
+from veil.brain.recall.brain_retrieval import search_rows
 from veil.brain.storage.primitives import json_fingerprint, sha256_hex, short_text
 from veil.core.facts import estimate_request_tokens, request_byte_size
+
+
+def dream_anchors(db, chosen_new, old_mems, chosen_auto, sources, anchor_limit, completed):
+    pool = {m['id']: m for m in old_mems}
+    linked_ids = {key for m in chosen_new for key in m.get('links') or ()}
+    linked_events = {key for m in chosen_new for key in m.get('candidate_links') or ()}
+    linked = [m for m in old_mems if m['id'] in linked_ids or m['event_id'] in linked_events]
+    quiet = sorted((m for m in old_mems if m.get('event_status') in ('open', 'uncertain')),
+                   key=lambda m: (m['last_active'] or m['created'], m['id']))
+    window = [quiet[(completed + i) % len(quiet)] for i in range(min(2, max(1, anchor_limit - 1), len(quiet)))]
+    hits = []
+    if db and (sources or len({m['id'] for m in linked + window}) < anchor_limit):
+        query = [s['text'] for s in sources.values()]
+        if not query:
+            query = [f"{m['title']} {m['body'][:240]} {m['why_remembered']}" for m in chosen_new]
+            query.extend(f"{a['decision']} {a['focus']}" for a in chosen_auto)
+        try:
+            rows, _ = search_rows(db, '\n'.join(query), limit=anchor_limit + len(chosen_new))
+            hits = [pool[r['id']] for r in rows if r['id'] in pool]
+        except (OSError, sqlite3.Error):
+            pass
+    important = sorted((m for m in old_mems if m['pinned'] or m['importance'] >= 7),
+                       key=lambda m: (not m['pinned'], -m['importance'], m['id']))
+    direct = hits[:anchor_limit - len(window)] if sources else []
+    ordered = direct + window + linked + hits + important
+    return list({m['id']: m for m in ordered}.values())[:anchor_limit]
 
 
 def batch_key(batch):

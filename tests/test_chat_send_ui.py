@@ -143,6 +143,48 @@ class ChatSendUITests(unittest.TestCase):
 
         return fixture, token, request
 
+    def test_footprints_navigation_and_optional_sleep_forms_fit_a_narrow_phone(self):
+        fixture, token, _ = self.paired_chat()
+        with chat_browser(fixture, token) as (browser, port, expect):
+            page = browser.new_page(viewport={'width': 320, 'height': 740}, is_mobile=True, has_touch=True)
+            page.goto(f'http://127.0.0.1:{port}/mobile/?view=footprints&t={token}')
+            page.get_by_text('配对快捷指令', exact=True).click()
+            nav = page.get_by_role('navigation', name='足迹')
+            expect(nav.get_by_role('button')).to_have_text(['时间线', '统计', '关心', '连接'])
+            page.get_by_role('switch', name='长期保存睡眠').click()
+            expect(page.get_by_role('switch', name='长期保存睡眠')).to_be_checked()
+            nav.get_by_text('统计').click()
+            expect(page.get_by_label('统计区间')).to_be_visible()
+            expect(page.get_by_text('睡眠约定', exact=True)).to_have_count(0)
+            nav.get_by_text('关心').click()
+            care = page.get_by_role('switch', name='主动关心睡眠')
+            care.click()
+            expect(care).to_be_checked()
+            expect(page.locator('form input:visible')).to_have_count(0)
+            page.get_by_text('睡眠约定', exact=True).click()
+            page.get_by_text('下次复查', exact=True).click()
+            page.get_by_label('最早提醒时间').fill('08:30')
+            when = page.get_by_label('复查日期和时间')
+            when.fill('2099-12-31T20:30')
+            button = page.get_by_role('button', name='约时间', exact=True)
+            expect(button).to_be_enabled()
+            for field in (page.get_by_label('最早提醒时间'), when):
+                box = field.bounding_box()
+                self.assertGreaterEqual(box['x'], 0)
+                self.assertLessEqual(box['x'] + box['width'], 320)
+            self.assertLessEqual(box['y'] + box['height'], button.bounding_box()['y'])
+            self.assertTrue(page.locator('.footprints .veil-scroll').evaluate('e => e.scrollWidth <= e.clientWidth'))
+            button.click()
+            expect(page.get_by_text('复查时间已保存', exact=True)).to_be_visible()
+            expect(page.get_by_role('button', name='知道了', exact=True)).to_have_count(0)
+            nav.get_by_text('连接').click()
+            expect(page.get_by_text('复制配对码')).to_be_visible()
+            nav.get_by_text('关心').click()
+            expect(page.get_by_text('12/31 20:30', exact=False)).to_be_visible()
+            nav.get_by_text('时间线').click()
+            expect(page.get_by_text('最近 7 天快照', exact=True)).to_be_visible()
+            fixture.model.assert_not_called()
+
     def test_phone_recovers_after_a_lazy_module_has_been_replaced(self):
         fixture, token, _ = self.paired_chat()
         with chat_browser(fixture, token) as (browser, port, expect):

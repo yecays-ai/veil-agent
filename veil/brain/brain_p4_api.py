@@ -134,7 +134,7 @@ def library(hub, query_params):
 
 
 def _format_activities(journal, mem_bodies, ver_history, event_ledger):
-    activities = []
+    activities, offsets = [], Counter()
     for jr in journal:
         op = (jr['operation'] or '').strip().lower()
         if op in ('noop', 'heartbeat', 'index_sync'):
@@ -144,14 +144,22 @@ def _format_activities(journal, mem_bodies, ver_history, event_ledger):
         op_label = _OP_LABELS.get(op, '记忆变更')
         status_label = _STATUS_LABELS.get(str(jr['status'] or '').lower(), '已完成')
         source = detail.get('source') or ('经历整理' if 'experience' in op else ('档案编辑' if 'panel' in op else '日常对话'))
-        curr = detail.get('content') or (info.get('body') or '').strip()
-        vers = ver_history.get(mid, [])
-        prev = (vers[1] if len(vers) >= 2 and vers[0] == curr else vers[0]) if vers else ''
+        versions = ver_history.get(mid, ())
+        offset = offsets[mid]
+        snapshot = versions[offset - 1] if offset else info
+        curr = detail.get('content') or (snapshot.get('body') or '').strip()
+        prev = versions[offset]['body'].strip() if offset < len(versions) else ''
+        if op == 'update' and offset < len(versions):
+            offsets[mid] += 1
+        elif op in ('create', 'add', 'insert'):
+            prev = ''
+        elif curr == prev and offset + 1 < len(versions):
+            prev = versions[offset + 1]['body'].strip()
         diff = (compute_line_diff(prev, curr) if prev and curr and prev != curr
                 else ([f'+ {ln}' for ln in curr.splitlines()[:8]] if op in ('add', 'create', 'insert') and curr else []))
         activities.append({
             'time': jr['time'] or '', 'kind': op or 'write', 'kind_label': op_label,
-            'title': f"{op_label} · {detail.get('title') or info.get('title') or mid or '记忆变更'}",
+            'title': f"{op_label} · {detail.get('title') or snapshot.get('title') or info.get('title') or mid or '记忆变更'}",
             'meta': f"{source} · {status_label} · {jr['time'] or ''}", 'memory_id': mid, 'source': source,
             'detail': detail.get('reason') or (info.get('why_remembered') or '').strip() or f'{op_label}已同步写入记忆库',
             'content': curr, 'diff': diff,

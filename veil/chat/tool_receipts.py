@@ -157,7 +157,7 @@ class ToolAttempt:
             self.phone_lookup = True
             self.summary = '睡眠约定'
         elif self.offered_name == 'check_phone':
-            from veil.phone_activity import phone_query_summary
+            from veil.life.phone_snapshots import phone_query_summary
             self.summary = phone_query_summary(self.args)
         elif preview and self.offered_name not in (None, 'bubble_up') and not self.private_browser:
             try:
