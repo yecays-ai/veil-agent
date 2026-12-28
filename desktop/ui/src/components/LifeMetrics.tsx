@@ -237,30 +237,22 @@ export default function LifeMetrics({ revision }: { revision?: string }) {
 export function MetricsGuide() {
   const [copied,setCopied]=useState("");
   const {run,error}=useAsyncTask();
-  const examples = {
-    "自动查缺口":{sync:{metric:"steps",source:"apple_health"}},
-    "步数":{metrics:[{metric:"steps",day:"2026-11-29",source:"apple_health",observed_at:"2026-11-30T08:10:00+08:00",complete:true,value:5830,unit:"count"}]},
-    "睡眠":{metrics:[{metric:"sleep",day:"2026-11-29",source:"apple_health",observed_at:"2026-11-29T09:45:00+08:00",complete:true,unit:"s",value:{start:"2026-11-28T23:05:00+08:00",end:"2026-11-29T06:33:00+08:00",seconds:24840}}]},
-    "心率":{metrics:[{metric:"heart",day:"2026-11-29",source:"apple_health",observed_at:"2026-11-30T08:10:00+08:00",complete:true,unit:"bpm",value:{min:58,max:112}}]},
-  };
+  const plan = {sync:{metric:"daily",source:"huawei"}};
   return <details className="space-y-2">
     <summary>用快捷指令长期采集与补录</summary>
+    <p>一次设置，之后随手机自动化运行。先在「统计」开启要保存的指标。保留旧指令，复制一份，沿用正式上报地址、POST 和 X-Token。</p>
     <ol className="list-decimal pl-5 space-y-2">
-      <li>保留原指令，复制一份。先在「统计」开启相应指标。副本沿用原上报地址、POST 和 X-Token。</li>
-      <li>在「查心率步数」副本中，步数选最近 4 天、按天分组，关掉限制和填写缺失项。选定单一来源，与该来源的昨天和前天总数核对。心率取同一来源最新 1 项，保留测量时间。</li>
-      <li>核对一致后，在原文本末尾另起两行。使用华为运动健康时可直接用 huawei，其他来源换成对应代号。插入一个「当前日期」变量，含年月日和时分。</li>
+      <li>先用「获取 URL 内容」发送下方 JSON。把返回的 jobs 交给「重复每一项」。电脑只返回需读取的日期和空白记录。</li>
+      <li>每项取 start、end 和 row。把起止时间转为日期，用作「查找健康样本」的开始日期范围。按 row 的 metric 分支，选择已核对的同一来源，关闭限制和填写缺失项。</li>
+      <li>sleep 沿用睡眠指令的阶段文本，每行「开始日期→结束日期 阶段」，日期格式用 yyyy年M月d日 HH:mm。合并为多行文本。电脑按醒来日取数，只有多段时才需要确认。</li>
+      <li>steps 按天分组，仅在有一个结果时取步数数字。heart 不分组，取全天数值列表，用「计算统计数据」求最小和最大值，放进词典的 min、max 两个数字字段。</li>
+      <li>有结果才在 row 上「设定词典值」，键为 value，值为上一步结果。用同一地址 POST，JSON 里的 metrics 取更新后的词典。不要改 row 的日期、来源或采集时间。</li>
+      <li>设「打开常用 App → 立即运行」并加一次傍晚定时。手机解锁且能连到电脑时，重查最近三个完整日、今天的睡眠及历史缺口。锁屏或离网失败时，下次触发接着补。</li>
     </ol>
-    <pre className="whitespace-pre-wrap">{"日结来源：huawei\n采集时间：[当前日期]"}</pre>
-    <ol start={4} className="list-decimal pl-5 space-y-2">
-      <li>每天起床后和傍晚各设一次「指定时间 → 立即运行」，运行睡眠和心率步数副本。每次重读前 3 个完整自然日，今天、窗口边缘的不足一天和最新心率只展示。未核对来源请保留原文本，步数不会计入均值。</li>
-      <li>长时间离网或需要全天心率时，新建补录指令，按「自动查缺口」示例发送 JSON，来源代号保持一致。metric 选 sleep、steps 或 heart。取回 dates 逐项重复，查该日零点至下一日零点的样本。心率取最小、最大值。睡眠从前一天查起，按醒来日归档。</li>
-      <li>按下方样例逐天发送 metrics，日期和数值换成变量，采集时间用带时区的 ISO 8601。若补录上个月，在 sync 中加 date_from 和 date_to（年-月-日）。失败后下次重新查缺口，删除过的日期会跳过。</li>
-      <li>有睡眠阶段时，value 也可用 stages 列表，每段含 start、end、stage（Core、Deep、REM、Asleep、Awake 或 In Bed），samples 列表每条含 at 和 bpm。分开的睡眠段请在足迹里选主睡眠。小睡已包含在阶段里时，不要再填 nap_seconds。</li>
-      <li>锁屏或离网失败后，由下一次联网且可读取健康的自动化重试。需要回退时停用副本的自动化，原指令仍可用。</li>
-    </ol>
-    <p>示例均为虚构，仅供替换字段。</p>
-    {Object.entries(examples).map(([k,v])=><button type="button" key={k} className={button+" mr-1"} style={VEIL_PANEL_STYLE}
-      onClick={()=>void run(async()=>{await copyText(JSON.stringify(v)); setCopied(k);})}>复制{k}示例</button>)}
+    <button type="button" className={button} style={VEIL_PANEL_STYLE}
+      onClick={()=>void run(async()=>{await copyText(JSON.stringify(plan));setCopied("自动补传");})}>复制自动补传请求</button>
+    <p>示例来源 huawei 代表华为运动健康。更换来源时同时更改筛选和代号。首次补历史可在 sync 里加 date_from 和 date_to，格式为年-月-日。完成后去掉日期限制。</p>
+    <p>停用新自动化可回退。旧「心率步数」的日结副本继续支持最近三日和最近心率，单个步数样本只展示。请勿同时自动运行两份睡眠指令。</p>
     {copied && <p role="status">已复制{copied}示例</p>}
     {error && <p role="alert">{error}</p>}
   </details>;

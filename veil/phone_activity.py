@@ -678,7 +678,8 @@ def _report(directory, data, events, body, report, locked, now, midnight, yester
                 return {'ok': True, 'items': receipts} if receipts else {'ok': True}
     except ValueError:
         if track:
-            kinds = [r.get('metric') for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+            batch = rows if isinstance(rows,list) else [rows]
+            kinds = [r.get('metric') for r in batch if isinstance(r,dict)]
             with metrics.database(directory, write=True) as db:
                 error = '上报未保存，请检查日期、来源和单位'
                 for key, name in metrics.NAMES.items():
@@ -887,13 +888,19 @@ def activity(
             if body and 'sync' in body:
                 if set(body) != {'sync'}:
                     raise ValueError('同步进度需单独请求')
-                return metrics.sync_plan(directory, body['sync'], datetime.fromtimestamp(now).date())
+                return metrics.sync_plan(directory, body['sync'], datetime.fromtimestamp(now).astimezone())
             if metrics.paused(directory):
                 raise ValueError('手机采集已暂停')
             if data.pop('_unsettled', False):
                 data, events, midnight, yesterday = _read(directory, now, settle=True)
             return _report(directory, data, events, body, report, locked, now, midnight, yesterday)
-        if (action != 'list' or data.get('_pruned')) and data:
+        if action == 'pair' and (directory / metrics.DB_NAME).is_file():
+            from veil.life.life_care import pairing_changed
+
+            with metrics.database(directory,write=True) as db:
+                pairing_changed(db)
+                _save(directory, data, events)
+        elif (action != 'list' or data.get('_pruned')) and data:
             _save(directory, data, events)
         recent = metrics.recent_snapshots(directory, datetime.fromtimestamp(now).date())
         days = _timeline(sorted(events + recent, key=lambda r: r[0]), midnight)

@@ -178,12 +178,10 @@ def snapshot_measurements(label, content, at):
                 # The rolling four-day search can include a fifth, partial calendar day.
                 complete = 1 <= (observed.date() - measured.date()).days <= 3
                 measured = observed
-            elif grouped or label != '步数':
+            else:
                 body['unverified'] = True
                 if grouped:
                     measured = observed
-            else:
-                complete = day < str(observed.date())
         yield metric, day, source, measured, complete, body
 
 
@@ -260,7 +258,79 @@ def snapshot_lines(lines, event_names):
         yield result.strip()
 
 
+def select_period(body, start, end=None):
+    choices = body.get('choices', [])
+    matches = [v for v in choices if v['start'] == start and (not end or v['end'] == end)]
+    if len(matches) != 1:
+        return None
+    selected = matches[0]
+    wake = selected['end'][:10]
+    naps = sum(v['seconds'] for v in choices if not overlap(v, selected) and v['end'][:10] == wake)
+    return dict(selected, nap_seconds=naps + body.get('nap_seconds', 0), confirmed=True)
+
+
+def merge_sleep(previous, old_segments, current, segments, *, legacy):
+    before = previous.get('choices', [previous])
+    after = current.get('choices', [current])
+    if 'end' not in before[0]:
+        return current, segments
+    # Unversioned text can extend a night, but a late fragment cannot shorten it.
+    if legacy and 'end' in previous and 'end' in current and overlap(previous, current):
+        if (
+            instant(current['end']) < instant(previous['end'])
+            or instant(current['start']) > instant(previous['start'])
+            or current['seconds'] < previous['seconds']
+        ):
+            return None
+    # Replaying a confirmed batch preserves the choice. A changed period needs a new decision.
+    if previous.get('confirmed'):
+        selected = select_period(current, previous['start'], previous['end']) if 'choices' in current else current
+        if selected and all(selected[k] == previous[k] for k in ('start', 'end')):
+            if len(after) > 1 and any(selected[k] != previous.get(k, 0) for k in ('seconds', 'nap_seconds')):
+                return current, segments
+            return dict(
+                selected, confirmed=True, nap_seconds=selected.get('nap_seconds', previous.get('nap_seconds', 0))
+            ), segments
+        keep = [{k: v for k, v in previous.items() if k not in ('confirmed', 'nap_seconds')}]
+    else:
+        keep = [r for r in before if not any(overlap(r, part) for part in after)]
+    if not keep:
+        return current, segments
+    periods = sorted(keep + after, key=lambda r: r['start'])
+    result = dict(choices=periods, incomplete='多段睡眠，请确认主睡眠')
+    # Competing revisions overlap. Never show a mixture of their stages as one night's detail.
+    if previous.get('confirmed') and any(overlap(previous, r) for r in after):
+        result['incomplete'] = '睡眠时段已有修订，请重新确认'
+        result['nap_seconds'] = previous.get('nap_seconds', 0) if len(after) == 1 else 0
+        return result, segments
+    detail = (old_segments or []) + (segments or [])
+    return result, sorted({tuple(r) for r in detail}) or None
+
+
+def overlap(p, q):
+    return instant(p['start']) < instant(q['end']) and instant(q['start']) < instant(p['end'])
+
+
 def structured_sleep(value, day, observed):
+    if isinstance(value, str):
+        # The Shortcut reads neighbouring dates to avoid cutting a night at midnight.
+        if '→' not in value or '|' in value:
+            raise ValueError('请传睡眠分期文本，不含原始心率样本')
+        info = text_sleep(value)
+        periods = [p for p in info.get('choices', [info]) if p.get('end', '')[:10] == str(day)]
+        if not periods:
+            if info.get('incomplete') and 'choices' not in info:
+                raise ValueError(info['incomplete'])
+            return {}
+        result = periods[0] if len(periods) == 1 else dict(choices=periods, incomplete=info['incomplete'])
+        segments = [
+            seg
+            for seg in info['segments']
+            if any(instant(seg[0]) < instant(p['end']) and instant(seg[1]) > instant(p['start']) for p in periods)
+        ]
+        if any(instant(seg[1]) > observed for seg in segments):
+            raise ValueError('睡眠时间不能晚于采集时间')
+        return dict(result, segments=segments)
     if not isinstance(value, dict) or not value.keys() <= {
         'stages',
         'samples',

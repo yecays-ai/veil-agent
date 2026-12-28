@@ -113,6 +113,14 @@ def _current_streak(db, settings, rule, today):
     return total
 
 
+def pairing_changed(db):
+    """A new phone keeps the agreement, never the authority to deliver an old draft."""
+    rule = m.get(db, 'care')
+    if rule and rule.get('pending'):
+        rule['pending']['ref'] = secrets.token_hex(10)
+        m.save(db, 'care', rule)
+
+
 def delete_sleep(db, day):
     m.save(db, 'trend', None)
     if not day:
@@ -168,6 +176,9 @@ def evaluate(db, now):
             rule.pop('pending', None)
     if pending:
         prior = rule.get('pending', {})
+        # A scheduled re-read with identical facts must not invalidate a queued message.
+        for row in rows.values():
+            row.pop('observed_at', None)
         version = stable_hash([pending['reason'], pending['day'], rows])
         ref = prior.get('ref') if prior.get('version') in (None, version) else None
         rule['pending'] = pending = {**pending, 'version': version, 'ref': ref or secrets.token_hex(10)}

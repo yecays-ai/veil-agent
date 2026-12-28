@@ -383,7 +383,9 @@ class MetricsGatewayTests(unittest.TestCase):
 
     def test_partial_source_never_displaces_a_complete_day(self):
         self.admin('metrics_settings', enabled=['steps'])
-        self.report(event='快照 步数 步数日期：2026年11月29日 23:59；步数： 100')
+        self.report(
+            event='快照 步数 日结来源：band1；采集时间：2026年11月30日 10:00；步数日期：2026年11月29日 00:00；步数： 100'
+        )
         candidate = dict(
             metric='steps',
             day='2026-11-29',
@@ -396,7 +398,7 @@ class MetricsGatewayTests(unittest.TestCase):
         self.report(metrics=[candidate])
         result = self.admin('metrics_query', topic='steps')
         self.assertEqual(result['current']['total'], 100)
-        self.assertCountEqual(result['rows'][0]['available_sources'], ['legacy', 'phone'])
+        self.assertCountEqual(result['rows'][0]['available_sources'], ['band1', 'phone'])
         text = query_history(self.root, dict(view='summary', topic='步数'))[0]
         self.assertEqual(json.loads(text.splitlines()[2])['current']['total'], 100)
         self.report(
@@ -410,10 +412,26 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertEqual(self.admin('metrics_query', topic='steps')['current']['total'], 80)
         older = '2026-11-28'
         self.report(metrics=[dict(candidate, day=older)])
-        self.report(event='快照 步数 步数日期：2026年11月28日 23:59；步数： 150')
+        self.report(
+            event='快照 步数 日结来源：band1；采集时间：2026年11月30日 10:00；步数日期：2026年11月28日 00:00；步数： 150'
+        )
         self.assertEqual(
             self.admin('metrics_query', topic='steps', date_from=older, date_to=older)['current']['total'], 150
         )
+
+    def test_old_sleep_replay_cannot_shorten_a_correction_or_rearm_care(self):
+        self.admin('metrics_settings', enabled=['sleep'], care=True)
+        self.admin('care', op='create', goal_minutes=450, nights=1, time='00:00')
+        old = '快照 睡眠\n2026年11月29日 23:00→2026年11月30日 06:00 Core'
+        for text, seconds, due in (
+            (old, 25200, True),
+            (old.replace('06:00', '07:00'), 28800, False),
+            (old, 28800, False),
+        ):
+            self.now += timedelta(minutes=1)
+            self.report(event=text)
+            self.assertEqual(self.admin('metrics_query', topic='sleep')['current']['mean_seconds'], seconds)
+            self.assertEqual('pending' in self.admin('metrics_info')['rule'], due)
 
     def test_split_sleep_is_one_decision_and_later_revision_is_visible(self):
         self.admin('metrics_settings', enabled=['sleep'])
@@ -455,15 +473,21 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertEqual(self.admin('metrics_query', topic='sleep')['current']['mean_awakenings'], 1)
 
     def test_replay_after_confirming_an_earlier_wake_day_and_deleting_it(self):
-        self.admin('metrics_settings', enabled=['sleep'])
+        self.admin('metrics_settings', enabled=['sleep', 'heart'])
 
         def at(day, hour):
             return self.now.replace(day=day, hour=hour).isoformat()
 
         stages = [dict(start=at(d, a), end=at(d, b), stage='Core') for d, a, b in [(29, 20, 22), (30, 6, 7)]]
-        row = night(self.now, 0, value=dict(stages=stages))
+        samples = [dict(at=at(29, 21), bpm=71), dict(at=at(30, 6), bpm=87)]
+        row = night(self.now, 0, value=dict(stages=stages, samples=samples))
         self.report(metrics=[row])
+        self.admin('metrics_delete', metric='heart', day='2026-11-29')
+        choices = self.admin('metrics_query', topic='sleep')['rows'][0]['choices']
+        self.assertNotIn('sleep_hr', choices[0])
+        self.assertEqual(choices[1]['sleep_hr']['min'], 87)
         self.admin('metrics_main', day=row['day'], observed_at=row['observed_at'], start=at(29, 20), end=at(29, 22))
+        self.assertNotIn('sleep_hr', query_history(self.root, dict(topic='睡眠', day='yesterday'))[0])
         self.assertEqual(self.report(metrics=[row])['items'][0]['status'], 'duplicate')
         self.assertEqual(len(self.admin('metrics_query', topic='sleep')['rows']), 1)
         self.admin('metrics_delete', metric='sleep', day='2026-11-29')
@@ -572,6 +596,63 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertIn('52–121 次/分', detail)
         self.assertNotIn('817', detail)
 
+    def test_daily_shortcut_resumes_all_metrics_after_ten_offline_days(self):
+        self.admin('metrics_settings', enabled=['sleep', 'heart', 'steps'], care=True)
+        self.admin('care', op='create', nights=3, goal_minutes=420, time='09:00')
+        self.now += timedelta(days=10)
+        request = dict(metric='daily', source='huawei')
+
+        def jobs():
+            return self.report(sync=request)['jobs']
+
+        def fill(job):
+            row = job['row']
+            d = datetime.fromisoformat(row['day'])
+            self.assertLessEqual(datetime.fromisoformat(job['end']), self.now)
+            self.assertNotIn('value', row)
+            if row['metric'] == 'sleep':
+                spans = [
+                    f'{t - timedelta(days=1):%Y年%m月%d日} 23:00→{t:%Y年%m月%d日} 05:00 Core'
+                    for t in (d - timedelta(days=1), d, d + timedelta(days=1))
+                    if t.date() <= self.now.date()
+                ]
+                value = '\n'.join(spans)
+            else:
+                value = 2345 if row['metric'] == 'steps' else dict(min=58, max=112)
+            return dict(row, value=value)
+
+        first = jobs()
+        self.assertEqual(len(first), 31)
+        only_yesterday = '2026年12月9日 02:30→2026年12月9日 08:00 Deep'
+        self.assertEqual(
+            self.report(metrics=dict(first[0]['row'], value=only_yesterday))['items'][0]['status'], 'missing'
+        )
+        self.assertIsNone(self.admin('metrics_query', topic='sleep')['sync']['accepted_at'])
+        for job in first[:14]:
+            self.report(metrics=fill(job))
+        self.report(400, metrics=dict(first[14]['row'], value=-1))
+        self.now += timedelta(hours=1)
+        retry = jobs()
+        self.assertLess(len(retry), len(first))
+        self.assertIn(first[14]['row']['day'], [j['row']['day'] for j in retry])
+        for job in retry:
+            self.report(metrics=fill(job))
+        self.assertEqual(len(jobs()), 9)
+        for topic, count in [('sleep', 11), ('heart', 10), ('steps', 10)]:
+            page = self.admin('metrics_query', topic=topic, period='30d')['current']
+            chat = query_history(self.root, dict(view='summary', topic=topic, period='30d'))[0]
+            self.assertEqual(page, json.loads(chat.splitlines()[2])['current'])
+            self.assertEqual(page['valid'], count)
+        ref = self.admin('metrics_info')['rule']['pending']['ref']
+        self.now += timedelta(minutes=20)
+        for job in jobs():
+            self.report(metrics=fill(job))
+        self.assertEqual(ref, self.admin('metrics_info')['rule']['pending']['ref'])
+        self.admin('metrics_delete', metric='sleep', day=str(self.now.date()))
+        self.assertNotIn(str(self.now.date()), [j['row']['day'] for j in jobs()])
+        self.admin('metrics_settings', paused=True)
+        self.report(400, sync=request)
+
     def test_failed_delete_keeps_both_views_consistent(self):
         from veil.phone_activity import maintain
 
@@ -617,7 +698,9 @@ class MetricsGatewayTests(unittest.TestCase):
         self.report(event='快照 步数 步数日期：2026年11月29日 23:45；步数： 2100')
         self.now += timedelta(minutes=10)
         self.report(event='快照 步数 步数日期：2026年11月29日 16:00；步数： 200')
-        self.assertEqual(self.admin('metrics_query', topic='steps')['current']['total'], 2100)
+        step = self.admin('metrics_query', topic='steps')
+        self.assertEqual(step['rows'][0]['count'], 2100)
+        self.assertEqual(step['current']['valid'], 0)
         self.report(event='快照 睡眠\n2026年11月29日 23:00→2026年11月30日 06:00 Core')
         with patch.object(phone_health, 'legacy_sleep', wraps=phone_health.legacy_sleep) as reads:
             self.report(event='快照 位置天气 示例天气')
@@ -748,6 +831,29 @@ class CareFlowTests(unittest.TestCase):
         self.hub._flush_autonomy_messages()
         self.assertNotIn('Four hours', str(self.chat.store.read(self.chat.path)))
         self.assertNotEqual(life_care.info(self.root, self.now)['rule']['pending']['ref'], refs[0])
+
+    def test_repair_invalidates_queued_draft_but_keeps_agreement(self):
+        from veil.chat.delivery import send_message
+        from veil.life import life_care
+        from veil.phone_activity import activity
+
+        life_care.manage(self.root, dict(action='create', goal_minutes=420, nights=1, time='00:00'), self.now)
+        self.upload([night(self.now, 240)])
+        ref = life_care.info(self.root, self.now)['rule']['pending']['ref']
+        self.hub.input_coordinator.set_composing(True)
+
+        def queue(*args, **kwargs):
+            self.chat.turn.autonomy = True
+            self.assertEqual(send_message(self.chat, dict(text='old draft', care_ref=ref), 'req', 'call')[1], '已暂缓')
+            return 'Queued'
+
+        self.chat.send = queue
+        self.controller.run()
+        activity(self.root, 'pair', device='fixture')
+        self.hub.input_coordinator.set_composing(False)
+        self.hub._flush_autonomy_messages()
+        self.assertNotIn('old draft', str(self.chat.store.read(self.chat.path)))
+        self.assertNotEqual(life_care.info(self.root, self.now)['rule']['pending']['ref'], ref)
 
     def test_owner_agreement_due_wake_receipt_and_no_duplicate(self):
         import re

@@ -12,7 +12,9 @@ from statistics import mean
 from veil.life.phone_health import (
     DATE,
     instant,
+    merge_sleep,
     number,
+    select_period,
     snapshot_measurements,
     structured_sleep,
 )
@@ -123,7 +125,7 @@ def normalize(row, now):
         body = structured_sleep(value, day, observed)
         if not complete and body.pop('choices', None):
             body['incomplete'] = '睡眠尚未结算'
-        complete = complete and 'incomplete' not in body
+        complete = complete and 'incomplete' not in body and bool(body)
     elif kind == 'steps':
         if type(value) is not int or value < 0 or value > 10000000:
             raise ValueError('步数需要非负整数')
@@ -189,7 +191,16 @@ def upsert(db, settings, kind, day, source, observed, complete, body, now):
         if version < previous['version']:
             return receipt('older', previous['complete'])
         if kind == 'sleep' and previous['body'] and body and (complete or 'choices' in body):
-            body, segments = _merge_sleep(previous, body, segments)
+            merged = merge_sleep(
+                json.loads(previous['body']),
+                json.loads(previous['segments'] or 'null'),
+                body,
+                segments,
+                legacy=source == 'legacy',
+            )
+            if merged is None:
+                return receipt('older', True)
+            body, segments = merged
             complete = 'end' in body
         if body is not None and previous['complete'] and not complete and 'choices' not in body:
             return receipt('partial', True)
@@ -208,41 +219,6 @@ def upsert(db, settings, kind, day, source, observed, complete, body, now):
         (*key, version, observed.isoformat(), now, complete, content, detail),
     )
     return receipt('updated' if previous else 'added', complete and body)
-
-
-def _merge_sleep(old, current, segments):
-    previous = json.loads(old['body'])
-    before = previous.get('choices', [previous])
-    after = current.get('choices', [current])
-    if 'end' not in before[0]:
-        return current, segments
-    # Replaying a confirmed batch preserves the choice. A changed period needs a new decision.
-    if previous.get('confirmed'):
-        selected = _select_period(current, previous['start'], previous['end']) if 'choices' in current else current
-        if selected and all(selected[k] == previous[k] for k in ('start', 'end')):
-            if len(after) > 1 and any(selected[k] != previous.get(k, 0) for k in ('seconds', 'nap_seconds')):
-                return current, segments
-            return dict(
-                selected, confirmed=True, nap_seconds=selected.get('nap_seconds', previous.get('nap_seconds', 0))
-            ), segments
-        keep = [{k: v for k, v in previous.items() if k not in ('confirmed', 'nap_seconds')}]
-    else:
-        keep = [r for r in before if not any(overlap(r, part) for part in after)]
-    if not keep:
-        return current, segments
-    periods = sorted(keep + after, key=lambda r: r['start'])
-    result = dict(choices=periods, incomplete='多段睡眠，请确认主睡眠')
-    # Competing revisions overlap. Never show a mixture of their stages as one night's detail.
-    if previous.get('confirmed') and any(overlap(previous, r) for r in after):
-        result['incomplete'] = '睡眠时段已有修订，请重新确认'
-        result['nap_seconds'] = previous.get('nap_seconds', 0) if len(after) == 1 else 0
-        return result, segments
-    detail = json.loads(old['segments'] or '[]') + (segments or [])
-    return result, sorted({tuple(r) for r in detail}) or None
-
-
-def overlap(p, q):
-    return instant(p['start']) < instant(q['end']) and instant(q['start']) < instant(p['end'])
 
 
 def import_snapshots(db, events, now, *, incoming=False):
@@ -310,6 +286,8 @@ def recent_snapshots(directory, today):
 
 
 def ingest(db, rows, now):
+    if isinstance(rows, dict):
+        rows = [rows]
     if not isinstance(rows, list) or not 1 <= len(rows) <= 128:
         raise ValueError('需要 1–128 项指标')
     settings = prefs(db)
@@ -319,46 +297,75 @@ def ingest(db, rows, now):
             kind, day, source, observed, complete, body = normalize(item, now)
             if settings['paused'] or kind not in settings['enabled']:
                 raise ValueError('请在足迹中开启该指标的长期保存')
-            result.append(upsert(db, settings, kind, day, source, observed, complete, body, now))
+            if kind == 'sleep' and isinstance(item.get('value'), str) and not body:
+                result.append(dict(metric=kind, day=day, status='missing', complete=False))
+            else:
+                result.append(upsert(db, settings, kind, day, source, observed, complete, body, now))
         except (ValueError, OverflowError) as exc:
             raise ValueError(f'第 {i + 1} 项 {exc}') from exc
     return result
 
 
-def sync_plan(root, request, today):
-    """The phone only needs missing dates, never the contents of prior uploads."""
+def _dates(db, settings, kind, source, today, request):
+    automatic = not request.keys() & {'date_from', 'date_to'}
+    end = today - DAY if automatic and kind != 'sleep' else day_of(request.get('date_to', str(today)))
+    if automatic:
+        first = settings.get('since', {}).get(kind, str(today - 29 * DAY))
+        start = day_of(min([first, *settings.get('restored', {}).get(kind, [])]))
+    else:
+        start = day_of(request.get('date_from', str(end - 29 * DAY)))
+        if start > end or end > today or (end - start).days > 365:
+            raise ValueError('请分年补录')
+    skip = {r[0] for r in db.execute('SELECT day FROM excluded WHERE metric=?', (kind,))}
+    # Always refresh the last three days for late data. Older gaps stay eligible until settled.
+    skip.update(
+        r[0]
+        for r in db.execute(
+            'SELECT day FROM daily WHERE metric=? AND source=? AND day>=? AND day<? AND (complete OR body IS NULL)',
+            (kind, source, str(start), str(end - 2 * DAY)),
+        )
+    )
+    dates = (str(start + i * DAY) for i in range((end - start).days + 1))
+    return [d for d in dates if d not in skip and allowed_date(settings, kind, d)]
+
+
+def sync_plan(root, request, now):
+    """One Shortcut can fill these per-day templates without reading any previous values."""
     if not isinstance(request, dict) or not isinstance(request.get('source'), str):
         raise ValueError('需要同步来源')
     kind, source = request.get('metric'), request['source']
+    if not re.fullmatch('[A-Za-z0-9_.-]{1,48}', source) or source == 'legacy':
+        raise ValueError('请提供已核对的来源')
     with database(root) as db:
-        s = prefs(db)
-        if s['paused'] or kind not in s['enabled'] or kind == 'usage':
+        settings = prefs(db)
+        enabled = set(settings['enabled']) - {'usage'}
+        if settings['paused'] or not enabled or not isinstance(kind, str) or kind != 'daily' and kind not in enabled:
             raise ValueError('未开启该指标')
-        automatic = not request.keys() & {'date_from', 'date_to'}
-        end = today - DAY if automatic and kind != 'sleep' else day_of(request.get('date_to', str(today)))
-        first = s.get('since', {}).get(kind, str(today - 29 * DAY))
-        start = day_of(
-            min([first, *s.get('restored', {}).get(kind, [])])
-            if automatic
-            else request.get('date_from', str(end - 29 * DAY))
-        )
-        if end > today or (not automatic and (start > end or (end - start).days > 365)):
-            raise ValueError('请分年补录')
-        done = {
-            r[0]
-            for r in db.execute(
-                'SELECT day FROM daily WHERE metric=? AND source=? AND day BETWEEN ? AND ? AND (complete OR body IS NULL)',
-                (kind, source, str(start), str(end)),
-            )
-        }
-        blocked = {r[0] for r in db.execute('SELECT day FROM excluded WHERE metric=?', (kind,))}
-        days = (str(start + i * DAY) for i in range((end - start).days + 1))
-        dates = [
-            d
-            for d in days
-            if d not in blocked and allowed_date(s, kind, d) and (d not in done or d >= str(end - 2 * DAY))
-        ]
-        return {'dates': dates}
+        if kind != 'daily':
+            return {'dates': _dates(db, settings, kind, source, now.date(), request)}
+        jobs = []
+        for metric in sorted(enabled):
+            for day in _dates(db, settings, metric, source, now.date(), request):
+                if metric != 'sleep' and day >= str(now.date()):
+                    continue
+                midnight = datetime.combine(day_of(day), datetime.min.time())
+                margin = DAY if metric == 'sleep' else timedelta()
+                row = dict(
+                    metric=metric,
+                    day=day,
+                    source=source,
+                    unit=UNITS[metric],
+                    observed_at=now.isoformat(),
+                    complete=True,
+                )
+                jobs.append(
+                    dict(
+                        start=(midnight - margin).astimezone().isoformat(),
+                        end=min(now, (midnight + DAY + margin).astimezone() - timedelta(seconds=1)).isoformat(),
+                        row=row,
+                    )
+                )
+        return {'jobs': sorted(jobs, key=lambda j: j['row']['day'], reverse=True)}
 
 
 def records(db, kind, start, end, settings):
@@ -644,17 +651,6 @@ def summary(root, args, today, *, mobile=False):
         return out
 
 
-def _select_period(body, start, end=None):
-    choices = body.get('choices', [])
-    matches = [v for v in choices if v['start'] == start and (not end or v['end'] == end)]
-    if len(matches) != 1:
-        return None
-    selected = matches[0]
-    wake = selected['end'][:10]
-    naps = sum(v['seconds'] for v in choices if not overlap(v, selected) and v['end'][:10] == wake)
-    return dict(selected, nap_seconds=naps + body.get('nap_seconds', 0), confirmed=True)
-
-
 def confirm_sleep(root, body, today):
     """The phone selects from the exact candidates it saw, never a supplied duration."""
     day = str(day_of(body.get('day')))
@@ -666,7 +662,7 @@ def confirm_sleep(root, body, today):
         source = row['sources'][0]
         if body.get('source', source) != source or ('source' not in body and 'available_sources' in row):
             raise ValueError('睡眠来源已变化，请刷新后确认')
-        selected = _select_period(row, body.get('start'), body.get('end'))
+        selected = select_period(row, body.get('start'), body.get('end'))
         if not selected:
             raise ValueError('请选择已上报的睡眠时段')
         wake = selected['end'][:10]
@@ -677,6 +673,8 @@ def confirm_sleep(root, body, today):
             and db.execute("SELECT 1 FROM daily WHERE metric='sleep' AND day=?", (wake,)).fetchone()
         ):
             raise ValueError('醒来日已有记录或已排除，请先核对')
+        if excluded(db, settings, 'heart', wake):
+            selected.pop('sleep_hr', None)
         if wake != day:
             selected['batch_day'] = day
         db.execute(
@@ -792,13 +790,14 @@ def configure(db, body, today):
             )
         if kind == 'heart' and action == 'metrics_delete':
             for row in db.execute(
-                """SELECT rowid,body FROM daily WHERE metric='sleep'
-                                   AND (? IS NULL OR day=?) AND body LIKE '%"sleep_hr"%'""",
-                (day, day),
+                """SELECT rowid,body FROM daily WHERE metric='sleep' AND body LIKE '%"sleep_hr"%'
+                   AND (? IS NULL OR day=? OR body LIKE ?)""",
+                (day, day, f'%{day}T%'),
             ):
                 sleep = json.loads(row['body'])
                 for option in sleep.get('choices', [sleep]):
-                    option.pop('sleep_hr', None)
+                    if not day or option.get('end', '')[:10] == day:
+                        option.pop('sleep_hr', None)
                 db.execute(
                     'UPDATE daily SET body=? WHERE rowid=?',
                     (json.dumps(sleep, ensure_ascii=False, sort_keys=True), row['rowid']),
