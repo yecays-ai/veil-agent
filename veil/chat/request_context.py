@@ -222,7 +222,7 @@ def first_exchange_end(messages, start, stop, role='user'):
 
 
 def fit_messages(messages, history_start, history_count, over_limit, *, cfg, ratio, image_tokens,
-                 history_allowance=None, auxiliary_allowance=None, search_evidence=None, auxiliary=None, recalled=None, keep_hearts=False):
+                 history_allowance=None, auxiliary_allowance=None, search_evidence=None, auxiliary=None, keep_hearts=False):
     def trim_history(exceeds):
         history = messages[history_start:history_start + history_count]
         for message in history:
@@ -257,23 +257,12 @@ def fit_messages(messages, history_start, history_count, over_limit, *, cfg, rat
     if auxiliary_allowance is not None:
         while auxiliary and estimate_message_tokens(auxiliary, ratio, image_tokens) > auxiliary_allowance:
             auxiliary.pop()
-    while over_limit() and (auxiliary or history_count or recalled):
+    while (auxiliary or history_count) and over_limit():
         if auxiliary:
             auxiliary.pop()
-        elif history_count:
-            history_count -= trim_history(lambda _: over_limit())
         else:
-            recalled.pop()
+            history_count -= trim_history(lambda _: over_limit())
     return history_count
-
-
-def fit_initial_context(
-    history, recalled, auxiliary, search_evidence, history_allowance,
-    auxiliary_allowance, ratio, image_tokens, over_limit, cfg,
-):
-    fit_messages(history, 0, len(history), over_limit, cfg=cfg, history_allowance=history_allowance,
-                 auxiliary_allowance=auxiliary_allowance, ratio=ratio, image_tokens=image_tokens,
-                 search_evidence=search_evidence, auxiliary=auxiliary, recalled=recalled)
 
 
 def message_field(message, name):
@@ -472,11 +461,21 @@ class TurnContext:
                 calibration=self.calibration, read_tools=self.read_tools)
             budget = getattr(self.memory, 'last_memory_budget', {}) or {}
             history_allowance, auxiliary_allowance = budget.get('history_allowance'), budget.get('auxiliary_allowance')
-        before_trim = len(self.recalled_memories)
-        fit_initial_context(self.history, self.recalled_memories, self.auxiliary_context, search_evidence, history_allowance, auxiliary_allowance,
-                            self.calibration, self.image_tokens, lambda: self.bound() > self.limit, self.cfg)
+        fit_messages(self.history, 0, history_count, lambda: self.bound() > self.limit,
+                     cfg=self.cfg, ratio=self.calibration, image_tokens=self.image_tokens,
+                     history_allowance=history_allowance, auxiliary_allowance=auxiliary_allowance,
+                     auxiliary=self.auxiliary_context, search_evidence=search_evidence)
+        trimmed = bool(self.recalled_memories) and self.bound() > self.limit
+        if trimmed:
+            # Reuse the selected snapshot, without another search or judge request.
+            self.recalled_memories = []
+            if self.defer_recall:
+                self.memory_space = max(0, self.limit - self.bound())
+                self.recalled_memories = self.memory.finish_recall(
+                    space=self.memory_space, calibration=self.calibration, read_tools=self.read_tools)
+                self.memory.last_recall_debug['final_trim'] = 'final_trim'
         if self.defer_recall:
-            self.labels.update(self.memory.retain_recall(self.recalled_memories))
+            self.labels.update(self.memory.recall_labels)
             self.dedup_experience(self.runtime_required)
         else:
             self.labels.update({id(m): 'memory.recalled' for m in self.recalled_memories})
@@ -490,7 +489,7 @@ class TurnContext:
             raise TooLong(f'当前输入及必要上下文太长，超过模型上限（上限 {self.limit} tokens，必要估算≈{total_est} tokens）：'
                           + usage + '。已裁剪全部历史与记忆，仍无法容纳；请更换更大输入上限的模型或减少启用的工具。')
         kept, self.trim_note = sum(m['role'] == 'user' for m in self.history), None
-        if (len(self.history) < history_count or len(self.recalled_memories) < before_trim) and not trim_noted:
+        if (len(self.history) < history_count or trimmed) and not trim_noted:
             usage = fmt_usage([('人设/系统', self.head), ('记忆', self.recalled_memories), ('运行上下文', [*self.auxiliary_context, *self.runtime_required]),
                                ('历史', self.history), ('当前消息', [self.user])], 3)
             self.trim_note = f'（长度估算：本轮只带最近 {kept} 轮原文；分项 tokens：{usage}；上限 {self.limit}。完整聊天仍保存在本机。）'
@@ -553,8 +552,8 @@ class TurnContext:
         def over_limit(items):
             return estimate_request_tokens(items, calibration=self.calibration, image_tokens=self.image_tokens) > self.limit
 
-        fit_initial_context(history, [], aux, {}, None, None, self.calibration, self.image_tokens,
-                            lambda: over_limit(current()), self.cfg)
+        fit_messages(history, 0, len(history), lambda: over_limit(current()), cfg=self.cfg,
+                     ratio=self.calibration, image_tokens=self.image_tokens, auxiliary=aux)
         messages[:] = current()
         self._fit_private_context(messages, lambda: over_limit(messages))
         self.history, self.auxiliary_context = history, aux

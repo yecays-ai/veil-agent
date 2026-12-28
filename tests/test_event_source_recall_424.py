@@ -80,6 +80,19 @@ class EventSourceRecallTests(RecallMemoryFixture, unittest.TestCase):
                     self.assertEqual(sent.count('The account was restored.'), 1)
                     self.assertIn('Related reviewed event [V1]', sent)
 
+    def test_unbroken_source_and_story_both_keep_their_middle_match(self):
+        rows = {'frag': {'content': '前' * 1100 + ' banned ' + '后' * 1100, 'vector': [1, 0]},
+                'V1': {'content': 'Old account.', 'vector': [0, 1]}}
+        story = '前' * 1200 + ' restored ' + '后' * 1200
+        memory = self.memory(rows, [self.event('V1', 'frag', story=story)])
+        with patch.object(memory, 'search_candidates', return_value=[{'id': 'frag'}]):
+            memory.context('banned restored', include_opening=False, defer=True)
+        for space in (3000, 180):
+            sent = str(memory.finish_recall(space=space))
+            self.assertIn('banned', sent)
+            self.assertIn('restored', sent)
+            self.assertIn('Related reviewed event [V1]', sent)
+
     def test_outage_counts_distinct_hits_before_limiting_the_pool(self):
         from test_recall_judge import FakeJudgeModel
         rows = {'A': {'content': 'First firing. Special kiln.'}, 'frag': {'content': 'Special kiln.'},

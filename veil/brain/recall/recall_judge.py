@@ -80,11 +80,11 @@ def card_text(row):
     opening = '…opening: ' + plain[:90] if plain else ''
     closing = ('…ending: ' + tail)[:130] if len(tail) > 24 and tail not in plain[:150] else ''
     shown = (opening + closing).lower()
-    term = next((t for t in row.get('matches', ()) if t not in shown), None)
-    if term:
-        pos = plain.lower().find(term)
-        if pos >= 0:
+    lower = plain.lower()
+    for term in row.get('matches', ()):
+        if term not in shown and (pos := lower.find(term)) >= 0:
             closing = '…match: ' + plain[max(0, pos - 50):pos + 70]
+            break
     parts = (title[:60], opening, closing, ' '.join(t for t in tags if isinstance(t, str))[:30])
     return ' | '.join(p for p in parts if p)[:CARD_CHARS]
 

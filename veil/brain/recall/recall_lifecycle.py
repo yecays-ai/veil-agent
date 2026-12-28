@@ -282,8 +282,7 @@ class RecallLifecycle:
             # Keep body intact for revision checks even when the revised story supersedes it.
             story = row.get('story') if row.get('primary') else None
             row['display'] = story or row['body'] or ''
-            plain = row['display'].lower()
-            row['matches'] = [term for term in terms if term in plain]
+            row['matches'] = terms
         return cards
 
     def _select_cards(self, reader, query, recent, candidates, opening, config, wake):
@@ -390,7 +389,7 @@ class RecallLifecycle:
             receipt.pop('attempt', None)
         debug.update(
             request_id=request_id, injected=[it['id'] for it in recall_items], opening=[it['id'] for it in opening_items],
-            dropped=list(debug.get('dropped') or []) + dropped,
+            dropped=[it for it in debug['dropped'] if it['reason'] != 'budget'] + dropped,
             budget_dropped=[it['id'] for it in dropped if it.get('reason') == 'budget'],
             items=[{'id': it['id'], 'source': it.get('source'), 'tokens': it.get('tokens'), 'complete': it.get('complete'),
                     'paragraphs': it.get('paragraphs'), 'not_shown': bool(it.get('not_shown')), 'read_id': it['id'],
@@ -491,19 +490,10 @@ class RecallLifecycle:
         except Exception as exc:
             self.retrieval_failure('rotation_state', exc)
 
-    def retain_recall(self, messages):
-        debug = self.last_recall_debug
-        kept = {}
-        for name, (msg, removed) in list(self._shown.items()):
-            if any(msg is m for m in messages):
-                kept[id(msg)] = 'memory.opening' if name == 'opening' else 'memory.recalled'
-                continue
-            del self._shown[name]
-            debug['budget_dropped'].extend(it['id'] for it in removed if it['id'] not in debug['budget_dropped'])
-            debug['final_trim'] = 'final_trim'
-            for field in ('opening', 'injected', 'relevant_recall'):
-                debug[field] = [key for key in debug[field] if key not in debug['budget_dropped']]
-        return kept
+    @property
+    def recall_labels(self):
+        return {id(msg): 'memory.opening' if name == 'opening' else 'memory.recalled'
+                for name, (msg, _) in self._shown.items()}
 
     def mark_surfaced(self, revisions):
         """Keep the revision at delivery, even for an excerpt."""

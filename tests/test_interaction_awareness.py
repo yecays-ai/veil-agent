@@ -541,10 +541,10 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertIn('chat:a1 (position 1): Reactions: Lan: ❤️', note['content'])
         self.assertIn('<untrusted_interaction_states>', note['content'])
         self.assertNotIn('Hello there', note['content'])
-        from veil.chat.request_context import fit_initial_context
+        from veil.chat.request_context import fit_messages
         history, auxiliary = [{'role': 'assistant', 'content': 'Hello there'}], [note]
-        fit_initial_context(history, [], auxiliary, {}, 0, None, 1, 1024,
-                            lambda: False, lambda _: False)
+        fit_messages(history, 0, len(history), lambda: False, cfg=lambda _: False, ratio=1,
+                     image_tokens=1024, history_allowance=0, auxiliary=auxiliary)
         self.assertEqual(([], []), (history, auxiliary))
 
         # Mobile gateway validates react & voice_state cleanly.

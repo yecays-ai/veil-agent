@@ -104,9 +104,11 @@ def bookends(text, fits):
     sentences = list(sentence_parts(paragraphs[-1]))
     if len(paragraphs) == 1:
         sentences = sentences[1:]
-    if not sentences:
-        return start if fits(start) else ''
-    prefix = start + separator if fits(start + separator + sentences[-1]) else ''
+    if not sentences or not fits(start + separator + sentences[-1]):
+        if fits(start):
+            return start
+        start = ''
+    prefix = start + separator if start else ''
     tail = ''
     end = len(paragraphs[-1])
     for sentence in reversed(sentences):
@@ -115,9 +117,7 @@ def bookends(text, fits):
         if not fits(prefix + candidate):
             break
         tail = candidate
-    if tail:
-        return prefix + tail
-    return start if fits(start) else ''
+    return prefix + tail if tail else ''
 
 
 class Cooldown:

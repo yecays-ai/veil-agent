@@ -178,7 +178,7 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
 
     def test_recent_print_original_is_private_and_rolls_with_chat(self):
         import base64
-        from veil.chat.request_context import first_exchange_end, fit_initial_context, project_recent_print
+        from veil.chat.request_context import first_exchange_end, fit_messages, project_recent_print
         from veil.core.facts import wrap_untrusted_tool_data
 
         proof = 'a' * 32
@@ -224,10 +224,11 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
         next_chat.mcp_services = Mock(config=config)
         next_chat.mcp_services.schemas.return_value = []
         next_chat.attachment_reader = reader
-        def without_optional(history, recalled, auxiliary, search_evidence, history_share, auxiliary_share, *rest):
-            return fit_initial_context(history, recalled, auxiliary, search_evidence, history_share, 0, *rest)
+        def without_optional(*args, **kwargs):
+            kwargs['auxiliary_allowance'] = 0
+            return fit_messages(*args, **kwargs)
 
-        with patch('veil.chat.request_context.fit_initial_context', side_effect=without_optional):
+        with patch('veil.chat.request_context.fit_messages', side_effect=without_optional):
             next_chat.send('What did you just print?')
         self.assertIn(original, str(model.call_args.args[0]))
         reader.assert_called_once_with(str(Path('lab') / 'prints' / (proof + '.txt')))

@@ -406,7 +406,7 @@ class ChatTests(unittest.TestCase):
         self.assertNotIn('Still private', str(self.chat.history_events))
 
     def test_unresolved_heart_survives_optional_context_trimming(self):
-        from veil.chat.request_context import fit_initial_context
+        from veil.chat.request_context import fit_messages
 
         feeling = 'I am still hurt about the disagreement; we have not talked it through.'
         self.model.side_effect = [
@@ -417,11 +417,12 @@ class ChatTests(unittest.TestCase):
         ]
         self.assertEqual(self.chat.send('I am upset about what happened.'), 'I heard you.')
 
-        def no_optional_context(*args):
+        def no_optional_context(*args, **kwargs):
             # Exercise the real fitter under the same budget pressure as a recalled request.
-            return fit_initial_context(*args[:5], 0, *args[6:])
+            kwargs['auxiliary_allowance'] = 0
+            return fit_messages(*args, **kwargs)
 
-        with patch('veil.chat.request_context.fit_initial_context', side_effect=no_optional_context):
+        with patch('veil.chat.request_context.fit_messages', side_effect=no_optional_context):
             self.assertEqual(self.chat.send('Where is the package?'), 'The package is by the door.')
             self.assertIn(feeling, str(self.model.call_args))
             self.assertEqual(self.chat.send('Can we clear the air now?'), 'We can talk about it.')

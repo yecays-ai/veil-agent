@@ -20,7 +20,7 @@ from veil.brain.memory_native import NativeMemoryTools
 from veil.brain.event_memory import EventMemory
 from veil.brain.memory_agent import Memory
 from veil.brain.storage.brain_authority import Sidecar
-from veil.brain.recall.recall_budget import (assemble, partial_text, protected_recent_tokens, split,
+from veil.brain.recall.recall_budget import (assemble, bookends, protected_recent_tokens, split,
                            tokens_for)
 from veil.brain.recall.recall_judge import DEFAULTS as JUDGE_DEFAULTS
 from test_recall_judge import FakeEmbedder, FakeJudgeModel
@@ -87,12 +87,27 @@ class MemoryLevelFixture(RecallMemoryFixture):
 
 
 class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
+    def test_unbroken_middle_match_survives_both_budgets(self):
+        memory = self.memory({'long': {'content': '前' * 1100 + ' 她选了振袖 ' + '后' * 1100}})
+        memory.context('振袖', include_opening=False, defer=True)
+        for space in (3000, 180):
+            sent = memory.finish_recall(space=space, request_id='long')
+            text = message_text(sent)
+            self.assertIn('她选了振袖', text)
+            self.assertIn('read_memory', text)
+            self.assertEqual(2, text.count('[…]'))
+            self.assertLessEqual(estimate_message_tokens(sent, 0.4), space)
+            self.assertFalse(memory.last_recall_debug['items'][0]['complete'])
+        memory.stage_recall_attempt(sent, 'long')
+        memory.receive_recall('long')
+        self.assertIn('long', memory.surfaced_versions)
+
     def test_pointer_without_body_does_not_count_as_read(self):
         memory = self.memory({'long': {'content': 'observatory ' * 200}})
         memory.context('observatory', include_opening=False, defer=True)
+        memory._blocks[0]['limit'] = 1
         sent = memory.finish_recall(space=3000, request_id='pointer')
         self.assertIn('read_memory', message_text(sent))
-        self.assertNotIn('observatory ' * 10, message_text(sent))
         memory.stage_recall_attempt(sent, 'pointer')
         memory.receive_recall('pointer')
         self.assertNotIn('long', memory.surfaced_versions)
@@ -501,23 +516,22 @@ class BoundaryTests(unittest.TestCase):
     def test_partial_sentence_keeps_closing_quotes(self):
         for sentence in ('“我会回来。”', '「我会回来。」', '“I will return.”', '（我会回来。）', 'First sentence.】'):
             text = sentence + ' ' + '后续还有很多内容。' * 20
-            body, _ = partial_text(text, lambda t: tokens_for(t, 0.4) <= tokens_for(sentence, 0.4))
+            body = bookends(text, lambda t: tokens_for(t, 0.4) <= tokens_for(sentence, 0.4))
             self.assertEqual(sentence, body)
 
     def test_wrapped_line_is_not_a_sentence_boundary(self):
         text = '这句话写到这里\n才接着说完。'
-        self.assertEqual((None, 0), partial_text(text, lambda t: len(t) <= len('这句话写到这里')))
+        self.assertEqual('', bookends(text, lambda t: len(t) <= len('这句话写到这里')))
 
     def test_chinese_sentences_split_without_spaces(self):
         text = '第一句话。第二句话。第三句话。'
         allowance = tokens_for('第一句话。第二句话。\n(read more)', 0.4)
-        body, pieces = partial_text(text, lambda t: tokens_for(t, 0.4) <= allowance, '(read more)')
-        self.assertGreater(pieces, 0)
+        body = bookends(text, lambda t: tokens_for(t + '\n(read more)', 0.4) <= allowance)
         self.assertTrue(body.startswith('第一句话。'))
         self.assertTrue(body.endswith('。'))
         self.assertNotIn('第三句', body)
 
-    def test_no_complete_sentence_fits_so_only_the_pointer_is_sent(self):
+    def test_unbroken_text_without_a_literal_match_keeps_a_marked_preview(self):
         text = 'one very long sentence without punctuation that keeps going and going ' * 40
         messages, groups, dropped, plan = assemble(
             [{'id': 'x', 'group': 'recall', 'text': '[bucket_id:x]\n' + text,
@@ -526,10 +540,11 @@ class BoundaryTests(unittest.TestCase):
             calibration=0.4, read_tools={'read_memory': 'read_memory'})
         selected = groups['recall']
         self.assertEqual(1, len(selected))
-        self.assertTrue(selected[0]['not_shown'])
+        self.assertFalse(selected[0]['not_shown'])
         self.assertFalse(dropped)
         self.assertIn('read_memory', messages['recall']['content'])
-        self.assertNotIn('one very long sentence', messages['recall']['content'])
+        self.assertIn('[…]', messages['recall']['content'])
+        self.assertIn('one very long sentence', messages['recall']['content'])
         self.assertLessEqual(plan['memory_used'], 180)
 
 
