@@ -16,7 +16,7 @@ from veil.brain.profile_maintenance import cognition_budget_for
 from veil.brain.recent_experiences import experience_health
 from veil.brain.recall.recall_rotation import settings as load_rot_settings
 from veil.brain.storage.brain_read import (
-    BrainRead, memory_revision, query_library, query_overview_snapshot,
+    BrainRead, memory_revision, query_library, query_recent_activity,
 )
 from veil.brain.storage.primitives import json_load as _json_load
 from veil.core.agent_types import UserError
@@ -181,12 +181,12 @@ def _overview_database(db):
         return counts, [], growth_statistics(db, '30d')
     with BrainRead(db) as reader:
         reader.connection.execute('BEGIN')
-        growth = growth_statistics(db, '30d', connection=reader.connection)
-        db_counts, journal, mem_bodies, ver_history, event_ledger = query_overview_snapshot(reader.connection)
+        growth = growth_statistics(db, '30d', connection=reader.connection, overview_counts=counts)
+        activity = query_recent_activity(reader.connection)
     summary = growth['summary']
-    counts.update(active=summary['total_active'], archived=summary['total_archived'],
-                  by_bucket=summary['by_bucket'], by_type=summary['by_type'], **db_counts)
-    return counts, _format_activities(journal, mem_bodies, ver_history, event_ledger), growth
+    counts.update(active=summary['total_active'], archived=summary['total_archived'], events_total=summary['total_events'],
+                  by_bucket=summary['by_bucket'], by_type=summary['by_type'])
+    return counts, _format_activities(*activity), growth
 
 
 def overview(hub):

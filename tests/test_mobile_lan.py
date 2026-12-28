@@ -828,7 +828,14 @@ class MobileLanTest(TestCase):
                              '/api/request-snapshot?message_id=two', '/api/pending-approvals'):
                     self.assertEqual(self.request(port, path)[0], 200)
                     self.assertEqual(calls[-1], ('GET', path, None))
-                self.assertEqual(self.request(port, '/api/request-snapshots?limit=100')[0], 400)
+                forwarded = len(calls)
+                for path in ('/api/request-snapshots?limit=100', '/api/request-snapshots?limit=',
+                             '/api/request-snapshot?id=one&id=', '/api/request-snapshot?message_id=',
+                             '/api/memory/read?id=m1&offset=', '/api/memory/read?id=m1&message_id=',
+                             '/api/memory/read?id=m1&id=m2', '/api/memory/read?id=m1&version='):
+                    with self.subTest(path=path):
+                        self.assertEqual(self.request(port, path)[0], 400)
+                self.assertEqual(len(calls), forwarded)
 
     def test_memory_is_limited_to_the_selected_message(self):
         with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):

@@ -122,12 +122,10 @@ class TurnState:
     reply_displayed: bool = False
     delivery_rejected: bool = False
     autonomy_reply_delivered: bool = False
-    turn_done: bool = False
     message_turn_done: bool = False
     reply_later_called: bool = False
     silent_chosen: bool = False
     sent_messages: list = field(default_factory=list)
-    sent_message_ids: list = field(default_factory=list)
     reply_bubbles: list = field(default_factory=list)
     reply_message_id: Any = None
     interaction_reply_ids: set = field(default_factory=set)
@@ -138,7 +136,7 @@ class TurnState:
     heart_note: Any = None
     heart_note_time: Any = None
     delivered_heart: Any = None
-    recall_request_id: str = ''
+    request_id: str = ''
     memory_refs: list = field(default_factory=list)
     memory_kinds: dict = field(default_factory=dict)
     captures: dict = field(default_factory=dict)
@@ -153,11 +151,16 @@ class TurnState:
     autonomy_cost_limited: bool = False
     autonomy_budget_limited: bool = False
     autonomy_budget_reason: str = ''
-    trace_request_id: Any = None
     execution_task_id: str = ''
-    trace_started: Any = None
-    steered_message_ids: tuple = ()
-    steered_sent_count: int = 0
+    sent_before_input: int = 0
+
+    @property
+    def turn_done(self):
+        return self.message_turn_done or self.silent_chosen or (self.reply_later_called and not self.autonomy)
+
+    @property
+    def steered_message_ids(self):
+        return self.input_message_ids if self.autonomy else ()
 
     @property
     def has_private_update(self):
@@ -182,12 +185,12 @@ class TurnState:
                  'message_id': uuid.uuid4().hex, **self.memory_ref_fields()}
         if self.regeneration_parent_message_id:
             event['regeneration_parent_message_id'] = self.regeneration_parent_message_id
-        if ids := self.steered_message_ids or self.input_message_ids:
+        if ids := self.input_message_ids:
             event['input_message_ids'] = list(ids)
         return event
 
     def _matches(self, request_id):
-        return not (request_id and self.recall_request_id and request_id != self.recall_request_id)
+        return not (request_id and self.request_id and request_id != self.request_id)
 
     def record_memory_receipt(self, request_id, received):
         if not request_id or not self._matches(request_id) or not isinstance(received, dict):
@@ -201,16 +204,28 @@ class TurnState:
         self.tool_stop_reason = str(reason or '')
         return True
 
+    def sent_ids_since(self, offset):
+        return [row['message_id'] for row in self.sent_messages[offset:]]
+
+    @property
+    def bubbles_since_input(self):
+        return [row['content'] for row in self.sent_messages[self.sent_before_input:] if not row.get('print_receipt')]
+
     @property
     def sent_since_input(self):
-        return len(self.sent_messages) > self.steered_sent_count
+        return len(self.sent_messages) > self.sent_before_input
 
-    def answered(self, ids):
-        return self.sent_since_input or bool(self.interaction_reply_ids.intersection(ids))
+    @property
+    def reacted_to_input(self):
+        return not self.interaction_reply_ids.isdisjoint(self.input_message_ids)
+
+    @property
+    def answered(self):
+        return self.sent_since_input or self.reacted_to_input
 
     def resolve_outcome(self, *, stopped=False, require_delivery=False):
         message_ids = self.input_message_ids
-        delivered = self.answered(message_ids)
+        delivered = self.answered
         if self.delivery_rejected and not delivered and not self.reply_later_called:
             return 'failed', None, '消息被对方拒收。'
         state = ('replied' if delivered else 'reply_later' if self.reply_later_called
@@ -316,16 +331,18 @@ def finish_processing(chat, *, failure='', request_id=None):
 def extend_processing(chat, added):
     turn = chat.turn
     # The model keeps the full conversation. A previous bubble only settles inputs already seen.
-    if turn.answered(turn.input_message_ids):
+    if turn.answered:
         finish_processing(chat)
         turn.processing_batch, turn.input_message_ids = None, ()
         turn.regeneration_parent_message_id = None
-    turn.delivery_rejected = False
-    turn.steered_sent_count = len(turn.sent_messages)
+    turn.delivery_rejected = turn.message_turn_done = turn.silent_chosen = False
+    turn.sent_before_input = len(turn.sent_messages)
+    if not added:
+        return
     turn.input_message_ids += added
     turn.processing_batch = turn.processing_batch or added[0]
     record_processing(chat, turn.processing_batch, 'pending', message_ids=turn.input_message_ids,
-                      request_id=turn.recall_request_id, receipt_message_id=added[-1])
+                      request_id=turn.request_id, receipt_message_id=added[-1])
 
 
 def publish_message_receipt(chat, kind, message_id):
@@ -448,8 +465,7 @@ def append_reply(chat, event):
     else:
         if 'heart_note' in event:
             turn.delivered_heart = event['heart_note']
-        turn.sent_messages.append(event['content'])
-        turn.sent_message_ids.append(event['message_id'])
+        turn.sent_messages.append(event)
     return bool(channel)
 
 
@@ -574,11 +590,17 @@ def incoming_times(chat, message_id, events):
     received = {r['message_id']: r['time'] for r in chat.history_events
                 if r.get('message_id') in ids and _time(r.get('time'))}
     original = received.get(parent)
-    received.update((mid, t) for mid, t in _submission_times(chat, ids) if _time(t))
+    received.update((mid, t) for mid, t in _submission_times(chat, ids, events) if _time(t))
     return received, original or min(received.values(), key=_time, default=stamp)
 
 
-def _submission_times(chat, ids):
+def _submission_times(chat, ids, events):
+    for event in events or ():
+        if (mid := event.get('message_id')) in ids and event.get('received_at'):
+            ids.remove(mid)
+            yield mid, event['received_at']
+    if not ids:
+        return
     for row in chat.store.read_incremental(f'{chat.cfg.id}/incoming-submissions.jsonl'):
         if isinstance(row, dict) and row.get('state') == 'received' and (mid := row.get('message_id')) in ids:
             yield mid, row.get('time')
@@ -594,7 +616,7 @@ def commit_input(chat, context, request_id, received, stamp, persist_user, on_in
             _save_incoming_chat_rows(chat, context.rows, request_id, received, chat.history_events, stamp)
             record_processing(chat, turn.processing_batch, 'pending', message_ids=ids, request_id=request_id)
             turn.persisted = True
-    turn.recall_request_id = context.bind_recall_request(request_id)
+    turn.request_id = context.bind_recall_request(request_id)
     if turn.persisted:
         if callable(on_input_committed):
             on_input_committed(True)
@@ -620,51 +642,26 @@ def _save_incoming_chat_rows(chat, rows, request_id, received, history, stamp=No
         chat.commit_incoming(tracked)
 
 
-def _steer_events(item):
-    return _incoming_rows(getattr(item, 'user_events', None) or [{
-        'content': str(item), 'message_id': getattr(item, 'message_id', None),
-        'media': getattr(item, 'media', None), 'source': getattr(item, 'source', None)}])
-
-
-def commit_steer(chat, item, request_id):
-    events = _steer_events(item)
+def commit_steer(chat, events, request_id, complete, *, read_ids=()):
     with saving():
-        received = dict(_submission_times(chat, {e.get('message_id') for e in events}))
+        ids = {e['message_id'] for e in events if e.get('message_id')}
+        received = dict(_submission_times(chat, ids, events))
         _save_incoming_chat_rows(chat, events, request_id, received, chat.store.read_incremental(chat.path))
-    if callable(complete := getattr(item, 'complete', None)):
-        complete(True)
-    if chat.turn.autonomy and chat.bg and not chat.bg.is_glance:
-        ids = tuple(row['message_id'] for row in events if row.get('message_id'))
-        if ids:
-            chat.turn.steered_message_ids = ids
-            chat.turn.steered_sent_count = len(chat.turn.sent_messages)
-            record_processing(chat, ids[-1], 'pending', message_ids=ids, request_id=request_id, read_message_id=ids[-1])
+    complete(True)
+    if read_ids:
+        turn = chat.turn
+        turn.input_message_ids = read_ids
+        turn.sent_before_input = len(turn.sent_messages)
+        turn.delivery_rejected = False
+        record_processing(chat, read_ids[-1], 'pending', message_ids=read_ids, request_id=request_id, read_message_id=read_ids[-1])
 
 
 def finish_steer(chat, request_id, *, failed=False):
     turn = chat.turn
-    if not (ids := turn.steered_message_ids):
-        return
-    replied = turn.answered(ids)
-    state = ('replied' if replied else 'reply_later' if turn.reply_later_called
-             else 'failed' if failed else 'silent')
-    record_processing(chat, ids[-1], state, request_id=request_id)
-    turn.steered_message_ids = ()
-
-
-def accept_steer(chat, item, request_id, *, defer=False):
-    events = _steer_events(item)
-    if events:
-        chat.set_reply_route(chat.reply_route_for_user(events[-1]))
-    if not defer:
-        commit_steer(chat, item, request_id)
-    elif chat.bg and not chat.bg.is_glance:
-        if ids := [row['message_id'] for row in events if row.get('message_id')]:
-            publish_message_receipt(chat, 'message_processing', ids[-1])
-    ctx = chat._user_content(str(item), getattr(item, 'media', None), events)
-    if extra := getattr(item, 'runtime_context', None):
-        ctx = [*ctx, {'type': 'text', 'text': extra}] if isinstance(ctx, list) else f'{ctx}\n\n{extra}'
-    return {'role': 'user', 'content': ctx}
+    if ids := turn.steered_message_ids:
+        state, _, _ = turn.resolve_outcome(require_delivery=failed)
+        record_processing(chat, ids[-1], state, request_id=request_id)
+        turn.input_message_ids = ()
 
 
 def _commit_private_note(chat, request_id, autonomy, message_ids):
@@ -698,7 +695,7 @@ def _publish_send_reply(chat, reply, request_id, autonomy, opening_turn):
         if not reply.strip() and not turn.delivery_rejected and not (autonomy and turn.has_private_update) and not (
                 autonomy and chat.tool_mode and (turn.tool_summaries or turn.tool_stop_reason or turn.autonomy_step_limited)):
             if (autonomy or not chat.tool_mode or turn.force_reply
-                    or not (turn.sent_messages or turn.silent_chosen or turn.reply_later_called or turn.interaction_reply_ids or turn.tool_stop_reason
+                    or not (turn.answered or turn.silent_chosen or turn.reply_later_called or turn.tool_stop_reason
                             or (turn.reply_displayed and turn.reply_message_id))):
                 raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
             turn.reply_displayed, reply = True, ''
@@ -919,6 +916,10 @@ def _bubble_messages(args, stickers, captures, allowed, tools):
     return messages, capture
 
 
+def partial_bubble_receipt(sent):
+    return 'Sent before interruption: ' + ','.join(sent), '部分完成', 'bubble_up'
+
+
 def send_message(chat, arguments, request_id, tool_call_id=None):
     try:
         args = arguments.copy() if isinstance(arguments, dict) else json.loads(arguments)
@@ -1019,7 +1020,7 @@ def _prepare_message(chat, args, request_id, capture):
 def _bubble_receipt(turn, event, cfg, *, done, fallback):
     if event.get('delivery_rejected'):
         if done:
-            turn.turn_done = turn.message_turn_done = turn.reply_displayed = True
+            turn.message_turn_done = turn.reply_displayed = True
             turn.reply_message_id = event['message_id']
         return 'Message recorded but rejected: the recipient has blocked you.', '被拒绝', 'bubble_up'
     if fallback:
@@ -1030,7 +1031,7 @@ def _bubble_receipt(turn, event, cfg, *, done, fallback):
     else:
         result = 'Sent as a voice message.' if event.get('media') else 'Sent.'
     if done:
-        turn.turn_done = turn.message_turn_done = True
+        turn.message_turn_done = True
         result += ' Your turn ends here.'
     return result, '成功', 'bubble_up'
 

@@ -167,7 +167,7 @@ class ProfileMaintenance:
         return 0
 
     def section_budget_status(self, data=None):
-        data = self._load() if data is None else data
+        data = self.read() if data is None else data
         sections, degraded, total_used = {}, [], 0
         for sec in ALL_SECTIONS:
             used, limit = self._section_bytes(data, sec), self.section_budgets[sec]
@@ -197,7 +197,7 @@ class ProfileMaintenance:
                 **({'idempotency_key': idempotency_key} if idempotency_key is not None else {})}
         with self.lock:
             try:
-                data = self._load()
+                data = self.read()
                 key, fingerprint = self._operation_identity(name, args)
                 replayed = self._idempotent_result(data, key, fingerprint)
             except UserError as exc:
@@ -236,7 +236,7 @@ class ProfileMaintenance:
         if section is not None and section not in ALL_SECTIONS:
             return 'section must be facts, growth, relationship or ongoing.', '被拒绝', 'profile_sheet'
         try:
-            data = self._load()
+            data = self.read()
         except UserError as exc:
             return str(exc), '被拒绝', 'profile_sheet'
         sections = {}
@@ -258,7 +258,7 @@ class ProfileMaintenance:
         if action not in ('update', 'complete', 'reopen') or not isinstance(item_id, str):
             return {'ok': True, 'needs_approval': False, 'base': {}, 'summary': '', 'diff': ''}
         try:
-            data = self._load()
+            data = self.read()
         except UserError as exc:
             return {'ok': False, 'message': str(exc)}
         block = data.get('ongoing') or {}
@@ -323,7 +323,7 @@ class ProfileMaintenance:
         if action == 'list':
             return self._list_ongoing(args)
         with self.lock:
-            data = self._load()
+            data = self.read()
             try:
                 key, fingerprint = self._operation_identity('ongoing_update', args, operation_id)
                 replayed = self._idempotent_result(data, key, fingerprint)
@@ -394,7 +394,7 @@ class ProfileMaintenance:
         if status not in ('completed', 'active', 'uncertain', 'all'):
             return 'status must be completed, active, uncertain or all.', '被拒绝', 'ongoing'
         try:
-            data = self._load()
+            data = self.read()
         except UserError as exc:
             return str(exc), '被拒绝', 'ongoing'
         if type(offset) is not int or offset < 0:
@@ -415,7 +415,7 @@ class ProfileMaintenance:
         allow_protected = approved_base is not None
         with self.lock:
             try:
-                data = self._load()
+                data = self.read()
             except UserError as exc:
                 return refused(str(exc))
             block = data[section]

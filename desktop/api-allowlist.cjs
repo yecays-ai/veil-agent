@@ -7,19 +7,25 @@ const MEMORY_POSTS = [
 ];
 
 const BRAIN_VIEWS = ['brain-home', 'brain-health', 'brain-recall', 'brain-cognition', 'workspace-events'];
+const MEMORY_VIEWS = ['memory', ...BRAIN_VIEWS];
 const CONFIG_VIEWS = ['diagnostics', 'instructions'];
-const SNAPSHOT_VIEWS = ['context', ...BRAIN_VIEWS, ...CONFIG_VIEWS];
-const EVENT_VIEWS = [
-  'activity', 'context', 'mcp', 'memory', 'life', 'more', 'peter', 'bookkeeping', 'me', 'my-profile',
-  ...BRAIN_VIEWS, ...CONFIG_VIEWS,
-];
+const DIAGNOSTIC_VIEWS = [...BRAIN_VIEWS, ...CONFIG_VIEWS];
+const SNAPSHOT_VIEWS = ['context', ...DIAGNOSTIC_VIEWS];
+const LEDGER_VIEWS = ['bookkeeping', 'me'];
 const SETTINGS_VIEWS = ['more', ...CONFIG_VIEWS];
+const BUDGET_VIEWS = [...SETTINGS_VIEWS, ...LEDGER_VIEWS];
+const EVENT_VIEWS = [
+  'activity', 'context', 'mcp', 'memory', 'life', 'more', 'peter', 'my-profile',
+  ...LEDGER_VIEWS, ...DIAGNOSTIC_VIEWS,
+];
 const MAIN_ONLY = [];
 
 const noQuery = (_params, keys) => keys.length === 0;
 const onlyKeys = (...allowed) => (_params, keys) => keys.every(key => allowed.includes(key));
 const optional = (params, key, pattern) => !params.has(key) || pattern.test(params.get(key));
 const itemId = /^[A-Za-z0-9_-]{1,80}$/;
+const memoryId = /^[A-Za-z0-9_-]{1,100}$/;
+const validFailures = p => p.getAll('failures').length <= 1 && optional(p, 'failures', /^1$/);
 
 // Each path declares its query contract and where detached renderers may reach it.
 const CHAT_GET = new Map([
@@ -33,8 +39,8 @@ const CHAT_GET = new Map([
   }, EVENT_VIEWS]],
   ['/api/health', [noQuery, MAIN_ONLY]],
   ['/api/life', [noQuery, ['life']]],
-  ['/api/wallet', [noQuery, ['bookkeeping', 'me']]],
-  ['/api/bookkeeping', [noQuery, ['bookkeeping', 'me']]],
+  ['/api/wallet', [noQuery, LEDGER_VIEWS]],
+  ['/api/bookkeeping', [noQuery, LEDGER_VIEWS]],
   ['/api/stickers', [noQuery, MAIN_ONLY]],
   ['/api/windows-apps', [noQuery, SETTINGS_VIEWS]],
   ['/api/peter-page', [
@@ -49,14 +55,14 @@ const CHAT_GET = new Map([
       && optional(p, 'sender', /^(user|assistant)$/),
     MAIN_ONLY,
   ]],
-  ['/api/memory/events', [noQuery, ['memory', ...BRAIN_VIEWS]]],
+  ['/api/memory/events', [noQuery, MEMORY_VIEWS]],
   ['/api/memory/event', [
     (p, keys) => keys.length === 1 && keys[0] === 'id' && itemId.test(p.get('id') || ''),
-    ['memory', ...BRAIN_VIEWS],
+    MEMORY_VIEWS,
   ]],
   ['/api/config/overview', [noQuery, SETTINGS_VIEWS]],
-  ['/api/budget/summary', [noQuery, [...SETTINGS_VIEWS, 'bookkeeping', 'me']]],
-  ['/api/brain/overview', [noQuery, ['memory', ...BRAIN_VIEWS]]],
+  ['/api/budget/summary', [noQuery, BUDGET_VIEWS]],
+  ['/api/brain/overview', [noQuery, MEMORY_VIEWS]],
   ['/api/brain/consolidation', [
     (p, keys) => onlyKeys('limit', 'experience_page', 'experience_limit')(p, keys)
       && optional(p, 'limit', /^[0-9]{1,2}$/)
@@ -65,12 +71,12 @@ const CHAT_GET = new Map([
     BRAIN_VIEWS,
   ]],
   ['/api/memory/library', [
-    (p, keys) => (keys.length === 1 && keys[0] === 'id' && /^[A-Za-z0-9_-]{1,100}$/.test(p.get('id') || ''))
+    (p, keys) => (keys.length === 1 && keys[0] === 'id' && memoryId.test(p.get('id') || ''))
       || (onlyKeys('q', 'status', 'kind', 'source', 'sort', 'limit', 'offset')(p, keys)
         && (p.get('q') || '').length <= 200
         && optional(p, 'limit', /^[0-9]{1,3}$/)
         && optional(p, 'offset', /^[0-9]{1,6}$/)),
-    ['memory', ...BRAIN_VIEWS],
+    MEMORY_VIEWS,
   ]],
   ['/api/brain/growth', [onlyKeys('range', 'from_date', 'to_date'), BRAIN_VIEWS]],
   ['/api/brain/day-changes', [onlyKeys('date'), BRAIN_VIEWS]],
@@ -99,31 +105,30 @@ const CHAT_GET = new Map([
   ]],
   ['/api/diagnostics/overview', [
     (p, keys) => noQuery(p, keys) || (keys.length === 1 && p.get('failures') === '1'),
-    [...BRAIN_VIEWS, ...CONFIG_VIEWS],
+    DIAGNOSTIC_VIEWS,
   ]],
   ['/api/diagnostics/memory-review', [noQuery, ['diagnostics', 'brain-health']]],
   ['/api/diagnostics/issues', [
     (p, keys) => onlyKeys('hours', 'module', 'limit', 'failures')(p, keys)
-      && p.getAll('failures').length <= 1
-      && optional(p, 'failures', /^1$/)
+      && validFailures(p)
       && optional(p, 'hours', /^[0-9]{1,3}$/)
       && optional(p, 'module', /^[a-z_]{1,24}$/)
       && optional(p, 'limit', /^[0-9]{1,3}$/),
-    [...BRAIN_VIEWS, ...CONFIG_VIEWS],
+    DIAGNOSTIC_VIEWS,
   ]],
   ['/api/diagnostics/trace', [
     (p, keys) => keys.length === 1 && ['request_id', 'run_id', 'call_id'].includes(keys[0])
       && /^[A-Za-z0-9_:.+-]{1,120}$/.test(p.get(keys[0]) || ''),
-    [...BRAIN_VIEWS, ...CONFIG_VIEWS],
+    DIAGNOSTIC_VIEWS,
   ]],
   ['/api/diagnostics/report', [
     (p, keys) => onlyKeys('scope', 'id', 'hours', 'failures')(p, keys)
-      && (!p.has('failures') || (p.getAll('failures').length === 1 && p.get('failures') === '1'))
+      && validFailures(p)
       && (p.get('scope') === 'overview'
         ? !p.has('id')
         : p.get('scope') === 'issue' && /^[A-Za-z0-9_.-]{1,120}$/.test(p.get('id') || ''))
       && optional(p, 'hours', /^[0-9]{1,3}$/),
-    [...BRAIN_VIEWS, ...CONFIG_VIEWS],
+    DIAGNOSTIC_VIEWS,
   ]],
   ['/api/mcp', [
     (p, keys) => noQuery(p, keys) || (keys.length === 1 && keys[0] === 'retry' && p.get('retry') === '1'),
@@ -133,10 +138,10 @@ const CHAT_GET = new Map([
     (p, keys) => keys.includes('id')
       && keys.length === new Set(keys).size
       && onlyKeys('id', 'offset', 'version')(p, keys)
-      && /^[A-Za-z0-9_-]{1,100}$/.test(p.get('id') || '')
+      && memoryId.test(p.get('id') || '')
       && optional(p, 'offset', /^[0-9]{1,8}$/)
       && optional(p, 'version', /^[a-f0-9]{64}$/),
-    ['memory', ...BRAIN_VIEWS],
+    MEMORY_VIEWS,
   ]],
 ]);
 
@@ -149,20 +154,20 @@ const CHAT_POST = new Map([
     '/api/stickers', '/api/stickers/upload', '/api/voice-style',
   ], MAIN_ONLY),
   ...posts(['/api/activity', '/api/glance', '/api/quiet-hours'], ['activity']),
-  ...posts(MEMORY_POSTS, ['memory', ...BRAIN_VIEWS]),
+  ...posts(MEMORY_POSTS, MEMORY_VIEWS),
   ...posts(['/api/diagnostics/memory-review'], ['diagnostics', 'brain-health']),
   ...posts(['/api/models/use', '/api/models/fetch', '/api/windows-apps'], SETTINGS_VIEWS),
-  ...posts(['/api/models', '/api/budget/category'], [...SETTINGS_VIEWS, 'bookkeeping', 'me']),
+  ...posts(['/api/models', '/api/budget/category'], BUDGET_VIEWS),
   ...posts(['/api/exit'], ['more']),
-  ...posts(['/api/experience-memory'], ['memory', ...BRAIN_VIEWS, ...SETTINGS_VIEWS, 'bookkeeping', 'me']),
+  ...posts(['/api/experience-memory'], [...MEMORY_VIEWS, ...BUDGET_VIEWS]),
   ...posts(['/api/pending-approvals'], ['activity', ...CONFIG_VIEWS]),
   ...posts(['/api/instructions'], CONFIG_VIEWS),
   ...posts(['/api/mcp'], ['mcp', ...CONFIG_VIEWS]),
   ...posts(['/api/life', '/api/chat/together'], ['life']),
-  ...posts(['/api/wallet', '/api/bookkeeping'], ['bookkeeping', 'me']),
+  ...posts(['/api/wallet', '/api/bookkeeping'], LEDGER_VIEWS),
   ...posts(['/api/peter-page'], ['peter', 'my-profile', ...BRAIN_VIEWS]),
   ...posts(['/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle', '/api/brain/consolidation/run'], BRAIN_VIEWS),
-  ...posts(['/api/brain/consolidation/settings'], [...BRAIN_VIEWS, ...SETTINGS_VIEWS, 'bookkeeping', 'me']),
+  ...posts(['/api/brain/consolidation/settings'], [...BRAIN_VIEWS, ...BUDGET_VIEWS]),
 ]);
 
 function allowedChatRequest(pathname, method, detachedView, body) {

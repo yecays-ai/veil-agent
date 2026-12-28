@@ -99,6 +99,15 @@ def user_message_content(chat, text, media, user_events=None):
     return parts or text
 
 
+def accept_steer(chat, item, request_id):
+    events = chat_delivery._incoming_rows(item.user_events)
+    chat.set_reply_route(chat.reply_route_for_user(events[-1]))
+    if not chat.turn.autonomy:
+        chat_delivery.commit_steer(chat, events, request_id, item.complete)
+    content = user_message_content(chat, str(item), item.media, events)
+    return {'role': 'user', 'content': content}, events
+
+
 def with_timeline(content, previous, current):
     if _time(current) is None:
         return content
@@ -302,10 +311,13 @@ def model_tool_result(name, result, state, *, private_browser=False):
         return wrap_untrusted_tool_data('host_output', prompts.text('safety.untrusted_host_output'), result)
     if private_browser:
         return wrap_untrusted_tool_data('browser', prompts.text('safety.untrusted_browser'), result)
-    if state != '成功':
+    if state not in ('成功', '待确认'):
         return result
     if name.startswith('mcp__'):
-        return wrap_untrusted_tool_data('mcp', prompts.text('safety.untrusted_mcp'), result)
+        header = prompts.text('safety.untrusted_mcp')
+        if state == '待确认':
+            header = 'The tool requested confirmation. The action is not confirmed.\n' + header
+        return wrap_untrusted_tool_data('mcp', header, result)
     from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
     if name in WINDOWS_DESKTOP_TOOL_NAMES:
         return wrap_untrusted_tool_data('windows_desktop', prompts.text('safety.untrusted_windows'), result)
@@ -335,16 +347,15 @@ class TurnContext:
             self.recall_mode['defer'] = True
         self.recalled_memories = self._recall(memory_query if wake else text, history)
         self.labels, self.head, self.history, self.auxiliary_context, self.runtime_required = {}, [], [], [], []
-        self.messages, self.pending_image_messages, self.results, self.history_start, self.history_count = [], [], {}, 0, 0
-        self.log_tool = self.interaction_note = self.trim_note = None
+        self.messages, self.pending_image_messages = [], []
+        self.history_start = self.history_count = 0
+        self.interaction_note = self.trim_note = None
         self.set_provider(cfg.provider, observed_ratio)
 
-    def bind_tool_loop(self, *, log_tool, trim_note=''):
+    def bind_tool_loop(self, journal):
+        self.journal = journal
         self.history_start, self.history_count = len(self.head), len(self.history)
         self.interaction_note = next((m for m in self.messages[self.history_start + self.history_count:-1] if is_interaction_states_note(m)), None)
-        self.log_tool, self.trim_note = log_tool, self.trim_note or trim_note
-        self.pending_image_messages, self.results = [], {}
-        return self
 
     def set_provider(self, provider, ratio):
         self.provider, self.limit, self.image_tokens = provider, provider['max_input_tokens'], image_tokens_for_provider(provider)
@@ -523,21 +534,18 @@ class TurnContext:
         messages[:] = [m for m in messages if m is not self.quote_targets]
         self.quote_targets = self.add_quote_targets(messages, rows, len(messages) - 1)
 
-    def refresh_input(self, sent_messages, item, *, history, background, recall_id, record_pending):
-        new_rows = chat_delivery._steer_events(item)
-        self.current_text += '\n' + character_chat_batch_text(str(item), new_rows)
-        known = set(self.mids)
-        added = [r for r in new_rows if r.get('message_id') and r['message_id'] not in known]
-        if added:
-            self.rows.extend(added)
-            record_pending(tuple(r['message_id'] for r in added))
+    def refresh_input(self, text, new_rows, *, history, recall_id):
+        sent_messages = self.messages
+        self.current_text += '\n' + character_chat_batch_text(text, new_rows)
+        if new_rows:
+            self.rows.extend(new_rows)
             if self.tool_schema:
                 self.refresh_quote_targets(sent_messages, self.rows)
             if self.can_capture_relationship:
                 self._sync_capture(sent_messages, len(sent_messages) - 1)
         replaced = {id(m) for m in (*self.recalled_memories, self.background_message) if m is not None}
         sent_messages[:] = [m for m in sent_messages if id(m) not in replaced]
-        self.background_message, _ = background_context(background, self.current_text, history)
+        self.background_message, _ = background_context(self.cfg.background, self.current_text, history)
         if self.background_message:
             self.labels[id(self.background_message)] = 'background'
             sent_messages.insert(len(sent_messages) - 1, self.background_message)
@@ -602,12 +610,7 @@ class TurnContext:
             if len(shortened) >= len(content):
                 continue
             msg['content'] = shortened
-            # Providers can reuse a call ID in each step. Track the exact result message.
-            if receipt := self.results.get(id(msg)):
-                summary, log_id = receipt
-                summary['result_state'] = '已截断'
-                self.log_tool(summary['tool'], summary['path'], summary['state'], call_id=log_id,
-                              detail='本轮较早的工具结果已缩短，模型可按需重新获取。', result_state='已截断', _observe_runtime=False)
+            self.journal.record_truncation(msg)
             if (size := self.request_size(offered)) <= self.limit:
                 return size
         return None
@@ -639,7 +642,7 @@ class TurnContext:
     def append_tool_result(self, call_id, execution, name, next_offered, *, reply_note='', private_browser=False):
         from veil.windows.windows_observer import observation_image_message
         display = model_tool_result(name, execution.result, execution.state, private_browser=private_browser)
-        state = getattr(execution.result, 'result_state', execution.state)
+        result_state = getattr(execution.result, 'result_state', None)
         msg = {'role': 'tool', 'tool_call_id': call_id, 'content': display + reply_note if isinstance(display, str) else display}
         self.messages.append(msg)
         if image := observation_image_message(execution.result, identity_names(self.cfg)):
@@ -654,24 +657,26 @@ class TurnContext:
             if name == 'look_pic':
                 msg['content'] = omitted_content
                 return omitted_display
-            msg['content'] = model_tool_result(name, self._without_tool_image(str(execution.result), name), state, private_browser=private_browser)
+            msg['content'] = model_tool_result(name, self._without_tool_image(str(execution.result), name), execution.state, private_browser=private_browser)
             return '界面文字已读取；截图因输入长度上限未发送。'
 
         if self.fit_old_tool_results(next_offered, protected=msg) is not None:
-            return display, state
+            return display, result_state
         hist_tokens = estimate_message_tokens(self.history_slice(), self.calibration, self.image_tokens)
         if pending and self.request_size(next_offered) > self.limit + hist_tokens:
-            display, state = omit_image(), '已截断'
+            display, result_state = omit_image(), '已截断'
         if self.request_size(next_offered) <= self.limit + hist_tokens:
             self.fit_history(next_offered)
         if self.request_size(next_offered) > self.limit and pending:
-            display, state = omit_image(), '结果过长'
+            display, result_state = omit_image(), '结果过长'
         if self.request_size(next_offered) <= self.limit:
-            return display, state
+            return display, result_state
         if (clipped := self.truncate_tool_result(msg, execution, name, next_offered, bool(image), private_browser=private_browser)) is not None:
             return '工具结果已截断，以下为部分内容：\n' + clipped, '已截断'
-        if state == '成功' and omitted_display == OMITTED_DISPLAY:
+        if execution.state == '成功' and omitted_display == OMITTED_DISPLAY:
             omitted_content, omitted_display = 'The tool succeeded, but its result was omitted. ' + omitted_content, '工具已执行成功；' + omitted_display
+        elif execution.state == '待确认':
+            omitted_content = 'The tool requested confirmation. Its response was omitted.'
         msg['content'] = omitted_content
         return omitted_display, '结果过长'
 
@@ -838,7 +843,4 @@ def prepare_request(chat, request, text, *, dropped, stamp, persist_user, system
         if not autonomy and persist_user and request.mids:
             chat.fail_incoming(request.mids, reason='too_long')
         raise
-    chat.trim_note = request.trim_note
-    if request.trim_note:
-        chat.trim_noted = True
     return stable + '\n' + changing

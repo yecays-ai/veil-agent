@@ -136,15 +136,12 @@ export function useLedger() {
       return false;
     }
   };
-  const daily = apiBudget?.stale ? null : apiBudget?.daily;
-  const todayApiCost = Number(daily?.spent_cny ?? NaN);
-  const dailyApiLimit = Number(daily?.limit_cny ?? NaN);
   const month = currentMonthKey();
   const wallets = useMemo(() => {
     if (!snapshot) return null;
     const {transactions, accounts, prefs: {walletPrefs}} = snapshot;
     const current = transactions.filter(tx => tx.monthKey === month);
-    const lanTotalBalance = accounts.reduce((sum, a) => sum + Math.round(a.balance * 100), 0) / 100;
+    const lanTotalBalance = accounts.reduce((sum, a) => sum + a.original.balance_cents, 0) / 100;
 
     const buildWallet = (id: MemberId): WalletProfile => {
       const {income, expense} = totals(current.filter(tx => tx.memberId === id));
@@ -205,7 +202,7 @@ export function useLedger() {
   };
 
   return {
-    snapshot, wallets, peterWalletState, memberNames, apiBudget, todayApiCost, dailyApiLimit,
+    snapshot, wallets, peterWalletState, memberNames, apiBudget,
     loadError, refresh, refreshBudget, toast, showToast, mutate, walletAction, handleImportData, handleExportData,
   };
 }

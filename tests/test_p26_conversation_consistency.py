@@ -100,7 +100,7 @@ class ConversationConsistencyTests(ChatTestCase):
         hub.submit('Second line', 'second')
         steer=hub._chat_batch(hub.input_coordinator.take())
         steer.user_events.append(dict(steer.user_events[0]))
-        chat_delivery.accept_steer(chat, steer, 'owner-request')
+        request_context.accept_steer(chat, steer, 'owner-request')
         users=[row for row in self.store.read('test/chat.jsonl') if row['role']=='user']
         self.assertEqual([row['message_id'] for row in users], ['first','second'])
         receipts=self.store.read('test/incoming-submissions.jsonl')
@@ -359,6 +359,19 @@ class ConversationConsistencyTests(ChatTestCase):
         interactions.delete_messages(reopened, ['first'])
         latest = self.store.read(chat.path)[-1]
         self.assertEqual(chat_delivery.prepare_regeneration(reopened, latest['message_id'])['text'], 'extra')
+
+    def test_reaction_to_the_first_message_cannot_hide_an_empty_reply_to_the_next(self):
+        reaction = {'action': 'react', 'message_id': 'chat:first', 'emoji': '✨'}
+        model, requests = _model_script(_tool_message(('react', 'nudge', reaction)), _text_message(''))
+        chat, hub, _ = self.make_chat(model)
+        chat.interaction_updated = lambda _: hub.submit('new question', 'extra')
+        with self.assertRaisesRegex(RequestFailed, '空内容'):
+            chat.send('first', message_id='first')
+        self.assertIn('new question', str(requests[-1][0]))
+        reopened, _, _ = self.make_chat(model)
+        batches = chat_delivery.processing_batches(reopened)
+        self.assertEqual((batches['first']['state'], batches['extra']['state']), ('replied', 'failed'))
+        self.assertEqual(chat_delivery.latest_read_message_id(reopened), 'first')
 
     def test_stop_after_earlier_bubble_leaves_only_the_supplement_unanswered(self):
         from veil.chat import interactions
@@ -630,6 +643,20 @@ class ConversationConsistencyTests(ChatTestCase):
         self.assertEqual(self.store.read(chat.path), original)
         reopened, _, _ = self.make_chat(model)
         self.assertEqual(reopened.history_events[-1]['content'], 'original')
+
+    def test_stop_between_bubbles_keeps_the_first_delivery_as_partial(self):
+        model, requests = _model_script(_tool_message(('send', 'bubble_up', {'text': 'one\ntwo', 'done': True})))
+        chat, _, _ = self.make_chat(model)
+        chat.output = lambda line: chat.user_stop.set() if str(line) == 'Test: one' else None
+        self.assertEqual(chat.send('send both', message_id='pair'), 'one')
+        self.assertEqual(len(requests), 1)
+        reopened, _, _ = self.make_chat(model)
+        self.assertEqual([r['content'] for r in reopened.history_events], ['send both', 'one'])
+        self.assertEqual(chat_delivery.processing_batches(reopened)['pair']['state'], 'replied')
+        receipt = self.store.read('test/tools.jsonl')[-1]
+        self.assertEqual((receipt['state'], receipt['fact_status']), ('部分完成', 'partial'))
+        self.assertIn(reopened.history_events[-1]['message_id'], receipt['detail'])
+        self.assertNotIn('no message was sent', receipt['detail'])
 
     def test_partial_save_after_tool_bubble_stops_without_resending(self):
         from veil.core.agent_types import UserError

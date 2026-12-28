@@ -65,7 +65,7 @@ class InvestigationCheckpointTests(unittest.TestCase):
             self.store.append('test/tools.jsonl', {
                 'request_id': 'request-1', 'call_id': call_id, 'tool': 'scribble', 'state': '结果未知',
                 'arguments_hash': tool_arguments_hash(json.dumps(args)), 'foreground_unknown': True,
-                'side_effect': True, 'path': args['path'],
+                'side_effect': True, 'path': args['path'], 'result_state': '已截断',
             })
         historical_user_receipt(self.store, 'test', 'request-1', 'a',
                                                 'not_executed', 'Confirmed in fixture')

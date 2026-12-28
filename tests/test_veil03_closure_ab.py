@@ -1,9 +1,7 @@
-"""Closure tests for VEIL-03 V2 items A (background callback isolation), B/B1 (single writers), and B2 (standalone runs)."""
+"""Offline delivery, channel binding and per-turn isolation."""
 from __future__ import annotations
 
 from decimal import Decimal
-import inspect
-import json
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -11,7 +9,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from tests.chat_fixture import _text_message, tool_response, write_character
+from tests.chat_fixture import _call, _text_message, tool_response, write_character
 from veil.autonomy.autonomy import AutonomyController
 from veil.autonomy.glance import GlanceController
 from veil.autonomy.long_tasks import PausedTasks
@@ -25,13 +23,6 @@ from veil.core.veil_agent import Chat
 from veil.server.web_agent import ChatInput, Hub
 from veil.system.ledger_recovery import Store
 from veil.tools.tool_access import ToolBinding, ToolDirectory
-
-
-def _call(name, args, call_id='c1'):
-    return SimpleNamespace(
-        id=call_id, type='function',
-        function=SimpleNamespace(name=name, arguments=json.dumps(args, ensure_ascii=False)),
-    )
 
 
 def _make_role(root: Path):
@@ -65,9 +56,6 @@ class TestItemABackgroundCallbackIsolation(unittest.TestCase):
         self.activity.set(True)
 
     def test_autonomy_glance_and_paused_wake_never_mutate_foreground_callbacks(self):
-        """Counterexample for A: during active Autonomy, Glance, and PausedTasks wake runs,
-        chat.output and chat.approval MUST keep their exact foreground identities while background
-        tools receive the background approval policy."""
         fg_outputs, fg_approvals, bg_tool_approvals = [], [], []
         observed_identities = []
 
@@ -171,18 +159,15 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         self.budget = Budget(self.store, daily=Decimal('10'), monthly=Decimal('100'))
 
     def test_turn_state_isolates_memory_refs_and_rejects_late_old_turn_receipts(self):
-        """Counterexample for B: TurnState must copy upstream dicts/lists and reject stale request_id callbacks."""
-        turn = TurnState(recall_request_id='req-new')
+        turn = TurnState(request_id='req-new')
         upstream = {'mem-1': 'search', 'mem-2': 'relevant'}
         self.assertTrue(turn.record_memory_receipt('req-new', upstream))
-        # Mutate upstream shared dict AFTER receipt recorded -> fixed turn result must NOT change (B1 row 1)
         upstream['mem-1'] = 'MUTATED'
         upstream['mem-3'] = 'INJECTED'
         snap = turn.memory_ref_fields()
         self.assertEqual(snap['memory_refs'], ['mem-1', 'mem-2'])
         self.assertEqual(snap['memory_ref_kinds'], {'mem-1': 'search', 'mem-2': 'relevant'})
 
-        # Late callback from an OLD request_id must be rejected and NOT overwrite current turn
         self.assertFalse(turn.record_memory_receipt('req-old', {'mem-stale': 'search'}))
         self.assertEqual(turn.memory_refs, ['mem-1', 'mem-2'])
         self.assertEqual(turn.memory_kinds, {'mem-1': 'search', 'mem-2': 'relevant'})
@@ -198,18 +183,23 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         self.assertEqual(messages, [])
         self.assertIsNone(request.projected_heart)
 
-    def test_hub_does_not_write_chat_cfg_or_use_dynamic_setattr_wiring(self):
-        """Counterexample for B.3 / B1 row 4: Hub must not directly write chat.cfg.background_provider
-        or loop setattr(chat, k, v) in serve_chat."""
-        from veil.server import web_agent
-        hub_src = inspect.getsource(web_agent.Hub)
-        serve_src = inspect.getsource(web_agent.serve_chat)
-        self.assertNotIn('self.chat.cfg.background_provider =', hub_src)
-        self.assertNotIn('setattr(chat,', serve_src)
+    def test_hub_binds_only_channel_hooks_and_keeps_the_model(self):
+        from veil.server.web_agent import serve_chat
 
-    def test_b2_exp1_headless_chat_without_hub(self):
-        """B2 Experiment 1: Real Chat without Hub runs plain reply and authorized local tool turn
-        through real delivery, real ledger, and offline model."""
+        chat = Chat(self.cfg, self.store, self.budget, Mock())
+        hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'))
+        self.addCleanup(chat.mcp_services.close)
+        provider = chat.cfg.background_provider.copy()
+        with patch('veil.server.web_agent.run_chat'), patch.object(chat, 'bind_channel_hooks', wraps=chat.bind_channel_hooks) as bind:
+            serve_chat(chat, hub, acceptance=True)
+        bind.assert_called_once()
+        self.assertEqual(chat.cfg.background_provider, provider)
+        self.assertEqual(chat.claim_steer, hub.claim_steer)
+        with self.assertRaises(TypeError):
+            chat.bind_channel_hooks(output=hub.output, cfg=None)
+        self.assertIs(chat.cfg, self.cfg)
+
+    def test_headless_chat_without_hub(self):
         from veil.tools.tools_agent import FilesystemTools
         from tests.file_tool_fixture import file_tool_options
 
@@ -265,8 +255,7 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         self.addCleanup(chat2.mcp_services.close)
         self.assertGreaterEqual(chat2.rounds, 2)
 
-    def test_b2_exp2_standalone_input_coordinator_without_chat_or_hub(self):
-        """B2 Experiment 2: Production InputCoordinator runs standalone with fake clock and real queue."""
+    def test_standalone_input_coordinator_without_chat_or_hub(self):
         from veil.server.input_coordinator import InputCoordinator
 
         now_t = [100.0]
@@ -317,8 +306,7 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         self.assertEqual([str(x) for x in drained], ['msg-a'])
         self.assertEqual(str(coord.take()), '/cost')
 
-    def test_b2_exp5_swap_output_sink_without_rebuilding_chat(self):
-        """B2 Experiment 5: Swap output boundary on same Chat instance without mutating chat.output/approval."""
+    def test_swap_output_sink_without_rebuilding_chat(self):
         sink_a, sink_b = [], []
         active = {'sink': sink_a}
         observed_before_end = []
@@ -369,9 +357,7 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         self.assertEqual(len(sink_b), before + 1)
         self.assertEqual(len([x for x in sink_a if isinstance(x, SavedBubble)]), 2)
 
-    def test_item_b_continuous_sequence_normal_prefail_normal_late_callback_no_leakage(self):
-        """Item B sequence: normal -> fail before dispatch -> normal + late old-turn callback.
-        Verifies request_id, memory_refs/kinds, heart_note, stop_reason, cost ledger, and saved bubbles stay isolated."""
+    def test_normal_prefail_normal_late_callback_no_leakage(self):
         recall_log = {'req': None, 'refs': {}}
 
         class _StubMemory:
@@ -418,14 +404,14 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         # 1. Normal turn with heart note & memory refs
         r1 = chat.send('first turn')
         self.assertEqual(r1, 'Reply one')
-        rid1 = chat.turn.recall_request_id
+        rid1 = chat.turn.request_id
         self.assertEqual(chat.turn.memory_refs, [f'mem-{rid1[:6]}'])
         self.assertEqual(chat.turn.heart_note, 'warm-note-1')
 
         # 2. Pre-dispatch failure -> reservation released, no assistant bubble saved, no leakage
         with self.assertRaises(RequestNotSent):
             chat.send('second turn fails')
-        rid2 = chat.turn.recall_request_id
+        rid2 = chat.turn.request_id
         self.assertNotEqual(rid2, rid1)
         self.assertEqual(chat.turn.memory_refs, [])
         self.assertIsNone(chat.turn.heart_note)
@@ -433,7 +419,7 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         # 3. Normal turn 3 -> clean request_id, own memory refs, no inherited heart_note/stop_reason
         r3 = chat.send('third turn')
         self.assertEqual(r3, 'Reply three clean')
-        rid3 = chat.turn.recall_request_id
+        rid3 = chat.turn.request_id
         self.assertNotIn(rid3, (rid1, rid2))
         self.assertEqual(chat.turn.memory_refs, [f'mem-{rid3[:6]}'])
         self.assertIsNone(chat.turn.heart_note)

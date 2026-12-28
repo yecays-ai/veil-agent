@@ -17,7 +17,7 @@ from veil.chat.history_compaction import conversation_groups
 from veil.chat.interactions import private_interaction_notices, self_facts as self_facts
 from veil.chat.message_media import MessageMedia, compact_media
 from veil.chat.request_context import (
-    autonomy_message_facts, model_history_messages, prepare_request, start_request, user_message_content,
+    autonomy_message_facts, model_history_messages, prepare_request, start_request,
 )
 from veil.chat.session import pending_deletion_context as pending_deletion_context, run_chat as run_chat
 from veil.chat.tool_turn import ToolTurn
@@ -84,7 +84,7 @@ class Chat:
         self.history, self.rounds = self.recent()
         self.opening_pending = not any(m.get('role') == 'assistant' and not m.get('autonomy_run_id') for m in self.history_events)
         self.opening_refresh_needed = self.trim_noted = False
-        self.last_self = self.trim_note = None
+        self.last_self = None
         self.memory, self.tools, self.approval, self.output, self.voice = memory, tools, approval, output, voice
         self.mcp_services = MCPServices.for_character(cfg, store.root / cfg.id, files)
         self.host_turn, self.paused_tasks = HostTurn(cfg.id), PausedTasks(self.model_router, budget, cfg.id)
@@ -168,7 +168,7 @@ class Chat:
         payload = json.dumps({'start': len(self.store.read_incremental(self.path)), 'started_at': now()}) + '\n'
         atomic_write_bytes(self.session_path, payload.encode('utf-8'))
         self.history, self.rounds = self.recent()
-        self.opening_pending, self.opening_refresh_needed, self.last_self, self.trim_note, self.trim_noted = True, True, None, None, False
+        self.opening_pending, self.opening_refresh_needed, self.last_self, self.trim_noted = True, True, None, False
 
     def _notify_lan_record_changed(self, before, after):
         label = lambda r: ' '.join(p for p in (str(r.get('date') or '')[5:].replace('-', '/'), r.get('time') or '', str(r.get('title') or '')) if p)
@@ -371,8 +371,6 @@ class Chat:
             self.record_incoming_state(uncertain, 'uncertain', reason='interrupted_during_processing')
         return pending, settled
 
-    _user_content = user_message_content
-
     def _log_context(self, kind, request_id, context):
         window, counts = self.history_window or {}, {}
         for m in context.messages:
@@ -391,7 +389,7 @@ class Chat:
                 'voice_style_chars': counts.get('voice.frame', 0),
                 'history_rounds': sum(m.get('role') == 'user' for m in context.history),
                 'history_total_rounds': window.get('total_rounds'), 'history_dropped_rounds': window.get('dropped_rounds', 0),
-                'history_dropped_since': window.get('dropped_since') or '', 'trim_note': self.trim_note or '',
+                'history_dropped_since': window.get('dropped_since') or '', 'trim_note': context.trim_note or '',
                 'memory_ids': planned if isinstance(planned, list) else [], 'recall_basis': 'preflight',
                 'background': context.background_details, 'experience_chars': counts.get('memory.experience', 0),
                 'context_modules': context.diagnostic_modules(rt, counts),
@@ -468,7 +466,7 @@ class Chat:
                 if self.memory is not None:
                     for name in ('confirm_delivery' if self.turn.delivered else 'rollback_recall', 'save_recall_debug'):
                         if cb := getattr(self.memory, name, None):
-                            cb(self.turn.recall_request_id)
+                            cb(self.turn.request_id)
                 if self.turn.regeneration_replaced_ids:
                     self.turn.regeneration_replaced_ids = frozenset()
                     self.history, self.rounds = self.recent()

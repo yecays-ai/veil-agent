@@ -21,6 +21,7 @@ class ChatInput(str):
     def __new__(cls, text, media, complete=None, message_id=None, user_events=None, persisted=False, source=None, after_media=None, reply_to=None):
         value = super().__new__(cls, text)
         value.stopped = False
+        value.received_at = None
         value.after_media = after_media
         value.reply_to = reply_to
         value.media = media

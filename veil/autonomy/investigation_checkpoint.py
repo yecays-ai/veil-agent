@@ -157,14 +157,16 @@ class InvestigationCheckpoint:
         item = matches[-1] if matches else None
         if not item:
             return None
-        protected = ('结果未确认', '部分完成') if unknown_only else ('成功', '被拒绝', '已停止', '结果未确认', '部分完成')
+        protected = ('结果未确认', '部分完成') if unknown_only else ('成功', '被拒绝', '已停止', '结果未确认', '部分完成', '待确认')
         if not item.get('read_only') and item.get('state') in protected:
             if item['state'] == '结果未确认':
                 unknown = (row for row in matches if not row['read_only'] and row['state'] == '结果未确认')
                 if all(verified_not_executed(self.store, self.character_id, task['request_id'], row, arguments)
                        for row in unknown):
                     return None
-            return 'This side effect was already completed, rejected, stopped, or has an unknown outcome; do not replay it automatically.'
+            outcome = {'成功': 'was already completed', '部分完成': 'was partially completed', '已停止': 'was stopped',
+                       '被拒绝': 'was rejected', '结果未确认': 'has an unknown outcome', '待确认': 'requested confirmation'}
+            return f"This side effect {outcome[item['state']]}; do not replay it automatically."
         return None
 
     def record(self, goal, request_id, name, arguments, state, summary, result, resuming=False,

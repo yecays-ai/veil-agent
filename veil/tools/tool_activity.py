@@ -5,11 +5,12 @@ import re
 from veil import prompts
 from veil.brain.content_safety import safe_tool_activity_detail
 from veil.core.agent_types import timeline_time
+from veil.core.facts import mcp_result_object, requests_write_confirmation
 from veil.integrations.mcp_local import CHROME_BRIDGE_SERVICE
 from veil.life.life_state import local_time_label
 from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 from veil.tools.tool_facts import (
-    LOOP_DEDUP_TOOLS, classify_tool_fact_row, strip_link_credentials, tool_fact_rows, unresolved_autonomous_actions,
+    LOOP_DEDUP_TOOLS, RESULT_VISIBILITY, classify_tool_fact_row, strip_link_credentials, tool_fact_rows, tool_fact_status, unresolved_autonomous_actions,
 )
 
 
@@ -42,8 +43,8 @@ def interrupted_tool_action_context(store, character, tool_rows, limit=8, *, aut
         if stamp > latest_reply_time:
             latest_reply_time, latest_reply_request = stamp, row['request_id']
     candidates = {}
-    for row in tool_rows:
-        if (not isinstance(row, dict) or row.get('state') != '成功' or not row.get('request_id')
+    for row, orphaned in tool_fact_rows(tool_rows):
+        if (tool_fact_status(row, orphaned=orphaned) != 'succeeded' or row.get('state') != '成功' or not row.get('request_id')
                 or recorded_tool_name(row) in LOOP_DEDUP_TOOLS | {'bubble_up', 'expand_capability', 'recall'}
                 or row.get('path') in LOOP_DEDUP_TOOLS | {'bubble_up', 'recall'}):
             continue
@@ -61,14 +62,6 @@ def interrupted_tool_action_context(store, character, tool_rows, limit=8, *, aut
     return prompts.text('chat.interrupted_actions').replace('{actions}', actions)
 
 
-def _result_object(result):
-    try:
-        parsed = json.loads(result) if isinstance(result, str) else result
-    except ValueError:
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
-
-
 def nowhere_activity_metadata(canonical_name, args, result, state):
     """Only confirmed saves can supply text missing from a Nowhere receipt."""
     normalized = str(canonical_name or '').casefold().replace('__', '_')
@@ -77,7 +70,7 @@ def nowhere_activity_metadata(canonical_name, args, result, state):
         return metadata
     if not isinstance(args, dict) or not isinstance(args.get('text'), str):
         return metadata
-    data = _result_object(result).get('data')
+    data = mcp_result_object(result).get('data')
     if not isinstance(data, dict) or data.get('saved') is not True:
         return metadata
     text = args['text'][:500]  # Nowhere itself caps a saved quote at 500 characters.
@@ -129,8 +122,6 @@ def _mcp_tool_fact_metadata(args, payload, state):
     if state == '成功':
         data = payload.get('data')
         inner = data if isinstance(data, dict) else payload
-        if payload.get('status') == 'write_confirmation_required' or inner.get('status') == 'write_confirmation_required':
-            metadata['fact_status'] = 'confirmation_required'
         result_id = _format_scalar_fields(inner, _MCP_RESULT_KEYS)
         if result_id:
             metadata['result_id'] = result_id
@@ -141,10 +132,12 @@ def tool_activity_metadata(canonical_name, args, result, state, *, private=False
     if private:
         return {}
     mcp = (canonical_name or '').startswith('mcp__')
-    payload = _result_object(result) if mcp and state == '成功' else result
+    payload = mcp_result_object(result) if mcp and state == '成功' else result
     metadata = nowhere_activity_metadata(canonical_name, args, payload, state)
     if mcp:
         metadata.update(_mcp_tool_fact_metadata(args, payload, state))
+        if state == '成功' and (getattr(result, 'fact_status', None) == 'confirmation_required' or requests_write_confirmation(payload)):
+            metadata['fact_status'] = 'confirmation_required'
     if state == '进行中':
         return metadata
     if canonical_name == 'read_notes' and isinstance(args, dict) and 'paths' in args:
@@ -221,7 +214,7 @@ def recent_tool_facts_context(tool_rows, *, limit=12, max_chars=1800):
         clean = strip_link_credentials if action.startswith('mcp__') else str
         target = clean(str(recorded_target(row, row.get('tool_target') or row.get('path') or ''))).strip()
         key = action, target
-        if status == 'failed' and key in succeeded:
+        if status in ('failed', 'rejected') and key in succeeded:
             continue  # This is the recent view, not the complete audit log.
         if status == 'succeeded':
             succeeded.add(key)
@@ -236,13 +229,15 @@ def recent_tool_facts_context(tool_rows, *, limit=12, max_chars=1800):
             bits.append(f'result: {result_id}')
         elif tool_input:
             bits.append(f'input: {tool_input[:80]}')
-        elif (status in ('failed', 'stopped', 'unconfirmed', 'partial') and row.get('detail')
+        elif (status in ('failed', 'rejected', 'stopped', 'unconfirmed', 'partial') and row.get('detail')
               and row.get('state') != '成功' and not row.get('batch_read')):
             note = ' '.join(clean(str(row['detail'])).split())[:90]
             if note and note != action:
                 bits.append(f'note: {note}')
-        bits.append(f'status: {status}')
-        facts.append(safe_tool_activity_detail(' | '.join(bits), limit=220))
+        outcome = f' | status: {status}'
+        if visibility := RESULT_VISIBILITY.get(row.get('result_state')):
+            outcome += ' | ' + visibility
+        facts.append(safe_tool_activity_detail(' | '.join(bits), limit=220 - len(outcome)) + outcome)
     if not facts:
         return ''
     recent_lines = []

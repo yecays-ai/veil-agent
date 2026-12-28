@@ -1,6 +1,5 @@
 from tests.chat_fixture import write_character
 from veil.chat.delivery import BackgroundContext
-"""Ticket 355 + P2-1: every line of a normal reply is its own bubble, with no cap and no merging."""
 from veil.chat import delivery as chat_delivery
 import json
 import tempfile
@@ -30,7 +29,7 @@ class ChatSplitTests(unittest.TestCase):
     def test_switch_off_sends_the_message_whole(self):
         self.chat.cfg = replace(self.chat.cfg, tools={'split_bubbles': False})
         self.send({'text': 'first\nsecond'})
-        self.assertEqual(self.chat.turn.sent_messages, ['first\nsecond'])
+        self.assertEqual(self.chat.turn.bubbles_since_input, ['first\nsecond'])
 
     def test_awake_message_splits_under_one_composing_gate(self):
         self.chat.turn.autonomy = True
@@ -52,32 +51,32 @@ class ChatSplitTests(unittest.TestCase):
     def test_chat_and_wake_tool_sends_keep_every_line(self):
         lines = ['a', 'b', 'one long line ' * 30 + 'end', 'd', 'e', 'f']
         self.send({'text': '\n'.join(lines)})
-        self.assertEqual(self.chat.turn.sent_messages, lines)
+        self.assertEqual(self.chat.turn.bubbles_since_input, lines)
 
         self.chat.turn.sent_messages.clear()
         self.chat.turn.autonomy = True
         self.chat.bg = BackgroundContext(run_id='wake-lines')
         self.send({'text': '\n'.join(lines)})
-        self.assertEqual(self.chat.turn.sent_messages, lines)
+        self.assertEqual(self.chat.turn.bubbles_since_input, lines)
 
         self.chat.turn.sent_messages.clear()
         self.chat.bg = BackgroundContext(run_id='long-wake-lines')
         long = [str(i) for i in range(12)]
         self.send({'text': '\n'.join(long)})
-        self.assertEqual(self.chat.turn.sent_messages, long)
+        self.assertEqual(self.chat.turn.bubbles_since_input, long)
 
     def test_card_and_text_use_the_same_split_as_plain_text(self):
         from veil.life.wallet import update
         update(self.chat, {"action": "reward", "amount_cents": 100}, actor="user")
         result = self.send({'transfer': {'amount': 1}, 'text': 'first\nsecond'})
         self.assertEqual(result[1], '成功')
-        self.assertEqual(self.chat.turn.sent_messages[-2:], ['first', 'second'])
+        self.assertEqual(self.chat.turn.bubbles_since_input[-2:], ['first', 'second'])
         self.assertEqual(len(self.shown), 3)
 
     def test_bad_done_is_refused_before_anything_is_sent(self):
         result = self.send({'text': 'first\nsecond', 'done': 'true'})
         self.assertEqual(result[1], '被拒绝')
-        self.assertEqual(self.chat.turn.sent_messages, [])
+        self.assertEqual(self.chat.turn.bubbles_since_input, [])
 
     def test_plain_assistant_reply_splits_every_line_and_survives_reload(self):
         lines = [f'line {index}' for index in range(1, 11)]

@@ -99,7 +99,7 @@ class BudgetAndMigrationTests(ProfileFixture):
         self.assertEqual(st['degraded_sections'], ['facts'])
         self.assertEqual(st['budgets']['sections']['facts']['over_bytes'], 300)
         # Context injection still works
-        self.assertIn('a' * 100, self.lc.context())
+        self.assertIn('a' * 100, self.lc.build_prompt()['stable'])
         # Expanding facts is rejected, shrinking facts is allowed
         _, state_grow, _ = add_note(self.lc, 'facts', 'more')
         self.assertEqual(state_grow, '被拒绝')
@@ -117,11 +117,11 @@ class BudgetAndMigrationTests(ProfileFixture):
                        (json.dumps(raw, ensure_ascii=False),))
         original = self.lc.path.read_bytes()
         self.lc = LearnedContext(self.root, 'peter', {'file': 'learned-context.json', 'legacy_file': 'about-lan.md'})
-        self.assertIn('Lan drinks oolong.', self.lc.context())
+        self.assertIn('Lan drinks oolong.', self.lc.build_prompt()['stable'])
         self.assertEqual(self.lc.path.read_bytes(), original)
         self.lc.save_relationship([{'id': 'old', 'text': 'An old relationship note', 'status': 'confirmed'}])
         self.lc.save_relationship([])
-        self.assertIn('Lan drinks oolong.', self.lc.context())
+        self.assertIn('Lan drinks oolong.', self.lc.build_prompt()['stable'])
         self.assertTrue(self.lc.read()['relationship']['vetoed'])
 
     def test_load_character_ignores_legacy_max_bytes_cap(self):

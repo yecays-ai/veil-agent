@@ -1,7 +1,7 @@
-"""Closure tests for VEIL-03 V2 items C (MCP side-effect/permission split) and D (structured tool facts)."""
+"""MCP access, side effects and durable tool receipts."""
 from __future__ import annotations
 
-from tests.chat_fixture import write_character
+from tests.chat_fixture import _call, write_character
 from tests.timeline_support import historical_user_receipt
 
 import base64
@@ -90,13 +90,6 @@ def _make_cfg(root: Path, *, host_execution=True):
     )
 
 
-def _tool_call(name, args, call_id='c1'):
-    return SimpleNamespace(
-        id=call_id,
-        function=SimpleNamespace(name=name, arguments=json.dumps(args, ensure_ascii=False)),
-    )
-
-
 class TestItemCMcpSideEffectAndAuthorization(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -141,7 +134,7 @@ class TestItemCMcpSideEffectAndAuthorization(unittest.TestCase):
             'cwd': '',
         }
         return self.subs._invoke_tool(
-            _tool_call(name, args, f'call-{step}'),
+            _call(name, args, f'call-{step}'),
             allowed_names,
             self.deps,
             mode != 'readonly',
@@ -324,21 +317,18 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
         for step in range(2):
             result = Subagents._invoke_tool(SimpleNamespace(role='role_d'), call, names, deps, True,
                                             lambda: False, data, step, 0)
-            self.assertEqual(result[1], '成功' if step == 0 else '被拒绝')
+            self.assertEqual(result[1], '待确认' if step == 0 else '被拒绝')
         call.function.arguments = '{"thread_id":9,"confirmed":true}'
         self.assertEqual(Subagents._invoke_tool(SimpleNamespace(role='role_d'), call, names, deps, True,
-                                               lambda: False, data, 2, 0)[1], '成功')
+                                               lambda: False, data, 2, 0)[1], '待确认')
         row, _ = next(tool_fact_rows(self.store.read('role_d/tools.jsonl')))
         self.assertEqual(row['fact_status'], 'confirmation_required')
         self.assertNotIn('write_confirmation_required', row['detail'])
 
     def test_wording_changes_truncation_and_json_key_order_do_not_change_conclusion_or_replay(self):
-        """Counterexample for D: changing detail wording/language/truncation/JSON key order must NOT alter
-        classification, search, model context, diagnostics, or replay guard for structured records."""
         args = {'path': 'lab/out.txt', 'content': 'hello'}
         args_hash = tool_arguments_hash(json.dumps(args))
 
-        # 1. Unconfirmed foreground side-effect error with DIFFERENT wording (no "执行结果未知" substring!)
         row_zh = record_tool_activity(
             self.store, 'role_d', 'req-1', 'scribble', 'lab/out.txt', '结果未知',
             call_id='c-unconf-1',
@@ -365,7 +355,6 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
         self.assertEqual(classify_tool_fact_row(row_uncertain_en), ('[unconfirmed]', 'unconfirmed'))
         self.assertIsNotNone(replay_receipt([(row_uncertain_en, False)], 'scribble', args_hash, recovering=False))
 
-        # 2. Explicit non-side-effect failure whose detail happens to mention "执行结果未知" stays confirmed/failed!
         row_explicit_fail = record_tool_activity(
             self.store, 'role_d', 'req-3', 'read_notes', 'lab/a.txt', '出错',
             call_id='c-fail-1',
@@ -381,7 +370,6 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
         self.assertEqual(classify_tool_fact_row(known_write_failure), ('[confirmed]', 'failed'))
         self.assertIsNone(replay_receipt([(known_write_failure, False)], 'scribble', args_hash, recovering=True))
 
-        # 3. Confirmation-required MCP result with REORDERED JSON keys and truncated detail
         reordered_payload = json.dumps({
             'write_confirmation_code': 'secret-code-123',
             'hint': 'confirm with user',
@@ -401,16 +389,17 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
         self.assertIsNotNone(replay_receipt([(row_confirm, False)], 'mcp__galatea_garden__create_reply', args_hash, recovering=True))
         self.assertEqual(list(side_effect_receipts([row_confirm])), [(row_confirm, False)])
 
-        # Verify model context and search_tool_history agree across wording variants
+        # Legacy shortening records must not replace a request for confirmation with success.
+        self.store.append('role_d/tools.jsonl', dict(row_confirm, fact_status='partial', result_state='已截断'))
         rows = self.store.read('role_d/tools.jsonl')
         facts_ctx = recent_tool_facts_context(rows)
         self.assertIn('status: unconfirmed', facts_ctx)
-        self.assertIn('status: confirmation requested by tool', facts_ctx)
+        self.assertIn('status: confirmation requested by tool | result truncated', facts_ctx)
         search_out = search_tool_history(
             rows, '*', '', sanitize=lambda s, limit=600: s[:limit], wrap_result=lambda s: s
         )
         self.assertIn('status: unconfirmed', search_out)
-        self.assertIn('status: confirmation requested by tool', search_out)
+        self.assertIn('status: confirmation requested by tool | result truncated', search_out)
 
         # Verify diagnostics flags the unconfirmed foreground side effect regardless of wording
         issues = recent_issues(self.root, 'role_d', hours=72)
@@ -447,12 +436,14 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
         record_tool_activity(
             self.store, 'role_d', 'req-exec', 'scribble', 'lab/step.txt', '结果未知',
             call_id='c-exec', detail='uncertain', stamp=now(),
-            metadata={'side_effect': True, 'arguments_hash': args_hash, 'autonomy_run_id': 'run-2'},
+            metadata={'side_effect': True, 'arguments_hash': args_hash, 'autonomy_run_id': 'run-2', 'result_state': '已截断'},
             autonomous=True, autonomy_run_id='run-2',
         )
         historical_user_receipt(
             self.store, 'role_d', 'req-exec', 'c-exec', 'executed', 'File exists on disk.'
         )
+        verified = list(tool_fact_rows(self.store.read('role_d/tools.jsonl')))[-1][0]
+        self.assertEqual(verified['state'], '已核实执行')
         # Duplicate verification receipt with different wording
         self.store.append('role_d/tools.jsonl', {
             'request_id': 'req-exec', 'call_id': 'c-exec', 'tool': 'scribble',
@@ -497,7 +488,7 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
             metadata={'side_effect': True, 'arguments_hash': args_hash},
         )
         self.assertEqual(classify_tool_fact_row(row_partial), ('[confirmed]', 'partial'))
-        self.assertEqual(classify_tool_fact_row(row_rejected), ('[confirmed]', 'failed'))
+        self.assertEqual(classify_tool_fact_row(row_rejected), ('[confirmed]', 'rejected'))
         self.assertIsNotNone(replay_receipt([(row_partial, False)], 'scribble', args_hash, recovering=False))
         self.assertIsNone(replay_receipt([(row_rejected, False)], 'scribble', args_hash, recovering=False))
 

@@ -12,29 +12,24 @@ import {
 } from "./MemoryUi";
 import { useAsyncTask } from "./uiPrimitives";
 
-type Evidence = string | { quote?: string; text?: string; summary?: string; source_id?: string };
 type Story = {
   event_id: string;
   title: string;
   first_at?: string;
   last_at?: string;
-  status?: string;
   story?: string;
-  summary?: string;
-  body?: string;
   pending_review?: boolean;
   dirty?: boolean;
   story_pending?: boolean;
   pending_stages?: number;
-  versions?: { at?: string; old_story?: string; old_content?: string }[];
-  belief_history?: { at?: string; belief?: string }[];
+  versions?: { at?: string; old_story: string | null; old_content: string | null }[];
+  belief_history?: { at?: string; belief: string }[];
   related?: { event_id: string; title?: string }[];
-  sources?: Evidence[];
   stages?: {
     stage_id: string;
     stage_title?: string;
     at?: string;
-    evidence?: Evidence[];
+    evidence?: { text: string }[];
     narrative?: string;
     text?: string;
     summary?: string;
@@ -65,8 +60,7 @@ export function MemoryEventsPanel({
 
   const { loading, reload } = useMemoryRead(
     "/api/memory/events",
-    (data: { items?: Story[]; events?: Story[] }) =>
-      setStories((data.events || data.items || []).map((e) => ({ ...e, event_id: e.event_id || (e as Story & { id: string }).id }))),
+    (data: { items: Story[] }) => setStories(data.items || []),
     setError,
   );
 
@@ -101,7 +95,7 @@ export function MemoryEventsPanel({
   useMemoryDraftGuard(busy, dirty, STAGE_PROMPT);
 
   const query = eventFilter.trim().toLowerCase();
-  const visible = stories.filter((e) => `${e.title || ""} ${e.summary || ""} ${e.story || ""}`.toLowerCase().includes(query));
+  const visible = stories.filter((e) => (e.title || "").toLowerCase().includes(query));
   const pendingNotes = story
     ? [
         story.pending_review && "待检查",
@@ -110,7 +104,7 @@ export function MemoryEventsPanel({
         !!story.pending_stages && `${story.pending_stages} 个阶段待修复`,
       ].filter(Boolean)
     : [];
-  const allSources = story ? [...(story.sources || []), ...(story.stages || []).flatMap((st) => st.evidence || [])] : [];
+  const allSources = story?.stages?.flatMap((stage) => stage.evidence || []) || [];
 
   return (
     <div className="flex-1 min-h-0 flex flex-col gap-2 px-6 pb-6">
@@ -151,7 +145,7 @@ export function MemoryEventsPanel({
             <p className="text-xs mt-1 text-ink-muted">
               {format(story.first_at)} {story.last_at && story.last_at !== story.first_at ? "– " + format(story.last_at) : ""}
             </p>
-            <p className="text-sm mt-5 leading-7 whitespace-pre-wrap">{story.story || story.summary || story.body || "暂无正文"}</p>
+            <p className="text-sm mt-5 leading-7 whitespace-pre-wrap">{story.story || "暂无正文"}</p>
             {!!story.linked_memories?.length && (
               <div className="mt-5">
                 <h3 className="text-sm font-medium">关联记忆</h3>
@@ -174,7 +168,7 @@ export function MemoryEventsPanel({
                     {rows.map((row, i) => (
                       <div key={i} className="mt-2 whitespace-pre-wrap">
                         <small className="text-ink-muted">{format(row.at)}</small>
-                        <p>{"old_story" in row ? row.old_story : "old_content" in row ? row.old_content : "belief" in row ? row.belief : ""}</p>
+                        <p>{"belief" in row ? row.belief : row.old_story ?? row.old_content}</p>
                       </div>
                     ))}
                   </details>
@@ -195,7 +189,7 @@ export function MemoryEventsPanel({
                 <summary className="cursor-pointer">原始来源与证据</summary>
                 {allSources.map((e, i) => (
                   <p key={i} className="mt-2 whitespace-pre-wrap text-ink-muted">
-                    {typeof e === "string" ? e : e.quote || e.text || e.summary || e.source_id || ""}
+                    {e.text}
                   </p>
                 ))}
               </details>

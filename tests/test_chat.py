@@ -156,7 +156,7 @@ class UsageAndProtocolTests(unittest.TestCase):
 
 class ToolArgumentTests(unittest.TestCase):
     def test_literal_newlines_inside_a_string_are_repaired(self):
-        # Ticket 408: models send a passage verbatim, with real newlines instead of \n.
+        # models send a passage verbatim, with real newlines instead of \n.
         self.assertEqual(chat_tools.tool_arguments('{"text": "first line\nsecond line"}'),
                          {'text': 'first line\nsecond line'})
         raw = json.dumps({'text': 'first "quoted" line\nsecond line', 'path': 'C:\\notes.txt'})
@@ -1203,7 +1203,7 @@ class ChatTests(unittest.TestCase):
                 context = TurnContext('', role='peter', cfg=SimpleNamespace(provider={'max_input_tokens': 700}),
                                       memory=None, history=[], observed_ratio=1.0, opening_turn=False, autonomy=False, memory_query=None)
                 context.messages = [message]
-                context.bind_tool_loop(log_tool=Mock())
+                context.bind_tool_loop(Mock())
                 context.request_size = lambda _tools: len(context.messages[0]['content'])
                 self.assertTrue(context.fit_old_tool_results([]))
                 clipped = context.messages[0]['content']

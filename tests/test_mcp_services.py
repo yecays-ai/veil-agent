@@ -278,6 +278,14 @@ asyncio.run(run())
         self.assertEqual(result.result_state, '已截断')
         self.assertLessEqual(len(result), len(text))
 
+        from veil.tools.tool_activity import tool_activity_metadata
+        body = json.dumps({'hint': text, 'data': {'status': 'write_confirmation_required'}})
+        result, state, _ = self.manager.invoke('mcp__echo__echo', {'text': body}, None)
+        self.assertEqual(result.result_state, '已截断')
+        self.assertNotIn('write_confirmation_required', result)
+        meta = tool_activity_metadata('mcp__echo__echo', {}, result, state)
+        self.assertEqual(meta['fact_status'], 'confirmation_required')
+
     def test_disconnect_after_dispatch_is_not_a_confirmed_failure(self):
         config = self.config(permission='direct')
         config['services'][0]['args'][1] = '--write-and-exit'

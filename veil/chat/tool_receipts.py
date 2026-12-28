@@ -21,6 +21,7 @@ from veil.tools.tool_activity import (
 )
 from veil.tools.tool_facts import (
     LOOP_DEDUP_TOOLS,
+    append_tool_receipt,
     autonomous_receipt_metadata,
     call_effect,
     receipt_hashes,
@@ -37,6 +38,10 @@ class TurnJournal:
         self.request_id, self.goal, self.run_id = request_id, goal, run_id
         self.turn, self.cfg, self.store = chat.turn, chat.cfg, chat.store
         self.monitor, self.publish = chat.runtime_monitor, chat.publish_timeline
+        self.output = delivery.turn_output(chat)
+        self.receipt_output = chat.message_receipt_output or self.output
+        self.trace_started = time.monotonic()
+        self.results = {}
         self.checkpoint = chat.investigation
         self.autonomy = self.turn.autonomy
         self.retry_of_request_id = retry_of_request_id
@@ -80,12 +85,26 @@ class TurnJournal:
         if not self.autonomy and not self.interrupted:
             self.checkpoint.complete(self.request_id, self.resuming)
 
+    def record_truncation(self, message):
+        if not (receipt := self.results.pop(id(message), None)):
+            return
+        summary, row = receipt
+        summary['result_state'] = '已截断'
+        keys = ('request_id', 'call_id', 'tool', 'path', 'state', 'time', 'fact_status',
+                'autonomy_run_id', 'chat_message_ids', 'chat_elapsed')
+        update = {key: row[key] for key in keys if key in row}
+        append_tool_receipt(self.store, self.cfg.id, dict(update, result_state='已截断'))
+
+    def trace(self, text, kind):
+        from veil.tools.tools_agent import TraceLine
+        output = self.receipt_output if self.turn.steered_message_ids else self.output
+        output(TraceLine(text, kind, self.request_id, round(time.monotonic() - self.trace_started, 1)))
+
     def log(self, tool, path, state, call_id=None, detail=None, **metadata):
-        observe = metadata.pop('_observe_runtime', True)
         metadata['execution_task_id'] = self.turn.execution_task_id
         if self.turn.steered_message_ids:
             metadata['chat_message_ids'] = list(self.turn.steered_message_ids)
-            metadata['chat_elapsed'] = round(time.monotonic() - self.turn.trace_started, 1)
+            metadata['chat_elapsed'] = round(time.monotonic() - self.trace_started, 1)
         row = record_tool_activity(
             self.store, self.cfg.id, self.request_id, tool, path if isinstance(path, str) else tool, state,
             retry_of_request_id=None if self.autonomy else self.retry_of_request_id,
@@ -96,12 +115,13 @@ class TurnJournal:
         if tool == 'mcp__printer__print_note' and callable(self.publish):
             for receipt in visible_tool_timeline([row], ''):
                 self.publish(receipt)
-        if observe and self.monitor and state != '进行中':
+        if self.monitor and state != '进行中':
             receipt = (
                 f'{"receipt" if self.autonomy else "foreground"}:{self.request_id}:{call_id}'
                 if call_id and not self.replay_task_id and (self.autonomy or row.get('foreground_unknown')) else None
             )
             self.monitor.observe_tool(tool, state, receipt=receipt, **metadata)
+        return row
 
 
 class ToolAttempt:
@@ -153,9 +173,9 @@ class ToolAttempt:
             journal.resuming, self.effect if refused else self.replay_effect, call_id=self.id,
         )
 
-    def refuse(self, chat, reason):
+    def refuse(self, reason):
         from veil.tools.tools_agent import display_call
-        tool_dispatch._trace(chat, display_call(chat.cfg, self.name, self.summary, '被拒绝', reason), 'tool')
+        self.journal.trace(display_call(self.journal.cfg, self.name, self.summary, '被拒绝', reason), 'tool')
         self.journal.log(self.name, self.summary, '被拒绝', call_id=self.id, detail=reason)
         self._checkpoint('被拒绝', self.summary, reason, refused=True)
 
@@ -177,6 +197,9 @@ class ToolAttempt:
         if self.private_browser:
             self.mcp_detail = result.activity_detail or self.mcp_detail
             result = replace(result, summary=name)
+        self.metadata = tool_activity_metadata(name, args, result.result, result.state, private=self.private)
+        if self.metadata.get('fact_status') == 'confirmation_required':
+            result = replace(result, state='待确认')
         if not blocked or refusal:
             self._checkpoint(result.state, result.summary, self.mcp_detail or result.result)
         return result
@@ -197,8 +220,8 @@ class ToolAttempt:
             )
         except BaseException as exc:
             state = '结果未知' if self.side_effect else '出错'
-            if self.offered_name == 'bubble_up' and (sent := journal.turn.sent_message_ids[self.sent_before:]):
-                state, note = '部分完成', 'Sent before interruption: ' + ','.join(sent)
+            if self.offered_name == 'bubble_up' and (sent := journal.turn.sent_ids_since(self.sent_before)):
+                note, state, _ = delivery.partial_bubble_receipt(sent)
             elif self.mcp_detail:
                 note = self.mcp_detail
             else:
@@ -210,6 +233,8 @@ class ToolAttempt:
 
     def _activity_details(self, execution, display, result_state):
         from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
+        if execution.state == '待确认':
+            return '工具要求确认，尚无执行成功的回执。', None
         if self.omit_detail:
             return None, None
         if self.mcp_detail:
@@ -237,32 +262,34 @@ class ToolAttempt:
         return (bounded and self.offered_name not in LOOP_DEDUP_TOOLS and not self.github_read
                 or is_live_job_poll(self.offered_name, self.args, raw_result))
 
-    def finish(self, chat, execution, raw_result, display, result_state, *, bounded):
+    def finish(self, execution, raw_result, display, result_state, message, *, bounded):
         result_hash = stable_hash(raw_result)
         advances = self._advances(execution.state, raw_result, result_hash, bounded)
         detail, display = self._activity_details(execution, display, result_state)
-        meta = tool_activity_metadata(self.name, self.args, raw_result, execution.state, private=self.private)
-        receipt = self._receipt(chat, execution, result_state, display)
+        receipt = self._receipt(execution, result_state, display)
         self.journal.turn.tool_summaries.append(receipt)
-        self.journal.log(**receipt, call_id=self.id, detail=detail, result_hash=result_hash,
-                         side_effect=self.side_effect, **self.hashes, **meta)
-        receipt.update(autonomy_tool_refs(meta))
-        return receipt, advances
+        row = self.journal.log(**receipt, call_id=self.id, detail=detail, result_hash=result_hash,
+                               side_effect=self.side_effect, **self.hashes, **self.metadata)
+        receipt.update(autonomy_tool_refs(self.metadata))
+        # Providers can reuse a call ID in each step. Track the exact result message.
+        if message is not None and not result_state:
+            self.journal.results[id(message)] = receipt, row
+        return advances
 
-    def _receipt(self, chat, execution, result_state, display):
+    def _receipt(self, execution, result_state, display):
         from veil.tools.tools_agent import display_call
-        if result_state != '成功' or self.name not in LOOP_MESSAGE_TOOLS | {'nudge'}:
+        if execution.state != '成功' or result_state or self.name not in LOOP_MESSAGE_TOOLS | {'nudge'}:
             detail = None
-            if execution.state != '成功' and display and result_state == execution.state:
+            if execution.state != '成功' and display and not result_state:
                 detail = ' '.join(str(display).split())[:400]
-            line = display_call(chat.cfg, self.name, execution.summary, execution.state, detail, result_state=result_state)
-            tool_dispatch._trace(chat, line, 'tool')
+            line = display_call(self.journal.cfg, self.name, execution.summary, execution.state, detail, result_state=result_state)
+            self.journal.trace(line, 'tool')
         receipt = {'tool': self.name, 'path': execution.summary, 'state': execution.state}
-        if result_state != execution.state:
+        if result_state:
             receipt['result_state'] = result_state
         if self.name == 'bubble_up':
-            ids = execution.queued_ids or chat.turn.queued_message_ids
-            chat.turn.queued_message_ids = []
+            ids = execution.queued_ids or self.journal.turn.queued_message_ids
+            self.journal.turn.queued_message_ids = []
             if ids:
                 receipt['queued_ids'] = list(ids)
         return receipt

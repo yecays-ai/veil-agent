@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { api } from "../liveChat";
-import { UnderlineTabs, VEIL_BUTTON, VEIL_PANEL_STYLE, errorMessage, useAsyncTask } from "./uiPrimitives";
+import { UnderlineTabs, VEIL_BUTTON, VEIL_PANEL_STYLE, useAsyncTask } from "./uiPrimitives";
 import {
   SettingsModelsTab,
   pickEndpoint,
@@ -32,7 +32,7 @@ export function UnifiedSettingsView(appearance: AppearanceProps) {
   const [modelsState, setModelsState] = useState<ModelsTabState>({ selected: "", form: null, fetched: [] });
   const [routingState, setRoutingState] = useState<RoutingTabState>({ role: "peter", options: "", presetName: "" });
   const [overview, setOverview] = useState<ConfigOverviewEntry[] | null>(null);
-  const task = useAsyncTask();
+  const task = useAsyncTask(true);
   const overviewTask = useAsyncTask(true);
   const { busy, error } = task;
 
@@ -41,16 +41,11 @@ export function UnifiedSettingsView(appearance: AppearanceProps) {
     setModelsState((prev) => ({ selected: pickEndpoint(prev.selected, models.endpoints), form: null, fetched: [] }));
   }
 
-  async function load() {
-    task.setError("");
-    try {
-      const data = await api<{ models: SettingsView }>("/api/events?after=999999999999&context=none");
-      if (!data.models) throw Error("模型设置尚未就绪");
-      resetCatalog(data.models);
-    } catch (e) {
-      task.setError(errorMessage(e));
-    }
-  }
+  const load = () => task.run(async () => {
+    const data = await api<{ models: SettingsView }>("/api/events?after=999999999999&context=none");
+    if (!data.models) throw Error("模型设置尚未就绪");
+    resetCatalog(data.models);
+  });
 
   useEffect(() => { void load(); }, []);
   useEffect(() => {
@@ -59,7 +54,6 @@ export function UnifiedSettingsView(appearance: AppearanceProps) {
   }, [view, routingState.role]);
 
   async function save(change: Record<string, unknown>, path = "/api/models") {
-    if (busy) return false;
     return Boolean(
       await task.run(async () => {
         try {
@@ -106,7 +100,7 @@ export function UnifiedSettingsView(appearance: AppearanceProps) {
                 </span>
               )}
             </div>
-            <button type="button" className={VEIL_BUTTON} style={VEIL_PANEL_STYLE} onClick={() => void load()} aria-label="刷新设置">
+            <button type="button" className={VEIL_BUTTON} style={VEIL_PANEL_STYLE} disabled={busy} onClick={() => void load()} aria-label="刷新设置">
               <RefreshCw size={16} />
             </button>
           </div>

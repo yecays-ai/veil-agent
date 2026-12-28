@@ -244,6 +244,19 @@ def tool_arguments_hash(arguments):
         return stable_hash(arguments or '')
 
 
+def mcp_result_object(result):
+    try:
+        parsed = json.loads(result) if isinstance(result, str) else result
+    except (ValueError, RecursionError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def requests_write_confirmation(payload):
+    return any(isinstance(part, dict) and part.get('status') == 'write_confirmation_required'
+               for part in (payload, payload.get('data')))
+
+
 def wrap_untrusted_tool_data(label, header, result):
     tag, suffix = f'untrusted_{label}', 0
     while f'<{tag}>' in result or f'</{tag}>' in result:
@@ -286,7 +299,7 @@ def short_activity_text(value, limit=180):
 def tool_failed(item):
     if item.get('state') == '已暂缓':
         return not item.get('queued_ids')
-    return item.get('state') not in ('成功', '已存在', '已降级', '已停止') or item.get('result_state') == '结果过长'
+    return item.get('state') not in ('成功', '已存在', '已降级', '已停止')
 
 
 def tool_state(item):

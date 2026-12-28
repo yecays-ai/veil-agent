@@ -7,7 +7,6 @@ import threading
 import uuid
 from contextlib import ExitStack, contextmanager
 from datetime import datetime
-from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,6 +20,7 @@ from veil.brain.learned_evidence import (
 from veil.brain.profile_maintenance import ProfileMaintenance, _paragraphs, preserved_lan_text
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_migrate import _legacy_profile_snapshot, append_profile_revision, profile_revisions
+from veil.brain.storage.primitives import json_fingerprint
 from veil.core.agent_types import UserError, identity_fields, identity_text, preserve_identity_rows
 
 SECTION_BUDGETS = {'facts': 3000, 'growth': 3000, 'relationship': 1500, 'ongoing': 900}
@@ -35,10 +35,6 @@ _REL_META_KEYS = ('sources', 'superseded_by', 'stale_ref', 'missing_refs', 'evid
 
 def _now():
     return datetime.now().astimezone().isoformat(timespec='microseconds')
-
-
-def _fingerprint(value):
-    return sha256(json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(',', ':')).encode('ascii')).hexdigest()
 
 
 def _resolve_section_budgets(settings):
@@ -124,13 +120,12 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
         row = db.execute('SELECT body FROM revisions WHERE body IS NOT NULL ORDER BY seq DESC LIMIT 1').fetchone()
         return row[0] if row else None
 
-    def _restore_legacy_facts_authorship(self, facts):
+    def _restore_legacy_facts_authorship(self, db, facts):
         if not facts['text'] or 'lan_text' in facts:
             return
         legacy = ''
         try:
-            with self._storage() as db:
-                first = db.execute('SELECT change FROM revisions WHERE change IS NOT NULL ORDER BY seq LIMIT 1').fetchone()
+            first = db.execute('SELECT change FROM revisions WHERE change IS NOT NULL ORDER BY seq LIMIT 1').fetchone()
             row = json.loads(first[0]) if first else {}
             if row['tool'] == 'migrate':
                 legacy = json.loads(row['after'])['facts']['text']
@@ -141,7 +136,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
         original = set(_paragraphs(legacy))
         facts['lan_text'] = [p for p in _paragraphs(facts['text']) if p in original]
 
-    def _load(self):
+    def read(self):
         with self.lock:
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -149,6 +144,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     raw = self._current(db)
                     data = self._empty(self._legacy_text()) if raw is None else json.loads(raw)
                     self._upgrade_and_validate(data)
+                    self._restore_legacy_facts_authorship(db, data['facts'])
                 if raw is None:
                     self._commit_with_version('migrate', None, data)
             except UserError:
@@ -160,7 +156,6 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                 ) from exc
             except (OSError, sqlite3.Error, ValueError, TypeError, KeyError) as exc:
                 raise UserError(f'读不到 {self.path.name}：{exc}。请保留 data 文件夹并查看 {self.error_path.name}。') from exc
-            self._restore_legacy_facts_authorship(data['facts'])
             return data
 
     def _upgrade_and_validate(self, data):
@@ -231,19 +226,13 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             if not all(SOURCE_REF.fullmatch(s) for s in sources):
                 raise UserError(f'relationship 第 {idx} 条 sources 里有不认识的引用：只接受 chat:/memory:/event:/long_task: 加编号。')
 
-    def read(self):
-        return self._load()
-
     # ---------- prompt blocks ----------
-
-    def context(self):
-        return self.build_prompt()['stable']
 
     def build_prompt(self):
         """Project all four sections from one snapshot, without changing any stored claim."""
         projection = {'stable': None, 'notes': '', 'ongoing': None, 'relationship_items': [], 'cross_section_conflicts': []}
         try:
-            data = self._load()
+            data = self.read()
         except UserError as exc:
             self._log_error('context', exc)
             if facts := self._legacy_text().strip():
@@ -308,13 +297,10 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
 
     def relationship_items(self):
         try:
-            return self._load()['relationship']['items']
+            return self.read()['relationship']['items']
         except UserError as exc:
             self._log_error('relationship_items', exc)
             return []
-
-    def dynamic_context(self):
-        return self.build_prompt()['ongoing']
 
     # ---------- writing & consistency ----------
 
@@ -342,7 +328,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
         payload = {k: v for k, v in (args or {}).items() if k != 'idempotency_key'}
         if isinstance(payload.get('sources'), list):
             payload['sources'] = sorted(str(item) for item in payload['sources'])
-        fingerprint = _fingerprint([name, payload])
+        fingerprint = json_fingerprint([name, payload])
         if explicit is not None:
             if not isinstance(explicit, str) or not explicit.strip() or len(explicit.strip()) > 100:
                 raise UserError('idempotency_key must be a non-empty string of at most 100 characters.')
@@ -440,7 +426,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
     @contextmanager
     def _manual_save(self, section, expected, force=False, *, operation=None):
         with self.lock:
-            data = self._load()
+            data = self.read()
             block = data[section]
             if not force and expected is not None and block.get('updated_at', '') != expected:
                 raise UserError('你打开之后这一块又改过；请先刷新，或用“覆盖他的版本”保存。')
@@ -573,7 +559,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
     def reverify_relationship_evidence(self):
         """Re-verify all active relationship items and persist updated stale_ref/degradation."""
         with self.lock:
-            data = self._load()
+            data = self.read()
             block = data.get('relationship') or {}
             items = block.get('items') or []
             before, stamp = copy.deepcopy(data), _now()
@@ -608,7 +594,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
 
     def status(self, with_text=True):
         try:
-            data = self._load()
+            data = self.read()
         except UserError as exc:
             return {'available': False, 'error': str(exc), 'path': str(self.path), 'error_log': str(self.error_path),
                     'max_bytes': self.max_bytes, 'section_budgets': dict(self.section_budgets)}

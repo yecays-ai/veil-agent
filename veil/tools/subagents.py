@@ -14,7 +14,7 @@ from uuid import uuid4
 from veil import prompts
 from veil.tools.tool_activity import PRIVATE_BROWSER_RESULT, private_browser_tool, tool_activity_metadata
 from veil.tools.tool_facts import (
-    is_file_overwrite, receipt_hashes, record_tool_activity, replay_receipt, requires_replay_guard, tool_fact_rows,
+    is_file_overwrite, receipt_hashes, record_tool_activity, replay_receipt, requires_replay_guard, tool_display_state, tool_fact_rows,
 )
 from veil.chat.request_context import copy_reasoning, first_exchange_end, model_tool_result, reasoning_field_for
 from veil.core.agent_types import RequestNotSent, SubagentResult, TruncatedToolResult, UserError, identity_names, now
@@ -430,11 +430,12 @@ class Subagents(JobRecords):
             meta = tool_activity_metadata(name, args, result, state, private=private_browser)
             if delivery := getattr(delivered, 'result_state', None):
                 meta['result_state'] = delivery
-            record_tool_activity(
+            row = record_tool_activity(
                 store, self.role, sub_id, name, str(summary)[:180], state,
                 call_id=_call_id(sub_id, step, index), detail=detail, stamp=now(),
                 metadata={**meta, 'execution_task_id': data['execution_task_id'], 'subagent_id': sub_id,
                           'category': 'delegate', 'side_effect': side_effect, **hashes})
+            return tool_display_state(row)
 
         if side_effect:
             rows = (row for row in store.read_incremental(f'{self.role}/tools.jsonl')
@@ -468,7 +469,7 @@ class Subagents(JobRecords):
         delivered = truncate_utf8_middle(text, MAX_TOOL_RESULT_BYTES)
         if getattr(result, 'result_state', None) == '已截断':
             delivered = TruncatedToolResult(delivered)
-        record(state, summary, result, delivered)
+        state = record(state, summary, result, delivered)
         image = observation_image_message(result, identity_names(deps['step_cfg'])) if state == '成功' else None
         return delivered, state, summary, [image] if image else [], is_live_job_poll(name, args, result)
 

@@ -464,23 +464,20 @@ class FreeReplyTests(ChatTestCase):
         path.write_bytes(intact)
         self.assertEqual(user_notices.claim_due_scheduled_work(chat)[0], 'reply_later_due')
 
-class _Said(str):
-    """A steered Lan message as the hub hands it over."""
-
-
 class LanWroteMeanwhileTests(ChatTestCase):
     def chat_with(self, replies, waiting):
         prompts = []
 
         def model(messages, **kwargs):
+            if not prompts:
+                for i, text in enumerate(waiting):
+                    self.assertEqual(hub.submit(text, f'extra-{i}').status, 'accepted')
             prompts.append(list(messages))
-            return (replies[len(prompts) - 1], 10, 2, 0)
+            return replies[len(prompts) - 1], 10, 2, 0
 
-        shown = []
-        chat = Chat(self.cfg, self.store, Budget(self.store), model, output=shown.append)
-        queue = [_Said(text) for text in waiting]
-        chat.steer_pending = lambda: bool(prompts and queue)
-        chat.claim_steer = lambda: queue.pop(0) if prompts and queue else None
+        hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'))
+        chat = hub.chat = Chat(self.cfg, self.store, Budget(self.store), model, output=hub.output)
+        chat.claim_steer, chat.steer_pending = hub.claim_steer, hub.input_coordinator.steer_pending
         return chat, prompts
 
     def assistant_rows(self):

@@ -1,13 +1,14 @@
-"""Ticket 419 review acceptance: tool follow-up context and read-through.
-
-The tool path uses the real Chat/Memory assembly with a fake model and a fake tool result.
-No network and no paid call.
-"""
+"""Recall across tool steps, history trimming and chat restarts."""
 import copy
 from types import SimpleNamespace
 import unittest
 
 from test_recall_budget_419 import CAT_STAGES, ChatAssemblyFixture, message_text, native_chat_tools
+
+
+from tests.chat_fixture import _text_message, _tool_message
+from veil.brain.memory_native import NativeMemoryTools
+from veil.core.veil_agent import Store
 
 
 class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
@@ -39,13 +40,6 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
         self.assertEqual(chat.turn.memory_kinds, memory.last_context_kinds)
         self.assertTrue(set(chat.turn.memory_refs) <= memory.surfaced_ids.keys())
         self.assertTrue(memory.last_memory_budget)
-
-
-"""Ticket 419 second review: Chat tool-loop read-through and real Chat restart."""
-
-from tests.chat_fixture import _text_message, _tool_message
-from veil.brain.memory_native import NativeMemoryTools
-from veil.core.veil_agent import Store
 
 
 class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
@@ -138,7 +132,9 @@ class RealChatRestartSequenceTests(ChatAssemblyFixture, unittest.TestCase):
         first = chat.send('video night brass lamp', message_id='seq-1')
         self.assertTrue(first)
         self.assertTrue(memory.last_context_refs)
-        self.assertTrue(chat.trim_note, 'the long conversation must actually trim history')
+        from veil.system.request_snapshots import for_request
+        steps = for_request(chat.store.root, chat.cfg.id, chat.turn.request_id)['steps']
+        self.assertTrue(steps[0]['trim_note'], 'the long conversation must actually trim history')
 
         body = 'The silverleaf film was about brass refining. Its ending was a paper compass.'
         saved, state, _ = NativeMemoryTools(memory).invoke('hold', {'title': 'Silverleaf film', 'content': body})

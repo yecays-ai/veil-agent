@@ -5,7 +5,6 @@ from dataclasses import replace
 import json
 from pathlib import Path
 import sys
-import time
 
 from veil.chat import delivery as chat_delivery, reply_cadence as chat_cadence, tool_schemas as chat_tools
 from veil.chat.interactions import RecallRejected, execute_message_interact
@@ -226,11 +225,13 @@ def _invoke_subagent_tool(chat, args, autonomy):
 def _dispatch_builtin(chat, name, call, request_id, tool_call_id, autonomy, offered, messages):
     jargs = lambda: decode_tool_arguments(call.function.arguments)
     if name == 'bubble_up':
-        before = len(chat.turn.sent_message_ids)
-        res, st, summ = chat_delivery.send_message(chat, call.function.arguments, request_id, tool_call_id)
-        if sent := chat.turn.sent_message_ids[before:]:
-            res += ' ' + (f'message_id={sent[0]}' if len(sent) == 1 else 'message_ids=' + ','.join(sent))
-        return res, st, summ
+        before = len(chat.turn.sent_messages)
+        result, state, summary = chat_delivery.send_message(chat, call.function.arguments, request_id, tool_call_id)
+        if sent := chat.turn.sent_ids_since(before):
+            if state not in ('成功', '已存在', '已暂缓'):
+                return chat_delivery.partial_bubble_receipt(sent)
+            result += ' ' + (f'message_id={sent[0]}' if len(sent) == 1 else 'message_ids=' + ','.join(sent))
+        return result, state, summary
     if name == 'unsend':
         if not isinstance(mid := (a.get('message_id') if isinstance(a := jargs(), dict) else None), str):
             return 'This recall request is not available.', '被拒绝', name
@@ -386,11 +387,3 @@ def _internal_note(chat, tool, exc, arguments):
     private_browser = private_browser_tool(getattr(chat, 'mcp_services', None), tool)
     _record_internal_failure(chat, tool, eid, exc, arguments, private_browser)
     return detail
-
-
-def _trace(chat, text, trace):
-    from veil.tools.tools_agent import TraceLine
-    started = chat.turn.trace_started
-    elapsed = round(time.monotonic() - started, 1) if started is not None else None
-    output = getattr(chat, 'message_receipt_output', None) if chat.turn.steered_message_ids else None
-    (output or chat_delivery.turn_output(chat))(TraceLine(text, trace, chat.turn.trace_request_id, elapsed))

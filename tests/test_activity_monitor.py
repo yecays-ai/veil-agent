@@ -41,17 +41,22 @@ class ActivityMonitorTests(unittest.TestCase):
 
     def test_shortening_a_past_result_does_not_count_as_a_second_call(self):
         row = dict(request_id='r', call_id='r:1:c', tool='read_notes', state='成功', path='a.txt')
-        self.store.append('test/tools.jsonl', row)
-        self.store.append('test/tools.jsonl', dict(row, result_state='已截断'))
+        self.store.append('test/tools.jsonl', dict(row, detail='original', time='2026-10-25T12:00:02+00:00'))
+        self.store.append('test/tools.jsonl', dict(row, detail='shortened', time='2026-10-25T12:05:00+00:00', result_state='已截断'))
         activity, counts = tool_activity_snapshot(self.hub)
         self.assertEqual(counts['read_notes'], 1)
         self.assertEqual(activity[0]['result_state'], '已截断')
+        self.assertEqual(activity[0]['detail'], 'original')
+        self.assertEqual(activity[0]['finished_at'], '2026-10-25T12:00:02+00:00')
+        from veil.core.facts import activity_view
+        completed = activity_view({'result': '完成', 'tools': [dict(row, result_state='结果过长')]})
+        self.assertEqual(completed['result'], '完成')
 
     def test_interrupted_write_matches_diagnostics_without_hiding_a_live_call(self):
         from veil.tools.tool_facts import unresolved_foreground_actions
         row = dict(request_id='r', call_id='c', tool='scribble', side_effect=True, state='进行中', path='n.txt')
         self.store.append('test/tools.jsonl', row)
-        self.hub.chat.turn = SimpleNamespace(trace_request_id='r')
+        self.hub.chat.turn = SimpleNamespace(request_id='r')
         self.hub.busy = True
         self.assertEqual(tool_activity_snapshot(self.hub)[0][0]['state'], '进行中')
         self.hub.busy = False

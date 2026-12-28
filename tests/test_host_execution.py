@@ -1493,7 +1493,7 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         ctx = TurnContext('Look at the image.', role='peter', cfg=self.cfg, memory=None, history=[],
                           observed_ratio=None, opening_turn=False, autonomy=False, memory_query=None)
         ctx.messages = [{'role': 'user', 'content': 'Look at the image.'}]
-        ctx.bind_tool_loop(log_tool=Mock())
+        ctx.bind_tool_loop(Mock())
         receipt = 'Image not sent; the model has not seen it.'
         ctx.messages.append({'role': 'tool', 'tool_call_id': 'image-1', 'content': receipt})
         ctx.limit = ctx.request_size([])

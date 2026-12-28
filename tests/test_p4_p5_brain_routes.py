@@ -141,10 +141,16 @@ class P4P5BrainRoutesTest(TestCase):
                 " VALUES ('m1', '2026-11-25T16:00:00+08:00', 'current snapshot', ?, 'fixture')",
                 (current,),
             )
+            conn.execute("INSERT INTO write_journal(time, operation, memory_id, detail_json, status) "
+                         "VALUES('2026-11-25', 'edit', 'm2', ?, 'ok')", (json.dumps({'content': 'new'}),))
+            conn.executemany("INSERT INTO versions(memory_id, time, old_content) VALUES('m2', '2026-11-25', ?)",
+                             [('first',), ('previous',), ('new',)])
             conn.commit()
         before = self.db_path.read_bytes()
         overview = self.get('/api/brain/overview')
         activity = next(row for row in overview['activities'] if row['memory_id'] == 'm1')
+        other = next(row for row in overview['activities'] if row['memory_id'] == 'm2')
+        self.assertEqual(other['diff'][-2:], ['-previous', '+new'])
         self.assertEqual(activity['content'], current)
         self.assertEqual(activity['diff'][-2:], ['-旧版内容', f'+{current}'])
         self.assertEqual(self.db_path.read_bytes(), before)
@@ -152,6 +158,8 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertEqual(1, overview['counts']['pinned'])
         self.assertEqual(1, overview['counts']['pending_vector'])
         self.assertEqual(1, overview['counts']['events_total'])
+        self.assertEqual(1, overview['counts']['events_pending_story'])
+        self.assertEqual(0, overview['counts']['events_pending_review'])
         self.assertEqual(5, len(overview['layers']))
         standalone = self.get('/api/brain/growth?range=7d')
         self.assertEqual(standalone['days'], overview['growth']['days'])

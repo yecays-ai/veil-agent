@@ -1,24 +1,17 @@
 """Read-only Brain history from a consistent SQLite snapshot."""
 import difflib
 from collections import Counter, defaultdict
-from contextlib import contextmanager, nullcontext, closing
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timedelta
 
 from veil.brain.storage.brain_events import event_columns
-from veil.brain.storage.brain_read import connect_readonly
-from veil.brain.storage.primitives import json_load as _json_load, record_wall_time
+from veil.brain.storage.brain_read import connect_readonly, version_columns
+from veil.brain.storage.primitives import json_load as _json_load
+from veil.brain.storage.primitives import record_wall_time
 
 
 def _columns(db, table):
     return {row[1] for row in db.execute(f'PRAGMA table_info({table})')}
-
-
-def _versions_query(conn, *, id_alias='vid', where='', order=''):
-    cols = _columns(conn, 'versions')
-    key = 'version_id' if 'version_id' in cols else 'seq'
-    text = 'content' if 'content' in cols else 'old_content'
-    return (f'SELECT {key} AS {id_alias}, memory_id, time, operation_reason, {text} AS content FROM versions'
-            + (f' WHERE {where}' if where else '') + (f' ORDER BY {order}' if order else ''))
 
 
 def compute_line_diff(old_text, new_text):
@@ -49,6 +42,7 @@ _COUNTS = ('added', 'updated', 'archived', 'restored', 'deleted', 'other_state',
 def _movement(op, info):
     if op != 'state':
         return [_ALIASES[op]] if op in _ALIASES else []
+    info = _json_load(info, {})
     archive, delete = info.get('archived'), info.get('deleted')
     out = ['archived'] if archive is True else ['restored'] if archive is False else []
     if delete is True:
@@ -112,7 +106,7 @@ def growth_window(growth, limit=None):
     return {'summary': summary, 'days': days}
 
 
-def growth_statistics(db, range_key='7d', from_date='', to_date='', *, connection=None):
+def growth_statistics(db, range_key='7d', from_date='', to_date='', *, connection=None, overview_counts=None):
     today = datetime.now().date()
     lo, hi = _bounds(range_key, from_date, to_date, today)
     bounds = lo.isoformat(), hi.isoformat()
@@ -130,13 +124,17 @@ def growth_statistics(db, range_key='7d', from_date='', to_date='', *, connectio
 
     if db is not None and db.is_file():
         with _snapshot(db, connection) as (con, tables):
+            if overview_counts is not None and 'tombstones' in tables:
+                overview_counts['tombstones'] = con.execute('SELECT COUNT(*) FROM tombstones').fetchone()[0]
             if 'write_journal' in tables:
                 for row, valid in _journals(con, tables):
-                    day = _day(row['time'])
-                    if not valid or not day:
-                        continue
                     op = (row['operation'] or '').strip().lower()
-                    moves = _movement(op, _json_load(row['detail_json'], {}))
+                    if not valid or (op != 'state' and op not in _ALIASES):
+                        continue
+                    day = _day(row['time'])
+                    if not day:
+                        continue
+                    moves = _movement(op, row['detail_json'])
                     if moves and row['memory_id']:
                         history.add(row['memory_id'])
                     for change in moves:
@@ -147,14 +145,18 @@ def growth_statistics(db, range_key='7d', from_date='', to_date='', *, connectio
                     if op == 'state' and not moves and day in stats:
                         stats[day]['other_state'] += 1
             if 'memories' in tables:
-                for key, time, kind, bucket, tombstone, deleted in con.execute(
-                        'SELECT id,created,type,bucket,is_tombstone,is_deleted FROM memories'):
+                extra = ',pinned IS TRUE AS pinned,vector_state' if overview_counts is not None else ''
+                for row in con.execute(f'SELECT id,created,type,bucket,is_tombstone,is_deleted{extra} FROM memories'):
+                    key, time, kind, bucket, tombstone, deleted = row[:6]
                     status = 'deleted' if tombstone or deleted else 'archived' if bucket == 'archive' else 'active'
                     counts[status] += 1
                     kind = kind or 'memory'
                     if status == 'active':
                         kinds[kind] += 1
                         buckets[bucket or 'dynamic'] += 1
+                        if overview_counts is not None:
+                            overview_counts['pinned'] += bool(row['pinned'])
+                            overview_counts['pending_vector'] += (row['vector_state'] or 'ready') != 'ready'
                     elif key not in history:
                         unlogged += 1
                     day = _day(time)
@@ -164,8 +166,11 @@ def growth_statistics(db, range_key='7d', from_date='', to_date='', *, connectio
                         stats[day]['added'] += 1
                         day_kinds[day][kind] += 1
             if 'events' in tables:
-                for _, time, _ in _events(con, tables):
+                for _, time, event in _events(con, tables):
                     counts['events'] += 1
+                    if overview_counts is not None:
+                        overview_counts['events_pending_story'] += bool(event.get('story_pending'))
+                        overview_counts['events_pending_review'] += bool(event.get('pending_review'))
                     if (day := _day(time)) in stats:
                         stats[day]['events_created'] += 1
             sources = {'versions': ('updated', lambda: con.execute(*_dated('versions', 'time', 'time', bounds))),
@@ -224,11 +229,12 @@ def memory_changes(db, start, end, *, connection=None):
                 records.append(_card('added', '新增记忆', time or start, title or mid, '日常对话', text[:160],
                                      memory_id=mid, type=kind or 'memory', bucket=bucket or 'dynamic', content=text))
         if 'versions' in tables:
-            versions = _versions_query(con, id_alias='version_id', where='substr(time, 1, 10) BETWEEN ? AND ?')
+            key, text = version_columns(con)
             current = (f'm.title, m.{body}' if 'memories' in tables else 'NULL, NULL')
             join = ' LEFT JOIN memories m ON m.id=v.memory_id' if 'memories' in tables else ''
             for vid, mid, time, reason, old, title, new in con.execute(
-                    f'SELECT v.*, {current} FROM ({versions}) v{join}', bounds):
+                    f'SELECT v.{key},v.memory_id,v.time,v.operation_reason,v.{text},{current} '
+                    f'FROM versions v{join} WHERE substr(v.time,1,10) BETWEEN ? AND ?', bounds):
                 records.append(_card('updated', '修订记忆', time or start, f'版本修订 · {title or mid}', '版本修订',
                                      reason or '内容修订', memory_id=mid, version_id=vid, old_content=old or '',
                                      content=new or '', diff=compute_line_diff(old, new), reason=reason or ''))
