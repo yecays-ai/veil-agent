@@ -107,7 +107,7 @@ def quote_sources(chat, rows):
             if row.get('role') not in ('user', 'assistant') or not is_shared_chat_message(row):
                 continue
             mid = message_id_for(row)
-            if mid not in refs:
+            if mid not in refs or is_replaced_reply(chat, row):
                 continue
             content = row.get('content', '')
             if card := whisper_payload(content):
@@ -642,11 +642,16 @@ def execute_message_interact(chat, raw_arguments):
 
 
 def replaceable_reply(row):
-    return row.get('role') == 'assistant' and not any(row.get(k) for k in ('print_receipt', 'virtual_card', 'virtual_card_event', 'recalled', 'delivery_rejected'))
+    return (row.get('role') == 'assistant' and is_shared_chat_message(row)
+            and not any(row.get(k) for k in ('print_receipt', 'virtual_card', 'virtual_card_event')))
 
 
 def is_replaced_reply(chat, row):
     return bool(chat.turn.regeneration_parent_message_id and row.get('message_id') in chat.turn.regeneration_replaced_ids)
+
+
+def current_assistant_reply(chat, row):
+    return row.get('role') == 'assistant' and not row.get('recalled') and not is_replaced_reply(chat, row)
 
 
 def is_private_note_reply(chat, row):
@@ -671,17 +676,17 @@ def attach_private_note(chat, request_id, message_ids, note):
     with chat.store.mutex:
         rows = chat.store.read_incremental(chat.path)
         for idx in range(len(rows) - 1, -1, -1):
-            if rows[idx].get('request_id') == request_id and is_private_note_reply(chat, rows[idx]):
+            row = rows[idx]
+            same_request = row.get('request_id') == request_id
+            if same_request and is_private_note_reply(chat, row):
+                if message_ids and row.get('input_message_ids') and message_ids[-1] not in row['input_message_ids']:
+                    continue
                 chat.store.update_record(chat.path, idx, {'heart_followup': note})
-                target = rows[idx]
+                target = row
                 break
-        if target is None and chat.turn.silent_chosen:
-            for idx in range(len(rows) - 1, -1, -1):
-                r = rows[idx]
-                if (
-                    r.get('role') == 'user' and not r.get('recalled')
-                    and (r.get('request_id') == request_id or (message_ids and r.get('message_id') == message_ids[-1]))
-                ):
+            if row.get('role') == 'user' and is_shared_chat_message(row):
+                current = row.get('message_id') == message_ids[-1] if message_ids else same_request
+                if current and (chat.turn.silent_chosen or chat.turn.answered):
                     chat.store.update_record(chat.path, idx, {'heart_followup': {**note, 'request_id': request_id}})
                     return True
     if target is not None and callable(cb := getattr(chat, 'interaction_updated', None)):
@@ -933,7 +938,7 @@ def finish_message_recall(chat, message_id, role, *, qq_message_id=None):
 def recall_context(chat):
     now_ts = datetime.now(timezone.utc).timestamp()
     cands = [r for r in reversed(chat.model_history_events)
-             if r.get('role') == 'assistant' and not r.get('recalled') and not is_replaced_reply(chat, r)
+             if current_assistant_reply(chat, r)
              and (dt := _parse_iso(r.get('time'))) is not None and 0 <= now_ts - dt.timestamp() <= 120]
     if not cands:
         return None
@@ -1009,6 +1014,6 @@ def record_read_receipts(chat, message_ids):
     # A tool bubble can already be on screen before the turn refreshes in-memory history.
     visible = {message_id_for(r) for r in chat.store.read_incremental(chat.path)[chat.session_start:]
                if r.get('role') == 'assistant' and r.get('origin', 'reply') == 'reply'
-               and not r.get('recalled') and not r.get('delivery_rejected')}
+               and is_shared_chat_message(r)}
     if new := (set(message_ids) & visible) - read_receipts(chat).keys():
         chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'viewed_message_ids': sorted(new)})

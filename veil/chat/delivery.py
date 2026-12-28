@@ -12,8 +12,8 @@ from veil.brain.recent_experiences import record_experience
 from veil.chat import interactions as chat_interactions, stickers as sticker_module
 from veil.chat.message_media import compact_media
 from veil.core.agent_types import (
-    BudgetExceeded, ChatOutput, EmptyReplyError, RequestFailed, SavedBubble, UserError,
-    _ToolExecution, external_chat_source, identity_fields, identity_text, now, semantic_role, user_name,
+    BudgetExceeded, ChatOutput, RequestFailed, SavedBubble, UserError,
+    _ToolExecution, external_chat_source, identity_fields, identity_text, is_shared_chat_message, now, semantic_role, user_name,
 )
 from veil.core.facts import decode_tool_arguments
 from veil.life import wallet
@@ -91,7 +91,7 @@ def _filter_delivered_restatement(content, sent_messages):
     if not isinstance(content, str) or not (stripped := content.strip()):
         return ''
     delivered = {s.strip() for s in sent_messages if isinstance(s, str) and s.strip() and not _STICKER_RE.fullmatch(s.strip())}
-    if stripped in delivered:
+    if content in sent_messages or stripped in delivered:
         return ''
     parts = [p.strip() for p in re.split(r'\r?\n\s*\r?\n+', stripped) if p.strip()]
     return '' if parts and all(p in delivered for p in parts) else content
@@ -119,14 +119,13 @@ class TurnState:
     reply_route: Any = None
     reply_origin: Any = None
     persisted: bool = False
-    reply_displayed: bool = False
     delivery_rejected: bool = False
     autonomy_reply_delivered: bool = False
     message_turn_done: bool = False
     reply_later_called: bool = False
     silent_chosen: bool = False
     sent_messages: list = field(default_factory=list)
-    reply_bubbles: list = field(default_factory=list)
+    pending_bubbles: list = field(default_factory=list)
     interaction_reply_ids: set = field(default_factory=set)
     heart_enabled: bool = False
     heart_repeated: bool = False
@@ -229,22 +228,30 @@ class TurnState:
 
     @property
     def allows_empty_reply(self):
+        if self.autonomy:
+            return bool(self.has_private_update or self.delivery_rejected or self.autonomy_interrupted
+                        or self.tool_summaries or self.tool_stop_reason or self.autonomy_step_limited)
         # Reacting to an older message can end this step without marking the new input read.
-        return bool(self.reply_later_called or self.silent_chosen or self.interaction_reply_ids)
+        return bool(self.bubbles_since_input) or (not self.force_reply and bool(
+            self.reply_later_called or self.silent_chosen or self.interaction_reply_ids))
 
     @property
     def answered(self):
         return self.sent_since_input or not self.interaction_reply_ids.isdisjoint(self.input_message_ids)
 
-    def resolve_outcome(self, *, stopped=False, require_delivery=False):
-        message_ids = self.input_message_ids
-        delivered = self.answered
-        if self.delivery_rejected and not delivered and not self.reply_later_called:
+    def resolve_outcome(self, *, stopped=False, failed=False):
+        latest = self.input_message_ids[-1] if self.input_message_ids else None
+        if self.answered:
+            return 'replied', latest, ''
+        if self.reply_later_called:
+            return 'reply_later', None, ''
+        if self.delivery_rejected:
             return 'failed', None, '消息被对方拒收。'
-        state = ('replied' if delivered else 'reply_later' if self.reply_later_called
-                 else 'silent' if self.silent_chosen or not require_delivery else 'failed')
-        read = state == 'replied' or (state == 'silent' and self.silent_chosen and not stopped)
-        return state, (message_ids[-1] if read and message_ids else None), ('定时回复没有生成消息。' if state == 'failed' else '')
+        if self.silent_chosen:
+            return 'silent', None if stopped else latest, ''
+        if self.reply_later_batch and not self.autonomy:
+            return 'failed', None, '定时回复没有生成消息。'
+        return ('failed' if stopped or failed else 'silent'), None, ''
 
 
 @dataclass
@@ -336,7 +343,7 @@ def finish_processing(chat, *, failure='', request_id=None):
     if not turn.processing_batch:
         return
     stopped = chat.user_stop.is_set()
-    state, read_id, reason = turn.resolve_outcome(stopped=stopped, require_delivery=bool(failure) or stopped)
+    state, read_id, reason = turn.resolve_outcome(stopped=stopped, failed=bool(failure))
     record_processing(chat, turn.processing_batch, state, request_id=request_id, read_message_id=read_id,
                       reason=(failure or ('已停止，未发送新回复。' if stopped else reason)) if state == 'failed' else '')
 
@@ -397,7 +404,7 @@ _MISSING_QUOTE = 'That user message is no longer available to quote; nothing was
 
 def _quote_target(chat, ref):
     row = chat_interactions.find_chat_row(chat, ref)
-    if row and row.get('role') == 'user' and not row.get('recalled') and not row.get('delivery_rejected'):
+    if is_shared_chat_message(row) and row.get('role') == 'user':
         return row
 
 
@@ -433,7 +440,7 @@ def prepare_regeneration(chat, message_id, *, batch_id=None):
     if selected not in replies:
         raise UserError(identity_text('只能重新生成最近一轮 {character_name} 回复。', chat.cfg))
 
-    users = [r for r in rows if r.get('role') == 'user' and not r.get('recalled') and not r.get('delivery_rejected')]
+    users = [r for r in rows if r.get('role') == 'user' and is_shared_chat_message(r)]
     # A retry can take supplements under a new request ID. Its first input still owns the original effects.
     input_ids = batch['message_ids'] if batch else selected.get('input_message_ids') or []
     parent_id = input_ids[0] if input_ids else selected.get('regeneration_parent_message_id')
@@ -506,32 +513,32 @@ def _append_local_reply(chat, event):
         removed([rows[i] for i in indexes])
 
 
-def _reply_save_failure(turn, exc):
-    partial = turn.sent_since_input
-    if isinstance(exc, UserError):
-        return ('只保存了部分回复。' if partial else '') + str(exc)
-    return ('只保存了部分回复。' if partial else '回复未能保存。') + '请检查本机存储。'
-
-
-def _save_prepared_message(chat, event, output, *, track=True, cond=None):
+def _save_prepared_message(chat, event, output=None, *, track=True, cond=None):
     with saving():
         try:
             save = append_reply if track else _append_local_reply
             if event.get('care_ref'):
                 from veil.life.life_care import save_bubble
-                projected=save_bubble(chat,event,save)
+                projected = save_bubble(chat, event, save)
             else:
                 projected = save(chat, event)
         except BaseException as exc:
             if not external_chat_source(event.get('source')):
                 _discard_prepared_message(chat, event)
-            if track and not chat.turn.autonomy and isinstance(exc, (OSError, UserError)):
-                raise RequestFailed(_reply_save_failure(chat.turn, exc)) from exc
-            raise
+            if not track or chat.turn.autonomy or not isinstance(exc, (OSError, UserError)):
+                raise
+            detail = str(exc) if isinstance(exc, UserError) else '请检查本机存储。'
+            if chat.turn.sent_since_input or chat.turn.pending_bubbles:
+                raise RequestFailed('只保存了部分回复。' + detail) from exc
+            raise RequestFailed('回复未能保存。' + detail) from exc
         else:
             if 'autonomy_run_id' in event or 'virtual_card' in event:
                 chat.history, chat.rounds = chat.recent()
-            if not projected:
+            if projected:
+                return
+            if output is None:
+                chat.turn.pending_bubbles.append(event)
+            else:
                 output(SavedBubble(chat.cfg.name, event))
         finally:
             if cond is not None:
@@ -675,7 +682,7 @@ def commit_steer(chat, events, request_id, complete, *, read_ids=()):
 def finish_steer(chat, request_id, *, failed=False):
     turn = chat.turn
     if ids := turn.steered_message_ids:
-        state, _, _ = turn.resolve_outcome(require_delivery=failed)
+        state, _, _ = turn.resolve_outcome(failed=failed)
         record_processing(chat, ids[-1], state, request_id=request_id)
         turn.input_message_ids = ()
 
@@ -693,7 +700,8 @@ def _commit_private_note(chat, request_id, autonomy, message_ids):
                     row['heart_followup'] = note
                     break
             else:
-                chat_interactions.attach_private_note(chat, request_id, message_ids, note)
+                if not chat_interactions.attach_private_note(chat, request_id, message_ids, note) and not autonomy:
+                    return
         chat.turn.delivered_heart = chat.turn.heart_note
     except (OSError, UserError) as exc:
         if autonomy or not chat.turn.delivered:
@@ -705,35 +713,26 @@ def _publish_send_reply(chat, reply, request_id, autonomy, opening_turn):
     turn = chat.turn
     message_ids = turn.input_message_ids
     with saving():
-        if not isinstance(reply, str):
-            raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
-        reply = separate_heart(turn, reply)
-        if not reply.strip() and not turn.delivery_rejected and not (autonomy and turn.has_private_update) and not (
-                autonomy and chat.tool_mode and (turn.tool_summaries or turn.tool_stop_reason or turn.autonomy_step_limited)):
-            if (autonomy or not chat.tool_mode or turn.force_reply
-                    or not (turn.sent_since_input or turn.allows_empty_reply or turn.tool_stop_reason)):
-                raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
-            turn.reply_displayed, reply = True, ''
-        if autonomy and reply.strip():
-            turn.autonomy_reply_delivered = True
-        if not autonomy and not turn.reply_displayed:
+        if autonomy:
+            turn.autonomy_reply_delivered = bool(reply.strip())
+        elif reply.strip():
             parts = split_bubbles(reply) if (chat.cfg.tools or {}).get('split_bubbles', True) else [reply]
-            for idx, part in enumerate(parts):
-                event = turn.reply_event(part, request_id)
-                if idx == len(parts) - 1:
-                    event.update(turn.heart_fields())
-                try:
-                    append_reply(chat, event)
-                except (OSError, UserError) as exc:
-                    if not turn.reply_bubbles and not turn.sent_since_input:
-                        raise
-                    emit_reply_bubbles(chat, turn_output(chat))
+            try:
+                for idx, part in enumerate(parts):
+                    event = turn.reply_event(part, request_id)
+                    if idx == len(parts) - 1:
+                        event.update(turn.heart_fields())
+                    _save_prepared_message(chat, event)
+            except RequestFailed as exc:
+                emit_reply_bubbles(chat, turn_output(chat))
+                if turn.sent_since_input:
                     _commit_private_note(chat, request_id, False, message_ids)
-                    reason = _reply_save_failure(turn, exc)
-                    _refresh_history(chat)
-                    finish_processing(chat, failure=reason)
-                    raise RequestFailed(reason) from exc
-                turn.reply_bubbles.append(event)
+                _refresh_history(chat)
+                finish_processing(chat, failure=str(exc))
+                raise
+        elif sent := turn.bubbles_since_input:
+            # The caller wants the last answer, but tool bubbles are already visible.
+            reply = sent[-1]
         if turn.has_private_update and not turn.autonomy_interrupted and not chat.user_stop.is_set():
             _commit_private_note(chat, request_id, autonomy, message_ids)
     if opening_turn:
@@ -745,10 +744,9 @@ def _publish_send_reply(chat, reply, request_id, autonomy, opening_turn):
 
 
 def emit_reply_bubbles(chat, output):
-    if not chat.turn.reply_displayed and not external_chat_source(getattr(chat, 'reply_source', None)):
-        for event in chat.turn.reply_bubbles:
-            output(SavedBubble(chat.cfg.name, event))
-        chat.turn.reply_displayed = True
+    pending, chat.turn.pending_bubbles = chat.turn.pending_bubbles, []
+    for event in pending:
+        output(SavedBubble(chat.cfg.name, event))
 
 
 def _refresh_history(chat):
@@ -1035,11 +1033,11 @@ def _prepare_message(chat, args, request_id, capture):
 
 
 def _bubble_receipt(turn, event, cfg, *, done, fallback):
-    if event.get('delivery_rejected')=='care_no_longer_due':
+    if event.get('delivery_rejected') == 'care_no_longer_due':
         return 'This reminder is no longer due. Nothing sent.', '被拒绝','bubble_up'
+    if done:
+        turn.message_turn_done = True
     if event.get('delivery_rejected'):
-        if done:
-            turn.message_turn_done = turn.reply_displayed = True
         return 'Message recorded but rejected: the recipient has blocked you.', '被拒绝', 'bubble_up'
     if fallback:
         return fallback
@@ -1049,7 +1047,6 @@ def _bubble_receipt(turn, event, cfg, *, done, fallback):
     else:
         result = 'Sent as a voice message.' if event.get('media') else 'Sent.'
     if done:
-        turn.message_turn_done = True
         result += ' Your turn ends here.'
     return result, '成功', 'bubble_up'
 
@@ -1128,10 +1125,10 @@ def processing_batches(chat, records=None):
     return latest
 
 
-def reply_input_batch(chat, request_id, records=None, *, batch_id=None):
+def reply_input_batch(chat, request_id, *, batch_id=None, batches=None):
     users = {r['message_id']: r.get('request_id') for r in chat.history_events
-             if r.get('role') == 'user' and not r.get('recalled') and not r.get('delivery_rejected')}
-    latest = processing_batches(chat, records)
+             if r.get('role') == 'user' and is_shared_chat_message(r)}
+    latest = processing_batches(chat) if batches is None else batches
     if batch_id in latest:
         latest = {batch_id: latest[batch_id]}
     for batch, row in reversed(latest.items()):
@@ -1146,24 +1143,26 @@ def reply_input_batch(chat, request_id, records=None, *, batch_id=None):
     return None
 
 
-def latest_read_message_id(chat, records=None):
+def latest_read_message_id(chat, batches=None):
     read = set()
-    for row in processing_batches(chat, records).values():
+    if batches is None:
+        batches = processing_batches(chat)
+    for row in batches.values():
         if mid := row.get('read_message_id'):
             read.add(mid)
             ids = row.get('message_ids') or []
             if mid in ids:
                 read.update(ids[:ids.index(mid)])
     return next((r['message_id'] for r in reversed(chat.history_events) if r.get('message_id') in read
-                 and r.get('role') == 'user' and not r.get('recalled') and not r.get('delivery_rejected')), None)
+                 and r.get('role') == 'user' and is_shared_chat_message(r)), None)
 
 
-def unresolved_chat_notice(chat, records=None):
+def unresolved_chat_notice(chat, batches):
     latest = next((r for r in reversed(chat.history_events) if r.get('role') == 'user'), None)
     if not latest or latest.get('recalled'):
         return None
     rid = latest.get('request_id') or latest['message_id']
-    row = reply_input_batch(chat, rid, records)
+    row = reply_input_batch(chat, rid, batches=batches)
     if not row or row['state'] not in ('failed', 'pending'):
         return None
     if row['state'] == 'failed':

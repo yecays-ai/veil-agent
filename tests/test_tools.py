@@ -834,6 +834,15 @@ max_result_bytes = 200
         self.assertTrue(any(getattr(item, 'is_error', False) for item in output))
         self.assertEqual(self.budget.totals()[2], 0)
 
+    def test_truncated_private_note_is_not_a_silent_reply(self):
+        model = Mock(side_effect=[(self.message(content='<heart>private</heart>'), 100, 50, 0, 'length'),
+                                  (self.message(content='still here'), 100, 10, 0)])
+        chat = Chat(self.cfg, self.store, self.budget, model, output=[].append)
+        with self.assertRaisesRegex(RequestFailed, '空内容'):
+            chat.send('first')
+        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
+        self.assertEqual(chat.send('second'), 'still here')
+
     def test_length_finish_with_no_text_is_reported_not_silent(self):
         self.cfg.tools['max_output_tokens'] = 10
         model = Mock(return_value=(self.message(content=''), 100, 50, 0, 'length'))
@@ -1244,7 +1253,7 @@ max_result_bytes = 200
         reply = chat.send('查来源')
 
         self.assertEqual(reply, 'Found one source.')
-        self.assertTrue(chat.turn.reply_displayed)
+        self.assertFalse(chat.turn.pending_bubbles)
         self.assertEqual(chat.investigation.read()['status'], 'interrupted')
         tools.invoke.assert_not_called()
 
@@ -1496,7 +1505,7 @@ class MultiMessageTests(unittest.TestCase):
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, output=output.append)
         self.assertEqual(chat.send('hello'), 'go to sleep.')
-        self.assertTrue(chat.turn.reply_displayed)
+        self.assertFalse(chat.turn.pending_bubbles)
         self.assertNotIn('Peter: Found it. Go to sleep.', list(map(str, output)))
         self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl')],
                          ['hello', 'found it.', 'go to sleep.'])
@@ -1510,7 +1519,7 @@ class MultiMessageTests(unittest.TestCase):
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, output=output.append)
         self.assertEqual(chat.send('what happened?'), 'it was me, not a bug.')
-        self.assertTrue(chat.turn.reply_displayed)
+        self.assertFalse(chat.turn.pending_bubbles)
         self.assertEqual(model.call_count, 2)
         self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl')],
                          ['what happened?', 'ok. honest answer.', 'it was me, not a bug.'])

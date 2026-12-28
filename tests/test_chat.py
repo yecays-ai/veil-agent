@@ -1128,7 +1128,6 @@ class ChatTests(unittest.TestCase):
         from veil.core.agent_types import BudgetExceeded
         outputs = []
         self.chat.send = Mock(side_effect=[BudgetExceeded('本次费用上限会超过 ¥10/天，未发送。'), 'ok again'])
-        self.chat.turn.reply_displayed = True
         run_chat(self.chat, Mock(side_effect=['first request', 'second request', '/quit']), outputs.append)
         self.assertEqual(self.chat.send.call_count, 2)
         self.assertTrue(any('未发送' in str(item) for item in outputs))
@@ -1310,18 +1309,25 @@ class ChatTests(unittest.TestCase):
     def test_media_completion_runs_once_on_storage_failures(self):
         from veil.server.web_agent import ChatInput
         append = self.store.append
-        for role, persisted in (('user', False), ('assistant', True)):
-            with self.subTest(role=role):
+        for role, error in (('user', UserError), ('assistant', UserError), ('assistant', OSError)):
+            with self.subTest(role=role, error=error):
                 complete = Mock()
                 def fail_row(path, row):
                     if path == self.chat.path and row.get('role') == role:
-                        raise UserError('fictional disk failure')
+                        raise error('fictional disk failure')
                     return append(path, row)
+                events = []
+                read = Mock(side_effect=[ChatInput('hello', None, complete), '/quit'])
                 with patch.object(self.store, 'append', side_effect=fail_row):
-                    with self.assertRaises(UserError):
-                        run_chat(self.chat, Mock(side_effect=[ChatInput('hello', None, complete), '/quit']),
-                                 lambda _: None)
-                complete.assert_called_once_with(persisted)
+                    if role == 'user':
+                        with self.assertRaises(UserError):
+                            run_chat(self.chat, read, events.append)
+                    else:
+                        run_chat(self.chat, read, events.append)
+                        self.assertEqual(read.call_count, 2)
+                        self.assertTrue(any(getattr(e, 'is_error', False) and '回复未能保存' in str(e) for e in events))
+                        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
+                complete.assert_called_once_with(role == 'assistant')
 
     def test_invalid_photo_history_falls_back_without_blocking_text_chat(self):
         for mime in ([], {}, None, 42, 'unsupported/type'):

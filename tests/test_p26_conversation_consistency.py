@@ -400,6 +400,69 @@ class ConversationConsistencyTests(ChatTestCase):
         self.assertEqual((batches['first']['state'], batches['extra']['state']), ('replied', 'failed'))
         self.assertEqual(chat_delivery.latest_read_message_id(reopened), 'first')
 
+    def test_streamed_and_deferred_bubbles_keep_their_ids_after_restart(self):
+        from veil.server.chat_timeline import archive_search, restore_chat_timeline
+
+        model, requests = _model_script(
+            _tool_message(('first', 'bubble_up', {'text': 'early bubble', 'done': False})),
+            _text_message('later bubble\nlast bubble<heart>private afterthought</heart>'),
+            _text_message('next answer'))
+        chat, hub, _ = self.make_chat(model)
+        chat.output = hub.output
+        chat.send('start here', message_id='question')
+        chat_delivery.emit_reply_bubbles(chat, hub.output)
+        chat_delivery.emit_reply_bubbles(chat, hub.output)
+        live = [(e['message_id'], e['text']) for e in hub.events if e['kind'] == 'assistant']
+        self.assertEqual([text for _, text in live], ['early bubble', 'later bubble', 'last bubble'])
+        self.assertEqual(len(dict(live)), 3)
+
+        reopened, fresh, _ = self.make_chat(model)
+        restore_chat_timeline(fresh, reopened)
+        restored = [e for e in fresh.events if e['kind'] == 'assistant']
+        self.assertEqual([(e['message_id'], e['text']) for e in restored], live)
+        _, archive = archive_search(reopened, {'q': ['bubble']})
+        self.assertEqual([(e['id'], e['text']) for e in archive['items']], live[::-1])
+        self.assertNotIn('private afterthought', str((hub.events, fresh.events, archive)))
+        reopened.send('continue')
+        for _, text in live:
+            self.assertEqual(sum(text in str(m['content']) for m in requests[-1][0] if m['role'] == 'assistant'), 1)
+
+    def test_reaction_only_note_survives_restart_without_a_public_bubble(self):
+        note = 'Blue secret sunset'
+        model, requests = _model_script(
+            _tool_message(('react', 'nudge', {'action': 'react', 'message_id': 'chat:first', 'emoji': '✨'})),
+            _text_message(f'<heart>{note}</heart>'), _text_message('next'))
+        chat, _, _ = self.make_chat(model)
+        self.assertEqual(chat.send('hello', message_id='first'), '')
+        reopened, _, _ = self.make_chat(model)
+        self.assertEqual([row['content'] for row in reopened.history_events], ['hello'])
+        reopened.send('again')
+        self.assertIn(note, str(requests[-1][0]))
+
+    def test_due_reaction_to_older_input_does_not_close_the_pending_question(self):
+        from datetime import datetime, timedelta
+
+        from veil.chat import reply_cadence
+
+        model, _ = _model_script(
+            _text_message('first reply'),
+            _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'check'})),
+            _tool_message(('react', 'nudge', {'action': 'react', 'message_id': 'chat:first', 'emoji': '✨'})),
+            _text_message(''))
+        chat, _, shown = self.make_chat(model)
+        chat.send('old', message_id='first')
+        chat.send('new', message_id='question')
+        with patch.object(reply_cadence, 'datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime.now().astimezone() + timedelta(minutes=2)
+            due = chat.claim_due_reply_later()
+        reply_cadence.reply_later_due(chat, due, shown.append)
+        reopened, _, _ = self.make_chat(model)
+        batches = chat_delivery.processing_batches(reopened)
+        for key in ('question', 'reply_later:' + due['id']):
+            self.assertEqual(batches[key]['state'], 'failed')
+        self.assertEqual(chat_delivery.latest_read_message_id(reopened), 'first')
+        self.assertIn('定时回复没有生成消息', chat_delivery.unresolved_chat_notice(reopened, batches)[1])
+
     def test_stop_after_earlier_bubble_leaves_only_the_supplement_unanswered(self):
         from veil.chat import interactions
         from veil.core.agent_types import UserError

@@ -5,11 +5,11 @@ import json
 import uuid
 
 from veil.chat import delivery as chat_delivery
-from veil.core.agent_types import ChatOutput, RequestFailed, TooLong, UserError, identity_text, now
+from veil.core.agent_types import ChatOutput, RequestFailed, TooLong, UserError, identity_text, is_shared_chat_message, now
 from veil.core.facts import decode_tool_arguments
 
 
-def _read_reply_later(chat):
+def _read_reply_later(chat, batches=None):
     path = chat.store.root / chat.cfg.id / 'reply-later.json'
     try:
         saved = json.loads(path.read_text(encoding='utf-8'))
@@ -29,7 +29,8 @@ def _read_reply_later(chat):
     replacements = [r for r in pending if r.get('regenerate')]
     if not missing and not replacements:
         return saved
-    batches = chat_delivery.processing_batches(chat)
+    if batches is None:
+        batches = chat_delivery.processing_batches(chat)
     for row in replacements:
         batch_id = row['batch_id']
         ids = batches.get(batch_id, {}).get('message_ids') or [batch_id]
@@ -38,7 +39,7 @@ def _read_reply_later(chat):
             row.update(state='cancelled', note='')
     if missing:
         visible = {r.get('message_id') for r in chat.store.read_incremental(chat.path)[chat.session_start:]
-                   if r.get('role') == 'user' and not r.get('recalled') and not r.get('delivery_rejected')}
+                   if r.get('role') == 'user' and is_shared_chat_message(r)}
         for row in missing:
             batch = batches.get(row.get('batch_id'))
             if not batch:  # Older reminders used a random batch ID.
@@ -171,19 +172,18 @@ def pending_reply_later_context(chat):
     return 'Pending reply_later choices from earlier turns:\n' + lines
 
 
-def reconcile_reply_later(chat, records=None):
+def reconcile_reply_later(chat, batches):
     try:
-        saved = _read_reply_later(chat)
+        saved = _read_reply_later(chat, batches)
     except UserError:
         return
     rows = [r for r in saved.get('pending', []) if isinstance(r, dict) and r.get('state') == 'claimed']
     if not rows:
         return
-    last = chat_delivery.processing_batches(chat, records)
     stamp = now()
     for row in rows:
         batch = f'reply_later:{row.get("id")}'
-        state = last.get(batch, {}).get('state')
+        state = batches.get(batch, {}).get('state')
         if state not in ('replied', 'failed', 'silent', 'reply_later'):
             state = 'failed'
             chat_delivery.record_processing(chat, batch, state, request_id=batch, reason='进程中断，未完成投递')
@@ -260,7 +260,7 @@ def _reply_request(chat, text, deferred=None):
         route = deferred.get('reply_route', [deferred.get('reply_source')])
     else:
         origin = next((r.get('request_id') for r in reversed(chat.history_events)
-                       if r.get('role') == 'user' and not r.get('recalled') and not r.get('delivery_rejected')), None)
+                       if r.get('role') == 'user' and is_shared_chat_message(r)), None)
         batch_id, route = None, chat.reply_route_for_request(origin)
 
     if deferred and (target := deferred.get('regenerate')):
@@ -269,7 +269,8 @@ def _reply_request(chat, text, deferred=None):
         batch = chat_delivery.reply_input_batch(chat, origin, batch_id=batch_id)
         retry_id = batch['request_id'] if batch else (origin if chat.investigation.resumes(origin) else None)
         request = dict(text=text, persist_user=False, retry_batch=batch, retry_of_request_id=retry_id)
-    return dict(request, reply_later_batch=batch_id, reply_origin=origin, reply_route=route)
+    return dict(request, reply_later_batch=batch_id or (deferred and deferred.get('id')),
+                reply_origin=origin, reply_route=route)
 
 
 def request_reply(chat, queued, output):
@@ -322,7 +323,7 @@ def reply_later_due(chat, due, output):
         rid = _finish_reply_later(chat, due, 'failed', reason=str(failure))
         output(ChatOutput(str(failure), request_id=rid, is_error=True))
     else:
-        state, _, reason = chat.turn.resolve_outcome(stopped=chat.user_stop.is_set(), require_delivery=True)
+        state, _, reason = chat.turn.resolve_outcome(stopped=chat.user_stop.is_set())
         rid = _finish_reply_later(chat, due, state, reason)
         if reason:
             output(ChatOutput(reason, request_id=rid, is_error=True))

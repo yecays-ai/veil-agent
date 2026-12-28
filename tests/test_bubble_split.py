@@ -84,10 +84,10 @@ class ChatSplitTests(unittest.TestCase):
         self.chat.model = lambda *a, **k: (reply_text, 10, 2, 0)
         out = self.chat.send('hello')
         self.assertEqual(out, reply_text)
-        self.assertFalse(self.chat.turn.reply_displayed)
         rows = [r['content'] for r in self.chat.store.read(self.chat.path) if r.get('role') == 'assistant']
         self.assertEqual(rows, lines)
         emitted = []
+        chat_delivery.emit_reply_bubbles(self.chat, emitted.append)
         chat_delivery.emit_reply_bubbles(self.chat, emitted.append)
         self.assertEqual([getattr(x, 'text', str(x)) for x in emitted], [f'Test: {line}' for line in lines])
         reopened = Chat(self.chat.cfg, self.chat.store, self.budget, lambda *a, **k: ('ok', 10, 2, 0))
