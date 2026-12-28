@@ -61,7 +61,7 @@ TRACE = SimpleNamespace(name='trace_mem', inputSchema={
         'importance': {'type': 'integer', 'minimum': 1, 'maximum': 10, 'description':
             'How strongly this memory should surface (1-10).'},
         'pinned': {'type': 'boolean', 'description':
-            'true keeps it in the opening front row; needs edit_reason. false unpins.'},
+            'Pinning requires edit_reason and sets importance to 10. Set false to unpin.'},
         'why_remembered': {'type': 'string', 'description':
             'Optional first-person note on why this matters.'},
         'edit_reason': {'type': 'string', 'description':
@@ -80,8 +80,8 @@ TRACE = SimpleNamespace(name='trace_mem', inputSchema={
         'Do not use trace_mem to append another telling of the same event or side talk. A real later recurrence can go '
         'in its timeline with hold/link_to. content replaces the whole body; '
         'or old_str/new_str replaces one exact passage; not both. title renames it. importance 1-10 controls '
-        'how strongly it surfaces; pinned=true keeps it in the opening front row (needs edit_reason and '
-        'why_remembered). merge_into archives a duplicate; restore=true unarchives; '
+        'how strongly it surfaces. pinned=true keeps it in the opening front row. '
+        'merge_into archives a duplicate; restore=true unarchives; '
         'delete=true asks the user (autonomous activity creates a pending request).'
         ' edit_reason says why you change it now and is kept only in VEIL history.'))
 

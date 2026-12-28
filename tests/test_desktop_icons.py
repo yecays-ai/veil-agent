@@ -139,6 +139,18 @@ class DesktopIconsCoreTests(unittest.TestCase):
         self.assertFalse(ok_b)
         self.assertIn('坐标必须为整数', reason_b)
 
+    def test_restore_skips_blocked_chain_but_allows_a_swap(self):
+        self.manager.take_snapshot()
+        a, b, c, d = (icon.icon_id for icon in self.test_icons)
+        self.backend.set_icon_positions([(a, 20, 120), (b, 20, 420), (c, 20, 320), (d, 20, 220)])
+        self.backend.icons['new'] = DesktopIcon('new', 'Added', 'file', 20, 20)
+
+        result = self.manager.restore_snapshot()
+        self.assertEqual(result['status'], 'partial')
+        self.assertEqual({r['icon_id'] for r in result['skipped_conflicts']}, {a, b})
+        self.assertEqual({icon.icon_id: icon.y for icon in self.backend.get_icons()},
+                         {a: 120, b: 420, c: 220, d: 320, 'new': 20})
+
     def test_restore_snapshot_handles_unmatched_or_new_icons(self):
         # Take snapshot of 4 icons
         snap = self.manager.take_snapshot()

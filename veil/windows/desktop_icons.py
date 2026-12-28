@@ -302,6 +302,41 @@ class Win32DesktopIconsBackend(BaseDesktopIconsBackend):
             return verified
 
 
+def _restore_plan(current, saved, monitors):
+    by_id = {icon.icon_id: icon for icon in current}
+    by_name = {icon.name: icon for icon in current}
+    exact = by_id.keys() & {icon['icon_id'] for icon in saved}
+    targets, unmatched, skipped = {}, [], []
+    for item in saved:
+        icon = by_id.get(item['icon_id'])
+        if icon is None:
+            icon = by_name.get(item['name'])
+            if icon and icon.icon_id in exact:
+                icon = None
+        if icon and icon.icon_id not in targets:
+            targets[icon.icon_id] = item['x'], item['y']
+        else:
+            unmatched.append(item['name'])
+
+    fixed = [icon for icon in current if icon.icon_id not in targets]
+
+    def skip(iid, reason):
+        x, y = targets.pop(iid)
+        fixed.append(by_id[iid])
+        skipped.append({'icon_id': iid, 'name': by_id[iid].name, 'reason': f'目标位置 ({x},{y}) {reason}'})
+
+    for iid, (x, y) in list(targets.items()):
+        if not _in_monitors(x, y, monitors):
+            skip(iid, '超出当前可见显示器区域。')
+    # A skipped icon still occupies its old spot. Swaps among movable icons remain valid.
+    while fixed:
+        obstacle = fixed.pop()
+        for iid, (x, y) in list(targets.items()):
+            if abs(x - obstacle.x) < 40 and abs(y - obstacle.y) < 40:
+                skip(iid, '与留在原位的图标重叠。')
+    return [(iid, x, y) for iid, (x, y) in targets.items()], unmatched, skipped
+
+
 def validate_layout_plan(
     current_icons: Sequence[DesktopIcon], proposed_moves: Sequence[Dict[str, Any]],
     metrics: DisplayMetrics, min_spacing_x: int = 40, min_spacing_y: int = 40,
@@ -452,36 +487,15 @@ class DesktopIconsManager:
             if target is None:
                 raise DesktopIconsError(f'未找到 ID 为 {snapshot_id} 的布局快照。' if snapshot_id else '未找到整理前的布局快照。')
             current_icons = self.backend.get_icons()
-            by_id, by_name = {i.icon_id: i for i in current_icons}, {i.name: i for i in current_icons}
             snapshot_icons = target.get('icons', [])
-            exact_ids = {i['icon_id'] for i in snapshot_icons if i['icon_id'] in by_id}
-            matched, unmatched, used_ids = [], [], set()
-            for sicon in snapshot_icons:
-                cur = by_id.get(sicon['icon_id'])
-                if cur is None and (fallback := by_name.get(sicon['name'])) and fallback.icon_id not in exact_ids:
-                    cur = fallback
-                if cur and cur.icon_id not in used_ids:
-                    used_ids.add(cur.icon_id)
-                    matched.append((cur.icon_id, sicon['x'], sicon['y']))
-                else:
-                    unmatched.append(sicon['name'])
-            if not matched:
+            valid, unmatched, skipped = _restore_plan(current_icons, snapshot_icons, metrics.monitors)
+            if not valid and not skipped:
                 return {'status': 'no_match', 'snapshot_id': target['snapshot_id'], 'restored_count': 0,
                         'unmatched': unmatched, 'message': '快照中的图标均未在当前桌面找到（可能已被重命名或移除）。'}
-            unmoved = [i for i in current_icons if i.icon_id not in {m[0] for m in matched}]
-            valid, skipped = [], []
-            for iid, tx, ty in matched:
-                cur = by_id[iid]
-                if not _in_monitors(tx, ty, metrics.monitors):
-                    skipped.append({'icon_id': iid, 'name': cur.name, 'reason': f'目标位置 ({tx},{ty}) 超出当前可见显示器区域。'})
-                elif any(abs(tx - o.x) < 40 and abs(ty - o.y) < 40 for o in unmoved):
-                    skipped.append({'icon_id': iid, 'name': cur.name, 'reason': f'目标位置 ({tx},{ty}) 与桌面上新增的图标重叠。'})
-                else:
-                    valid.append((iid, tx, ty))
             if not valid:
                 return {'status': 'conflict_blocked', 'snapshot_id': target['snapshot_id'], 'restored_count': 0,
                         'skipped_conflicts': skipped, 'unmatched': unmatched,
-                        'message': '所有匹配图标的目标位置均存在屏幕越界或与当前新图标重叠冲突，已取消恢复以保护桌面布局。'}
+                        'message': '所有目标位置都已被占用或超出屏幕范围，已取消恢复。'}
             pre = self.take_snapshot(trigger='pre_restore', metrics=metrics, icons=current_icons)
             restored, actual, result = self._apply_and_verify_moves(valid, should_stop, len(snapshot_icons))
             return {

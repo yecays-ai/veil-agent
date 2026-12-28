@@ -115,6 +115,17 @@ class PinnedTests(Base):
             self.assertEqual(self.tools.invoke('trace_mem', {**edit, **change})[1], '被拒绝')
         self.assertEqual(self._row('plain')['importance'], 10)
 
+    def test_lowering_importance_requires_unpinning_in_the_same_edit(self):
+        self.write('plain')
+        edit = {'bucket_id': 'plain', 'edit_reason': 'fixture'}
+        self.assertEqual(self.tools.invoke('trace_mem', {**edit, 'pinned': True})[1], '成功')
+        for change in ({'importance': 2}, {'pinned': True, 'importance': 2}):
+            self.assertEqual(self.tools.invoke('trace_mem', {**edit, **change})[1], '被拒绝')
+        self.assertEqual(self._row('plain')['importance'], 10)
+        self.assertEqual(self.tools.invoke('trace_mem', {**edit, 'pinned': False, 'importance': 2})[1], '成功')
+        row = self._row('plain')
+        self.assertEqual((row['pinned'], row['importance']), (0, 2))
+
     def test_trace_pin_needs_a_reason(self):
         self.write('plain')
         result, state, _ = self.tools.invoke('trace_mem', {'bucket_id': 'plain', 'pinned': 1})

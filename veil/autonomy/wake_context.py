@@ -141,7 +141,6 @@ def unchanged_read_lines(rows, tool_rows, workspace, *, limit=READ_LIMIT):
 
 
 def threads_text(lines, omitted):
-    from veil import prompts
     if not lines:
         return ''
     more = f'\n({omitted} more thread(s) are in my_log.)' if omitted else ''
@@ -149,7 +148,6 @@ def threads_text(lines, omitted):
 
 
 def reads_text(lines):
-    from veil import prompts
     return prompts.text('autonomy.reads.frame') + '\n' + '\n'.join(lines) + '\n' if lines else ''
 
 
@@ -303,9 +301,11 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
     life_text = ''
     try:
         from veil.life.life_state import state_brief
-        life_text = state_brief(life_rows=controller.chat.life_records.read(), today=stamp.date().isoformat(),
-                                moods=controller.chat.life_records.moods(), reference=stamp.isoformat(),
-                                cfg=controller.chat.cfg, checks=controller.chat.life_records.daily_checks())
+        life = controller.chat.life_records
+        life_rows = life.read()
+        life_text = state_brief(life_rows=life_rows, today=stamp.date().isoformat(),
+                                moods=life.moods(), reference=stamp.isoformat(),
+                                cfg=controller.chat.cfg, checks=life.daily_checks(life_rows))
         life_text = life_text + '\n' if life_text else ''
     except (OSError, ValueError, AttributeError):
         pass

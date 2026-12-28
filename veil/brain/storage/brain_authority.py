@@ -231,28 +231,38 @@ class BrainAuthority:
                             raise UnconfirmedWrite(detail['operation_id'])
                         reply = detail['reply']
                         return (EditedMemoryBody(reply) if detail.get('edited') else reply), pending[0], detail['operation_id']
-                current = db.execute('SELECT body,title,why_remembered,importance,pinned,bucket,type,is_deleted,is_tombstone FROM memories WHERE id=?', (key,)).fetchone() if key else None
+                current = None
+                if key:
+                    cursor = db.cursor()
+                    cursor.row_factory = sqlite3.Row
+                    current = cursor.execute(
+                        'SELECT body,title,why_remembered,importance,pinned,bucket,type,is_deleted,is_tombstone '
+                        'FROM memories WHERE id=?', (key,)).fetchone()
                 if (vector is not None and current != snapshot) or (if_current and not if_current()):
                     conflict = brain_writer.WriteConflict(key)
                     conflict.not_sent = True
                     raise conflict
                 if vector is None:
+                    if name == 'trace_mem' and args.get('importance') not in (None, 10):
+                        pinned = args.get('pinned')
+                        if pinned is True or (pinned is None and current and current['pinned']):
+                            raise ProjectionLocked('A pinned memory has importance 10. Set pinned=false to lower it.')
                     body, snapshot = args.get('content'), current
                     if replace:
                         if current is None:
                             raise LocalWriteNotSent(f'missing memory: {key}')
-                        if old_s not in current[0]:
+                        if old_s not in current['body']:
                             raise AmbiguousMemoryPassage('The passage no longer exists. Read the memory again; nothing was changed.')
-                        if current[0].find(old_s) != current[0].rfind(old_s):
+                        if current['body'].find(old_s) != current['body'].rfind(old_s):
                             raise AmbiguousMemoryPassage('The passage is not unique. Choose a longer exact passage; nothing was changed.')
-                        body = current[0].replace(old_s, new_s, 1)
+                        body = current['body'].replace(old_s, new_s, 1)
                         args = {**args, 'content': body}
                     if (name == 'hold' or replace or (isinstance(body, str) and body)) and (not isinstance(body, str) or not body.strip()):
                         raise LocalWriteNotSent('empty memory content')
                     if name == 'trace_mem' and args.get('_panel_edit') and body and (event := memory_story(db, key)):
                         args = {**args, '_panel_event': event[0], '_panel_story': body}
                         body = args['content'] = story_projection(body, args.get('_panel_summary_chars', 0))
-                    if not isinstance(body, str) or not body or (current and current[0] == body) or args.get('merge_into'):
+                    if not isinstance(body, str) or not body or (current and current['body'] == body) or args.get('merge_into'):
                         vector = (None, None)
                 if vector is not None:
                     with brain_writer._write_tx(db):

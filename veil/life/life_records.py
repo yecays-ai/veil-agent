@@ -781,7 +781,7 @@ class LifeRecords:
                 raise ValueError('followup requires a weekly occurrence due today or yesterday')
             if status in ('completed', 'active'):
                 result = self.write({'id': key, 'state': status, 'occurrence_day': day}, 'character')
-                return json.dumps(result, ensure_ascii=False), '成功', row['title']
+                return result, row['title']
             if status not in ('reminded', 'snoozed', 'cancelled'):
                 raise ValueError('invalid weekly followup status')
             checked = self.daily_checks([row])['days'].get(day, {}).get(key, {})
@@ -798,82 +798,100 @@ class LifeRecords:
                 until = until.isoformat()
             self._log_check(row, 'active', 'character', current.isoformat(), day=day,
                             followup=status, snoozed_until=until)
-            return json.dumps({'id': key, 'day': day, 'status': status, 'snoozed_until': until},
-                              ensure_ascii=False), '成功', row['title']
+            return {'id': key, 'day': day, 'status': status, 'snoozed_until': until}, row['title']
 
-    def invoke(self,args):
+    def _list_records(self, args):
+        kind = args.get('kind')
+        if kind == 'period':
+            return self.periods(), 'period records'
+
+        saved = self.read()
+        if kind == 'sticky':
+            notes = [
+                {key: row[key] for key in ('id', 'date', 'content')} | {'replies': self.visible_sticky_replies(row)}
+                for row in saved if row.get('kind') == 'sticky'
+            ]
+            return notes, 'sticky notes'
+
+        current = datetime.fromisoformat(now())
+        today = current.date().isoformat()
+        rows = [effective(row, today) for row in saved
+                if row.get('kind') not in ('diary', 'sticky') and (not kind or row.get('kind') == kind)]
+        if kind == 'deadline':
+            active = sorted((row for row in rows if row.get('state') == 'active'), key=lambda row: row['date'])
+            return [
+                {**{key: row[key] for key in ('id', 'title', 'content', 'date')},
+                 'days_left': (calendar_date.fromisoformat(row['date']) - current.date()).days}
+                for row in active
+            ], 'deadlines'
+
+        start, end = args.get('date_from'), args.get('date_to')
+        if start is not None or end is not None:
+            if kind not in (None, 'event'):
+                raise ValueError('date_from and date_to only apply to events')
+            if any(day is not None and not _ok_date(day) for day in (start, end)):
+                raise ValueError('date_from and date_to must be YYYY-MM-DD')
+            events = [row for row in rows if row.get('kind') == 'event'
+                      and (start is None or row.get('date', '') >= start)
+                      and (end is None or row.get('date', '') <= end)]
+            events.sort(key=lambda row: (row.get('date', ''), row.get('time') or '99:99'))
+            return events[:200], 'life records'
+
+        weekly = [row for row in rows if row.get('repeat') == 'weekly']
+        if weekly:
+            checks = self.daily_checks(saved)['days']
+            for row in weekly:
+                day = weekly_occurrence(row['date'], today)
+                if day and (entry := checks.get(day, {}).get(row['id'])):
+                    row['occurrence'] = {'day': day, **current_weekly_check(entry, current)}
+        visible, _ = fold_completed(rows)
+        return visible[-100:], 'life records'
+
+    def invoke(self, args):
         try:
-            if not isinstance(args,dict): raise ValueError('invalid arguments')
-            action=args.get('action')
-            if action=='list':
-                kind = args.get('kind')
-                if kind == 'period':
-                    return json.dumps(self.periods()), '成功', 'period records'
-                if kind == 'sticky':
-                    notes = [{key: r[key] for key in ('id', 'date', 'content')} | {'replies': self.visible_sticky_replies(r)}
-                             for r in self.read() if r.get('kind') == 'sticky']
-                    return json.dumps(notes, ensure_ascii=False), '成功', 'sticky notes'
-                rows=[effective(r) for r in self.read() if r.get('kind') not in ('diary', 'sticky')]
-                if kind == 'deadline':
-                    today = calendar_date.fromisoformat(now()[:10])
-                    deadlines = sorted((r for r in rows if r.get('kind') == 'deadline' and r.get('state') == 'active'),
-                                       key=lambda r: r['date'])
-                    return json.dumps([
-                        {**{key: row[key] for key in ('id', 'title', 'content', 'date')},
-                         'days_left': (calendar_date.fromisoformat(row['date']) - today).days}
-                        for row in deadlines
-                    ], ensure_ascii=False), '成功', 'deadlines'
-                if kind:
-                    rows = [row for row in rows if row.get('kind') == kind]
-                start,end=args.get('date_from'),args.get('date_to')
-                if start is not None or end is not None:
-                    if kind not in (None, 'event'):
-                        raise ValueError('date_from and date_to only apply to events')
-                    if start is not None and not _ok_date(start) or end is not None and not _ok_date(end):
-                        raise ValueError('date_from and date_to must be YYYY-MM-DD')
-                    rows=[r for r in rows if r.get('kind')=='event' and (start is None or r.get('date','')>=start)
-                          and (end is None or r.get('date','')<=end)]
-                    rows.sort(key=lambda r:(r.get('date',''),r.get('time') or '99:99'))
-                    return json.dumps(rows[:200],ensure_ascii=False),'成功','life records'
-                checks = self.daily_checks()['days'] if any(row.get('repeat') == 'weekly' for row in rows) else {}
-                current = datetime.fromisoformat(now())
-                today = current.date().isoformat()
-                for row in rows:
-                    if row.get('repeat') == 'weekly':
-                        if day := weekly_occurrence(row['date'], today):
-                            entry = checks.get(day, {}).get(row['id'])
-                            if entry:
-                                row['occurrence'] = {'day': day, **current_weekly_check(entry, current)}
-                rows=fold_completed(rows)[0]
-                return json.dumps(rows[-100:],ensure_ascii=False),'成功','life records'
-            if action == 'reply':
-                result = self.reply_to_sticky(args.get('id'), args.get('content'))
-                return json.dumps(result, ensure_ascii=False), '成功', 'sticky note reply'
-            if action == 'delete_reply':
-                self.delete_sticky_reply(args.get('id'), args.get('reply_id'))
+            if not isinstance(args, dict):
+                raise ValueError('invalid arguments')
+            action = args.get('action')
+            key = args.get('id')
+            if action == 'list':
+                result, summary = self._list_records(args)
+            elif action == 'followup':
+                result, summary = self._followup(args)
+            elif action == 'reply':
+                result = self.reply_to_sticky(key, args.get('content'))
+                summary = 'sticky note reply'
+            elif action == 'delete_reply':
+                self.delete_sticky_reply(key, args.get('reply_id'))
                 return 'Withdrawn.', '成功', 'sticky note reply'
-            if action == 'followup':
-                return self._followup(args)
-            if action=='mood':
-                day=args.get('date') or now()[:10]
-                emoji=args.get('emoji','')
-                if not isinstance(emoji,str): raise ValueError('emoji must be text')
-                slot=self.set_mood(day,'character',emoji.strip())
-                return json.dumps({'date':day,'moods':{k:v['emoji'] for k,v in slot.items()}},ensure_ascii=False),'成功','mood'
-            if action=='delete':
-                if not isinstance(args.get('id'),str): raise ValueError('delete requires id')
-                self.delete(args['id'],'character')
-                return 'Deleted.','成功','life record'
-            if action=='create' and args.get('id'): raise ValueError('create cannot set id')
-            if action=='update' and not args.get('id'): raise ValueError('update requires id')
-            if action not in ('create','update'): raise ValueError('invalid action')
-            body={k:v for k,v in args.items() if k not in ('action','emoji','date_from','date_to','followup_status','snoozed_until')}
-            row=self.write(body,'character')
-            return json.dumps(row,ensure_ascii=False),'成功',row['title']
+            elif action == 'mood':
+                day = args.get('date') or now()[:10]
+                emoji = args.get('emoji', '')
+                if not isinstance(emoji, str):
+                    raise ValueError('emoji must be text')
+                slot = self.set_mood(day, 'character', emoji.strip())
+                result = {'date': day, 'moods': {who: mood['emoji'] for who, mood in slot.items()}}
+                summary = 'mood'
+            elif action == 'delete':
+                if not isinstance(key, str):
+                    raise ValueError('delete requires id')
+                self.delete(key, 'character')
+                return 'Deleted.', '成功', 'life record'
+            elif action in ('create', 'update'):
+                if action == 'create' and key:
+                    raise ValueError('create cannot set id')
+                if action == 'update' and not key:
+                    raise ValueError('update requires id')
+                excluded = ('action', 'emoji', 'date_from', 'date_to', 'followup_status', 'snoozed_until')
+                body = {k: v for k, v in args.items() if k not in excluded}
+                result = self.write(body, 'character')
+                summary = result['title']
+            else:
+                raise ValueError('invalid action')
+            return json.dumps(result, ensure_ascii=False), '成功', summary
         except OSError:
             return 'The life record operation did not confirm a result. Read the record before trying again.', '出错', 'life record'
         except (ValueError, UnicodeError) as exc:
-            return str(exc),'被拒绝','life record'
+            return str(exc), '被拒绝', 'life record'
 
 
 def desktop_records(chat):
