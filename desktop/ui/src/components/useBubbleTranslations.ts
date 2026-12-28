@@ -16,13 +16,13 @@ export function useBubbleTranslations(
   root: RefObject<HTMLDivElement | null>,
   messages: ChatMessage[],
   enabled: boolean,
-  scope: string,
+  revision?: string,
 ) {
   const { cache, inFlight, pending } = useMemo(() => ({
     cache: new Map<string, Translation>(),
     inFlight: new Set<string>(),
     pending: new Set<string>(),
-  }), [scope]);
+  }), [revision]);
   const [, refresh] = useState(0);
 
   useEffect(() => {
@@ -45,7 +45,7 @@ export function useBubbleTranslations(
     async function translate(text: string) {
       inFlight.add(text);
       try {
-        const result = await api<{ translation?: string; error?: string }>("/api/chat/translate", { text });
+        const result = await api<{ translation?: string; error?: string }>("/api/chat/translate", { text, ...(revision ? { revision } : {}) });
         cache.set(text, {
           text: result.translation || result.error || "翻译失败",
           failed: !result.translation,
@@ -89,7 +89,7 @@ export function useBubbleTranslations(
       visible.disconnect();
       queue.clear();
     };
-  }, [enabled, messages, root, cache, inFlight, pending]);
+  }, [enabled, messages, root, cache, inFlight, pending, revision]);
 
   return cache;
 }

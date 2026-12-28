@@ -670,7 +670,7 @@ class MobileLanTest(TestCase):
                 selection = {'role': 'translation', 'model': model}
                 self.assertEqual(self.request(port, '/api/models/use', selection)[0], 200)
                 self.assertEqual(calls[-1], ('POST', '/api/models/use', selection))
-            translation = {'text': 'Good morning.'}
+            translation = {'text': 'Good morning.', 'revision': 'a' * 64}
             self.assertEqual(self.request(port, '/api/chat/translate', translation)[0], 200)
             self.assertEqual(calls[-1], ('POST', '/api/chat/translate', translation))
             self.assertEqual(self.request(port, '/api/life')[0], 200)

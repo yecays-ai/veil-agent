@@ -1,6 +1,7 @@
 """Optional display-only translation, outside chat history and model context."""
 from collections import OrderedDict
 from concurrent.futures import Future, TimeoutError
+from hashlib import sha256
 import json
 import re
 from threading import BoundedSemaphore, Lock
@@ -11,7 +12,7 @@ from openai import APIError
 from veil import prompts
 from veil.core.agent_types import BudgetExceeded, UserError
 from veil.core.model_client import ProviderHTTPError
-from veil.core.model_settings import SettingsError, request_config
+from veil.core.model_settings import PLAN_PROTOCOL, SettingsError, read_request_key, request_config
 from veil.system.ledger_recovery import is_unverified
 
 _SLOT, _LOCK, _ACTIVE = BoundedSemaphore(3), Lock(), {}
@@ -49,20 +50,34 @@ def _translate(text, chat, cfg):
     return output.strip()
 
 
-def translate_bubble(text, chat):
+def translate_bubble(text, chat, revision=None):
     if not eligible(text):
         return 200, {'translation': ''}
     if len(text) > MAX_BUBBLE_CHARS:
         return 413, {'code': 'translation_too_long'}
-    if not chat or not chat.cfg.models or not chat.cfg.models.selected('translation'):
+    models = chat.cfg.models if chat else None
+    if models is None:
         return 503, {'code': 'translation_not_configured', 'error': '请先在模型设置 → 场景分配中选择翻译模型。'}
-    try:
-        cfg = request_config(chat.cfg, 'translation', 2500, ceiling=True, chat_limit=False)
-    except SettingsError as exc:
-        return 503, {'code': 'translation_not_configured', 'error': str(exc)}
+    with models.lock:
+        if revision is not None and revision != models.configuration_revision():
+            return 409, {'code': 'translation_model_changed', 'error': '模型设置已更新，请稍后重试翻译。'}
+        if not models.selected('translation'):
+            return 503, {'code': 'translation_not_configured', 'error': '请先在模型设置 → 场景分配中选择翻译模型。'}
+        try:
+            cfg = request_config(chat.cfg, 'translation', 2500, ceiling=True, chat_limit=False)
+            credential = None
+            if cfg.provider.get('protocol') != PLAN_PROTOCOL:
+                key = read_request_key(models.root, models, cfg.provider)
+                if not key:
+                    return 503, {'code': 'translation_not_configured', 'error': '翻译模型缺少 API Key。'}
+                credential = sha256(key.encode()).digest()
+        except (SettingsError, UserError) as exc:
+            return 503, {'code': 'translation_not_configured', 'error': str(exc)}
+        except OSError:
+            return 503, {'code': 'translation_unavailable'}
     # Route and request parameters identify the result, not the chat model or raw API key.
     route = json.dumps({k: v for k, v in cfg.provider.items() if k != '_settings_revision'}, sort_keys=True, default=str)
-    key = (chat.budget.store.root, cfg.id, route, cfg.max_output_tokens, text)
+    key = (chat.budget.store.root, cfg.id, route, credential, cfg.max_output_tokens, text)
     with _LOCK:
         if key in _CACHE:
             _CACHE.move_to_end(key)

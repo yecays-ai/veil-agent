@@ -270,7 +270,7 @@ class ModelSettings:
         self.data = self._clean(self._read())
         self._source_bytes = self._current_bytes()
 
-    def _snapshot_id(self):
+    def configuration_revision(self):
         return hashlib.sha256(self._source_bytes or b'').hexdigest()
 
     def _check_source(self):
@@ -734,7 +734,7 @@ class ModelSettings:
                 notice = '还没有可用的聊天模型；请在模型设置里添加接口和模型。'
             elif not self._key_available(choice[2]):
                 notice = PLAN_LOGIN if choice[2]['protocol'] == PLAN_PROTOCOL else '当前聊天模型缺少 API Key；请填写 Key 或在模型设置里重新选择。'
-            return {'revision': self._snapshot_id(), 'endpoints': endpoints, 'models': models, 'use': use,
+            return {'revision': self.configuration_revision(), 'endpoints': endpoints, 'models': models, 'use': use,
                     'use_explicit': {r: r in self.data['use'] for r in ROLES}, 'migration_notice': notice,
                     'request_options': self._public_options(self.data), 'presets': self.data['presets'],
                     'builtin_overrides': self.data['builtin_overrides'], 'output_limits': self.effective_output_limits(),
@@ -753,7 +753,7 @@ class ModelSettings:
                 self._recover()
                 self._source_bytes = self._current_bytes()
             self._check_source()
-            if 'revision' in payload and payload['revision'] != self._snapshot_id():
+            if 'revision' in payload and payload['revision'] != self.configuration_revision():
                 raise SettingsConflict('模型配置已更新，请核对后重试。')
             if 'previous_limits' in payload and payload['previous_limits'] != self._public_limits():
                 raise SettingsConflict('预算上限已更新，请重新打开核对后再保存。')

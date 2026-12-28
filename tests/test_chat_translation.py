@@ -93,6 +93,16 @@ class BubbleTranslationTests(TestCase):
         self.assertEqual(self.translate(source)[0], 503)
         self.assertEqual(len(self.requests), 2)
 
+    def test_rotated_key_does_not_reuse_old_route_cache(self):
+        self.select_paid()
+        self.assertEqual(self.translate('Good morning.'), (200, {'translation': self.output}))
+        (self.root / '.env').write_text('FAKE_KEY=new-synthetic\n')
+        self.output = '晨安。'
+        self.assertEqual(self.translate('Good morning.'), (200, {'translation': self.output}))
+        (self.root / '.env').write_text('')
+        self.assertEqual(self.translate('Good morning.')[0], 503)
+        self.assertEqual(len(self.requests), 2)
+
     def test_stylized_prose_literal_preservation_and_truncation(self):
         self.select_paid()
         source = '\U0001d470 \U0001d48e\U0001d48a\U0001d494\U0001d494 you. See https://example.net. Code: `go-ios`'
@@ -155,7 +165,7 @@ class BubbleTranslationTests(TestCase):
         slow_started, release_slow, fast_finished = Event(), Event(), Event()
         def run(req):
             response = self.respond(req)
-            if 'Slow original' in self.requests[-1]['messages'][0]['content']:
+            if 'Slow original' in json.loads(req.content)['messages'][0]['content']:
                 slow_started.set()
                 self.assertTrue(release_slow.wait(5))
             else:
@@ -196,7 +206,11 @@ class BubbleTranslationTests(TestCase):
             except HTTPError as exc:
                 return exc.code, json.loads(exc.read())
         self.assertEqual(post('/api/chat/translate', {'text': 'Good morning.'})[0], 503)
+        revision = self.cfg.models.public()['revision']
         self.assertEqual(post('/api/models/use', {'role': 'translation', 'model': 'builtin:fake'})[0], 200)
-        self.assertEqual(post('/api/chat/translate', {'text': 'Good morning.'}), (200, {'translation': self.output}))
+        self.assertEqual(post('/api/chat/translate', {'text': 'Good morning.', 'revision': revision})[0], 409)
+        self.assertEqual(self.requests, [])
+        revision = self.cfg.models.public()['revision']
+        self.assertEqual(post('/api/chat/translate', {'text': 'Good morning.', 'revision': revision}), (200, {'translation': self.output}))
         self.assertEqual(post('/api/models/use', {'role': 'translation', 'model': ''})[0], 200)
         self.assertEqual(post('/api/chat/translate', {'text': 'Good morning.'})[0], 503)

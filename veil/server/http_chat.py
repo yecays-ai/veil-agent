@@ -260,7 +260,7 @@ class ChatRoutes:
         return http_response(status, result)
 
     def _post_translate(self, body):
-        return http_response(*translate_bubble(body.get('text'), self.hub.chat))
+        return http_response(*translate_bubble(body.get('text'), self.hub.chat, body.get('revision')))
 
     def _post_message_action(self, body):
         return http_response(*chat_timeline.post_message_action(self.hub, body))

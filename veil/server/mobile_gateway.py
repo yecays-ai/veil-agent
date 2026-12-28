@@ -289,8 +289,9 @@ class MobileGateway(MobileAssets, HTTPTransport):
         elif path == '/api/request-reply' and payload:
             raise ValueError('invalid reply request')
         elif path == '/api/chat/translate':
-            if (set(payload) != {'text'} or not isinstance(payload.get('text'), str)
-                    or len(payload['text']) > MAX_BUBBLE_CHARS):
+            if (set(payload) - {'text', 'revision'} or not isinstance(payload.get('text'), str)
+                    or len(payload['text']) > MAX_BUBBLE_CHARS
+                    or ('revision' in payload and (not isinstance(payload['revision'], str) or len(payload['revision']) != 64))):
                 raise ValueError('invalid translation request')
         elif path == '/api/message/action' and not valid_message_action(payload):
             raise ValueError('invalid message action')
