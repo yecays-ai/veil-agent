@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useMemo, useState, type RefObject } from "react";
 import { api } from "../liveChat";
 import type { ChatMessage } from "../types/veil";
 import { errorMessage } from "./uiPrimitives";
@@ -16,41 +16,44 @@ export function useBubbleTranslations(
   root: RefObject<HTMLDivElement | null>,
   messages: ChatMessage[],
   enabled: boolean,
+  scope: string,
 ) {
-  const cache = useRef(new Map<string, Translation>());
-  const inFlight = useRef(new Set<string>());
+  const { cache, inFlight, pending } = useMemo(() => ({
+    cache: new Map<string, Translation>(),
+    inFlight: new Set<string>(),
+    pending: new Set<string>(),
+  }), [scope]);
   const [, refresh] = useState(0);
-  const pending = useRef(new Set<string>());
 
   useEffect(() => {
     if (!enabled) return;
-    const results = cache.current;
+    const results = cache;
     const previousSize = results.size;
     for (const [text, result] of results) {
       if (result.failed) results.delete(text);
     }
     if (results.size !== previousSize) refresh((n) => n + 1);
-  }, [enabled]);
+  }, [enabled, cache]);
 
   useEffect(() => {
     const el = root.current;
     if (!enabled || !el) return;
     // Requests can outlive a render. Keep one concurrency limit across message updates.
-    const queue = pending.current;
+    const queue = pending;
     let active = true;
 
     async function translate(text: string) {
-      inFlight.current.add(text);
+      inFlight.add(text);
       try {
         const result = await api<{ translation?: string; error?: string }>("/api/chat/translate", { text });
-        cache.current.set(text, {
+        cache.set(text, {
           text: result.translation || result.error || "翻译失败",
           failed: !result.translation,
         });
       } catch (e) {
-        cache.current.set(text, { text: errorMessage(e, "翻译失败"), failed: true });
+        cache.set(text, { text: errorMessage(e, "翻译失败"), failed: true });
       } finally {
-        inFlight.current.delete(text);
+        inFlight.delete(text);
         refresh((n) => n + 1);
         drain();
       }
@@ -58,7 +61,7 @@ export function useBubbleTranslations(
 
     function drain() {
       for (const text of queue) {
-        if (inFlight.current.size >= 3) break;
+        if (inFlight.size >= 3) break;
         queue.delete(text);
         void translate(text);
       }
@@ -70,9 +73,9 @@ export function useBubbleTranslations(
         if (!isIntersecting) continue;
         visible.unobserve(target);
         const text = (target as HTMLElement).dataset.translationText;
-        if (!text || cache.current.has(text) || inFlight.current.has(text)) continue;
+        if (!text || cache.has(text) || inFlight.has(text)) continue;
         if (Array.from(text).length > 3000) {
-          cache.current.set(text, { text: "这条太长，未翻译（最多 3000 字）。" });
+          cache.set(text, { text: "这条太长，未翻译（最多 3000 字）。" });
           refresh((n) => n + 1);
         } else {
           queue.add(text);
@@ -86,7 +89,7 @@ export function useBubbleTranslations(
       visible.disconnect();
       queue.clear();
     };
-  }, [enabled, messages, root]);
+  }, [enabled, messages, root, cache, inFlight, pending]);
 
-  return cache.current;
+  return cache;
 }

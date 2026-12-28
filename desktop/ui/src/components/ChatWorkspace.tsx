@@ -277,6 +277,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
         onLocateArchive={locateMessage}
         together={together}
         showTranslation={translation}
+        translationScope={`${snapshot?.models?.use?.translation || ""}:${snapshot?.models?.revision || ""}`}
         autonomousMode={!!snapshot?.activity_enabled}
         onToggleAutonomous={() => void api("/api/activity", { enabled: !snapshot?.activity_enabled }).catch(fail)}
         allowanceBalance={balance}

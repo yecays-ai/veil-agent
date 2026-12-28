@@ -72,7 +72,8 @@ export type Snapshot = {
   character_name?: string;
   user_name?: string;
   models?: {
-    use: { peter: string; background?: string };
+    revision?: string;
+    use: { peter: string; background?: string; translation?: string | null };
     request_options?: Record<string, Record<string, unknown>>;
     endpoints?: { id: string; name: string }[];
     models: {
@@ -134,7 +135,7 @@ export async function api<T = unknown>(path: string, body?: unknown): Promise<T>
     body,
     ["/api/brain/consolidation/run", "/api/brain/health/scan", "/api/stickers"].includes(path) && body !== undefined
       ? 120000
-      : ["/api/stickers/upload", "/api/voice/retry"].includes(path)
+      : ["/api/stickers/upload", "/api/voice/retry", "/api/chat/translate"].includes(path)
         ? 60000
         : undefined,
   );

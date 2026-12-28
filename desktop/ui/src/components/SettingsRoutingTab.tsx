@@ -16,6 +16,7 @@ const ROLES = [
   ["background", "记忆后台"],
   ["glance", "瞄一眼"],
   ["image_gen", "生图"],
+  ["translation", "翻译"],
 ] as const;
 
 export type RoutingTabState = {
@@ -90,8 +91,8 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
             value={view.use[id] || ""}
             onChange={(e) => void selectModel(id, e.target.value, e.currentTarget)}
           >
-            {(id === "delegate" || id === "image_gen") && (
-              <option value="">{id === "image_gen" ? "未配置" : "跟随聊天模型"}</option>
+            {(id === "delegate" || id === "image_gen" || id === "translation") && (
+              <option value="">{id === "delegate" ? "跟随聊天模型" : "未配置"}</option>
             )}
             {(id === "autonomy" || id === "glance") && <option value="follow-chat">跟随聊天模型</option>}
             {view.models.filter((m) => id !== "image_gen" || m.protocol !== "chatgpt_plan").map((m) => (

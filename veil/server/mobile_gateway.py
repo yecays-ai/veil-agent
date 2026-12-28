@@ -74,7 +74,7 @@ BODY_LIMITS = dict.fromkeys(PAGE_WRITES, 256 * 1024) | {'/api/peter-page': PETER
 UPSTREAM_TIMEOUT = dict.fromkeys(PAGE_WRITES, 27) | {'/api/send': 27, '/api/request-reply': 27, '/api/life': 27,
                     '/api/brain/consolidation/run': 115, '/api/brain/health/scan': 115,
                     '/api/media': 27, '/api/voice': 13, '/api/voice/retry': 55,
-                    '/api/stickers/upload': 55}
+                    '/api/stickers/upload': 55, '/api/chat/translate': 40}
 
 
 def _mcp_config_for_phone(current, requested):
@@ -282,7 +282,7 @@ class MobileGateway(MobileAssets, HTTPTransport):
             basic_request_update(payload)
         elif path == '/api/models/use':
             role, mid = payload.get('role'), payload.get('model')
-            allow_empty = role in ('delegate', 'image_gen') and mid == ''
+            allow_empty = role in ('delegate', 'image_gen', 'translation') and mid == ''
             if (set(payload) != {'role', 'model'} or role not in ROLES
                     or not isinstance(mid, str) or (not allow_empty and not mid.strip())):
                 raise ValueError('invalid model selection')

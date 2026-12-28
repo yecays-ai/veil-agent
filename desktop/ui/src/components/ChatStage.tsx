@@ -35,6 +35,7 @@ interface ChatStageProps extends ChatHeaderProps {
   onOpenLifeRecord: (id: string) => void;
   onUndoCalendar: (id: string) => void;
   showTranslation: boolean;
+  translationScope: string;
   isPeterTyping: boolean;
   archiveRevision: number;
   onToggleBookmark: (messageId: string, favorite: boolean) => Promise<boolean>;
@@ -177,7 +178,7 @@ export function ChatStage(props: ChatStageProps) {
   const { scrollContainerRef, onScroll, scrollToBottom, showScrollBottom, highlightedMsgId } =
     useChatScroll(messages, isPeterTyping, jumpToMessageId, onClearJumpToMessage);
   useReadReceipts(scrollContainerRef, messages);
-  const translations = useBubbleTranslations(scrollContainerRef, messages, showTranslation);
+  const translations = useBubbleTranslations(scrollContainerRef, messages, showTranslation, props.translationScope);
   const transcripts = useVoiceTranscripts(messages);
   const menuAnchor = useRef<HTMLElement | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
