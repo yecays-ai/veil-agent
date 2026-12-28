@@ -1,4 +1,4 @@
-"""Wake facts kept out of the autonomy timer core (B1 2.2)."""
+"""Recent activity and workspace evidence for an autonomous wake."""
 from datetime import datetime, timedelta
 import json
 import os
@@ -9,6 +9,7 @@ from veil.core.agent_types import UserError, identity_text, is_shared_chat_messa
 from veil.core.facts import UNCONFIRMED_STATES, activity_deliveries, activity_note, activity_view, short_activity_text as _short_context_value
 from veil.core.model_settings import SettingsError
 from veil.tools.recorded_tools import recorded_tool_name
+from veil.tools.tool_facts import tool_fact_rows
 
 
 # a wake spans more than the last one or two records. The block reports program facts only
@@ -103,8 +104,8 @@ def unchanged_read_lines(rows, tool_rows, workspace, *, limit=READ_LIMIT):
     except (OSError, ValueError):
         return []
     by_wake = {}
-    for tool in tool_rows or ():
-        if isinstance(tool, dict) and isinstance(tool.get('autonomy_run_id'), str):
+    for tool, _ in tool_fact_rows(tool_rows or ()):
+        if isinstance(tool.get('autonomy_run_id'), str):
             by_wake.setdefault(tool['autonomy_run_id'], []).append(tool)
     seen, lines = set(), []
     for row in reversed(rows[-READ_WAKES:]):

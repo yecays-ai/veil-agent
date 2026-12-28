@@ -45,7 +45,7 @@ const wide = window.matchMedia('(min-width: 1024px)');
 
 export default function App() {
   const {
-    snapshot, wallets, peterWalletState, memberNames, apiBudget, todayApiCost, dailyApiLimit,
+    snapshot, wallets, peterWalletState, memberNames, apiBudget,
     loadError, refresh, refreshBudget, toast, showToast, mutate, walletAction, handleImportData, handleExportData,
   } = useLedger();
   const [isWideScreen, setIsWideScreen] = useState(wide.matches);
@@ -180,7 +180,7 @@ export default function App() {
     api_budget:'API 费用与预算',
   };
 
-  const cost = {cost: todayApiCost, limit: dailyApiLimit, onOpen: () => navigate('api_budget')};
+  const cost = {daily: apiBudget?.stale ? undefined : apiBudget?.daily, onOpen: () => navigate('api_budget')};
   const settingsProps = {
     bookName, homeHeadline, monthStartDay, categories, wallets,
     accountCount: accounts.length, onOpenWallet: openWallet,

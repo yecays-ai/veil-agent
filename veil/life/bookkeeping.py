@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 import sqlite3
+from collections import Counter
 from contextlib import closing
 from datetime import date, datetime
 from uuid import uuid4
@@ -60,7 +61,10 @@ def signed_amount(row):
 
 
 def get_state(db, wallet):
-    rows = {table: [json.loads(r[0]) for r in db.execute(f'SELECT data FROM {table} ORDER BY id')] for table in TABLES}
+    rows = {}
+    for table in TABLES:
+        order = '' if table == 'transactions' else ' ORDER BY id'
+        rows[table] = [json.loads(data) for data, in db.execute(f'SELECT data FROM {table}' + order)]
     rows['prefs'] = json.loads(db.execute('SELECT data FROM prefs').fetchone()[0])
     rows['wallet'] = wallet
     accounts = {a['id']: a for a in rows['accounts']}
@@ -79,14 +83,14 @@ def get_state(db, wallet):
             })
     for a in accounts.values():
         a['balance_cents'] = a['opening_cents']
+    totals = Counter()
     for t in rows['transactions']:
+        totals[t['type']] += t['amount_cents']
         if a := accounts.get(t.get('accountId')):
             a['balance_cents'] += signed_amount(t)
-    for a in accounts.values():
-        cents(a['balance_cents'])
-    cents(sum(a['balance_cents'] for a in accounts.values()))
-    for kind in ('income','expense'):
-        cents(sum(t['amount_cents'] for t in rows['transactions'] if t['type'] == kind))
+    cents(sum(cents(a['balance_cents']) for a in accounts.values()))
+    cents(totals['income'])
+    cents(totals['expense'])
     rows['transactions'].sort(key=lambda t: (t['dateKey'], t['timeLabel'], t['id']), reverse=True)
     return rows
 
@@ -194,11 +198,12 @@ def import_data(data, state):
         result['categories'] = [c for c in result['categories'] if c['id'] in TRANSFER_TYPES]
     calibration = None
     for table in TABLES:
-        placeholders = {r['id'] for r in result[table]} if restore else set()
+        by_id = {r['id']: r for r in result[table]}
+        placeholders = set(by_id) if restore else set()
         for row in data[table]:
             require(isinstance(row, dict) and row.get('id'))
-            old = next((r for r in result[table] if r['id'] == row['id']), None)
-            item = validate_entity(table, row, result, old, importing=True)
+            item = validate_entity(table, row, result, None, importing=True)
+            old = by_id.get(item['id'])
             if item['id'] in placeholders:
                 placeholders.remove(item['id'])
                 old.update(item)
@@ -215,6 +220,7 @@ def import_data(data, state):
                 if table == 'accounts':
                     item['balance_cents'] = item['opening_cents']
                 result[table].append(item)
+                by_id[item['id']] = item
     if calibration is not None:
         account = next(a for a in result['accounts'] if a['id'] == DEFAULT_ACCOUNT['id'])
         imported = {t['id'] for t in data['transactions']}
@@ -308,12 +314,13 @@ def execute(chat, body=None, *, actor='user', record_id=None):
                 item = validate_entity(table, data, state, current)
                 if action == 'edit_transaction':
                     require(current is not None, 'Transaction no longer exists.')
-                if action == 'add_transaction' and current:
-                    require(current == item, 'Transaction ID already exists.')
-                if item != current:
-                    save(db, table, item)
-                    if table == 'transactions':
-                        notice = item
+                if item == current:
+                    return state
+                if action == 'add_transaction':
+                    require(current is None, 'Transaction ID already exists.')
+                save(db, table, item)
+                if table == 'transactions':
+                    notice = item
         result = get_state(db, wallet)
     if result != state:
         mark_ledger_changed(chat)
@@ -380,20 +387,28 @@ def invoke(chat, args, record_id):
         except (TypeError, ValueError):
             raise ToolRejected('Use YYYY-MM or current for month.') from None
         require(first.isoformat()[:7] == month, 'Use YYYY-MM or current for month.')
-    rows = [r for r in result['transactions'] if (not member or r['memberId'] == member)
-            and (not month or period_key(r['dateKey']) == month)]
-    income = sum(r['amount_cents'] for r in rows if r['type'] == 'income')
-    expense = sum(r['amount_cents'] for r in rows if r['type'] == 'expense')
+    page, spent = [], Counter()
+    income = total = 0
+    for row in result['transactions']:
+        if (member and row['memberId'] != member) or (month and period_key(row['dateKey']) != month):
+            continue
+        if offset <= total < offset + 20:
+            page.append(row)
+        total += 1
+        if row['type'] == 'income':
+            income += row['amount_cents']
+        elif row['type'] == 'expense':
+            spent[row['memberId']] += row['amount_cents']
+    expense = sum(spent.values())
     budgets = {}
     for who in (member,) if member else ('lan', 'peter'):
         budget = prefs['walletPrefs'][who]['monthlyBudget_cents'] if month == current else 0
-        budgets[who] = {'budget_cents': budget or None,
-                        'remaining_cents': budget - sum(r['amount_cents'] for r in rows if r['type'] == 'expense' and r['memberId'] == who) if budget else None}
+        budgets[who] = {'budget_cents': budget or None, 'remaining_cents': budget - spent[who] if budget else None}
     result['summary'] = {'memberId': member, 'month': month or None, 'current_month': current, 'month_start_day': start_day,
                          'income_cents': income, 'expense_cents': expense, 'net_cents': income-expense,
                          'real_accounts_total_balance_cents': sum(a['balance_cents'] for a in result['accounts']),
                          'current_month_budgets': budgets}
-    result['transactions'] = rows[offset:offset+20]
-    result['total'] = len(rows)
-    result['next_offset'] = offset+20 if offset+20 < len(rows) else None
+    result['transactions'] = page
+    result['total'] = total
+    result['next_offset'] = offset + 20 if offset + 20 < total else None
     return dump(result), '成功', 'ledger'

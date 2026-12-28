@@ -708,7 +708,6 @@ max_result_bytes = 200
         second_messages = model.call_args_list[1].args[0]
         self.assertIn('reasoning_content', second_messages[-3])
         self.assertEqual([row['role'] for row in second_messages[-2:]], ['tool', 'tool'])
-        # Ticket 226: the reasoning text of each step comes first, then that step's tool lines.
         self.assertEqual([(line.trace, line.request_id is not None) for line in output],
                          [('thought', True), ('tool', True), ('tool', True), ('thought', True)])
         self.assertEqual([str(line) for line in output if line.trace == 'thought'], ['thinking', 'thinking'])
@@ -742,7 +741,7 @@ max_result_bytes = 200
         self.assertTrue(any('arguments are not a valid JSON object' in line for line in output))
 
     def test_empty_or_null_arguments_call_a_tool_without_parameters(self):
-        # Ticket 147: some models send '' or 'null' for tools that take no arguments.
+        # some models send '' or 'null' for tools that take no arguments.
         for raw in ('', 'null'):
             first = self.message([self.tool_call('mem_shelf', raw, 'empty')])
             final = self.message(content='Listed.')
@@ -1199,7 +1198,7 @@ max_result_bytes = 200
         reply = chat.send('查八个来源')
 
         self.assertEqual(reply, 'I checked eight sources.')
-        self.assertEqual(len(chat.turn.sent_message_ids), 1)
+        self.assertEqual(len(chat.turn.sent_messages), 1)
         send_request = requests[8]
         read_results = [m['content'] for m in send_request
                         if m.get('role') == 'tool' and m.get('tool_call_id', '').startswith('read-')]
@@ -1357,7 +1356,7 @@ max_result_bytes = 200
         reply = chat.send('查完后告诉我')
 
         self.assertEqual(reply, 'The result is ready.')
-        self.assertEqual(len(chat.turn.sent_message_ids), 1)
+        self.assertEqual(len(chat.turn.sent_messages), 1)
         send = next(row for row in chat.investigation.read()['evidence']
                     if row['tool'] == 'bubble_up')
         self.assertEqual(send['state'], '成功')
@@ -1387,11 +1386,11 @@ max_result_bytes = 200
         self.assertTrue(any(timeline_payload(m.get('content')).startswith('old ') for m in first_request))
         self.assertFalse(any(timeline_payload(m.get('content')).startswith('old ') for m in second_request))
         self.assertEqual(second_request[-1]['content'], 'test data ' * 80)
-        self.assertIsNotNone(chat.trim_note)
+        from veil.system.request_snapshots import for_request
+        steps = for_request(self.store.root, self.cfg.id, chat.turn.request_id)['steps']
+        self.assertTrue(steps[-1]['trim_note'])
 
     def test_internal_tool_failure_is_a_program_fault_with_a_trackable_id(self):
-        # 工单 415：工具内部异常不再被说成「参数不是合法 JSON」，也不能把异常原文
-        # （可能带本机路径）发给模型或写进活动账本；原文只留在本机 tool-errors.jsonl。
         first = self.message([self.tool_call('read_notes', '{"path": "lab/notes.txt"}', 'boom')])
         final = self.message(content='It failed inside the program.')
         model = Mock(side_effect=[(first, 100, 20, 0), (final, 120, 20, 0)])
@@ -1422,8 +1421,6 @@ max_result_bytes = 200
         self.assertIn('secret.txt', errors[-1]['traceback'])
 
     def test_tool_refusal_carries_reason_received_arguments_and_known_fix(self):
-        # 工单 415：工具说得出原因和改法时，Peter 收到「原因 + 收到的参数 + 怎么改」；
-        # 活动账本同时写中文的原因、收到参数和改法。
         result = tool_failures.refusal(
             'read_notes needs one path.', fix='Call it with {"path": "lab/notes.txt"}.',
             received={'path': ''}, detail='参数无效：需要一个 path。')
@@ -1526,7 +1523,7 @@ class MultiMessageTests(unittest.TestCase):
                 (self.message(content='retrying in words'), 120, 20, 0)])
             chat = Chat(self.cfg, self.store, self.budget, model, output=lambda _: None)
             self.assertEqual(chat.send('hello'), 'retrying in words')
-            self.assertEqual(chat.turn.sent_messages, ['retrying in words'])
+            self.assertEqual(chat.turn.bubbles_since_input, ['retrying in words'])
             self.assertEqual([r['content'] for r in self.store.read(chat.path)[-2:]], ['hello', 'retrying in words'])
             self.assertIn('bubble_up requires non-empty text', model.call_args.args[0][-1]['content'])
 

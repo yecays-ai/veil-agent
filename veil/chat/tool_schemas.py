@@ -9,6 +9,7 @@ from veil import prompts
 from veil.chat.interactions import MESSAGE_INTERACT_TOOL
 from veil.core.agent_types import identity_text
 from veil.core.budget import ActivityState
+from veil.core.facts import decode_tool_arguments
 from veil.core.model_routing import MODEL_ROUTING_TOOL
 from veil.tools import pending_approvals as approval_requests, tool_failures
 from veil.tools.subagents import subagent_schema
@@ -189,6 +190,8 @@ def _repair_tool_arguments(raw):
 
 
 def tool_arguments(raw):
+    if isinstance(raw, dict):
+        return raw
     raw = raw or '{}'
     for fn in (json.loads, ast.literal_eval):
         try:
@@ -305,7 +308,7 @@ def tool_schemas(chat, inventory=False, full=False):
 
 
 def expand_capability(chat, arguments):
-    args = json.loads(arguments or '{}')
+    args = decode_tool_arguments(arguments)
     groups = args.get('groups') if isinstance(args, dict) else None
     if not isinstance(groups, list) or not groups or not set(args) <= {'groups', 'reason', 'tools'} or any(not isinstance(i, str) for i in groups):
         return 'expand_capability needs a list of group names.', '被拒绝', 'expand_capability'

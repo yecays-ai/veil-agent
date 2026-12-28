@@ -24,6 +24,13 @@ from veil.tools.tool_facts import (
 logger = logging.getLogger(__name__)
 profile_page_write_lock = threading.Lock()
 
+MEMORY_FLAGS = {
+    '/api/memory/archive': lambda tools, mid, body: tools.panel_archive(mid),
+    '/api/memory/unarchive': lambda tools, mid, body: tools.panel_unarchive(mid),
+    '/api/memory/lock': lambda tools, mid, body: tools.panel_lock(mid, body.get('locked') is True),
+    '/api/memory/seen': lambda tools, mid, body: tools.panel_seen(mid),
+}
+
 
 class ApiRoutes(ChatRoutes, WorkspaceRoutes):
     """Build HTTP responses from the bound application hub."""
@@ -35,37 +42,45 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
             'ready': self.hub.ready, 'stopped': self.hub.stopped,
         })
 
-    def _get_memory(self, url, query):
-        if url.path == '/api/memory/library':
-            try:
-                result = brain.library(self.hub, query)
-                if query.get('id', [''])[0] and not result['items']:
-                    return http_response(404, {'error': '找不到这条记忆。'})
-                return http_response(200, result)
-            except sqlite3.Error:
-                return http_response(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
-        if self.hub.memory_tools is None:
+    def _get_memory_library(self, query):
+        try:
+            result = brain.library(self.hub, query)
+            if query.get('id', [''])[0] and not result['items']:
+                return http_response(404, {'error': '找不到这条记忆。'})
+            return http_response(200, result)
+        except sqlite3.Error:
+            return http_response(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
+
+    def _get_memory_events(self, _query):
+        tools = self.hub.memory_tools
+        if tools is None:
             return http_response(404, {'error': 'Memory is not available.'})
-        if url.path == '/api/memory/events':
-            events = getattr(self.hub.memory_tools, 'events', None)
-            items = []
-            if events is not None:
-                items = [{key: event.get(key) for key in
-                          ('event_id', 'title', 'status', 'first_at', 'last_at', 'stage_count', 'confidence',
-                           'story_pending', 'dirty', 'pending_review', 'story_source',
-                           'first_at_known', 'last_at_known')}
-                         for event in events.visible_events()]
-            return http_response(200, {'items': items, 'count': len(items)})
-        if url.path == '/api/memory/event':
-            events = getattr(self.hub.memory_tools, 'events', None)
-            event_id = query.get('id', [''])[0]
-            detail = events.detail(event_id) if events is not None and event_id else None
-            if detail:
-                mem_id = detail.get('memory_id')
-                if mem_id and hasattr(self.hub.memory_tools, 'memory'):
-                    title = self.hub.memory_tools.memory.title_for(mem_id) or mem_id
-                    detail.setdefault('linked_memories', [{'memory_id': mem_id, 'title': title}])
-            return http_response(200, detail) if detail else http_response(404, {'error': '没有这段经历。'})
+        events = getattr(tools, 'events', None)
+        fields = ('event_id', 'title', 'status', 'first_at', 'last_at', 'stage_count', 'confidence',
+                  'story_pending', 'dirty', 'pending_review', 'story_source', 'first_at_known', 'last_at_known')
+        visible = events.visible_events() if events is not None else ()
+        items = [{key: event.get(key) for key in fields} for event in visible]
+        return http_response(200, {'items': items, 'count': len(items)})
+
+    def _get_memory_event(self, query):
+        tools = self.hub.memory_tools
+        if tools is None:
+            return http_response(404, {'error': 'Memory is not available.'})
+        events = getattr(tools, 'events', None)
+        event_id = query.get('id', [''])[0]
+        detail = events.detail(event_id) if events is not None and event_id else None
+        if not detail:
+            return http_response(404, {'error': '没有这段经历。'})
+        mem_id = detail.get('memory_id')
+        if mem_id and hasattr(tools, 'memory'):
+            title = tools.memory.title_for(mem_id) or mem_id
+            detail.setdefault('linked_memories', [{'memory_id': mem_id, 'title': title}])
+        return http_response(200, detail)
+
+    def _get_memory_read(self, query):
+        tools = self.hub.memory_tools
+        if tools is None:
+            return http_response(404, {'error': 'Memory is not available.'})
         memory_id = query.get('id', [''])[0]
         try:
             offset = int(query.get('offset', ['0'])[0])
@@ -75,7 +90,7 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
         version = query.get('version', [None])[0]
         if version is not None:
             args['version'] = version
-        rendered, state, _ = self.hub.memory_tools.invoke('read_memory', args)
+        rendered, state, _ = tools.invoke('read_memory', args)
         if state != '成功':
             return http_response(404 if state == '被拒绝' else 503, {'error': rendered})
         try:
@@ -124,12 +139,6 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
                 ok, message = (tools.panel_restore_version(memory_id, index, expected_sha256=expected_sha)
                                if type(index) is int
                                else (False, '无效请求。'))
-            elif path == '/api/memory/archive':
-                ok, message = tools.panel_archive(memory_id)
-            elif path == '/api/memory/unarchive':
-                ok, message = tools.panel_unarchive(memory_id)
-            elif path == '/api/memory/lock':
-                ok, message = tools.panel_lock(memory_id, body.get('locked') is True)
             elif path == '/api/memory/event/split':
                 events = getattr(tools, 'events', None)
                 stage_ids = body.get('stage_ids')
@@ -147,7 +156,7 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
                     return http_response(409, {'error': error})
                 return http_response(200, {'ok': True, 'message': ''})
             else:
-                ok, message = tools.panel_seen(memory_id)
+                ok, message = MEMORY_FLAGS[path](tools, memory_id, body)
         except Exception:
             logger.exception('Memory change failed: %s', path)
             return http_response(409, {'error': '记忆操作未完成，请刷新核对后重试。'})
@@ -229,35 +238,27 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
             return http_response(400, {'error': str(exc)})
         return http_response(200, result)
 
-    def _post_brain(self, body):
-        path = self.request.url.path
-        if path == '/api/brain/health/scan':
-            return self._post_brain_health_scan(body)
-        elif path == '/api/brain/health/settings':
-            return self._post_brain_health_settings(body)
-        elif path == '/api/brain/layer-toggle':
-            res = brain.toggle_layer(self.hub, str(body.get('layer_id') or ''), bool(body.get('enabled')))
-            code = 200 if res.get('ok') else int(res.get('status_code') or 400)
-            return http_response(code, res)
-        elif path == '/api/brain/consolidation/settings':
-            values = body.get('values') if isinstance(body.get('values'), dict) else body
-            exp_rev = body.get('expected_revision')
-            if exp_rev is not None and (type(exp_rev) is bool or not isinstance(exp_rev, int) or exp_rev < 1):
-                return http_response(400, {'ok': False, 'error': 'expected_revision 必须是正整数。'})
-            if values is body and 'expected_revision' in body:
-                values = {k: v for k, v in body.items() if k != 'expected_revision'}
-            res = brain.set_consolidation_settings(self.hub, values, expected_revision=exp_rev)
-            code = 200 if res.get('ok') else int(res.get('status_code') or 400)
-            return http_response(code, res)
-        elif path == '/api/brain/consolidation/run':
-            raw_force = body.get('force', False)
-            if type(raw_force) is not bool:
-                return http_response(400, {'ok': False, 'error': 'force 必须是布尔值。'})
-            res = brain.run_consolidation(self.hub, force=raw_force)
-            code = 200 if res.get('ok') or res.get('status') in ('skipped', 'budget_exhausted') else int(res.get('status_code') or 500)
-            return http_response(code, res)
-        else:
-            return http_response(404, {'error': 'not found'})
+    def _post_layer_toggle(self, body):
+        res = brain.toggle_layer(self.hub, str(body.get('layer_id') or ''), bool(body.get('enabled')))
+        return http_response(200 if res.get('ok') else int(res.get('status_code') or 400), res)
+
+    def _post_consolidation_settings(self, body):
+        revision = body.get('expected_revision')
+        if revision is not None and (type(revision) is not int or revision < 1):
+            return http_response(400, {'ok': False, 'error': 'expected_revision 必须是正整数。'})
+        values = body.get('values')
+        if not isinstance(values, dict):
+            values = {k: v for k, v in body.items() if k != 'expected_revision'}
+        res = brain.set_consolidation_settings(self.hub, values, expected_revision=revision)
+        return http_response(200 if res.get('ok') else int(res.get('status_code') or 400), res)
+
+    def _post_consolidation_run(self, body):
+        force = body.get('force', False)
+        if type(force) is not bool:
+            return http_response(400, {'ok': False, 'error': 'force 必须是布尔值。'})
+        res = brain.run_consolidation(self.hub, force=force)
+        completed = res.get('ok') or res.get('status') in ('skipped', 'budget_exhausted')
+        return http_response(200 if completed else int(res.get('status_code') or 500), res)
 
     def _health_context(self):
         return brain_health.health_target(self.hub) or (None, None, None, None)

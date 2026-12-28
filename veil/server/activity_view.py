@@ -4,7 +4,7 @@ from collections import Counter
 from veil.brain.content_safety import safe_tool_activity_detail
 from veil.core.agent_types import UserError
 from veil.core.facts import queued_delivery
-from veil.tools.tool_facts import tool_call_groups, tool_call_outcome
+from veil.tools.tool_facts import tool_call_groups, tool_call_outcome, tool_display_state
 from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 
 
@@ -26,7 +26,7 @@ def tool_activity_snapshot(hub, limit=240):
         stat = (chat.store.root / name).stat()
     except FileNotFoundError:
         return [], Counter()
-    active_request = getattr(getattr(chat, 'turn', None), 'trace_request_id', None) if hub.chat_occupied else None
+    active_request = getattr(getattr(chat, 'turn', None), 'request_id', None) if hub.chat_occupied else None
     subs = getattr(getattr(chat, 'user_notices', None), 'subagents', None)
     active_subagents = frozenset(subs.active) if subs else frozenset()
     key = (chat.store.root, name, stat.st_ino, stat.st_size, stat.st_mtime_ns, limit, active_request, active_subagents)
@@ -51,11 +51,12 @@ def tool_activity_snapshot(hub, limit=240):
             row = call[-1]
         item = {'call_id': call_id, 'request_id': request_id, 'started_at': call[0].get('time')}
         projected.append(item)
-        item.update({key: row[key] for key in ('path', 'state', 'result_state', 'queued_ids') if key in row})
+        item.update({key: row[key] for key in ('result_state', 'queued_ids') if key in row})
+        item['state'] = tool_display_state(row)
         item['tool'] = recorded_tool_name(row)
         if not orphaned:
             counts[item['tool']] += 1
-        item['path'] = recorded_target(row, item.get('path') or '')
+        item['path'] = recorded_target(row, row.get('path') or '')
         for field, text_limit in (('detail', 2000), ('tool_input', 1000)):
             if field in row and (field == 'detail' or isinstance(row[field], str)):
                 item[field] = safe_tool_activity_detail(row[field], limit=text_limit)

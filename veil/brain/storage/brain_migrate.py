@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import logging
 import json
 import os
@@ -16,7 +15,7 @@ from veil.brain.storage import brain_writer
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.primitives import (
     FAILURE_LEDGER, LOOKUP_TYPES, REVIEW_ARCHIVE_PREFIX, REVIEW_LEDGER,
-    legacy_failure_ref, parse_frontmatter, record_time,
+    legacy_failure_ref, parse_frontmatter, record_time, sha256_hex,
 )
 from veil.core.agent_types import UserError
 from veil.paths import atomic_write_bytes
@@ -89,10 +88,6 @@ def _legacy_profile_snapshot(legacy_body, versions, journal):
     return raw.decode('utf-8') if raw is not None else None, rows
 
 
-def _sha(data):
-    return hashlib.sha256(data).hexdigest()
-
-
 def _archive_dir(role_dir):
     return role_dir / 'archive' / ('pre-p3-2-event-ledgers-' + time.strftime('%Y%m%dT%H%M%S'))
 
@@ -109,7 +104,7 @@ def _read_records(raw, name, *, state=False):
 
 
 def _import_file(db, name, kind, raw, imported_at):
-    digest = _sha(raw)
+    digest = sha256_hex(raw)
     seen = brain_events.imported_row_count(db, name, digest)
     if seen is not None:
         return {'rows': seen, 'sha256': digest, 'kind': kind}
@@ -436,7 +431,7 @@ def migrate_experience_reviews(store, role):
             return True
         if path.exists():
             raw = path.read_bytes()
-            backup = path.parent / 'archive' / (REVIEW_ARCHIVE_PREFIX + _sha(raw)[:16]) / path.name
+            backup = path.parent / 'archive' / (REVIEW_ARCHIVE_PREFIX + sha256_hex(raw)[:16]) / path.name
             atomic_write_bytes(backup, raw)
         atomic_write_bytes(path, b''.join((json.dumps(r, ensure_ascii=False) + '\n').encode() for r in rewritten))
     return True
@@ -474,7 +469,7 @@ def _migrate_experience_revisions(db, store, role):
         for receipt in receipts:
             brain_events.append_ledger(db, 'event-revision', {
                 **receipt, 'state': 'done', 'legacy': True,
-                'revision_id': 'legacy-experience:' + _sha(receipt['source_key'].encode())[:16]})
+                'revision_id': 'legacy-experience:' + sha256_hex(receipt['source_key'])[:16]})
         brain_writer.apply_digest(db)
     db.executemany('INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)', [(event_key, '1'), (card_key, '1')])
 
@@ -509,7 +504,7 @@ def _promote_event_history(db, *, imported=False):
         archived = brain_writer._with_metadata(archived, {}, body=full)
         fields = sorted(set(json.loads(fields) + ['story', f'event:{event_id}']))
         db.execute('UPDATE versions SET fields_json=?,old_content=?,old_sha256=? WHERE seq=?',
-                   (json.dumps(fields), archived, brain_writer._sha(archived), seq))
+                   (json.dumps(fields), archived, sha256_hex(archived), seq))
         if source == '__live__':
             db.execute('DELETE FROM event_ledger WHERE id=?', (lid,))
     if changes:

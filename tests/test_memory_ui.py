@@ -243,6 +243,12 @@ window.veilDesktop = new Proxy({
         self.assertEqual(item['body_exact'], 'Updated content')
         self.assertFalse(item['delete_pending'])
         self.assertTrue(request('/api/memory/versions', {'id': 'shared'})['data']['versions'])
+        main.get_by_role('button', name='归档', exact=True).click()
+        expect(main.get_by_role('button', name='恢复活跃')).to_be_visible()
+        self.assertTrue(request('/api/memory/library?id=shared')['data']['items'][0]['archived'])
+        main.get_by_role('button', name='恢复活跃').click()
+        expect(main.get_by_role('button', name='归档', exact=True)).to_be_visible()
+        self.assertFalse(request('/api/memory/library?id=shared')['data']['items'][0]['archived'])
         self.assertTrue(request('/api/memory/delete', {'id': 'shared', 'expected_sha256': item['edit_revision']})['ok'])
 
     def test_undo_does_not_save_a_different_line_ending(self):
@@ -597,7 +603,7 @@ window.veilDesktop = new Proxy({
               if(p==='/api/events') data={events:[],ready:true,busy:false,started_at:1,character_name:'Fixture',user_name:'Owner'};
               else if(p==='/api/peter-page') data=path.includes('view=cognition') ? {learned:{sections:{facts:{text:'Fixture cognition'},growth:{text:'Fixture growth'}}}} : {persona:{text:'Fixture persona'},background:{text:'Fixture background'}};
               else if(p==='/api/memory/library') data={items:[{memory_id:'m1',title:'Fixture memory'}],filtered:1};
-              else if(p==='/api/memory/events') data={events:[{event_id:'e1',title:'Fixture event'}]};
+              else if(p==='/api/memory/events') data={items:[{event_id:'e1',title:'Fixture event'}],count:1};
               else if(p==='/api/message/action') data={relationship:{user:{blocked:false},character:{blocked:false}}};
               else if(p==='/api/stickers') data={packs:[]};
               return {ok:true,status:200,data};

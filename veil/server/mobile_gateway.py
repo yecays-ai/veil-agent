@@ -26,12 +26,13 @@ from veil.server.mobile_assets import MobileAssets
 from veil.phone_activity import PairingError, activity, verify_report_key
 
 # Share feature data with the paired phone, not the desktop process/control plane.
-GET = {
+STRICT_QUERIES = {'/api/request-snapshot', '/api/request-snapshots', '/api/memory/read'}
+GET = STRICT_QUERIES | {
     '/api/health', '/api/events', '/api/stickers', '/api/config/overview',
     '/api/chat/search', '/api/chat/together',
-    '/api/attachment-text', '/api/request-snapshot', '/api/request-snapshots',
+    '/api/attachment-text',
     '/api/life', '/api/wallet', '/api/bookkeeping', '/api/pending-approvals', '/api/peter-page',
-    '/api/memory/library', '/api/memory/read', '/api/memory/events', '/api/memory/event',
+    '/api/memory/library', '/api/memory/events', '/api/memory/event',
     '/api/brain/overview', '/api/brain/growth', '/api/brain/day-changes', '/api/brain/growth-report',
     '/api/brain/recall-turns', '/api/brain/recall-report', '/api/brain/consolidation',
     '/api/brain/health', '/api/brain/health/export',
@@ -143,8 +144,7 @@ class MobileGateway(MobileAssets, HTTPTransport):
                 preview = re.fullmatch(r'/mobile-preview/([0-9a-f]{32}\.html)', raw_path)
                 path = '/media/' + preview.group(1) if preview else raw_path
                 if FILES.fullmatch(path) and '..' not in path:
-                    return await handler._relay_request(
-                        False, url, query_dict(request), path, file_request=True, preview=preview)
+                    return await handler._relay_request(path, file_request=True, preview=preview)
                 return http_response(404, {'error': 'not available on the phone link'})
 
             if raw_path == '/api/mobile/screen-share':
@@ -228,47 +228,42 @@ class MobileGateway(MobileAssets, HTTPTransport):
             allowed = POST if post else GET
             if raw_path not in allowed:
                 return http_response(404, {'error': 'not available on the phone link'})
-            return await handler._relay_request(post, url, query_dict(request), raw_path,
-                                                strict_query=query_dict(request, keep_blank_values=True)
-                                                if raw_path in {'/api/request-snapshot', '/api/request-snapshots', '/api/memory/read'}
-                                                else None)
+            return await handler._relay_request(raw_path)
 
         return dispatch
 
-    async def _relay_request(self, post, url, query, path, *, file_request=False, preview=None, strict_query=None):
+    async def _relay_request(self, path, *, file_request=False, preview=None):
+        query = query_dict(self.request, keep_blank_values=path in STRICT_QUERIES)
         if denied := self._denial((query.get('t') or [''])[0] if file_request else self.headers.get('X-Token')):
             return denied
         try:
-            memory_message = self._check_query(path, url, query, strict_query)
-            body = await self._post_body(path, query) if post else None
+            memory_message = self._check_query(path, query)
+            body = await self._post_body(path, query) if self.request.method == 'POST' else None
         except ValueError as exc:
             return http_response(400, {'error': str(exc)})
         return await anyio.to_thread.run_sync(
             self._forward, path, query, body, file_request, preview, memory_message)
 
-    @staticmethod
-    def _check_query(path, url, query, strict=None):
-        if path in {'/api/life', '/api/wallet', '/api/bookkeeping'} and url.query:
+    def _check_query(self, path, query):
+        if path in {'/api/life', '/api/wallet', '/api/bookkeeping'} and self.request.url.query:
             raise ValueError('invalid life request')
-        if path not in {'/api/request-snapshot', '/api/request-snapshots', '/api/memory/read'}:
+        if path not in STRICT_QUERIES:
             return None
-        strict = strict if strict is not None else query
-        if any(len(values) != 1 for values in strict.values()):
+        if any(len(values) != 1 for values in query.values()):
             raise ValueError('invalid message details request')
-        fields = set(strict)
+        fields = set(query)
         if path == '/api/request-snapshots':
-            if fields - {'limit'} or ('limit' in strict and not re.fullmatch(r'[1-9]|[1-3][0-9]|40', strict['limit'][0])):
+            if fields - {'limit'} or ('limit' in query and not re.fullmatch(r'[1-9]|[1-3][0-9]|40', query['limit'][0])):
                 raise ValueError('invalid snapshot list request')
             return None
         if path == '/api/request-snapshot':
-            if fields not in ({'id'}, {'message_id'}) or not MESSAGE_ID_RE.fullmatch(next(iter(strict.values()))[0]):
+            if fields not in ({'id'}, {'message_id'}) or not MESSAGE_ID_RE.fullmatch(next(iter(query.values()))[0]):
                 raise ValueError('invalid snapshot request')
             return None
-        required = {'id'}
-        if (not required <= fields <= required | {'offset', 'version', 'message_id'}
-                or not all(MESSAGE_ID_RE.fullmatch(strict[key][0]) for key in ('id', 'message_id') if key in strict)
-                or not re.fullmatch(r'[0-9]{1,8}', strict.get('offset', ['0'])[0])
-                or ('version' in strict and not re.fullmatch(r'[a-fA-F0-9]{64}', strict['version'][0]))):
+        if (not {'id'} <= fields <= {'id', 'offset', 'version', 'message_id'}
+                or not all(MESSAGE_ID_RE.fullmatch(query[key][0]) for key in ('id', 'message_id') if key in query)
+                or not re.fullmatch(r'[0-9]{1,8}', query.get('offset', ['0'])[0])
+                or ('version' in query and not re.fullmatch(r'[a-fA-F0-9]{64}', query['version'][0]))):
             raise ValueError('invalid message details request')
         return query.pop('message_id', [None])[0]
 
@@ -285,12 +280,8 @@ class MobileGateway(MobileAssets, HTTPTransport):
             action = payload.get('action')
             if not isinstance(action, str) or action not in PROFILE_ACTIONS:
                 raise ValueError('This profile action is desktop-only')
-        elif path == '/api/models':
-            if 'request_parameters' in payload:
-                basic_request_update(payload)
-        elif path == '/api/models/fetch':
-            if not isinstance(payload, dict):
-                raise ValueError('invalid fetch request')
+        elif path == '/api/models' and 'request_parameters' in payload:
+            basic_request_update(payload)
         elif path == '/api/models/use':
             role, mid = payload.get('role'), payload.get('model')
             allow_empty = role in ('delegate', 'image_gen') and mid == ''
@@ -338,8 +329,7 @@ class MobileGateway(MobileAssets, HTTPTransport):
             if path == '/api/mobile/nowhere':
                 if query:
                     return http_response(400, {'error': 'invalid observer request'})
-                else:
-                    return self._nowhere_observation(conn, headers)
+                return self._nowhere_observation(conn, headers)
             if path == '/api/mcp' and body is not None:
                 requested = json.loads(body)
                 conn.request('GET', path, headers=headers)

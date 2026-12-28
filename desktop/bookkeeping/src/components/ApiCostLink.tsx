@@ -2,16 +2,18 @@ import {ChevronRight} from 'lucide-react';
 import {formatCurrency} from '../ledger/ledger';
 import {useMemberNames} from '../ledger/memberNames';
 import {WarmCategoryIcon} from './HandDrawnIcons';
+import {UsageBar, type BudgetSummary} from './ApiBudgetPage';
 
 interface Props {
-  cost: number;
-  limit: number;
+  daily?: BudgetSummary['daily'];
   onOpen: () => void;
   placement: 'header' | 'home' | 'wallet' | 'settings';
 }
 
-export function ApiCostLink({cost, limit, onOpen, placement}: Props) {
+export function ApiCostLink({daily, onOpen, placement}: Props) {
   const {peter} = useMemberNames();
+  const cost = Number(daily?.spent_cny ?? NaN);
+  const limit = Number(daily?.limit_cny ?? NaN);
   const over = cost > limit;
   const price = '¥' + formatCurrency(cost);
   const ceiling = '¥' + formatCurrency(limit);
@@ -29,7 +31,6 @@ export function ApiCostLink({cost, limit, onOpen, placement}: Props) {
 
   const home = placement === 'home';
   const wallet = placement === 'wallet';
-  const percent = limit > 0 && Number.isFinite(cost) ? Math.min(100, Math.round(cost / limit * 100)) : 0;
   return (
     <button type="button" onClick={onOpen} aria-label={home ? '查看 ' + peter + ' 每日 API 费用与预算详情' : undefined}
       className={'w-full warm-card flex items-center justify-between gap-2 text-left hover:bg-ledger-shell-solid ' +
@@ -42,9 +43,8 @@ export function ApiCostLink({cost, limit, onOpen, placement}: Props) {
           {home ? '今日 API 消耗' : (wallet ? peter + ' ' : '') + 'API 费用与预算'}
         </div>
         {home ? (
-          <div className="mt-1.5 max-w-36 h-1 rounded-full bg-ledger-surface-muted overflow-hidden">
-            <div className="h-full rounded-full transition-all duration-300"
-              style={{width: percent + '%', backgroundColor: over ? '#C8645E' : '#95779E'}} />
+          <div className="mt-1.5 max-w-36">
+            <UsageBar cap={daily} color={over ? '#C8645E' : '#95779E'} height={4} />
           </div>
         ) : (
           <div className="text-[11px] text-ledger-ink-muted tabular-nums">

@@ -10,7 +10,7 @@ from starlette.responses import Response
 
 from veil.chat.attachment_utils import MAX_PHOTO_BYTES, MAX_VOICE_UPLOAD_BYTES
 from veil.paths import atomic_write_bytes
-from veil.server.http_routes import ApiRoutes
+from veil.server.http_routes import MEMORY_FLAGS, ApiRoutes
 from veil.server.http_transport import (
     MAX_BODY,
     MAX_MEDIA_BYTES,
@@ -50,10 +50,10 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
         '/api/screen-pop/next': ApiRoutes._get_screen_pop_next,
         '/api/chat/search': ApiRoutes._get_chat_archive,
         '/api/chat/together': ApiRoutes._get_chat_archive,
-        **dict.fromkeys(
-            ('/api/memory/library', '/api/memory/read', '/api/memory/events', '/api/memory/event'),
-            lambda h, q: h._get_memory(h.request.url, q),
-        ),
+        '/api/memory/library': ApiRoutes._get_memory_library,
+        '/api/memory/read': ApiRoutes._get_memory_read,
+        '/api/memory/events': ApiRoutes._get_memory_events,
+        '/api/memory/event': ApiRoutes._get_memory_event,
         '/api/attachment': ApiRoutes._get_attachment,
         '/api/attachment-text': ApiRoutes._get_attachment,
         '/api/config/overview': lambda h, q: h._get_config_overview(h.request.url, q),
@@ -118,11 +118,15 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
         '/api/windows-apps': (ApiRoutes._post_windows_apps, JSON_BODY),
         '/api/peter-page': (ApiRoutes._post_peter_page, LARGE_JSON_BODY),
         '/api/exit': (ApiRoutes._post_exit, JSON_BODY),
+        '/api/brain/health/scan': (ApiRoutes._post_brain_health_scan, JSON_BODY),
+        '/api/brain/health/settings': (ApiRoutes._post_brain_health_settings, JSON_BODY),
+        '/api/brain/layer-toggle': (ApiRoutes._post_layer_toggle, JSON_BODY),
+        '/api/brain/consolidation/settings': (ApiRoutes._post_consolidation_settings, JSON_BODY),
+        '/api/brain/consolidation/run': (ApiRoutes._post_consolidation_run, JSON_BODY),
         '/api/memory/edit': (ApiRoutes._post_memory_change, (MEMORY_EDIT_BODY_LIMIT, '无效请求。')),
         **dict.fromkeys(
-            ('/api/memory/delete', '/api/memory/versions', '/api/memory/restore-version',
-             '/api/memory/archive', '/api/memory/unarchive', '/api/memory/lock',
-             '/api/memory/seen', '/api/memory/event/split', '/api/memory/event/move'),
+            (*MEMORY_FLAGS, '/api/memory/delete', '/api/memory/versions', '/api/memory/restore-version',
+             '/api/memory/event/split', '/api/memory/event/move'),
             (ApiRoutes._post_memory_change, (64 * 1024, '无效请求。')),
         ),
     }
@@ -140,15 +144,14 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
                     return await anyio.to_thread.run_sync(handler._get_game, raw_path)
                 return await handler._handle_game_score(request.url)
 
-            brain = raw_path.startswith('/api/brain/')
             if method == 'GET':
                 if raw_path.startswith('/media/'):
                     return await anyio.to_thread.run_sync(handler._get_media, request.url, query_dict(request))
                 if raw_path.startswith('/sticker/'):
                     return await anyio.to_thread.run_sync(handler._get_sticker_file, request.url, query_dict(request))
-                action = cls._get_brain if brain else cls.GET_ROUTES.get(raw_path)
+                action = cls._get_brain if raw_path.startswith('/api/brain/') else cls.GET_ROUTES.get(raw_path)
             else:
-                action, rule = (cls._post_brain, JSON_BODY) if brain else cls.POST_ROUTES.get(raw_path, (None, None))
+                action, rule = cls.POST_ROUTES.get(raw_path, (None, None))
             if action is None:
                 # On Windows an early close can abort the client's separate body write before it sees the 404.
                 if method == 'POST' and handler._denial(handler.headers.get('X-Token')) is None:

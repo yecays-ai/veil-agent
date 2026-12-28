@@ -2,13 +2,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { allowedChatRequest } = require("../api-allowlist.cjs");
-const { fixture: baseFixture } = require("./model-fallback-settings.test.cjs");
-function fixture(name,api,props,globals={}) {
-  const target = new EventTarget();
-  const window = {confirm:()=>true,...globals.window, addEventListener:target.addEventListener.bind(target),removeEventListener:target.removeEventListener.bind(target),dispatchEvent:target.dispatchEvent.bind(target)};
-  const f=baseFixture(name,api,props,{...globals,Event,window});
-  return Object.assign(f,{navigate:()=>window.dispatchEvent(new Event("veil:before-navigate",{cancelable:true}))});
-}
+const { fixture } = require("./model-fallback-settings.test.cjs");
 const overview = (consolidation) => ({
   counts: { active: 12, archived: 3 },
   layers: [{

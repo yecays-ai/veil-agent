@@ -12,6 +12,7 @@ const liveChatCode = transformSync(readFileSync(path.join(__dirname, "../ui/src/
 // Execute the real component with deterministic hook/API test doubles. This covers
 // handler payloads and rendered element state, not React/browser layout or focus.
 function fixture(name, api, props = {}, globals = {}) {
+  const window = Object.assign(new EventTarget(), { confirm: () => true }, globals.window);
   const values = [],
     effects = [];
   let cursor = 0,
@@ -106,7 +107,7 @@ function fixture(name, api, props = {}, globals = {}) {
                           [".tsx", ".ts"].some(ext => existsSync(path.join(__dirname, "../ui/src/components", id.slice(2) + ext)))
                         ? load(id.slice(2))
                         : assert.fail("unexpected import " + id),
-      window: { confirm: () => true, ...globals.window },
+      Event,
       URLSearchParams,
       Error,
       DOMException,
@@ -114,6 +115,7 @@ function fixture(name, api, props = {}, globals = {}) {
       setTimeout,
       clearTimeout,
       ...globals,
+      window,
     });
     return module.exports;
   }
@@ -168,6 +170,7 @@ function fixture(name, api, props = {}, globals = {}) {
   }
   return {
     settle,
+    navigate: () => window.dispatchEvent(new Event("veil:before-navigate", { cancelable: true })),
     all,
     text,
     find,
@@ -290,20 +293,6 @@ if (require.main === module) {
     await f.act(f.button("场景分配"));
     await change(f, f.find((n) => n.type === "select" && n.props.value === "a"), "b");
     assert.match(f.text(f.tree), /日历自动记事.*最近对话.*a · Fixture Relay.*单独计费/);
-  });
-  test("role switching posts the exact role and model", async () => {
-    const { f, sent } = await setup();
-    await f.act(f.button("场景分配"));
-    const select = f.find((n) => n.type === "select" && n.props.value === "b");
-    await change(f, select, "follow-chat");
-    assert.deepEqual(sent, [
-      ["/api/models/use", { role: "autonomy", model: "follow-chat" }],
-    ]);
-    assert.ok(
-      f
-        .all()
-        .some((n) => n.type === "select" && n.props.value === "follow-chat"),
-    );
   });
   test("conflict replaces stale model catalog before another write", async () => {
     const { f, sent } = await setup("desktop", (p, b, view, requests) => {
@@ -451,6 +440,33 @@ if (require.main === module) {
     await f.act(f.button("模型与中转站"));
     assert.ok(f.all().some((n) => n.type === "input" && n.props.value === "Unsaved Relay Draft"));
     assert.equal(reads.length, 1);
+  });
+  test("role switching saves the selected model once and blocks refresh until confirmed", async () => {
+    const view = base();
+    let finish;
+    const sent = [];
+    const f = fixture("UnifiedSettingsView", async (path, body) => {
+      sent.push([path, body]);
+      if (!body) return { models: view };
+      return new Promise(resolve => {
+        finish = () => resolve({ models: { ...view, use: { ...view.use, autonomy: "follow-chat" } } });
+      });
+    });
+    await f.settle();
+    await f.act(f.button("场景分配"));
+    const select = f.find(n => n.type === "select" && n.props.value === "b");
+    const pending = select.props.onChange({ target: { value: "follow-chat" } });
+    await f.settle();
+    const refresh = f.find(n => n.props["aria-label"] === "刷新设置");
+    assert.equal(refresh.props.disabled, true);
+    await f.act(refresh);
+    assert.equal(sent.length, 2);
+    assert.deepEqual(JSON.parse(JSON.stringify(sent[1])), ["/api/models/use", { role: "autonomy", model: "follow-chat" }]);
+    finish();
+    await pending;
+    await f.settle();
+    assert.ok(f.all().some(n => n.type === "select" && n.props.value === "follow-chat"));
+    assert.equal(f.find(n => n.props["aria-label"] === "刷新设置").props.disabled, false);
   });
   test("stale /api/models/fetch response is ignored after switching to another endpoint", async () => {
     const view = {

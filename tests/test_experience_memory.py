@@ -1,10 +1,4 @@
-"""Ticket 354 fixture: fake clock, three fictional days of chat, fake model, fake Ombre; no paid calls.
-
-Covers: volume first then time; a quiet day writes nothing; the model may keep nothing; only visible chat
-text reaches the model (no recalled messages, cards or tool rows); only new messages are read; a changed
-attitude is appended with its date and the old wording stays; quotes and secrets are dropped; the daily
-ceiling; Lan's switch stops both writing and injection; a deleted entry leaves the context; and the notes
-sit after the cached prefix and before the history."""
+"""Experience extraction with a fake clock, synthetic chat, memory and model."""
 import json
 import tempfile
 import unittest
@@ -42,7 +36,7 @@ PROVIDER = {'model': 'fake', 'max_input_tokens': 60000, 'input_cny_per_million':
             'output_cny_per_million': 8, 'cached_input_cny_per_million': 1}
 
 
-class FakeOmbre:
+class FakeMemory:
     """The slice of memory_agent.Memory this feature uses."""
 
     def visible_records(self, ids, *, visibility_only=False):
@@ -56,45 +50,32 @@ class FakeOmbre:
         with BrainRead(self.db) as reader:
             return {
                 key: {'id': key, 'title': self.items[key]['title'], 'text': self.items[key]['content'],
-                      'written': '', 'whole': True, 'rewritten_times': self.version_counts.get(key, 0),
-                      'full_chars': len(self.items[key]['content']), 'stages': self.stages.get(key, [])}
+                      'written': '', 'whole': True, 'rewritten_times': 0,
+                      'full_chars': len(self.items[key]['content']), 'stages': []}
                 for key in keys if self.refresh_visibility(key) and not reader.state(key)['locked']
             }
 
     def __init__(self):
-        self.items, self.calls, self.hidden = {}, [], set()
-        self.stages = {}
-        self.searches, self.found = [], []   # library search: queries asked, ids it returns
+        self.items, self.writes = {}, []
+        self.searches, self.found = [], []
 
-    def search(self, query, *, limit=8, date_from='', date_to='', rows=True):
-        return self.call('recall', {'query': query, 'max_results': limit,
-                                           'date_from': date_from, 'date_to': date_to},
-                         search_rows=rows)
+    def search(self, query, *, limit, rows):
+        assert rows
+        self.searches.append(query)
+        return [{'id': key} for key in self.found[:limit]]
 
-    def call(self, name, args, *, search_rows=False, via=None):
-        if name == 'recall':
-            self.searches.append(args['query'])
-            assert search_rows
-            return [{'id': key, 'title': self.items[key]['title'], 'body': self.items[key]['content']}
-                    for key in self.found]
-        self.calls.append((name, dict(args)))
-        if name == 'hold':
-            memory_id = f'm{len(self.items) + 1}'
-            self.items[memory_id] = {'title': args['title'], 'content': args['content']}
-            return f'新建→{memory_id}'
+    def call(self, name, args, *, via):
+        assert name == 'trace_mem'
+        self.writes.append(args['bucket_id'])
         self.items[args['bucket_id']]['content'] = args['content']
         return 'ok'
-
-    @staticmethod
-    def created_id(text):
-        return text.split('→', 1)[1]
 
     def content_for(self, memory_id):
         item = self.items.get(memory_id)
         return None if item is None else item['content']
 
     def refresh_visibility(self, memory_id):
-        return memory_id in self.items and memory_id not in self.hidden
+        return memory_id in self.items
 
     def context(self, *args, **kwargs):
         return []
@@ -124,12 +105,11 @@ class Fixture(unittest.TestCase):
         self.budget = Budget(self.store, clock=lambda: self.clock[0])
         self.cfg = Character('fake', 'Peter', 'fictional persona', 20, 1024, dict(PROVIDER), 'fake', user_name='Lan')
         initialize(self.store.root / 'fake' / 'brain.db')
-        self.ombre = FakeOmbre()
-        self.ombre.db = self.store.root / 'fake' / 'brain.db'
+        self.memory = FakeMemory()
+        self.memory.db = self.store.root / 'fake' / 'brain.db'
         self.stages, self.links = {}, []
-        self.ombre.event_memory = self._event_stub
+        self.memory.event_memory = self._event_stub
 
-        self.ombre.version_counts = {}
         self.requests, self.replies, self.kwargs = [], [], []
 
         def model(messages, **kwargs):
@@ -143,14 +123,16 @@ class Fixture(unittest.TestCase):
         self.feature = self.make()
 
     def _event_stub(self, model):
-        self.ombre.store, self.ombre.cfg = self.store, self.cfg
-        self.ombre.brain_authority = Mock()  # this story-budget fixture never opens or writes SQLite
+        self.memory.store, self.memory.cfg = self.store, self.cfg
+        self.memory.brain_authority = Mock()  # this story-budget fixture never opens or writes SQLite
         sidecar = Sidecar(self.store, self.cfg.id, self.budget.clock)
         if not (self.cfg.memory or {}).get('events'):
             def record(text, title, *, source_key, related_memory_id=None, **_):
                 if source_key and source_key in self.stages:
                     return {**self.stages[source_key], 'duplicate': True}
-                mid = self.ombre.created_id(self.ombre.call('hold', {'content': text, 'title': title}))
+                mid = f'm{len(self.memory.items) + 1}'
+                self.memory.writes.append(mid)
+                self.memory.items[mid] = {'content': text, 'title': title}
                 receipt = {'memory_id': mid, 'stage_id': 'stage-' + mid}
                 if related_memory_id:
                     self.links.append((mid, related_memory_id))
@@ -161,7 +143,7 @@ class Fixture(unittest.TestCase):
             return SimpleNamespace(sidecar=sidecar, record=record, event_for_memory=lambda _: None,
                                    event_row_for_memory=lambda _: None, revision_recorded=lambda _: False,
                                    dream_pass=lambda _: 0)
-        return EventMemory(self.ombre, model=model, sidecar=sidecar, budget=self.budget,
+        return EventMemory(self.memory, model=model, sidecar=sidecar, budget=self.budget,
                            cost_category='experience_memory',
                            daily_cap=lambda: experience_cap(self.store, 'fake/experience-memory.json', None))
 
@@ -169,7 +151,7 @@ class Fixture(unittest.TestCase):
         # This Brain double skips Memory.__init__; run its legacy importer on simulated startup.
         from veil.brain.storage.brain_migrate import migrate_experience_reviews
         migrate_experience_reviews(self.store, self.cfg.id)
-        return ExperienceMemory(self.cfg, self.store, self.budget, self.model, 'fake/chat.jsonl', self.ombre,
+        return ExperienceMemory(self.cfg, self.store, self.budget, self.model, 'fake/chat.jsonl', self.memory,
                                 load_settings({'enabled': True, **overrides}))
 
     def add(self, rows):
@@ -262,7 +244,7 @@ class InputTests(Fixture):
         self.clock[0] = f'{DAY1}T11:15:00+08:00'
         title = '她想换记忆系统'
         self.tidy('written', [{'title': title, 'text': '11月12日 Lan 想换掉我的记忆，我没同意。'}])
-        self.assertEqual(self.ombre.items['m1']['title'], title)
+        self.assertEqual(self.memory.items['m1']['title'], title)
         self.assertTrue(all(m['time'].startswith(DAY1) for m in self.sent()['messages']))
 
         # A small mid-afternoon exchange waits until day end. A declined draft advances the cursor.
@@ -272,7 +254,7 @@ class InputTests(Fixture):
         self.assertEqual(self.feature.run_if_due(), 'not_due')
         self.clock[0] = f'{DAY1}T23:40:00+08:00'
         self.tidy('skipped')
-        self.assertEqual(len(self.ombre.items), 1)
+        self.assertEqual(len(self.memory.items), 1)
         self.assertEqual(self.feature.run_if_due(), 'not_due')
         self.assertEqual([m['time'][11:16] for m in self.sent()['messages']], ['15:00', '15:01'])
 
@@ -373,56 +355,56 @@ class WritingTests(Fixture):
 
         self.feature.model = edited
         self.assertEqual(self.feature.run_if_due(), 'skipped')
-        self.assertFalse(self.ombre.items)
+        self.assertFalse(self.memory.items)
         self.feature = self.make()
         self.assertEqual(self.feature.pending()[0]['text'], 'Revised plan.')
         self.tidy('written', [{'title': 'Trip', 'text': 'Revised plan.'}])
-        self.assertEqual(self.ombre.items['m1']['content'], 'Revised plan.')
+        self.assertEqual(self.memory.items['m1']['content'], 'Revised plan.')
 
     def test_lans_edit_made_while_the_model_was_thinking_is_not_overwritten(self):
         self.first_entry()
         self.add(long_talk('2026-11-20', 14))
         self.clock[0] = '2026-11-20T16:00:00+08:00'
         self.reply(updates=[{'id': 'm1', 'text': '11月18日到20日，我对记忆系统改了主意。'}])
-        ombre, replies = self.ombre, self.replies
+        memory, replies = self.memory, self.replies
 
         class EditFirst(list):
             def pop(self, index=-1):
-                ombre.items['m1']['content'] = 'Lan 改的：11月18日的事。'
+                memory.items['m1']['content'] = 'Lan 改的：11月18日的事。'
                 return replies.pop(index)
         self.replies = EditFirst()
         checkpoints_before = sum(row.get('kind') == 'checkpoint'
                                  for row in self.store.read('fake/experience-memory.jsonl'))
         with self.assertRaises(UserError):
             self.feature.run_if_due()
-        self.assertEqual(self.ombre.items['m1']['content'], 'Lan 改的：11月18日的事。')
+        self.assertEqual(self.memory.items['m1']['content'], 'Lan 改的：11月18日的事。')
         ledger = self.store.read('fake/experience-memory.jsonl')
         self.assertEqual(sum(row.get('kind') == 'checkpoint' for row in ledger), checkpoints_before)
         self.assertTrue(any(row.get('kind') == 'update-conflict' for row in ledger))
         self.assertTrue(self.feature.pending())
 
     def test_a_long_memory_peter_saved_is_found_read_whole_and_rewritten_in_place(self):
-        # Ticket 421: the tidy must not rewrite the whole memory from its first 1200 characters.
+        # the tidy must not rewrite the whole memory from its first 1200 characters.
         body = '11月15日 ' + ('工具抽屉里的旧东西。' * 700) + '旧结尾事实。'
         self.assertGreater(len(body), 6000)
-        self.ombre.items['long'] = {'title': 'drawers', 'content': body}
-        self.ombre.found = ['long']
+        self.memory.items['long'] = {'title': 'drawers', 'content': body}
+        self.memory.found = ['long']
         self.due_conversation()
         updated = '11月15日 我把工具放进了新抽屉。' + ('后来每天都会拉开看一次。' * 120) + '新结尾事实。'
         self.tidy('written', updates=[{'id': 'long', 'text': updated}])
-        self.assertTrue(self.ombre.searches)
+        self.assertTrue(self.memory.searches)
         shown, = self.sent()['earlier_entries']
         self.assertEqual(shown['id'], 'long')
         self.assertEqual(shown['text'], body)
         self.assertEqual(shown['full_chars'], len(body))
         self.assertNotIn('text_truncated', shown)
-        self.assertEqual(self.ombre.items['long']['content'], updated)
-        self.assertEqual(len(self.ombre.items), 1)
+        self.assertEqual(self.memory.items['long']['content'], updated)
+        self.assertEqual(len(self.memory.items), 1)
 
     def test_an_update_blocked_by_a_lock_is_applied_after_unlock(self):
         # Cubic review of 421: a draft kept because Lan locked the memory must not become unreachable.
-        self.ombre.items['m1'] = {'title': 'lamp', 'content': '11月12日的旧正文。'}
-        self.ombre.found = ['m1']
+        self.memory.items['m1'] = {'title': 'lamp', 'content': '11月12日的旧正文。'}
+        self.memory.found = ['m1']
         self.due_conversation()
 
         def locking_model(messages, **kwargs):
@@ -431,7 +413,7 @@ class WritingTests(Fixture):
                                ensure_ascii=False), 1800, 150, 0)
         self.feature.model = locking_model
         self.assertIn(self.feature.run_if_due(), ('written', 'skipped'))
-        self.assertEqual(self.ombre.items['m1']['content'], '11月12日的旧正文。')
+        self.assertEqual(self.memory.items['m1']['content'], '11月12日的旧正文。')
         deferred = [row for row in self.feature.recovery_items() if row.get('deferred')]
         self.assertEqual([(row['memory_id'], row['status']) for row in deferred], [('m1', 'pending')])
         self.assertEqual(self.feature._events()[-1]['deferred'], 1)
@@ -441,17 +423,17 @@ class WritingTests(Fixture):
         model = Mock(side_effect=AssertionError('recovering a written draft must not call the model'))
         restart_store = Store(self.store.root)
         self.feature = ExperienceMemory(self.cfg, restart_store, self.feature.budget, model,
-                                        self.feature.chat_path, self.ombre, self.feature.settings)
+                                        self.feature.chat_path, self.memory, self.feature.settings)
         self.assertEqual(self.feature.run_if_due(), 'written')
         model.assert_not_called()
-        self.assertEqual(self.ombre.items['m1']['content'], '11月12日的新正文，灯还在床边。')
+        self.assertEqual(self.memory.items['m1']['content'], '11月12日的新正文，灯还在床边。')
         self.assertEqual(self.feature.recovery_items()[0]['status'], 'recovered')
-        calls = len(self.ombre.calls)
+        writes = len(self.memory.writes)
         self.assertEqual(self.feature._recover_pending()['written'], 0)
-        self.assertEqual(len(self.ombre.calls), calls)
+        self.assertEqual(len(self.memory.writes), writes)
 
     def test_one_broken_deferred_update_does_not_block_the_next_one(self):
-        self.ombre.items.update({'m1': {'title': 'one', 'content': 'old one'},
+        self.memory.items.update({'m1': {'title': 'one', 'content': 'old one'},
                                  'm2': {'title': 'two', 'content': 'old two'}})
         self.add(long_talk(DAY1))
         for memory_id, old, new in (('m1', 'old one', 'new one'), ('m2', 'old two', 'new two')):
@@ -468,37 +450,37 @@ class WritingTests(Fixture):
 
         with mock.patch.object(self.feature, '_save_update', side_effect=fail_first):
             self.assertEqual(self.feature._recover_pending()['written'], 1)
-        self.assertEqual(self.ombre.items['m1']['content'], 'old one')
-        self.assertEqual(self.ombre.items['m2']['content'], 'new two')
+        self.assertEqual(self.memory.items['m1']['content'], 'old one')
+        self.assertEqual(self.memory.items['m2']['content'], 'new two')
 
     def test_a_legacy_deferred_draft_without_its_source_version_never_overwrites(self):
-        self.ombre.items['m1'] = {'title': 'lamp', 'content': 'Lan edited this'}
+        self.memory.items['m1'] = {'title': 'lamp', 'content': 'Lan edited this'}
         self.store.append('fake/experience-memory.jsonl', {
             'kind': 'deferred-update', 'memory_id': 'm1', 'text': 'old automatic draft',
             'deferred_key': 'legacy:m1', 'time': self.clock[0]})
         self.feature = self.make()  # restart after importing this historical ledger
         self.assertEqual(self.feature._recover_pending()['written'], 0)
-        self.assertEqual(self.ombre.items['m1']['content'], 'Lan edited this')
+        self.assertEqual(self.memory.items['m1']['content'], 'Lan edited this')
         self.assertEqual(self.feature.recovery_items()[0]['status'], 'archived')
 
     def test_a_deferred_version_conflict_is_recorded_and_not_retried(self):
         self.add(long_talk(DAY1))
         lan_text = 'Lan edited this to say the automatic draft was wrong.'
-        self.ombre.items['m1'] = {'title': 'lamp', 'content': lan_text}
+        self.memory.items['m1'] = {'title': 'lamp', 'content': lan_text}
         self.store.append('fake/experience-memory.jsonl', {
             'kind': 'deferred-update', 'memory_id': 'm1', 'seen': 'old text', 'text': 'automatic draft',
             'deferred_key': 'chat:changed:m1', 'message_ids': [long_talk(DAY1)[0]['message_id']], 'time': self.clock[0]})
         self.feature = self.make()  # restart after importing this historical ledger
         self.assertEqual(self.feature._recover_pending()['written'], 0)
         self.assertEqual(self.feature._recover_pending()['written'], 0)
-        self.assertEqual(self.ombre.items['m1']['content'], lan_text)
+        self.assertEqual(self.memory.items['m1']['content'], lan_text)
         self.assertEqual(self.feature.recovery_items()[0]['last_error'], 'target changed since the draft')
 
     def test_locked_memories_are_not_offered_and_overlong_ones_only_to_continue(self):
-        # Ticket 368: a memory too long to be read whole may be continued but never rewritten from a clipped view.
-        self.ombre.items['locked'] = {'title': 'a', 'content': '她改过并锁定的一条。'}
-        self.ombre.items['long'] = {'title': 'b', 'content': '账' * 70000 + '结尾'}
-        self.ombre.found = ['locked', 'long']
+        # a memory too long to be read whole may be continued but never rewritten from a clipped view.
+        self.memory.items['locked'] = {'title': 'a', 'content': '她改过并锁定的一条。'}
+        self.memory.items['long'] = {'title': 'b', 'content': '账' * 70000 + '结尾'}
+        self.memory.found = ['locked', 'long']
         self.feature.sidecar.set_locked('locked', True)
         self.due_conversation()
         self.reply([{'title': '后来', 'text': '11月13日又有了新的进展，我记着。', 'continues': 'long'}],
@@ -509,32 +491,32 @@ class WritingTests(Fixture):
         self.assertTrue(offered[0]['too_long_to_rewrite'])
         self.assertTrue(offered[0]['text'].endswith('结尾'))
         self.assertTrue(offered[0]['text_truncated'])
-        self.assertEqual(self.ombre.items['long']['content'], '账' * 70000 + '结尾')   # not rewritten
-        new = self.ombre.items['m3']                                         # the continuation was saved
+        self.assertEqual(self.memory.items['long']['content'], '账' * 70000 + '结尾')   # not rewritten
+        new = self.memory.items['m3']                                         # the continuation was saved
         self.assertEqual(new['title'], '后来')
         self.assertEqual(self.links[-1], ('m3', 'long'))
 
     def test_a_long_later_stage_is_saved_whole_and_stays_linked(self):
-        # Ticket 421: no 600-character cap; a real development is kept whole, not cut into a fragment.
-        self.ombre.items['old'] = {'title': 'drawers', 'content': '11月15日我把工具放进了新抽屉。'}
-        self.ombre.found = ['old']
+        # no 600-character cap; a real development is kept whole, not cut into a fragment.
+        self.memory.items['old'] = {'title': 'drawers', 'content': '11月15日我把工具放进了新抽屉。'}
+        self.memory.found = ['old']
         self.due_conversation()
         long_text = '后来我被新抽屉绊了三次。' + '长' * 650
         self.tidy('written', [{'title': '被绊了', 'text': long_text, 'continues': 'old'}])
         self.assertEqual(len(self.requests), 1)                    # no shortening round at all
-        self.assertEqual(self.ombre.items['m2']['content'], long_text)
+        self.assertEqual(self.memory.items['m2']['content'], long_text)
         self.assertEqual(self.links[-1], ('m2', 'old'))
 
     def test_a_memory_saved_before_the_sidecar_noted_saves_is_found_by_its_creation_time(self):
-        self.ombre.items['early'] = {'title': 'drawers', 'content': '11月15日上午我把工具放进了新抽屉。'}
+        self.memory.items['early'] = {'title': 'drawers', 'content': '11月15日上午我把工具放进了新抽屉。'}
         from contextlib import closing
 
         from test_brain_writer import seed_memory
 
         from veil.brain.storage.brain_writer import connect_write
-        with closing(connect_write(self.ombre.db)) as db:
+        with closing(connect_write(self.memory.db)) as db:
             seed_memory(db, {'id': 'early', 'created': f'{DAY1}T09:00:00+08:00',
-                               'body': self.ombre.items['early']['content']})
+                               'body': self.memory.items['early']['content']})
         self.due_conversation()
         self.reply()
         self.feature.run_if_due()
@@ -546,11 +528,10 @@ class WritingTests(Fixture):
         self.tidy('written', [{'title': '原话与理解', 'text': quoted},
                     {'title': '密码', 'text': '她把 password: hunter2secret 告诉我了。'}],
                    updates=[{'id': 'not-mine', 'text': '改别人的记忆'}])
-        self.assertEqual(len(self.ombre.items), 1)
-        self.assertEqual(self.ombre.items['m1']['content'], quoted)
+        self.assertEqual(len(self.memory.items), 1)
+        self.assertEqual(self.memory.items['m1']['content'], quoted)
         self.assertEqual(self.store.read('fake/experience-memory.jsonl')[-1]['dropped'], 2)
 
-    # --- ticket 386: a thinking model that used the whole output limit, and what is kept when a run fails ----
     def failure_rows(self):
         return self.store.read('fake/experience-memory-failures.jsonl')
 
@@ -558,7 +539,7 @@ class WritingTests(Fixture):
         self.due_conversation()
         self.replies.append(('', 'length'))
         self.tidy('written', [{'title': '换记忆系统', 'text': '上午蓝想把我的记忆系统整个换掉，我没同意。'}])
-        self.assertEqual(len(self.ombre.items), 1)
+        self.assertEqual(len(self.memory.items), 1)
         self.assertEqual(self.kwargs[0]['max_tokens'], 8000)
         self.assertNotIn('thinking', self.kwargs[0])           # the first try thinks as the model is set
         self.assertEqual(self.kwargs[1]['thinking'], 'prefer_disabled')
@@ -579,7 +560,7 @@ class WritingTests(Fixture):
         self.assertEqual(request.call_count, 2)
         self.assertEqual(self.feature.status()['last']['kind'], 'error')
         self.assertEqual(self.feature.retry_at().isoformat(), f'{DAY1}T12:30:00+08:00')
-        self.assertEqual(self.ombre.items, {})
+        self.assertEqual(self.memory.items, {})
 
     def test_input_window_drains_in_order_after_restart_and_never_reports_false_budget(self):
         self.cfg.provider['max_input_tokens'] = 16000
@@ -609,8 +590,8 @@ class WritingTests(Fixture):
 
     def test_generic_context_leaves_output_room_for_experience_digest(self):
         self.cfg.provider['max_input_tokens'] = 32768
-        self.ombre.items['long'] = {'title': 'Earlier', 'content': 'a' * 100000}
-        self.ombre.found = ['long']
+        self.memory.items['long'] = {'title': 'Earlier', 'content': 'a' * 100000}
+        self.memory.found = ['long']
         self.due_conversation()
         self.tidy('skipped')
         self.assertFalse(self.sent()['earlier_entries'][0]['whole'])
@@ -645,7 +626,7 @@ class WritingTests(Fixture):
         self.replies += [('{"entries":[{"title":"半', 'length'), ('', 'length')]
         with self.assertRaises(Exception):
             self.feature.run_if_due()
-        self.assertEqual(self.ombre.items, {})
+        self.assertEqual(self.memory.items, {})
         status = self.feature.status()
         self.assertIn('输出字数用完', status['last']['detail'])
         self.assertEqual(status['retry_at'], f'{DAY1}T12:30+08:00')
@@ -855,7 +836,6 @@ class ControlTests(Fixture):
 
     def test_running_event_tidy_reads_the_new_daily_limit_before_its_next_request(self):
         self.cfg.memory = {'events': {'enabled': True}}
-        self.ombre.cfg, self.ombre.store = self.cfg, self.store
         feature = self.make()
         requests = [{'role': 'user', 'content': 'Fictional story.'}]
         self.replies.append('First story.')
@@ -883,12 +863,12 @@ class ControlTests(Fixture):
         self.feature.set_enabled(False)
         self.assertIsNone(self.feature.context())
         self.feature.set_enabled(True)
-        self.ombre.items['m1']['content'] = 'Later we agreed on a smaller change.'
+        self.memory.items['m1']['content'] = 'Later we agreed on a smaller change.'
         self.assertIn('Later we agreed on a smaller change.', self.feature.context()['content'])
         self.assertNotIn('我没同意', self.feature.context()['content'])
         self.clock[0] = '2026-11-16T12:00:00+08:00'
         self.assertIsNone(self.feature.context())
-        self.assertIn('m1', self.ombre.items)  # expiration of the recent block does not delete memory
+        self.assertIn('m1', self.memory.items)  # expiration of the recent block does not delete memory
         self.feature.set_enabled(False)
         self.assertIsNone(self.feature.context())
         self.add(long_talk('2026-11-16', 14))
@@ -898,21 +878,21 @@ class ControlTests(Fixture):
         self.assertFalse(self.make().enabled())   # the switch survives a restart
 
     def test_default_is_off_without_the_setting(self):
-        self.assertIsNone(Chat(self.cfg, self.store, self.budget, self.model, self.ombre).experience)
+        self.assertIsNone(Chat(self.cfg, self.store, self.budget, self.model, self.memory).experience)
         self.assertFalse(load_settings(None)['enabled'])
         with self.assertRaises(ValueError):
             load_settings({'enabld': True})
 
     def test_deleted_or_hidden_entry_leaves_the_context_and_cannot_be_updated(self):
         self.write_one()
-        del self.ombre.items['m1']   # what the memory page's delete does
+        del self.memory.items['m1']   # what the memory page's delete does
         self.clock[0] = f'{DAY1}T12:01:00+08:00'
         self.assertIsNone(self.feature.context())
         self.add(long_talk('2026-11-13', 14))
         self.clock[0] = '2026-11-13T16:00:00+08:00'
         self.tidy('skipped', updates=[{'id': 'm1', 'text': '想把删掉的写回来。'}])
         self.assertEqual(self.sent()['earlier_entries'], [])
-        self.assertEqual(self.ombre.items, {})
+        self.assertEqual(self.memory.items, {})
 
 class ChatPlacementTests(Fixture):
     def test_notes_follow_the_history_without_rewriting_its_prefix(self):
@@ -922,10 +902,10 @@ class ChatPlacementTests(Fixture):
         def chat_model(messages, **kwargs):
             sent.append([dict(m) for m in messages])
             return 'reply', 1000, 20, 800
-        chat = Chat(self.cfg, self.store, self.budget, chat_model, self.ombre)
+        chat = Chat(self.cfg, self.store, self.budget, chat_model, self.memory)
         self.assertIsNotNone(chat.experience)
         chat.send('one')
-        self.ombre.items['m1'] = {'title': '她想换记忆系统', 'content': '11月12日 Lan 想换掉我的记忆，我没同意。'}
+        self.memory.items['m1'] = {'title': '她想换记忆系统', 'content': '11月12日 Lan 想换掉我的记忆，我没同意。'}
         self.store.append('fake/experience-memory.jsonl', {
             'kind': 'entry', 'memory_id': 'm1', 'title': '她想换记忆系统', 'time': self.clock[0]})
         self.clock[0] = f'{DAY1}T09:05:00+08:00'
@@ -1011,7 +991,7 @@ class RealMemoryTests(test_native_memory.Fixture):
             if deleted:
                 self.assertTrue(self.native.panel_delete('mem001')[0])
                 self.assertEqual(feature.sidecar.get(mid)['links'], [])
-            reply = routes._get_memory(SimpleNamespace(path='/api/memory/event'), {'id': [event_id]})
+            reply = routes._get_memory_event({'id': [event_id]})
             self.assertEqual(reply.status_code, 200)
             self.assertNotIn('related_memory_id', json.loads(reply.body)['stages'][0])
 
@@ -1198,9 +1178,9 @@ class BrowseByDateTests(unittest.TestCase):
 
 class RecoveryRegressionTests(Fixture):
     def test_context_clips_overlong_entry_and_keeps_update_without_in_window_entry(self):
-        self.ombre.items['m_old'] = {'title': 'Earlier walk', 'content': 'Walked by the pier in the rain.'}
-        self.ombre.items['m_big'] = {'title': 'Huge note', 'content': 'word ' * 600}
-        self.ombre.items['m_upd'] = {'title': 'Resolved title', 'content': 'Later updated note without entry.'}
+        self.memory.items['m_old'] = {'title': 'Earlier walk', 'content': 'Walked by the pier in the rain.'}
+        self.memory.items['m_big'] = {'title': 'Huge note', 'content': 'word ' * 600}
+        self.memory.items['m_upd'] = {'title': 'Resolved title', 'content': 'Later updated note without entry.'}
         self.store.append('fake/experience-memory.jsonl', {
             'kind': 'entry', 'memory_id': 'm_old', 'title': 'Earlier walk', 'time': f'{DAY1}T09:00:00+08:00'})
         self.store.append('fake/experience-memory.jsonl', {

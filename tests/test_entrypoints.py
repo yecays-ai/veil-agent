@@ -1,4 +1,4 @@
-"""Ticket 458: root compatibility entrypoints still reach the real CLIs."""
+"""Command-line entry points and import behavior."""
 from __future__ import annotations
 
 import os
@@ -6,60 +6,55 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from runpy import run_path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-SHIMS = ('web_agent.py', 'web_launcher.py', 'backup_restore.py',
-         'veil_agent.py', 'data_repair.py', 'veil_brain.py')
+SHIMS = {
+    'web_agent.py': 'veil.server.web_agent',
+    'web_launcher.py': 'veil.server.web_launcher',
+    'backup_restore.py': 'veil.system.backup_restore',
+    'veil_agent.py': 'veil.__main__',
+    'data_repair.py': 'veil.system.data_repair',
+    'veil_brain.py': 'veil.brain.storage.veil_brain',
+    'setup_fetch.py': 'veil.integrations.setup_fetch',
+}
 
 
 class EntrypointTests(unittest.TestCase):
-    def run_shim(self, name, *args):
-        env = dict(os.environ)
-        env['PYTHONDONTWRITEBYTECODE'] = '1'
-        # The real CLIs print Chinese argparse text; a Windows CI console defaults to cp1252.
-        env['PYTHONUTF8'] = '1'
-        env['PYTHONIOENCODING'] = 'utf-8'
-        return subprocess.run([sys.executable, str(ROOT / name), *args],
-                              cwd=ROOT, capture_output=True, text=True, encoding='utf-8',
-                              errors='replace', env=env, timeout=60)
-
-    def test_saved_repair_and_brain_cli_commands_still_resolve(self):
-        for name in ('data_repair.py', 'veil_brain.py'):
-            with self.subTest(name=name):
-                result = self.run_shim(name, '--help')
+    def test_cli_help(self):
+        # The launcher and installer do not have a help mode.
+        commands = [(name,) for name in SHIMS if name not in ('web_launcher.py', 'setup_fetch.py')]
+        for args in [*commands, ('-m', 'veil')]:
+            with self.subTest(args=args):
+                result = subprocess.run(
+                    [sys.executable, '-B', '-X', 'utf8', *args, '--help'],
+                    env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
+                    cwd=ROOT, capture_output=True, text=True, encoding='utf-8', timeout=60)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn('usage:', result.stdout.lower())
-
-    def test_desktop_and_terminal_shims_still_resolve(self):
-        for name in SHIMS:
-            if name in ('data_repair.py', 'veil_brain.py', 'web_launcher.py'):
-                continue
-            with self.subTest(name=name):
-                result = self.run_shim(name, '--help')
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn('usage:', result.stdout.lower())
-
-    def test_python_module_terminal_help_uses_the_same_entrypoint(self):
-        result = subprocess.run([sys.executable, '-X', 'utf8', '-m', 'veil', '--help'],
-                                cwd=ROOT, capture_output=True, text=True, encoding='utf-8', timeout=60)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('--cost', result.stdout)
+                if args in (('veil_agent.py',), ('-m', 'veil')):
+                    self.assertIn('--cost', result.stdout)
 
     def test_web_launcher_shim_imports_without_starting_the_service(self):
-        env = dict(os.environ)
-        env['PYTHONDONTWRITEBYTECODE'] = '1'
         result = subprocess.run(
-            [sys.executable, '-c', 'import web_launcher; assert web_launcher.web_launcher.main'],
-            cwd=ROOT, capture_output=True, text=True, encoding='utf-8', errors='replace',
-            env=env, timeout=60)
+            [sys.executable, '-B', '-c', 'import web_launcher; assert web_launcher.web_launcher.main'],
+            cwd=ROOT, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_root_shims_import_the_real_module_instead_of_reloading_it(self):
-        for name in (*SHIMS, 'setup_fetch.py'):
+    def test_shims_only_call_the_package_entrypoint_when_executed(self):
+        # Reloading under __main__ would bypass the patched launcher or installer.
+        self.enterContext(patch('runpy.run_module', side_effect=AssertionError('module reloaded')))
+        mains = {name: self.enterContext(patch(f'{module}.main', side_effect=SystemExit(0)))
+                 for name, module in SHIMS.items()}
+        for name, main in mains.items():
             with self.subTest(name=name):
-                source = (ROOT / name).read_text(encoding='utf-8')
-                self.assertNotIn('runpy', source)
-                self.assertIn('from veil', source)
+                path = str(ROOT / name)
+                run_path(path)
+                main.assert_not_called()
+                with self.assertRaises(SystemExit):
+                    run_path(path, run_name='__main__')
+                main.assert_called_once_with()
 
 
 if __name__ == '__main__':
