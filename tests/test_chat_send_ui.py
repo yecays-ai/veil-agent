@@ -174,8 +174,9 @@ class ChatSendUITests(unittest.TestCase):
             page = browser.new_page(viewport={'width': 320, 'height': 740}, is_mobile=True, has_touch=True)
             page.goto(f'http://127.0.0.1:{port}/mobile/?view=footprints&t={token}')
             page.get_by_text('配对快捷指令', exact=True).click()
-            nav = page.get_by_role('navigation', name='足迹')
-            expect(nav.get_by_role('button')).to_have_text(['时间线', '统计', '关心', '连接'])
+            nav = page.get_by_role('tablist', name='足迹')
+            expect(nav.get_by_role('tab')).to_have_text(['时间线', '统计', '关心', '连接'])
+            self.assertTrue(all(tab.bounding_box()['height'] >= 44 for tab in nav.get_by_role('tab').all()))
             page.get_by_role('switch', name='长期保存睡眠').click()
             expect(page.get_by_role('switch', name='长期保存睡眠')).to_be_checked()
             nav.get_by_text('统计').click()
@@ -207,7 +208,29 @@ class ChatSendUITests(unittest.TestCase):
             nav.get_by_text('关心').click()
             expect(page.get_by_text('12/31 20:30', exact=False)).to_be_visible()
             nav.get_by_text('时间线').click()
-            expect(page.get_by_text('最近 7 天快照', exact=True)).to_be_visible()
+            fixture.model.assert_not_called()
+
+    def test_footprints_snapshot_uses_dismissible_shared_modal(self):
+        from veil.phone_activity import activity
+
+        fixture, token, _ = self.paired_chat()
+        folder = fixture.store.root / 'test'
+        key = activity(folder, 'pair', device=token)['key']
+        activity(folder, 'report', device=token, key=key, report='快照 位置天气 虚构天气 多云；虚构地点 家')
+        with chat_browser(fixture, token) as (browser, port, expect):
+            page = browser.new_page(viewport={'width': 430, 'height': 932}, is_mobile=True, has_touch=True)
+            page.goto(f'http://127.0.0.1:{port}/mobile/?view=footprints&t={token}')
+            page.get_by_role('button', name=re.compile('位置天气')).tap()
+            detail = page.get_by_role('dialog', name='位置天气')
+            expect(detail).to_be_visible()
+            expect(detail.get_by_text('虚构天气 多云', exact=False)).to_be_visible()
+            detail.get_by_role('button', name='关闭详情').tap()
+            expect(detail).to_have_count(0)
+            page.get_by_role('button', name='最近 7 天快照').tap()
+            page.get_by_role('button', name=re.compile(r'^\d{4}-\d{2}-\d{2}\s+位置天气$')).tap()
+            expect(detail).to_be_visible()
+            page.keyboard.press('Escape')
+            expect(detail).to_have_count(0)
             fixture.model.assert_not_called()
 
     def test_phone_recovers_after_a_lazy_module_has_been_replaced(self):

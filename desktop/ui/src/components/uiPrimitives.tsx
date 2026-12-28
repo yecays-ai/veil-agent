@@ -250,6 +250,7 @@ export function UnderlineTabs<T extends string>({
   onSelect,
   disabled,
   className,
+  ariaLabel,
   paddedHeader = false,
 }: {
   tabs: readonly (readonly [T, string])[];
@@ -257,12 +258,13 @@ export function UnderlineTabs<T extends string>({
   onSelect: (id: T) => void;
   disabled?: boolean;
   className: string;
+  ariaLabel?: string;
   paddedHeader?: boolean;
 }) {
   const size = paddedHeader ? "pb-1 text-[14px]" : "pb-2.5 text-[13.5px] disabled:opacity-40";
   const underline = paddedHeader ? "-bottom-[17px]" : "bottom-0";
   return (
-    <nav className={className} role="tablist">
+    <nav className={className} role="tablist" aria-label={ariaLabel}>
       {tabs.map(([id, label]) => {
         const selected = active === id;
         return (
