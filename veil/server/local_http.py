@@ -7,8 +7,8 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import Response
 
-from veil.paths import atomic_write_bytes
 from veil.chat.attachment_utils import MAX_PHOTO_BYTES, MAX_VOICE_UPLOAD_BYTES
+from veil.paths import atomic_write_bytes
 from veil.server.http_routes import MEMORY_CHANGE_PATHS, ApiRoutes
 from veil.server.http_transport import (
     MAX_BODY,

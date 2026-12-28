@@ -382,11 +382,10 @@ def _legacy_delivery_hashes(name, args):
     return map(stable_hash, variants)
 
 
-def replay_receipt(facts, names, arguments_hash, *, effect_hash=None, recovering=False, legacy_args=None):
+def replay_receipt(facts, name, arguments_hash, *, effect_hash=None, recovering=False, legacy_args=None):
     """Find durable evidence that blocks another dispatch of the same side effect."""
     for row, orphaned in facts:
-        name = recorded_tool_name(row)
-        if name not in names or not _blocks_replay(row, orphaned, recovering=recovering):
+        if recorded_tool_name(row) != name or not _blocks_replay(row, orphaned, recovering=recovering):
             continue
         if _same_action(row, arguments_hash, effect_hash):
             return row
@@ -424,26 +423,25 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
     previous_finished = timeline_time(recent.get('finished_at'))
     autonomous_receipts = None
 
-    def guard(name, arguments, canonical_name, target, *, hashes=None):
+    def guard(name, arguments, target, *, hashes=None):
         nonlocal autonomous_receipts
         if long_tasks and target:
             try:
-                legacy_name, _ = host_file_operation(canonical_name, arguments)
+                legacy_name, _ = host_file_operation(name, arguments)
             except ValueError:
-                legacy_name = canonical_name
+                legacy_name = name
             if refusal := long_tasks.legacy_replay_refusal(legacy_name, target):
                 return refusal
-        names = (canonical_name, name)
-        hashes = hashes or receipt_hashes(canonical_name, arguments)
+        hashes = hashes or receipt_hashes(name, arguments)
         target_hash = _target_hash(target)
-        overwrite = is_file_overwrite(canonical_name, arguments)
+        overwrite = is_file_overwrite(name, arguments)
         changed = overwrite and target_hash and _overwrite_superseded(target_hash, hashes, prior, current_rows)
-        current_hit = replay_receipt(before_switch, names, recovering=not changed, **hashes)
+        current_hit = replay_receipt(before_switch, name, recovering=not changed, **hashes)
         if not autonomy and not current_hit:
-            current_hit = replay_receipt(tool_fact_rows(current_rows), names, **hashes)
-        if row := current_hit or replay_receipt(prior, names, recovering=not changed, legacy_args=arguments, **hashes):
+            current_hit = replay_receipt(tool_fact_rows(current_rows), name, **hashes)
+        if row := current_hit or replay_receipt(prior, name, recovering=not changed, legacy_args=arguments, **hashes):
             if autonomy:
-                return _autonomous_replay(store, character, canonical_name, row)
+                return _autonomous_replay(store, character, name, row)
             if current_hit:
                 return ('This side effect already completed or has an unconfirmed outcome in this '
                         'turn; verify or reuse the recorded receipt instead of replaying it.')
@@ -459,7 +457,7 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
         current = list(side_effect_receipts(current_rows))
         active_requests = {row.get('request_id') for row, _ in current}
         for row, uncertain in reversed(autonomous_receipts + current):
-            if recorded_tool_name(row) not in names:
+            if recorded_tool_name(row) != name:
                 continue
             same_args = _same_action(row, **hashes)
             same_target = target_hash and row.get('target_hash') == target_hash
@@ -467,7 +465,7 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
             in_request = row.get('request_id') in active_requests
             # Confirmed notification polling is safe in a fresh wake.
             from_interruption = (not prior_request_id and interrupted and row.get('autonomy_run_id') == interrupted
-                                 and canonical_name not in POLLING_TOOLS)
+                                 and name not in POLLING_TOOLS)
             recently_verified = (row.get('verified_by') in ('user', 'readback')
                                  and timeline_time(row.get('time')) > previous_finished)
             if uncertain:
@@ -477,7 +475,7 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
             else:
                 blocked = same_args and (in_task or from_interruption or in_request or recently_verified)
             if blocked:
-                return _autonomous_replay(store, character, canonical_name, row)
+                return _autonomous_replay(store, character, name, row)
         return None
 
     return guard

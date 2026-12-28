@@ -153,9 +153,8 @@ class ProcessRecoveryTests(unittest.TestCase):
             history_events=[], regeneration_parent_message_id=None, retry_of_request_id=None,
             task_id=saved["task_id"])
         self.assertIn("do not replay", guard("scribble",
-            {"path":"workspace/effect.txt","content":"effect"}, "scribble", True))
-        self.assertIsNone(guard("scribble", {"path":"workspace/other.txt","content":"new"},
-                                "scribble", True))
+            {"path":"workspace/effect.txt","content":"effect"}, True))
+        self.assertIsNone(guard("scribble", {"path":"workspace/other.txt","content":"new"}, True))
         self.assertEqual((state / "workspace" / "executions.jsonl").read_text().count("write-once"), 1)
 
     def test_real_process_kills_fail_closed_at_every_replace_switch_boundary(self):

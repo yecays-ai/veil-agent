@@ -648,11 +648,11 @@ class TurnContext:
         message['content'] = render(low - 1)
         return _clip_tool_text(raw, low - 1, marker)
 
-    def append_tool_result(self, call, execution, name, next_offered, *, reply_note='', private_browser=False):
+    def append_tool_result(self, call_id, execution, name, next_offered, *, reply_note='', private_browser=False):
         from veil.windows.windows_observer import observation_image_message
         display = model_tool_result(name, execution.result, execution.state, private_browser=private_browser)
         state = getattr(execution.result, 'result_state', execution.state)
-        msg = {'role': 'tool', 'tool_call_id': call.id, 'content': display + reply_note if isinstance(display, str) else display}
+        msg = {'role': 'tool', 'tool_call_id': call_id, 'content': display + reply_note if isinstance(display, str) else display}
         self.messages.append(msg)
         if image := observation_image_message(execution.result, identity_names(self.cfg)):
             self.pending_image_messages.append(image)

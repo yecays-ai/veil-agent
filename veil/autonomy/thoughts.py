@@ -4,8 +4,8 @@ import random
 import threading
 from datetime import datetime, timedelta
 
-from veil.paths import atomic_write_bytes
 from veil.core.agent_types import UserError
+from veil.paths import atomic_write_bytes
 
 MAX_TEXT_CHARACTERS = 160
 MAX_ACTIVE = 40

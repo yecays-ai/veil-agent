@@ -176,7 +176,7 @@ class RuntimeMonitorTests(unittest.TestCase):
             autonomy=False, checkpoint_resuming=False, history_events=[],
             regeneration_parent_message_id=None, retry_of_request_id=None)
         args = {'operation': 'append', 'path': str(target), 'content': 'fresh authorised content'}
-        self.assertIn('unknown outcome', guard('scribble', args, 'scribble', True, str(target)))
+        self.assertIn('unknown outcome', guard('scribble', args, True, str(target)))
         for number in range(21):
             self.store.append('fixture/tools.jsonl', {
                 'request_id': f'wake-{number}', 'call_id': f'call-{number}',
@@ -193,7 +193,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         remaining = request('/api/diagnostics/overview')['unverified_actions']
         self.assertEqual(len(remaining), 20)
         self.assertFalse(any(row['request_id'] == legacy[0]['request_id'] for row in remaining))
-        self.assertIsNone(guard('scribble', args, 'scribble', True, str(target)))
+        self.assertIsNone(guard('scribble', args, True, str(target)))
         self.assertEqual(target.read_text(encoding='utf-8'), 'already present')
         self.assertNotEqual(tasks.read()['task_id'], old['task_id'])
     def test_maintenance_and_unknown_tool_receipts_survive_restart(self):
@@ -231,13 +231,13 @@ class RuntimeMonitorTests(unittest.TestCase):
         args = {'path': 'Lab/synthetic.txt', 'content': 'first synthetic edit'}
         different = dict(args, content='legitimate next edit')
         receipt('task-wake', 'success', args, '成功', 'task-1')
-        self.assertTrue(guard('task-1')('append_file', args, 'append_file', True, 'Lab/synthetic.txt'))
-        self.assertIsNone(guard('task-1')('append_file', different, 'append_file', True, 'Lab/synthetic.txt'))
+        self.assertTrue(guard('task-1')('append_file', args, True, 'Lab/synthetic.txt'))
+        self.assertIsNone(guard('task-1')('append_file', different, True, 'Lab/synthetic.txt'))
         receipt('wake-1', 'unknown', different, '进行中')
         for _ in range(15):
             self.store.append('fixture/tools.jsonl', {'tool': 'read_notes', 'state': '成功', 'path': 'other'})
-        self.assertTrue(guard()('append_file', different, 'append_file', True, 'Lab/synthetic.txt'))
-        self.assertIsNone(guard()('read_notes', args, 'read_notes', False))
+        self.assertTrue(guard()('append_file', different, True, 'Lab/synthetic.txt'))
+        self.assertIsNone(guard()('read_notes', args, False))
 
         hub = make_hub()
         request = self._start_fixture_http(hub)
@@ -268,8 +268,8 @@ class RuntimeMonitorTests(unittest.TestCase):
         after_restart = request('/api/diagnostics/overview')
         self.assertEqual(after_restart['maintenance'], diagnostic['maintenance'])
         self.assertIn('unknown', {row['call_id'] for row in after_restart['unverified_actions']})
-        self.assertTrue(guard()('append_file', different, 'append_file', True, 'Lab/synthetic.txt'))
-        self.assertIsNone(guard()('read_notes', args, 'read_notes', False))
+        self.assertTrue(guard()('append_file', different, True, 'Lab/synthetic.txt'))
+        self.assertIsNone(guard()('read_notes', args, False))
 
         mcp['services'][0]['status'] = 'connected'
         self.assertFalse(restarted.chat.mcp_services.recovered)
@@ -297,7 +297,7 @@ class RuntimeMonitorTests(unittest.TestCase):
             'started_at': '2100-01-01T00:00:00+00:00', 'finished_at': '2100-01-01T00:01:00+00:00',
             'result': '完成',
         })
-        self.assertTrue(guard()('append_file', different, 'append_file', True, 'Lab/synthetic.txt'))
+        self.assertTrue(guard()('append_file', different, True, 'Lab/synthetic.txt'))
 
     def test_maintenance_clears_only_superseded_or_empty_work(self):
         from veil.brain.brain_health import runtime_identity
@@ -463,7 +463,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         guard = InvestigationCheckpoint(self.store, 'fixture').tool_replay_guard(
             autonomy=True, checkpoint_resuming=False, history_events=(),
             regeneration_parent_message_id=None, retry_of_request_id=None)
-        self.assertIn('unverified', guard('bubble_up', args, 'bubble_up', True))
+        self.assertIn('unverified', guard('bubble_up', args, True))
 
     def test_exact_bytes_do_not_turn_an_unknown_old_append_into_success(self):
         from veil.tools.tool_facts import unresolved_autonomous_actions

@@ -129,11 +129,11 @@ class ToolNameTests(unittest.TestCase):
             checkpoint = InvestigationCheckpoint(store, 'fixture')
             args = {'path': 'thing.txt', 'content': 'fictional'}
             checkpoint.record('save file', 'earlier', 'write_file', args, '成功', 'thing.txt', 'ok',
-                              side_effect=True, canonical_name='write_file')
+                              side_effect=True)
             reopened = InvestigationCheckpoint(store, 'fixture')
             self.assertIsNotNone(reopened.resume_guard('scribble', args))
             row = {'tool':'write_file','state':'成功','arguments_hash':tool_arguments_hash(json.dumps(args))}
-            self.assertIsNotNone(replay_receipt([(row, False)], {'scribble'}, row['arguments_hash'], recovering=True))
+            self.assertIsNotNone(replay_receipt([(row, False)], 'scribble', row['arguments_hash'], recovering=True))
             self.assertIsNone(reopened.resume_guard('scribble', {**args, 'content': 'different'}))
 
     def test_old_receipts_project_once_with_current_name_and_keep_visible_screen_text(self):

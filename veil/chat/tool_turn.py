@@ -47,6 +47,8 @@ LOOP_MESSAGE_TOOLS = frozenset({'bubble_up', 'stay_silent', 'reply_later'})
 
 def _activity_details(name, execution, display, result_state, private_detail, bg_job):
     from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
+    if name in ('check_phone', 'dig_back'):
+        return None, None
     if private_detail is not None:
         return private_detail, private_detail
     if name in PRIVATE_PRINT_TOOLS:
@@ -191,7 +193,7 @@ class ToolTurn:
     def _record_checkpoint(self, name, args, state, summary, result, side_effect, call_id):
         self.chat.investigation.record(
             self.checkpoint_goal, self.request_id, name, args, state, summary,
-            result, self.checkpoint_resuming, side_effect, name, call_id=call_id,
+            result, self.checkpoint_resuming, side_effect, call_id=call_id,
         )
 
     def _end_turn_here(self):
@@ -608,7 +610,8 @@ class ToolTurn:
             '_voice_replay_call_id': replay['tool_call_id'],
         })
 
-    def _deliver_result(self, call, name, execution, next_offered, private_browser, unsent_reply):
+    def _deliver_result(self, call, execution, next_offered, private_browser, unsent_reply):
+        name = call.function.name
         reply_note = ''
         if unsent_reply and name == 'hold' and execution.state == '成功':
             reply_note = identity_text(
@@ -617,7 +620,7 @@ class ToolTurn:
             )
             unsent_reply = False
         display, state = self.context.append_tool_result(
-            call, execution, name, next_offered, reply_note=reply_note, private_browser=private_browser,
+            call.id, execution, name, next_offered, reply_note=reply_note, private_browser=private_browser,
         )
         if execution.state == '成功' and (replay := getattr(execution.result, 'voice_replay', None)):
             self._append_voice_replay(replay)
@@ -627,7 +630,6 @@ class ToolTurn:
     def _run_batch_call(self, step, call, offered_name, refusal, overflow, next_offered, unsent_reply):
         from veil.tools.tools_agent import display_call
         sent_before = len(self.turn.sent_messages)
-        refused = bool(refusal or (overflow and offered_name != 'bubble_up'))
         call_tag = f'{step}:{call.id}'
         call_id = f'{self.request_id}:{call_tag}'
         name = call.function.name
@@ -636,15 +638,14 @@ class ToolTurn:
         phone_lookup = name == 'check_phone'
         if private_browser or phone_lookup:
             summary = name
-        if refusal:
+        if refusal and not overflow:
             chat_dispatch._trace(self.chat, display_call(self.cfg, name, summary, '被拒绝', refusal), 'tool')
             self.log_tool(name, summary, '被拒绝', call_id=call_id, detail=refusal)
             if not self.autonomy and not phone_lookup:
                 self._record_checkpoint(name, args if isinstance(args, dict) else {}, '被拒绝', summary, refusal, classified, call_id)
             return False, unsent_reply
-        bg_job = (
-            (name == 'quest_check' and isinstance(args, dict) and ('job_id' in args or args.get('action') == 'list'))
-            or (name == 'minime' and isinstance(args, dict))
+        bg_job = isinstance(args, dict) and (
+            name == 'minime' or (name == 'quest_check' and ('job_id' in args or args.get('action') == 'list'))
         )
         private_print = name in PRIVATE_PRINT_TOOLS
         private_result = private_print or bg_job or phone_lookup or name in ('thought', 'dig_back')
@@ -655,8 +656,7 @@ class ToolTurn:
         hashes = receipt_hashes(name, args, workspace=getattr(self.chat.files, 'workspace', None))
         if name == 'bubble_up' and isinstance(args, dict):
             hashes['effect_hash'] = stable_hash(chat_delivery.bubble_effect(args, self.cfg.tools))
-        replay_block = overflow if refused else self.replay_guard(
-            name, args, name, replay_se, target, hashes=hashes)
+        replay_block = refusal or self.replay_guard(name, args, replay_se, target, hashes=hashes)
         if isinstance(replay_block, _ToolExecution):
             execution = replay_block
         elif replay_block:
@@ -698,7 +698,7 @@ class ToolTurn:
         if private_browser:
             execution = replace(execution, summary=name)
         private_detail = (execution.activity_detail or PRIVATE_BROWSER_RESULT) if private_browser else None
-        if record_inv and (not replay_block or refused):
+        if record_inv and (not replay_block or refusal):
             evidence = private_detail if private_browser else execution.result
             self._record_checkpoint(name, args, execution.state, execution.summary, evidence, replay_se, call_id)
         result_hash = stable_hash(execution.result)
@@ -716,12 +716,9 @@ class ToolTurn:
             display_detail, result_state = execution.result, execution.state
         else:
             display_detail, result_state, unsent_reply = self._deliver_result(
-                call, name, execution, next_offered, private_browser, unsent_reply)
-        if phone_lookup or name == 'dig_back':
-            log_detail = display_detail = None
-        else:
-            log_detail, display_detail = _activity_details(
-                name, execution, display_detail, result_state, private_detail, bg_job)
+                call, execution, next_offered, private_browser, unsent_reply)
+        log_detail, display_detail = _activity_details(
+            name, execution, display_detail, result_state, private_detail, bg_job)
         meta = tool_activity_metadata(name, args, raw_result, state, private=private_result or private_browser)
         receipt = chat_dispatch.tool_receipt(self.chat, name, execution, result_state, display_detail)
         self.summaries.append(receipt)
@@ -755,12 +752,27 @@ class ToolTurn:
             return False
         return isinstance(args, dict) and args.get('action') in ('select', 'reset')
 
+    def _stage_tool_batch(self, step, message, next_offered):
+        assistant_record = message.model_dump(exclude_none=True)
+        copy_reasoning(assistant_record, message, reasoning_field_for(self.active_cfg.provider))
+        if not self.autonomy and step + 1 == self.max_steps - 1:
+            self.messages.append({
+                'role': 'system',
+                'content': 'Tool steps are finished. Reply with confirmed results and say what is unfinished. No more tools.',
+            })
+        self.messages.append(assistant_record)
+        placeholders = [{'role': 'tool', 'tool_call_id': c.id, 'content': OMITTED_RESULT} for c in message.tool_calls]
+        self.messages.extend(placeholders)
+        can_report = self._fit_context(next_offered) <= self.context.limit
+        del self.messages[-len(placeholders):]
+        return placeholders if can_report else None
+
     def _execute_tool_calls(self, step, message):
         if self.offered is None:
             return self._stop_tools('step_limit', LIMIT_MESSAGE)
         if not valid_call_ids(message.tool_calls):
             return self._stop_tools('tool_failure', '本步工具调用 ID 重复或缺失，本步没有执行。')
-        overflow = refusal = None
+        overflow = budget_refusal = None
         offered = {schema['function']['name'] for schema in self.offered}
         names = [c.function.name if c.function.name in offered else None for c in message.tool_calls]
         final_bubbles = self._final_bubbles(names, message.tool_calls)
@@ -771,21 +783,10 @@ class ToolTurn:
                 self._reserve_next_step(next_offered)
         except BudgetExceeded as exc:
             self.turn.autonomy_budget_reason, self.turn.autonomy_budget_limited = str(exc), self.autonomy
-            refusal = BUDGET_REFUSAL
+            budget_refusal = BUDGET_REFUSAL
         else:
-            assistant_record = message.model_dump(exclude_none=True)
-            copy_reasoning(assistant_record, message, reasoning_field_for(self.active_cfg.provider))
-            if not self.autonomy and step + 1 == self.max_steps - 1:
-                self.messages.append({
-                    'role': 'system',
-                    'content': 'Tool steps are finished. Reply with confirmed results and say what is unfinished. No more tools.',
-                })
-            self.messages.append(assistant_record)
-            placeholders = [{'role': 'tool', 'tool_call_id': c.id, 'content': OMITTED_RESULT} for c in message.tool_calls]
-            self.messages.extend(placeholders)
-            can_report = self._fit_context(next_offered) <= self.context.limit
-            del self.messages[-len(placeholders):]
-            if not can_report:
+            placeholders = self._stage_tool_batch(step, message, next_offered)
+            if placeholders is None:
                 overflow = '本轮工具结果仍超过输入长度上限；未执行的工具已停止。'
                 next_offered = None
         batch_new_info = False
@@ -794,8 +795,8 @@ class ToolTurn:
             not (self.autonomy or self.context.role == 'glance' or self.mixed_sent_messages)
             and bool((message.content or '').strip()) and 'bubble_up' not in names
         )
-        for idx, (call, cname) in enumerate(zip(message.tool_calls, names)):
-            if idx and not refusal and self._lan_wrote_meanwhile(step):
+        for idx, (call, offered_name) in enumerate(zip(message.tool_calls, names)):
+            if idx and not budget_refusal and self._lan_wrote_meanwhile(step):
                 if overflow or self.turn.reply_later_called:
                     break
                 if (steered := self._claim_steer()) is not None:
@@ -805,18 +806,18 @@ class ToolTurn:
                     return True
             if self._stopped_by_user():
                 return False
-            refused = bool(refusal or (overflow and cname != 'bubble_up'))
-            if self.autonomy and not refused and self.autonomy_tool_steps >= self.autonomy_tool_limit:
-                self.turn.autonomy_step_limited = True
-                self.final = f'Autonomous activity reached the {self.autonomy_tool_limit}-tool-step limit for this run.'
-                break
-            if self.autonomy and not refused:
+            blocked = budget_refusal or (overflow if offered_name != 'bubble_up' else None)
+            if self.autonomy and not blocked:
+                if self.autonomy_tool_steps >= self.autonomy_tool_limit:
+                    self.turn.autonomy_step_limited = True
+                    self.final = f'Autonomous activity reached the {self.autonomy_tool_limit}-tool-step limit for this run.'
+                    break
                 self.autonomy_tool_steps += 1
-            adv, unsent_reply = self._run_batch_call(step, call, cname, refusal, overflow, next_offered, unsent_reply)
+            adv, unsent_reply = self._run_batch_call(step, call, offered_name, blocked, overflow, next_offered, unsent_reply)
             batch_new_info |= adv
             if self._yielded('Autonomous activity yielded after this step to let chat or a control action proceed.'):
                 break
-        if refusal:
+        if budget_refusal:
             return self._stop_tools('budget_limit', BUDGET_STOP)
         if overflow:
             return self._stop_tools('context_limit', overflow)

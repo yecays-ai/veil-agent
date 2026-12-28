@@ -1498,8 +1498,7 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         ctx.messages.append({'role': 'tool', 'tool_call_id': 'image-1', 'content': receipt})
         ctx.limit = ctx.request_size([])
         ctx.messages.pop()
-        ctx.append_tool_result(SimpleNamespace(id='image-1'), SimpleNamespace(result=result, state=state),
-                               'look_pic', [])
+        ctx.append_tool_result('image-1', SimpleNamespace(result=result, state=state), 'look_pic', [])
 
         self.assertEqual(ctx.messages[-1]['content'], receipt)
         self.assertEqual(ctx.pending_image_messages, [])

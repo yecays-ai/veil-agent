@@ -227,7 +227,7 @@ class DesktopIconsToolsTests(unittest.TestCase):
                     receipt = {'tool': name, 'call_id': 'call', 'request_id': request,
                                'state': state, 'arguments_hash': args_hash}
                     self.store.append('peter/tools.jsonl', receipt)
-                    self.assertEqual(bool(replay_receipt(tool_fact_rows([receipt]), (name,), args_hash)), blocked)
+                    self.assertEqual(bool(replay_receipt(tool_fact_rows([receipt]), name, args_hash)), blocked)
                     for regenerate in (False, True):
                         guard = checkpoint.tool_replay_guard(
                             autonomy=False, checkpoint_resuming=not regenerate,
@@ -235,7 +235,7 @@ class DesktopIconsToolsTests(unittest.TestCase):
                             regeneration_parent_message_id='reply' if regenerate else None,
                             retry_of_request_id=None if regenerate else request,
                         )
-                        self.assertEqual(bool(guard(name, args, name, True)), blocked)
+                        self.assertEqual(bool(guard(name, args, True)), blocked)
 
     def test_regeneration_after_partial_restore_does_not_move_icons_again(self):
         from tests.test_free_reply import _model_script, _text_message, _tool_message

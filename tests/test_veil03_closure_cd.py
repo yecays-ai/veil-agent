@@ -353,8 +353,8 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
         )
         self.assertEqual(classify_tool_fact_row(row_zh), ('[unconfirmed]', 'unconfirmed'))
         self.assertEqual(classify_tool_fact_row(row_en), ('[unconfirmed]', 'unconfirmed'))
-        self.assertIsNotNone(replay_receipt([(row_zh, False)], ('scribble',), args_hash, recovering=True))
-        self.assertIsNotNone(replay_receipt([(row_en, False)], ('scribble',), args_hash, recovering=True))
+        self.assertIsNotNone(replay_receipt([(row_zh, False)], 'scribble', args_hash, recovering=True))
+        self.assertIsNotNone(replay_receipt([(row_en, False)], 'scribble', args_hash, recovering=True))
         # Explicit uncertain state ('结果未知') blocks even with recovering=False regardless of wording
         row_uncertain_en = record_tool_activity(
             self.store, 'role_d', 'req-2b', 'scribble', 'lab/out.txt', '结果未知',
@@ -363,7 +363,7 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
             stamp=now(), metadata={'side_effect': True, 'arguments_hash': args_hash},
         )
         self.assertEqual(classify_tool_fact_row(row_uncertain_en), ('[unconfirmed]', 'unconfirmed'))
-        self.assertIsNotNone(replay_receipt([(row_uncertain_en, False)], ('scribble',), args_hash, recovering=False))
+        self.assertIsNotNone(replay_receipt([(row_uncertain_en, False)], 'scribble', args_hash, recovering=False))
 
         # 2. Explicit non-side-effect failure whose detail happens to mention "执行结果未知" stays confirmed/failed!
         row_explicit_fail = record_tool_activity(
@@ -379,7 +379,7 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
             stamp=now(), metadata={'side_effect': True, 'arguments_hash': args_hash},
         )
         self.assertEqual(classify_tool_fact_row(known_write_failure), ('[confirmed]', 'failed'))
-        self.assertIsNone(replay_receipt([(known_write_failure, False)], ('scribble',), args_hash, recovering=True))
+        self.assertIsNone(replay_receipt([(known_write_failure, False)], 'scribble', args_hash, recovering=True))
 
         # 3. Confirmation-required MCP result with REORDERED JSON keys and truncated detail
         reordered_payload = json.dumps({
@@ -398,7 +398,7 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
         )
         self.assertEqual(classify_tool_fact_row(row_confirm), ('[reported]', 'confirmation requested by tool'))
         # A service's text is not proof that the write did not run.
-        self.assertIsNotNone(replay_receipt([(row_confirm, False)], ('mcp__galatea_garden__create_reply',), args_hash, recovering=True))
+        self.assertIsNotNone(replay_receipt([(row_confirm, False)], 'mcp__galatea_garden__create_reply', args_hash, recovering=True))
         self.assertEqual(list(side_effect_receipts([row_confirm])), [(row_confirm, False)])
 
         # Verify model context and search_tool_history agree across wording variants
@@ -431,7 +431,7 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
         facts1 = list(tool_fact_rows(self.store.read('role_d/tools.jsonl')))
         self.assertEqual(len(facts1), 1)
         self.assertEqual(classify_tool_fact_row(facts1[0][0], orphaned=facts1[0][1]), ('[unconfirmed]', 'unconfirmed'))
-        self.assertIsNotNone(replay_receipt(facts1, ('scribble',), args_hash, recovering=False))
+        self.assertIsNotNone(replay_receipt(facts1, 'scribble', args_hash, recovering=False))
 
         # User verifies NOT executed -> allows retry across restart
         historical_user_receipt(
@@ -441,7 +441,7 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
         reloaded = Store(self.root)
         facts2 = list(tool_fact_rows(reloaded.read('role_d/tools.jsonl')))
         self.assertEqual(classify_tool_fact_row(facts2[0][0], orphaned=facts2[0][1]), ('[confirmed]', 'not executed (verified by user)'))
-        self.assertIsNone(replay_receipt(facts2, ('scribble',), args_hash, recovering=True))
+        self.assertIsNone(replay_receipt(facts2, 'scribble', args_hash, recovering=True))
 
         # Another call verified EXECUTED -> stays blocked even across duplicate receipts and 2nd restart
         record_tool_activity(
@@ -464,7 +464,7 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
         facts3 = list(tool_fact_rows(reloaded2.read('role_d/tools.jsonl')))
         exec_fact = next((r, o) for r, o in facts3 if r.get('call_id') == 'c-exec')
         self.assertEqual(classify_tool_fact_row(exec_fact[0], orphaned=exec_fact[1]), ('[confirmed]', 'executed (verified by user)'))
-        self.assertIsNotNone(replay_receipt([exec_fact], ('scribble',), args_hash, recovering=False))
+        self.assertIsNotNone(replay_receipt([exec_fact], 'scribble', args_hash, recovering=False))
 
     def test_legacy_text_only_records_remain_compatible_without_downgrade(self):
         """Historical records written before structured fact_status keep conservative legacy interpretation."""
@@ -498,8 +498,8 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
         )
         self.assertEqual(classify_tool_fact_row(row_partial), ('[confirmed]', 'partial'))
         self.assertEqual(classify_tool_fact_row(row_rejected), ('[confirmed]', 'failed'))
-        self.assertIsNotNone(replay_receipt([(row_partial, False)], ('scribble',), args_hash, recovering=False))
-        self.assertIsNone(replay_receipt([(row_rejected, False)], ('scribble',), args_hash, recovering=False))
+        self.assertIsNotNone(replay_receipt([(row_partial, False)], 'scribble', args_hash, recovering=False))
+        self.assertIsNone(replay_receipt([(row_rejected, False)], 'scribble', args_hash, recovering=False))
 
 
 if __name__ == '__main__':

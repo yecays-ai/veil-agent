@@ -4,8 +4,8 @@ import threading
 import uuid
 from pathlib import Path
 
-from veil.paths import atomic_write_bytes
 from veil.core.agent_types import UserError
+from veil.paths import atomic_write_bytes
 from veil.tools.recorded_tools import LEGACY_NAMES
 
 NAME = re.compile(r'^[A-Za-z0-9_]{1,80}$')

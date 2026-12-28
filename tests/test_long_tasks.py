@@ -129,8 +129,8 @@ class LongTaskTests(unittest.TestCase):
                                     prior_request_id=None, parent_request_id=None, parent_message_id=None,
                                     current_rows=())
         args = {'path': 'lab/old.txt', 'content': 'fictional'}
-        self.assertIn('unknown outcome', guard('scribble', args, 'scribble', args['path']))
-        self.assertIsNone(guard('scribble', {**args, 'path': 'lab/new.txt'}, 'scribble', 'lab/new.txt'))
+        self.assertIn('unknown outcome', guard('scribble', args, args['path']))
+        self.assertIsNone(guard('scribble', {**args, 'path': 'lab/new.txt'}, 'lab/new.txt'))
 
     def test_legacy_unknown_append_blocks_only_its_target_without_restoring_authority(self):
         task_id = self.create()

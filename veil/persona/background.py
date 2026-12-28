@@ -3,8 +3,8 @@ import re
 import unicodedata
 from pathlib import Path
 
-from veil.paths import atomic_write_bytes
 from veil import prompts
+from veil.paths import atomic_write_bytes
 
 LIMITS = {'items': 3, 'characters': 1500, 'chunk': 700, 'chunks_per_paragraph': 2,
           'keywords': 30, 'keyword_characters': 40}

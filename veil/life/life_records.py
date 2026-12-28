@@ -347,20 +347,19 @@ class LifeRecords:
         return result
 
     def _build_validated_row(self, body, prior, original, actor, auto, today):
-        """Validate sticky/calendar fields and construct the next record version."""
-        kind = body.get('kind', prior.get('kind') if prior else None)
-        title = body.get('title', prior.get('title') if prior else None)
-        content = body.get('content', prior.get('content', '') if prior else '')
-        owner = prior.get('owner', actor) if prior else actor  # kept for old data; who wrote it is created_by
-        date = body.get('date', prior.get('date') if prior else now()[:10])
-        time = body.get('time', prior.get('time', '') if prior else '')
-        remind = body.get('remind', prior.get('remind', False) if prior else False)
-        remind_before = body.get('remind_before', prior.get('remind_before', 0) if prior else 0)
-        state = body.get('state', prior.get('state') if prior else 'active')
-        mood = prior.get('mood', '') if prior else ''  # old per-record mood text: kept, no longer written
-        repeat = body.get('repeat', prior.get('repeat', 'none') if prior else 'none')
+        previous = prior or {'date': today, 'state': 'active'}
+        fields = {**previous, **body}
+        kind = fields.get('kind')
+        title = fields.get('title')
+        content = fields.get('content', '')
+        date = fields.get('date')
+        time = fields.get('time', '')
+        remind = fields.get('remind', False)
+        remind_before = fields.get('remind_before', 0)
+        state = fields.get('state')
+        repeat = fields.get('repeat', 'none')
 
-        if kind == 'sticky' or (prior and prior.get('kind') == 'sticky'):
+        if kind == 'sticky' or previous.get('kind') == 'sticky':
             if actor != 'user' or kind != 'sticky' or (prior and prior.get('kind') != 'sticky'):
                 raise ValueError('Use reply to respond to a sticky note.')
             if not isinstance(content, str) or not content.strip():
@@ -406,38 +405,32 @@ class LifeRecords:
                 'date': original.get('date'),
                 'time': original.get('time', ''),
             }]
-        if state == 'completed' and (not prior or prior.get('state') != 'completed'):
-            completed_at = stamp
-        elif prior and state == 'completed':
-            completed_at = prior.get('completed_at')
-        else:
-            completed_at = None
+        completed_at = None
+        if state == 'completed':
+            completed_at = previous.get('completed_at') if previous.get('state') == 'completed' else stamp
 
         row = {
             'id': body.get('id') or body.get('create_id') or secrets.token_hex(12),
-            'revision': (prior.get('revision', 0) if prior else 0) + 1,
+            'revision': previous.get('revision', 0) + 1,
             'kind': kind,
             'title': title.strip(),
             'content': content,
-            'owner': owner,
-            'date': date,
-            'time': time,
+            'owner': previous.get('owner', actor),
+            **schedule_fields,
             'state': state,
-            'mood': mood,
+            'mood': previous.get('mood', ''),
             'repeat': repeat,
-            'remind': remind,
-            'remind_before': remind_before,
             'reminder_revision': stamp if schedule_changed else prior.get('reminder_revision', prior.get('updated_at')),
             'auto_recorded': prior.get('auto_recorded', False) if prior else bool(auto),
-            'created_at': prior.get('created_at', stamp) if prior else stamp,
-            'created_by': prior.get('created_by', actor) if prior else actor,
+            'created_at': previous.get('created_at', stamp),
+            'created_by': previous.get('created_by', actor),
             'updated_at': stamp,
             'updated_by': actor,
             'history': history[-50:],
             'completed_at': completed_at,
         }
-        if prior and kind == 'sticky' and 'replies' in prior:
-            row['replies'] = prior['replies']
+        if kind == 'sticky' and 'replies' in previous:
+            row['replies'] = previous['replies']
         return row
 
     def _persist_record_write(self, rows, document, original, prior, row, body, actor, undo_id, checks):
