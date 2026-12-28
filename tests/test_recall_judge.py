@@ -433,7 +433,7 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         future = Mock()
         future.result.side_effect = TimeoutError
         memory.judge._refresh_index = lambda: True
-        memory.judge._submit = lambda fn, query: future
+        memory.judge._pool.submit = lambda fn, query: future
         refs, _ = self.recall(memory)
         waits = [call.kwargs['timeout'] for call in future.result.call_args_list]
         self.assertEqual([1.4], waits)

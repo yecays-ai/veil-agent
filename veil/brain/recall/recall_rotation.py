@@ -39,15 +39,6 @@ def settings(memory_cfg):
     return result
 
 
-def same_event(a, b, vectors, threshold, similarity_fn=cosine):
-    if a in vectors and b in vectors:
-        try:
-            return similarity_fn(vectors[a], vectors[b]) >= threshold
-        except ValueError:
-            return False
-    return False
-
-
 def directory_line(key, entries, size):
     """One line listing the other memories of the experience `key` belongs to: date and title only, oldest first,
     at most `size` of them around `key`. `entries` are (memory_id, created, title). Empty when `key` stands alone.
@@ -169,22 +160,24 @@ def select_blocks(normal, opening_visible, metas, vectors, ledger, recall_cfg, *
     event_of, owners = ledger.get('unique', {}), ledger.get('owners', {})
 
     def duplicate(key, kept):
-        # Two events claiming the same fragment don't own its meaning unless a reviewed story covers it.
         if not recall_cfg['dedup']:
-            return None
-        mine = owners.get(key) or frozenset()
+            return False
+        reviewed = owners.get(key, set()).intersection(ledger.get('reviewed', ()))
         for other, _ in kept:
-            shared = mine & (owners.get(other) or frozenset())
-            if shared and shared.intersection(ledger.get('reviewed', ())):
-                return 'same_event'
-        if any(same_event(key, other, vectors, threshold, cosine) for other, _ in kept):
-            return 'same_event'
-        return None
+            if reviewed.intersection(owners.get(other, ())):
+                return True
+            if key in vectors and other in vectors:
+                try:
+                    if cosine(vectors[key], vectors[other]) >= threshold:
+                        return True
+                except ValueError:
+                    continue
+        return False
 
     kept, dropped = [], []
     for key, body in candidates:
-        if reason := duplicate(key, kept):
-            dropped.append({'id': key, 'reason': reason})
+        if duplicate(key, kept):
+            dropped.append({'id': key, 'reason': 'same_event'})
         else:
             kept.append((key, body))
     pinned_keys = {key for key, body in kept + opening_visible if '核心准则' in body.split('\n', 1)[0]
@@ -193,19 +186,15 @@ def select_blocks(normal, opening_visible, metas, vectors, ledger, recall_cfg, *
     if not wake and (paused or judge_status == 'failed'):
         dropped.extend({'id': k, 'reason': 'judge_unavailable'} for k, _ in kept[3:] if k not in pinned_keys)
         kept = kept[:3] + [item for item in kept[3:] if item[0] in pinned_keys]
-    if opening_visible:
-        pinned = [item for item in opening_visible if item[0] in pinned_keys]
-        # Ordinary opening memories already had their chance in the relevance pool.
-        judged_chat = not wake and judge_status in ('chosen', 'empty')
-        rest = [] if judged_chat else [item for item in opening_visible if item not in pinned]
-        recalled_keys = {other for other, _ in kept}
-        opening_shown = []
-        for key, body in pinned + rotate(rest, metas, rotation):
-            # A memory also recalled this turn is shown once, as the (fresher) recall.
-            if key not in recalled_keys and not duplicate(key, kept + opening_shown):
-                opening_shown.append((key, body))
-    else:
-        opening_shown = []
+    pinned = [item for item in opening_visible if item[0] in pinned_keys]
+    # Ordinary opening memories have already been offered to the chat judge.
+    rest = [] if not wake and judge_status in ('chosen', 'empty') else [
+        item for item in opening_visible if item[0] not in pinned_keys]
+    recalled_keys = {key for key, _ in kept}
+    opening_shown = []
+    for item in pinned + rotate(rest, metas, rotation):
+        if item[0] not in recalled_keys and not duplicate(item[0], kept + opening_shown):
+            opening_shown.append(item)
     limit = recall_cfg['excerpt_chars']
 
     def resolved(key, body):
