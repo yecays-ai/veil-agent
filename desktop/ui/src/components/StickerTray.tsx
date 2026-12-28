@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { GripVertical } from "lucide-react";
 import type { StickerPayload } from "../types/veil";
 import { fetchStickerCatalog, useStickerCatalog } from "../stickerCatalog";
+import { api } from "../liveChat";
 import { encodeFile } from "../useChatDelivery";
 import { errorMessage, useAsyncTask } from "./uiPrimitives";
 
@@ -59,8 +60,10 @@ export function StickerTray({ send }: { send: (sticker: StickerPayload) => void 
   const importLinks = () =>
     exec(async () => {
       if (!pack || !links.trim()) return;
-      const parsed = await fetchStickerCatalog({ action: "parse", text: links });
-      const rows = parsed.rows || [], skipped = parsed.skipped?.length || 0;
+      const { rows, skipped: invalid } = await api<{ rows: { name: string; url: string }[]; skipped: string[] }>(
+        "/api/stickers", { action: "parse", text: links },
+      );
+      const skipped = invalid.length;
       if (!rows.length) return setStatus(skipped ? `${skipped} 行无法识别` : "没有可导入的链接");
       let done = 0, added = 0, err = "";
       const failed: { name: string; url: string }[] = [];
@@ -74,9 +77,9 @@ export function StickerTray({ send }: { send: (sticker: StickerPayload) => void 
       } catch (e) {
         err = errorMessage(e);
       } finally {
-        setLinks([...failed, ...rows.slice(done)].map((r) => `${r.name}：${r.url}`).join("\n"));
-        const remaining = failed.length + rows.length - done;
-        setStatus(`${err ? "中途出错：" + err + "。" : ""}添加 ${added} 张${remaining ? `，${remaining} 张待重试` : ""}${skipped ? `，${skipped} 行跳过` : ""}`);
+        const remaining = [...failed, ...rows.slice(done)];
+        setLinks(remaining.map((r) => `${r.name}：${r.url}`).join("\n"));
+        setStatus(`${err ? "中途出错：" + err + "。" : ""}添加 ${added} 张${remaining.length ? `，${remaining.length} 张待重试` : ""}${skipped ? `，${skipped} 行跳过` : ""}`);
       }
     });
 

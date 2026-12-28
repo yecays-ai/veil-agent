@@ -17,7 +17,7 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [archiveRevision, setArchiveRevision] = useState(0);
   const [favoritesRevision, setFavoritesRevision] = useState(0);
-  const [ledgerRevision, setLedgerRevision] = useState(0);
+  const [viewEpoch, setViewEpoch] = useState(0);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [together, setTogether] = useState<Together>({
     since: "",
@@ -27,6 +27,11 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
     today: "",
     activity: {} as Record<string, number>,
   });
+  const togetherRequest = useRef(0);
+  function updateSince(change: Pick<Together, "since" | "days">) {
+    ++togetherRequest.current;
+    setTogether(old => ({ ...old, ...change }));
+  }
   const [balance, setBalance] = useState<number | null>(null);
   const [queuedReplies, setQueuedReplies] = useState(0);
   const flushReplies = useRef(() => {});
@@ -143,7 +148,7 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
           setLifeRevision((v) => v + 1);
           setArchiveRevision((v) => v + 1);
           setFavoritesRevision((v) => v + 1);
-          setLedgerRevision((v) => v + 1);
+          setViewEpoch((v) => v + 1);
           setRelationship(null);
           nextFull = 0;
           togetherDirty = true;
@@ -158,7 +163,6 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
         if (data.ledger_revision !== ledgerVersion) {
           ledgerVersion = data.ledger_revision;
           nextWallet = 0;
-          setLedgerRevision((v) => v + 1);
         }
         if (data.events.length) {
           if (chatScope) {
@@ -170,7 +174,10 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
           for (const event of data.events) {
             const { kind } = event;
             if (kind === "relationship_updated" && event.relationship) setRelationship(event.relationship);
-            if (kind === "together_updated") togetherDirty = true;
+            if (kind === "together_updated") {
+              if (event.since === undefined || event.days === undefined) togetherDirty = true;
+              else updateSince({ since: event.since, days: event.days });
+            }
             // User bubbles can arrive before their rows have been committed.
             if (["user", "assistant", "message_processing", "message_read"].includes(kind)) {
               togetherDirty = archiveChanged = true;
@@ -189,13 +196,15 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
             today = day;
             togetherDirty = true;
             setLifeRevision((v) => v + 1);
-            setLedgerRevision((v) => v + 1);
+            setViewEpoch((v) => v + 1);
           }
           if (togetherScope && togetherDirty) {
             togetherDirty = false;
+            const request = ++togetherRequest.current;
             void api<Together>("/api/chat/together")
               .then((value) => {
-                if (!stopped) setTogether(value);
+                if (!stopped && request === togetherRequest.current) setTogether(value);
+                else if (!stopped) togetherDirty = true;
               })
               .catch(() => {
                 togetherDirty = true;
@@ -248,14 +257,14 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
     snapshot,
     setSnapshot,
     together,
-    setTogether,
+    updateSince,
     balance,
     queuedReplies,
     flushReplies,
     archiveRevision,
     favoritesRevision,
     lifeRevision,
-    ledgerRevision,
+    viewEpoch,
     relationship,
     setRelationship,
   };

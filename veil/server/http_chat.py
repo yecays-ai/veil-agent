@@ -256,7 +256,7 @@ class ChatRoutes:
             return http_response(503, {'error': '聊天记录还没准备好。'})
         status, result = chat_timeline.archive_together(self.hub.chat, body)
         if status == 200:
-            self.hub.push('together_updated', '')
+            self.hub.push('together_updated', '', since=result['since'], days=result['days'])
         return http_response(status, result)
 
     def _post_translate(self, body):
@@ -420,7 +420,7 @@ class ChatRoutes:
                 result = {}
             elif action == 'parse':
                 rows, skipped = parse_sticker_text(body.get('text') if isinstance(body.get('text'), str) else '')
-                result = {'rows': rows, 'skipped': skipped}
+                return http_response(200, {'ok': True, 'rows': rows, 'skipped': skipped})
             elif action == 'add_links':
                 rows = body.get('rows')
                 if not isinstance(rows, list):

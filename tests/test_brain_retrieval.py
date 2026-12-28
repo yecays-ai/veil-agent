@@ -133,6 +133,16 @@ class BrainRetrievalTests(unittest.TestCase):
             self.assertEqual(len(seen), count, 'hybrid and judge must share exact scores within one turn')
         self.assertTrue(all(len(row) == 5 for row in index.rows))  # metadata and revision only, not bodies
 
+    def test_common_terms_cannot_cancel_vector_hits_or_hide_date_matches(self):
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE memories SET title='', body='paper boat lake', body_sha256=''")
+            db.execute("UPDATE memories SET body='paper boat lake violet' WHERE id='fight'")
+        index = brain_retrieval.BrainIndex(self.db)
+        today = index.search('paper violet', date_to='2026-10-19')
+        self.assertEqual([row['id'] for row in today], ['blue'])
+        hybrid = index.search('paper violet', query_vector=self.embedder.embed('blue'), weights=(0.2, 0.8))
+        self.assertIn('blue', {row['id'] for row in hybrid})
+
     def test_keyword_refresh_reuses_unchanged_tokens_without_stale_results(self):
         index = brain_retrieval.BrainIndex(self.db)
         index.refresh()

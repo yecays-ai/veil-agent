@@ -6,7 +6,6 @@ The role can request deletion. The user decides.
 from contextlib import closing
 import logging
 import re
-from sqlite3 import Error as SQLiteError
 import unicodedata
 import uuid
 
@@ -16,7 +15,8 @@ from veil.brain.memory_tool_protocol import (
     CONTENT_LIMIT, HOLD, MEMORY_CATALOG, MEMORY_HISTORY, MEMORY_READ, MEMORY_TIMELINE,
     MERGED_MEMORY_LIMIT_BYTES, NATIVE_TOOLS, PINNED_LIMIT, SEARCH, TITLE_LIMIT, TRACE, WHY_LIMIT, MemoryToolResult,
 )
-from veil.brain.recall.brain_retrieval import SEARCH_SPARE_HITS
+from veil.brain.recall.brain_retrieval import SEARCH_SPARE_HITS, match_terms
+from veil.brain.recall.recall_budget import matched_excerpt
 from veil.brain.storage.brain_authority import (
     AmbiguousMemoryPassage, EditedMemoryBody, ProjectionLocked, UnconfirmedWrite, trace_changes,
 )
@@ -24,7 +24,7 @@ from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import BrainRead, memory_story
 from veil.brain.storage.brain_writer import WriteConflict, connect_write, save_delete_request
 from veil.brain.storage.primitives import archived_card, card_revision, is_retired, parse_frontmatter, recall_visible
-from veil.core.agent_types import UserError, identity_text
+from veil.core.agent_types import identity_text
 from veil.tools import approvals
 
 DESCRIPTION = ('Memory tools are separate from file access. Use hold to save lasting experience and '
@@ -565,34 +565,33 @@ class NativeMemoryTools:
         hits = self.memory.search(query.strip(), limit=3 + SEARCH_SPARE_HITS,
                                   date_from=args['date_from'].strip() if start else '',
                                   date_to=args['date_to'].strip() if end else '')
-        rows = self.memory.visible_records(h['id'] for h in hits)
+        rows = self.memory.visible_records((h['id'] for h in hits), with_story=True)
         found = list(rows)[:3]
-        try:
-            event_ids = self.events.event_map(found) if self.events else {}
-        except (OSError, SQLiteError, UserError) as exc:
-            logging.getLogger(__name__).warning('memory search timeline links unavailable (%s)', type(exc).__name__)
-            event_ids = {}
         rendered = []
         for key in found:
-            body = rows[key]['body']
+            body = rows[key].get('story') or rows[key]['body']
             title = rows[key]['title'] or rows[key]['name'] or '标题未登记'
-            timeline = f' | memory_timeline event_id: {event_ids[key]}' if key in event_ids else ''
+            event_id = rows[key].get('event_id') if self.events else None
+            timeline = f' | memory_timeline event_id: {event_id}' if event_id else ''
             rendered.append((f'[Memory ID: {key} | Title: {title}{timeline}]', body))
         separator = '\n---\n'
         result = separator.join(f'{h}\n{d}' for h, d in rendered) if rendered else 'No relevant memories were found.'
         if rendered and len(result.encode('utf-8')) > self.max_result_bytes:
             marker = '\n[已截断]'
             remaining, picked = self.max_result_bytes - len(marker.encode('utf-8')), []
-            shown = []
+            terms = match_terms(query)
             for key, (header, display) in zip(found, rendered):
                 cost = len(header.encode('utf-8')) + 1 + (len(separator) if picked else 0)
                 if cost <= remaining:
                     remaining -= cost
-                    picked.append((header, display.encode('utf-8')))
+                    picked.append((key, header, display))
+            chunks, shown = [], []
+            for i, (key, header, display) in enumerate(picked):
+                space = remaining // (len(picked) - i)
+                excerpt = display.encode('utf-8')[:space].decode('utf-8', errors='ignore')
+                excerpt = matched_excerpt(display, terms, excerpt, lambda s, n=space: len(s.encode('utf-8')) <= n) or excerpt
+                if excerpt.strip():
                     shown.append(key)
-            chunks = []
-            for i, (header, body_bytes) in enumerate(picked):
-                excerpt = body_bytes[:remaining // (len(picked) - i)].decode('utf-8', errors='ignore')
                 remaining -= len(excerpt.encode('utf-8'))
                 chunks.append(f'{header}\n{excerpt}')
             result = separator.join(chunks) + marker

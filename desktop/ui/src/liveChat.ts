@@ -13,6 +13,8 @@ export type TimelineEvent = {
   time: string;
   message_id?: string;
   life_id?: string;
+  since?: string;
+  days?: number | null;
   calendar_undo_id?: string;
   undone?: string;
   queued_ids?: string[];

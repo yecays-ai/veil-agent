@@ -192,6 +192,13 @@ class BrainRead:
     def __exit__(self, *_):
         self.close()
 
+    def recall_stories(self, ids):
+        cols = {r[1] for r in self.connection.execute("PRAGMA table_info(events)")}
+        if not ids or not cols:
+            return {}
+        owners = linked_events(self.connection, ids, "story", cols=cols)
+        return {key: story for key, (_, story) in owners.items() if story}
+
     def recall_index_rows(self) -> sqlite3.Cursor:
         return model_recall_rows(self.connection, 'm.id,m.created,m.importance,m.title,m.body_sha256', legacy_reader=True)
 

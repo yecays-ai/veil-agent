@@ -444,6 +444,8 @@ class HostCommandExecutionTests(unittest.TestCase):
         active.cancel.clear()
         self.assertEqual(jobs._detach_handoff(data, active, release), 'released')
         self.assertEqual(stop()['stop_outcome'], 'app_already_detached')
+        self.assertEqual(jobs.active_count(), 0)
+        self.assertEqual(jobs.active_context(), '')
         self.assertFalse(active.cancel.is_set())
         self.assertFalse(jobs.stop_all())
         restarted = HostJobs(notices)

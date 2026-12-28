@@ -43,6 +43,28 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
 
 
 class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
+    def test_single_character_survives_unbroken_text_in_judge_chat_and_active_search(self):
+        self.rows = {'long': {'title': 'Outing', 'vector': [1, 0, 0],
+                              'content': '前面的一些细节' * 180 + '她把那只猫带回了家' + '后面的一些细节' * 180}}
+        chat, model, memory = self.build(6500)
+        memory.judge.model.pick = ['她把那只猫带回了家']
+        chat.send('那只猫呢？', message_id='cat')
+        self.assertIn('她把那只猫带回了家', memory.judge.model.calls[0][0][1]['content'])
+        self.assertIn('她把那只猫带回了家', message_text(model.call_args.args[0]))
+        native = NativeMemoryTools(memory, max_result_bytes=230)
+        self.assertIn('她把那只猫带回了家', native.invoke('recall', {'query': '猫'})[0])
+
+    def test_middle_match_reaches_judge_and_chat(self):
+        self.rows = {'trip': {'title': 'Kyoto', 'vector': [1, 0, 0],
+                              'content': '我记得天气很好。' + '出发了。' * 170 + '\n\n她选了振袖。\n\n' + '回家了。' * 170}}
+        chat, model, memory = self.build(30000)
+        memory.judge.model.pick = ['她选了振袖。']
+        chat.send('你还记得那件振袖吗？', message_id='trip')
+        self.assertIn('她选了振袖。', memory.judge.model.calls[0][0][1]['content'])
+        sent = message_text(model.call_args.args[0])
+        self.assertIn('她选了振袖。', sent)
+        self.assertIn('trip', chat.turn.memory_refs)
+
     def _send_similar_experiences(self, pinned):
         self.rows = {
             'early': {'title': 'First picnic', 'created': '2026-10-11T09:00:00',

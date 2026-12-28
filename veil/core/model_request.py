@@ -77,10 +77,11 @@ def fit_attempt_output(chat, turn, cfg, role, model_messages, tools, *, tool_tur
     ceiling = min(base_ceiling, 512) if (short_receipt or (thinking_wake and tools is None)) else base_ceiling
     notices = getattr(chat, 'user_notices', None)
     wake_room = remaining_wake_budget(chat) if role == 'autonomy' and tools is not None else None
-    has_bg = any(m and m.active_context() for m in (getattr(notices, 'subagents', None), getattr(notices, 'host_jobs', None)))
+    has_bg = role == 'peter' and any(manager and manager.active_count() for manager in (
+        getattr(notices, 'subagents', None), getattr(notices, 'host_jobs', None)))
     tokens, input_tokens = chat.budget.fit_request(
         cfg, ceiling, messages=model_messages, tools=tools, reserved=reserved or Decimal(0), remaining_cny=wake_room,
-        context_window=window, estimated_input_tokens=input_tokens, output_budget_divisor=2 if role == 'peter' and has_bg else 1)
+        context_window=window, estimated_input_tokens=input_tokens, output_budget_divisor=2 if has_bg else 1)
     if tokens < 1:
         raise BudgetExceeded('当前金额预算不足以支付本次输入及生成，未发送。')
     opts = cfg.provider.get('_request_options', {})

@@ -2149,7 +2149,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         _, _, budget, chat, _ = self._make_chat(harness, authorized=[], daily=Decimal('0.05'))
         chat.send('Work alone.')
         for slot in ('subagents', 'host_jobs'):
-            setattr(chat.user_notices, slot, SimpleNamespace(active_context=lambda: 'Active job.'))
+            setattr(chat.user_notices, slot, SimpleNamespace(active_count=lambda: 1, active_context=lambda: 'Active job.'))
             try:
                 chat.send('How is the work going?')
             finally:
@@ -2175,7 +2175,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                     200, json=_completion_json('deepseek-flash', 'Done.'))})
                 cfg, _, _, chat, _ = self._make_chat(harness, authorized=[])
                 cfg.models.save({'request_options': {'peter': {'max_tokens': 8192}} if source == 'role' else {}})
-                chat.user_notices.subagents = SimpleNamespace(active_context=lambda: 'Active job.')
+                chat.user_notices.subagents = SimpleNamespace(active_count=lambda: 1, active_context=lambda: 'Active job.')
                 self.assertEqual(chat.send('Check progress.'), 'Done.')
                 self.assertEqual(harness.calls[0]['max_tokens'], 8192)
 

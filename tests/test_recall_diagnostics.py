@@ -48,15 +48,16 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual(row['association']['mode'], 'disabled')
         self.assertEqual(row['association']['picked'], [])
         self.memory.context('garden roses')
-        self.memory.retain_recall([])
-        self.memory.retain_recall([])  # A second trim doesn't report a drop twice.
+        self.memory.finish_recall(space=0)
+        self.memory.finish_recall(space=0)  # A second trim doesn't report a drop twice.
         self.memory.save_recall_debug('r2')
         self.assertEqual(len(self.store.read('fake/recall-diagnostics.jsonl')), 1)
         self.memory.bind_recall_request('r2')
         self.memory.save_recall_debug('r2')
         persisted = self.store.read('fake/recall-diagnostics.jsonl')[-1]
-        self.assertEqual(persisted['budget_dropped'], ['train', 'rose'])
-        self.assertEqual(persisted['injected'], ['rose'])  # caller records the actual cut
+        self.assertCountEqual(persisted['budget_dropped'], ['train', 'rose'])
+        self.assertEqual(persisted['injected'], [])
+        self.assertEqual(persisted['opening'], [])
 
     def test_association_reports_the_judgment_not_search_fallback(self):
         memory = self.memory
@@ -67,7 +68,7 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
 
         model = FakeJudgeModel(pick=['garden roses'])
         memory.embedder = lambda: FakeEmbedder()
-        judge = memory.attach_recall_judge(memory.cfg, model)
+        memory.attach_recall_judge(memory.cfg, model)
         memory.context('garden roses')
         self.assertEqual(memory.last_recall_debug['association']['picked'], ['rose'])
         model.pick = []
@@ -256,6 +257,27 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         self.assertIn('rose', self.memory.rotation.last)
         self.assertIn('rose', chat.turn.memory_refs)
 
+    def test_final_fit_keeps_the_pin_and_only_receipts_the_remaining_record(self):
+        self.memory = self.open_memory({
+            'pin': {'content': 'Garden roses are red.', 'pinned': True},
+            'other': {'content': 'Garden roses are blooming. ' * 12},
+        }, recall={'association_enabled': False})
+        sent = []
+        def provider(messages, **_):
+            sent.extend(messages)
+            return 'Got it.', 100, 20, 0
+        chat = self.chat(provider)
+        chat.cfg.provider['max_input_tokens'] = 900
+        chat.send('garden roses')
+        debug = self.memory.last_recall_debug
+        self.assertIn('Garden roses are red.', str(sent))
+        self.assertNotIn('blooming', str(sent))
+        self.assertEqual(['pin'], debug['injected'])
+        self.assertEqual(['pin'], debug['lifecycle']['received'])
+        self.assertIn('other', debug['budget_dropped'])
+        self.assertNotIn('other', self.memory.surfaced_versions)
+        self.assertNotIn('other', self.memory.rotation.last)
+
     def test_final_fit_does_not_unlock_or_forget_a_trimmed_memory(self):
         self.memory.rotation.last['rose'] = -5
         def provider(messages, **_):
@@ -263,14 +285,11 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
             return 'Got it.', 100, 20, 0
         chat = self.chat(provider)
 
-        def drop_recall(_, recalled, *args):
-            self.assertIn('rose', self.memory.last_context_refs)
-            recalled.clear()
-
-        with patch('veil.chat.request_context.fit_initial_context', side_effect=drop_recall):
-            chat.send('garden roses')
+        chat.cfg.provider['max_input_tokens'] = 835
+        chat.send('garden roses')
         self.assertNotIn('rose', self.memory.last_context_refs)
-        self.assertTrue(self.memory.last_recall_debug['final_trim'])
+        self.assertNotIn('rose', self.memory.last_recall_debug['injected'])
+        self.assertNotIn('rose', self.memory.last_recall_debug['relevant_recall'])
         self.assertIn('rose', self.memory.last_recall_debug['budget_dropped'])
         self.assertNotIn('rose', self.memory.last_recall_debug['lifecycle']['received'])
         self.assertEqual(self.memory.without_recalled_notes('Notes\nRose', [dict(id='rose', body='garden roses', line='Rose')]), 'Notes\nRose')

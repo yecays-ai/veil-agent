@@ -104,9 +104,11 @@ def bookends(text, fits):
     sentences = list(sentence_parts(paragraphs[-1]))
     if len(paragraphs) == 1:
         sentences = sentences[1:]
-    if not sentences:
-        return start if fits(start) else ''
-    prefix = start + separator if fits(start + separator + sentences[-1]) else ''
+    if not sentences or not fits(start + separator + sentences[-1]):
+        if fits(start):
+            return start
+        start = ''
+    prefix = start + separator if start else ''
     tail = ''
     end = len(paragraphs[-1])
     for sentence in reversed(sentences):
@@ -115,9 +117,7 @@ def bookends(text, fits):
         if not fits(prefix + candidate):
             break
         tail = candidate
-    if tail:
-        return prefix + tail
-    return start if fits(start) else ''
+    return prefix + tail if tail else ''
 
 
 class Cooldown:
@@ -159,50 +159,57 @@ def select_blocks(normal, opening, cards, recall_cfg, *, rotation, judge, widen,
     if wake or judge['status'] not in ('chosen', 'empty'):
         ordered.extend(rotate([k for k in opening if k not in pinned_keys], cards, rotation))
 
-    # Reserve a reviewed story for its pinned representative, preserving the judge's order.
-    dropped, duplicates, seen = [], set(), set()
-    if recall_cfg['dedup']:
-        for key in sorted(dict.fromkeys(candidates + ordered), key=lambda k: k not in pinned_keys):
-            event = cards[key].get('reviewed')
-            if not event:
+    outage = not wake and (judge.get('reason') == 'breaker_open' or judge['status'] == 'failed')
+    # Reserve pinned narratives first, but charge the fallback limit only for retained hits.
+    dropped, kept, opening_shown = [], [], []
+    source_only, owners = set(), {}
+    for key in candidates + ordered:
+        if key in pinned_keys and (event := cards[key].get('reviewed')):
+            owners.setdefault(event, key)
+    for key in dict.fromkeys(candidates + ordered):
+        direct = key in candidates
+        if direct and outage and len(kept) >= 3 and key not in pinned_keys:
+            dropped.append({'id': key, 'reason': 'judge_unavailable'})
+            if key not in ordered:
                 continue
-            if event in seen:
-                duplicates.add(key)
+            direct = False
+        card = cards[key]
+        event = card.get('reviewed')
+        if recall_cfg['dedup'] and event and owners.setdefault(event, key) != key:
+            if direct and not card.get('primary') and (card['body'] or '').strip() not in card['story']:
+                source_only.add(key)
+            else:
                 dropped.append({'id': key, 'reason': 'same_event'})
-            seen.add(event)
-    kept = [k for k in candidates if k not in duplicates]
-    if not wake and (judge.get('reason') == 'breaker_open' or judge['status'] == 'failed'):
-        dropped.extend({'id': k, 'reason': 'judge_unavailable'} for k in kept[3:] if k not in pinned_keys)
-        kept = kept[:3] + [k for k in kept[3:] if k in pinned_keys]
-    opening_shown = [k for k in ordered if k not in kept and k not in duplicates]
+                continue
+        (kept if direct else opening_shown).append(key)
     limit = recall_cfg['excerpt_chars']
 
     def resolved(key):
         meta = cards[key]
         event_id, story = meta.get('event_id', ''), meta.get('story')
         if story and meta.get('primary'):
-            return f'[bucket_id:{key}]\n{story}', event_id
+            return f'[bucket_id:{key}]\n{story}', event_id, ''
         body = meta['body'] or ''
         if key in vector_hits:
             text = f'[bucket_id:{key}]\n{body.strip()}'
         else:
             text = format_hit({'id': key, 'title': meta['title'] or meta['name'] or '', 'body': body})
-        if story:
-            text += f'\n\nRelated reviewed event [{event_id}]:\n{story}'
-        return text, event_id
+        related = f'Related reviewed event [{event_id}]:\n{story}' if story and key not in source_only else ''
+        return text, event_id, related
 
     search_kind = 'relevant' if wake else ('rotation' if widen else 'search')
     blocks = []
     for group, entries in (('recall', kept), ('opening', opening_shown)):
         for index, key in enumerate(entries):
-            text, event_id = resolved(key)
+            text, event_id, related = resolved(key)
             kind = search_kind if group == 'recall' else 'opening'
             pinned = key in pinned_keys
             priority = 0 if pinned else (10 if group == 'recall' else 500) + index
             directory = [(mid, str(row['created'] or ''), str(row['title'] or row['name'] or ''))
                          for mid in cards[key].get('chain', ()) if (row := cards.get(mid))]
             blocks.append({'id': key, 'revision': card_revision(cards[key]), 'group': group, 'text': text, 'priority': priority,
-                           'source': kind, 'event_id': event_id, 'limit': limit,
+                           'source': kind, 'event_id': event_id, 'limit': limit, 'matches': cards[key].get('matches', ()),
+                           'related': related, 'primary_story': bool(cards[key].get('primary') and cards[key].get('story')),
                            'directory': directory_line(key, directory, recall_cfg['directory_members'])
                                         if group == 'recall' else '', 'pinned': pinned,
                            'kind': kind})

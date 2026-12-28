@@ -292,7 +292,7 @@ class MemoryTests(unittest.TestCase):
         self.assertNotIn('Opening memories', context[0]['content'])
         self.assertIn('relevant remembered event', context[0]['content'])
         self.assertEqual(self.memory.last_context_refs, ['fictional'])
-        self.assertEqual(self.memory.retain_recall(context), {id(context[0]): 'memory.recalled'})
+        self.assertEqual(self.memory.recall_labels, {id(context[0]): 'memory.recalled'})
         self.assertEqual(self.memory.last_context_kinds, {'fictional': 'search'})
 
     def diagnostics_text(self):

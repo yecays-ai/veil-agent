@@ -28,7 +28,6 @@ import {
   type Props,
   type RecordDraft,
   type Row,
-  type Together,
 } from "./lifeRecordsModel";
 
 export { selectLifeRows, type Together } from "./lifeRecordsModel";
@@ -45,7 +44,7 @@ function TicketStub({ left, right }: { left: React.ReactNode; right: React.React
   );
 }
 
-function useLifeRecords({revision = 0, targetRecord, together, onTogetherChange}: Props) {
+function useLifeRecords({revision, epoch, targetRecord, together, onTogetherChange}: Props) {
   const [data, setData] = useState<Life | null>(null);
   const { busy, error, setError, run } = useAsyncTask(true);
   const [sinceDraft, setSinceDraft] = useState("");
@@ -73,7 +72,11 @@ function useLifeRecords({revision = 0, targetRecord, together, onTogetherChange}
       if (version === reloadVersion.current) setLoadError(errorMessage(e));
     }
   }
-  useEffect(() => { void reload(); }, [revision]);
+  const lastEpoch = useRef(epoch);
+  useEffect(() => {
+    if (!data || lastEpoch.current !== epoch || data.life_revision !== revision) void reload();
+    lastEpoch.current = epoch;
+  }, [revision, epoch]);
   useEffect(() => {
     if (together && overlay?.kind !== "since") setSinceDraft(together.since);
   }, [together?.since, overlay?.kind]);
@@ -120,8 +123,8 @@ function useLifeRecords({revision = 0, targetRecord, together, onTogetherChange}
 
   const saveSince = async () => {
     await run(async () => {
-      await api("/api/chat/together", { since: sinceDraft });
-      onTogetherChange?.(await api<Together>("/api/chat/together"));
+      const { since, days } = await api<{ since: string; days: number | null }>("/api/chat/together", { since: sinceDraft });
+      onTogetherChange?.({ since, days });
       setOverlay(null);
     });
   };

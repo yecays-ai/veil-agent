@@ -6,10 +6,8 @@ type StickerApiResult = {
   packs: { id: string; name: string; stickers: { id: string; name: string; file: string }[] }[];
   history?: Record<string, string>;
   pack?: { id: string };
-  rows?: { name: string; url: string }[];
   failed?: { name: string; url: string }[];
   added?: number;
-  skipped?: unknown[];
 };
 
 let cachedStickers: StickerCatalog = { packs: [], history: {} };

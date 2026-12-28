@@ -5,13 +5,16 @@ import {defaultMemberNames} from './memberNames';
 import type {MemberId, PeterWalletState, WalletProfile} from '../types/ledger';
 import type {BudgetSummary} from '../components/ApiBudgetPage';
 
-function useLedgerHost(refresh: () => void) {
+function useLedgerHost(refresh: () => void, loaded: {current: number | undefined}) {
   const [memberNames, setMemberNames] = useState(defaultMemberNames);
   useEffect(() => {
     refresh();
     const onMessage = (event: MessageEvent) => {
       if (!fromParent(event)) return;
-      if (event.data?.type === 'bookkeepingRefresh') return refresh();
+      if (event.data?.type === 'bookkeepingRefresh') {
+        if (event.data.force || loaded.current === undefined || loaded.current !== event.data.revision) refresh();
+        return;
+      }
       if (event.data?.type !== 'bookkeepingTheme') return;
 
       const {memberNames: names, theme, safeTop, safeBottom, palette} = event.data;
@@ -72,7 +75,9 @@ export function useLedger() {
       setPeterWalletState(walletToView(raw));
     }
   }
-  const applySnapshot = (raw: LedgerData) => {
+  const loaded = useRef<number | undefined>(undefined);
+  const applySnapshot = (raw: LedgerData & {ledger_revision?: number}) => {
+    loaded.current = raw.ledger_revision;
     setSnapshot(snapshotToView(raw));
     applyWallet(raw.wallet);
   };
@@ -101,13 +106,13 @@ export function useLedger() {
       if (version === requestVersion.current) setLoadError(String(error));
     }
   };
-  const memberNames = useLedgerHost(refresh);
+  const memberNames = useLedgerHost(refresh, loaded);
 
   const mutate = async (action: string, data: unknown = {},
     {success, ...options}: {id?: string; token?: string; expected?: object | null; success?: string} = {}) => {
     const version = ++requestVersion.current;
     try {
-      const raw = await request<LedgerData>('/api/bookkeeping', {action, data, ...options});
+      const raw = await request<LedgerData>('/api/bookkeeping', {action, data, ...options, with_revision: true});
       if (version === requestVersion.current) applySnapshot(raw);
       else void refresh();
       const notice = raw.warning || success;
