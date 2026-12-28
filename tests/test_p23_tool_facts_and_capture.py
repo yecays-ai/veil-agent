@@ -1,5 +1,6 @@
 from tests.chat_fixture import write_character
-from veil.chat import delivery as chat_delivery
+from veil.chat import bubbles
+from veil.chat import processing
 from veil.chat import tool_dispatch as chat_dispatch
 from veil.chat import interactions as chat_interactions
 import json
@@ -72,23 +73,55 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
         lib.add_bytes('pack', 'wave', FAKE_PNG, create_pack=True)
         return lib
 
-    def test_printer_receipt_survives_stop_after_submit(self):
-        from veil.chat.tool_dispatch import invoke_mcp
-        chat = Chat(self.cfg, self.store, self.budget, Mock(), output=lambda _: None)
-        self.addCleanup(chat.mcp_services.close)
+    def test_print_notice_survives_stop_and_never_answers_the_question(self):
+        from veil.core.agent_types import RequestFailed
+        from veil.core.veil_agent import ActivityState
+        from veil.server.chat_timeline import restore_chat_timeline
+        from veil.server.settings_notices import connect_approval_timeline
+
         submit = 'mcp__printer__submit_print'
         proof = 'b' * 32
-        chat.wait_for_composer = lambda: not chat.user_stop.is_set()
+        model = Mock(side_effect=[
+            (self.message([self.tool_call(submit, json.dumps({'proof': proof}))]), 100, 20, 0),
+            (self.message(content=''), 100, 20, 0)])
+        chat = Chat(self.cfg, self.store, self.budget, model)
+        hub = Hub('Peter', ActivityState(self.store.root / 'test/state.json'))
+        hub.chat = chat
+        chat.output = hub.output
+        connect_approval_timeline(hub, chat)
+        chat.mcp_services = Mock()
+        chat.mcp_services.schemas.return_value = [{'type': 'function', 'function': {
+            'name': submit, 'description': 'printer', 'parameters': {'type': 'object'}}}]
+        chat.mcp_services.needs_checkpoint.return_value = True
+        chat.mcp_services.invoke.return_value = ('Submitted.', '成功', submit)
+        with self.assertRaisesRegex(RequestFailed, '空内容'):
+            chat.send('Print and tell me what it says.', message_id='question')
+        chat.mcp_services.invoke.assert_called_once()
+        reopened = Chat(self.cfg, self.store, self.budget, model)
+        fresh = Hub('Peter', ActivityState(self.store.root / 'test/state.json'))
+        fresh.chat = reopened
+        restore_chat_timeline(fresh, reopened)
+        ids = []
+        for view in (hub, fresh):
+            notices = [e for e in view.events if '已提交一次打印' in e['text']]
+            self.assertEqual([e['kind'] for e in notices], ['system'])
+            self.assertNotIn(proof, str(notices))
+            ids.append(notices[0]['message_id'])
+            self.assertFalse(any(e['kind'] == 'message_read' for e in view.events))
+        self.assertEqual(ids[0], ids[1])
+        self.assertEqual(processing.processing_batches(reopened)['question']['state'], 'failed')
+        self.assertIsNone(processing.latest_read_message_id(reopened))
+        self.assertFalse(any(r['role'] == 'assistant' for r in self.store.read(chat.path)))
 
         def submitted(*_args, **_kwargs):
             chat.user_stop.set()
             return 'Submitted.', '成功', submit
 
-        with patch.object(chat.mcp_services, 'invoke', side_effect=submitted) as invoke:
-            self.assertEqual(invoke_mcp(chat, submit, {'proof': proof}, 'request', 'print', False)[0], 'Submitted.')
-        invoke.assert_called_once()
-        rows = self.store.read('test/chat.jsonl')
-        self.assertEqual([row.get('print_proof_id') for row in rows if row.get('print_receipt')], [proof])
+        chat.mcp_services.invoke.side_effect = submitted
+        model.side_effect = [(self.message([self.tool_call(submit, json.dumps({'proof': 'd' * 32}))]), 100, 20, 0)]
+        with self.assertRaises(RequestFailed):
+            chat.send('Print another.', message_id='second')
+        self.assertEqual([r['print_proof_id'] for r in chat.history_events if r.get('print_receipt')], [proof, 'd' * 32])
 
     def test_printer_proof_stays_private_and_only_submit_gets_a_chat_receipt(self):
         import base64
@@ -131,7 +164,8 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
         self.assertNotIn(private_text, str(chat.turn.tool_summaries))
         self.assertNotIn(private_text, str(outputs))
         rows = self.store.read('test/chat.jsonl')
-        notices = [row for row in rows if row.get('print_receipt')]
+        notices = [row for row in chat.history_events if row.get('print_receipt')]
+        self.assertFalse(any(row.get('print_receipt') for row in rows))
         self.assertEqual(len(notices), 1)
         self.assertEqual(notices[0]['content'], '🖨️ 已提交一次打印。')
         self.assertNotIn('attachments', notices[0])
@@ -534,7 +568,7 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
             ('sticker plus follow-up', {'sticker': 'pack/wave', 'done': False}, new_text,
              ['[表情包：pack/wave]', new_text]),
             ('sticker alone', {'sticker': 'pack/wave'}, None, ['[表情包：pack/wave]']),
-            ('partial overlap', {'text': '先发第一句', 'done': False}, partial, None),
+            ('partial overlap', {'text': '先发第一句', 'done': False}, partial, partial.split('\n\n')),
             ('exact overlap', {'text': exact, 'done': False}, exact, ['第一句', '第二句']),
             ('failed sticker', {'sticker': 'missing/no'}, '那换一句话跟你说', ['那换一句话跟你说']),
         ):
@@ -668,14 +702,14 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
         self.assertTrue(any('garden:thread=12:floor=2' in m['content'] for m in reopened.history))
 
         # Forged or expired capture_ref is rejected cleanly, and unsent captures leave 0 disk files.
-        res_forged, st_forged, _ = chat_delivery.send_message(chat, json.dumps({'capture_ref': 'cap_forged'}), 'r-f')
+        res_forged, st_forged, _ = bubbles.send_message(chat, json.dumps({'capture_ref': 'cap_forged'}), 'r-f')
         self.assertEqual(st_forged, '被拒绝')
         self.assertIn('invalid', res_forged)
 
         # Combining file and capture_ref is rejected cleanly.
         chat.attachment_reader = Mock(return_value={'name': 'a.txt', 'mime': 'text/plain', 'view': 'text', 'size': 2, 'data': b'hi'})
         chat.turn.captures = {'cap_temp': payload}
-        res_both, st_both, _ = chat_delivery.send_message(chat,
+        res_both, st_both, _ = bubbles.send_message(chat,
             json.dumps({'capture_ref': 'cap_temp', 'file': 'lab/a.txt', 'text': 'hi'}), 'r-b'
         )
         self.assertEqual(st_both, '被拒绝')

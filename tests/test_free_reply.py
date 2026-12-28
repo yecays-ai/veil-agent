@@ -5,6 +5,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tests.chat_fixture import ChatTestCase, _model_script, _text_message, _tool_message
+from veil.chat import bubbles
+from veil.chat import processing
 from veil.core.agent_types import SavedBubble
 from veil.core.veil_agent import ActivityState, Budget, Chat
 from veil.core.agent_types import RequestFailed
@@ -84,7 +86,7 @@ class FreeReplyTests(ChatTestCase):
     def test_explicit_continue_beyond_ten_messages_until_done(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)
         for i in range(12):
-            _, state, _ = chat_delivery.send_message(chat, json.dumps({'text': str(i), 'done': i == 11}), 'request')
+            _, state, _ = bubbles.send_message(chat, json.dumps({'text': str(i), 'done': i == 11}), 'request')
             self.assertEqual(state, '成功')
             self.assertEqual(chat.turn.turn_done, i == 11)
         self.assertEqual([row['content'] for row in self.store.read(chat.path)], list(map(str, range(12))))
@@ -145,11 +147,11 @@ class FreeReplyTests(ChatTestCase):
         chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)
         chat_cadence.reply_later(chat, json.dumps({'minutes': 5, 'note': 'later'}))
         self.assertTrue(chat.turn.reply_later_called)
-        chat_delivery.send_message(chat, json.dumps({'text': 'done message', 'done': True}), 'req-1')
-        self.assertTrue(chat.turn.message_turn_done)
+        bubbles.send_message(chat, json.dumps({'text': 'done message', 'done': True}), 'req-1')
+        self.assertEqual(chat.turn.ending, 'bubble')
         chat_cadence.reply_later(chat, json.dumps({'cancel': True}))
         self.assertFalse(chat.turn.reply_later_called)
-        # message_turn_done prevents turn_done from being cleared
+        self.assertEqual(chat.turn.ending, 'bubble')
         self.assertTrue(chat.turn.turn_done)
 
     def test_every_photo_of_one_expression_shows_before_his_reply(self):
@@ -387,7 +389,7 @@ class FreeReplyTests(ChatTestCase):
                                        _text_message('revised wording'))
         chat = Chat(self.cfg, self.store, Budget(self.store), model)
         chat.send('question', message_id='source')
-        chat.send(**chat_delivery.prepare_regeneration(chat, chat_delivery.latest_reply_message_id(chat)))
+        chat.send(**processing.prepare_regeneration(chat, processing.latest_reply_message_id(chat)))
         self.assertEqual(self.store.read(chat.path)[-1]['content'], 'initial wording')
         reopened = Chat(self.cfg, self.store, Budget(self.store), model)
         with patch.object(chat_cadence, 'datetime', wraps=datetime) as clock:
@@ -400,7 +402,7 @@ class FreeReplyTests(ChatTestCase):
         source, latest = self.store.read(chat.path)
         self.assertEqual(latest['input_message_ids'], [source['message_id']])
         self.assertEqual(latest['content'], 'revised wording')
-        self.assertEqual(chat_delivery.prepare_regeneration(reopened, latest['message_id'])['text'], 'question')
+        self.assertEqual(processing.prepare_regeneration(reopened, latest['message_id'])['text'], 'question')
 
     def test_regenerated_deferral_is_cancelled_with_its_source(self):
         from veil.chat.interactions import delete_messages
@@ -411,8 +413,8 @@ class FreeReplyTests(ChatTestCase):
                                      _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'discard this'})))
             chat = Chat(self.cfg, self.store, Budget(self.store), model)
             chat.send('question', message_id=source)
-            original = chat_delivery.latest_reply_message_id(chat)
-            chat.send(**chat_delivery.prepare_regeneration(chat, original))
+            original = processing.latest_reply_message_id(chat)
+            chat.send(**processing.prepare_regeneration(chat, original))
             self.assertIn('discard this', chat_cadence.pending_reply_later_context(chat))
             delete_messages(chat, [original if remove_answer else source])
             reopened = Chat(self.cfg, self.store, Budget(self.store), model)
@@ -442,7 +444,7 @@ class FreeReplyTests(ChatTestCase):
         chat = Chat(self.cfg, self.store, Budget(self.store), model, output=output.append)
         chat_cadence.reply_later_due(chat, rows[-1], output.append)
         self.assertEqual(self.store.read(chat.path)[-1]['input_message_ids'], ['deferred'])
-        self.assertEqual(chat_delivery.latest_read_message_id(chat), 'deferred')
+        self.assertEqual(processing.latest_read_message_id(chat), 'deferred')
         self.assertFalse(any(getattr(note, 'is_error', False) for note in output))
 
     def test_corrupt_schedule_is_reported_without_overwriting_existing_records(self):

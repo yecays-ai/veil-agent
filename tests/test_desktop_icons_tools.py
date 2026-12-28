@@ -238,7 +238,7 @@ class DesktopIconsToolsTests(unittest.TestCase):
                         self.assertEqual(bool(guard(name, args, True)), blocked)
 
     def test_regeneration_after_partial_restore_does_not_move_icons_again(self):
-        from veil.chat.delivery import latest_reply_message_id, prepare_regeneration
+        from veil.chat.processing import latest_reply_message_id, prepare_regeneration
         from veil.core.veil_agent import Budget, Chat
         from veil.tools.tool_access import ToolBinding, ToolDirectory
 

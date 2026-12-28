@@ -1,5 +1,6 @@
 from tests.chat_fixture import write_character
-from veil.chat.delivery import BackgroundContext
+from veil.chat import bubbles
+from veil.chat.turn import BackgroundContext
 from veil.chat import delivery as chat_delivery
 import json
 import tempfile
@@ -24,7 +25,7 @@ class ChatSplitTests(unittest.TestCase):
                          output=lambda out, *_: self.shown.append(getattr(out, 'text', str(out))))
 
     def send(self, args, tool_call_id='call-1'):
-        return chat_delivery.send_message(self.chat, json.dumps(args), 'req-1', tool_call_id)
+        return bubbles.send_message(self.chat, json.dumps(args), 'req-1', tool_call_id)
 
     def test_switch_off_sends_the_message_whole(self):
         self.chat.cfg = replace(self.chat.cfg, tools={'split_bubbles': False})
@@ -43,7 +44,7 @@ class ChatSplitTests(unittest.TestCase):
 
         self.chat.bg.composing_active = lambda: False
         with gate:
-            chat_delivery.flush_autonomy_messages(self.chat)
+            self.chat.outbox.flush()
         self.assertEqual(self.shown, ['Test: first paragraph', 'Test: second paragraph'])
         self.assertEqual(self.send({'text': text})[1], '已存在')
         self.assertEqual(len(self.shown), 2)
@@ -84,10 +85,10 @@ class ChatSplitTests(unittest.TestCase):
         self.chat.model = lambda *a, **k: (reply_text, 10, 2, 0)
         out = self.chat.send('hello')
         self.assertEqual(out, reply_text)
-        self.assertFalse(self.chat.turn.reply_displayed)
         rows = [r['content'] for r in self.chat.store.read(self.chat.path) if r.get('role') == 'assistant']
         self.assertEqual(rows, lines)
         emitted = []
+        chat_delivery.emit_reply_bubbles(self.chat, emitted.append)
         chat_delivery.emit_reply_bubbles(self.chat, emitted.append)
         self.assertEqual([getattr(x, 'text', str(x)) for x in emitted], [f'Test: {line}' for line in lines])
         reopened = Chat(self.chat.cfg, self.chat.store, self.budget, lambda *a, **k: ('ok', 10, 2, 0))
@@ -97,6 +98,34 @@ class ChatSplitTests(unittest.TestCase):
         reopened.model = lambda messages, **_: (seen.extend(messages) or ('next reply', 10, 2, 0))
         self.assertEqual(reopened.send('next message'), 'next reply')
         self.assertTrue(all(any(line in m['content'] for m in seen if m['role'] == 'assistant') for line in lines))
+
+    def test_reply_preserves_intentional_repetition_and_whole_blocks(self):
+        from veil.chat.reply_text import split_bubbles
+
+        code = '~~~\nagain\n\nend\n~~~'
+        quote = '> again\n> end'
+        text = f'again\nagain\n{code}\n{quote}\nagain'
+        self.assertEqual(split_bubbles(text, {}, sent=['again']), ['again', code, quote, 'again'])
+        self.assertEqual(split_bubbles(text, {'split_bubbles': False}, sent=['again']), text.split('\n', 1)[1:])
+
+    def test_interleaved_old_lines_do_not_duplicate_or_split_new_paragraphs(self):
+        from veil.chat.reply_text import split_bubbles
+
+        text = 'first\nnew line\n\nsecond\nlast line'
+        sent = ['first\nsecond']
+        self.assertEqual(split_bubbles(text, {}, sent=sent), ['new line', 'last line'])
+        self.assertEqual(split_bubbles(text, {'split_bubbles': False}, sent=sent), ['new line\n\nlast line'])
+
+    def test_nested_fences_keep_lines_that_match_delivered_text(self):
+        from veil.chat.reply_text import split_bubbles
+
+        for marker in ('~', '`'):
+            code = f'{marker * 4}markdown\n{marker * 3}\nfirst\n{marker * 4}text\nfirst\n{marker * 5}'
+            text = f'Intro\n{code}\nEnd'
+            for split in (False, True):
+                with self.subTest(marker=marker, split=split):
+                    parts = split_bubbles(text, {'split_bubbles': split}, sent=['first'])
+                    self.assertEqual(parts, ['Intro', code, 'End'] if split else [f'Intro\n{code}\nEnd'])
 
     def test_plain_reply_keeps_code_and_quote_blocks_whole(self):
         intro = '看 [文档](https://example.com/v1/chat.json) 和 `foo. bar`，版本号 3.14。'

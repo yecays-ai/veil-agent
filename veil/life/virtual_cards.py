@@ -7,8 +7,18 @@ send one. Only the recipient can receive or decline a pending card.
 import json
 import re
 import unicodedata
-from veil.core.agent_types import character_can_read_chat, semantic_role
+import uuid
+from contextlib import suppress
 from decimal import Decimal, InvalidOperation
+
+from veil import prompts
+from veil.chat import interactions as chat_interactions
+from veil.core.agent_types import (
+    SavedBubble, UserError, character_can_read_chat, identity_fields, now, semantic_role, user_name,
+)
+from veil.core.facts import decode_tool_arguments
+from veil.life import wallet
+from veil.system.ledger_recovery import saving
 
 
 class VirtualCardError(ValueError):
@@ -104,7 +114,7 @@ def normalize_gift(value):
     return content
 
 
-def client_action_id(value):
+def _client_action_id(value):
     if not isinstance(value, str) or not CLIENT_ACTION_RE.fullmatch(value):
         return None
     return value
@@ -206,10 +216,10 @@ def event_payload(card, message_id, action, actor):
     return payload
 
 
-def card_context(events, character_name, user_name='用户'):
-    """Tell Peter which cards he can act on, with the ids card_action requires."""
+def virtual_card_context(chat):
+    user = user_name(chat.cfg)
     lines = []
-    for row in events:
+    for row in chat.history_events:
         if not character_can_read_chat(row):
             continue
         card = row.get('virtual_card')
@@ -217,19 +227,16 @@ def card_context(events, character_name, user_name='用户'):
         if not isinstance(card, dict) or not isinstance(message_id, str) or semantic_role(card.get('recipient')) != 'character':
             continue
         if card.get('type') == 'transfer' and card.get('status') == 'pending':
-            lines.append(f'- message_id={message_id} transfer ¥{card.get("amount")} from {user_name}, '
+            lines.append(f'- message_id={message_id} transfer ¥{card.get("amount")} from {user}, '
                          f'note: {card.get("note") or "none"}. You may card_action receive or decline.')
         elif card.get('type') == 'gift' and card.get('status') == 'pending':
             lines.append(f'- message_id={message_id} gift {card.get("icon") or ""} '
-                         f'{card.get("content") or ""} from {user_name}. You may card_action accept or decline.')
+                         f'{card.get("content") or ""} from {user}. You may card_action accept or decline.')
     if not lines:
         return None
-    return ('VEIL virtual transfers and gifts are in-chat gestures. New transfers update virtual allowance on receipt. They are not real money, purchases, '
-            f'deliveries, or inventory. Cards addressed to you ({character_name}):\n'
-            + '\n'.join(lines)
-            + '\nUse card_action with the exact message_id. Do not only narrate the click. '
-            'To send one of your own, call bubble_up with transfer: {"amount": number, "note": string} '
-            'or gift: {"icon": string, "content": string}. A card is its own bubble.')
+    return prompts.fill(prompts.text('chat.virtual_cards'), {
+        'character_name': chat.cfg.name, 'cards': '\n'.join(lines),
+    })
 
 
 CARD_ACTION = {'type': 'function', 'function': {
@@ -240,3 +247,88 @@ CARD_ACTION = {'type': 'function', 'function': {
         'action': {'type': 'string', 'enum': ['receive', 'decline', 'accept']},
     }, 'required': ['message_id', 'action'], 'additionalProperties': False},
 }}
+
+
+def card_fields(chat, card, message_id):
+    wallet.check_transfer(chat, card)
+    return {'virtual_card': card, 'content': card_text(card, message_id, user_name(chat.cfg), chat.cfg.name)}
+
+
+def create_virtual_card(chat, sender, kind, fields, client_action_id=None):
+    card, cid = build_card(kind, fields, sender), _client_action_id(client_action_id)
+    if cid and (existing := next((r for r in reversed(chat.store.read_incremental(chat.path))
+                                  if r.get('client_action_id') == cid and isinstance(r.get('virtual_card'), dict)), None)):
+        if any(identity_fields(existing['virtual_card']).get(k) != v for k, v in card.items() if k not in ('status', 'wallet_linked')):
+            raise VirtualCardError('这次重试的卡片内容变了，请重新发送。', 'This retry has different card content.')
+        return existing, False
+    mid = uuid.uuid4().hex
+    is_char = semantic_role(sender) == 'character'
+    row = {'role': 'assistant' if is_char else 'user', 'origin': 'reply' if is_char else 'card',
+           'message_id': mid, **card_fields(chat, card, mid)}
+    if cid:
+        row['client_action_id'] = cid
+    with chat.store.mutex:
+        if chat_interactions.relationship_state(chat)['user' if is_char else 'character']['blocked']:
+            row['delivery_rejected'] = 'blocked'
+        chat.store.append(chat.path, row)
+    with suppress(UserError):
+        chat.history, chat.rounds = chat.recent()
+    return row, True
+
+
+def act_on_virtual_card(chat, actor, message_id, action):
+    if not isinstance(message_id, str) or not MESSAGE_ID_RE.fullmatch(message_id):
+        raise VirtualCardError('无效的消息。', 'The message id is invalid.')
+    if not isinstance(action, str):
+        raise VirtualCardError('这个操作无效。', 'This card action is invalid.')
+    with chat.store.mutex:
+        index, row = chat_interactions.message_record(chat, message_id, archive=True)
+        if not isinstance(card := row.get('virtual_card'), dict) or card.get('type') not in ('transfer', 'gift'):
+            raise VirtualCardError('找不到这张虚拟卡片。', 'That virtual card was not found.')
+        if row.get('delivery_rejected'):
+            raise VirtualCardError('该消息被拒收，不能领取卡片。', 'This card was rejected and cannot be received.')
+        if not can_apply(card, actor, action):
+            if semantic_role(card.get('sender')) == semantic_role(actor) and semantic_role(card.get('recipient')) != semantic_role(actor):
+                raise VirtualCardError('这张卡片要等对方处理。', 'This card is addressed to the other person.')
+            raise VirtualCardError('现在不能这样处理这张卡片。', 'This card can no longer be changed that way.')
+        if card.get('wallet_linked'):
+            # The stable receipt ID makes a retry after a failed chat write idempotent.
+            wallet.settle_transfer(chat, identity_fields(card), message_id, action)
+        updated = {**identity_fields(card), 'status': next_status(card, action)}
+        content, is_char = card_text(updated, message_id, user_name(chat.cfg), chat.cfg.name), semantic_role(actor) == 'character'
+        event = {'role': 'assistant' if is_char else 'user', 'message_id': uuid.uuid4().hex, 'time': now(),
+                 'content': event_text(updated, message_id, action, actor, user_name(chat.cfg), chat.cfg.name),
+                 'origin': 'reply' if is_char else 'card', 'virtual_card_event': event_payload(updated, message_id, action, actor)}
+        try:
+            chat.store.update_record(chat.path, index, {'virtual_card': updated, 'content': content}, append=event)
+        except (OSError, UserError) as exc:
+            if card.get('wallet_linked') and action == 'receive':
+                raise UserError('转账已入账，卡片状态未同步。可再次接收原卡片补齐回执，不会重复入账。') from exc
+            raise
+    with suppress(UserError):
+        chat.history, chat.rounds = chat.recent()
+    return updated, event, content
+
+
+def card_action(chat, arguments):
+    try:
+        args = decode_tool_arguments(arguments)
+    except (ValueError, TypeError):
+        args = None
+    if not isinstance(args, dict) or set(args) != {'message_id', 'action'} or not all(isinstance(args.get(k), str) for k in ('message_id', 'action')):
+        return 'card_action needs a message_id and an action. Nothing was changed.', '被拒绝', 'card_action'
+    try:
+        with saving():
+            updated, event, content = act_on_virtual_card(chat, 'assistant', args['message_id'], args['action'])
+    except VirtualCardError as exc:
+        return f'{exc.en} Nothing was changed.', '被拒绝', 'card_action'
+    except UserError as exc:
+        return str(exc), '被拒绝', 'card_action'
+    if callable(cb := getattr(chat, 'virtual_card_changed', None)):
+        cb(args['message_id'], updated, content)
+    output = chat.bg.on_message if chat.turn.autonomy and chat.bg else chat.output
+    (output or chat.output)(SavedBubble(chat.cfg.name, event))
+    return (
+        f'Updated the virtual card {args["message_id"]} with {args["action"]}. '
+        f'Result message_id={event["message_id"]}.'
+    ), '成功', 'card_action'

@@ -18,7 +18,7 @@ from veil.autonomy.glance import GlanceController
 from veil.chat import interactions as chat_interactions, tool_schemas as chat_tools
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN, MediaFiles, media_ids as _media_ids
 from veil.chat.message_media import compact_media
-from veil.chat.delivery import flush_autonomy_messages, latest_read_message_id
+from veil.chat.processing import latest_read_message_id
 from veil.chat.session import is_chat_command, run_chat
 from veil.core.agent_types import RequestNotSent, SavedBubble, UserError, external_chat_source, identity_names, now
 from veil.core.budget import ActivityState
@@ -344,8 +344,9 @@ class Hub:
             self._publish_output(item)
 
     def _flush_autonomy_messages(self):
-        if (chat := self.chat) is not None:
-            flush_autonomy_messages(chat, self.cond, lambda: (
+        chat = self.chat
+        if outbox := getattr(chat, 'outbox', None):
+            outbox.flush(self.cond, lambda: (
                 self.chat is chat and not self.stopping and not self.stopped and not self.is_user_composing()
             ))
 

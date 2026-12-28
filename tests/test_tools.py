@@ -15,7 +15,7 @@ from tests.file_tool_fixture import file_tool_options
 from veil.tools import tool_failures
 from veil.tools.tools_agent import FilesystemTools, checked_path
 from veil.tools.tool_access import LOCAL_TOOL_POLICIES, permitted_tools, tool_policy
-from veil.chat.delivery import join_reply_continuation
+from veil.chat.reply_text import join_reply_continuation
 from veil.core.facts import stable_hash
 from veil.core.veil_agent import (Budget, Chat, RequestFailed, Store, request_byte_size,
                         run_chat)
@@ -492,7 +492,7 @@ max_result_bytes = 200
         self.assertEqual(self.store.read('test/tools.jsonl')[-1]['state'], '成功')
 
     def test_verified_execution_controls_retry_and_regeneration_without_its_old_checkpoint(self):
-        from veil.chat.delivery import prepare_regeneration
+        from veil.chat.processing import prepare_regeneration
         from tests.timeline_support import historical_user_receipt
 
         self.cfg.tools['host_execution'] = True
@@ -833,6 +833,15 @@ max_result_bytes = 200
         model.assert_called_once()
         self.assertTrue(any(getattr(item, 'is_error', False) for item in output))
         self.assertEqual(self.budget.totals()[2], 0)
+
+    def test_truncated_private_note_is_not_a_silent_reply(self):
+        model = Mock(side_effect=[(self.message(content='<heart>private</heart>'), 100, 50, 0, 'length'),
+                                  (self.message(content='still here'), 100, 10, 0)])
+        chat = Chat(self.cfg, self.store, self.budget, model, output=[].append)
+        with self.assertRaisesRegex(RequestFailed, '空内容'):
+            chat.send('first')
+        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
+        self.assertEqual(chat.send('second'), 'still here')
 
     def test_length_finish_with_no_text_is_reported_not_silent(self):
         self.cfg.tools['max_output_tokens'] = 10
@@ -1244,7 +1253,7 @@ max_result_bytes = 200
         reply = chat.send('查来源')
 
         self.assertEqual(reply, 'Found one source.')
-        self.assertTrue(chat.turn.reply_displayed)
+        self.assertFalse(chat.turn.pending_bubbles)
         self.assertEqual(chat.investigation.read()['status'], 'interrupted')
         tools.invoke.assert_not_called()
 
@@ -1496,7 +1505,7 @@ class MultiMessageTests(unittest.TestCase):
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, output=output.append)
         self.assertEqual(chat.send('hello'), 'go to sleep.')
-        self.assertTrue(chat.turn.reply_displayed)
+        self.assertFalse(chat.turn.pending_bubbles)
         self.assertNotIn('Peter: Found it. Go to sleep.', list(map(str, output)))
         self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl')],
                          ['hello', 'found it.', 'go to sleep.'])
@@ -1510,7 +1519,7 @@ class MultiMessageTests(unittest.TestCase):
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, output=output.append)
         self.assertEqual(chat.send('what happened?'), 'it was me, not a bug.')
-        self.assertTrue(chat.turn.reply_displayed)
+        self.assertFalse(chat.turn.pending_bubbles)
         self.assertEqual(model.call_count, 2)
         self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl')],
                          ['what happened?', 'ok. honest answer.', 'it was me, not a bug.'])

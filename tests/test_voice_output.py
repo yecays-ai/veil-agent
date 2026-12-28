@@ -1,4 +1,4 @@
-from veil.chat import delivery as chat_delivery
+from veil.chat import bubbles
 from veil.chat import tool_schemas as chat_tools
 import json
 import tempfile
@@ -136,7 +136,7 @@ class VoiceOutputTests(unittest.TestCase):
                                if s['function']['name'] == 'bubble_up')
         self.assertNotIn('voice', disabled_schema['function']['parameters']['properties'])
         self.assertNotIn('voice', disabled_schema['function']['description'].lower())
-        self.assertEqual(chat_delivery.send_message(disabled, '{"text":"hello"}', 'text-request', 'text-call')[0], 'Sent.')
+        self.assertEqual(bubbles.send_message(disabled, '{"text":"hello"}', 'text-request', 'text-call')[0], 'Sent.')
         self.assertIn('You have no voice.', self_facts(self.cfg, self.budget)[0])
 
         voice = Mock()
@@ -175,7 +175,7 @@ class VoiceOutputTests(unittest.TestCase):
         voice.synthesize.return_value = media
         output = []
         chat = Chat(self.cfg, self.store, self.budget, Mock(), output=output.append, voice=voice)
-        result = chat_delivery.send_message(chat, '{"text":"hello","voice":true}', 'request-1', 'call-1')
+        result = bubbles.send_message(chat, '{"text":"hello","voice":true}', 'request-1', 'call-1')
         self.assertEqual(result[0], 'Sent as a voice message.')
         saved = self.store.read('peter/chat.jsonl')[-1]
         self.assertEqual((saved['content'], saved['media']['path']), ('hello', media['path']))

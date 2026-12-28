@@ -89,7 +89,7 @@ class QQReplyRoutingTest(QQFixture):
         self.script = lambda *_: _tool_message(('silent', 'stay_silent', {}))
         self.endpoint.emit(1200, 132, 'Unrelated QQ note.')
         eventually(lambda: any(u.get('source') == 'qq' for u in self.store.read(self.chat.path)))
-        eventually(lambda: self.chat.turn.silent_chosen and not self.hub.busy)
+        eventually(lambda: self.chat.turn.ending == 'silent' and not self.hub.busy)
         self.script = lambda *_: SimpleNamespace(content='Local reply.', tool_calls=[])
         request_reply(self.chat, {}, self.hub.output)
         self.assertFalse(self.sent())

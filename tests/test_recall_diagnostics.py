@@ -9,7 +9,7 @@ from test_recall_rotation import RecallMemoryFixture, seed_brain_rows
 from tests.chat_fixture import _text_message, _tool_message
 from veil.brain.brain_p4_api import library
 from veil.brain.memory_agent import Memory
-from veil.chat.delivery import BackgroundContext
+from veil.chat.turn import BackgroundContext
 from veil.core.veil_agent import ActivityState, Budget, Chat, RequestFailed, Store
 from veil.server.web_agent import Hub
 

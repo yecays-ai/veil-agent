@@ -1,6 +1,7 @@
 from tests.chat_fixture import write_character
-from veil.chat.delivery import BackgroundContext
-from veil.chat import delivery as chat_delivery
+from veil.chat import bubbles
+from veil.life import virtual_cards
+from veil.chat.turn import BackgroundContext
 from veil.chat import tool_schemas as chat_tools
 from veil.chat import interactions as chat_interactions
 import json
@@ -72,18 +73,18 @@ class VirtualCardChatTests(unittest.TestCase):
 
     def test_blocked_card_cannot_enter_character_prompt_or_be_received(self):
         chat_interactions.relationship_action(self.chat, 'character', {'action': 'block', 'blocked': True})
-        row, created = chat_delivery.create_virtual_card(self.chat, 'user', 'gift', {'content': 'hidden gift'})
+        row, created = virtual_cards.create_virtual_card(self.chat, 'user', 'gift', {'content': 'hidden gift'})
         self.assertTrue(created)
         self.assertEqual(row['delivery_rejected'], 'blocked')
         self.assertIn('hidden gift', str(self.rows()))
-        self.assertIsNone(chat_delivery.virtual_card_context(self.chat))
+        self.assertIsNone(virtual_cards.virtual_card_context(self.chat))
         chat_interactions.relationship_action(self.chat, 'character', {'action': 'block', 'blocked': False})
-        self.assertIsNone(chat_delivery.virtual_card_context(self.chat))
+        self.assertIsNone(virtual_cards.virtual_card_context(self.chat))
         with self.assertRaises(VirtualCardError):
-            chat_delivery.act_on_virtual_card(self.chat, 'character', row['message_id'], 'accept')
+            virtual_cards.act_on_virtual_card(self.chat, 'character', row['message_id'], 'accept')
 
     def test_user_and_peter_can_send_and_only_the_recipient_can_act(self):
-        row, created = chat_delivery.create_virtual_card(self.chat,
+        row, created = virtual_cards.create_virtual_card(self.chat,
             'user', 'transfer', {'amount': '12.5', 'note': 'tea'}, client_action_id='clientid1')
         self.assertTrue(created)
         card = row['virtual_card']
@@ -95,34 +96,34 @@ class VirtualCardChatTests(unittest.TestCase):
         self.assertIn('Lan', row['content'])
         self.assertIn('Test', row['content'])
         with self.assertRaises(VirtualCardError):
-            chat_delivery.create_virtual_card(self.chat,
+            virtual_cards.create_virtual_card(self.chat,
                 'user', 'transfer', {'amount': '99', 'note': 'other'}, client_action_id='clientid1')
-        again, created_again = chat_delivery.create_virtual_card(self.chat,
+        again, created_again = virtual_cards.create_virtual_card(self.chat,
             'user', 'transfer', {'amount': '12.50', 'note': 'tea'}, client_action_id='clientid1')
         self.assertFalse(created_again)
         self.assertEqual(again['message_id'], row['message_id'])
         self.assertEqual(len(self.rows()), 1)
 
-        context = chat_delivery.virtual_card_context(self.chat)
+        context = virtual_cards.virtual_card_context(self.chat)
         self.assertIn(row['message_id'], context)
         self.assertIn('receive', context)
 
         with self.assertRaises(VirtualCardError):
-            chat_delivery.act_on_virtual_card(self.chat, 'user', row['message_id'], 'receive')
+            virtual_cards.act_on_virtual_card(self.chat, 'user', row['message_id'], 'receive')
         with self.assertRaises(VirtualCardError):
-            chat_delivery.act_on_virtual_card(self.chat, 'assistant', row['message_id'], 'return')
+            virtual_cards.act_on_virtual_card(self.chat, 'assistant', row['message_id'], 'return')
         self.assertEqual(self.rows()[0]['virtual_card']['status'], 'pending')
 
         with patch('veil.system.ledger_recovery.os.replace', side_effect=OSError('commit interrupted')):
             with self.assertRaisesRegex(UserError, '已入账'):
-                chat_delivery.act_on_virtual_card(self.chat, 'assistant', row['message_id'], 'receive')
+                virtual_cards.act_on_virtual_card(self.chat, 'assistant', row['message_id'], 'receive')
         self.assertEqual(len(self.rows()), 1)
         self.assertEqual(self.rows()[0]['virtual_card']['status'], 'pending')
         self.assertEqual(wallet.snapshot(self.chat)['pocket_cents'], 1250)
         with self.assertRaisesRegex(UserError, 'already recorded'):
-            chat_delivery.act_on_virtual_card(self.chat, 'assistant', row['message_id'], 'decline')
+            virtual_cards.act_on_virtual_card(self.chat, 'assistant', row['message_id'], 'decline')
 
-        updated, event, content = chat_delivery.act_on_virtual_card(self.chat, 'assistant', row['message_id'], 'receive')
+        updated, event, content = virtual_cards.act_on_virtual_card(self.chat, 'assistant', row['message_id'], 'receive')
         self.assertEqual(updated['status'], 'received')
         self.assertIn('已接收', content)
         self.assertEqual(wallet.snapshot(self.chat)['pocket_cents'], 1250)
@@ -130,55 +131,55 @@ class VirtualCardChatTests(unittest.TestCase):
         self.assertEqual(event['virtual_card_event']['action'], 'receive')
         self.assertEqual(event['virtual_card_event']['actor'], 'character')
         self.assertIn('[VEIL转账结果', event['content'])
-        self.assertIsNone(chat_delivery.virtual_card_context(self.chat))
+        self.assertIsNone(virtual_cards.virtual_card_context(self.chat))
 
         with self.assertRaises(VirtualCardError):
-            chat_delivery.act_on_virtual_card(self.chat, 'user', row['message_id'], 'return')
+            virtual_cards.act_on_virtual_card(self.chat, 'user', row['message_id'], 'return')
         with self.assertRaises(VirtualCardError):
-            chat_delivery.act_on_virtual_card(self.chat, 'assistant', row['message_id'], 'return')
-        self.assertIsNone(chat_delivery.virtual_card_context(self.chat))
+            virtual_cards.act_on_virtual_card(self.chat, 'assistant', row['message_id'], 'return')
+        self.assertIsNone(virtual_cards.virtual_card_context(self.chat))
 
-        result, state, _ = chat_delivery.card_action(self.chat, json.dumps({'message_id': row['message_id'], 'action': 'receive'}))
+        result, state, _ = virtual_cards.card_action(self.chat, json.dumps({'message_id': row['message_id'], 'action': 'receive'}))
         self.assertEqual(state, '被拒绝')
         self.assertIn('Nothing was changed', result)
 
     def test_transfers_settle_only_on_receipt_in_both_directions(self):
-        result, status, _ = chat_delivery.send_message(self.chat, {'transfer': {'amount': 3}}, 'no-funds')
+        result, status, _ = bubbles.send_message(self.chat, {'transfer': {'amount': 3}}, 'no-funds')
         self.assertEqual(status, '被拒绝')
         self.assertIn('余额不足', result)
         self.assertFalse(self.rows())
         wallet.update(self.chat, {'action':'reward','amount_cents':300}, actor='user')
-        result, status, _ = chat_delivery.send_message(self.chat, {'transfer': {'amount': 1.005}}, 'sub-cent')
+        result, status, _ = bubbles.send_message(self.chat, {'transfer': {'amount': 1.005}}, 'sub-cent')
         self.assertEqual(status, '被拒绝')
         self.assertIn('two decimal places', result)
         self.assertFalse(self.rows())
         for amount, action, balance in ((3, 'decline', 300), (2.7, 'receive', 30)):
-            card, _ = chat_delivery.create_virtual_card(self.chat, 'character', 'transfer', {'amount': amount})
+            card, _ = virtual_cards.create_virtual_card(self.chat, 'character', 'transfer', {'amount': amount})
             self.assertEqual(wallet.snapshot(self.chat)['pocket_cents'], 300)
-            chat_delivery.act_on_virtual_card(self.chat, 'user', card['message_id'], action)
+            virtual_cards.act_on_virtual_card(self.chat, 'user', card['message_id'], action)
             self.assertEqual(wallet.snapshot(self.chat)['pocket_cents'], balance)
-        card, _ = chat_delivery.create_virtual_card(self.chat, 'character', 'transfer', {'amount': .3})
+        card, _ = virtual_cards.create_virtual_card(self.chat, 'character', 'transfer', {'amount': .3})
         wallet.update(self.chat, {'action':'expense','amount_cents':20}, actor='character')
         with self.assertRaisesRegex(UserError, '余额不足'):
-            chat_delivery.act_on_virtual_card(self.chat, 'user', card['message_id'], 'receive')
+            virtual_cards.act_on_virtual_card(self.chat, 'user', card['message_id'], 'receive')
         self.assertEqual(wallet.snapshot(self.chat)['pocket_cents'], 10)
         self.assertEqual(len(wallet.snapshot(self.chat)['transactions']), 3)
         self.assertTrue(any('余额不足' in i['text'] for i in chat_interactions.recent_interaction_activity(self.chat,include_character=True)))
 
     def test_peter_sends_a_card_and_lan_is_the_only_one_who_can_answer(self):
-        rejected, state, _ = chat_delivery.send_message(self.chat, json.dumps({
+        rejected, state, _ = bubbles.send_message(self.chat, json.dumps({
             'transfer': {'amount': 3, 'note': 'no'}, 'gift': {'content': 'no'},
         }), 'request-both')
         self.assertEqual(state, '被拒绝')
         self.assertEqual(self.rows(), [])
 
-        rejected, state, _ = chat_delivery.send_message(self.chat, json.dumps({
+        rejected, state, _ = bubbles.send_message(self.chat, json.dumps({
             'gift': {'icon': '🌷', 'content': '一枝'}, 'sticker': 'pack/name',
         }), 'request-sticker')
         self.assertEqual(state, '被拒绝')
         self.assertEqual(self.rows(), [])
 
-        result, state, _ = chat_delivery.send_message(self.chat, json.dumps({
+        result, state, _ = bubbles.send_message(self.chat, json.dumps({
             'gift': {'icon': '🌷', 'content': '一枝'}, 'text': '给你', 'done': True,
         }), 'request-gift')
         self.assertEqual(state, '成功')
@@ -191,11 +192,11 @@ class VirtualCardChatTests(unittest.TestCase):
         self.assertEqual(words['content'], '给你')
         self.assertTrue(self.chat.turn.turn_done)
         self.assertEqual(self.outputs[0].row['virtual_card']['type'], 'gift')
-        self.assertIsNone(chat_delivery.virtual_card_context(self.chat))
+        self.assertIsNone(virtual_cards.virtual_card_context(self.chat))
 
         with self.assertRaises(VirtualCardError):
-            chat_delivery.act_on_virtual_card(self.chat, 'assistant', gift['message_id'], 'accept')
-        updated, event, _ = chat_delivery.act_on_virtual_card(self.chat, 'user', gift['message_id'], 'accept')
+            virtual_cards.act_on_virtual_card(self.chat, 'assistant', gift['message_id'], 'accept')
+        updated, event, _ = virtual_cards.act_on_virtual_card(self.chat, 'user', gift['message_id'], 'accept')
         self.assertEqual(updated['status'], 'accepted')
         self.assertEqual(event['role'], 'user')
         self.assertIn('已收下', self.rows()[0]['content'])
@@ -211,10 +212,10 @@ class VirtualCardChatTests(unittest.TestCase):
         self.chat.bg = BackgroundContext(run_id='wake-cards', composing_active=lambda: True)
 
         def send(payload, call_id):
-            return chat_delivery.send_message(self.chat, json.dumps(payload), 'wake', call_id)[1]
+            return bubbles.send_message(self.chat, json.dumps(payload), 'wake', call_id)[1]
 
         self.assertEqual(send({'text': 'first'}, 'first'), '已暂缓')
-        receipt, state, _ = chat_delivery.send_message(self.chat,
+        receipt, state, _ = bubbles.send_message(self.chat,
             json.dumps({'gift': {'content': 'second'}, 'text': 'third'}), 'wake', 'second')
         self.assertEqual(state, '已暂缓')
         self.assertIn('not saved or delivered yet', receipt)
@@ -222,8 +223,8 @@ class VirtualCardChatTests(unittest.TestCase):
         self.assertEqual(send({'gift': {'content': 'fourth'}}, 'fourth'), '已暂缓')
         self.assertEqual(self.rows(), [])
         self.assertEqual(self.outputs, [])
-        chat_delivery.flush_autonomy_messages(self.chat)
-        chat_delivery.flush_autonomy_messages(self.chat)
+        self.chat.outbox.flush()
+        self.chat.outbox.flush()
         rows = self.rows()
         self.assertEqual([r['virtual_card']['content'] if 'virtual_card' in r else r['content']
                           for r in rows], ['first', 'second', 'third', 'fourth'])
@@ -233,7 +234,7 @@ class VirtualCardChatTests(unittest.TestCase):
 
     def test_card_only_send_can_end_the_turn_and_a_declined_gift_is_final(self):
         wallet.update(self.chat, {'action':'reward','amount_cents':100}, actor='user')
-        result, state, _ = chat_delivery.send_message(self.chat, json.dumps({
+        result, state, _ = bubbles.send_message(self.chat, json.dumps({
             'transfer': {'amount': 1, 'note': ''}, 'done': True,
         }), 'request-card-only')
         self.assertEqual(state, '成功')
@@ -243,18 +244,18 @@ class VirtualCardChatTests(unittest.TestCase):
         self.assertEqual(row['virtual_card']['note'], '')
         self.assertEqual(len(self.rows()), 1)
 
-        fresh, _ = chat_delivery.create_virtual_card(self.chat, 'user', 'gift', {'content': '先撤回'})
+        fresh, _ = virtual_cards.create_virtual_card(self.chat, 'user', 'gift', {'content': '先撤回'})
         chat_interactions.recall_message(self.chat, fresh['message_id'])
         stored = next(item for item in self.rows() if item['message_id'] == fresh['message_id'])
         self.assertIsNone(stored['virtual_card'])
         self.assertEqual(stored['content'], '[Message recalled]')
 
-        gift, _ = chat_delivery.create_virtual_card(self.chat, 'user', 'gift', {'content': '星星'})
-        declined, event, _ = chat_delivery.act_on_virtual_card(self.chat, 'assistant', gift['message_id'], 'decline')
+        gift, _ = virtual_cards.create_virtual_card(self.chat, 'user', 'gift', {'content': '星星'})
+        declined, event, _ = virtual_cards.act_on_virtual_card(self.chat, 'assistant', gift['message_id'], 'decline')
         self.assertEqual(declined['status'], 'declined')
         self.assertEqual(event['virtual_card_event']['type'], 'gift')
         with self.assertRaises(VirtualCardError):
-            chat_delivery.act_on_virtual_card(self.chat, 'assistant', gift['message_id'], 'accept')
+            virtual_cards.act_on_virtual_card(self.chat, 'assistant', gift['message_id'], 'accept')
 
 
 if __name__ == '__main__':

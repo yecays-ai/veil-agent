@@ -94,8 +94,17 @@ def receipt_digest(row, media_info=None):
     return submission_digest(row.get('content') or '', media_ids(row.get('media')), row.get('reply_to'))
 
 
-def chat_rows(chat):
-    return [{**row, 'message_id': message_id_for(row)} for row in chat.store.read_incremental(chat.path)]
+def chat_event(row):
+    # Old printer receipts live in chat.jsonl. Derive the ID before changing their display role.
+    event = {**row, 'message_id': message_id_for(row)}
+    if row.get('print_receipt'):
+        event.update(role='system', origin='tool_receipt')
+    return event
+
+
+def chat_rows(chat, *, start=0):
+    rows = chat.store.read_incremental(chat.path)
+    return [chat_event(row) for row in (rows[start:] if start else rows)]
 
 
 def quote_sources(chat, rows):
@@ -107,7 +116,7 @@ def quote_sources(chat, rows):
             if row.get('role') not in ('user', 'assistant') or not is_shared_chat_message(row):
                 continue
             mid = message_id_for(row)
-            if mid not in refs:
+            if mid not in refs or is_replaced_reply(chat, row):
                 continue
             content = row.get('content', '')
             if card := whisper_payload(content):
@@ -123,7 +132,7 @@ def quote_sources(chat, rows):
 def find_chat_row(chat, message_id):
     if not (message_id := _clean_message_id(message_id)):
         return None
-    return next(({**row, 'message_id': message_id} for row in reversed(chat.store.read_incremental(chat.path))
+    return next((chat_event(row) for row in reversed(chat.store.read_incremental(chat.path))
                  if not row.get('deleted') and message_id_for(row) == message_id), None)
 
 
@@ -642,11 +651,16 @@ def execute_message_interact(chat, raw_arguments):
 
 
 def replaceable_reply(row):
-    return row.get('role') == 'assistant' and not any(row.get(k) for k in ('print_receipt', 'virtual_card', 'virtual_card_event', 'recalled', 'delivery_rejected'))
+    return (row.get('role') == 'assistant' and is_shared_chat_message(row)
+            and not any(row.get(k) for k in ('print_receipt', 'virtual_card', 'virtual_card_event')))
 
 
 def is_replaced_reply(chat, row):
     return bool(chat.turn.regeneration_parent_message_id and row.get('message_id') in chat.turn.regeneration_replaced_ids)
+
+
+def current_assistant_reply(chat, row):
+    return row.get('role') == 'assistant' and not row.get('recalled') and not is_replaced_reply(chat, row)
 
 
 def is_private_note_reply(chat, row):
@@ -667,21 +681,23 @@ def private_note_sources(chat, replies=None):
 
 
 def attach_private_note(chat, request_id, message_ids, note):
+    if chat.turn.autonomy and chat.outbox.attach_note(request_id, note):
+        return True
     target = None
     with chat.store.mutex:
         rows = chat.store.read_incremental(chat.path)
         for idx in range(len(rows) - 1, -1, -1):
-            if rows[idx].get('request_id') == request_id and is_private_note_reply(chat, rows[idx]):
+            row = rows[idx]
+            same_request = row.get('request_id') == request_id
+            if same_request and is_private_note_reply(chat, row):
+                if message_ids and row.get('input_message_ids') and message_ids[-1] not in row['input_message_ids']:
+                    continue
                 chat.store.update_record(chat.path, idx, {'heart_followup': note})
-                target = rows[idx]
+                target = row
                 break
-        if target is None and chat.turn.silent_chosen:
-            for idx in range(len(rows) - 1, -1, -1):
-                r = rows[idx]
-                if (
-                    r.get('role') == 'user' and not r.get('recalled')
-                    and (r.get('request_id') == request_id or (message_ids and r.get('message_id') == message_ids[-1]))
-                ):
+            if row.get('role') == 'user' and is_shared_chat_message(row):
+                current = row.get('message_id') == message_ids[-1] if message_ids else same_request
+                if current and (chat.turn.ending == 'silent' or chat.turn.answered):
                     chat.store.update_record(chat.path, idx, {'heart_followup': {**note, 'request_id': request_id}})
                     return True
     if target is not None and callable(cb := getattr(chat, 'interaction_updated', None)):
@@ -693,7 +709,7 @@ def attach_private_note(chat, request_id, message_ids, note):
 def message_record(chat, message_id, *, archive=False):
     if not archive and message_id not in {r.get('message_id') for r in chat.history_events}:
         raise MessageNotFound('这条消息不在当前对话中，请重新打开菜单后再试。')
-    if match := next(((i, {**row, 'message_id': message_id}) for i, row in enumerate(chat.store.read_incremental(chat.path))
+    if match := next(((i, chat_event(row)) for i, row in enumerate(chat.store.read_incremental(chat.path))
                       if not row.get('deleted') and message_id_for(row) == message_id), None):
         return match
     raise MessageNotFound('找不到这条消息，请重新打开菜单后再试。')
@@ -709,7 +725,7 @@ def _change_messages(chat, selected, save):
         with chat.store.mutex:
             current = chat.store.read_incremental(chat.path)
             for i, row in selected:
-                if i >= len(current) or {**current[i], 'message_id': message_id_for(current[i])} != row:
+                if i >= len(current) or chat_event(current[i]) != row:
                     raise RecallRejected('这条消息已变化，请刷新后重试。')
             retire_submissions(chat, rows)
             save()
@@ -869,7 +885,7 @@ def favorite_message(chat, message_id, favorite):
 
 
 def answers(reply, row):
-    if reply.get('role') != 'assistant':
+    if reply.get('role') != 'assistant' or reply.get('print_receipt'):
         return False
     if ids := reply.get('input_message_ids'):
         return row['message_id'] in ids
@@ -930,10 +946,15 @@ def finish_message_recall(chat, message_id, role, *, qq_message_id=None):
     return original[1]
 
 
+def publish_own_recall(chat, row):
+    if callable(cb := getattr(chat, 'message_recalled', None)):
+        cb(row)
+
+
 def recall_context(chat):
     now_ts = datetime.now(timezone.utc).timestamp()
     cands = [r for r in reversed(chat.model_history_events)
-             if r.get('role') == 'assistant' and not r.get('recalled') and not is_replaced_reply(chat, r)
+             if current_assistant_reply(chat, r)
              and (dt := _parse_iso(r.get('time'))) is not None and 0 <= now_ts - dt.timestamp() <= 120]
     if not cands:
         return None
@@ -1007,6 +1028,6 @@ def record_read_receipts(chat, message_ids):
     # A tool bubble can already be on screen before the turn refreshes in-memory history.
     visible = {message_id_for(r) for r in chat.store.read_incremental(chat.path)[chat.session_start:]
                if r.get('role') == 'assistant' and r.get('origin', 'reply') == 'reply'
-               and not r.get('recalled') and not r.get('delivery_rejected')}
+               and not r.get('print_receipt') and is_shared_chat_message(r)}
     if new := (set(message_ids) & visible) - read_receipts(chat).keys():
         chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'viewed_message_ids': sorted(new)})

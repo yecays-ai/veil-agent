@@ -1148,7 +1148,7 @@ class BackgroundFlowTests(Fixture):
         self.assertFalse(feature.pending())
 
     def test_regeneration_hides_the_old_draft_and_retires_it_only_on_success(self):
-        from veil.chat.delivery import prepare_regeneration
+        from veil.chat.processing import prepare_regeneration
 
         feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
         for i, (role, text) in enumerate([('user', 'Friday?'), ('assistant', 'OldPort at noon.')]):
