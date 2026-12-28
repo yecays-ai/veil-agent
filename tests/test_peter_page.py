@@ -115,10 +115,10 @@ class PeterPageTests(unittest.TestCase):
 
         base = self.hub.chat
         cfg = replace(base.cfg, tools={'enabled': True, 'max_steps': 6})
-        cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 32000}}})
+        cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 32000, 'requires_user_wake': True}}})
         base.life_records.set_auto_record_enabled(False)
         text = 'Think independently. Choose your own tools.'
-        self.assertEqual(persona_versions.peter_page(base)['response_directive']['text'], '')
+        self.assertEqual(persona_versions.save_peter_page(base, {'action': 'load_response_directive'}), {'text': '', 'max_chars': 500})
         persona_versions.save_peter_page(base, {'action': 'save_response_directive', 'text': text})
         other = SimpleNamespace(store=base.store, cfg=SimpleNamespace(id='another'))
         self.assertEqual(persona_versions.read_response_directive(other), '')
@@ -160,6 +160,7 @@ class PeterPageTests(unittest.TestCase):
         for payload, _ in captured:
             self.assertEqual(sum(updated in str(row.get('content', '')) for row in payload), 1)
             self.assertNotIn(text, str(payload))
+            self.assertEqual(sum(row['role'] == 'user' and 'VEIL runtime wake' in str(row['content']) for row in payload), 1)
         self.assertNotIn(updated, str(chat.store.read(chat.path)))
         responses, captured = _model_script(_text_message('A separate observation.'))
         chat.model = responses

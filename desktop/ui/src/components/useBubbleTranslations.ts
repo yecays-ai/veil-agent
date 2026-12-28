@@ -27,19 +27,17 @@ export function useBubbleTranslations(
 
   useEffect(() => {
     if (!enabled) return;
-    const results = cache;
-    const previousSize = results.size;
-    for (const [text, result] of results) {
-      if (result.failed) results.delete(text);
+    const previousSize = cache.size;
+    for (const [text, result] of cache) {
+      if (result.failed) cache.delete(text);
     }
-    if (results.size !== previousSize) refresh((n) => n + 1);
+    if (cache.size !== previousSize) refresh((n) => n + 1);
   }, [enabled, cache]);
 
   useEffect(() => {
     const el = root.current;
     if (!enabled || !el) return;
     // Requests can outlive a render. Keep one concurrency limit across message updates.
-    const queue = pending;
     let active = true;
 
     async function translate(text: string) {
@@ -60,9 +58,9 @@ export function useBubbleTranslations(
     }
 
     function drain() {
-      for (const text of queue) {
+      for (const text of pending) {
         if (inFlight.size >= 3) break;
-        queue.delete(text);
+        pending.delete(text);
         void translate(text);
       }
     }
@@ -78,7 +76,7 @@ export function useBubbleTranslations(
           cache.set(text, { text: "这条太长，未翻译（最多 3000 字）。" });
           refresh((n) => n + 1);
         } else {
-          queue.add(text);
+          pending.add(text);
         }
       }
       drain();
@@ -87,7 +85,7 @@ export function useBubbleTranslations(
     return () => {
       active = false;
       visible.disconnect();
-      queue.clear();
+      pending.clear();
     };
   }, [enabled, messages, root, cache, inFlight, pending, revision]);
 

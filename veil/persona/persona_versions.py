@@ -234,7 +234,6 @@ def peter_page(chat):
                        'mtime': background_path.stat().st_mtime if background_path and background_path.exists() else 0,
                        'path': str(background_path) if background_path else '',
                        'versions': _page_versions(background_path) if background_path else []},
-        'response_directive': {'text': read_response_directive(chat), 'max_chars': RESPONSE_DIRECTIVE_MAX_CHARS},
         'user_persona': user,
         'learned': learned,
         'identity_reference': read_identity_reference(chat.store.root, chat.cfg.id, with_data_uri=True),
@@ -255,6 +254,8 @@ def save_peter_page(chat, body):
         write_page_file(path, text)
         chat.reload_persona()
         return peter_page(chat)
+    if action == 'load_response_directive':
+        return {'text': read_response_directive(chat), 'max_chars': RESPONSE_DIRECTIVE_MAX_CHARS}
     if action == 'save_response_directive':
         text = body.get('text')
         if set(body) != {'action', 'text'} or not isinstance(text, str) or len(text.strip()) > RESPONSE_DIRECTIVE_MAX_CHARS:
@@ -262,7 +263,7 @@ def save_peter_page(chat, body):
         path = response_directive_path(chat)
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_bytes(path, text.strip().encode('utf-8'), mode=None, sync_parent=False)
-        return peter_page(chat)
+        return {'text': text.strip(), 'max_chars': RESPONSE_DIRECTIVE_MAX_CHARS}
     if action == 'save_background':
         text = body.get('text')
         if not isinstance(text, str):

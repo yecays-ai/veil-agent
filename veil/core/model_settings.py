@@ -20,7 +20,8 @@ from veil.core.runtime_env import env_file, exclusive_file_lock
 from veil.paths import atomic_write_bytes, snapshot_base64, sync_directory
 
 BUILTIN_PREFIX = 'builtin:'
-ROLES = ('peter', 'autonomy', 'background', 'glance', 'delegate', 'image_gen', 'translation')
+OPTIONAL_ROLES = ('delegate', 'image_gen', 'translation')
+ROLES = ('peter', 'autonomy', 'background', 'glance', *OPTIONAL_ROLES)
 GLANCE_DEFAULT_MODEL = 'grok-4.6'
 PROTOCOLS = ('openai', 'gemini_native')
 INPUT_MODALITIES = ('text', 'image', 'audio', 'pdf', 'video')
@@ -352,7 +353,7 @@ class ModelSettings:
             raise SettingsError(f'模型配置 models.json 的接口或模型无效：{exc}；原文件已保留。') from None
         data = {'endpoints': endpoints, 'models': models, 'use': {}}
         for role, val in (raw.get('use') or {}).items():
-            if role not in ROLES or (role == 'autonomy' and val == FOLLOW_CHAT) or (role in ('delegate', 'image_gen', 'translation') and val in (None, '')):
+            if role not in ROLES or (role == 'autonomy' and val == FOLLOW_CHAT) or (role in OPTIONAL_ROLES and val in (None, '')):
                 continue
             if not self._choice_ok(data, role, val):
                 raise SettingsError(f'模型配置 models.json 中 {role} 选中的模型不存在或无效；原文件已保留。')
@@ -624,7 +625,7 @@ class ModelSettings:
     def _selected(self, data, role):
         if role in data['use']:
             return data['use'][role]
-        if role in ('delegate', 'image_gen', 'translation'):
+        if role in OPTIONAL_ROLES:
             return None
         if role == 'glance':
             for m in data['models']:
@@ -803,7 +804,7 @@ class ModelSettings:
             use = payload.get('use') if isinstance(payload.get('use'), dict) else self.data['use']
             for role in ROLES:
                 mid = use.get(role, self.data['use'].get(role))
-                if not ((role == 'autonomy' and mid == FOLLOW_CHAT) or (role in ('delegate', 'image_gen', 'translation') and mid in (None, ''))) and self._choice_ok(data, role, mid):
+                if not (role == 'autonomy' and mid == FOLLOW_CHAT) and self._choice_ok(data, role, mid):
                     data['use'][role] = mid
             for role in ROLES:
                 old = self._effective_id(self.data, role)
@@ -851,7 +852,7 @@ class ModelSettings:
                 raise SettingsError('模型设置保存未完成；请重启恢复后再切换。')
             self._check_source()
             use = dict(self.data['use'])
-            clear = (role in ('delegate', 'image_gen', 'translation') and model_id in (None, '')) or (role == 'autonomy' and model_id == FOLLOW_CHAT)
+            clear = (role in OPTIONAL_ROLES and model_id in (None, '')) or (role == 'autonomy' and model_id == FOLLOW_CHAT)
             if clear:
                 use.pop(role, None)
             elif not self._choice_ok(self.data, role, model_id):

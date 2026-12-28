@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 
 import anyio
 
-from veil.core.model_settings import ROLES, basic_request_update
+from veil.core.model_settings import OPTIONAL_ROLES, ROLES, basic_request_update
 from veil.chat.attachment_utils import MAX_PHOTO_BYTES, MAX_VIDEO_UPLOAD_BYTES
 from veil.server.http_transport import (
     MEMORY_EDIT_BODY_LIMIT, PETER_PAGE_BODY_LIMIT, HTTPTransport, Listener, http_response, query_dict,
@@ -58,7 +58,7 @@ POST = PAGE_WRITES | {
     '/api/stickers/upload', '/api/voice', '/api/voice/retry', '/api/voice-style',
 }
 PROFILE_ACTIONS = {
-    'load', 'save_persona', 'save_response_directive', 'save_background', 'save_user_persona', 'save_learned', 'save_ongoing',
+    'load', 'save_persona', 'load_response_directive', 'save_response_directive', 'save_background', 'save_user_persona', 'save_learned', 'save_ongoing',
     'save_relationship', 'lock_relationship', 'restore_relationship',
     'reverify_relationship', 'restore', 'save_identity_reference',
 }
@@ -282,7 +282,7 @@ class MobileGateway(MobileAssets, HTTPTransport):
             basic_request_update(payload)
         elif path == '/api/models/use':
             role, mid = payload.get('role'), payload.get('model')
-            allow_empty = role in ('delegate', 'image_gen', 'translation') and mid == ''
+            allow_empty = role in OPTIONAL_ROLES and mid == ''
             if (set(payload) != {'role', 'model'} or role not in ROLES
                     or not isinstance(mid, str) or (not allow_empty and not mid.strip())):
                 raise ValueError('invalid model selection')

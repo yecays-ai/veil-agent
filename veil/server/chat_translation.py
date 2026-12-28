@@ -56,13 +56,14 @@ def translate_bubble(text, chat, revision=None):
     if len(text) > MAX_BUBBLE_CHARS:
         return 413, {'code': 'translation_too_long'}
     models = chat.cfg.models if chat else None
+    unconfigured = 503, {'code': 'translation_not_configured', 'error': '请先在模型设置 → 场景分配中选择翻译模型。'}
     if models is None:
-        return 503, {'code': 'translation_not_configured', 'error': '请先在模型设置 → 场景分配中选择翻译模型。'}
+        return unconfigured
     with models.lock:
         if revision is not None and revision != models.configuration_revision():
             return 409, {'code': 'translation_model_changed', 'error': '模型设置已更新，请稍后重试翻译。'}
         if not models.selected('translation'):
-            return 503, {'code': 'translation_not_configured', 'error': '请先在模型设置 → 场景分配中选择翻译模型。'}
+            return unconfigured
         try:
             cfg = request_config(chat.cfg, 'translation', 2500, ceiling=True, chat_limit=False)
             credential = None
@@ -84,26 +85,23 @@ def translate_bubble(text, chat, revision=None):
             return 200, {'translation': _CACHE[key]}
         pending = _ACTIVE.get(key)
         if pending is None:
-            future = _ACTIVE[key] = Future()
+            _ACTIVE[key] = Future()
     if pending is not None:
         try:
             return pending.result(timeout=_REQUEST_TIMEOUT + 5)
         except TimeoutError:
             return 429, {'code': 'translation_busy'}
+    result = 502, {'code': 'translation_unavailable'}
     try:
         result = _translate_response(text, chat, cfg)
+        return result
+    finally:
         with _LOCK:
             if result[0] == 200:
                 _CACHE[key] = result[1]['translation']
                 if len(_CACHE) > 256:
                     _CACHE.popitem(last=False)
-        future.set_result(result)
-        return result
-    finally:
-        with _LOCK:
-            _ACTIVE.pop(key)
-            if not future.done():
-                future.set_result((502, {'code': 'translation_unavailable'}))
+            _ACTIVE.pop(key).set_result(result)
 
 
 def _translate_response(text, chat, cfg):

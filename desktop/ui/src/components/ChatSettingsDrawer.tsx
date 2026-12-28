@@ -8,7 +8,7 @@ import { DrawerShell } from "./OverlayShells";
 import { AppearanceControls } from "./AppearanceControls";
 import { errorMessage, HairlineSwitch, useAsyncTask, VEIL_PANEL_STYLE } from "./uiPrimitives";
 
-type DirectivePage = { response_directive: { text: string; max_chars: number } };
+type Directive = { text: string; max_chars: number };
 
 interface ChatSettingsDrawerProps {
   open: boolean;
@@ -59,8 +59,8 @@ export function ChatSettingsDrawer({
 }: ChatSettingsDrawerProps) {
   const [edits, setEdits] = useState<Partial<Record<"remark" | "signature" | "pat_text", string>>>({});
   const fieldValue = (field: keyof typeof edits) => edits[field] ?? relationship?.user[field] ?? "";
-  const [directive, setDirective] = useState<DirectivePage["response_directive"] | null>(null);
-  const [directiveDraft, setDirectiveDraft] = useState("");
+  const [directive, setDirective] = useState<(Directive & { draft?: string }) | null>(null);
+  const directiveDraft = directive?.draft ?? directive?.text ?? "";
   const [notice, setNotice] = useState("");
   const { busy, error, setError, run } = useAsyncTask();
 
@@ -70,23 +70,19 @@ export function ChatSettingsDrawer({
     setNotice("");
     setError("");
     setDirective(null);
-    setDirectiveDraft("");
     let alive = true;
-    api<DirectivePage>("/api/peter-page").then(({response_directive}) => {
-      if (!alive || !response_directive) return;
-      setDirective(response_directive);
-      setDirectiveDraft(response_directive.text);
+    api<Directive>("/api/peter-page", { action: "load_response_directive" }).then((saved) => {
+      if (alive) setDirective(saved);
     }).catch((e) => { if (alive) setError(errorMessage(e)); });
     return () => { alive = false; };
   }, [open, setError]);
 
   const saveDirective = () => void run(async () => {
     setNotice("");
-    const {response_directive} = await api<DirectivePage>("/api/peter-page", {
+    const saved = await api<Directive>("/api/peter-page", {
       action: "save_response_directive", text: directiveDraft,
     });
-    setDirective(response_directive);
-    setDirectiveDraft(response_directive.text);
+    setDirective(saved);
     setNotice("Response Directive 已保存");
   });
 
@@ -196,7 +192,7 @@ export function ChatSettingsDrawer({
           <textarea
             aria-label="Response Directive"
             value={directiveDraft}
-            onChange={(e) => setDirectiveDraft(e.target.value)}
+            onChange={(e) => directive && setDirective({ ...directive, draft: e.target.value })}
             maxLength={directive?.max_chars}
             disabled={!directive || busy}
             rows={4}

@@ -827,6 +827,8 @@ def prepare_request(chat, request, text, *, dropped, stamp, persist_user, system
         ucontent = [*content_parts(ucontent or ''), *images]
     prev_time = events[-1].get('time') if events else None
     request.user = {'role': 'system' if system_event else 'user', 'content': with_timeline(ucontent, prev_time, event_time or stamp)}
+    if request.role in ('peter', 'autonomy') and (directive := read_response_directive(chat)):
+        request.add(req, ('identity.response_directive', 'Response Directive (style and initiative; existing permissions still apply):\n' + directive))
     if system_event:
         notice, wake = request.user, {'role': 'user', 'content': f'[VEIL runtime wake at {local_time_label(event_time or stamp)}; not a user message.]'}
         chat.model_router.turn.system_notice_boundary = (notice, wake)
@@ -834,8 +836,6 @@ def prepare_request(chat, request, text, *, dropped, stamp, persist_user, system
         if requires_user_wake_after_system(cfg.provider):
             req.append(notice)
             request.user = wake
-    if request.role in ('peter', 'autonomy') and (directive := read_response_directive(chat)):
-        request.add(req, ('identity.response_directive', 'Response Directive (style and initiative; existing permissions still apply):\n' + directive))
     history = [dict(m) for m in chat.history]
     hist_events = dict(zip(map(id, history), events))
     request.labels.update({mid: 'private_print_history' if row.get('private_original') else 'history' for mid, row in hist_events.items()})
