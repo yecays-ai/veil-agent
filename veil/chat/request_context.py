@@ -465,15 +465,6 @@ class TurnContext:
                      cfg=self.cfg, ratio=self.calibration, image_tokens=self.image_tokens,
                      history_allowance=history_allowance, auxiliary_allowance=auxiliary_allowance,
                      auxiliary=self.auxiliary_context, search_evidence=search_evidence)
-        trimmed = bool(self.recalled_memories) and self.bound() > self.limit
-        if trimmed:
-            # Reuse the selected snapshot, without another search or judge request.
-            self.recalled_memories = []
-            if self.defer_recall:
-                self.memory_space = max(0, self.limit - self.bound())
-                self.recalled_memories = self.memory.finish_recall(
-                    space=self.memory_space, calibration=self.calibration, read_tools=self.read_tools)
-                self.memory.last_recall_debug['final_trim'] = 'final_trim'
         if self.defer_recall:
             self.labels.update(self.memory.recall_labels)
             self.dedup_experience(self.runtime_required)
@@ -489,7 +480,7 @@ class TurnContext:
             raise TooLong(f'当前输入及必要上下文太长，超过模型上限（上限 {self.limit} tokens，必要估算≈{total_est} tokens）：'
                           + usage + '。已裁剪全部历史与记忆，仍无法容纳；请更换更大输入上限的模型或减少启用的工具。')
         kept, self.trim_note = sum(m['role'] == 'user' for m in self.history), None
-        if (len(self.history) < history_count or trimmed) and not trim_noted:
+        if len(self.history) < history_count and not trim_noted:
             usage = fmt_usage([('人设/系统', self.head), ('记忆', self.recalled_memories), ('运行上下文', [*self.auxiliary_context, *self.runtime_required]),
                                ('历史', self.history), ('当前消息', [self.user])], 3)
             self.trim_note = f'（长度估算：本轮只带最近 {kept} 轮原文；分项 tokens：{usage}；上限 {self.limit}。完整聊天仍保存在本机。）'

@@ -67,7 +67,7 @@ def tokenize(text, *, stopwords_enabled=False):
 
 def match_terms(query):
     terms = tokenize(query, stopwords_enabled=True)
-    return sorted(dict.fromkeys(t for t in terms if len(t) > 1), key=len, reverse=True)
+    return sorted(dict.fromkeys(terms), key=len, reverse=True)
 
 
 @dataclass

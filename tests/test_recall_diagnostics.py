@@ -258,8 +258,6 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         self.assertIn('rose', chat.turn.memory_refs)
 
     def test_final_fit_keeps_the_pin_and_only_receipts_the_remaining_record(self):
-        from veil.chat.request_context import TurnContext
-        from veil.core.facts import estimate_message_tokens
         self.memory = self.open_memory({
             'pin': {'content': 'Garden roses are red.', 'pinned': True},
             'other': {'content': 'Garden roses are blooming. ' * 12},
@@ -269,16 +267,9 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
             sent.extend(messages)
             return 'Got it.', 100, 20, 0
         chat = self.chat(provider)
-        bound = TurnContext.bound
-        def tight(turn, *, required=False):
-            if required:
-                return bound(turn, required=True)
-            return turn.limit - 78 + estimate_message_tokens(turn.recalled_memories, turn.calibration)
-
-        with patch.object(TurnContext, 'bound', tight):
-            chat.send('garden roses')
+        chat.cfg.provider['max_input_tokens'] = 900
+        chat.send('garden roses')
         debug = self.memory.last_recall_debug
-        self.assertTrue(debug['final_trim'])
         self.assertIn('Garden roses are red.', str(sent))
         self.assertNotIn('blooming', str(sent))
         self.assertEqual(['pin'], debug['injected'])
@@ -294,15 +285,9 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
             return 'Got it.', 100, 20, 0
         chat = self.chat(provider)
 
-        from veil.chat.request_context import TurnContext
-        bound = TurnContext.bound
-        def no_space(turn, *, required=False):
-            return bound(turn, required=True) if required else turn.limit + bool(turn.recalled_memories)
-
-        with patch.object(TurnContext, 'bound', no_space):
-            chat.send('garden roses')
+        chat.cfg.provider['max_input_tokens'] = 835
+        chat.send('garden roses')
         self.assertNotIn('rose', self.memory.last_context_refs)
-        self.assertTrue(self.memory.last_recall_debug['final_trim'])
         self.assertNotIn('rose', self.memory.last_recall_debug['injected'])
         self.assertNotIn('rose', self.memory.last_recall_debug['relevant_recall'])
         self.assertIn('rose', self.memory.last_recall_debug['budget_dropped'])

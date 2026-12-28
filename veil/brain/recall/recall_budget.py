@@ -114,6 +114,7 @@ def project(block, space, tools, fits=None):
     if related and not source:
         label, _, story = related.partition('\n')
         bridge = '\n\n' + label + '\n'
+        # Charge a second copy only for sizing, including UTF-8 bytes and JSON escaping.
         source = excerpt(body, lambda part: room(part + bridge + part))
         end = excerpt(story, lambda part: room(source + bridge + part)) if source else ''
         related = label + '\n' + end if end else ''

@@ -1,10 +1,4 @@
-"""Ticket 419: the whole-round memory budget.
-
-Covers the pure budget arithmetic (same estimator as the request builder), the protected recent
-exchange, whole-memory selection, paragraph-boundary partials with a pointer, and the request-level
-behaviour: several independent memories injected together, the recent conversation still present
-under pressure, and the final request never carrying half a sentence.
-"""
+"""Recall allocation, protected history, sentence previews and marked unbroken excerpts."""
 import json
 from test_native_memory import fixture_event_append
 from veil import prompts
