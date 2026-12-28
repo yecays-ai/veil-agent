@@ -190,6 +190,10 @@ def upsert(db, settings, kind, day, source, observed, complete, body, now):
     if previous:
         if version < previous['version']:
             return receipt('older', previous['complete'])
+        if kind == 'heart' and previous['body'] and body and 'min' in body and 'latest' not in body:
+            sample = json.loads(previous['body'])
+            if sample.get('measured_at') and body['min'] <= sample['latest'] <= body['max']:
+                body.update(latest=sample['latest'], measured_at=sample['measured_at'])
         if kind == 'sleep' and previous['body'] and body and (complete or 'choices' in body):
             merged = merge_sleep(
                 json.loads(previous['body']),
@@ -309,8 +313,11 @@ def ingest(db, rows, now):
 def _dates(db, settings, kind, source, today, request):
     automatic = not request.keys() & {'date_from', 'date_to'}
     end = today - DAY if automatic and kind != 'sleep' else day_of(request.get('date_to', str(today)))
+    refresh = today - 3 * DAY if automatic and request.get('metric') == 'daily' else end - 2 * DAY
     if automatic:
         first = settings.get('since', {}).get(kind, str(today - 29 * DAY))
+        if request.get('metric') == 'daily':
+            first = min(first, str(refresh))
         start = day_of(min([first, *settings.get('restored', {}).get(kind, [])]))
     else:
         start = day_of(request.get('date_from', str(end - 29 * DAY)))
@@ -322,7 +329,7 @@ def _dates(db, settings, kind, source, today, request):
         r[0]
         for r in db.execute(
             'SELECT day FROM daily WHERE metric=? AND source=? AND day>=? AND day<? AND (complete OR body IS NULL)',
-            (kind, source, str(start), str(end - 2 * DAY)),
+            (kind, source, str(start), str(refresh)),
         )
     )
     dates = (str(start + i * DAY) for i in range((end - start).days + 1))
@@ -339,7 +346,7 @@ def sync_plan(root, request, now):
     with database(root) as db:
         settings = prefs(db)
         enabled = set(settings['enabled']) - {'usage'}
-        if settings['paused'] or not enabled or not isinstance(kind, str) or kind != 'daily' and kind not in enabled:
+        if settings['paused'] or not enabled or kind not in ('daily', *enabled):
             raise ValueError('未开启该指标')
         if kind != 'daily':
             return {'dates': _dates(db, settings, kind, source, now.date(), request)}
@@ -391,6 +398,9 @@ def records(db, kind, start, end, settings):
                 or [r for r in candidates if r['source'] != 'legacy']
                 or candidates
             )
+            # The first automatic import may repeat the exact same night from the old Shortcut.
+            if kind == 'sleep' and len(eligible) == 2 and eligible[0]['body'] == eligible[1]['body']:
+                eligible = [r for r in eligible if r['source'] != 'legacy']
         sources = [r['source'] for r in eligible]
         if len(eligible) == 1:
             row = eligible[0]
@@ -491,7 +501,11 @@ def aggregate(rows, kind, start, end, settings, app=None):
         latest=max((r['observed_at'] for r in rows.values() if 'observed_at' in r), key=instant, default=None),
     )
     if kind == 'heart':
-        sample = max((r for r in rows.values() if 'latest' in r), key=lambda r: instant(r['observed_at']), default=None)
+        sample = max(
+            (r for r in rows.values() if 'latest' in r),
+            key=lambda r: instant(r.get('measured_at', r['observed_at'])),
+            default=None,
+        )
         if sample:
             result['last_sample'] = dict(
                 bpm=sample['latest'],

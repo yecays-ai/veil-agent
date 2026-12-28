@@ -41,7 +41,7 @@ def number(value, *, ceiling, allow_zero=True):
     return value
 
 
-def sleep_totals(intervals, samples=()):
+def sleep_totals(intervals, samples=(), *, wake_day=None):
     """In-bed spans cannot bridge a gap. Awake intervals can connect adjacent sleep stages."""
     groups = []
     right = None
@@ -54,12 +54,18 @@ def sleep_totals(intervals, samples=()):
             groups.append([])
         groups[-1].extend(((start, stage, 1), (end, stage, -1)))
         right = max(end, right) if right else end
-    options = [_period_totals(group, samples) for group in groups if any(k != 'Awake' for _, k, _ in group)]
-    if not options:
-        return {'incomplete': '未记录有效睡眠阶段'}
-    for item in options:
+    options = []
+    for group in groups:
+        last = max((at for at, stage, change in group if stage != 'Awake' and change < 0), default=None)
+        if last is None or wake_day and last.date() != wake_day:
+            continue
+        item = _period_totals(group, samples)
         if 'incomplete' in item:
             return item
+        if not wake_day or item['end'][:10] == str(wake_day):
+            options.append(item)
+    if not options:
+        return {} if wake_day else {'incomplete': '未记录有效睡眠阶段'}
     if len(options) > 1:
         return {'incomplete': '多段睡眠，请确认主睡眠', 'choices': options}
     return options[0]
@@ -108,7 +114,7 @@ def _period_totals(edges, samples):
     return info
 
 
-def text_sleep(content, samples=()):
+def text_sleep(content, samples=(), *, wake_day=None):
     matches = SLEEP_LINE.findall(content)
     if content.count('→') != len(matches):
         return {'incomplete': '存在无法识别的睡眠阶段'}
@@ -119,7 +125,9 @@ def text_sleep(content, samples=()):
             (datetime.strptime(a, DATE).astimezone(), datetime.strptime(b, DATE).astimezone(), ALIASES.get(k, k))
             for a, b, k in matches
         )
-        info = sleep_totals(intervals, samples)
+        info = sleep_totals(intervals, samples, wake_day=wake_day)
+        if not info:
+            return {}
     except (ValueError, OverflowError, OSError):
         return {'incomplete': '睡眠阶段时间无效'}
     info['segments'] = [[a.isoformat(), b.isoformat(), k] for a, b, k in intervals]
@@ -274,13 +282,17 @@ def merge_sleep(previous, old_segments, current, segments, *, legacy):
     after = current.get('choices', [current])
     if 'end' not in before[0]:
         return current, segments
-    # Unversioned text can extend a night, but a late fragment cannot shorten it.
+    if 'choices' in previous and all(period in before for period in after):
+        return previous, old_segments
+    # A shorter interval may be a late fragment. A new awake stage inside the same interval is a correction.
     if legacy and 'end' in previous and 'end' in current and overlap(previous, current):
-        if (
-            instant(current['end']) < instant(previous['end'])
-            or instant(current['start']) > instant(previous['start'])
-            or current['seconds'] < previous['seconds']
-        ):
+        clipped = instant(current['end']) < instant(previous['end']) or instant(current['start']) > instant(
+            previous['start']
+        )
+        lost_detail = (
+            previous.get('night_awake') and not current.get('night_awake') and len(current.get('stages', {})) == 1
+        )
+        if clipped or lost_detail:
             return None
     # Replaying a confirmed batch preserves the choice. A changed period needs a new decision.
     if previous.get('confirmed'):
@@ -316,21 +328,23 @@ def structured_sleep(value, day, observed):
         # The Shortcut reads neighbouring dates to avoid cutting a night at midnight.
         if '→' not in value or '|' in value:
             raise ValueError('请传睡眠分期文本，不含原始心率样本')
-        info = text_sleep(value)
-        periods = [p for p in info.get('choices', [info]) if p.get('end', '')[:10] == str(day)]
-        if not periods:
-            if info.get('incomplete') and 'choices' not in info:
-                raise ValueError(info['incomplete'])
-            return {}
-        result = periods[0] if len(periods) == 1 else dict(choices=periods, incomplete=info['incomplete'])
-        segments = [
+        info = text_sleep(value, wake_day=day)
+        if not info or 'segments' not in info:
+            if not info:
+                return {}
+            raise ValueError(info['incomplete'])
+        if 'choices' not in info and 'end' not in info:
+            return {'incomplete': info['incomplete']}
+        periods = info.get('choices', [info])
+        info['segments'] = [
             seg
             for seg in info['segments']
-            if any(instant(seg[0]) < instant(p['end']) and instant(seg[1]) > instant(p['start']) for p in periods)
+            if seg[2] != 'In Bed'
+            and any(instant(seg[0]) < instant(p['end']) and instant(seg[1]) > instant(p['start']) for p in periods)
         ]
-        if any(instant(seg[1]) > observed for seg in segments):
+        if any(instant(seg[1]) > observed for seg in info['segments']):
             raise ValueError('睡眠时间不能晚于采集时间')
-        return dict(result, segments=segments)
+        return info
     if not isinstance(value, dict) or not value.keys() <= {
         'stages',
         'samples',

@@ -423,10 +423,17 @@ class MetricsGatewayTests(unittest.TestCase):
         self.admin('metrics_settings', enabled=['sleep'], care=True)
         self.admin('care', op='create', goal_minutes=450, nights=1, time='00:00')
         old = '快照 睡眠\n2026年11月29日 23:00→2026年11月30日 06:00 Core'
+        corrected = (
+            '快照 睡眠\n2026年11月29日 23:00→2026年11月30日 02:00 Core\n'
+            '2026年11月30日 02:00→2026年11月30日 03:00 Awake\n'
+            '2026年11月30日 03:00→2026年11月30日 07:00 Core'
+        )
         for text, seconds, due in (
             (old, 25200, True),
             (old.replace('06:00', '07:00'), 28800, False),
             (old, 28800, False),
+            (corrected, 25200, True),
+            (old.replace('06:00', '07:00'), 25200, True),
         ):
             self.now += timedelta(minutes=1)
             self.report(event=text)
@@ -596,6 +603,39 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertIn('52–121 次/分', detail)
         self.assertNotIn('817', detail)
 
+    def test_daily_sleep_keeps_revisions_pending_and_ignores_conflicts_on_other_days(self):
+        self.admin('metrics_settings', enabled=['sleep'], care=True)
+        self.admin('care', op='create', nights=1, goal_minutes=450, time='00:00')
+        self.now = self.now.replace(hour=15)
+        header = '2026年11月29日 01:00→2026年11月29日 03:00 Core\n2026年11月29日 02:00→2026年11月29日 03:00 Deep\n'
+        main = '2026年11月29日 23:00→2026年11月30日 07:00 Core'
+
+        def send(value):
+            self.now += timedelta(hours=1)
+            job = self.report(sync=dict(metric='daily', source='watch'))['jobs'][0]
+            self.report(metrics=dict(job['row'], value=header + value))
+            return self.admin('metrics_query', topic='sleep')['rows'][0]
+
+        row = send(main + '\n2026年11月30日 12:00→2026年11月30日 13:00 Deep')
+        self.admin('metrics_main', day=row['day'], start=row['choices'][0]['start'], observed_at=row['observed_at'])
+        for _ in range(2):
+            row = send(main.replace('07:00', '06:00'))
+            self.assertFalse(row['complete'])
+            self.assertEqual(row['nap_seconds'], 3600)
+            self.assertNotIn('pending', self.admin('metrics_info')['rule'])
+
+    def test_daily_heart_range_keeps_last_measurement(self):
+        self.admin('metrics_settings', enabled=['heart'])
+        self.report(
+            event='快照 心率步数\n日结来源：watch\n采集时间：2026年11月30日 11:40\n心率时间：2026年11月30日 11:20\n心率：72'
+        )
+        self.now += timedelta(days=1)
+        job = self.report(sync=dict(metric='daily', source='watch'))['jobs'][0]
+        self.report(metrics=dict(job['row'], value=dict(min=60, max=112)))
+        summary = self.admin('metrics_query', topic='heart')['current']
+        self.assertEqual((summary['min'], summary['max'], summary['last_sample']['bpm']), (60, 112, 72))
+        self.assertIn('11:20', summary['last_sample']['measured_at'])
+
     def test_daily_shortcut_resumes_all_metrics_after_ten_offline_days(self):
         self.admin('metrics_settings', enabled=['sleep', 'heart', 'steps'], care=True)
         self.admin('care', op='create', nights=3, goal_minutes=420, time='09:00')
@@ -628,6 +668,7 @@ class MetricsGatewayTests(unittest.TestCase):
             self.report(metrics=dict(first[0]['row'], value=only_yesterday))['items'][0]['status'], 'missing'
         )
         self.assertIsNone(self.admin('metrics_query', topic='sleep')['sync']['accepted_at'])
+        self.report(event='快照 睡眠\n2026年12月9日 23:00→2026年12月10日 05:00 Core')
         for job in first[:14]:
             self.report(metrics=fill(job))
         self.report(400, metrics=dict(first[14]['row'], value=-1))
@@ -637,7 +678,7 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertIn(first[14]['row']['day'], [j['row']['day'] for j in retry])
         for job in retry:
             self.report(metrics=fill(job))
-        self.assertEqual(len(jobs()), 9)
+        self.assertEqual(len(jobs()), 10)
         for topic, count in [('sleep', 11), ('heart', 10), ('steps', 10)]:
             page = self.admin('metrics_query', topic=topic, period='30d')['current']
             chat = query_history(self.root, dict(view='summary', topic=topic, period='30d'))[0]
