@@ -1,22 +1,11 @@
-"""Ticket 403: one file per model call with the exact blocks that went to the model.
-
-A turn with tools makes several model requests. Every one is stored as <request_id>.<step>.json, so a
-reply can be traced to the request that produced it and the earlier request plus tool results can be
-inspected too. Snapshots are written before dispatch and never feed back into a request; a failure
-here must not stop Peter from answering.
-
-Text is capped per block, tool definitions are stored with the request, obvious secrets are replaced
-before writing, and each record says whether anything was cut. The page shows that range instead of
-claiming a byte-for-byte copy.
-"""
+"""Save the actual request blocks for each model step, including tool continuations."""
 import hashlib
 import json
-import os
 import re
-import uuid
 from datetime import datetime
 from pathlib import Path
 
+from veil.paths import atomic_write_bytes
 from veil.chat.request_context import estimate_message_tokens, estimate_request_tokens, is_private_heart
 from veil.core.agent_types import identity_text, UserError, now
 from veil.system.diagnostics import redact_text
@@ -290,15 +279,9 @@ def save(root, role, record):
     """Write one step; never raises into the request path."""
     try:
         directory = folder(root, role)
-        directory.mkdir(parents=True, exist_ok=True)
         path = directory / _name(record['request_id'], record['step'])
-        temporary = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
         data = json.dumps(record, ensure_ascii=False, separators=(',', ':'))
-        with temporary.open('w', encoding='utf-8', newline='\n') as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        atomic_write_bytes(path, data.encode('utf-8'), mode=None, sync_parent=False)
         _prune(directory)
         return str(path)
     except Exception:

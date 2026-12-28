@@ -1,7 +1,4 @@
-"""Project current relationship items under a separate presentation budget (ticket 422 / P6-S3).
-
-Only complete claims are rendered: an omitted condition or exception may change the rule.
-"""
+"""Render relationship items within their own context budget."""
 import re
 
 from veil import prompts

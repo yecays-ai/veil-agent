@@ -1,3 +1,4 @@
+from tests.chat_fixture import write_character
 from veil.chat.delivery import BackgroundContext
 """A setting change reaches Peter once, as a system turn with a durable receipt."""
 from veil.chat import delivery as chat_delivery
@@ -16,7 +17,7 @@ from unittest.mock import Mock, patch
 
 from veil.autonomy.autonomy import AutonomyController
 from veil.core.agent_types import ModelStopped, UserError
-from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character, run_chat
+from veil.core.veil_agent import ActivityState, Budget, Chat, Store, run_chat
 from veil.server.web_agent import ChatInput, Hub
 from veil.tools import pending_approvals, user_notices
 from veil.server import settings_notices
@@ -25,35 +26,17 @@ from veil.tools.pending_approvals import read_activity
 from veil.tools.user_notices import UserNotices
 
 
-CHARACTER = '''name = "Test"
-provider = "fake"
-persona = "persona/test.md"
-max_output_tokens = 50
-[providers.fake]
-model = "fake-model"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-[autonomy]
-interval_minutes = 1
-daily_max_runs = 5
-daily_budget_cny = "2"
-'''
-
 
 class NoticeFixture(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        (self.root / 'characters' / 'test').mkdir(parents=True)
-        (self.root / 'persona').mkdir()
-        (self.root / 'persona' / 'test.md').write_text('Fictional persona', encoding='utf-8')
-        (self.root / 'characters' / 'test' / 'character.toml').write_text(CHARACTER, encoding='utf-8')
-        self.cfg = load_character(self.root, 'test')
+        self.cfg = write_character(
+            self.root,
+            persona='Fictional persona',
+            config='[autonomy]\ninterval_minutes = 1\ndaily_max_runs = 5\ndaily_budget_cny = "2"',
+        )
         self.store = Store(self.root / 'data')
         self.budget = Budget(self.store)
         self.model = Mock(return_value=('ok', 100, 30, 0))

@@ -139,7 +139,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertEqual(tasks.invoke('quest_update', claim)[1], '被拒绝')
         tasks.invoke('quest_update', {'action': 'update', 'task_id': old['task_id'], 'status': 'blocked'})
         next_task = {'action': 'create', 'title': 'After', 'goal': 'A different task'}
-        with patch('veil.autonomy.long_tasks.os.replace', side_effect=OSError('synthetic save failure')):
+        with patch('veil.paths.os.replace', side_effect=OSError('synthetic save failure')):
             with self.assertRaises(UserError):
                 tasks.invoke('quest_update', next_task)
         self.assertEqual(tasks.read()['task_id'], old['task_id'])

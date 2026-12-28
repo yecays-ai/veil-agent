@@ -571,6 +571,49 @@ def _incoming_rows(rows):
     return unique
 
 
+def incoming_times(chat, message_id, events):
+    from veil.life.life_state import _time
+
+    stamp = chat.budget.clock()
+    if chat.turn.autonomy:
+        return {}, stamp
+    parent = chat.turn.regeneration_parent_message_id
+    ids = {message_id, parent} | {row.get('message_id') for row in events or () if isinstance(row, dict)}
+    ids.discard(None)
+    ids.discard('')
+    if not ids:
+        return {}, stamp
+    received = {r['message_id']: r['time'] for r in chat.history_events
+                if r.get('message_id') in ids and _time(r.get('time'))}
+    original = received.get(parent)
+    received.update((mid, t) for mid, t in _submission_times(chat, ids) if _time(t))
+    return received, original or min(received.values(), key=_time, default=stamp)
+
+
+def _submission_times(chat, ids):
+    for row in chat.store.read_incremental(f'{chat.cfg.id}/incoming-submissions.jsonl'):
+        if isinstance(row, dict) and row.get('state') == 'received' and (mid := row.get('message_id')) in ids:
+            yield mid, row.get('time')
+
+
+def commit_input(chat, context, request_id, received, stamp, persist_user, on_input_committed):
+    turn = chat.turn
+    turn.reply_origin = turn.reply_origin or request_id
+    turn.input_message_ids = ids = context.mids
+    if not turn.autonomy and persist_user:
+        with saving():
+            turn.processing_batch = ids[0] if ids else uuid.uuid4().hex
+            _save_incoming_chat_rows(chat, context.rows, request_id, received, chat.history_events, stamp)
+            record_processing(chat, turn.processing_batch, 'pending', message_ids=ids, request_id=request_id)
+            turn.persisted = True
+    turn.recall_request_id = context.bind_recall_request(request_id)
+    if turn.persisted:
+        if callable(on_input_committed):
+            on_input_committed(True)
+        if ids:
+            publish_message_receipt(chat, 'message_processing', ids[-1])
+
+
 def _save_incoming_chat_rows(chat, rows, request_id, received, history, stamp=None):
     in_history = {r.get('message_id') for r in history}
     for row in rows:
@@ -598,11 +641,7 @@ def _steer_events(item):
 def commit_steer(chat, item, request_id):
     events = _steer_events(item)
     with saving():
-        received = {
-            r.get('message_id'): r.get('time')
-            for r in chat.store.read_incremental(f'{chat.cfg.id}/incoming-submissions.jsonl')
-            if r.get('state') == 'received'
-        }
+        received = dict(_submission_times(chat, {e.get('message_id') for e in events}))
         _save_incoming_chat_rows(chat, events, request_id, received, chat.store.read_incremental(chat.path))
     if callable(complete := getattr(item, 'complete', None)):
         complete(True)
@@ -825,8 +864,35 @@ def _prepare_attachment(chat, args, capture_payload):
     return saved, None
 
 
+def _validate_bubble(turn, args, allowed):
+    if unknown := sorted(set(args) - allowed):
+        raise ValueError(f'bubble_up requires non-empty text (or supported attachments); unknown field(s): {", ".join(unknown)}.')
+    if 'file' in args and 'capture_ref' in args:
+        raise ValueError('Use either file or capture_ref in one bubble_up call, not both.')
+    for flag, msg in (('done', 'bubble_up done must be a boolean (true or false).'), ('voice', 'bubble_up voice must be a boolean.')):
+        if flag in args and type(args[flag]) is not bool:
+            raise ValueError(msg)
+    capture_payload = None
+    if 'capture_ref' in args:
+        if not isinstance(ref := args['capture_ref'], str) or not ref.strip() or len(ref) > 80:
+            raise ValueError('bubble_up capture_ref must be the token returned by a browsing tool.')
+        if (capture_payload := turn.captures.get(ref.strip())) is None:
+            raise ValueError('This capture_ref is invalid, expired, or not from the current turn; nothing was sent.')
+        if args.get('voice') is True:
+            raise ValueError('A captured image cannot be sent as a voice message; nothing was sent.')
+        if 'text' in args and not isinstance(args['text'], str):
+            raise ValueError('bubble_up text must be a string.')
+    elif not isinstance(args.get('text'), str) or not args['text'].strip():
+        raise ValueError('bubble_up requires non-empty text (or sticker/capture_ref).')
+    if 'file' in args and (not isinstance(args['file'], str) or not args['file'].strip() or len(args['file']) > 240):
+        raise ValueError('bubble_up file must be one Lab-relative path.')
+    return capture_payload
+
+
 def send_message(chat, arguments, request_id, tool_call_id=None):
-    reject = lambda msg: (msg, '被拒绝', 'bubble_up')
+    def reject(message):
+        return message, '被拒绝', 'bubble_up'
+
     try:
         args = arguments.copy() if isinstance(arguments, dict) else json.loads(arguments)
     except (ValueError, TypeError):
@@ -869,30 +935,14 @@ def send_message(chat, arguments, request_id, tool_call_id=None):
             )
         marker = sticker_module.marker(found['pack'], found['name'])
         if (isinstance(args.get('text'), str) and args['text'].strip()) or 'capture_ref' in args or 'file' in args:
-            prefix, _ = {'text': marker}, args.setdefault('text', '')
+            prefix = {'text': marker}
+            args.setdefault('text', '')
         else:
             args['text'] = marker
-    if unknown := sorted(set(args) - allowed):
-        return reject(f'bubble_up requires non-empty text (or supported attachments); unknown field(s): {", ".join(unknown)}.')
-    if 'file' in args and 'capture_ref' in args:
-        return reject('Use either file or capture_ref in one bubble_up call, not both.')
-    for flag, msg in (('done', 'bubble_up done must be a boolean (true or false).'), ('voice', 'bubble_up voice must be a boolean.')):
-        if flag in args and type(args[flag]) is not bool:
-            return reject(msg)
-    capture_payload = None
-    if 'capture_ref' in args:
-        if not isinstance(ref := args['capture_ref'], str) or not ref.strip() or len(ref) > 80:
-            return reject('bubble_up capture_ref must be the token returned by a browsing tool.')
-        if (capture_payload := chat.turn.captures.get(ref.strip())) is None:
-            return reject('This capture_ref is invalid, expired, or not from the current turn; nothing was sent.')
-        if args.get('voice') is True:
-            return reject('A captured image cannot be sent as a voice message; nothing was sent.')
-        if 'text' in args and not isinstance(args['text'], str):
-            return reject('bubble_up text must be a string.')
-    elif not isinstance(args.get('text'), str) or not args['text'].strip():
-        return reject('bubble_up requires non-empty text (or sticker/capture_ref).')
-    if 'file' in args and (not isinstance(args['file'], str) or not args['file'].strip() or len(args['file']) > 240):
-        return reject('bubble_up file must be one Lab-relative path.')
+    try:
+        capture_payload = _validate_bubble(chat.turn, args, allowed)
+    except ValueError as exc:
+        return reject(str(exc))
     saved = False
     if prefix is not None:
         first = _deliver_message(chat, prefix, request_id, tool_call_id, None, card=card, include_heart=False)
@@ -920,6 +970,33 @@ def send_message(chat, arguments, request_id, tool_call_id=None):
         finally:
             if saved:
                 _commit_private_note(chat, request_id, chat.turn.autonomy, ())
+
+
+def _delivery_heart(chat):
+    fields = chat.turn.heart_fields()
+    if fields and chat.turn.autonomy:
+        record_experience(chat.store, chat.cfg, {
+            'kind': 'heart', 'id': 'heart', 'time': fields['heart_note_time'], 'heart_note': fields['heart_note'],
+        })
+        chat.turn.delivered_heart = fields['heart_note']
+        if not fields['heart_note']:
+            return {}
+    return fields
+
+
+def _reply_voice(chat, text, attachment):
+    from veil.chat.voice_output import VoiceError
+
+    try:
+        return chat.voice.synthesize(text), None
+    except BudgetExceeded as exc:
+        return None, str(exc)
+    except VoiceError as exc:
+        return None, exc.user_message
+    except Exception:
+        if attachment and callable(chat.attachment_discarder):
+            chat.attachment_discarder(attachment)
+        raise
 
 
 def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, print_receipt=None, reply_to=None, card=None, include_heart=True):
@@ -956,19 +1033,7 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
         attachment, att_err = _prepare_attachment(chat, args, capture_payload)
         if att_err is not None:
             return att_err
-        media = voice_failure = None
-        if voice_requested:
-            try:
-                media = chat.voice.synthesize(text)
-            except BudgetExceeded as exc:
-                voice_failure = str(exc)
-            except Exception as exc:
-                from veil.chat.voice_output import VoiceError
-                if not isinstance(exc, VoiceError):
-                    if attachment and callable(chat.attachment_discarder):
-                        chat.attachment_discarder(attachment)
-                    raise
-                voice_failure = exc.user_message
+        media, voice_failure = _reply_voice(chat, text, attachment) if voice_requested else (None, None)
         mid = uuid.uuid4().hex
         content = (
             card_text(card, mid, user_name(chat.cfg), chat.cfg.name) if card is not None
@@ -985,15 +1050,8 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
                 extra['autonomy_origin'] = note
         if print_receipt:
             extra.update(print_receipt=True, print_proof_id=print_receipt)
-        elif include_heart and (fields := chat.turn.heart_fields()):
-            if autonomy:
-                record_experience(chat.store, chat.cfg, {
-                    'kind': 'heart', 'id': 'heart',
-                    'time': fields['heart_note_time'], 'heart_note': fields['heart_note'],
-                })
-                chat.turn.delivered_heart = fields['heart_note']
-            if not autonomy or fields['heart_note']:
-                extra.update(fields)
+        elif include_heart:
+            extra.update(_delivery_heart(chat))
         event, output = _reply_event(chat, content, request_id, mid=mid, extra=extra), (bg.on_message if bg else None) or chat.output
         if not autonomy and not print_receipt and chat.user_stop.is_set():
             _discard_prepared_message(chat, event)

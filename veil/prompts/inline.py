@@ -1,10 +1,4 @@
-"""Tickets 402/404: keep prompt prose out of the model-facing modules.
-
-Two things reach the model: preset text (registered in prompts/registry.py or described per tool in
-prompts/tools.py) and runtime feedback. Tool descriptions are recognised structurally and exempted.
-This collector finds long prose still written as a bare literal, in English or (long) Chinese, so a
-new prompt cannot quietly reappear in code. The reviewed feedback list is typed and may only shrink.
-"""
+"""Locate model-facing prose outside the registry and reviewed runtime feedback."""
 import ast
 import hashlib
 import re
@@ -144,12 +138,7 @@ def _imports_prompts(path):
 
 
 def builds_requests(path):
-    """Does this module build a message that goes to a model?
-
-    Ticket 405 review: importing prompts is one way in, not the only one. A new module can
-    construct the request by hand and never touch the registry, so the request shape itself is
-    also checked: role/content message dicts, a messages list, or a tool schema call.
-    """
+    """Check request shapes too, since a caller can build messages without importing prompts."""
     try:
         tree = ast.parse(path.read_text(encoding='utf-8'))
     except (OSError, SyntaxError, UnicodeDecodeError):

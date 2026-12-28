@@ -1,4 +1,5 @@
 """Parallel subagents: real host execution, non-blocking chat, stop, permissions, budget and restart."""
+from tests.chat_fixture import _call, _text_msg, _tool_msg, write_character
 from tests.file_tool_fixture import file_tool_options
 from veil.chat import tool_dispatch as chat_dispatch, tool_schemas as chat_tools
 from decimal import Decimal
@@ -14,7 +15,6 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
-from tests.test_wake_control import write_wake_character
 
 from veil.brain.memory_native import NativeMemoryTools
 from veil.core.agent_types import RequestNotSent, TruncatedToolResult
@@ -29,35 +29,8 @@ from veil.tools.tools_agent import FilesystemTools
 from veil.tools.user_notices import UserNotices, deliver
 
 
-def _tool_msg(calls, content=None):
-    payload = {
-        'role': 'assistant',
-        'content': content,
-        'tool_calls': [
-            {'id': c.id, 'type': 'function', 'function': {'name': c.function.name, 'arguments': c.function.arguments}}
-            for c in calls
-        ],
-    }
-    return SimpleNamespace(
-        content=content, tool_calls=list(calls), reasoning_content='',
-        model_dump=lambda **kw: payload,
-    )
-
-
-def _text_msg(text):
-    return SimpleNamespace(
-        content=text, tool_calls=[], reasoning_content='',
-        model_dump=lambda **kw: {'role': 'assistant', 'content': text},
-    )
-
-
-def _call(name, args, call_id='c1'):
-    return SimpleNamespace(id=call_id, type='function',
-                           function=SimpleNamespace(name=name, arguments=json.dumps(args)))
-
-
 def _make_role(root, *, host_execution=True, web_enabled=True):
-    cfg = write_wake_character(root, input_tokens=32768, output_tokens=400, persona='Test persona.',
+    cfg = write_character(root, input_tokens=32768, output_tokens=400, persona='Test persona.',
                                character='user_name = "Lan"', config=f'''[tools]
 enabled = true
 host_execution = {'true' if host_execution else 'false'}

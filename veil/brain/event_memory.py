@@ -1,9 +1,4 @@
-"""Ticket 407: one event, one memory — recording, grouping, regrouping, and revision.
-
-A save is a *stage* of an event, not a memory of its own. Stages commit atomically (pending ->
-event -> committed); each event owns one stored memory whose body is the searchable story, while
-stages and evidence stay in the local ledger for `memory_timeline`.
-"""
+"""Group stages into events while keeping one searchable memory per story."""
 from __future__ import annotations
 
 import hashlib

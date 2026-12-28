@@ -112,7 +112,7 @@ def _emoji_category(ch):
 
 
 def valid_emoji(value):
-    """Any emoji (ticket 385: no fixed list), including skin tones, ZWJ families, flags and keycaps; no words."""
+    """Accept emoji sequences, including skin tones, ZWJ families, flags and keycaps."""
     if not isinstance(value,str) or not value or len(value)>MAX_MOOD_CHARS:
         return False
     keycap='\u20e3' in value
@@ -139,15 +139,16 @@ def _ok_date(value):
 
 
 class LifeRecords:
-    """Ticket 385: one shared calendar. Lan and Peter see every record; who wrote it is `created_by`.
-    Peter may edit Lan's records (on_lan_record_changed tells her) but never delete them."""
+    """Shared calendar. Characters can edit owner records but cannot delete them."""
+
     def __init__(self, store, character_id, cfg=None):
-        self.store,self.cfg=store,cfg
+        self.store, self.cfg = store, cfg
         self.revision = 0
         self.path=Path(store.root)/character_id/'life-records.json'
         self.checks_path=self.path.with_name('life-daily-checks.jsonl')
         self.reminders_path=self.path.with_name('calendar-reminders.jsonl')
-        self.daily_reminder_path=self.path.with_name('calendar-daily-reminders.jsonl')
+        self.daily_reminder_path = self.path.with_name('calendar-daily-reminders.jsonl')
+        self.daily_hint_path = self.path.with_name('calendar-daily-hints.jsonl')
         self.calendar_settings_path=self.path.with_name('calendar-settings.json')
         self.moods_path=self.path.with_name('life-moods.json')
         self.on_lan_record_changed=None   # set by Chat: (before, after) -> None
@@ -277,9 +278,10 @@ class LifeRecords:
             and body.get('state') == 'completed' and set(body) <= {'id', 'state', 'date'}
             and current.hour < 6 and (
                 target_day == yesterday
-                or target_day in (None, today) and (
-                    self._daily_reminder_contains(yesterday, prior['id'])
-                    or self._daily_hint_contains(yesterday, prior['id'])
+                or target_day in (None, today) and any(
+                    prior['id'] in row.get('ids', ())
+                    for path in (self.daily_reminder_path, self.daily_hint_path)
+                    for row in self._daily_claims(path, yesterday)
                 )
             )
         )
@@ -569,7 +571,7 @@ class LifeRecords:
         return self._claim_daily(self.daily_reminder_path, at or datetime.fromisoformat(now()), 30)
 
     def claim_daily_hint(self):
-        event=self._claim_daily(self.path.with_name('calendar-daily-hints.jsonl'), datetime.fromisoformat(now()), 50)
+        event = self._claim_daily(self.daily_hint_path, datetime.fromisoformat(now()), 50)
         if event:
             from veil import prompts
             return f"{event['day']} 的每日待办还有 "+', '.join(event['pending'])+'。'+prompts.text('life.daily_hint.delivery')
@@ -601,13 +603,6 @@ class LifeRecords:
             try: row=json.loads(line)
             except (ValueError,UnicodeError): continue
             if isinstance(row,dict) and row.get('day')==day: yield row
-
-    def _daily_reminder_contains(self, day, key):
-        return any(key in row.get('ids',[]) for row in self._daily_claims(self.daily_reminder_path,day))
-
-    def _daily_hint_contains(self, day, key):
-        path=self.path.with_name('calendar-daily-hints.jsonl')
-        return any(key in row.get('ids',[]) for row in self._daily_claims(path,day))
 
     def undo_auto(self, undo_id):
         if not isinstance(undo_id,str) or not re.fullmatch(r'[0-9a-f]{24}',undo_id):
@@ -915,8 +910,8 @@ def desktop_records(chat):
             'moods': moods, 'daily_checks': checks, 'periods': periods}
 
 
-def _desktop_active_task(task, *, read_only, record_id=None):
-    return {'id': record_id or 'long-task:' + task['task_id'], 'kind': 'plan',
+def _desktop_active_task(task, *, read_only):
+    return {'id': 'long-task:' + task['task_id'], 'kind': 'plan',
             'title': task.get('title', ''), 'content': task.get('goal', ''), 'owner': 'character',
             'date': task.get('created_at', '')[:10], 'state': task.get('status', 'completed'), 'created_by': 'character',
             'created_at': task.get('created_at', ''), 'updated_by': semantic_role(task.get('updated_by', 'character')),
@@ -925,96 +920,61 @@ def _desktop_active_task(task, *, read_only, record_id=None):
 
 
 def edit_desktop_record(chat, body):
-    """Apply one desktop calendar action and report its response status and payload."""
-    if 'auto_record' in body:
+    if 'auto_record' in body or 'undo_auto' in body:
+        setting = 'auto_record' in body
         try:
-            if set(body)!={'auto_record'}:
-                raise ValueError('invalid calendar setting')
-            chat.life_records.set_auto_record_enabled(body['auto_record'])
-            return (200,{'auto_record_enabled':body['auto_record']})
-        except (OSError,ValueError,UnicodeError) as exc:
-            return (400,{'error':str(exc)})
-    if 'undo_auto' in body:
-        try:
-            if set(body)!={'undo_auto'}:
-                raise ValueError('invalid undo request')
-            restored=chat.life_records.undo_auto(body['undo_auto'])
-            return (200,{'ok':True,'record':restored})
-        except (ValueError,OSError,UnicodeError) as exc:
-            return (409,{'error':str(exc)})
-    if 'period' in body:
-        try:
-            if set(body) != {'period'}:
-                raise ValueError('一次只修改一条经期记录')
-            return (200, {'periods': chat.life_records.edit_period(body['period'])})
-        except (OSError, UnicodeError):
-            return (500, {'error': '经期记录没能保存'})
-        except ValueError as exc:
-            return (400, {'error': str(exc)})
-    source_id=body.get('id')
+            if len(body) != 1:
+                raise ValueError('invalid calendar setting' if setting else 'invalid undo request')
+            if setting:
+                chat.life_records.set_auto_record_enabled(body['auto_record'])
+                return 200, {'auto_record_enabled': body['auto_record']}
+            return 200, {'ok': True, 'record': chat.life_records.undo_auto(body['undo_auto'])}
+        except (OSError, ValueError) as exc:
+            return (400 if setting else 409), {'error': str(exc)}
+
     if 'find' in body:
-        # A notice may reference a completed record outside the visible list.
-        key=body.get('find')
-        if set(body)!={'find'} or not isinstance(key,str) or not key:
-            return (400, {'error':'invalid lookup'})
+        key = body['find']
+        if len(body) != 1 or not isinstance(key, str) or not key:
+            return 400, {'error': 'invalid lookup'}
         try:
-            row=next((r for r in chat.life_records.read() if isinstance(r,dict) and r.get('id')==key and r.get('kind')!='diary'),None)
-        except (OSError,ValueError,UnicodeError):
-            return (500, {'error':'生活记录无法安全读取。'})
-        return (200, {'found':row is not None,'record':effective(row) if row else None})
-    if 'mood' in body:
-        try:
-            mood=body['mood']
-            if set(body)!={'mood'} or not isinstance(mood,dict) or set(mood)-{'date','emoji'}:
-                raise ValueError('invalid mood')
-            emoji=mood.get('emoji') or ''
-            if not isinstance(emoji,str):
-                raise ValueError('invalid mood')
-            slot=chat.life_records.set_mood(mood.get('date'),'user',emoji.strip())
-            return (200, {'ok':True,'date':mood.get('date'),'moods':slot})
-        except (OSError,UnicodeError):
-            return (500, {'error':'心情没能安全保存。'})
-        except ValueError as exc:
-            return (400, {'error':str(exc)})
-    if isinstance(source_id,str) and source_id.startswith('long-task:'):
-        task_id=source_id.split(':',1)[1]
-        try:
-            if set(body)-{'id','title','content','state','progress_update','expected_revision'}:
-                raise ValueError('invalid long task edit')
-            if 'title' in body or 'content' in body:
-                current=chat.long_tasks.read()
-                if not current or current['task_id']!=task_id:
-                    raise ValueError('long task is no longer editable')
-                chat.long_tasks.edit_from_desktop(
-                    task_id, body.get('title', current['title']), body.get('content', current['goal']),
-                    expected_revision=body.get('expected_revision', current.get('edit_revision', 0)))
-            if 'state' in body:
-                update={'action':'update','task_id':task_id,'status':body['state']}
-                if 'progress_update' in body: update['progress_update']=body['progress_update']
-                result,state,_=chat.long_tasks._update(update,actor='user')
-                if state!='成功':
-                    raise ValueError(result)
-            current=chat.long_tasks.read()
-            return (200, {'ok': True, 'record': _desktop_active_task(
-                current, record_id=source_id, read_only=current['status'] == 'completed')})
-        except (ValueError,UserError) as exc:
-            return (400,{'error':str(exc)})
-    body = dict(body)
-    expected_revision = body.pop('expected_revision', None)
-    if body.get('delete') is True:
-        try:
-            if set(body)!={'id','delete'} or not isinstance(source_id,str):
-                raise ValueError('invalid delete')
-            chat.life_records.delete(source_id, expected_revision=expected_revision)
-            return (200, {'ok':True,'deleted':source_id})
-        except (OSError,UnicodeError):
-            return (500, {'error':'生活记录未能安全删除。'})
-        except ValueError as exc:
-            return (400, {'error':str(exc)})
+            row = next((r for r in chat.life_records.read() if isinstance(r, dict)
+                        and r.get('id') == key and r.get('kind') != 'diary'), None)
+        except (OSError, ValueError):
+            return 500, {'error': '生活记录无法安全读取。'}
+        return 200, {'found': row is not None, 'record': effective(row) if row else None}
+
+    source_id = body.get('id')
+    storage_error = '生活记录未能安全保存。'
     try:
-        row = chat.life_records.write(body, 'user', expected_revision=expected_revision)
-        return (200, {'ok':True,'record':effective(row) if row.get('kind') == 'sticky' else row})
-    except (OSError,UnicodeError):
-        return (500, {'error':'生活记录未能安全保存。'})
-    except ValueError as exc:
-        return (400, {'error':str(exc)})
+        if 'period' in body:
+            storage_error = '经期记录没能保存'
+            if len(body) != 1:
+                raise ValueError('一次只修改一条经期记录')
+            return 200, {'periods': chat.life_records.edit_period(body['period'])}
+        if 'mood' in body:
+            storage_error = '心情没能安全保存。'
+            mood = body['mood']
+            if len(body) != 1 or not isinstance(mood, dict) or mood.keys() - {'date', 'emoji'}:
+                raise ValueError('invalid mood')
+            emoji = mood.get('emoji') or ''
+            if not isinstance(emoji, str):
+                raise ValueError('invalid mood')
+            slot = chat.life_records.set_mood(mood.get('date'), 'user', emoji.strip())
+            return 200, {'ok': True, 'date': mood.get('date'), 'moods': slot}
+        if isinstance(source_id, str) and source_id.startswith('long-task:'):
+            task = chat.long_tasks.edit_from_desktop(source_id.removeprefix('long-task:'), body)
+            return 200, {'ok': True, 'record': _desktop_active_task(task, read_only=task['status'] == 'completed')}
+        changes = dict(body)
+        revision = changes.pop('expected_revision', None)
+        if changes.get('delete') is True:
+            if changes.keys() != {'id', 'delete'} or not isinstance(source_id, str):
+                raise ValueError('invalid delete')
+            storage_error = '生活记录未能安全删除。'
+            chat.life_records.delete(source_id, expected_revision=revision)
+            return 200, {'ok': True, 'deleted': source_id}
+        row = chat.life_records.write(changes, 'user', expected_revision=revision)
+        return 200, {'ok': True, 'record': effective(row) if row.get('kind') == 'sticky' else row}
+    except (OSError, UnicodeError):
+        return 500, {'error': storage_error}
+    except (ValueError, UserError) as exc:
+        return 400, {'error': str(exc)}

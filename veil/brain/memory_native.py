@@ -32,6 +32,9 @@ DESCRIPTION = ('Memory tools are separate from file access. Use hold to save las
                'for library status. Archived or deleted memories are withheld by the program. ')
 
 
+RETIRED_DELETE_FIELDS = ('hard_delete', 'deletion_request_id', 'deletion_decision')
+
+
 class NativeMemoryTools:
     SEARCH_RESULTS_LIMIT = 20
 
@@ -219,11 +222,30 @@ class NativeMemoryTools:
         with BrainRead(self.memory.brain_authority.db_path) as reader:
             return set(reader.pinned_ids())
 
+    def _priority_error(self, pinned, importance, reason, memory_id=None):
+        if importance is not None and (type(importance) is not int or not 1 <= importance <= 10):
+            return 'importance must be a whole number from 1 to 10.'
+        if pinned is not None and type(pinned) is not bool:
+            return 'pinned must be true or false.'
+        if not pinned:
+            return None
+        if self.autonomy_mode:
+            return identity_text('Pinning is available only while chatting with {user_name}, not during autonomous activity.', self.memory.cfg)
+        if memory_id is None and importance is not None:
+            return 'A pinned memory always has importance 10; do not pass importance with pinned.'
+        already = self._pinned_ids()
+        if memory_id in already:
+            return None
+        if not any(unicodedata.category(ch)[0] not in 'ZC' for ch in reason):
+            field = 'edit_reason' if memory_id else 'why_remembered'
+            return f'Pinning needs {field}: say why this memory must always surface first.'
+        if len(already) >= PINNED_LIMIT:
+            return f'{PINNED_LIMIT} memories are already pinned. Unpin one first with trace_mem pinned=false.'
+
     def _trace(self, args, approval, *, by_lan=False, should_stop=None):
         memory_id = args.get('bucket_id')
         summary = self.memory.title_for(memory_id) if isinstance(memory_id, str) else None
-        banned = ('hard_delete', 'deletion_request_id', 'deletion_decision')
-        if any(args.get(k) not in (None, False, '', [], {}) for k in banned):
+        if any(args.get(k) not in (None, False, '', [], {}) for k in RETIRED_DELETE_FIELDS):
             return 'This delete operation or argument combination is not available. Use the supported delete flow and its required confirmation.', '被拒绝', str(summary or 'trace_mem')
         restore_requested = args.get('restore') in (1, True)
         if not summary or (self.memory.is_hidden(memory_id) and not (restore_requested and self.memory.is_archived(memory_id))):
@@ -254,25 +276,29 @@ class NativeMemoryTools:
             if too_long := self._too_long(old.replace(old_str, new_str, 1).strip()):
                 return f'After that replacement the memory would be {too_long[0]} characters; the most this model can write in one answer is about {too_long[1]}. Nothing was changed.', '被拒绝', summary
         pin = args.get('pinned')
-        pin = pin.strip().casefold() in ('1', 'true', 'yes') if isinstance(pin, str) else (pin == 1.0 if isinstance(pin, float) else pin)
-        if pin is True or (type(pin) is int and pin == 1):
-            if self.autonomy_mode:
-                return identity_text('Pinning is available only while chatting with {user_name}, not during autonomous activity.', self.memory.cfg), '被拒绝', summary
-            already = self._pinned_ids()
-            if memory_id not in already and not any(unicodedata.category(ch)[0] not in 'ZC' for ch in edit_reason):
-                return 'Pinning needs edit_reason: say why this memory must always surface first.', '被拒绝', summary
-            if memory_id not in already and len(already) >= PINNED_LIMIT:
-                return f'{PINNED_LIMIT} memories are already pinned. Unpin one first (trace_mem pinned=0 with importance 1-10) before pinning another.', '被拒绝', summary
+        if pin is not None and type(pin) is not bool:
+            value = pin.strip().casefold() if isinstance(pin, str) else pin
+            if value in (1, '1', 'true', 'yes'):
+                pin = True
+            elif value in (0, '0', 'false', 'no'):
+                pin = False
+            args = {**args, 'pinned': pin}
+        if error := self._priority_error(pin, args.get('importance'), edit_reason, memory_id):
+            return error, '被拒绝', summary
         if delete:
             return self._approve_delete(memory_id, summary, reason, approval, should_stop)
         replacement = args.get('content')
         body_edit = (patch and old_str != new_str) or (not patch and isinstance(replacement, str) and bool(replacement.strip()) and replacement.strip() != old.strip())
         if not by_lan and self.events is not None and body_edit and (event_id := self.events.event_for_memory(memory_id)):
-            return self._trace_event_story(memory_id, event_id, args, summary, edit_reason, patch, should_stop)
+            return self._trace_event_story(memory_id, event_id, args, summary, old, patch, should_stop)
+        return self._apply_trace(args, summary, by_lan)
+
+    def _apply_trace(self, args, summary, by_lan):
+        memory_id, edit_reason = args['bucket_id'], args.get('edit_reason', '')
         expected_sha = args.get('expected_sha256') if isinstance(args.get('expected_sha256'), str) else ''
         try:
             safe_args = {
-                **{k: v for k, v in args.items() if not k.startswith('_') and k not in (*banned, 'edit_reason', 'delete', 'expected_sha256')},
+                **{k: v for k, v in args.items() if not k.startswith('_') and k not in (*RETIRED_DELETE_FIELDS, 'edit_reason', 'delete', 'expected_sha256')},
                 'delete': False, '_panel_edit': by_lan, 'edit_reason': edit_reason, 'archive_raw': True,
                 **({'_panel_summary_chars': self.events.settings.get('summary_chars', 0)} if by_lan and self.events is not None else {}),
                 **({'expected_sha256': expected_sha} if expected_sha else {}),
@@ -308,7 +334,7 @@ class NativeMemoryTools:
             return 'Deletion was not confirmed. Check the memory state before retrying.', '出错', summary
         return identity_text('{user_name} approved; the memory and its saved old versions were erased.', self.memory.cfg), '成功', f'{summary}（已彻底删除）'
 
-    def _trace_event_story(self, memory_id, event_id, args, summary, why, patch, should_stop):
+    def _trace_event_story(self, memory_id, event_id, args, summary, seen_body, patch, should_stop):
         event = self.events.story.event(event_id) or {}
         story = event.get('story') or ''
         if is_retired(event) or not story:
@@ -316,7 +342,6 @@ class NativeMemoryTools:
         if any(n in args and args[n] is not None and (args[n] not in (False, '') or n == 'pinned')
                for n in ('pinned', 'importance', 'why_remembered', 'archive', 'restore', 'merge_into')):
             return 'Change story text and memory metadata separately; nothing was changed.', '被拒绝', summary
-        seen_body = self.memory.content_for(memory_id)
         if patch and (seen_body or '').split() not in (story.split(), self.events.story.projection(story).split()):
             return f'The current memory already differs from this story. Compare read_memory with memory_timeline {event_id} before revising; nothing was changed.', '被拒绝', summary
         if patch:
@@ -331,7 +356,8 @@ class NativeMemoryTools:
             text = body if header.get('id') == memory_id else args['content']
         if callable(should_stop) and should_stop():
             return 'Stopped before revision; nothing was changed.', '被拒绝', summary
-        if self.events.revise(event_id, text, args.get('title'), seen=seen_body, why=why or 'trace', seen_story=story, archive_raw=True) != 'revised':
+        if self.events.revise(event_id, text, args.get('title'), seen=seen_body,
+                              why=args.get('edit_reason') or 'trace', seen_story=story, archive_raw=True) != 'revised':
             return 'The story could not be revised (changed, locked, or invalid); nothing was changed.', '被拒绝', summary
         return MemoryToolResult('Experience story and its memory view revised together; old version saved.', memory_id, edited=True), '成功', summary
 
@@ -456,24 +482,12 @@ class NativeMemoryTools:
         if len(why) > WHY_LIMIT or (isinstance(title, str) and len(title) > TITLE_LIMIT):
             return 'The title or why_remembered is too long. Shorten it and save again.', '被拒绝', summary
         importance, pinned = args.get('importance'), args.get('pinned')
-        if (importance is not None or pinned is not None) and target_id is not None:
-            return 'importance and pinned apply only to a new memory. Change an existing one with trace_mem.', '被拒绝', summary
-        if target_id is None:
-            if importance is not None and (type(importance) is not int or not 1 <= importance <= 10):
-                return 'importance must be a whole number from 1 to 10.', '被拒绝', summary
-            if pinned is not None and type(pinned) is not bool:
-                return 'pinned must be true or false.', '被拒绝', summary
-            if pinned:
-                if self.autonomy_mode:
-                    return identity_text('Pinning is available only while chatting with {user_name}, not during autonomous activity.', self.memory.cfg), '被拒绝', summary
-                if importance is not None:
-                    return 'A pinned memory always has importance 10; do not pass importance with pinned.', '被拒绝', summary
-                if not why.strip():
-                    return 'A pinned memory needs why_remembered: say why it must always surface first.', '被拒绝', summary
-                if len(self._pinned_ids()) >= PINNED_LIMIT:
-                    return f'{PINNED_LIMIT} memories are already pinned. Unpin one with trace_mem first, or save this one without pinned.', '被拒绝', summary
         if target_id is not None:
+            if importance is not None or pinned is not None:
+                return 'importance and pinned apply only to a new memory. Change an existing one with trace_mem.', '被拒绝', summary
             return self._rewrite(args, summary)
+        if error := self._priority_error(pinned, importance, why):
+            return error, '被拒绝', summary
         if link_to is not None and (not isinstance(link_to, str) or not self._editable(link_to)):
             return 'link_to must be a memory you were shown: an automatic recall, a recall result or one the program offered. Search again and use its ID.', '被拒绝', summary
         fields = {k: v for k, v in dict(content=content.strip(), title=title.strip(), why_remembered=why.strip(),

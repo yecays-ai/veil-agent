@@ -7,6 +7,7 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import Response
 
+from veil.paths import atomic_write_bytes
 from veil.chat.attachment_utils import MAX_PHOTO_BYTES, MAX_VOICE_UPLOAD_BYTES
 from veil.server.http_routes import MEMORY_CHANGE_PATHS, ApiRoutes
 from veil.server.http_transport import (
@@ -21,13 +22,10 @@ from veil.server.http_transport import (
 
 
 def save_endpoint(path, port, token, gateway_token=None):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix('.tmp')
     endpoint = {'port': port, 'token': token}
     if gateway_token:
         endpoint['gateway_token'] = gateway_token
-    tmp.write_text(json.dumps(endpoint), encoding='utf-8')
-    tmp.replace(path)
+    atomic_write_bytes(path, json.dumps(endpoint).encode('utf-8'), sync_parent=False)
 
 
 def clear_endpoint(path, token):

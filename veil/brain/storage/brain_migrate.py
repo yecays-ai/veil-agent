@@ -1,10 +1,4 @@
-"""P3-2: one-way, idempotent, lossless migration of event auxiliary ledgers.
-
-The import and its new fingerprint commit together against a verified prior snapshot.
-Rows keep their original sequence, and identical legal rows remain separate.
-Only after the database transaction is committed and verified is the file copied to a read-only
-archive and removed from the live role directory.
-"""
+"""Commit and verify event ledgers before archiving their original bytes."""
 from __future__ import annotations
 
 import base64

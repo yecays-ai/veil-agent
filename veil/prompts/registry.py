@@ -1,16 +1,4 @@
-"""Ticket 400: the one list of text that can reach the model.
-
-Every entry here is visible in the instructions page. Kind decides how it is shown and stored:
-
-- text   default text in veil/prompts/defaults/<id>.md; Lan's override in persona/instructions/<id>.md
-- marker a block the program fills in at request time; visible, never editable
-
-Persona, background, talking samples and his notes are NOT registered here: each already has its own
-page. Two editable copies of the same text is how versions get confused (Lan, 2026-11-20).
-
-An entry with editable=False is still listed with its full text; it is only refused as a target of
-edits (protocol or safety text the program depends on).
-"""
+"""Register editable defaults and read-only protocol text for the instructions page."""
 
 CATEGORIES = (
     ('identity', '人格与身份'),

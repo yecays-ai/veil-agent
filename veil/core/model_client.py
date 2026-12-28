@@ -373,6 +373,47 @@ def connection_not_sent(exc):
     return isinstance(exc, APIConnectionError) and isinstance(exc.__cause__, (ConnectError, ConnectTimeout))
 
 
+def _chat_completion_payload(provider, messages, tools, options, max_tokens, disabled, json_output):
+    request = {'model': provider['model'], 'messages': messages, 'stream': False}
+    for key in ('temperature', 'top_p', 'reasoning_effort'):
+        if key in options:
+            request[key] = options[key]
+    body = dict(options.get('extra_body') or {})
+    if disabled or 'reasoning_effort' in request:
+        body.pop('reasoning_effort', None)
+    if is_openai_official(provider):
+        body.pop('thinking', None)
+    elif disabled and (is_deepseek_official(provider) or provider.get('thinking') or 'thinking' in body):
+        body['thinking'] = {'type': 'disabled'}
+    if disabled:
+        request.pop('reasoning_effort', None)
+    if 'max_completion_tokens' in body:
+        body['max_completion_tokens'] = max_tokens
+    else:
+        request['max_tokens'] = max_tokens
+    if body:
+        request['extra_body'] = body
+    if options.get('extra_headers'):
+        request['extra_headers'] = dict(options['extra_headers'])
+    if json_output:
+        request['response_format'] = {'type': 'json_object'}
+    if tools is not None:
+        request['tools'] = tools
+    return request
+
+
+def _chat_completion_result(response, *, want_message, detail):
+    usage = response.usage
+    prompt, completion = getattr(usage, 'prompt_tokens', None), getattr(usage, 'completion_tokens', None)
+    if prompt is None and type(getattr(usage, 'input_tokens', None)) is int:
+        prompt = usage.input_tokens + (getattr(usage, 'cache_read_input_tokens', 0) or 0) + (getattr(usage, 'cache_creation_input_tokens', 0) or 0)
+        completion = getattr(usage, 'output_tokens', completion)
+    choice = response.choices[0]
+    body = choice.message if want_message else choice.message.content
+    res = (body, prompt, completion, parse_cache_usage(usage, prompt, response))
+    return res + (choice.finish_reason,) if detail else res
+
+
 def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=None):
     from httpx import Client, ConnectError, ConnectTimeout
     from openai import APIConnectionError, OpenAI, RateLimitError
@@ -473,46 +514,14 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
         client = client_for(p, key=key)
         if request_timeout is not None:
             client = client.with_options(timeout=max(0.001, min(timeout, request_timeout)))
-        extra = {k: options[k] for k in ('temperature', 'top_p', 'reasoning_effort') if k in options}
-        for k in ('extra_body', 'extra_headers'):
-            if options.get(k):
-                extra[k] = dict(options[k])
-        official_openai = is_openai_official(p)
-        if 'extra_body' in extra:
-            if disabled or 'reasoning_effort' in extra:
-                extra['extra_body'].pop('reasoning_effort', None)
-            if official_openai:
-                extra['extra_body'].pop('thinking', None)
-            if not extra['extra_body']:
-                extra.pop('extra_body')
-        if disabled:
-            extra.pop('reasoning_effort', None)
-            if not official_openai and (is_deepseek_official(p) or p.get('thinking') or 'thinking' in extra.get('extra_body', {})):
-                extra['extra_body'] = {**extra.get('extra_body', {}), 'thinking': {'type': 'disabled'}}
-        if json_output:
-            extra['response_format'] = {'type': 'json_object'}
-        request = {'model': p['model'], 'messages': messages, 'stream': False, **extra}
-        if 'max_completion_tokens' in request.get('extra_body', {}):
-            request['extra_body']['max_completion_tokens'] = req_tokens
-        else:
-            request['max_tokens'] = req_tokens
-        if tools is not None:
-            request['tools'] = tools
+        request = _chat_completion_payload(p, messages, tools, options, req_tokens, disabled, json_output)
         try:
             response = client.chat.completions.create(**request)
         except APIConnectionError as exc:
             if connection_not_sent(exc):
                 raise RequestNotSent('未能建立模型连接，本次未发送。') from exc
             raise
-        usage = response.usage
-        prompt, completion = getattr(usage, 'prompt_tokens', None), getattr(usage, 'completion_tokens', None)
-        if prompt is None and type(getattr(usage, 'input_tokens', None)) is int:
-            prompt = usage.input_tokens + (getattr(usage, 'cache_read_input_tokens', 0) or 0) + (getattr(usage, 'cache_creation_input_tokens', 0) or 0)
-            completion = getattr(usage, 'output_tokens', completion)
-        choice = response.choices[0]
-        body = choice.message if tools is not None or message_output else choice.message.content
-        res = (body, prompt, completion, parse_cache_usage(usage, prompt, response))
-        return res + (choice.finish_reason,) if detail else res
+        return _chat_completion_result(response, want_message=tools is not None or message_output, detail=detail)
 
     _call.raw, _call.provider_client = _call, client_for
     return ModelClients(clients, http_pools, lock), _call

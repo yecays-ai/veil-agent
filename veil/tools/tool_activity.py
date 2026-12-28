@@ -69,12 +69,7 @@ def _result_object(result):
 
 
 def nowhere_activity_metadata(canonical_name, args, result, state):
-    """Add optional Nowhere display metadata to the existing role-scoped tool ledger.
-
-    The upstream ``say``
-    result only acknowledges the save; it does not echo the submitted text, so
-    preserve that input only after Nowhere confirms it was saved.
-    """
+    """Only confirmed saves can supply text missing from a Nowhere receipt."""
     normalized = str(canonical_name or '').casefold().replace('__', '_')
     if not normalized.startswith('mcp_nowhere_'):
         return {}

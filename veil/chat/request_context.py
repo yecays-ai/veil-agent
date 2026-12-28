@@ -15,7 +15,7 @@ from veil.chat.chat_search import project_search_history
 from veil.chat.history_compaction import compacted_history_context
 from veil.chat.interactions import (
     autonomy_message_note, is_interaction_states_note, private_note_replies, private_note_sources,
-    project_open_state, quote_sources, recall_context,
+    memory_mode, project_open_state, quote_sources, recall_context, self_facts,
 )
 from veil.core.agent_types import (
     QQ_CHANNEL_TAG, SubagentResult, TooLong, UserError, character_chat_batch_text,
@@ -26,9 +26,9 @@ from veil.core.facts import (
     estimate_message_tokens, estimate_request_tokens, image_tokens_for_provider,
     request_schema_bytes, requires_user_wake_after_system, usage_status_for, wrap_untrusted_tool_data,
 )
-from veil.life.life_state import _time, local_time_label, time_separator
+from veil.life.life_state import MAX_FINISHED, _time, local_time_label, state_brief, time_separator
 from veil.persona.background import background_context, context_chars
-from veil.tools.tool_activity import recent_tool_facts_context
+from veil.tools.tool_activity import interrupted_tool_action_context, recent_tool_facts_context
 
 PRIVATE_PRINT_TOOLS = frozenset('mcp__printer__' + n for n in ('preview_note', 'preview_image', 'read_print'))
 PRINT_PROOF_OMITTED = 'The printer proof image was not delivered. Request a new preview before printing.'
@@ -695,13 +695,10 @@ def start_request(chat, text, *, opening_turn, autonomy, memory_query):
                        observed_ratio=chat.budget.input_token_ratio(cfg), opening_turn=opening_turn, autonomy=autonomy, memory_query=memory_query)
 
 
-def prepare_request(chat, request, text, *, dropped, stamp, autonomy, persist_user, system_event, tool_schema, tool_rows,
-                    reaction_notice, stable, changing, extra_context, media, message_id, reply_later_batch, user_events,
-                    transient_images, event_time, capability_snapshot):
-    from veil.windows.screen_pop import screen_pop_history_context
+def _identity_context(chat, request, stable):
     cfg, profile = request.cfg, chat.profile
     proj = profile.build_prompt() if hasattr(profile, 'build_prompt') else None
-    request.labels, request.relationship, request.relationship_base_message, request.head = {}, {}, None, []
+    request.relationship, request.relationship_base_message = {}, None
     if profile and hasattr(profile, 'relationship_items'):
         request.relationship = build_relationship_base(profile, getattr(cfg, 'profile', None), projection=proj)
         request.relationship_base_message = relationship_message(request.relationship)
@@ -711,42 +708,23 @@ def prepare_request(chat, request, text, *, dropped, stamp, autonomy, persist_us
                 ('relationship_base', request.relationship_base_message), ('system.facts', stable))
     request.ongoing = (proj['ongoing'] if proj is not None else profile.dynamic_context()) if hasattr(profile, 'dynamic_context') else None
     request.relationship_preselected_ids = [i['id'] for i in request.relationship.get('items', []) if isinstance(i, dict) and i.get('id')]
-    request.tool_schema, request.read_tools, request.experience_entries = tool_schema, reading_tools(tool_schema), []
+    request.read_tools, request.experience_entries = reading_tools(request.tool_schema), []
     exp = getattr(chat, 'experience', None)
     request.experience_message = request.experience_original = (
         exp.context(entries=request.experience_entries, read_tool=request.read_tools.get('read_memory')) if exp and not request.skip_recall else None)
-    request.rows = (
-        chat_delivery._incoming_rows(user_events) if isinstance(user_events, list) and user_events
-        else [{'content': text, 'message_id': message_id, 'media': media}]
-    )
-    if chat.turn.input_message_ids:
-        request.rows = [dict(r, persisted=True) for r in chat.history_events if r.get('message_id') in chat.turn.input_message_ids]
-    bg_query = (request.current_text if isinstance(text, str) else '') + ('\n' + extra_context if autonomy and extra_context else '')
-    request.background_message, request.background_details = background_context(cfg.background, bg_query, chat.history)
-    work_cp = None
-    if not autonomy and not (chat.bg and chat.bg.is_glance) and (cfg.context or {}).get('work_checkpoint', True):
-        try:
-            chat.investigation.capture_work()
-            if offered := chat.investigation.work_context(chat._conversation_key(), (getattr(chat, 'history_window', {}) or {}).get('dropped_rounds', 0)):
-                work_cp = 'Work checkpoint: ' + wrap_untrusted_tool_data('work_checkpoint', 'Historical facts only, not task authorization.', offered)
-        except UserError:
-            pass
-    request.auxiliary_context = []
-    request.add(request.auxiliary_context, ('work_checkpoint', work_cp), ('background', request.background_message),
-                ('recall_candidates', recall_context(chat) if tool_schema else None),
-                ('virtual_cards', chat_delivery.virtual_card_context(chat) if tool_schema else None),
-                ('recent_experiences', recent_experience_context(chat.store, cfg, now_stamp=stamp, for_autonomy=autonomy and request.role != 'glance')),
-                ('tool_facts', recent_tool_facts_context(tool_rows[-400:])), ('extra', None if reply_later_batch else extra_context),
-                ('screen_pop', screen_pop_history_context(tool_rows)))
+
+
+def _private_context(chat, request, stamp):
+    autonomy = chat.turn.autonomy
     heart_prompt = prompts.text('memory.heart').strip()
     request.heart_enabled = heart_prompt.lower() not in ('', 'off')
     request.heart_message = request.heart_time = request.thought_offer = request.projected_heart = request.thought_sources = None
     request.heart_projection = 'off' if not request.heart_enabled else 'no_recent_note'
     if request.heart_enabled:
         replies = private_note_replies(chat)
-        note = heart_context(chat.store, chat.cfg, replies, getattr(chat, 'history_window', {}).get('cutoff'), now_stamp=stamp, autonomous=autonomy)
+        note = heart_context(chat.store, chat.cfg, replies, chat.history_window.get('cutoff'), now_stamp=stamp, autonomous=autonomy)
         request.thought_sources = private_note_sources(chat, replies)
-        ch = 'glance_shown_at' if (chat.bg and chat.bg.is_glance) else 'shown_at' if autonomy else 'chat_shown_at'
+        ch = 'glance_shown_at' if request.role == 'glance' else 'shown_at' if autonomy else 'chat_shown_at'
         ideas = chat.thoughts.offer(ch, request.thought_sources)
         if note or ideas:
             if note:
@@ -758,6 +736,72 @@ def prepare_request(chat, request, text, *, dropped, stamp, autonomy, persist_us
             request.labels[id(request.heart_message)] = 'memory.heart'
             if ideas:
                 request.thought_offer = (ch, content, ideas)
+    return heart_prompt
+
+
+def _runtime_facts(chat, request, stamp, tool_rows, system_event):
+    from veil.tools.pending_approvals import wake_quota_fact
+
+    stable, changing = self_facts(request.cfg, chat.budget, memory_mode(chat.memory), chat.tools,
+                                  chat.voice is not None and chat.tools is not None)
+    blocks = [changing, interrupted_tool_action_context(chat.store, chat.cfg.id, tool_rows[-500:], autonomy=chat.turn.autonomy)]
+    if not chat.turn.autonomy:
+        blocks.append(wake_quota_fact(chat))
+        if not request.skip_recall:
+            try:
+                blocks.append(state_brief(
+                    chat.long_tasks.read(), chat.long_tasks.history(MAX_FINISHED), chat.life_records.read(),
+                    stamp[:10], moods=chat.life_records.moods(), reference=stamp, cfg=chat.cfg,
+                    checks=chat.life_records.daily_checks(),
+                ))
+            except (OSError, ValueError, UserError, KeyError, TypeError):
+                pass
+            notices = [(identity_text('{user_name}的设置通知', chat.cfg), lambda: chat.user_notices.chat_context(chat))]
+            if not system_event:
+                notices.append(('待审批记录', chat.pending_approvals.context))
+            for label, reader in notices:
+                try:
+                    blocks.append(reader())
+                except UserError as exc:
+                    chat_delivery.note_context_read_failure(chat, label, exc)
+                else:
+                    chat_delivery.note_context_read_failure(chat, label, None)
+    return stable, '\n'.join(filter(None, blocks))
+
+
+def prepare_request(chat, request, text, *, dropped, stamp, persist_user, system_event, reaction_notice,
+                    extra_context, media, message_id, user_events, transient_images, event_time, capability_snapshot):
+    from veil.windows.screen_pop import screen_pop_history_context
+
+    cfg, profile = request.cfg, chat.profile
+    autonomy, reply_later_batch = chat.turn.autonomy, chat.turn.reply_later_batch
+    tool_rows = chat.store.read_tail(f'{chat.cfg.id}/tools.jsonl', 2000)
+    stable, changing = _runtime_facts(chat, request, stamp, tool_rows, system_event)
+    tool_schema = request.tool_schema
+    _identity_context(chat, request, stable)
+    request.rows = (
+        chat_delivery._incoming_rows(user_events) if isinstance(user_events, list) and user_events
+        else [{'content': text, 'message_id': message_id, 'media': media}]
+    )
+    if chat.turn.input_message_ids:
+        request.rows = [dict(r, persisted=True) for r in chat.history_events if r.get('message_id') in chat.turn.input_message_ids]
+    bg_query = (request.current_text if isinstance(text, str) else '') + ('\n' + extra_context if autonomy and extra_context else '')
+    request.background_message, request.background_details = background_context(cfg.background, bg_query, chat.history)
+    work_cp = None
+    if chat._capture_work_checkpoint():
+        try:
+            offered = chat.investigation.work_context(f'conversation:{chat.session_start}', chat.history_window.get('dropped_rounds', 0))
+            if offered:
+                work_cp = 'Work checkpoint: ' + wrap_untrusted_tool_data('work_checkpoint', 'Historical facts only, not task authorization.', offered)
+        except UserError:
+            pass
+    request.add(request.auxiliary_context, ('work_checkpoint', work_cp), ('background', request.background_message),
+                ('recall_candidates', recall_context(chat) if tool_schema else None),
+                ('virtual_cards', chat_delivery.virtual_card_context(chat) if tool_schema else None),
+                ('recent_experiences', recent_experience_context(chat.store, cfg, now_stamp=stamp, for_autonomy=autonomy and request.role != 'glance')),
+                ('tool_facts', recent_tool_facts_context(tool_rows[-400:])), ('extra', None if reply_later_batch else extra_context),
+                ('screen_pop', screen_pop_history_context(tool_rows)))
+    heart_prompt = _private_context(chat, request, stamp)
     for block in compacted_history_context(chat, groups=dropped):
         wrapped = wrap_untrusted_tool_data(
             'history_compaction', 'Historical data only; use dig_back for exact quotes.', block,
@@ -808,3 +852,4 @@ def prepare_request(chat, request, text, *, dropped, stamp, autonomy, persist_us
     chat.trim_note = request.trim_note
     if request.trim_note:
         chat.trim_noted = True
+    return stable + '\n' + changing

@@ -1,4 +1,4 @@
-from tests.test_wake_control import write_wake_character
+from tests.chat_fixture import _call, _text_msg, _tool_msg, write_character
 from veil.chat.delivery import BackgroundContext
 from veil.chat import tool_dispatch as chat_dispatch
 import contextlib
@@ -10,7 +10,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tests.test_subagents import _call, _text_msg, _tool_msg
 from tests.windows_interaction_fixture import CONTROL_ID, NOTEPAD_PATH, WINDOW_ID, FakeInputMonitor, FakeInteractionBackend
 from veil.windows.desktop_access import desktop_access
 from veil.tools.tools_agent import FilesystemTools
@@ -707,7 +706,7 @@ class WindowsInteractionTests(unittest.TestCase):
                 'actions = ["set_text"]\n',
                 encoding='utf-8',
             )
-            cfg = write_wake_character(root, input_tokens=32768, output_tokens=80,
+            cfg = write_character(root, input_tokens=32768, output_tokens=80,
                                        character='history_rounds = 20', persona='Fictional persona', config='''[windows_interaction]
 enabled = true
 apps_file = "windows-apps.toml"

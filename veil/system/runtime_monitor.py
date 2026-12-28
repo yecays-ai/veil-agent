@@ -1,8 +1,9 @@
 """Small, local runtime safety summary built from existing VEIL events."""
 from datetime import datetime, timezone
 import json
-import os
 import threading
+
+from veil.paths import atomic_write_bytes
 
 
 class RuntimeMonitor:
@@ -55,18 +56,10 @@ class RuntimeMonitor:
         with self.lock:
             self.current = row
             try:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                temporary = self.path.with_suffix('.tmp')
-                with temporary.open('w', encoding='utf-8', newline='\n') as handle:
-                    handle.write(json.dumps(row, ensure_ascii=False) + '\n')
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                os.replace(temporary, self.path)
+                data = (json.dumps(row, ensure_ascii=False) + '\n').encode('utf-8')
+                atomic_write_bytes(self.path, data, mode=None, sync_parent=False)
             except OSError:
-                try:
-                    temporary.unlink(missing_ok=True)
-                except (OSError, UnboundLocalError):
-                    pass
+                pass
 
     def _unknown(self, module, code, operation_id):
         row = self._row(module, 'attention', 'unknown', code,

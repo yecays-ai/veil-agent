@@ -341,11 +341,6 @@ def _tick_expanded_groups(chat, autonomy):
     chat.expanded_groups = {g: n - 1 for g, n in source.items() if n > 1}
 
 
-def _resolve_tool_name(chat, name, schemas=None):
-    schemas = tool_schemas(chat) if schemas is None else schemas
-    return name if any(s.get('function', {}).get('name') == name for s in schemas) else None
-
-
 def current_request_tool_schemas(chat):
     return tool_schemas(chat) if chat.tool_mode and (chat.cfg.tools or {}).get('max_steps', 1) != 1 else []
 

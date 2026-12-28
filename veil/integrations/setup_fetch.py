@@ -6,7 +6,7 @@ import sys
 import venv
 
 
-from veil.paths import PROJECT_ROOT as ROOT
+from veil.paths import PROJECT_ROOT as ROOT, atomic_write_bytes
 
 VERSION = '2026.10.19'
 
@@ -41,9 +41,7 @@ def main():
                     'import importlib.metadata, mcp_server_fetch; '
                     'assert importlib.metadata.version("mcp-server-fetch") == "' + VERSION + '"'],
                    check=True)
-    temporary = marker.with_suffix('.tmp')
-    temporary.write_text(marker_value, encoding='utf-8')
-    os.replace(temporary, marker)
+    atomic_write_bytes(marker, marker_value.encode('utf-8'), mode=None, sync_parent=False)
     print('Pinned official fetch MCP server installed in its isolated environment.')
 
 

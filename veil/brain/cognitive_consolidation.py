@@ -1,9 +1,4 @@
-"""P6-S6-3: Background cognitive consolidation and experience distillation.
-
-Periodically synthesizes new experiences (shared memories, events, and audited autonomous
-activities) with relevant past anchors and current Learned Context, submitting updates strictly
-through S3 Profile maintenance (budgets, provenance, version history, and Lan sovereignty).
-"""
+"""Consolidate experiences through the versioned profile writer."""
 from __future__ import annotations
 
 import logging

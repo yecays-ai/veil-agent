@@ -5,8 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests.chat_fixture import write_character
 from tests.test_free_reply import _text_message, _tool_message
-from tests.test_wake_control import write_wake_character
 from veil.autonomy.long_tasks import LongTaskStore
 from tests.file_tool_fixture import file_tool_options
 from veil.tools.tool_access import ToolBinding, ToolDirectory
@@ -35,10 +35,19 @@ class LongTaskTests(unittest.TestCase):
         task_id = self.create()
         self.tasks.invoke('quest_update', {'action':'update','task_id':task_id,
                                                'progress_update':'Saved evidence.'})
-        edited = self.tasks.edit_from_desktop(task_id, 'Renamed', 'Revised goal')
+        edited = self.tasks.edit_from_desktop(task_id, {'title': 'Renamed', 'content': 'Revised goal'})
         self.assertEqual(edited['task_id'], task_id)
         self.assertEqual(edited['progress'][0]['text'], 'Saved evidence.')
         self.assertEqual(self.tasks.read()['updated_by'], 'user')
+
+    def test_rejected_status_does_not_commit_a_partial_desktop_edit(self):
+        from veil.life.life_records import edit_desktop_record
+        task = self.create()
+        chat = SimpleNamespace(long_tasks=self.tasks)
+        before = self.tasks.path.read_bytes()
+        status, _ = edit_desktop_record(chat, {'id': 'long-task:' + task, 'title': 'New', 'state': 'invalid'})
+        self.assertEqual(status, 400)
+        self.assertEqual(self.tasks.path.read_bytes(), before)
 
     def test_life_edits_keep_new_progress_but_reject_a_stale_title(self):
         from veil.life.life_records import edit_desktop_record
@@ -159,7 +168,7 @@ class LongTaskTests(unittest.TestCase):
         self.assertIsNone(reopened.legacy_replay_refusal('append_file', 'lab/new.txt'))
 
     def tool_character(self):
-        return write_wake_character(self.store.root.parent, role='peter', input_tokens=32768, output_tokens=80,
+        return write_character(self.store.root.parent, role='peter', input_tokens=32768, output_tokens=80,
                                     config='''[tools]
 enabled = true
 max_steps = 6
@@ -218,7 +227,7 @@ max_result_bytes = 4096
         evidence = 'The fictional file was written and reported saved.'
         completion = {'action': 'update', 'task_id': task_id, 'status': 'completed', 'progress_update': evidence}
         before = self.tasks.path.read_bytes()
-        with patch('veil.autonomy.long_tasks.os.replace', side_effect=OSError('simulated interruption')):
+        with patch('veil.paths.os.replace', side_effect=OSError('simulated interruption')):
             with self.assertRaises(UserError):
                 self.tasks.invoke('quest_update', completion)
         self.assertEqual(self.tasks.path.read_bytes(), before)

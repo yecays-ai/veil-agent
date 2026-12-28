@@ -1,3 +1,4 @@
+from tests.chat_fixture import write_character
 from veil.chat import tool_dispatch as chat_dispatch, tool_schemas as chat_tools
 import json
 import tempfile
@@ -8,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from veil.tools.tool_failures import finalize, refusal
-from veil.core.veil_agent import Budget, Chat, Store, load_character
+from veil.core.veil_agent import Budget, Chat, Store
 from veil.tools.tools_agent import FilesystemTools, open_tool_services
 from veil.windows.windows_observer import WindowsObservationTools
 
@@ -106,35 +107,17 @@ class RealToolProbeTests(unittest.TestCase):
     same `_execute_tool_call` the model uses.
     """
 
-    TOML = '''name = "Peter"
-provider = "fake"
-persona = "persona/test.md"
-max_output_tokens = 50
-
-[providers.fake]
-model = "fake"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-
-[tools]
-enabled = true
-max_steps = 3
-max_result_bytes = 200
-'''
-
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name)
-        (root / 'characters' / 'test').mkdir(parents=True)
-        (root / 'persona').mkdir()
-        (root / 'persona' / 'test.md').write_text('test persona', encoding='utf-8')
-        (root / 'characters' / 'test' / 'character.toml').write_text(self.TOML, encoding='utf-8')
-        self.cfg = load_character(root, 'test')
+        self.cfg = write_character(
+            root,
+            name='Peter',
+            persona='test persona',
+            model='fake',
+            config='[tools]\nenabled = true\nmax_steps = 3\nmax_result_bytes = 200',
+        )
         self.store = Store(root / 'data')
         backend = SimpleNamespace(
             list_windows=lambda stopped: [],

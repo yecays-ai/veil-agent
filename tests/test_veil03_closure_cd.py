@@ -1,6 +1,7 @@
 """Closure tests for VEIL-03 V2 items C (MCP side-effect/permission split) and D (structured tool facts)."""
 from __future__ import annotations
 
+from tests.chat_fixture import write_character
 from tests.timeline_support import historical_user_receipt
 
 import base64
@@ -10,7 +11,6 @@ from types import SimpleNamespace
 import tempfile
 import unittest
 
-from tests.test_wake_control import write_wake_character
 from veil.chat.chat_search import search_tool_history
 from veil.core.agent_types import now
 from veil.core.budget import Budget
@@ -83,7 +83,7 @@ class _StubNotices:
 
 
 def _make_cfg(root: Path, *, host_execution=True):
-    return write_wake_character(
+    return write_character(
         root, input_tokens=32768, output_tokens=400, persona='Test persona.',
         character='user_name = "Lan"',
         config=f'[tools]\nenabled = true\nhost_execution = {"true" if host_execution else "false"}\n',

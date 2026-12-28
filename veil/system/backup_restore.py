@@ -654,11 +654,7 @@ def _apply_brain_tombstones(stage, sources, manifest, *, replacing):
     return changed
 
 
-def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=_AUTO,
-                   desktop_running=_desktop_app_running, notice=None):
-    if desktop_dir is _AUTO:
-        desktop_dir = default_desktop_dir()
-    notice = notice or (lambda message: None)
+def _restore_inputs(backup, target):
     full_manifest = verify_backup(backup)
     desktop_prefix = f"payload/{DESKTOP_COMPONENT}"
     desktop_names = [PurePosixPath(entry["path"]).name for entry in full_manifest["files"]
@@ -680,7 +676,51 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
         raise BackupError("恢复目标必须是普通目录或尚不存在的目录。")
     if not target.parent.is_dir():
         raise BackupError("恢复目标的上级目录不存在。")
+    return backup, target, manifest, desktop_names
 
+
+def _stage_restore(backup, stage, manifest):
+    for directory in manifest["directories"]:
+        stage.joinpath(*_safe_manifest_path(directory).parts[1:]).mkdir(parents=True, exist_ok=True)
+    for entry in manifest["files"]:
+        path = _safe_manifest_path(entry["path"])
+        staged = stage.joinpath(*path.parts[1:])
+        staged.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(backup.joinpath(*path.parts), staged)
+    _verify_restored_files(stage, manifest["files"], "备份在校验后发生变化，恢复已取消。")
+
+
+def _prepare_destination(target, manifest, replace, confirm):
+    existing_components, safety = [], None
+    if replace and target.exists():
+        for name in PAYLOAD_ROOTS:
+            component = target / name
+            if component.is_symlink():
+                raise BackupError(f"恢复目标的 {name} 不能是符号链接。")
+            if component.exists():
+                existing_components.append(name)
+    if existing_components:
+        if confirm(
+            "将把目标现有的 data/、characters/、persona/ 和 .env 整体移入安全副本，"
+            "再恢复干净备份。输入 RESTORE 确认："
+        ) != "RESTORE":
+            raise BackupError("未确认替换，目标目录未改动。")
+        safety = target.parent / f"{target.name}.before-restore-{utc_stamp()}-{uuid.uuid4().hex[:8]}"
+        safety.mkdir()
+    elif target.exists() and (conflicts := _validate_target_paths(target, manifest)):
+        raise BackupError(
+            f"恢复目标已有 {len(conflicts)} 个同名数据文件；未覆盖任何内容。"
+            "若确认覆盖，请使用 --replace 并在提示时输入 RESTORE。"
+        )
+    return existing_components, safety
+
+
+def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=_AUTO,
+                   desktop_running=_desktop_app_running, notice=None):
+    if desktop_dir is _AUTO:
+        desktop_dir = default_desktop_dir()
+    notice = notice or (lambda message: None)
+    backup, target, manifest, desktop_names = _restore_inputs(backup, target)
     previous_marker = _read_recovery_marker(target) if target.exists() else None
     original_safety = None
     if previous_marker:
@@ -708,44 +748,14 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
     lock_released = False
     try:
         with cold_lock(target, create_session=True) as lock:
-            source_payload = backup / "payload"
-            for relative in manifest["directories"]:
-                _safe_manifest_path(relative)
-                (stage / Path(*PurePosixPath(relative).parts[1:])).mkdir(parents=True, exist_ok=True)
-            for entry in manifest["files"]:
-                source = source_payload / Path(*PurePosixPath(entry["path"]).parts[1:])
-                staged = stage / Path(*PurePosixPath(entry["path"]).parts[1:])
-                staged.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, staged)
-            _verify_restored_files(stage, manifest["files"], "备份在校验后发生变化，恢复已取消。")
-
+            _stage_restore(backup, stage, manifest)
             tombstone_sources = [target]
             if original_safety is not None:
                 tombstone_sources.append(original_safety)
             if _apply_brain_tombstones(stage, tombstone_sources, manifest, replacing=replace):
                 notice("已按既有永久删除标记过滤旧记忆。")
 
-            existing_components = []
-            if replace and target.exists():
-                for name in PAYLOAD_ROOTS:
-                    component = target / name
-                    if component.is_symlink():
-                        raise BackupError(f"恢复目标的 {name} 不能是符号链接。")
-                    if component.exists():
-                        existing_components.append(name)
-            if existing_components:
-                if confirm(
-                    "将把目标现有的 data/、characters/、persona/ 和 .env 整体移入安全副本，"
-                    "再恢复干净备份。输入 RESTORE 确认："
-                ) != "RESTORE":
-                    raise BackupError("未确认替换，目标目录未改动。")
-                safety = target.parent / f"{target.name}.before-restore-{utc_stamp()}-{uuid.uuid4().hex[:8]}"
-                safety.mkdir()
-            elif target.exists() and (conflicts := _validate_target_paths(target, manifest)):
-                raise BackupError(
-                    f"恢复目标已有 {len(conflicts)} 个同名数据文件；未覆盖任何内容。"
-                    "若确认覆盖，请使用 --replace 并在提示时输入 RESTORE。"
-                )
+            existing_components, safety = _prepare_destination(target, manifest, replace, confirm)
 
             try:
                 target.mkdir(exist_ok=True)

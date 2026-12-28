@@ -1,16 +1,10 @@
-"""Ticket 402: tool descriptions are a class of instruction, managed as a class.
-
-Every tool the role can call carries a description that reaches the model on every request. There are
-dozens of them and they change whenever a tool is added, so they are not hand-registered one by one:
-the page reads the tools this build actually offers, and each description can be overridden by name in
-persona/instructions/tool.<name>.md. A new tool therefore appears in the page with no extra work.
-"""
-import os
+"""Editable descriptions for the tools currently offered to a role."""
 import re
 import threading
 import uuid
 from pathlib import Path
 
+from veil.paths import atomic_write_bytes
 from veil.core.agent_types import UserError
 from veil.tools.recorded_tools import LEGACY_NAMES
 
@@ -72,18 +66,9 @@ class ToolText:
         with self.lock:
             self.dir.mkdir(parents=True, exist_ok=True)
             target = self.dir / ('tool.' + name + '.md')
-            temporary = target.with_name(target.name + '.' + uuid.uuid4().hex + '.tmp')
             try:
-                with temporary.open('w', encoding='utf-8', newline='\n') as handle:
-                    handle.write(data + '\n')
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                os.replace(temporary, target)
+                atomic_write_bytes(target, (data + '\n').encode('utf-8'), mode=None, sync_parent=False)
             except OSError as exc:
-                try:
-                    temporary.unlink()
-                except OSError:
-                    pass
                 raise UserError('写工具说明失败：' + str(exc) + '。') from exc
             self._stamp = None  # the directory changed; the next all() re-reads every file
         return {'name': name, 'text': self.text(name, ''), 'bytes': size}

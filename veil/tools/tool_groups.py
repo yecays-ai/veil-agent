@@ -1,13 +1,4 @@
-"""Tickets 216 and 357: one table says, for every tool, whether each request carries its text or Peter opens it.
-
-Opening a group only adds its tools to the list offered to the model; tool permissions, approvals and budgets are
-unchanged. Groups come from the role's `[tools] tool_groups`; a role without that setting offers everything as before.
-
-Adding a tool (ticket 357): put its name in ALWAYS_ON or in one group below. New tools belong in a group unless
-about a tenth of recent requests use them. A tool this table does not know lands in `other`, and a new MCP service
-becomes its own group, so nothing new is carried on every request by accident. `tests/test_tool_budget.py` fails when
-a tool the program defines is missing here or the text carried on every request outgrows BUDGET.
-"""
+"""Group tool descriptions by visibility. Permissions and spending limits remain independent."""
 
 import json
 

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from tests.test_subagents import _call, _text_msg, _tool_msg
+from tests.chat_fixture import _call, _text_msg, _tool_msg
 from tests.windows_interaction_fixture import (
     CONTROL_ID,
     NOTEPAD_PATH,

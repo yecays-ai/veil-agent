@@ -298,24 +298,56 @@ def project_open_state(chat, history, events, *, include_read_receipts=False, re
     return {'role': 'user', 'content': body}
 
 
+def _quoted_activity(text, content, original_time, at):
+    if quote := _snippet(content):
+        text += f'「{quote}」'
+    if original_time and (stamp := local_time_label(original_time)) and stamp != local_time_label(at):
+        text += f'（原消息 {stamp}）'
+    return text
+
+
+def _voice_activity(chat, event, row, character, include_partial):
+    kind = event['kind']
+    transcript = kind in ('voice_transcript', 'voice_transcript_read')
+    if transcript:
+        action = '查看了'
+    elif kind == 'voice_replayed':
+        action = '又听了一遍'
+    elif kind == 'voice_listened' or event.get('state') == 'played_complete':
+        action = '完整听了'
+    elif include_partial:
+        action = '听了部分'
+    else:
+        return ''
+    actor = '{character_name}' if character else '{user_name}'
+    owner = ' {user_name} 的' if character else ' {character_name} 的' if row and row.get('role') == 'assistant' else '自己的' if row else '一条'
+    content = row.get('content', '') if row and not row.get('recalled') else ''
+    if character and content:
+        media = row.get('media') or {}
+        info = chat.voice_info(media.get('id')) if getattr(chat, 'voice_info', None) else None
+        content = (info or media).get('transcript', '')
+    text = identity_text(f'{actor} {action}{owner}语音' + ('转文字' if transcript else ''), chat.cfg)
+    return _quoted_activity(text, content, event.get('voice_time') or (row or {}).get('time'), event['at'])
+
+
 def interaction_activity(chat, event, row=None, *, include_partial=False):
     kind = event['kind']
     character = event.get('actor') == 'character'
+    actor = chat.cfg.name if character else user_name(chat.cfg)
     if kind == 'relationship':
-        actor, other = (chat.cfg.name, user_name(chat.cfg)) if character else (user_name(chat.cfg), chat.cfg.name)
+        other = user_name(chat.cfg) if character else chat.cfg.name
         action, value = event['action'], event['value']
         if action == 'pat':
             body = (value or '拍了拍{name}').replace('{name}', other) if event.get('pat_template') else f'拍了拍 {other}' + (f' {value}' if value else '')
             text = f'{actor} {body}'
         elif action == 'block':
-            text = f'{actor} ' + ('拉黑了' if value else '解除了对') + other + ('' if value else '的拉黑')
+            text = f'{actor} 拉黑了{other}' if value else f'{actor} 解除了对{other}的拉黑'
         else:
             field = {'remark': f'{other} 的备注', 'signature': '自己的个性签名', 'pat_text': '自己的拍一拍文案'}[action]
             text = f'{actor} 修改了{field}：{value or "（已清空）"}'
     elif kind == 'wallet_transfer_failed':
         text = f"{chat.cfg.name} 转账失败：余额不足（¥{event['available_cents']/100:.2f}）"
     elif kind == 'bookkeeping':
-        actor = chat.cfg.name if character else user_name(chat.cfg)
         member = chat.cfg.name if event['memberId'] == 'peter' else user_name(chat.cfg)
         action = {'add_transaction': '记录', 'edit_transaction': '修改', 'delete_transaction': '删除'}[event['action']]
         direction = '收入' if event['type'] == 'income' else '支出'
@@ -323,52 +355,35 @@ def interaction_activity(chat, event, row=None, *, include_partial=False):
         owner = f" {member} 的" if actor != member else "一笔"
         text = f"{actor} {action}了{owner}{direction} ¥{cents // 100}.{cents % 100:02d}：{event['title']}"
     elif kind == 'wallet':
-        actor = chat.cfg.name if character else user_name(chat.cfg)
         action = {'reward': '奖励', 'fine': '罚款', 'save': '存入储蓄罐', 'withdraw': '取出储蓄',
                   'goal': '设置储蓄目标', 'gift': '赠送', 'expense': '支出', 'owe': '记下欠款', 'owed': '记下应收', 'edit': '修改钱包记录', 'delete': '删除钱包记录'}.get(event['action'])
         cents = event['amount_cents']
         text = f"{actor} {action} ¥{cents // 100}.{cents % 100:02d}（零花钱账户）" + (f"：{event['reason']}" if event['reason'] else '')
     elif kind in ('voice_listened', 'voice_played', 'voice_replayed', 'voice_transcript', 'voice_transcript_read'):
-        actor = '{character_name}' if character else '{user_name}'
-        owner = ' {user_name} 的' if character else ' {character_name} 的' if row and row.get('role') == 'assistant' else '自己的' if row else '一条'
-        transcript = kind in ('voice_transcript', 'voice_transcript_read')
-        action = '查看了' if transcript else '又听了一遍' if kind == 'voice_replayed' else (
-            '完整听了' if kind == 'voice_listened' or event.get('state') == 'played_complete' else '听了部分' if include_partial else '')
-        content = row.get('content', '') if row and not row.get('recalled') else ''
-        if character and content:
-            media = row.get('media') or {}
-            info = chat.voice_info(media.get('id')) if getattr(chat, 'voice_info', None) else None
-            content = (info or media).get('transcript', '')
-        quote = _snippet(content)
-        when = event.get('voice_time') or (row.get('time') if row else None)
-        stamp = local_time_label(when) if when else ''
-        suffix = f'（原消息 {stamp}）' if stamp and stamp != local_time_label(event['at']) else ''
-        text = identity_text(f'{actor} {action}{owner}语音' + ('转文字' if transcript else ''), chat.cfg) if action else ''
-        if text:
-            text += (f'「{quote}」' if quote else '') + suffix
+        text = _voice_activity(chat, event, row, character, include_partial)
     elif kind == 'whisper_opened':
         text = f'{chat.cfg.name} 拆开了悄悄话'
     elif character:
-        name = chat.cfg.name
-        text = (f'{name} 给消息贴了 {event["emoji"]}' if kind == 'react' else
-                f'{name} 收藏了消息' if kind == 'favorite' else
-                f'{name} 正在回顾过去的聊天' + (f'（{event["period"]}）' if event.get('period') else '')
-                if kind == 'chat_review' and event.get('announce') else '')
-        if text and row and not row.get('recalled') and (quote := _snippet(character_chat_text(row.get('content'), row.get('message_id')), 50)):
-            text += f' 「{quote}」'
-    else:
-        reader = user_name(chat.cfg)
-        if kind == 'typing_cancelled':
-            text = f'{reader} 输入后清空了草稿，未发送'
+        if kind == 'react':
+            text = f'{actor} 给消息贴了 {event["emoji"]}'
+        elif kind == 'favorite':
+            text = f'{actor} 收藏了消息'
+        elif kind == 'chat_review' and event.get('announce'):
+            text = f'{actor} 正在回顾过去的聊天' + (f'（{event["period"]}）' if event.get('period') else '')
         else:
-            owner = f' {chat.cfg.name} 的' if row and row.get('role') == 'assistant' else '自己的' if row else '一条'
-            action = {'react': f'给{owner}消息贴了 {event.get("emoji", "")}', 'unreact': f'取消了在{owner}消息上的表情',
-                      'favorite': f'收藏了{owner}消息', 'unfavorite': f'取消收藏了{owner}消息'}.get(kind, '')
-            preview = _snippet(character_chat_text(row['content'], row.get('message_id'))) if row and not row.get('recalled') else ''
-            quote = f'「{preview}」' if preview else ''
-            when = local_time_label(row['time']) if row and row.get('time') else ''
-            suffix = f'（原消息 {when}）' if when and when != local_time_label(event['at']) else ''
-            text = f'{reader} {action}{quote}{suffix}' if action else ''
+            return None
+        if row and not row.get('recalled') and (quote := _snippet(character_chat_text(row.get('content'), row.get('message_id')), 50)):
+            text += f' 「{quote}」'
+    elif kind == 'typing_cancelled':
+        text = f'{actor} 输入后清空了草稿，未发送'
+    else:
+        owner = f' {chat.cfg.name} 的' if row and row.get('role') == 'assistant' else '自己的' if row else '一条'
+        action = {'react': f'给{owner}消息贴了 {event.get("emoji", "")}', 'unreact': f'取消了在{owner}消息上的表情',
+                  'favorite': f'收藏了{owner}消息', 'unfavorite': f'取消收藏了{owner}消息'}.get(kind)
+        if not action:
+            return None
+        content = character_chat_text(row['content'], row.get('message_id')) if row and not row.get('recalled') else ''
+        text = _quoted_activity(f'{actor} {action}', content, (row or {}).get('time'), event['at'])
     return {'text': text, 'time': event['at'], 'message_id': event.get('message_id'),
             **({'optional_interaction': True} if kind in ('react', 'unreact', 'favorite', 'unfavorite', 'chat_review', 'typing_cancelled') else {}),
             **({'pat_actor': event['actor'], 'pat_body': body} if kind == 'relationship' and event['action'] == 'pat' else {})} if text else None

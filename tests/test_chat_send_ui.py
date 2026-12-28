@@ -705,7 +705,10 @@ class ChatSendUITests(unittest.TestCase):
             cells = [page.locator(f'button[title*="{count} 条消息"]') for count in counts.values()]
             for cell in cells:
                 expect(cell).to_be_visible()
-            colors = [cell.evaluate("el => getComputedStyle(el).backgroundColor") for cell in cells]
+            colors = [cell.evaluate('''async el => {
+                await Promise.all(el.getAnimations().map(animation => animation.finished))
+                return getComputedStyle(el).backgroundColor
+            }''') for cell in cells]
             self.assertEqual(len(set(colors)), 4, colors)
 
         with patch('veil.server.chat_timeline.archive_together', return_value=(200, together)), chat_browser(fixture, token) as (browser, port, expect):

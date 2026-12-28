@@ -1,4 +1,4 @@
-"""Ticket 214: keep a dated copy of persona/peter.md whenever its content is new."""
+"""Versioned edits and restoration for persona files."""
 import json
 from veil.core.agent_types import UserError, now, identity_text
 import hashlib
@@ -91,7 +91,7 @@ def _page_error(chat, operation, path, exc):
     except OSError:
         pass
 
-def _write_page_file(path, text):
+def write_page_file(path, text):
     path = Path(path)
     if not isinstance(text, str):
         raise UserError('内容必须是文字。')
@@ -235,7 +235,7 @@ def save_peter_page(chat, body):
         if not getattr(chat.cfg, 'persona_path', None):
             raise UserError('这个角色没有本机人设文件。')
         path = Path(chat.cfg.persona_path)
-        _write_page_file(path, text)
+        write_page_file(path, text)
         chat.reload_persona()
         return peter_page(chat)
     if action == 'save_background':
@@ -243,7 +243,7 @@ def save_peter_page(chat, body):
         if not isinstance(text, str):
             raise UserError('背景资料必须是文字。')
         path = Path(chat.cfg.background)
-        _write_page_file(path, text)
+        write_page_file(path, text)
         return peter_page(chat)
     if action == 'save_user_persona':
         if not getattr(chat, 'user_persona', None):
@@ -308,7 +308,7 @@ def save_peter_page(chat, body):
         source = folder / Path(version).name
         if not source.is_file() or not source.resolve().is_relative_to(folder.resolve()):
             raise UserError('这个历史版本不存在。')
-        _write_page_file(target, source.read_text(encoding='utf-8-sig'))
+        write_page_file(target, source.read_text(encoding='utf-8-sig'))
         if section == 'persona':
             chat.reload_persona()
         return peter_page(chat)

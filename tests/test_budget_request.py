@@ -1,3 +1,4 @@
+from tests.chat_fixture import write_character
 from veil.chat.delivery import BackgroundContext
 """B1 2.2: Peter's one-off requests, grants and the existing pending-decisions card."""
 import tempfile
@@ -8,38 +9,20 @@ from unittest.mock import Mock
 
 from veil.autonomy.autonomy import AutonomyController
 from veil.core.agent_types import BudgetExceeded, RequestNotSent
-from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character
+from veil.core.veil_agent import ActivityState, Budget, Chat, Store
 from veil.server.web_agent import Hub
 from veil.tools import approvals, pending_approvals
 from veil.tools.approvals import read_items
 from veil.tools.pending_approvals import PendingApprovals
 
 
-CHARACTER = '''name = "Test"
-provider = "fake"
-persona = "persona/test.md"
-max_output_tokens = 50
-[providers.fake]
-model = "fake-model"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-[autonomy]
-interval_minutes = 1
-daily_max_runs = 5
-daily_budget_cny = "2"
-'''
-
 
 def make_character(root):
-    (root / 'characters' / 'test').mkdir(parents=True)
-    (root / 'persona').mkdir()
-    (root / 'persona' / 'test.md').write_text('Fictional persona', encoding='utf-8')
-    (root / 'characters' / 'test' / 'character.toml').write_text(CHARACTER, encoding='utf-8')
-    return load_character(root, 'test')
+    return write_character(
+        root,
+        persona='Fictional persona',
+        config='[autonomy]\ninterval_minutes = 1\ndaily_max_runs = 5\ndaily_budget_cny = "2"',
+    )
 
 
 class ApprovalBindingTests(unittest.TestCase):

@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from tests.chat_fixture import write_character
 from veil.windows.desktop_icons import DesktopIcon, DisplayMetrics, FakeDesktopIconsBackend
 from veil.tools.tool_access import READ_ONLY_TOOLS
 from veil.tools.tool_access import tool_policy
@@ -238,12 +239,11 @@ class DesktopIconsToolsTests(unittest.TestCase):
 
     def test_regeneration_after_partial_restore_does_not_move_icons_again(self):
         from tests.test_free_reply import _model_script, _text_message, _tool_message
-        from tests.test_wake_control import write_wake_character
         from veil.chat.delivery import latest_reply_message_id, prepare_regeneration
         from veil.core.veil_agent import Budget, Chat
         from veil.tools.tool_access import ToolBinding, ToolDirectory
 
-        cfg = write_wake_character(Path(self.temp_dir.name), role='peter', input_tokens=65536,
+        cfg = write_character(Path(self.temp_dir.name), role='peter', input_tokens=65536,
                                    config='[tools]\nenabled=true\nmax_steps=4')
         interaction = self.interaction_tools
         interaction.desktop_icons_manager.arrange_icons([

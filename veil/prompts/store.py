@@ -1,17 +1,12 @@
-"""Ticket 400: the default text and Lan's override for one instruction entry.
-
-Defaults live in the repository and change with git. Overrides live in persona/instructions
-(outside git, never touched by update-main), one file per entry, so editing one instruction
-never rewrites the others. An override always wins, whole.
-"""
+"""Per-instruction overrides take precedence over repository defaults."""
 import hashlib
 import json
-import os
 import re
 import threading
 import uuid
 from pathlib import Path
 
+from veil.paths import atomic_write_bytes
 from veil.core.agent_types import UserError
 from .registry import get
 
@@ -34,23 +29,8 @@ _LEGACY_SEND_MESSAGE_PATTERNS = tuple(
 )
 
 
-def _write_atomic(path, text):
-    temporary = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
-    try:
-        with temporary.open('w', encoding='utf-8', newline='\n') as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    finally:
-        try:
-            temporary.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-
 def reconcile_legacy_override(entry_id, text, default_text):
-    """Strip retired pre-P2-1b send_message rules from local overrides while keeping user customizations."""
+    """Remove retired delivery rules while preserving local customizations."""
     if not isinstance(text, str) or not text.strip():
         return default_text
     if entry_id == 'chat.send_message':
@@ -104,7 +84,8 @@ class PromptStore:
             data[entry_id] = digest
             try:
                 self.overrides.mkdir(parents=True, exist_ok=True)
-                _write_atomic(self._base_path(), json.dumps(data, ensure_ascii=False, separators=(',', ':')))
+                payload = json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+                atomic_write_bytes(self._base_path(), payload, mode=None, sync_parent=False)
             except OSError:
                 pass
 
@@ -200,7 +181,7 @@ class PromptStore:
             self.overrides.mkdir(parents=True, exist_ok=True)
             target = self.override_path(entry_id)
             try:
-                _write_atomic(target, data + '\n')
+                atomic_write_bytes(target, (data + '\n').encode('utf-8'), mode=None, sync_parent=False)
             except OSError as exc:
                 raise UserError('写 ' + target.name + ' 失败：' + str(exc) + '。') from exc
             try:

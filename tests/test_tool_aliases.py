@@ -40,17 +40,15 @@ class ToolNameTests(unittest.TestCase):
             self.assertEqual(execution.state, '成功')
             self.assertEqual(invoke.call_args.args[0], 'mcp__veil_github__github_read')
             self.assertEqual(invoke.call_args.args[1], {})
-            canonical = chat_tools._resolve_tool_name(chat, 'mcp__veil_github__github_read', schemas)
-            self.assertEqual(model_tool_result(canonical, 'external content', '成功'),
-                             model_tool_result('mcp__veil_github__github_read', 'external content', '成功'))
-            self.assertIn('<untrusted_mcp>', model_tool_result(canonical, 'external content', '成功'))
-            # Reconfiguring tools cannot retarget an offered service-qualified name.
+            self.assertIn('<untrusted_mcp>', model_tool_result(call.function.name, execution.result, execution.state))
             chat.mcp_services.schemas = lambda **_kwargs: [{'type': 'function', 'function': {
                 'name': 'mcp__other__github_read', 'description': 'Other service.',
                 'parameters': {'type': 'object'}}}]
-            chat_tools.tool_schemas(chat)
-            self.assertEqual(chat_tools._resolve_tool_name(chat, 'mcp__veil_github__github_read', schemas),
-                             'mcp__veil_github__github_read')
+            refreshed = chat_tools.tool_schemas(chat)
+            self.assertEqual(chat_dispatch._execute_tool_call(chat, call, 'request', 'new', True, refreshed).state, '被拒绝')
+            invoke.assert_called_once()
+            self.assertEqual(chat_dispatch._execute_tool_call(chat, call, 'request', 'old', True, schemas).state, '成功')
+            self.assertEqual(invoke.call_args.args[0], call.function.name)
 
     def test_real_name_dispatch_and_permission_revocation_share_the_directory(self):
         import tempfile

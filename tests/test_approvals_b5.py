@@ -11,32 +11,14 @@ from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests.chat_fixture import write_character
 from veil.core.agent_types import NOT_ASKED, UserError
-from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character
+from veil.core.veil_agent import ActivityState, Budget, Chat, Store
 from veil.server.web_agent import Hub
 from veil.tools import approvals, pending_approvals
 from veil.tools.host_turn import execution_task
 from veil.tools.pending_approvals import PendingApprovals
 
-
-CHARACTER = '''name = "Test"
-user_name = "Lan"
-provider = "fake"
-persona = "persona/test.md"
-max_output_tokens = 50
-[providers.fake]
-model = "fake-model"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-[autonomy]
-interval_minutes = 1
-daily_max_runs = 5
-daily_budget_cny = "2"
-'''
 
 
 class UnifiedApprovalRulesTests(unittest.TestCase):
@@ -178,11 +160,12 @@ class UnifiedApprovalRulesTests(unittest.TestCase):
             pending.decide(wake_req['id'], 'approved')
 
     def _approval_hub(self):
-        (self.root / 'characters' / 'test').mkdir(parents=True)
-        (self.root / 'persona').mkdir()
-        (self.root / 'persona' / 'test.md').write_text('Fictional persona', encoding='utf-8')
-        (self.root / 'characters' / 'test' / 'character.toml').write_text(CHARACTER, encoding='utf-8')
-        cfg = load_character(self.root, 'test')
+        cfg = write_character(
+            self.root,
+            persona='Fictional persona',
+            character='user_name = "Lan"',
+            config='[autonomy]\ninterval_minutes = 1\ndaily_max_runs = 5\ndaily_budget_cny = "2"',
+        )
         store = Store(self.root / 'data')
         budget = Budget(store)
         chat = Chat(cfg, store, budget, Mock(return_value=('ok', 10, 10, 0)))

@@ -573,36 +573,43 @@ class ModelRouter:
         finally:
             if hold:
                 chat.budget.release_not_sent(hold)
-        failed_reasons, reasons = [{'id': c, 'reason': r} for c, r in failed], {r for _, r in failed}
+        reasons = {r for _, r in failed}
         if budget_err and reasons == {'budget_insufficient'}:
             raise budget_err
         if not_sent_err and reasons == {'not_sent'}:
             raise not_sent_err
-        if prov_fail and prov_fail[0] == 'image_unsupported':
-            if role == 'glance':
-                chat.turn.transient_image_rejected = True
-            err = RequestFailed('当前模型接口不接收这张图。已保留图片，没有改成纯文字重试。')
+        raise _dispatch_failure(chat, role, failed, prov_fail, attempts=len(attempted),
+                                resumable=autonomy and not short_receipt)
+
+
+def _dispatch_failure(chat, role, failed, prov_fail, *, attempts, resumable):
+    failed_reasons = [{'id': cid, 'reason': reason} for cid, reason in failed]
+    if prov_fail and prov_fail[0] == 'image_unsupported':
+        if role == 'glance':
+            chat.turn.transient_image_rejected = True
+        err = RequestFailed('当前模型接口不接收这张图。已保留图片，没有改成纯文字重试。')
+        err.chat_message = str(err)
+    elif prov_fail:
+        err = prov_fail[1]
+    else:
+        reasons = {reason for _, reason in failed}
+        rtxt = ', '.join(f'{c}:{r}' for c, r in failed) or 'no_candidates'
+        if 'plan_login' in reasons and reasons <= {'plan_login', 'missing_key'}:
+            raise RequestNotSent(PLAN_LOGIN)
+        if reasons == {'missing_key'}:
+            raise RequestNotSent('本机 .env 缺少所选接口的 API Key，请按 README 填写。')
+        if reasons == {'context_too_long'}:
+            raise TooLong(f'所有授权候选模型均无法容纳当前必要上下文，未发送。（{rtxt}）')
+        if reasons == {'video_unsupported'}:
+            err = RequestFailed('当前模型协议不支持原生视频输入；请在模型设置切换到支持 Gemini 原生协议的模型。')
             err.chat_message = str(err)
-        elif prov_fail:
-            err = prov_fail[1]
         else:
-            rtxt = ', '.join(f'{c}:{r}' for c, r in failed) or 'no_candidates'
-            if 'plan_login' in reasons and reasons <= {'plan_login', 'missing_key'}:
-                raise RequestNotSent(PLAN_LOGIN)
-            if reasons == {'missing_key'}:
-                raise RequestNotSent('本机 .env 缺少所选接口的 API Key，请按 README 填写。')
-            if reasons == {'context_too_long'}:
-                raise TooLong(f'所有授权候选模型均无法容纳当前必要上下文，未发送。（{rtxt}）')
-            if reasons == {'video_unsupported'}:
-                err = RequestFailed('当前模型协议不支持原生视频输入；请在模型设置切换到支持 Gemini 原生协议的模型。')
-                err.chat_message = str(err)
-            else:
-                err = RequestFailed(f'当前没有可用的授权候选模型，已停止本次派发。（{rtxt}）')
-                err.chat_message = ('当前没有可用的模型。请在模型设置检查授权和接口。' if failed_reasons and not _can_auto_resume(failed_reasons)
-                                    else '当前模型暂时不可用，可以稍后再点「请求回复」。')
-        err.failed_candidates = failed_reasons
-        if len(attempted) == MAX_TOTAL_ATTEMPTS:
-            err.chat_message = '已试过三条模型线路，本轮已停止。' + str(err)
-        err.all_candidates_unavailable = (autonomy and not short_receipt and len(attempted) < MAX_TOTAL_ATTEMPTS
-                                          and not (failed and all(r in TERMINAL_FAILURE_KINDS for _, r in failed)))
-        raise err
+            err = RequestFailed(f'当前没有可用的授权候选模型，已停止本次派发。（{rtxt}）')
+            err.chat_message = ('当前没有可用的模型。请在模型设置检查授权和接口。' if failed_reasons and not _can_auto_resume(failed_reasons)
+                                else '当前模型暂时不可用，可以稍后再点「请求回复」。')
+    err.failed_candidates = failed_reasons
+    if attempts == MAX_TOTAL_ATTEMPTS:
+        err.chat_message = '已试过三条模型线路，本轮已停止。' + str(err)
+    err.all_candidates_unavailable = (resumable and attempts < MAX_TOTAL_ATTEMPTS
+                                      and not (failed and all(r in TERMINAL_FAILURE_KINDS for _, r in failed)))
+    return err

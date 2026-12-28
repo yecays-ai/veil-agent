@@ -11,8 +11,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests.chat_fixture import _call, _text_msg, _tool_msg
 from tests.test_free_reply import TOML
-from tests.test_subagents import _call, _text_msg, _tool_msg
 from veil.windows.desktop_access import IdleClock, desktop_access, register_input_tracker
 from veil.windows.windows_interaction import DesktopInputMonitor
 from veil.tools.tools_agent import FilesystemTools, open_tool_services

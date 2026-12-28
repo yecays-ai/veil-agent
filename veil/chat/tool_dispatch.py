@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 import sys
 import time
-from types import SimpleNamespace
 
 from veil.chat import delivery as chat_delivery, reply_cadence as chat_cadence, tool_schemas as chat_tools
 from veil.chat.interactions import RecallRejected, execute_message_interact
@@ -306,57 +305,58 @@ def _dispatch_builtin(chat, name, call, request_id, tool_call_id, autonomy, offe
     return simple[name]() if name in simple else None
 
 
-def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_UNSET_TOOL_SCHEMAS, *, messages=None, canonical_name=None):
+def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_UNSET_TOOL_SCHEMAS, *, messages=None):
     from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
-    model_name, offered = call.function.name, chat_tools.tool_schemas(chat) if offered is _UNSET_TOOL_SCHEMAS else offered
+    name = call.function.name
+    if offered is _UNSET_TOOL_SCHEMAS:
+        offered = chat_tools.tool_schemas(chat)
     if offered is None:
-        return _ToolExecution('The program rejected this call because the current step has no available tools.', '被拒绝', model_name)
-    if (canonical := chat_tools._resolve_tool_name(chat, model_name, offered) if canonical_name is None else canonical_name) is None:
-        return _ToolExecution('That tool is not offered on this step. Use a listed tool or open an available group.', '被拒绝', model_name)
-    call = SimpleNamespace(id=getattr(call, 'id', None), function=SimpleNamespace(name=canonical, arguments=call.function.arguments))
+        return _ToolExecution('The program rejected this call because the current step has no available tools.', '被拒绝', name)
+    if not any(schema['function']['name'] == name for schema in offered):
+        return _ToolExecution('That tool is not offered on this step. Use a listed tool or open an available group.', '被拒绝', name)
     activity_detail = failure_detail = None
-    private_browser = private_browser_tool(getattr(chat, 'mcp_services', None), canonical)
+    private_browser = private_browser_tool(getattr(chat, 'mcp_services', None), name)
     try:
-        if (dispatched := _dispatch_builtin(chat, canonical, call, request_id, tool_call_id, autonomy, offered, messages)) is not None:
+        if (dispatched := _dispatch_builtin(chat, name, call, request_id, tool_call_id, autonomy, offered, messages)) is not None:
             result, state, summary = dispatched
         else:
             args = {} if (raw_args := decode_tool_arguments(call.function.arguments)) is None else raw_args
             if not isinstance(args, dict):
                 raise ValueError('arguments must be an object')
-            if canonical.startswith('mcp__'):
-                result, state, summary = invoke_mcp(chat, canonical, args, request_id, tool_call_id, autonomy)
+            if name.startswith('mcp__'):
+                result, state, summary = invoke_mcp(chat, name, args, request_id, tool_call_id, autonomy)
                 if private_browser and isinstance(result, tool_failures.Refusal):
                     activity_detail = result.detail
-            elif chat.long_tasks.handles(canonical):
+            elif chat.long_tasks.handles(name):
                 result, state, summary = chat.long_tasks.invoke(
-                    canonical, args, jobs=chat.user_notices, owner=not autonomy and chat.host_turn.owner_job_controls(),
+                    name, args, jobs=chat.user_notices, owner=not autonomy and chat.host_turn.owner_job_controls(),
                 )
             elif chat.tools:
-                visual = canonical in WINDOWS_DESKTOP_TOOL_NAMES or canonical == 'test_drive'
+                visual = name in WINDOWS_DESKTOP_TOOL_NAMES or name == 'test_drive'
                 kw = {'should_stop': _stop_check(chat, autonomy)}
-                if (canonical in ('poke_control', 'herd_window', 'open_app')
+                if (name in ('poke_control', 'herd_window', 'open_app')
                         or (not visual and getattr(chat.files, 'host_execution_enabled', False) is True)):
                     kw['owner_host_turn'] = not autonomy and chat.host_turn.host_access()
-                result, state, summary = chat.tools.invoke(canonical, args, chat_delivery.turn_approval(chat, autonomy), **kw)
+                result, state, summary = chat.tools.invoke(name, args, chat_delivery.turn_approval(chat, autonomy), **kw)
                 if visual:
                     activity_detail = getattr(result, 'activity_detail', None)
             else:
-                result, state, summary = 'The program rejected this call because the tool is unavailable.', '被拒绝', canonical
+                result, state, summary = 'The program rejected this call because the tool is unavailable.', '被拒绝', name
     except (json.JSONDecodeError, tool_failures.ArgumentError):
         raw = getattr(call.function, 'arguments', None)
         msg = 'The program rejected this call because the arguments are not a valid JSON object.' + (
             ' The tool received: ' + tool_failures.redact(raw).replace('\n', ' ')[:160] if isinstance(raw, str) and raw.strip() else '')
-        result, state, summary = msg, '被拒绝', canonical
+        result, state, summary = msg, '被拒绝', name
     except ToolRejected as exc:
-        result, state, summary = str(exc), '被拒绝', canonical
+        result, state, summary = str(exc), '被拒绝', name
     except UserError:
         raise
     except Exception as exc:
-        result, activity_detail, eid = tool_failures.internal_failure(canonical, exc)
+        result, activity_detail, eid = tool_failures.internal_failure(name, exc)
         if private_browser:
             activity_detail = activity_detail.split('；', 1)[0] + '。'
-        state, summary, failure_detail = '出错', canonical, activity_detail
-        _record_internal_failure(chat, canonical, eid, exc, getattr(call.function, 'arguments', None))
+        state, summary, failure_detail = '出错', name, activity_detail
+        _record_internal_failure(chat, name, eid, exc, getattr(call.function, 'arguments', None))
     text, ledger = tool_failures.finalize(result, state, activity_detail)
     structured = getattr(result, 'fix', None) is not None or getattr(result, 'received', None) is not None
     return _ToolExecution(
@@ -394,20 +394,17 @@ def _trace(chat, text, trace):
     (output or chat_delivery.turn_output(chat))(TraceLine(text, trace, chat.turn.trace_request_id, elapsed))
 
 
-def _record_tool_result(chat, call, execution, result_state, display_detail, summaries, log_tool, *, canonical_name=None):
+def tool_receipt(chat, name, execution, result_state, display_detail):
     from veil.tools.tools_agent import display_call
-    name = call.function.name
-    canonical = chat_tools._resolve_tool_name(chat, name) if canonical_name is None else canonical_name
-    if canonical not in ('bubble_up', 'stay_silent', 'reply_later', 'nudge') or result_state != '成功':
+    if name not in ('bubble_up', 'stay_silent', 'reply_later', 'nudge') or result_state != '成功':
         detail = None
         if execution.state != '成功' and display_detail and result_state == execution.state:
             detail = ' '.join(str(display_detail).split())[:400]
         _trace(chat, display_call(chat.cfg, name, execution.summary, execution.state, detail, result_state=result_state), 'tool')
     delivery = {'result_state': result_state} if result_state != execution.state else {}
-    if canonical == 'bubble_up':
+    if name == 'bubble_up':
         ids = execution.queued_ids or chat.turn.queued_message_ids
         chat.turn.queued_message_ids = []
         if ids:
             delivery['queued_ids'] = list(ids)
-    summaries.append({'tool': name, 'path': execution.summary, 'state': execution.state, **delivery})
-    log_tool(name, execution.summary, execution.state, **delivery)
+    return {'tool': name, 'path': execution.summary, 'state': execution.state, **delivery}

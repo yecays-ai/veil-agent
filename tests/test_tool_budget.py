@@ -1,6 +1,6 @@
-from tests.test_wake_control import write_wake_character
 """Ticket 357: every tool is registered in one table, rarely used ones are opened on demand, and the text carried
 on every request has a ceiling. Fictional tools and a fake model only."""
+from tests.chat_fixture import _call, _text_msg, _tool_msg, write_character
 from veil.chat import tool_schemas as chat_tools
 import importlib
 import json
@@ -108,7 +108,7 @@ class ChatTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
         groups = ', '.join(f'"{name}"' for name in PETER_GROUPS)
-        self.cfg = write_wake_character(root, config=f'''[tools]
+        self.cfg = write_character(root, config=f'''[tools]
 enabled = true
 max_steps = 4
 tool_groups = [{groups}]
@@ -182,7 +182,6 @@ tool_groups = [{groups}]
         self.assertEqual(stats['least'], {'name':'peek_screen', 'count':1})
 
     def test_phone_tool_reaches_model_without_logging_activity(self):
-        from tests.test_subagents import _call, _text_msg, _tool_msg
         from veil.phone_activity import activity
         self.cfg.provider['max_input_tokens'] = 65536
         root = self.chat.store.root / self.cfg.id
@@ -237,7 +236,6 @@ tool_groups = [{groups}]
     def test_first_autonomous_request_can_search_and_read_public_pages(self):
         from contextlib import ExitStack
 
-        from tests.test_subagents import _call, _text_msg, _tool_msg
         from veil.integrations.web_tools import WebTools
         from veil.tools.tools_agent import FilesystemTools, open_tool_services
 

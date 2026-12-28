@@ -16,9 +16,9 @@ from veil.chat import (
     reply_cadence as chat_cadence, tool_schemas as chat_tools,
 )
 from veil.chat.attachment_utils import MAX_PHOTO_BYTES, MEDIA_ID_PATTERN, MEDIA_TYPES, project_media, voice_recording
-from veil.chat.delivery import TurnState, record_processing, saving
+from veil.chat.delivery import TurnState
 from veil.chat.history_compaction import conversation_groups
-from veil.chat.interactions import memory_mode, private_interaction_notices, self_facts as self_facts
+from veil.chat.interactions import private_interaction_notices, self_facts as self_facts
 from veil.chat.request_context import (
     autonomy_message_facts, model_history_messages, prepare_request, start_request, user_message_content,
 )
@@ -45,8 +45,7 @@ from veil.persona import persona_versions
 from veil.persona.background import append_context_log, context_chars, request_kind
 from veil.persona.voice_style import VoiceStyle
 from veil.system.ledger_recovery import Store as Store
-from veil.tools import pending_approvals as approval_requests
-from veil.tools.tool_activity import interrupted_tool_action_context, visible_tool_timeline
+from veil.tools.tool_activity import interrupted_tool_action_context as interrupted_tool_action_context, visible_tool_timeline
 
 PHOTO_MIME_TYPES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
 _CHANNEL_HOOKS = frozenset({
@@ -214,15 +213,14 @@ class Chat:
         persona_versions.snapshot(Path(path))
         self.cfg.persona = text
 
-    def _capture_work_checkpoint(self, autonomy=False):
-        if not autonomy and not (self.bg and self.bg.is_glance) and (self.cfg.context or {}).get('work_checkpoint', True):
-            try:
-                self.investigation.capture_work()
-            except UserError:
-                pass
-
-    def _conversation_key(self):
-        return f'conversation:{self.session_start}'
+    def _capture_work_checkpoint(self):
+        if self.turn.autonomy or (self.bg and self.bg.is_glance) or not (self.cfg.context or {}).get('work_checkpoint', True):
+            return False
+        try:
+            self.investigation.capture_work()
+            return True
+        except UserError:
+            return False
 
     def recent(self, *, reaction_notice=None, dropped_groups=None):
         events = self.store.read_incremental(self.path)
@@ -597,9 +595,13 @@ class Chat:
             if retry_batch['state'] != 'replied':
                 self.turn.processing_batch = retry_batch['batch_id']
             self.turn.input_message_ids = tuple(retry_batch['message_ids'])
-        self.set_reply_route([None] if autonomy or regeneration_parent_message_id else self.reply_route_for_user(user_events[-1]) if user_events
-                             else reply_route if reply_route is not None
-                             else self.reply_route_for_request(retry_of_request_id) if retry_of_request_id else [None])
+        if autonomy or regeneration_parent_message_id:
+            reply_route = [None]
+        elif user_events:
+            reply_route = self.reply_route_for_user(user_events[-1])
+        elif reply_route is None:
+            reply_route = self.reply_route_for_request(retry_of_request_id)
+        self.set_reply_route(reply_route)
         if not persist_user:
             self.reply_channel()
         if paused_task_id and self.paused_tasks.is_paused_task_cancelled(paused_task_id):
@@ -612,61 +614,21 @@ class Chat:
         if self.memory and replaced_replies:
             self.memory.release_recall([ref for r in replaced_replies for ref in r.get('memory_refs') or [] if isinstance(ref, str)])
         context = start_request(self, visible_text, opening_turn=opening_turn, autonomy=autonomy, memory_query=memory_query)
-        incoming_times, stamp = {}, self.budget.clock()
-        if not autonomy:
-            from veil.life.life_state import MAX_FINISHED, _time, state_brief
-            regen_parent = self.turn.regeneration_parent_message_id
-            cids = (
-                {i for i in (message_id, regen_parent) if i}
-                | {r.get('message_id') for r in (user_events or []) if isinstance(r, dict) and r.get('message_id')}
-            )
-            incoming_times = {r['message_id']: r['time'] for r in self.history_events if r.get('message_id') in cids and _time(r.get('time'))}
-            incoming_times.update({r['message_id']: r['time'] for r in self.store.read_incremental(f'{self.cfg.id}/incoming-submissions.jsonl')
-                                   if isinstance(r, dict) and r.get('state') == 'received' and r.get('message_id') in cids and _time(r.get('time'))})
-            parent = next((r for r in self.history_events if r.get('message_id') == regen_parent), None) if regen_parent else None
-            if parent and _time(parent.get('time')):
-                stamp = parent['time']
-            elif incoming_times:
-                stamp = min(incoming_times.values(), key=_time)
-        stable, changing = self_facts(context.cfg, self.budget, memory_mode(self.memory), self.tools, self.voice is not None and self.tools is not None)
-        tool_rows = self.store.read_tail(f'{self.cfg.id}/tools.jsonl', 2000)
-        if interrupted := interrupted_tool_action_context(self.store, self.cfg.id, tool_rows[-500:], autonomy=autonomy):
-            changing += '\n' + interrupted
-        if not autonomy and (wake_fact := approval_requests.wake_quota_fact(self)):
-            changing += '\n' + wake_fact
-        if not autonomy and not context.skip_recall:
-            try:
-                life_note = state_brief(
-                    self.long_tasks.read(), self.long_tasks.history(MAX_FINISHED), self.life_records.read(),
-                    stamp[:10], moods=self.life_records.moods(), reference=stamp, cfg=self.cfg,
-                    checks=self.life_records.daily_checks(),
-                )
-                if life_note:
-                    changing += '\n' + life_note
-            except (OSError, ValueError, UnicodeError, UserError, KeyError, TypeError):
-                pass
-            for label, reader in ((identity_text('{user_name}的设置通知', self.cfg), lambda: self.user_notices.chat_context(self)),
-                                  *(() if system_event else (('待审批记录', self.pending_approvals.context),))):
-                try:
-                    block = reader()
-                except UserError as exc:
-                    chat_delivery.note_context_read_failure(self, label, exc)
-                else:
-                    chat_delivery.note_context_read_failure(self, label, None)
-                    if block:
-                        changing += '\n' + block
+        received, stamp = chat_delivery.incoming_times(self, message_id, user_events)
         previous_groups = self.expanded_groups, self._saved_chat_expanded_groups
         try:
             if self.tool_mode:
                 chat_tools._tick_expanded_groups(self, autonomy)
-            tool_schema = chat_tools.current_request_tool_schemas(self)
-            cap_snap = chat_tools.current_capability_snapshot(self, tool_schema, include_names=False) if (
-                tool_schema or self.tools is not None or (isinstance(context.cfg.tools, dict) and context.cfg.tools.get('enabled', True))) else None
-            prepare_request(self, context, text, dropped=dropped, stable=stable, changing=changing, stamp=stamp, autonomy=autonomy,
-                            extra_context=extra_context, media=media, message_id=message_id, persist_user=persist_user,
-                            reply_later_batch=reply_later_batch, user_events=user_events, transient_images=transient_images,
-                            system_event=system_event, event_time=event_time, tool_schema=tool_schema, capability_snapshot=cap_snap,
-                            tool_rows=tool_rows, reaction_notice=reaction_notice)
+            context.tool_schema = chat_tools.current_request_tool_schemas(self)
+            capabilities = None
+            if context.tool_schema or self.tools is not None or (isinstance(context.cfg.tools, dict) and context.cfg.tools.get('enabled', True)):
+                capabilities = chat_tools.current_capability_snapshot(self, context.tool_schema, include_names=False)
+            facts = prepare_request(
+                self, context, text, dropped=dropped, stamp=stamp, persist_user=persist_user, system_event=system_event,
+                reaction_notice=reaction_notice, extra_context=extra_context, media=media, message_id=message_id,
+                user_events=user_events, transient_images=transient_images, event_time=event_time,
+                capability_snapshot=capabilities,
+            )
             self.turn.heart_enabled = context.heart_enabled
             self.turn.projected_heart = context.projected_heart
             self.turn.thought_sources = context.thought_sources
@@ -675,33 +637,19 @@ class Chat:
         except BaseException:
             self.expanded_groups, self._saved_chat_expanded_groups = previous_groups
             raise
-        self.turn.reply_origin = self.turn.reply_origin or request_id
-        self.turn.input_message_ids = context.mids
         turn = None
         try:
-            with saving():
-                if not autonomy and persist_user:
-                    rows = context.rows
-                    ids = self.turn.input_message_ids
-                    self.turn.processing_batch = ids[0] if ids else uuid.uuid4().hex
-                    chat_delivery._save_incoming_chat_rows(self, rows, request_id, incoming_times, self.history_events, stamp)
-                    record_processing(self, self.turn.processing_batch, 'pending', message_ids=ids, request_id=request_id)
-                    self.turn.persisted = True
-            self.turn.recall_request_id = context.bind_recall_request(request_id)
-            if self.turn.persisted and callable(on_input_committed):
-                on_input_committed(True)
-            if self.turn.persisted and self.turn.input_message_ids:
-                chat_delivery.publish_message_receipt(self, 'message_processing', self.turn.input_message_ids[-1])
+            chat_delivery.commit_input(self, context, request_id, received, stamp, persist_user, on_input_committed)
             if not hasattr(self, 'tool_inventory_snapshot'):
                 self.refresh_tool_inventory()
             kind = request_kind(self, autonomy)
             self._log_context(kind, request_id, context)
-            self.last_self = stable + '\n' + changing
+            self.last_self = facts
             turn = ToolTurn(self, context, request_id, checkpoint_goal=visible_text,
                             retry_of_request_id=retry_of_request_id, kind=kind)
             reply = turn.run()
             if self.tool_mode:
-                self._capture_work_checkpoint(autonomy)
+                self._capture_work_checkpoint()
         except BaseException as exc:
             if turn is None:
                 self.budget.release_not_sent(request_id)

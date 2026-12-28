@@ -10,11 +10,11 @@ import re
 import threading
 import time
 import tomllib
-from types import SimpleNamespace
 
 from veil.core.agent_types import UserError, identity_text
 from veil.paths import atomic_write_bytes
 from veil.tools import approvals
+from veil.tools.tool_access import local_tool
 from veil.tools.host_turn import current_execution_task, current_host_work, current_subagent_id
 from veil.windows.desktop_access import DesktopBusy, desktop_access
 from veil.windows.desktop_icons import DesktopIconsError, DesktopIconsLayoutBlocked, DesktopIconsPaused
@@ -33,11 +33,6 @@ from veil.windows.windows_observer import (
     bounded_payload_json,
 )
 
-WINDOWS_INTERACTION_TOOL_NAMES = frozenset({
-    'scout_apps', 'open_app', 'herd_window', 'poke_control',
-    'poke_canvas', 'scout_icons', 'tidy_icons', 'restore_icons',
-})
-WINDOWS_DESKTOP_TOOL_NAMES = WINDOWS_OBSERVATION_TOOL_NAMES | WINDOWS_INTERACTION_TOOL_NAMES
 APP_WINDOW_WAIT_SECONDS = 7
 APPROVAL_IDLE_SECONDS, APPROVAL_IDLE_WAIT_SECONDS = 1, 4
 _OBSERVE_MODES = ('auto', 'force', 'never')
@@ -53,29 +48,22 @@ _RISKY_ACTIONS = frozenset({'invoke', 'toggle', 'select'})
 _APPROVED_APPS_LOCK = threading.RLock()
 
 
-def _schema(name, desc, props, required=()):
-    schema = {'type': 'object', 'properties': props, 'additionalProperties': False}
-    if required:
-        schema['required'] = list(required)
-    return SimpleNamespace(name=name, description=desc, inputSchema=schema)
-
-
 WINDOWS_INTERACTION_TOOL_SCHEMAS = [
-    _schema('scout_apps',
+    local_tool('scout_apps',
             'Find installed Windows desktop apps from the Start Menu, App Paths, and WindowsApps. Returns a list with app_id, name, can_launch, can_observe, and can_interact. Optional query filters by name or app_id. Read-only.',
             {'query': {'type': 'string', 'description': 'Optional search term to filter apps by name or app_id.'}}),
-    _schema('open_app',
+    local_tool('open_app',
             'Open or reuse+activate an app by app_id (auto-discovers installed apps if needed). Pass observe=auto|force to also read controls and clickable screenshot frame_id in the same call.',
             {'app_id': {'type': 'string', 'description': 'Exact app_id from scout_apps, approved apps, or role settings.'},
              'observe': _OBSERVE_PROP},
             ('app_id',)),
-    _schema('herd_window',
+    local_tool('herd_window',
             'Activate (also restores minimized), minimize, or restore an eligible window. Pass observe=auto|force with activate/restore to also return controls and clickable screenshot frame_id in one step.',
             {'app_id': {'type': 'string'}, 'window_id': {'type': 'string', 'description': 'Exact current window_id.'},
              'action': {'type': 'string', 'enum': ['activate', 'minimize', 'restore']},
              'observe': _OBSERVE_PROP},
             ('app_id', 'window_id', 'action')),
-    _schema('poke_control',
+    local_tool('poke_control',
             'Act on a UIA control_id or clickable screenshot frame_id + x,y. Returns available same-app post-action state (after) when observation is enabled; pass observe=auto|force when the next step needs fresh controls or frame_id. Unknown/external writes need approval; OS/security, payment, deletion and installation are blocked. Stop or human input wins.',
             {'app_id': {'type': 'string'}, 'window_id': {'type': 'string', 'description': 'Exact current window_id.'},
              'control_id': {'type': 'string', 'description': 'Exact control_id from a fresh observation.'},
@@ -86,7 +74,7 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
              'steps': {'type': 'integer', 'description': 'For visual_scroll only: -3 to 3 wheel steps, positive goes up.'},
              'observe': _OBSERVE_PROP},
             ('app_id', 'window_id', 'action')),
-    _schema('poke_canvas',
+    local_tool('poke_canvas',
             'Draw or click with the mouse on an active, allowlisted window canvas (such as Paint), or save the canvas directly to your Lab. Actions: click at (x, y); drag from (x, y) to (to_x, to_y); stroke along points [[x1, y1], [x2, y2], ...] or strokes [[[x, y], ...], ...]; save_to_lab saves the canvas as PNG into Lab (e.g. lab_path="drawings/sun.png"). All coordinates are strictly verified to stay within window client area. Stops immediately if the user moves the mouse or hits the keyboard.',
             {'app_id': {'type': 'string', 'description': 'Exact id from allowlisted or discovered apps (e.g. mspaint).'},
              'window_id': {'type': 'string', 'description': 'Exact current window_id.'},
@@ -102,10 +90,10 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
                          'description': 'List of strokes (each stroke is a list of [x, y] coordinates).'},
              'lab_path': {'type': 'string', 'description': 'Destination relative path in Lab for save_to_lab (e.g. drawings/sun.png).'}},
             ('app_id', 'window_id', 'action')),
-    _schema('scout_icons',
+    local_tool('scout_icons',
             'Read desktop icon names, IDs, types and positions, display layout and auto-arrange. Read-only.',
             {}),
-    _schema('tidy_icons',
+    local_tool('tidy_icons',
             'Reposition desktop icons, not files. Saves a snapshot; stops on user input. Reports checked positions and whether an organizer hides them.',
             {'moves': {'type': 'array', 'items': {'type': 'object', 'properties': {
                 'icon_id': {'type': 'string', 'description': 'ID from scout_icons.'},
@@ -114,10 +102,12 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
             }, 'required': ['icon_id', 'x', 'y'], 'additionalProperties': False}},
              'reason': {'type': 'string'}},
             ('moves',)),
-    _schema('restore_icons',
+    local_tool('restore_icons',
             'Restore desktop icon positions from a saved layout, without touching files.',
             {'snapshot_id': {'type': 'string', 'description': 'Defaults to the snapshot before last arrangement.'}}),
 ]
+WINDOWS_INTERACTION_TOOL_NAMES = frozenset(tool.name for tool in WINDOWS_INTERACTION_TOOL_SCHEMAS)
+WINDOWS_DESKTOP_TOOL_NAMES = WINDOWS_OBSERVATION_TOOL_NAMES | WINDOWS_INTERACTION_TOOL_NAMES
 
 
 def _read_approved_apps(path):

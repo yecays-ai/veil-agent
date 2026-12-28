@@ -1,4 +1,5 @@
 """Offline model, real owner chat turn, shell, role files and stdio."""
+from tests.chat_fixture import _call, _text_msg, _tool_msg
 from tests.file_tool_fixture import file_tool_options
 from veil.chat import tool_schemas as chat_tools
 import os
@@ -8,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 
-from tests.test_subagents import _call, _make_role, _process_exited, _text_msg, _tool_msg, _wait
+from tests.test_subagents import _make_role, _process_exited, _wait
 from veil.core.budget import Budget
 from veil.core.veil_agent import Chat
 from veil.integrations.mcp_services import MCPServices

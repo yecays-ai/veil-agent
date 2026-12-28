@@ -11,7 +11,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from tests.test_wake_control import write_wake_character
+from tests.chat_fixture import _text_msg, _tool_msg, write_character
 from veil.autonomy.autonomy import AutonomyController
 from veil.autonomy.glance import GlanceController
 from veil.autonomy.long_tasks import PausedTasks
@@ -27,27 +27,6 @@ from veil.system.ledger_recovery import Store
 from veil.tools.tool_access import ToolBinding, ToolDirectory
 
 
-def _text_msg(text):
-    return SimpleNamespace(
-        content=text, tool_calls=[], reasoning_content='',
-        model_dump=lambda **kw: {'role': 'assistant', 'content': text},
-    )
-
-
-def _tool_msg(calls, content=None):
-    payload = {
-        'role': 'assistant', 'content': content,
-        'tool_calls': [
-            {'id': c.id, 'type': 'function', 'function': {'name': c.function.name, 'arguments': c.function.arguments}}
-            for c in calls
-        ],
-    }
-    return SimpleNamespace(
-        content=content, tool_calls=list(calls), reasoning_content='',
-        model_dump=lambda **kw: payload,
-    )
-
-
 def _call(name, args, call_id='c1'):
     return SimpleNamespace(
         id=call_id, type='function',
@@ -56,7 +35,7 @@ def _call(name, args, call_id='c1'):
 
 
 def _make_role(root: Path):
-    cfg = write_wake_character(
+    cfg = write_character(
         root, input_tokens=32768, output_tokens=400, persona='Test persona.',
         character='user_name = "Lan"',
         config='''[tools]

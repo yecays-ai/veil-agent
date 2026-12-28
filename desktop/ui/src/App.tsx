@@ -385,6 +385,7 @@ export default function App() {
   const providerId = providers.some((p) => p.id === selectedProvider)
     ? selectedProvider : models.find((m) => m.id === activeModelId)?.providerId || providers[0]?.id;
   const modelIsland = { models, providers, activeModelId, selectedProvider: providerId,
+    reasoningEffort, effortOptions, onChangeEffort: changeEffort,
     providerModels: models.filter((m) => m.providerId === providerId),
     onSelectProvider: setSelectedProvider, onSelectModel: changeModel };
 
@@ -399,10 +400,7 @@ export default function App() {
       stickerCatalog={stickerCatalog}
       signals={signals}
       pendingApprovals={pendingApprovals}
-      modelIsland={modelIsland}
-      reasoningEffort={reasoningEffort}
-      effortOptions={effortOptions}
-      onChangeEffort={changeEffort}
+      modelPicker={modelIsland}
       userName={userName}
       characterName={characterName}
       displayName={displayName}

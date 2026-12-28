@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 from unittest.mock import patch
 
+from tests.chat_fixture import write_character
 from veil.life.lab_preview import (
     image_prompt,
     MAX_ITERATIONS,
@@ -21,7 +22,7 @@ from veil.life.lab_preview import (
 )
 from veil.tools.tool_access import permitted_tools, tool_policy
 from veil.core.agent_types import RequestFailed
-from veil.core.veil_agent import Budget, Chat, Store, load_character
+from veil.core.veil_agent import Budget, Chat, Store
 from veil.windows.windows_observer import observation_image_message
 
 
@@ -183,25 +184,13 @@ class LabPreviewChatImageTests(unittest.TestCase):
     def test_preview_image_is_sent_to_the_current_model_and_never_persisted(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            (root / "characters" / "test").mkdir(parents=True)
-            (root / "persona").mkdir()
-            (root / "persona" / "test.md").write_text("Fictional persona", encoding="utf-8")
-            (root / "characters" / "test" / "character.toml").write_text('''name = "Test"
-user_name = "Lan"
-provider = "fake"
-persona = "persona/test.md"
-history_rounds = 20
-max_output_tokens = 80
-[providers.fake]
-model = "fake-vision-model"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-''', encoding="utf-8")
-            cfg = replace(load_character(root, "test"), tools={
+            cfg = replace(write_character(
+                root,
+                persona='Fictional persona',
+                model='fake-vision-model',
+                output_tokens=80,
+                character='user_name = "Lan"\nhistory_rounds = 20',
+            ), tools={
                 "enabled": True, "folder": "data/test/workspace", "max_steps": 3,
                 "max_result_bytes": 8192,
             })

@@ -1,3 +1,4 @@
+from tests.chat_fixture import _call, _text_msg, _tool_msg, write_character
 from tests.file_tool_fixture import file_tool_options
 from veil.chat import delivery as chat_delivery
 from veil.chat import tool_schemas as chat_tools
@@ -26,7 +27,7 @@ from decimal import Decimal
 from unittest.mock import Mock, patch
 
 from veil.core.veil_agent import (ActivityState, Budget, Chat, Store, UserError,
-                        estimate_request_tokens, load_character, run_chat)
+                        estimate_request_tokens, run_chat)
 from veil.server.web_agent import Hub, serve_chat, start_server
 from veil.chat.voice_output import clean_voice_transcript, transcribe_voice, voice_transport_category
 from veil.tools.tools_agent import FilesystemTools
@@ -65,24 +66,7 @@ class WebTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
-        (root / 'characters' / 'test').mkdir(parents=True)
-        (root / 'persona').mkdir()
-        (root / 'persona' / 'test.md').write_text('Fictional test persona', encoding='utf-8')
-        (root / 'characters' / 'test' / 'character.toml').write_text('''name = "Test"
-user_name = "Lan"
-provider = "fake"
-persona = "persona/test.md"
-max_output_tokens = 50
-[providers.fake]
-model = "fake-model"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-''', encoding='utf-8')
-        self.cfg = load_character(root, 'test')
+        self.cfg = write_character(root, character='user_name = "Lan"')
         self.store = Store(root / 'data')
         self.model = Mock(return_value=('A fictional reply', 100, 20, 10))
         self.hub = Hub('Test', ActivityState(self.store.root / 'test' / 'resident-state.json'),
@@ -2924,10 +2908,8 @@ output_cny_per_million = "8"
 
     def test_native_wake_uses_exact_live_card_and_yields_to_the_owner(self):
         from veil.autonomy.autonomy import AutonomyController
-        from tests.test_subagents import _tool_msg, _text_msg, _call
-        from tests.test_wake_control import write_wake_character
 
-        cfg = write_wake_character(self.store.root.parent, input_tokens=32000, output_tokens=1000,
+        cfg = write_character(self.store.root.parent, input_tokens=32000, output_tokens=1000,
                                    config='[autonomy]\ndaily_max_runs=10\n[tools]\nenabled=true\nmax_steps=4\n[web]\nenabled=true')
         hub = self.hub
         hub.chat = chat = Chat(cfg, self.store, Budget(self.store), self.model, approval=hub.approval)

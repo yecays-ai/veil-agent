@@ -10,20 +10,19 @@ import threading
 from contextlib import nullcontext
 from functools import partial
 from pathlib import Path, PureWindowsPath
-from types import SimpleNamespace
 
 from veil.brain.memory_tool_protocol import NATIVE_TOOLS
 from veil.core.agent_types import character_name, identity_text, UserError
 from veil.paths import atomic_write_bytes, file_identity, is_reparse_or_link, lab_name_problem, path_key
 from veil.tools import approvals, tool_failures
-from veil.tools.tool_access import ToolBinding, ToolDirectory, tool_policy
+from veil.tools.tool_access import ToolBinding, ToolDirectory, local_tool, tool_policy
 from veil.core.capability_state import capability_transaction, save_capabilities, record_update
 from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, inspect_attachment
 from veil.integrations.web_tools import WEB_TOOL_NAMES
 from veil.tools.host_execution import HOST_COMMAND_TOOL_NAME, HOST_TOOL_SCHEMAS, invoke_run_command
 from veil.tools.host_turn import current_subagent_id
 from veil.tools.host_files import (
-    GIFT_PREFIXES, HOST_FILE_TOOL_NAMES, workspace_relative_path,
+    GIFT_PREFIXES, HOST_FILE_TOOL_NAMES, WRITE_OPERATIONS, workspace_relative_path,
     file_tool_for_role, host_file_operation, invoke_host_file_tool, keep_previous_version, resolve_host_path,
 )
 from veil.windows.windows_observer import WINDOWS_OBSERVATION_TOOL_NAMES, WindowsObservationTools
@@ -137,12 +136,6 @@ class TraceLine(str):
         line = super().__new__(cls, text)
         line.trace, line.request_id, line.elapsed = trace, request_id, elapsed
         return line
-
-
-def _schema(name, description, properties, required):
-    return SimpleNamespace(name=name, description=description, inputSchema={
-        'type': 'object', 'properties': properties, 'required': required, 'additionalProperties': False,
-    })
 
 
 def describe_tools(cfg, names, *, lab=None, host_ready=False, applications=()):
@@ -285,7 +278,7 @@ def open_tool_services(stack, files, native, web_factory, jobs, *, budget=None):
 
 
 def attach_game_tool(directory, game):
-    schema = _schema(
+    schema = local_tool(
         'launch_game',
         'Open a workspace HTML game for the user and return its link. Use a separate folder per game. Call window.veilGame.saveResult with a stable round_id, score, duration_ms, ending and ISO ended_at. Check its receipt or read scores.jsonl there.',
         {'path': {'type': 'string', 'description': 'Workspace-relative HTML entry, e.g. lab/game/index.html.'}}, ['path'])
@@ -381,11 +374,11 @@ class FilesystemTools:
         self.tools.extend(file_tool_for_role(t, gifts=self.windows_scope.writes, folder_reads=self.windows_scope.reads)
                           for t in HOST_TOOL_SCHEMAS if t.name != HOST_COMMAND_TOOL_NAME or self.host_execution_enabled)
         self.tools.extend((
-            _schema('shove_it',
+            local_tool('shove_it',
                     'Move or rename a regular file inside your workspace. The destination must not exist (nothing is overwritten); missing folders are created. No confirmation needed.',
                     {'source': {'type': 'string', 'description': 'Existing file path in your workspace.'},
                      'destination': {'type': 'string', 'description': 'New file path in your workspace.'}}, ['source', 'destination']),
-            _schema('file_hash',
+            local_tool('file_hash',
                     'Read a workspace file’s byte length and fingerprint, not its content.',
                     {'path': {'type': 'string'}}, ['path']),
         ))
@@ -465,7 +458,7 @@ class FilesystemTools:
         if windows_path(args.get('path')):
             return self._invoke_windows_file(name, args, max_bytes, should_stop)
         path_for = self._file_path if host else self._workspace_file_path
-        if name in ('scribble', 'append_file', 'edit_file', 'delete_file', 'create_directory') and isinstance(args, dict) and isinstance(args.get('path'), str):
+        if name in WRITE_OPERATIONS.values() and isinstance(args.get('path'), str):
             try:
                 candidate = path_for(self.workspace, args['path'])
             except ValueError:
@@ -493,7 +486,7 @@ class FilesystemTools:
     def _invoke_windows_file(self, name, args, max_bytes, should_stop):
         path = args['path']
         try:
-            if name in {'scribble', 'delete_file', 'append_file', 'edit_file', 'create_directory'}:
+            if name in WRITE_OPERATIONS.values():
                 with self.store.mutex:
                     return self.windows_scope.write(name, args, should_stop)
             return self.windows_scope.read(name, args, max_bytes, should_stop)

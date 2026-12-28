@@ -1,3 +1,4 @@
+from tests.chat_fixture import write_character
 from veil.chat.delivery import BackgroundContext
 from veil.chat import delivery as chat_delivery
 from veil.chat import tool_schemas as chat_tools
@@ -13,7 +14,6 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tests.file_tool_fixture import file_tool_options
-from tests.test_wake_control import write_wake_character
 
 from veil.autonomy.autonomy import AutonomyController, activity_command
 from veil.core.veil_agent import ActivityState, Budget, BudgetExceeded, Chat, RequestFailed, Store, UserError
@@ -42,7 +42,7 @@ class AutonomyTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        self.cfg = write_wake_character(self.root, input_tokens=12000, character='user_name = "Lan"', config='''[autonomy]
+        self.cfg = write_character(self.root, input_tokens=12000, character='user_name = "Lan"', config='''[autonomy]
 interval_minutes = 1
 daily_max_runs = 2
 daily_budget_cny = "2"

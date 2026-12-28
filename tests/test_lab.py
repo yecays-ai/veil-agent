@@ -1,4 +1,3 @@
-from tests.test_wake_control import write_wake_character
 import hashlib
 import json
 import os
@@ -9,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests.chat_fixture import write_character
 from veil.tools.tools_agent import FilesystemTools, _rename_noreplace
 from veil.tools.tool_access import permitted_tools
 from veil.core.veil_agent import Budget, Chat, Store, UserError, load_character
@@ -19,7 +19,7 @@ class LabTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
-        self.cfg = write_wake_character(self.root, input_tokens=32768, model='fake',
+        self.cfg = write_character(self.root, input_tokens=32768, model='fake',
                                         persona='Fictional persona', config='''[tools]
 enabled = true
 persistent_append_file = "growth-journal.md"

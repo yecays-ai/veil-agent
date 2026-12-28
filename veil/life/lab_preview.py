@@ -37,7 +37,7 @@ IMAGE_PROMPT_ID = 'safety.untrusted_lab_page'
 
 
 def image_prompt(cfg=None):
-    """Ticket 405: read per request, so an edit on the instructions page applies to the next screenshot."""
+    """Read on demand so instruction edits apply to the next screenshot."""
     return prompts.text(IMAGE_PROMPT_ID)
 
 

@@ -3,12 +3,12 @@
 import base64
 import re
 from contextvars import ContextVar
-from types import SimpleNamespace
 from urllib.parse import urlsplit, urlunsplit
 
 from veil.chat.attachment_utils import CaptureToolResult, MAX_PHOTO_BYTES, read_attachment
 from veil.chat.stickers import MIME_BY_SUFFIX, download_image, sniff
 from veil.core.agent_types import UserError
+from veil.tools.tool_access import local_tool
 from veil.integrations.qq_history import event_key
 from veil.integrations.qq_protocol import NullSpaceList, ProtocolError, UnknownDelivery, UnsupportedOperation, identifier
 
@@ -18,25 +18,15 @@ POST_TID = re.compile(r'[0-9a-fA-F]{24}')
 
 
 def tool(name, description, required=(), **properties):
-    return SimpleNamespace(
-        name=name,
-        description=description,
-        inputSchema={
-            'type': 'object',
-            'properties': {
-                key: (
-                    value
-                    if isinstance(value, dict)
-                    else {'type': 'string', 'enum': value.split('|')}
-                    if '|' in value
-                    else {'type': value}
-                )
-                for key, value in properties.items()
-            },
-            'required': list(required),
-            'additionalProperties': False,
-        },
-    )
+    fields = {}
+    for key, value in properties.items():
+        if isinstance(value, dict):
+            fields[key] = value
+        elif '|' in value:
+            fields[key] = {'type': 'string', 'enum': value.split('|')}
+        else:
+            fields[key] = {'type': value}
+    return local_tool(name, description, fields, required)
 
 
 TOOLS = [

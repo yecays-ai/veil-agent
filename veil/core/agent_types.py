@@ -204,7 +204,7 @@ class _ToolExecution:
 
 
 class LifeNotice(str):
-    """Ticket 385: a grey notice about a shared calendar record; `life_id` lets the chat open it."""
+    """Calendar notice linked to its record."""
     def __new__(cls, text, life_id=None):
         value = super().__new__(cls, text)
         value.life_id = life_id if isinstance(life_id, str) else None

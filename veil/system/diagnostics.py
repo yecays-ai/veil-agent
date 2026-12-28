@@ -1,14 +1,4 @@
-"""Read-only developer diagnostics for VEIL.
-Everything in this module is read-only: it never writes to Peter's chat, memory,
-tool ledger, autonomy records or configuration. Every reader degrades to
-"unknown" instead of raising, because a broken diagnostic page must never break
-chat, autonomous activity or memory.
-
-The one file this module may write is its own small snapshot
-(`<role>/diagnostics-snapshot.json`), so the command-line report still works
-when the service is not running. The snapshot holds only the numbers this page
-needs for offline identity and configuration; running state is always read anew.
-"""
+"""Read live diagnostics and save a small offline snapshot without modifying role records."""
 from __future__ import annotations
 
 import argparse
@@ -18,7 +8,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from veil.tools.recorded_tools import recorded_tool_name
-from veil.autonomy.phone_push import FAILURE_LOG, failure_issues
+from veil.autonomy import phone_push
 from veil.brain.content_safety import redact_text
 from veil.paths import atomic_write_bytes
 from veil.system.diagnostic_report import (
@@ -511,15 +501,10 @@ def _desktop_module(live, now):
 
 
 def _issue(time_value, module, kind, severity, title, detail='', request_id='', run_id='',
-           call_id='', confirmed=True, extra=None, stable_key=''):
+           call_id='', extra=None, stable_key=''):
     detail = redact_text(detail)[:1200]
     request_id, run_id, call_id = _text(request_id), _text(run_id), _text(call_id)
-    # A row with no structured id can only mean "happened nearby", never
-    # "this exact turn"; the caller cannot override that.
-    if not (request_id or run_id or call_id):
-        confirmed = False
-    # Some sources (MCP) have no timestamp of their own; hashing "now" would give
-    # a new id on every refresh, so a copied record could not be looked up again.
+    # Untimed connection errors need a stable ID across refreshes.
     parts = (time_value, module, kind, title, request_id, run_id, call_id, detail[:120])
     raw = 'stable|' + _text(stable_key) if stable_key else '|'.join(map(_text, parts))
     row_id = hashlib.sha1(raw.encode('utf-8', 'ignore')).hexdigest()[:12]
@@ -528,7 +513,7 @@ def _issue(time_value, module, kind, severity, title, detail='', request_id='', 
            'module_label': MODULE_LABELS.get(module, module), 'kind': kind,
            'severity': severity, 'title': title, 'detail': detail,
            'request_id': request_id, 'run_id': run_id,
-           'call_id': call_id, 'confirmed': bool(confirmed), 'recovery': 'unknown'}
+           'call_id': call_id, 'confirmed': bool(request_id or run_id or call_id), 'recovery': 'unknown'}
     if extra:
         row.update(extra)
     return row
@@ -542,139 +527,133 @@ def _recent(rows, cutoff, *keys):
             yield when, row
 
 
-def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, limit=ISSUE_LIMIT,
-                  *, history=None, health=None, now=None, state=None, consolidation=None, hub=None, failures_only=False):
-    now = now or _now()
-    history = _diagnostic_history(root, role) if history is None else history
-    runtime_status, unconfirmed = state or _state_files(root, role, history[TOOLS_LOG], include_unconfirmed=not failures_only)
-    if hub is not None:
-        mcp = getattr(getattr(hub, 'chat', None), 'mcp_services', None)
-        mcp_errors = dict(getattr(mcp, 'errors', {}) or {})
-        mcp_error_times = dict(getattr(mcp, 'error_times', {}) or {})
-    if consolidation is None:
-        consolidation = _consolidation_snapshot(root, role, hub=hub)
-    cutoff = now - timedelta(hours=_clamp_hours(hours))
-    base = _role_dir(root, role)
-    issues = list(failure_issues(_rows(base / FAILURE_LOG, 200), cutoff, _parse_time, _issue))
-
-    def in_window(value):
-        when = _parse_time(value)
-        return when if when is not None and when >= cutoff else None
-
+def _request_issues(base, history, cutoff):
+    for when, row in _recent(_rows(base / phone_push.FAILURE_LOG, 200), cutoff):
+        reason, kind = row.get('reason'), row.get('kind')
+        if isinstance(reason, str) and reason in phone_push.FAILURES:
+            label = phone_push.KINDS.get(kind, ('通知',))[0] if isinstance(kind, str) else '通知'
+            yield _issue(when, 'notification', 'web_push_failed', 'error', f'网页 {label}推送异常',
+                         detail=phone_push.FAILURES[reason], extra={'module_label': '手机通知'})
     for when, row in _recent(history[PROVIDER_LOG], cutoff):
         request_id, run_id = _text(row.get('request_id')), _text(row.get('run_id'))
         status = row.get('status')
         title = ('接口返回 HTTP ' + str(status)) if isinstance(status, int) else _text(row.get('type') or '请求失败')
         if row.get('input_context_limit'):
             title += '（命中模型输入上限）'
-        issues.append(_issue(when, 'model', 'model_error', 'error', title, detail=row.get('detail'),
-                             request_id=request_id, run_id=run_id, confirmed=bool(request_id or run_id),
-                             extra={'model': row.get('model'), 'source': _text(row.get('kind')) or 'unknown',
-                                    'note': '' if (request_id or run_id) else '旧记录没有关联 id，无法确认属于哪一轮'}))
+        yield _issue(when, 'model', 'model_error', 'error', title, detail=row.get('detail'),
+                      request_id=request_id, run_id=run_id,
+                      extra={'model': row.get('model'), 'source': _text(row.get('kind')) or 'unknown',
+                             'note': '' if (request_id or run_id) else '旧记录没有关联 id，无法确认属于哪一轮'})
     for when, row in _recent(history[TOOLS_LOG], cutoff):
-        request_id, run_id, call_id = (_text(row.get(key)) for key in ('request_id', 'autonomy_run_id', 'call_id'))
         state = row.get('state')
+        detail = row.get('detail')
         if row.get('fact_status') == 'unconfirmed' or (state == '出错' and row.get('foreground_unknown') is True):
-            issues.append(_issue(when, 'tools', 'unknown_side_effect', 'attention',
-                                 f"{recorded_tool_name(row)} 执行结果未确认",
-                                 detail=row.get('detail'), request_id=request_id, run_id=run_id, call_id=call_id))
+            kind, severity, title = 'unknown_side_effect', 'attention', '执行结果未确认'
         elif state in ('出错', '失败'):
-            issues.append(_issue(when, 'tools', 'tool_error', 'error', f"{recorded_tool_name(row)} 执行失败",
-                                 detail=row.get('detail'), request_id=request_id, run_id=run_id, call_id=call_id))
+            kind, severity, title = 'tool_error', 'error', '执行失败'
         elif state == '被拒绝':
-            issues.append(_issue(when, 'tools', 'denial', 'notice', f"{recorded_tool_name(row)} 被拒绝",
-                                 detail=row.get('detail') or '这条记录没有保留拒绝原因。',
-                                 request_id=request_id, run_id=run_id, call_id=call_id))
+            kind, severity, title = 'denial', 'notice', '被拒绝'
+            detail = detail or '这条记录没有保留拒绝原因。'
+        else:
+            continue
+        yield _issue(when, 'tools', kind, severity, f'{recorded_tool_name(row)} {title}', detail=detail,
+                     request_id=row.get('request_id'), run_id=row.get('autonomy_run_id'), call_id=row.get('call_id'))
     for when, row in _recent(history[AUTONOMY_LOG], cutoff, 'finished_at', 'started_at'):
         result = row.get('result')
         if result not in ('失败', '部分完成', '搁置'):
             continue
         severity = 'error' if result == '失败' else ('notice' if result == '部分完成' else 'info')
-        issues.append(_issue(when, 'autonomy', 'autonomy_' + _text(result), severity, f'自主活动{result}',
-                             detail=row.get('result_reason'), run_id=_text(row.get('started_at')),
-                             extra={'tools': (row.get('tools') or [])[:8]}))
+        yield _issue(when, 'autonomy', 'autonomy_' + _text(result), severity, f'自主活动{result}',
+                      detail=row.get('result_reason'), run_id=_text(row.get('started_at')),
+                      extra={'tools': (row.get('tools') or [])[:8]})
+
+
+def _memory_issues(base, history, cutoff, consolidation, health):
     for when, row in _recent(history[MEMORY_DIAGNOSTICS], cutoff):
         code = _text(row.get('code'))
         if code == 'retrieval_failed':
-            issues.append(_issue(when, 'memory', 'memory_retrieval', 'error',
-                                 f"记忆检索在 {row.get('stage')} 阶段失败", detail=row.get('error_type'), confirmed=False))
+            yield _issue(when, 'memory', 'memory_retrieval', 'error',
+                          f"记忆检索在 {row.get('stage')} 阶段失败", detail=row.get('error_type'))
         elif code == 'memory_tool_failed':
-            issues.append(_issue(when, 'memory', 'memory_tool', 'error', f"记忆工具 {recorded_tool_name(row)} 失败",
-                                 detail=row.get('error_type'), confirmed=False))
+            yield _issue(when, 'memory', 'memory_tool', 'error', f"记忆工具 {recorded_tool_name(row)} 失败",
+                          detail=row.get('error_type'))
         elif code == 'provider_input_context_limit':
-            issues.append(_issue(when, 'memory', 'memory_limit', 'notice',
-                                 '模型输入超过上限（记忆侧记录）', detail=row.get('model'), confirmed=False))
+            yield _issue(when, 'memory', 'memory_limit', 'notice',
+                          '模型输入超过上限（记忆侧记录）', detail=row.get('model'))
     for when, row in _recent(_rows(base / 'experience-memory-failures.jsonl', 40), cutoff):
         # Only technical labels may enter a report; the file can also hold drafts and model output.
         safe = ' · '.join(_text(row.get(key)) for key in ('stage', 'problem', 'finish_reason', 'model') if row.get(key))
-        issues.append(_issue(when, 'memory_tidy', 'experience_failed', 'error', '后台记忆整理失败',
-                             detail=safe, confirmed=False))
+        yield _issue(when, 'memory_tidy', 'experience_failed', 'error', '后台记忆整理失败',
+                      detail=safe)
     for when, row in _recent(history[EXPERIENCE_LOG], cutoff):
         if row.get('kind') == 'error':
-            issues.append(_issue(when, 'memory_tidy', 'experience_run_error', 'error', '经历整理周期异常',
-                                 detail=_text(row.get('reason') or row.get('detail')), confirmed=False))
+            yield _issue(when, 'memory_tidy', 'experience_run_error', 'error', '经历整理周期异常',
+                          detail=_text(row.get('reason') or row.get('detail')))
     cons_eff, cons_failed = _consolidation_failure(consolidation)
     if cons_failed:
-        when = in_window(cons_eff.get('last_run_at'))
-        if when:
-            issues.append(_issue(when, 'consolidation', 'consolidation_error', 'error', '后台认知巩固运行失败',
-                                 detail=cons_eff.get('last_reason') or cons_eff.get('last_status'), confirmed=False))
+        when = _parse_time(cons_eff.get('last_run_at'))
+        if when and when >= cutoff:
+            yield _issue(when, 'consolidation', 'consolidation_error', 'error', '后台认知巩固运行失败',
+                          detail=cons_eff.get('last_reason') or cons_eff.get('last_status'))
     sched = (health[2] if health is not None else _json(base / 'health-reports/scheduler-status.json', {})) or {}
     if isinstance(sched, dict) and sched.get('status') == 'error':
-        when = in_window(sched.get('time'))
-        if when:
-            issues.append(_issue(when, 'brain_health', 'health_scheduler_error', 'error', 'Brain 健康定时巡检异常',
-                                 detail=f"{sched.get('error_type') or 'Error'}: {_text(sched.get('detail'))}",
-                                 confirmed=False))
-    if isinstance(runtime_status, dict) and runtime_status.get('state') in ('attention', 'paused'):
-        when = in_window(runtime_status.get('time'))
-        if when:
-            issues.append(_issue(when, 'runtime', 'runtime_attention',
-                                 'error' if runtime_status.get('state') == 'paused' else 'notice',
-                                 f"运行安全摘要：{runtime_status.get('module')} {runtime_status.get('code')}",
-                                 detail=runtime_status.get('action'), confirmed=False,
-                                 extra={'classification': runtime_status.get('classification')}))
-    for when, item in _recent(unconfirmed, cutoff):
-        issues.append(_issue(when, 'tools', 'unknown_side_effect', 'attention', f"{recorded_tool_name(item)} 的结果没有确认",
-                             detail='副作用可能已经发生；程序已阻止自动重试。',
-                             request_id=item.get('request_id'), call_id=item.get('call_id'),
-                             extra={'note': '需要先核对目标，再决定是否重试'}))
-    crash = _guard(lambda: service_error_path(root).read_text(encoding='utf-8').strip())
-    tb_tail = _guard(lambda: (Path(root) / 'web_service_traceback.txt').read_text(encoding='utf-8').strip())
-    if crash:
-        when = _guard(lambda: datetime.fromtimestamp(service_error_path(root).stat().st_mtime).astimezone())
+        when = _parse_time(sched.get('time'))
         if when and when >= cutoff:
-            if tb_tail:
-                detail_text = f'{crash[:300]}\n{tb_tail[-600:]}'
-                note = '已保留脱敏 traceback 末尾栈帧（web_service_traceback.txt）'
-            else:
-                detail_text, note = crash[:500], '只有一行摘要；完整 traceback 没有保存'
-            issues.append(_issue(when, 'chat', 'crash', 'error', '服务上一次异常退出', detail=detail_text,
-                                 confirmed=False, extra={'note': note}))
-    if isinstance(mcp_errors, dict):
-        error_times = mcp_error_times if isinstance(mcp_error_times, dict) else {}
-        for service_id, message in mcp_errors.items():
-            raw_time = error_times.get(service_id)
-            parsed_time = _parse_time(raw_time) if raw_time else None
-            if parsed_time is not None and parsed_time < cutoff:
-                continue
-            # Keep empty time when no original timestamp exists so refresh time is not mistaken for the event time.
-            extra_fields = {'note': '只在本次运行内有效，重启后这条就没有了'}
-            if parsed_time is None:
-                extra_fields['observed_at'] = now.isoformat(timespec='seconds')
-            issues.append(_issue(parsed_time or '', 'mcp', 'mcp_error', 'error', f'MCP 服务 {service_id} 出错',
-                                 detail=message, confirmed=False,
-                                 stable_key=f'mcp|{service_id}|{_text(message)}', extra=extra_fields))
-    if failures_only:
-        issues = [row for row in issues if row['severity'] == 'error']
-    issues.sort(key=lambda row: row.get('time') or row.get('observed_at') or '', reverse=True)
-    rows = issues[:limit]
+            yield _issue(when, 'brain_health', 'health_scheduler_error', 'error', 'Brain 健康定时巡检异常',
+                          detail=f"{sched.get('error_type') or 'Error'}: {_text(sched.get('detail'))}")
+
+
+def _runtime_issues(root, state, cutoff):
+    runtime_status, unconfirmed = state
+    if isinstance(runtime_status, dict) and runtime_status.get('state') in ('attention', 'paused'):
+        when = _parse_time(runtime_status.get('time'))
+        if when and when >= cutoff:
+            yield _issue(when, 'runtime', 'runtime_attention',
+                          'error' if runtime_status.get('state') == 'paused' else 'notice',
+                          f"运行安全摘要：{runtime_status.get('module')} {runtime_status.get('code')}",
+                          detail=runtime_status.get('action'),
+                          extra={'classification': runtime_status.get('classification')})
+    for when, item in _recent(unconfirmed, cutoff):
+        yield _issue(when, 'tools', 'unknown_side_effect', 'attention', f"{recorded_tool_name(item)} 的结果没有确认",
+                      detail='副作用可能已经发生；程序已阻止自动重试。',
+                      request_id=item.get('request_id'), call_id=item.get('call_id'),
+                      extra={'note': '需要先核对目标，再决定是否重试'})
+    path = service_error_path(root)
+    when = _guard(lambda: datetime.fromtimestamp(path.stat().st_mtime).astimezone())
+    if not when or when < cutoff:
+        return
+    crash = _guard(lambda: path.read_text(encoding='utf-8').strip())
+    if crash:
+        tail = _guard(lambda: (Path(root) / 'web_service_traceback.txt').read_text(encoding='utf-8').strip())
+        detail = f'{crash[:300]}\n{tail[-600:]}' if tail else crash[:500]
+        note = '已保留脱敏 traceback 末尾栈帧（web_service_traceback.txt）' if tail else '只有一行摘要；完整 traceback 没有保存'
+        yield _issue(when, 'chat', 'crash', 'error', '服务上一次异常退出', detail=detail, extra={'note': note})
+
+
+def _connection_issues(mcp_errors, mcp_error_times, cutoff, now):
+    if not isinstance(mcp_errors, dict):
+        return
+    error_times = mcp_error_times if isinstance(mcp_error_times, dict) else {}
+    for service_id, message in mcp_errors.items():
+        raw_time = error_times.get(service_id)
+        parsed_time = _parse_time(raw_time) if raw_time else None
+        if parsed_time is not None and parsed_time < cutoff:
+            continue
+        extra_fields = {'note': '只在本次运行内有效，重启后这条就没有了'}
+        if parsed_time is None:
+            extra_fields['observed_at'] = now.isoformat(timespec='seconds')
+        yield _issue(parsed_time or '', 'mcp', 'mcp_error', 'error', f'MCP 服务 {service_id} 出错',
+                      detail=message,
+                      stable_key=f'mcp|{service_id}|{_text(message)}', extra=extra_fields)
+
+
+def _mark_recovered(rows, contexts):
     # A later successful response must belong to the same request.
     failed_ids = {r['request_id'] for r in rows if r['module'] == 'model' and r.get('request_id')}
     if not failed_ids:
-        return rows
+        return
     successes = {}
-    for call in history[CONTEXT_LOG][-200:]:
+    for call in contexts[-200:]:
         rid = _text(call.get('request_id'))
         if rid not in failed_ids or not call.get('sent') or call.get('error'):
             continue
@@ -689,6 +668,32 @@ def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, l
         success = successes.get(row.get('request_id'))
         if success and row['module'] == 'model' and (failed := _parse_time(row.get('time'))) and success > failed:
             row['recovery'] = 'confirmed'
+
+
+def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, limit=ISSUE_LIMIT,
+                  *, history=None, health=None, now=None, state=None, consolidation=None, hub=None, failures_only=False):
+    now = now or _now()
+    history = _diagnostic_history(root, role) if history is None else history
+    state = state or _state_files(root, role, history[TOOLS_LOG], include_unconfirmed=not failures_only)
+    if hub is not None:
+        mcp = getattr(getattr(hub, 'chat', None), 'mcp_services', None)
+        mcp_errors = dict(getattr(mcp, 'errors', {}) or {})
+        mcp_error_times = dict(getattr(mcp, 'error_times', {}) or {})
+    if consolidation is None:
+        consolidation = _consolidation_snapshot(root, role, hub=hub)
+    cutoff = now - timedelta(hours=_clamp_hours(hours))
+    base = _role_dir(root, role)
+    issues = [
+        *_request_issues(base, history, cutoff),
+        *_memory_issues(base, history, cutoff, consolidation, health),
+        *_runtime_issues(root, state, cutoff),
+        *_connection_issues(mcp_errors, mcp_error_times, cutoff, now),
+    ]
+    if failures_only:
+        issues = [row for row in issues if row['severity'] == 'error']
+    issues.sort(key=lambda row: row.get('time') or row.get('observed_at') or '', reverse=True)
+    rows = issues[:limit]
+    _mark_recovered(rows, history[CONTEXT_LOG])
     return rows
 
 

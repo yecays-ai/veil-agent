@@ -1,6 +1,6 @@
 """Host command execution, real-path file tools, process-tree cleanup and direct task permissions."""
 
-from tests.test_wake_control import write_wake_character
+from tests.chat_fixture import _call, _text_msg, _tool_msg, write_character
 from tests.file_tool_fixture import file_tool_options
 from veil.chat import tool_schemas as chat_tools
 import json
@@ -13,7 +13,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tests.test_subagents import _call, _text_msg, _tool_msg
 from veil.brain.memory_native import NativeMemoryTools
 from veil.tools.tools_agent import mount_tools
 from veil.core.veil_agent import Budget, Chat, Store, load_character
@@ -762,7 +761,7 @@ class HostChatLoopIntegrationTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
-        self.cfg = write_wake_character(self.root, role='peter', input_tokens=65536, output_tokens=200,
+        self.cfg = write_character(self.root, role='peter', input_tokens=65536, output_tokens=200,
                                         model='fake', persona='Test persona', character='user_name = "Lan"', config='''[tools]
 enabled = true
 host_execution = true

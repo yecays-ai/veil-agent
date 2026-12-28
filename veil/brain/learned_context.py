@@ -1,10 +1,4 @@
-"""Ticket 394 / P6-S3: Learned Context for Peter.
-
-Four sections with independent UTF-8 byte budgets (facts, growth, relationship, ongoing).
-Facts, growth, and relationship sit in the stable prefix; ongoing is injected near the user
-message so frequent updates do not invalidate the provider's prefix cache.
-Lan's edits, locks, corrections, and deletions always win.
-"""
+"""Keep ongoing work outside the stable facts, growth and relationship prefix."""
 import copy
 import json
 import re

@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { ChevronDown, Check } from "lucide-react";
-import type { VeilModel } from "../types/veil";
+import type { ReasoningEffort, VeilModel } from "../types/veil";
 import { ModelBrandIcon } from "./icons/VeilIcons";
 import { useDismiss } from "./uiPrimitives";
 
@@ -9,6 +9,9 @@ export interface ModelPickerProps {
   providerModels: VeilModel[];
   providers: { id: string; name: string }[];
   activeModelId: string;
+  reasoningEffort: ReasoningEffort;
+  effortOptions: ReasoningEffort[];
+  onChangeEffort: (next: ReasoningEffort) => void;
   onSelectModel: (id: string) => void;
   selectedProvider?: string | null;
   onSelectProvider: (id: string) => void;

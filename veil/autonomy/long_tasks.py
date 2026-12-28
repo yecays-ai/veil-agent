@@ -1,11 +1,11 @@
 """Single, role-local durable long task state for autonomous activities."""
+from veil.paths import atomic_write_bytes
 from veil.tools.recorded_tools import recorded_tool_name
 from datetime import datetime, timedelta
 from decimal import Decimal
 import hashlib
 import json
 import ntpath
-import os
 from pathlib import Path
 from types import SimpleNamespace
 import uuid
@@ -125,20 +125,11 @@ class LongTaskStore:
     def _save(self, task):
         if not self._valid(task):
             raise UserError('Long-task state validation failed; the previous valid version was preserved.')
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_name(self.path.name + '.tmp')
+        data = (json.dumps(task, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
         try:
-            with temporary.open('w', encoding='utf-8', newline='\n') as handle:
-                handle.write(json.dumps(task, ensure_ascii=False, indent=2) + '\n')
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, self.path)
+            atomic_write_bytes(self.path, data, mode=None, sync_parent=False)
             self.revision += 1
         except OSError as exc:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
             raise UserError('Long-task state could not be saved safely; the previous version was preserved.') from exc
 
     def status_text(self):
@@ -241,9 +232,9 @@ class LongTaskStore:
         if set(args) - {'action', 'title', 'goal'}:
             return 'create accepts only title and goal.', '被拒绝', '长期任务'
         title, goal = args.get('title'), args.get('goal')
-        if not isinstance(title, str) or not title.strip() or len(title.strip()) > 120:
+        if not self._valid_text(title, 120):
             return 'The title must contain 1 to 120 characters.', '被拒绝', '长期任务'
-        if not isinstance(goal, str) or not goal.strip() or len(goal.strip()) > 2000:
+        if not self._valid_text(goal, 2000):
             return 'The goal must contain 1 to 2,000 characters.', '被拒绝', title[:40]
         with self.store.mutex:
             existing = self._read_file()
@@ -265,35 +256,63 @@ class LongTaskStore:
             self._save(task)
         return f"Long task created with ID {task['task_id']}.", '成功', task['title']
 
-    def edit_from_desktop(self, task_id, title, goal, *, expected_revision=None):
-        """Lan edits the existing task in its owning store, retaining progress and checkpoints."""
-        if (not isinstance(title, str) or not title.strip() or len(title.strip()) > 120 or
-                not isinstance(goal, str) or not goal.strip() or len(goal.strip()) > 2000):
-            raise ValueError('invalid long task title or goal')
+    def edit_from_desktop(self, task_id, body):
+        if body.keys() - {'id', 'title', 'content', 'state', 'progress_update', 'expected_revision'}:
+            raise ValueError('invalid long task edit')
         with self.store.mutex:
             task = self._read_file()
             if not task or task['task_id'] != task_id or task['status'] == 'completed':
                 raise ValueError('long task is no longer editable')
             revision = task.get('edit_revision', 0)
-            if expected_revision is not None and revision != expected_revision:
+            if body.get('expected_revision') not in (None, revision):
                 raise ValueError('任务内容已更新，请重新打开后再保存。')
-            task['edit_revision'] = revision + 1
-            task['title'], task['goal'], task['updated_at'] = title.strip(), goal.strip(), now()
-            task['updated_by'] = 'user'
-            self._save(task)
+            if 'title' in body or 'content' in body:
+                title, goal = body.get('title', task['title']), body.get('content', task['goal'])
+                if not self._valid_text(title, 120) or not self._valid_text(goal, 2000):
+                    raise ValueError('invalid long task title or goal')
+                task.update(title=title.strip(), goal=goal.strip(), edit_revision=revision + 1)
+            if 'state' in body:
+                self._apply_progress(task, body['state'], body.get('progress_update'))
+            if body.keys() & {'title', 'content', 'state'}:
+                task.update(updated_at=now(), updated_by='user')
+                self._save(task)
             return task
 
-    def _update(self, args, actor='character'):
-        allowed = {'action', 'task_id', 'status', 'progress_update', 'next_step',
-                   'waiting_for'}
+    @staticmethod
+    def _valid_text(value, limit):
+        return isinstance(value, str) and 0 < len(value.strip()) <= limit
+
+    def _apply_progress(self, task, status, progress):
+        if status is not None and status not in TASK_STATUS:
+            raise ValueError('The task status is invalid. Choose active, paused, blocked, or completed.')
+        if progress is not None and (not isinstance(progress, str) or not progress.strip() or len(progress) > 500):
+            raise ValueError('Progress must include a concise, confirmed result and its evidence, within the 500-character limit.')
+        if status == 'completed' and not progress:
+            task['completion_evidence'] = '用户手动标记完成。'
+        elif progress:
+            items = task['progress']
+            if len(items) >= MAX_PROGRESS_ITEMS and status == 'completed':
+                task['completion_evidence'] = progress.strip()
+            else:
+                if len(items) >= MAX_PROGRESS_ITEMS:
+                    self.store.append(f'{self.character_id}/long-task-progress-archive.jsonl',
+                                      {'task_id': task['task_id'], 'title': task['title'], **items.pop(0)})
+                items.append({'time': now(), 'text': progress.strip()})
+        if status == 'blocked' and task['pending_action'] and task['status'] != 'blocked':
+            pending = task['pending_action']
+            task['tool_events'].append({'time': now(),
+                'operation_id': self._operation_id(task['task_id'], pending),
+                'tool': pending['tool'], 'target': pending['target'], 'state': '无法核实，已阻塞',
+                'evidence': identity_text('{character_name} marked the task blocked because this operation could not be verified.', None)})
+            task['tool_events'] = task['tool_events'][-MAX_TOOL_EVENTS:]
+        if status is not None:
+            task['status'] = status
+
+    def _update(self, args):
+        allowed = {'action', 'task_id', 'status', 'progress_update', 'next_step', 'waiting_for'}
         if set(args) - allowed or not isinstance(args.get('task_id'), str):
             return 'Update requires the current task ID.', '被拒绝', '长期任务'
-        status = args.get('status')
-        if status is not None and status not in TASK_STATUS:
-            return 'The task status is invalid. Choose active, paused, blocked, or completed.', '被拒绝', '长期任务'
-        progress = args.get('progress_update')
-        if progress is not None and (not isinstance(progress, str) or not progress.strip() or len(progress) > 500):
-            return 'Progress must include a concise, confirmed result and its evidence, within the 500-character limit.', '被拒绝', '长期任务'
+        status, progress = args.get('status'), args.get('progress_update')
         next_step, waiting_for = args.get('next_step'), args.get('waiting_for')
         if next_step is not None and (not isinstance(next_step, str) or len(next_step) > 500):
             return 'The next step must be 500 characters or fewer.', '被拒绝', '长期任务'
@@ -305,40 +324,20 @@ class LongTaskStore:
                 return 'The current task does not exist or the task ID does not match.', '被拒绝', '长期任务'
             if task['status'] == 'completed' and status == 'completed' and progress:
                 return 'The task is already complete; its saved completion evidence cannot be replaced.', '被拒绝', task['title']
-            if status == 'completed' and not progress and actor != 'user':
-                return 'To mark the task complete, include verifiable final-result evidence in this progress_update.', '被拒绝', task['title']
-            if task['pending_action'] and status == 'completed' and actor != 'user':
-                return 'The task cannot be marked complete while an operation remains unverified.', '被拒绝', task['title']
             if status == 'completed' and not progress:
-                task['completion_evidence'] = '用户手动标记完成。'
-            if progress:
-                if len(task['progress']) >= MAX_PROGRESS_ITEMS and status == 'completed':
-                    task['completion_evidence'] = progress.strip()
-                else:
-                    if len(task['progress']) >= MAX_PROGRESS_ITEMS:
-                        # keep the newest entries here; older ones move to an archive
-                        # file instead of refusing new progress.
-                        overflow = task['progress'][:len(task['progress']) - MAX_PROGRESS_ITEMS + 1]
-                        for item in overflow:
-                            self.store.append(f'{self.character_id}/long-task-progress-archive.jsonl',
-                                              {'task_id': task['task_id'], 'title': task['title'], **item})
-                        task['progress'] = task['progress'][len(overflow):]
-                    task['progress'].append({'time': now(), 'text': progress.strip()})
-            if status == 'blocked' and task['pending_action'] and task['status'] != 'blocked':
-                pending = task['pending_action']
-                task['tool_events'].append({'time': now(),
-                    'operation_id': self._operation_id(task['task_id'], pending),
-                    'tool': pending['tool'], 'target': pending['target'], 'state': '无法核实，已阻塞',
-                    'evidence': identity_text('{character_name} marked the task blocked because this operation could not be verified.', None)})
-                task['tool_events'] = task['tool_events'][-MAX_TOOL_EVENTS:]
-            if status is not None:
-                task['status'] = status
+                return 'To mark the task complete, include verifiable final-result evidence in this progress_update.', '被拒绝', task['title']
+            if task['pending_action'] and status == 'completed':
+                return 'The task cannot be marked complete while an operation remains unverified.', '被拒绝', task['title']
+            try:
+                self._apply_progress(task, status, progress)
+            except ValueError as exc:
+                return str(exc), '被拒绝', '长期任务'
             if next_step is not None:
                 task['next_step'] = next_step.strip()
             if waiting_for is not None:
                 task['waiting_for'] = waiting_for.strip()
             task['updated_at'] = now()
-            task['updated_by'] = actor
+            task['updated_by'] = 'character'
             self._save(task)
         return f"Long task updated; status: {task['status']}.", '成功', task['title']
 
@@ -349,12 +348,7 @@ class LongTaskStore:
 
     @staticmethod
     def checkpoint_target(name, args, fallback):
-        """Return the stable business target used by a side-effect checkpoint.
-
-        Tool summaries are for people and can change after a successful action
-        (for example, trace adds an archive note to a memory title).  A memory
-        ID is the durable target for native memory operations instead.
-        """
+        """Use stable targets for replay checks because a successful edit can change its display title."""
         if name.startswith('mcp__') and isinstance(args, dict):
             encoded = json.dumps(args, sort_keys=True, separators=(',', ':')).encode('utf-8')
             return name + ':' + hashlib.sha256(encoded).hexdigest()
