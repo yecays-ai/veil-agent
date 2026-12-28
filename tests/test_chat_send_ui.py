@@ -252,6 +252,8 @@ class ChatSendUITests(unittest.TestCase):
             expect(phone.locator('[data-character-tint]')).to_have_count(0)
             self.assertIsNone(request('/api/events?after=0&compact=1')['data']['chat_appearance'])
             expect(desktop.get_by_role('textbox', name='聊天专属 CSS')).to_have_value(user_css)
+            turn('color-again', {'background': '#d34855', 'bubble': '#a43fed', 'outline': '#bb6342', 'radius': 24, 'minutes': 5})
+            expect(phone.locator('[data-character-tint]')).to_have_css('background-color', 'rgb(211, 72, 85)')
             turn('short', {'background': '#994455', 'minutes': 1})
             expect(phone.locator('[data-character-tint]')).to_be_visible()
             from types import SimpleNamespace
