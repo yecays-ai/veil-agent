@@ -211,6 +211,7 @@ class WebTools:
         self.root = Path(root).resolve()
         self.cfg = cfg
         self.budget = budget
+        self._last_engine = None
         self.tools = []
         self.fetch_worker = None
         self.startup_notice = None
@@ -276,7 +277,6 @@ class WebTools:
             received = received[:197] + '...'
         return f'Search query must contain 1 to 500 characters. Received query parameter: {received}'
 
-    # Retry the last successful free engine first to avoid repeated timeouts.
     def _deepseek_key(self):
         """The DeepSeek key from the local .env only (no environment fallback, like the model keys)."""
         try:
