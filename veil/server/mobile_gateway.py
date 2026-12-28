@@ -189,8 +189,14 @@ class MobileGateway(MobileAssets, HTTPTransport):
                 except PairingError as exc:
                     return http_response(403, {'error': str(exc)})
                 except (ValueError, OverflowError) as exc:
-                    reason=str(exc)
-                    return http_response(400, {'error':reason if reason and '\u4e00'<=reason[0]<='\u9fff' else '请检查活动格式和时间。普通记录仅接收今昨，每批最多 128 条。'})
+                    reason = str(exc)
+                    if reason == 'invalid JSON request':
+                        reason = '上报的 JSON 格式错误，请检查快捷指令里的数值是否为空或带了单位。'
+                    elif reason in ('invalid body', 'invalid request'):
+                        reason = '请求内容不完整或格式错误，请发送不超过 32 KiB 的 JSON 对象。'
+                    elif not reason or not '\u4e00' <= reason[0] <= '\u9fff':
+                        reason = '请检查活动格式和时间。普通记录仅接收今昨，每批最多 128 条。'
+                    return http_response(400, {'error': reason})
                 except OSError:
                     return http_response(500, {'error': '无法读写手机活动'})
                 return http_response(200, result)

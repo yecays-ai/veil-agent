@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from itertools import chain
 
 from veil.life import life_metrics as metrics
-from veil.life import phone_health
+from veil.life import phone_health, phone_snapshots
 from veil.paths import atomic_write_bytes
 
 ACTIVITY_FILE = 'phone-activity.json'
@@ -183,13 +183,6 @@ def _clock(stamp):
     return datetime.fromtimestamp(stamp).strftime('%H:%M:%S')
 
 
-def _duration(seconds):
-    if seconds < 120:
-        return f'{int(seconds)} 秒'
-    hours, minutes = divmod(int(seconds) // 60, 60)
-    return (f'{hours} 小时' if hours else '') + (f'{minutes} 分' if minutes else '')
-
-
 def _sessions(events):
     """Keep named exits exact. A foreground-exit trigger carries no source app."""
     starts, exits = {}, {}
@@ -225,7 +218,7 @@ def _sessions(events):
 
 def _interval(events, start, stamp, inferred):
     label = '按前台切换估算' if inferred else '打开到离开间隔'
-    return f'{label} {_duration(stamp - events[start][0])}'
+    return f'{label} {phone_snapshots.duration(stamp - events[start][0])}'
 
 
 def _battery_display(value):
@@ -421,108 +414,10 @@ PHONE_TOOL = {
 }
 
 
-def _sleep_detail(row):
-    parts = ['已记录睡眠 ' + _duration(row['seconds'])]
-    if 'awakenings' in row:
-        parts.append(f'夜间清醒 {row["awakenings"]} 次，共 {_duration(row["night_awake"])}')
-    else:
-        parts.append('清醒次数未知')
-    if hr := row.get('sleep_hr'):
-        parts.append(f'睡眠心率 {hr["min"]:g}–{hr["max"]:g} 次/分')
-    return '；'.join(parts)
-
-
-def _snapshot_summary(topic, content):
-    if topic in ('步数', '心率', '心率步数', '位置天气') and len(content) <= 120:
-        return content
-    if topic not in ('健康', '睡眠'):
-        return '已更新'
-    fields = [
-        part.strip()
-        for part in content.split('；')
-        if part.strip().startswith(('今日步数', '最近心率', '睡眠心率')) and len(part.strip()) <= 80
-    ]
-    info = phone_health.text_sleep(content)
-    if 'seconds' in info:
-        fields.insert(0, _sleep_detail(info))
-    elif 'incomplete' in info:
-        fields.insert(0, info['incomplete'])
-    return '；'.join(fields) or '已更新，详见单日'
-
-
-def _daily_detail(name, row):
-    if 'incomplete' in row:
-        return row['incomplete']
-    if 'seconds' in row:
-        return _sleep_detail(row)
-    if 'min' in row:
-        return f'心率 {row["min"]:g}–{row["max"]:g} 次/分'
-    if 'latest' in row:
-        return f'最近心率 {row["latest"]:g} 次/分 · {row.get("measured_at", "测量时间未知")}'
-    if 'recorded_seconds' in row:
-        return '已记录 ' + _duration(row['recorded_seconds'])
-    return f'{name} {row.get("count", "—")}' + ('（待核对）' if row.get('unverified') else '')
-
-
-def _snapshot_history(directory, events, topic, day, now, offset, limit, *, mobile=False):
-    today = datetime.fromtimestamp(now).date()
-    if day in ('today', 'yesterday'):
-        day = str(today - timedelta(days=day == 'yesterday'))
-    index = day in ('', 'recent')
-    record_day = str(today) if index else day
-    lines = []
-    for stamp, kind, value in reversed(events):
-        label, _, content = value.partition(' ')
-        if label != topic or kind not in ('记录', '快照'):
-            continue
-        moment = datetime.fromtimestamp(stamp)
-        if kind == '记录' and str(moment.date()) == record_day:
-            lines.append(f'{moment:%Y-%m-%d %H:%M:%S} 记录 {label}（{content}）')
-        elif kind == '快照' and (index or str(moment.date()) == day):
-            detail = _snapshot_summary(topic, content) if index else content
-            lines.append(f'{moment:%Y-%m-%d %H:%M:%S} 快照 {detail}')
-    more = offset + limit < len(lines)
-    lines = lines[offset : offset + limit]
-    topics = ('心率', '步数') if topic == '心率步数' else (topic,)
-    if topics[0] in metrics.TOPICS:
-        with metrics.database(directory) as db:
-            settings = metrics.prefs(db)
-            for name in topics:
-                metric = metrics.TOPICS[name]
-                end = metrics.sleep_end(db, today) if index and metric == 'sleep' else today
-                start, end = (end - 6 * metrics.DAY, end) if index else (day, day)
-                detail = not index and not mobile and metric == 'sleep' and day >= str(today - 6 * metrics.DAY)
-                rows = list(metrics.records(db, metric, start, end, settings, detail=detail))
-                more |= offset + limit < len(rows)
-                for row in rows[offset : offset + limit]:
-                    if index:
-                        row.pop('apps', None)
-                    lines.append(
-                        _daily_detail(name, row) if mobile else f'{name} 日记录 ' + json.dumps(row, ensure_ascii=False)
-                    )
-    header = f'{topic} · 最近7个自然日，按日期展开详情（day=YYYY-MM-DD）' if index else f'{topic} · {day} 的上报记录'
-    if more:
-        header += f' · 下一页 offset={offset + limit}'
-    return header, '\n'.join(lines) or '没有符合条件的上报记录。'
-
-
-def phone_query_summary(args):
-    if not isinstance(args, dict):
-        return 'check_phone'
-    topic = args.get('topic')
-    labels = {'心率步数': '心率与步数', '位置天气': '位置与天气'}
-    if isinstance(topic, str):
-        if topic.strip() in metrics.TOPICS:
-            return metrics.NAMES[metrics.TOPICS[topic.strip()]]
-        if topic.strip() in labels:
-            return labels[topic.strip()]
-    return '使用统计' if args.get('view') == 'stats' else 'check_phone'
-
-
 def query_history(directory, args, *, autonomy=False):
     from veil.core.facts import wrap_untrusted_tool_data
 
-    name = phone_query_summary(args)
+    name = phone_snapshots.phone_query_summary(args)
     if not isinstance(args, dict) or not args.keys() <= PHONE_TOOL['function']['parameters']['properties'].keys():
         return '查询参数不支持。', '被拒绝', name
     view, day, app = args.get('view', 'recent'), args.get('day', ''), args.get('app', '')
@@ -585,7 +480,7 @@ def query_history(directory, args, *, autonomy=False):
         return '手机活动感知未配对或已停用。', '被拒绝', name
     if topic:
         try:
-            header, body = _snapshot_history(directory, events, topic, day, now, offset, args.get('limit', 7))
+            header, body = phone_snapshots.history(directory, events, topic, day, now, offset, args.get('limit', 7))
         except (ValueError, OSError) as exc:
             return str(exc), '出错' if isinstance(exc, OSError) else '被拒绝', name
         return wrap_untrusted_tool_data('phone_activity', header, body), '成功', name
@@ -598,11 +493,14 @@ def query_history(directory, args, *, autonomy=False):
         ]
         header = f'{day} · recorded completed intervals only, not system Screen Time; seconds'
         return wrap_untrusted_tool_data('phone_activity', header, json.dumps(stats, ensure_ascii=False)), '成功', name
-    rows = _timeline(events, midnight, app.strip())[day]
     # Snapshot notices never displace the most recent ordinary activity.
-    ordinary = [row for row in rows if row['kind'] != '快照']
-    if ordinary:
-        rows = ordinary
+    rows = [r for r in _timeline(events, midnight, app.strip())[day] if r['kind'] != '快照']
+    if not rows and not app.strip():
+        try:
+            snapshots = phone_snapshots.timeline_events(directory, events, datetime.fromtimestamp(now).date())
+        except OSError:
+            return '生活统计读取失败。', '出错', name
+        rows = _timeline(snapshots, midnight)[day]
     header = ('昨天' if day == 'yesterday' else '今天') + f' · 倒序共 {len(rows)} 条，间隔不等于使用时长'
     if offset + limit < len(rows):
         header += f' · 下一页 offset={offset + limit}'
@@ -715,9 +613,10 @@ def _finish_sync(db, now, items, *, settings_changed=False):
     from veil.life.life_care import evaluate
 
     changed = {r['metric'] for r in items if r['status'] in ('added', 'updated')}
+    accepted = changed | {r['metric'] for r in items if r['status'] == 'duplicate'}
     for metric in {r['metric'] for r in items}:
         metrics.save(db, 'attempt:' + metric, now)
-        if metric in changed:
+        if metric in accepted:
             metrics.save(db, 'sync:' + metric, now)
             metrics.save(db, 'error:' + metric, None)
     if (settings_changed or 'sleep' in changed) and metrics.get(db, 'care'):
@@ -794,8 +693,11 @@ def _settings(directory, data, events, body, now):
                 if mode != 'hidden':
                     data['pwa'].append([now, 'hidden', session])
         receipts = []
-        if action == 'metrics_delete' or set(settings['enabled']) - enabled:
+        added = set(settings['enabled']) - enabled
+        if action == 'metrics_delete' or added:
             receipts = metrics.import_snapshots(db, settings, events, now)
+        if 'usage' in added or (action == 'metrics_restore' and body['metric'] == 'usage'):
+            _settle_usage(db, settings, data, events, now)
         _finish_sync(db, now, receipts, settings_changed=True)
         if action == 'metrics_delete' or data.get('_pruned') or events != list(map(tuple, data['events'])):
             _save(directory, data, events)
@@ -813,7 +715,7 @@ def _manage(directory, body, now, events):
             life_care.evaluate(db, stamp)
             return result
     if action == 'snapshots':
-        events = sorted(events + metrics.recent_snapshots(directory, today), key=lambda r: r[0])
+        events = phone_snapshots.timeline_events(directory, events, today)
         rows = [
             {'day': str(datetime.fromtimestamp(stamp).date()), 'topic': value.partition(' ')[0]}
             for stamp, kind, value in reversed(events)
@@ -826,7 +728,7 @@ def _manage(directory, body, now, events):
             day = str(today - timedelta(days=day == 'yesterday'))
         if not isinstance(topic, str) or metrics.day_of(day) > today:
             raise ValueError('快照名称或日期不正确')
-        return {'detail': _snapshot_history(directory, events, topic, day, now, 0, 20, mobile=True)[1]}
+        return {'detail': phone_snapshots.history(directory, events, topic, day, now, 0, 20, mobile=True)[1]}
     if action == 'care':
         return life_care.manage(directory, body, stamp)
     return life_care.info(directory, stamp, body if action == 'metrics_query' else None)
@@ -971,6 +873,5 @@ def activity(
                 _save(directory, data, events)
         elif (action != 'list' or data.get('_pruned')) and data:
             _save(directory, data, events)
-        recent = metrics.recent_snapshots(directory, datetime.fromtimestamp(now).date())
-        days = _timeline(sorted(events + recent, key=lambda r: r[0]), midnight)
+        days = _timeline(phone_snapshots.timeline_events(directory, events, datetime.fromtimestamp(now).date()), midnight)
         return {'key': token, 'wifi': bool(data.get('wifi')), 'rows': days['today'], 'yesterday': days['yesterday']}

@@ -1,0 +1,129 @@
+"""One view of short-lived Shortcut snapshots and stored daily facts for phone and chat."""
+
+import json
+from datetime import datetime, timedelta
+
+from veil.life import life_metrics as metrics
+from veil.life import phone_health
+
+_WEATHER_SNAPSHOTS = ('位置天气', '位置与天气')
+_WEATHER_QUERIES = (*_WEATHER_SNAPSHOTS, '位置', '天气')
+
+
+def duration(seconds):
+    if seconds < 120:
+        return f'{int(seconds)} 秒'
+    hours, minutes = divmod(int(seconds) // 60, 60)
+    return (f'{hours} 小时' if hours else '') + (f'{minutes} 分' if minutes else '')
+
+
+def timeline_events(directory, events, today):
+    return sorted(events + metrics.recent_snapshots(directory, today), key=lambda row: row[0])
+
+
+def _sleep_detail(row):
+    parts = ['已记录睡眠 ' + duration(row['seconds'])]
+    if 'awakenings' in row:
+        parts.append(f'夜间清醒 {row["awakenings"]} 次，共 {duration(row["night_awake"])}')
+    else:
+        parts.append('清醒次数未知')
+    if hr := row.get('sleep_hr'):
+        parts.append(f'睡眠心率 {hr["min"]:g}–{hr["max"]:g} 次/分')
+    return '；'.join(parts)
+
+
+def _snapshot_summary(topic, content):
+    if topic in ('步数', '心率', '心率步数', *_WEATHER_SNAPSHOTS) and len(content) <= 120:
+        return content
+    if topic not in ('健康', '睡眠'):
+        return '已更新'
+    fields = [
+        part.strip()
+        for part in content.split('；')
+        if part.strip().startswith(('今日步数', '最近心率', '睡眠心率')) and len(part.strip()) <= 80
+    ]
+    info = phone_health.text_sleep(content)
+    if 'seconds' in info:
+        fields.insert(0, _sleep_detail(info))
+    elif 'incomplete' in info:
+        fields.insert(0, info['incomplete'])
+    return '；'.join(fields) or '已更新，详见单日'
+
+
+def _daily_detail(name, row):
+    if 'incomplete' in row:
+        return row['incomplete']
+    if 'seconds' in row:
+        return _sleep_detail(row)
+    if 'min' in row:
+        return f'心率 {row["min"]:g}–{row["max"]:g} 次/分'
+    if 'latest' in row:
+        return f'最近心率 {row["latest"]:g} 次/分 · {row.get("measured_at", "测量时间未知")}'
+    if 'recorded_seconds' in row:
+        return '已记录 ' + duration(row['recorded_seconds'])
+    return f'{name} {row.get("count", "—")}' + ('（待核对）' if row.get('unverified') else '')
+
+
+def history(directory, events, topic, day, now, offset, limit, *, mobile=False):
+    today = datetime.fromtimestamp(now).date()
+    if day in ('today', 'yesterday'):
+        day = str(today - timedelta(days=day == 'yesterday'))
+    index = day in ('', 'recent')
+    record_day = str(today) if index else day
+    lines = []
+    alternatives = []
+    for stamp, kind, value in reversed(events):
+        if kind not in ('记录', '快照'):
+            continue
+        label, _, content = value.partition(' ')
+        moment = datetime.fromtimestamp(stamp)
+        if kind == '记录' and label == topic and str(moment.date()) == record_day:
+            lines.append(f'{moment:%Y-%m-%d %H:%M:%S} 记录 {label}（{content}）')
+        elif kind == '快照' and (index or str(moment.date()) == day):
+            if label != topic and not (topic in _WEATHER_QUERIES and label in _WEATHER_SNAPSHOTS):
+                continue
+            detail = _snapshot_summary(label, content) if index else content
+            target = lines if label == topic or topic in _WEATHER_SNAPSHOTS else alternatives
+            target.append(f'{moment:%Y-%m-%d %H:%M:%S} 快照 {detail}')
+    # Exact custom names like “天气” still take precedence over the combined snapshot.
+    lines = lines or alternatives
+    more = offset + limit < len(lines)
+    lines = lines[offset : offset + limit]
+    topics = ('心率', '步数') if topic == '心率步数' else (topic,)
+    if topics[0] in metrics.TOPICS:
+        with metrics.database(directory) as db:
+            settings = metrics.prefs(db)
+            for name in topics:
+                metric = metrics.TOPICS[name]
+                end = metrics.sleep_end(db, today) if index and metric == 'sleep' else today
+                start, end = (end - 6 * metrics.DAY, end) if index else (day, day)
+                detail = not index and not mobile and metric == 'sleep' and day >= str(today - 6 * metrics.DAY)
+                rows = list(metrics.records(db, metric, start, end, settings, detail=detail))
+                more |= offset + limit < len(rows)
+                for row in rows[offset : offset + limit]:
+                    if index:
+                        row.pop('apps', None)
+                    lines.append(
+                        _daily_detail(name, row) if mobile else f'{name} 日记录 ' + json.dumps(row, ensure_ascii=False)
+                    )
+    header = f'{topic} · 最近7个自然日，按日期展开详情（day=YYYY-MM-DD）' if index else f'{topic} · {day} 的上报记录'
+    if more:
+        header += f' · 下一页 offset={offset + limit}'
+    if not lines and not offset and topic in _WEATHER_QUERIES:
+        return header, '这段时间没有收到位置天气快照，需要手机单独上报。'
+    return header, '\n'.join(lines) or '没有符合条件的上报记录。'
+
+
+def phone_query_summary(args):
+    if not isinstance(args, dict):
+        return 'check_phone'
+    topic = args.get('topic')
+    if isinstance(topic, str):
+        topic = topic.strip()
+        if topic in _WEATHER_QUERIES:
+            return '位置与天气'
+        if topic in metrics.TOPICS:
+            return metrics.NAMES[metrics.TOPICS[topic]]
+        if topic == '心率步数':
+            return '心率与步数'
+    return '使用统计' if args.get('view') == 'stats' else 'check_phone'
