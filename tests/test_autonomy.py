@@ -1,6 +1,7 @@
 from tests.chat_fixture import _text_message, _tool_message, write_character
-from veil.chat.delivery import BackgroundContext
-from veil.chat import delivery as chat_delivery
+from veil.chat import bubbles
+from veil.chat.processing import latest_read_message_id
+from veil.chat.turn import BackgroundContext
 from veil.chat import tool_schemas as chat_tools
 from veil.chat import interactions as chat_interactions
 import json
@@ -380,13 +381,13 @@ daily_budget_cny = "2"
                 (_text_message('Done.' if inline else tag), 100, 20, 0),
             ]
             self.controller.run()
-            self.assertTrue(self.chat._held_autonomy_messages, i)
+            self.assertTrue(self.chat.outbox.pending, i)
             if flush:
                 with patch.object(self.store, 'append', side_effect=OSError('disk write failed')):
-                    chat_delivery.flush_autonomy_messages(self.chat)
+                    self.chat.outbox.flush()
                 self.assertTrue(any(event.is_error and '未能确认送达' in event for event in shown))
             else:
-                self.assertTrue(chat_delivery.cancel_autonomy_messages(self.chat))
+                self.assertTrue(self.chat.outbox.cancel())
             self.assertFalse(any(row.get('content') == bubble for row in self.store.read(self.chat.path)))
             restarted = Chat(cfg, Store(self.store.root), self.budget, self.model)
             saved = latest_heart_note(restarted.store, cfg, chat_interactions.private_note_replies(restarted))
@@ -411,7 +412,7 @@ daily_budget_cny = "2"
         self.model.reset_mock()
         self.controller.run()
         self.assertIn(note, str(self.model.call_args_list[0].args[0]))
-        self.assertTrue(chat_delivery.cancel_autonomy_messages(self.chat))
+        self.assertTrue(self.chat.outbox.cancel())
         restarted = Chat(cfg, Store(self.store.root), self.budget, self.model)
         self.assertIsNone(latest_heart_note(restarted.store, cfg, chat_interactions.private_note_replies(restarted)))
 
@@ -434,7 +435,7 @@ daily_budget_cny = "2"
     def test_heart_storage_failure_is_not_reported_as_successful_quiet(self):
         self.activity.set(True)
         self.model.return_value = ('<heart>I keep wanting to sketch a ring of keys.</heart>', 100, 20, 0)
-        with patch('veil.chat.delivery.record_experience', side_effect=OSError('disk is full')):
+        with patch('veil.chat.reply_text.record_experience', side_effect=OSError('disk is full')):
             self.controller.run()
         self.model.assert_called_once()
         self.assertEqual(self.controller.rows[-1]['result'], '失败')
@@ -853,8 +854,8 @@ daily_budget_cny = "2"
         text = '恢复时不要重复。\n\n这句也不要。'
         args = json.dumps({'text': text}, ensure_ascii=False)
 
-        first = chat_delivery.send_message(chat, args, 'request-1', 'call-1')
-        duplicate = chat_delivery.send_message(chat, args, 'request-1', 'call-1')
+        first = bubbles.send_message(chat, args, 'request-1', 'call-1')
+        duplicate = bubbles.send_message(chat, args, 'request-1', 'call-1')
 
         self.assertEqual(first[1], '成功')
         self.assertEqual(duplicate[1], '已存在')
@@ -862,7 +863,7 @@ daily_budget_cny = "2"
         self.assertEqual(len(self.hub.snapshot(0)['events']), 2)
 
         chat.bg.should_yield = lambda: True
-        blocked = chat_delivery.send_message(chat, json.dumps({'text': '不应再插入。'}), 'request-2', 'call-2')
+        blocked = bubbles.send_message(chat, json.dumps({'text': '不应再插入。'}), 'request-2', 'call-2')
         self.assertEqual(blocked[1], '被拒绝')
         self.assertEqual(len(self.store.read('test/chat.jsonl')), 2)
 
@@ -1298,7 +1299,7 @@ daily_budget_cny = "2"
         self.assertTrue(any(step['message_ids'] == [choice + '-earlier', choice] for step in snapshots))
         self.assertFalse(snapshots[-1]['message_ids'])
         restarted = Chat(cfg, self.store, self.budget, model, tools=_directory(tools))
-        self.assertEqual(chat_delivery.latest_read_message_id(restarted), choice)
+        self.assertEqual(latest_read_message_id(restarted), choice)
         from veil.server.chat_timeline import restore_chat_timeline
         restored_hub = Hub('Test', self.activity)
         restored_hub.chat = restarted
@@ -1746,7 +1747,7 @@ daily_budget_cny = "2"
         def send(*args, **kwargs):
             # The turn ran one tool on its own TurnState, then a concurrent chat turn replaced
             # chat.turn before this wake failed.
-            from veil.chat.delivery import TurnState
+            from veil.chat.turn import TurnState
             wake_turn = TurnState(autonomy=True)
             wake_turn.tool_summaries = [own]
             self.chat.bg.turn = wake_turn
@@ -1833,7 +1834,7 @@ daily_budget_cny = "2"
                                          {'sticker': 'dogs/hello', 'text': 'sticker caption'},
                                          {'file': 'notes.txt', 'text': 'attached'})):
                 for _ in range(2):
-                    result, state, _tool = chat_delivery.send_message(self.chat,
+                    result, state, _tool = bubbles.send_message(self.chat,
                         json.dumps(payload), self.chat.bg.run_id, f'call-{n}')
                     self.assertEqual(state, '已暂缓')
                     self.assertIn('queued', result)
@@ -1869,7 +1870,7 @@ daily_budget_cny = "2"
         self.hub.input_coordinator.set_composing(True)
         self.chat.turn.autonomy = True
         self.chat.bg = BackgroundContext(run_id='wake-before-batch', composing_active=self.hub.is_user_composing)
-        self.assertEqual(chat_delivery.send_message(self.chat, '{"text": "held"}', 'wake', 'tool')[1], '已暂缓')
+        self.assertEqual(bubbles.send_message(self.chat, '{"text": "held"}', 'wake', 'tool')[1], '已暂缓')
         self.chat.turn.autonomy = False
 
         self.hub.input_coordinator.enqueue(ChatInput('first', None))
@@ -1889,7 +1890,7 @@ daily_budget_cny = "2"
         self.hub.input_coordinator.set_composing(True)
         self.chat.turn.autonomy = True
         self.chat.bg = BackgroundContext(run_id='wake-1', composing_active=self.hub.is_user_composing)
-        self.assertEqual(chat_delivery.send_message(self.chat, '{"text": "queued"}', 'reply', 'tool')[1], '已暂缓')
+        self.assertEqual(bubbles.send_message(self.chat, '{"text": "queued"}', 'reply', 'tool')[1], '已暂缓')
         self.assertTrue(self.hub.stop_turn('all'))
         self.hub.input_coordinator.set_composing(False)
         self.hub._flush_autonomy_messages()
@@ -1902,7 +1903,7 @@ daily_budget_cny = "2"
 
         def fail_after_defer(*args, **kwargs):
             self.chat.turn.autonomy = True
-            chat_delivery.send_message(self.chat,
+            bubbles.send_message(self.chat,
                 json.dumps({'text': '差点没说出的念头'}),
                 self.chat.bg.run_id,
                 'call-defer-fail',
@@ -1911,7 +1912,7 @@ daily_budget_cny = "2"
 
         self.chat.send = fail_after_defer
         self.controller.run()
-        chat_delivery.flush_autonomy_messages(self.chat)
+        self.chat.outbox.flush()
         self.assertEqual([r['content'] for r in self.store.read(self.chat.path)], ['差点没说出的念头'])
 
 

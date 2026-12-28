@@ -9,16 +9,17 @@ import uuid
 from veil import prompts
 from veil.autonomy import long_tasks
 from veil.chat import (
-    delivery as chat_delivery, interactions as chat_interactions,
+    delivery as chat_delivery, interactions as chat_interactions, processing,
     reply_cadence as chat_cadence, tool_schemas as chat_tools,
 )
-from veil.chat.delivery import TurnState
+from veil.chat.autonomy_messages import AutonomyOutbox
 from veil.chat.history_compaction import conversation_groups
 from veil.chat.interactions import private_interaction_notices, self_facts as self_facts
 from veil.chat.message_media import MessageMedia, compact_media
 from veil.chat.request_context import (
     autonomy_message_facts, model_history_messages, prepare_request, start_request,
 )
+from veil.chat.turn import TurnState, background_turn
 from veil.chat.session import pending_deletion_context as pending_deletion_context, run_chat as run_chat
 from veil.chat.tool_turn import ToolTurn
 from veil.core.agent_types import (
@@ -73,6 +74,7 @@ class Chat:
         self.cfg, self.store, self.budget, self.model, self.background_model = cfg, store, budget, model, background_model
         self.turn, self.bg, self.model_router = TurnState(), None, ModelRouter(store, cfg.id, models=cfg.models)
         self.path, self.session_path = f'{cfg.id}/chat.jsonl', store.root / cfg.id / 'chat-session.json'
+        self.outbox = AutonomyOutbox(self)
         self.message_media = MessageMedia(store.root / cfg.id / 'media')
         self.files, self.memory_tools = files, memory_tools
         self.windows, self.windows_interaction, self.display_tool = windows, windows_interaction, display_tool
@@ -158,7 +160,7 @@ class Chat:
         return chat_cadence.claim_due_reply_later(self)
 
     def background_turn(self, run_id, **kwargs):
-        return chat_delivery.background_turn(self, run_id, **kwargs)
+        return background_turn(self, run_id, **kwargs)
 
     def start_new_conversation(self, *, queued=False):
         self.paused_tasks.cancel_paused_task('new_conversation')
@@ -232,6 +234,10 @@ class Chat:
         cutoff = groups[0][0].get('time', '') if dropped else (state.get('started_at') or (events[start - 1].get('time', '') if start else ''))
         self.history_window = {'total_rounds': total, 'kept_rounds': keep, 'dropped_rounds': len(dropped), 'dropped_since': oldest, 'cutoff': cutoff}
         history = [{**m, 'message_id': chat_interactions.message_id_for(m), 'origin': m.get('origin', 'reply')} for g in groups for m in g]
+        # Older builds stored printer confirmations as assistant bubbles.
+        for row in history:
+            if row.get('print_receipt'):
+                row.update(role='system', origin='tool_receipt')
         self.history_events = sorted([
             *self.user_notices.with_history(history, after=cutoff), *self.pending_approvals.timeline(cutoff),
             *visible_tool_timeline(self.store.read_incremental(f'{self.cfg.id}/tools.jsonl'), cutoff),
@@ -504,7 +510,7 @@ class Chat:
         if self.memory and replaced_replies:
             self.memory.release_recall([ref for r in replaced_replies for ref in r.get('memory_refs') or [] if isinstance(ref, str)])
         context = start_request(self, visible_text, opening_turn=opening_turn, memory_query=memory_query)
-        received, stamp = chat_delivery.incoming_times(self, message_id, user_events)
+        received, stamp = processing.incoming_times(self, message_id, user_events)
         previous_groups = self.expanded_groups, self._saved_chat_expanded_groups
         try:
             if self.tool_mode:
@@ -526,7 +532,7 @@ class Chat:
             raise
         turn = None
         try:
-            chat_delivery.commit_input(self, context, request_id, received, stamp, persist_user, on_input_committed)
+            processing.commit_input(self, context, request_id, received, stamp, persist_user, on_input_committed)
             if not hasattr(self, 'tool_inventory_snapshot'):
                 self.refresh_tool_inventory()
             kind = request_kind(self, autonomy)
@@ -553,7 +559,7 @@ class Chat:
                 long_tasks.record_paused_task(self, exc, request_id=retry_of_request_id or request_id, text=text)
             if persist_user and not self.turn.persisted and context.mids:
                 self.fail_incoming(context.mids, reason=str(exc))
-            chat_delivery.finish_processing(self, failure=str(exc), request_id=request_id)
+            processing.finish_processing(self, failure=str(exc), request_id=request_id)
             self.history, self.rounds = self.recent()
             raise
         if not autonomy:
@@ -565,9 +571,9 @@ class Chat:
             if not autonomy:
                 turn.journal.interrupt('user_stop')
                 self.history, self.rounds = self.recent()
-                chat_delivery.finish_processing(self, failure='已停止，未发送新回复。', request_id=request_id)
+                processing.finish_processing(self, failure='已停止，未发送新回复。', request_id=request_id)
             return ''
-        return chat_delivery._publish_send_reply(self, reply, request_id, autonomy, opening_turn)
+        return chat_delivery.publish_reply(self, reply, opening_turn)
 
     def _begin_send(self, autonomy, force_reply, reply_later_batch, user_events, regen_parent, replaced_replies, *, reaction_notice=None):
         self.turn = TurnState(

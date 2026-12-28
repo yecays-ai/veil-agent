@@ -1,0 +1,202 @@
+"""One request's state and the background scope that selects its output and approval channels."""
+import uuid
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass
+class TurnState:
+    """Per-turn temporary state and delivery outcome; created fresh on every send()."""
+    request_id: str = ''
+    autonomy: bool = False
+    force_reply: bool = False
+    reply_later_batch: Any = None
+    regeneration_parent_message_id: Any = None
+    regeneration_replaced_ids: frozenset = frozenset()
+    input_message_ids: tuple = ()
+    processing_batch: str | None = None
+    reply_route: Any = None
+    reply_origin: Any = None
+    persisted: bool = False
+    delivery_rejected: bool = False
+    autonomy_reply_delivered: bool = False
+    message_turn_done: bool = False
+    reply_later_called: bool = False
+    silent_chosen: bool = False
+    sent_before_input: int = 0
+    sent_messages: list = field(default_factory=list)
+    pending_bubbles: list = field(default_factory=list)
+    interaction_reply_ids: set = field(default_factory=set)
+
+    heart_enabled: bool = False
+    heart_repeated: bool = False
+    projected_heart: Any = None
+    thought_sources: Any = None
+    heart_note: Any = None
+    heart_note_time: Any = None
+    delivered_heart: Any = None
+
+    memory_refs: list = field(default_factory=list)
+    memory_kinds: dict = field(default_factory=dict)
+    captures: dict = field(default_factory=dict)
+    actual_model: Any = None
+    next_reservation: str | None = None
+    transient_image_rejected: bool = False
+    omit_chat_decoration: bool = False
+
+    tool_summaries: list = field(default_factory=list)
+    queued_message_ids: list = field(default_factory=list)
+    tool_stop_reason: str = ''
+    autonomy_interrupted: bool = False
+    autonomy_step_limited: bool = False
+    autonomy_cost_limited: bool = False
+    autonomy_budget_reason: str | None = None
+    execution_task_id: str = ''
+
+    @property
+    def turn_done(self):
+        return self.message_turn_done or self.silent_chosen or (self.reply_later_called and not self.autonomy)
+
+    @property
+    def steered_message_ids(self):
+        return self.input_message_ids if self.autonomy else ()
+
+    @property
+    def has_private_update(self):
+        return self.heart_note is not None or self.heart_repeated
+
+    @property
+    def delivered(self):
+        return bool(self.sent_messages or (self.autonomy and self.autonomy_reply_delivered))
+
+    def heart_fields(self):
+        if self.heart_note is None or self.delivered_heart == self.heart_note:
+            return {}
+        return {'heart_note': self.heart_note, 'heart_note_time': self.heart_note_time}
+
+    def reply_event(self, content, request_id):
+        event = {'role': 'assistant', 'content': content, 'request_id': request_id, 'origin': 'reply',
+                 'message_id': uuid.uuid4().hex, 'memory_refs': list(self.memory_refs)}
+        kinds = {k: self.memory_kinds[k] for k in self.memory_refs if isinstance(self.memory_kinds.get(k), str)}
+        if kinds:
+            event['memory_ref_kinds'] = kinds
+        if self.regeneration_parent_message_id:
+            event['regeneration_parent_message_id'] = self.regeneration_parent_message_id
+        if ids := self.input_message_ids:
+            event['input_message_ids'] = list(ids)
+        return event
+
+    def _matches(self, request_id):
+        return not (request_id and self.request_id and request_id != self.request_id)
+
+    def record_memory_receipt(self, request_id, received):
+        if not request_id or not self._matches(request_id) or not isinstance(received, dict):
+            return False
+        self.memory_refs, self.memory_kinds = list(received), dict(received)
+        return True
+
+    def record_stop_reason(self, request_id, reason):
+        if not self._matches(request_id):
+            return False
+        self.tool_stop_reason = str(reason or '')
+        return True
+
+    @property
+    def bubbles_since_input(self):
+        return [row['content'] for row in self.sent_messages[self.sent_before_input:]]
+
+    @property
+    def sent_since_input(self):
+        return len(self.sent_messages) > self.sent_before_input
+
+    def begin_supplement(self):
+        self.sent_before_input = len(self.sent_messages)
+        self.delivery_rejected = self.message_turn_done = self.silent_chosen = False
+        self.interaction_reply_ids.clear()
+
+    @property
+    def allows_empty_reply(self):
+        if self.autonomy:
+            return bool(self.has_private_update or self.delivery_rejected or self.autonomy_interrupted
+                        or self.tool_summaries or self.tool_stop_reason or self.autonomy_step_limited)
+        # Reacting to an older message can end this step without marking the new input read.
+        return self.sent_since_input or (not self.force_reply and bool(
+            self.reply_later_called or self.silent_chosen or self.interaction_reply_ids))
+
+    @property
+    def answered(self):
+        return self.sent_since_input or not self.interaction_reply_ids.isdisjoint(self.input_message_ids)
+
+    def resolve_outcome(self, *, stopped=False, failed=False):
+        latest = self.input_message_ids[-1] if self.input_message_ids else None
+        if self.answered:
+            return 'replied', latest, ''
+        if self.reply_later_called:
+            return 'reply_later', None, ''
+        if self.delivery_rejected:
+            return 'failed', None, '消息被对方拒收。'
+        if self.silent_chosen:
+            return 'silent', None if stopped else latest, ''
+        if self.reply_later_batch and not self.autonomy:
+            return 'failed', None, '定时回复没有生成消息。'
+        return ('failed' if stopped or failed else 'silent'), None, ''
+
+
+@dataclass
+class BackgroundContext:
+    run_id: Any = None
+    on_message: Any = None
+    output: Any = None
+    approval: Any = None
+    message_lock: Any = None
+    composing_active: Any = None
+    should_yield: Any = None
+    glance_steps: Any = None
+    run_budget: Any = None
+    turn: Any = None
+    stopped: bool = False
+
+    @property
+    def is_glance(self):
+        return self.glance_steps is not None
+
+
+def _bg_attr(chat, attr, autonomy):
+    is_bg = chat.turn.autonomy if autonomy is None else bool(autonomy)
+    if is_bg and (override := getattr(getattr(chat, 'bg', None), attr, None)) is not None:
+        return override
+    return getattr(chat, attr)
+
+
+def turn_output(chat, autonomy=None):
+    return _bg_attr(chat, 'output', autonomy)
+
+
+def turn_approval(chat, autonomy=None):
+    return _bg_attr(chat, 'approval', autonomy)
+
+
+@contextmanager
+def background_turn(chat, run_id, *, background_state=None, message_lock=None, composing_active=None,
+                    should_yield=None, approval=None, on_message=None, output=None, glance_steps=None, run_budget=None):
+    prev = chat.bg
+    if output is None and approval is not None:
+        output = lambda *_: None
+
+    def pick(value, name):
+        return value if value is not None else getattr(prev, name, None)
+
+    bg = BackgroundContext(
+        run_id=run_id, on_message=chat.output if on_message is None else on_message, output=pick(output, 'output'),
+        approval=pick(approval, 'approval'), message_lock=pick(message_lock, 'message_lock'),
+        composing_active=pick(composing_active, 'composing_active'), should_yield=pick(should_yield, 'should_yield'),
+        glance_steps=glance_steps, run_budget=run_budget)
+    billing = chat.budget.glancing if bg.is_glance else chat.budget.autonomous
+    scope = background_state.scope() if background_state is not None else nullcontext()
+    chat.bg = bg
+    try:
+        with scope, billing(chat.cfg.id, wake_id=run_id):
+            yield bg
+    finally:
+        chat.bg = prev

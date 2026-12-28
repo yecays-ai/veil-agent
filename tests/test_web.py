@@ -1,5 +1,7 @@
 from tests.chat_fixture import _call, _text_message, _tool_message, tool_response, write_character
 from tests.file_tool_fixture import file_tool_options
+from veil.chat import bubbles
+from veil.chat import processing
 from veil.chat import delivery as chat_delivery
 from veil.chat import tool_schemas as chat_tools
 from veil.chat import interactions as chat_interactions
@@ -215,7 +217,7 @@ class WebTests(unittest.TestCase):
         self.model.assert_not_called()
         self.assertEqual(self.call('/api/message/action', {'action': 'block', 'blocked': True})[0], 200)
         with patch.object(phone_push, 'notify') as notify:
-            result, state, _ = chat_delivery.send_message(chat, {'text': 'A blocked character message'}, 'blocked-turn')
+            result, state, _ = bubbles.send_message(chat, {'text': 'A blocked character message'}, 'blocked-turn')
         self.assertEqual(state, '被拒绝', result)
         notify.assert_not_called()
         chat.history, chat.rounds = chat.recent()
@@ -233,7 +235,7 @@ class WebTests(unittest.TestCase):
         self.assertTrue(any(r['content'] == 'Direct reply while blocked' and r.get('delivery_rejected') == 'blocked'
                             for r in chat.store.read_incremental(chat.path)))
         self.assertEqual(self.call('/api/message/action', {'action': 'block', 'blocked': False})[0], 200)
-        self.assertEqual(chat_delivery.send_message(chat, {'text': 'After unblock'}, 'unblocked-turn')[1], '成功')
+        self.assertEqual(bubbles.send_message(chat, {'text': 'After unblock'}, 'unblocked-turn')[1], '成功')
         self.assertTrue(self.call('/api/chat/together')[1]['lit_today'])
         chat.history, chat.rounds = chat.recent()
         self.hub.events.clear()
@@ -2707,7 +2709,7 @@ class WebTests(unittest.TestCase):
         self.assertEqual([e['text'] for e in self.hub.events if e['kind'] == 'assistant'], ['answer to both'])
 
     def test_provider_failure_next_message_and_immediate_reply_are_distinct_http_actions(self):
-        from veil.chat.delivery import record_processing
+        from veil.chat.processing import record_processing
 
         self.model.side_effect = [
             RuntimeError('private provider detail'), ('Reply to new text', 100, 20, 10),
@@ -3470,7 +3472,7 @@ class WebTests(unittest.TestCase):
         incoming, events = accept_steer(reopened, steer, 'current-autonomy')
         self.assertEqual(self.hub.input_coordinator.queued_message_ids(), ['phone-steer'])
         self.assertFalse(any(r.get('message_id') == 'phone-steer' for r in self.store.read(chat.path)))
-        chat_delivery.commit_steer(reopened, events, 'current-autonomy', steer.complete, read_ids=('phone-steer',))
+        processing.commit_steer(reopened, events, 'current-autonomy', steer.complete, read_ids=('phone-steer',))
         self.assertTrue(self.hub.input_coordinator.is_empty())
         parts = incoming['content']
         self.assertEqual([part['text'] for part in parts if part['type'] == 'text'],

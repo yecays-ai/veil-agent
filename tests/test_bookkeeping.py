@@ -290,7 +290,7 @@ class BookkeepingTests(unittest.TestCase):
     def test_restart_completes_only_the_already_settled_transfer(self):
         import re
 
-        from veil.chat.delivery import virtual_card_context
+        from veil.life.virtual_cards import virtual_card_context
         from veil.server.chat_timeline import restore_chat_timeline
 
         f = self.fixture

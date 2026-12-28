@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 import json
 import uuid
 
-from veil.chat import delivery as chat_delivery
+from veil.chat import delivery as chat_delivery, processing
 from veil.core.agent_types import ChatOutput, RequestFailed, TooLong, UserError, identity_text, is_shared_chat_message, now
 from veil.core.facts import decode_tool_arguments
 
@@ -30,11 +30,11 @@ def _read_reply_later(chat, batches=None):
     if not missing and not replacements:
         return saved
     if batches is None:
-        batches = chat_delivery.processing_batches(chat)
+        batches = processing.processing_batches(chat)
     for row in replacements:
         batch_id = row['batch_id']
         ids = batches.get(batch_id, {}).get('message_ids') or [batch_id]
-        latest = chat_delivery.latest_reply_group(chat.history_events, ids)
+        latest = processing.latest_reply_group(chat.history_events, ids)
         if batch_id not in recent or ids[0] not in recent or not any(r['message_id'] == row['regenerate'] for r in latest):
             row.update(state='cancelled', note='')
     if missing:
@@ -186,7 +186,7 @@ def reconcile_reply_later(chat, batches):
         state = batches.get(batch, {}).get('state')
         if state not in ('replied', 'failed', 'silent', 'reply_later'):
             state = 'failed'
-            chat_delivery.record_processing(chat, batch, state, request_id=batch, reason='进程中断，未完成投递')
+            processing.record_processing(chat, batch, state, request_id=batch, reason='进程中断，未完成投递')
         row.update(state=state, finished_at=stamp)
     _save_reply_later(chat, saved)
 
@@ -232,14 +232,14 @@ def claim_due_reply_later(chat):
         saved['wake_log'] = [*wakes, current.isoformat()][-100:]
         _save_reply_later(chat, saved)
         batch_id = f'reply_later:{row.get("id")}'
-        chat_delivery.record_processing(chat, batch_id, 'pending', request_id=batch_id)
+        processing.record_processing(chat, batch_id, 'pending', request_id=batch_id)
         return row
     return None
 
 
 def _finish_reply_later(chat, due, state, reason=''):
     batch_id = f'reply_later:{due.get("id")}'
-    chat_delivery.record_processing(chat, batch_id, state, request_id=batch_id, reason=reason)
+    processing.record_processing(chat, batch_id, state, request_id=batch_id, reason=reason)
     try:
         saved = _read_reply_later(chat)
     except UserError:
@@ -264,9 +264,9 @@ def _reply_request(chat, text, deferred=None):
         batch_id, route = None, chat.reply_route_for_request(origin)
 
     if deferred and (target := deferred.get('regenerate')):
-        request = chat_delivery.prepare_regeneration(chat, target, batch_id=batch_id)
+        request = processing.prepare_regeneration(chat, target, batch_id=batch_id)
     else:
-        batch = chat_delivery.reply_input_batch(chat, origin, batch_id=batch_id)
+        batch = processing.reply_input_batch(chat, origin, batch_id=batch_id)
         retry_id = batch['request_id'] if batch else (origin if chat.investigation.resumes(origin) else None)
         request = dict(text=text, persist_user=False, retry_batch=batch, retry_of_request_id=retry_id)
     return dict(request, reply_later_batch=batch_id or (deferred and deferred.get('id')),
@@ -274,7 +274,7 @@ def _reply_request(chat, text, deferred=None):
 
 
 def request_reply(chat, queued, output):
-    if 'last_reply' in queued and chat_delivery.latest_reply_message_id(chat) != queued['last_reply']:
+    if 'last_reply' in queued and processing.latest_reply_message_id(chat) != queued['last_reply']:
         return
     try:
         pending = _pending_reply_later(chat)

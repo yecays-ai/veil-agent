@@ -1,10 +1,10 @@
-from veil.chat.delivery import BackgroundContext
+from veil.chat import processing
+from veil.chat.turn import BackgroundContext
 """Ticket 352 fixture: fake clock, fictional chat log, fake model, no paid calls.
 
 Covers gaps of 10 minutes / 3 hours / 2 days, a long task that is active / paused / completed,
 and life records with today's event plus checked and unchecked to-dos. Asserts what is injected
 and that it sits in the per-turn tail, never in the cached prefix."""
-from veil.chat import delivery as chat_delivery
 from functools import partial
 from types import SimpleNamespace
 import json
@@ -355,7 +355,7 @@ class ChatPlacementTests(unittest.TestCase):
                 'decision': decision, 'reason': '', 'tools': [], 'lab_files_changed': [],
                 'result': '完成', 'result_reason': '', 'current_focus': '', 'next_step': ''})
         chat.history, chat.rounds = chat.recent()
-        request = chat_delivery.prepare_regeneration(chat, 'a2')
+        request = processing.prepare_regeneration(chat, 'a2')
         self.clock[0] = '2026-11-13T09:00:00+08:00'
         chat.send(**request)
         prompt = json.dumps(self.sent[-1], ensure_ascii=False)

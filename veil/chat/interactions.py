@@ -672,6 +672,11 @@ def private_note_sources(chat, replies=None):
 
 
 def attach_private_note(chat, request_id, message_ids, note):
+    if chat.turn.autonomy:
+        for row, _ in reversed(tuple(chat.outbox.pending.values())):
+            if row.get('request_id') == request_id and is_private_note_reply(chat, row):
+                row['heart_followup'] = note
+                return True
     target = None
     with chat.store.mutex:
         rows = chat.store.read_incremental(chat.path)
@@ -933,6 +938,11 @@ def finish_message_recall(chat, message_id, role, *, qq_message_id=None):
     }
     _change_messages(chat, [original], lambda: chat.store.update_record(chat.path, original[0], changes))
     return original[1]
+
+
+def publish_own_recall(chat, row):
+    if callable(cb := getattr(chat, 'message_recalled', None)):
+        cb(row)
 
 
 def recall_context(chat):

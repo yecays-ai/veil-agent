@@ -1,5 +1,5 @@
 """Run a chat session and dispatch incoming user and background events."""
-from veil.chat import delivery as chat_delivery, reply_cadence as chat_cadence, tool_schemas as chat_tools
+from veil.chat import delivery as chat_delivery, processing, reply_cadence as chat_cadence, tool_schemas as chat_tools
 from veil.chat.interactions import build_self_description, memory_mode
 from veil.core.agent_types import (
     AUTONOMY_WAKE, GLANCE_WAKE, BudgetExceeded, ChatOutput, EmptyReplyError,
@@ -156,8 +156,8 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                                           message_id=message_id, user_events=user_events, on_input_committed=complete)
                     except RequestNotSent as exc:
                         if user_events and not chat.turn.persisted and chat.user_stop.is_set():
-                            chat_delivery.commit_steer(chat, user_events, message_id, complete)
-                            chat_delivery.record_processing(chat, user_events[0]['message_id'], 'failed', request_id=message_id,
+                            processing.commit_steer(chat, user_events, message_id, complete)
+                            processing.record_processing(chat, user_events[0]['message_id'], 'failed', request_id=message_id,
                                                             message_ids=[r['message_id'] for r in user_events], reason=str(exc))
                             chat.history, chat.rounds = chat.recent()
                             chat.turn.persisted = True

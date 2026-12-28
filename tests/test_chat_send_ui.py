@@ -492,7 +492,7 @@ class ChatSendUITests(unittest.TestCase):
             self.assertEqual([r['title'] for r in request('/api/life')['data']['records']], ['Fictional note'])
 
     def test_wallet_on_phone_and_desktop(self):
-        from veil.chat.delivery import create_virtual_card, act_on_virtual_card
+        from veil.life.virtual_cards import create_virtual_card, act_on_virtual_card
 
         fixture, token, request = self.paired_chat(name="Mira", user_name="River")
         fixture._attach_chat(fixture.hub.chat)
@@ -739,7 +739,7 @@ class ChatSendUITests(unittest.TestCase):
             expect(phone.locator('[data-chat-draft]')).to_have_value('phone draft')
 
     def test_gift_receipts_on_phone_and_desktop(self):
-        from veil.chat.delivery import create_virtual_card, card_action
+        from veil.life.virtual_cards import create_virtual_card, card_action
         from veil.server.chat_timeline import bubble_fields
 
         fixture, token, request = self.paired_chat()

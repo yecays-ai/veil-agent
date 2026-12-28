@@ -196,6 +196,8 @@ def visible_tool_timeline(rows, after):
             original = row.get('screen_pop_text')
             content = f'{label}已显示' + (f'：{original}' if isinstance(original, str) and original else '。')
             private = ''
+        elif row.get('print_proof_id') and recorded_tool_name(row) == 'mcp__printer__submit_print' and row.get('state') == '成功':
+            content, private = '🖨️ 已提交一次打印。', ''
         elif recorded_tool_name(row) == 'mcp__printer__print_note' and row.get('state') == '成功':
             _, marker, private = str(row.get('detail') or '').partition('纸条原文：')
             if not marker or not private.strip():
@@ -208,6 +210,8 @@ def visible_tool_timeline(rows, after):
         events[call] = {'role': 'system', 'origin': 'tool_receipt', 'time': stamp,
                         'message_id': 'output:' + call, 'content': content,
                         'private_original': private.strip()[:2000]}
+        if proof := row.get('print_proof_id'):
+            events[call].update(print_receipt=True, print_proof_id=proof)
     originals = [key for key, row in events.items() if row['private_original']]
     for key in originals[:-2]:
         events[key]['private_original'] = ''

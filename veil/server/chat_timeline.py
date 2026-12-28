@@ -4,11 +4,11 @@ from datetime import date, datetime, timedelta
 import json
 import re
 
-from veil.chat import delivery as chat_delivery, interactions as chat_interactions
+from veil.chat import interactions as chat_interactions, processing
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN
-from veil.chat.delivery import latest_read_message_id, latest_reply_message_id, unresolved_chat_notice
 from veil.chat.reply_cadence import reconcile_reply_later
 from veil.core.agent_types import ChatOutput, MESSAGE_ID_RE, UserError, identity_text, is_shared_chat_message, timeline_time
+from veil.life import virtual_cards
 from veil.life.wallet import transfer_message_id
 from veil.tools.tool_activity import display_call
 from veil.tools.tool_facts import tool_fact_rows
@@ -150,7 +150,7 @@ def queue_request_reply(hub):
             return False
         if hub.input_coordinator.has_action('request_reply'):
             return True
-        queued = {'last_reply': latest_reply_message_id(hub.chat)} if hub.busy and not hub.autonomy_busy and hub.chat else {}
+        queued = {'last_reply': processing.latest_reply_message_id(hub.chat)} if hub.busy and not hub.autonomy_busy and hub.chat else {}
         hub.input_coordinator.enqueue(ChatAction('request_reply', queued))
         if hub.autonomy_busy:
             hub.background_state.request_interrupt()
@@ -289,7 +289,7 @@ def restore_chat_timeline(hub, chat, *, unsent=()):
         card = row.get('virtual_card') or {}
         if card.get('wallet_linked') and card.get('status') == 'pending':
             try:
-                chat_delivery.act_on_virtual_card(chat, card['recipient'], mid, 'receive')
+                virtual_cards.act_on_virtual_card(chat, card['recipient'], mid, 'receive')
             except (UserError, ValueError, OSError):
                 hub.push('notice', '转账已入账，卡片回执未能保存。请检查存储后重启重试。')
     states, cutoff = chat_interactions.project_message_states(chat, interaction_events), getattr(chat, 'history_window', {}).get('cutoff', '')
@@ -327,10 +327,10 @@ def restore_chat_timeline(hub, chat, *, unsent=()):
         hub.push(msg['role'], msg['content'], time=msg['time'], history=True, source=msg.get('source'), favorite=msg.get('favorite') is True,
                  **({'recalled': True} if msg.get('recalled') else {}),
                  **bubble_fields(hub, msg, state=state, heart_ids=heart_ids))
-    batches = chat_delivery.processing_batches(chat, records)
-    if read_id := latest_read_message_id(chat, batches):
+    batches = processing.processing_batches(chat, records)
+    if read_id := processing.latest_read_message_id(chat, batches):
         hub.push('message_read', '', message_id=read_id)
-    if unresolved := unresolved_chat_notice(chat, batches):
+    if unresolved := processing.unresolved_chat_notice(chat, batches):
         hub.output(ChatOutput(unresolved[1], request_id=unresolved[0], is_error=True))
     reconcile_reply_later(chat, batches)
 
@@ -348,26 +348,26 @@ def _apply_message_action(hub, body):
         hub.message_action_busy = True
     try:
         if is_card:
-            from veil.life.virtual_cards import VirtualCardError, client_action_id
+            from veil.life.virtual_cards import VirtualCardError
             try:
                 if action in ('create_transfer', 'create_gift'):
                     card = body['card']
                     fields = {k: card[k] for k in ('amount', 'note', 'icon', 'content') if k in card}
-                    row, created = chat_delivery.create_virtual_card(
+                    row, created = virtual_cards.create_virtual_card(
                         hub.chat, 'user', CARD_ACTIONS[action], fields,
-                        client_action_id=client_action_id(card.get('client_id')),
+                        client_action_id=card.get('client_id'),
                     )
                     if created:
                         hub.push('user', row['content'], **bubble_fields(hub, row))
                     return '虚拟卡片已发送。'
-                updated, event, text = chat_delivery.act_on_virtual_card(hub.chat, 'user', message_id, CARD_ACTIONS[action])
+                updated, event, text = virtual_cards.act_on_virtual_card(hub.chat, 'user', message_id, CARD_ACTIONS[action])
                 hub.publish_virtual_card(message_id, updated, text)
                 hub.push(event['role'], event['content'], message_id=event['message_id'], virtual_card_event=event['virtual_card_event'])
                 return '虚拟卡片状态已更新。'
             except VirtualCardError as exc:
                 raise UserError(exc.zh) from exc
         if action == 'regenerate':
-            request = chat_delivery.prepare_regeneration(hub.chat, message_id)
+            request = processing.prepare_regeneration(hub.chat, message_id)
             with hub.cond:
                 hub.input_coordinator.enqueue(ChatAction('regenerate', request))
                 hub.busy = True
@@ -422,7 +422,8 @@ def message_memory(hub, message_id):
 # ── Archive search & together summary ──
 
 def _archive_rows(chat):
-    rows = [r for r in chat_interactions.chat_rows(chat) if r.get('role') in ('user', 'assistant') and not r.get('recalled')]
+    rows = [r for r in chat_interactions.chat_rows(chat)
+            if r.get('role') in ('user', 'assistant') and not r.get('recalled') and not r.get('print_receipt')]
     if lookup := getattr(chat, 'voice_info', None):
         for row in rows:
             if row['role'] == 'user' and row.get('media'):

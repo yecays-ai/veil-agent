@@ -1,5 +1,6 @@
 from tests.chat_fixture import write_character
-from veil.chat.delivery import BackgroundContext
+from veil.chat import bubbles
+from veil.chat.turn import BackgroundContext
 from veil.chat import delivery as chat_delivery
 import json
 import tempfile
@@ -24,7 +25,7 @@ class ChatSplitTests(unittest.TestCase):
                          output=lambda out, *_: self.shown.append(getattr(out, 'text', str(out))))
 
     def send(self, args, tool_call_id='call-1'):
-        return chat_delivery.send_message(self.chat, json.dumps(args), 'req-1', tool_call_id)
+        return bubbles.send_message(self.chat, json.dumps(args), 'req-1', tool_call_id)
 
     def test_switch_off_sends_the_message_whole(self):
         self.chat.cfg = replace(self.chat.cfg, tools={'split_bubbles': False})
@@ -43,7 +44,7 @@ class ChatSplitTests(unittest.TestCase):
 
         self.chat.bg.composing_active = lambda: False
         with gate:
-            chat_delivery.flush_autonomy_messages(self.chat)
+            self.chat.outbox.flush()
         self.assertEqual(self.shown, ['Test: first paragraph', 'Test: second paragraph'])
         self.assertEqual(self.send({'text': text})[1], '已存在')
         self.assertEqual(len(self.shown), 2)

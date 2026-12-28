@@ -422,13 +422,13 @@ def stop_turn(hub, scope=None):
     with hub.cond:
         if hub.chat is None:
             return False
-        from veil.chat.delivery import cancel_autonomy_messages
         chat = hub.chat
         stop_wake = hub.autonomy_busy and scope != 'reply'
         active = stop_wake or (hub.busy and not hub.autonomy_busy)
         stop_all = scope == 'all' or (scope is None and not active)
-        delivering = getattr(chat, '_autonomy_delivery_committing', None)
-        cancelled_delivery = (scope != 'reply' or delivering) and cancel_autonomy_messages(chat)
+        outbox = getattr(chat, 'outbox', None)
+        delivering = outbox and outbox.committing
+        cancelled_delivery = bool(outbox and (scope != 'reply' or delivering) and outbox.cancel())
         stopped_job = cancelled = False
         if stop_wake:
             if (bg := getattr(chat, 'bg', None)) is not None:
@@ -449,7 +449,7 @@ def stop_turn(hub, scope=None):
         # A claimed bubble may be committing outside the input lock. Let it finish
         # before acknowledging Stop; the remaining held bubbles were cancelled above.
         if delivering:
-            hub.cond.wait_for(lambda: chat._autonomy_delivery_committing is not delivering)
+            hub.cond.wait_for(lambda: outbox.committing is not delivering)
         if stop_all:
             notices = getattr(chat, 'user_notices', None)
             if notices is not None:

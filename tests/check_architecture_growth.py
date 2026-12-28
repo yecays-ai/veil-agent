@@ -51,7 +51,7 @@ def oversized(path, before, after):
 def ticket01_structure_violations(path, source):
     """Protect background isolation and the single processing-log owner."""
     tree = ast.parse(source)
-    if path == "veil/chat/delivery.py":
+    if path == "veil/chat/turn.py":
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef) and node.name == "background_turn":
                 for sub in ast.walk(node):
@@ -69,7 +69,7 @@ def ticket01_structure_violations(path, source):
                         for target in sub.targets:
                             if (isinstance(target, ast.Attribute) and target.attr == "background_provider"):
                                 yield f"{path}:{sub.lineno}: Hub must not mutate chat.cfg.background_provider directly"
-    if path not in {"veil/chat/delivery.py", "veil/chat/interactions.py"}:
+    if path not in {"veil/chat/processing.py", "veil/chat/interactions.py"}:
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and "message-processing.jsonl" in node.value:
                 yield f"{path}: only veil/chat message modules may access message-processing.jsonl"

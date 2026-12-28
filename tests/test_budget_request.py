@@ -1,5 +1,5 @@
 from tests.chat_fixture import write_character
-from veil.chat.delivery import BackgroundContext
+from veil.chat.turn import BackgroundContext
 """B1 2.2: Peter's one-off requests, grants and the existing pending-decisions card."""
 import tempfile
 import unittest

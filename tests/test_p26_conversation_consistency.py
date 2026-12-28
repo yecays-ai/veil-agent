@@ -1,4 +1,5 @@
 from tests.chat_fixture import ChatTestCase, _model_script, _text_message, _tool_message
+from veil.chat import processing
 from veil.chat import delivery as chat_delivery, tool_dispatch as chat_dispatch
 import copy
 import json
@@ -376,8 +377,8 @@ class ConversationConsistencyTests(ChatTestCase):
         reopened, _, _ = self.make_chat(model)
         first, second, last = [r for r in reopened.history_events if r['role'] == 'assistant']
         with self.assertRaises(UserError):
-            chat_delivery.prepare_regeneration(reopened, first['message_id'])
-        request = chat_delivery.prepare_regeneration(reopened, second['message_id'])
+            processing.prepare_regeneration(reopened, first['message_id'])
+        request = processing.prepare_regeneration(reopened, second['message_id'])
         self.assertEqual([r['message_id'] for r in request['replaced_replies']], [second['message_id'], last['message_id']])
         reopened.send(**request)
         self.assertIn('first answer', str(prompts[-1]))
@@ -385,7 +386,7 @@ class ConversationConsistencyTests(ChatTestCase):
         self.assertEqual([r['content'] for r in self.store.read(chat.path)], ['first', 'first answer', 'extra', 'replacement'])
         interactions.delete_messages(reopened, ['first'])
         latest = self.store.read(chat.path)[-1]
-        self.assertEqual(chat_delivery.prepare_regeneration(reopened, latest['message_id'])['text'], 'extra')
+        self.assertEqual(processing.prepare_regeneration(reopened, latest['message_id'])['text'], 'extra')
 
     def test_reaction_to_the_first_message_cannot_hide_an_empty_reply_to_the_next(self):
         reaction = {'action': 'react', 'message_id': 'chat:first', 'emoji': '✨'}
@@ -396,25 +397,35 @@ class ConversationConsistencyTests(ChatTestCase):
             chat.send('first', message_id='first')
         self.assertIn('new question', str(requests[-1][0]))
         reopened, _, _ = self.make_chat(model)
-        batches = chat_delivery.processing_batches(reopened)
+        batches = processing.processing_batches(reopened)
         self.assertEqual((batches['first']['state'], batches['extra']['state']), ('replied', 'failed'))
-        self.assertEqual(chat_delivery.latest_read_message_id(reopened), 'first')
+        self.assertEqual(processing.latest_read_message_id(reopened), 'first')
+
+    def test_multiline_tool_reply_is_not_published_again_as_final_text(self):
+        text = 'first bubble\nsecond bubble'
+        self.check_bubbles_after_restart(text, text, text.splitlines())
 
     def test_streamed_and_deferred_bubbles_keep_their_ids_after_restart(self):
+        self.check_bubbles_after_restart('early bubble', 'later bubble\nlast bubble',
+                                         ['early bubble', 'later bubble', 'last bubble'])
+
+    def test_repeated_bubbles_do_not_hide_a_new_line(self):
+        self.check_bubbles_after_restart('first bubble', 'first bubble\nnew bubble', ['first bubble', 'new bubble'])
+
+    def check_bubbles_after_restart(self, early, final, expected):
         from veil.server.chat_timeline import archive_search, restore_chat_timeline
 
         model, requests = _model_script(
-            _tool_message(('first', 'bubble_up', {'text': 'early bubble', 'done': False})),
-            _text_message('later bubble\nlast bubble<heart>private afterthought</heart>'),
-            _text_message('next answer'))
+            _tool_message(('first', 'bubble_up', {'text': early, 'done': False})),
+            _text_message(final + '<heart>private afterthought</heart>'), _text_message('next answer'))
         chat, hub, _ = self.make_chat(model)
         chat.output = hub.output
         chat.send('start here', message_id='question')
         chat_delivery.emit_reply_bubbles(chat, hub.output)
         chat_delivery.emit_reply_bubbles(chat, hub.output)
         live = [(e['message_id'], e['text']) for e in hub.events if e['kind'] == 'assistant']
-        self.assertEqual([text for _, text in live], ['early bubble', 'later bubble', 'last bubble'])
-        self.assertEqual(len(dict(live)), 3)
+        self.assertEqual([text for _, text in live], expected)
+        self.assertEqual(len(dict(live)), len(expected))
 
         reopened, fresh, _ = self.make_chat(model)
         restore_chat_timeline(fresh, reopened)
@@ -457,11 +468,11 @@ class ConversationConsistencyTests(ChatTestCase):
             due = chat.claim_due_reply_later()
         reply_cadence.reply_later_due(chat, due, shown.append)
         reopened, _, _ = self.make_chat(model)
-        batches = chat_delivery.processing_batches(reopened)
+        batches = processing.processing_batches(reopened)
         for key in ('question', 'reply_later:' + due['id']):
             self.assertEqual(batches[key]['state'], 'failed')
-        self.assertEqual(chat_delivery.latest_read_message_id(reopened), 'first')
-        self.assertIn('定时回复没有生成消息', chat_delivery.unresolved_chat_notice(reopened, batches)[1])
+        self.assertEqual(processing.latest_read_message_id(reopened), 'first')
+        self.assertIn('定时回复没有生成消息', processing.unresolved_chat_notice(reopened, batches)[1])
 
     def test_stop_after_earlier_bubble_leaves_only_the_supplement_unanswered(self):
         from veil.chat import interactions
@@ -479,12 +490,12 @@ class ConversationConsistencyTests(ChatTestCase):
             chat.send('first', message_id='first')
         reopened, _, _ = self.make_chat(model)
         reply = next(r for r in reopened.history_events if r['role'] == 'assistant')
-        self.assertEqual(chat_delivery.latest_read_message_id(reopened), 'first')
-        self.assertEqual(chat_delivery.reply_input_batch(reopened, reply['request_id'])['message_ids'], ['extra'])
+        self.assertEqual(processing.latest_read_message_id(reopened), 'first')
+        self.assertEqual(processing.reply_input_batch(reopened, reply['request_id'])['message_ids'], ['extra'])
         with self.assertRaises(UserError):
-            chat_delivery.prepare_regeneration(reopened, reply['message_id'])
+            processing.prepare_regeneration(reopened, reply['message_id'])
         interactions.recall_message(reopened, 'extra')
-        self.assertEqual(chat_delivery.prepare_regeneration(reopened, reply['message_id'])['text'], 'first')
+        self.assertEqual(processing.prepare_regeneration(reopened, reply['message_id'])['text'], 'first')
 
     def test_stop_while_waiting_for_supplement_does_not_publish_old_draft(self):
         chat, hub, shown = self.make_chat(lambda *a, **k: (_text_message('obsolete'), 10, 2, 0))
@@ -513,7 +524,7 @@ class ConversationConsistencyTests(ChatTestCase):
         )
         chat, _, _ = self.make_chat(model)
         chat.send('record tea', message_id='tea')
-        self.assertEqual(chat_delivery.processing_batches(chat)['tea']['state'], 'replied')
+        self.assertEqual(processing.processing_batches(chat)['tea']['state'], 'replied')
         chat.send('other question', message_id='other')
         reopened, _, shown = self.make_chat(model)
         inputs = iter([ChatAction('request_reply', {}), '/quit'])
@@ -522,8 +533,8 @@ class ConversationConsistencyTests(ChatTestCase):
         self.assertEqual([r['amount_cents'] for r in read_interactions(reopened) if r['kind'] == 'wallet'], [150])
         answer = self.store.read(chat.path)[-1]
         self.assertEqual(answer['input_message_ids'], ['tea'])
-        self.assertEqual(chat_delivery.prepare_regeneration(reopened, answer['message_id'])['text'], 'record tea')
-        self.assertEqual(chat_delivery.processing_batches(reopened)['tea']['state'], 'replied')
+        self.assertEqual(processing.prepare_regeneration(reopened, answer['message_id'])['text'], 'record tea')
+        self.assertEqual(processing.processing_batches(reopened)['tea']['state'], 'replied')
 
     def test_retry_resumes_checkpoint_without_replaying_confirmed_side_effect(self):
         from veil.core.agent_types import _ToolExecution
@@ -598,7 +609,7 @@ class ConversationConsistencyTests(ChatTestCase):
             run_chat(reopened, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
         self.assertEqual(execute.call_count, 1)
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'replied')
-        self.assertEqual(chat_delivery.latest_read_message_id(reopened), self.store.read(reopened.path)[0]['message_id'])
+        self.assertEqual(processing.latest_read_message_id(reopened), self.store.read(reopened.path)[0]['message_id'])
         self.assertEqual(reopened.investigation.read()['request_id'], 'old-request')
 
     def test_failed_retry_updates_only_matching_investigation(self):
@@ -661,8 +672,8 @@ class ConversationConsistencyTests(ChatTestCase):
             inputs = iter([ChatAction('request_reply', {}), '/quit'])
             run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
             reopened, _, _ = self.make_chat(model)
-            self.assertEqual(chat_delivery.latest_read_message_id(reopened), 'extra')
-            reopened.send(**chat_delivery.prepare_regeneration(reopened, reopened.history_events[-1]['message_id']))
+            self.assertEqual(processing.latest_read_message_id(reopened), 'extra')
+            reopened.send(**processing.prepare_regeneration(reopened, reopened.history_events[-1]['message_id']))
         execute.assert_called_once()
 
     def test_regeneration_preserves_supplement_and_retires_old_bubbles_at_first_delivery(self):
@@ -681,10 +692,10 @@ class ConversationConsistencyTests(ChatTestCase):
 
         chat, hub, _ = self.make_chat(model)
         chat.send('original query', message_id='original')
-        chat.send(**chat_delivery.prepare_regeneration(chat, chat_delivery.latest_reply_message_id(chat)))
+        chat.send(**processing.prepare_regeneration(chat, processing.latest_reply_message_id(chat)))
         reopened, _, _ = self.make_chat(model)
-        self.assertEqual(chat_delivery.latest_read_message_id(reopened), 'extra')
-        reopened.send(**chat_delivery.prepare_regeneration(reopened, reopened.history_events[-1]['message_id']))
+        self.assertEqual(processing.latest_read_message_id(reopened), 'extra')
+        reopened.send(**processing.prepare_regeneration(reopened, reopened.history_events[-1]['message_id']))
         self.assertEqual(timeline_texts(prompts[-1][-1]['content']), ['original query', 'later supplement'])
         self.assertIn('chat:original, chat:extra', str(prompts[-1]))
         self.assertEqual(sum('later supplement' in str(m) for m in prompts[-1] if m['role'] == 'user'), 1)
@@ -704,7 +715,7 @@ class ConversationConsistencyTests(ChatTestCase):
 
         chat, hub, _ = self.make_chat(model)
         chat.send('question', message_id='source')
-        chat.send(**chat_delivery.prepare_regeneration(chat, chat_delivery.latest_reply_message_id(chat)))
+        chat.send(**processing.prepare_regeneration(chat, processing.latest_reply_message_id(chat)))
         reply, prompts = _model_script(_text_message('revised'))
         reopened, _, shown = self.make_chat(reply)
         with patch.object(reply_cadence, 'datetime', wraps=datetime) as clock:
@@ -716,8 +727,8 @@ class ConversationConsistencyTests(ChatTestCase):
         self.assertNotIn('initial wording', str(prompts))
         self.assertIn('chat:source, chat:extra', str(prompts))
         self.assertEqual([r['content'] for r in self.store.read(chat.path)], ['question', 'a detail', 'revised'])
-        self.assertEqual(chat_delivery.latest_read_message_id(reopened), 'extra')
-        self.assertEqual(chat_delivery.processing_batches(reopened)['extra']['state'], 'replied')
+        self.assertEqual(processing.latest_read_message_id(reopened), 'extra')
+        self.assertEqual(processing.processing_batches(reopened)['extra']['state'], 'replied')
 
     def test_budget_refusal_during_regeneration_keeps_original_across_restart(self):
         from veil.chat.tool_turn import ToolTurn
@@ -729,7 +740,7 @@ class ConversationConsistencyTests(ChatTestCase):
         original = self.store.read(chat.path)
         with patch.object(ToolTurn, '_reserve_next_step', side_effect=BudgetExceeded('test limit')):
             with self.assertRaisesRegex(RequestFailed, '剩余预算不足'):
-                chat.send(**chat_delivery.prepare_regeneration(chat, chat_delivery.latest_reply_message_id(chat)))
+                chat.send(**processing.prepare_regeneration(chat, processing.latest_reply_message_id(chat)))
         self.assertEqual(self.store.read(chat.path), original)
         reopened, _, _ = self.make_chat(model)
         self.assertEqual(reopened.history_events[-1]['content'], 'original')
@@ -758,7 +769,7 @@ class ConversationConsistencyTests(ChatTestCase):
         self.assertEqual(len(requests), 1)
         reopened, _, _ = self.make_chat(model)
         self.assertEqual([r['content'] for r in reopened.history_events], ['send both', 'one'])
-        self.assertEqual(chat_delivery.processing_batches(reopened)['pair']['state'], 'replied')
+        self.assertEqual(processing.processing_batches(reopened)['pair']['state'], 'replied')
         receipt = self.store.read('test/tools.jsonl')[-1]
         self.assertEqual((receipt['state'], receipt['fact_status']), ('部分完成', 'partial'))
         self.assertIn(reopened.history_events[-1]['message_id'], receipt['detail'])
@@ -791,7 +802,7 @@ class ConversationConsistencyTests(ChatTestCase):
         chat, hub, _ = self.make_chat(model)
         chat.send('original question', message_id='original')
         chat.output = lambda line: hub.submit('extra question', 'extra') if str(line) == 'Test: replacement' else None
-        chat.send(**chat_delivery.prepare_regeneration(chat, chat_delivery.latest_reply_message_id(chat)))
+        chat.send(**processing.prepare_regeneration(chat, processing.latest_reply_message_id(chat)))
         receipts = self.store.read('test/tools.jsonl')
         self.assertEqual([r.get('regeneration_parent_message_id') for r in receipts], ['original', 'original', None, None])
         self.assertEqual(self.store.read(chat.path)[-1]['input_message_ids'], ['extra'])
@@ -819,7 +830,7 @@ class ConversationConsistencyTests(ChatTestCase):
             self.assertEqual(len(prompts), 2 if mixed else 1)
             self.assertTrue(any('只保存了部分回复' in str(line) for line in shown))
             reopened, _, _ = self.make_chat(model)
-            self.assertEqual(chat_delivery.latest_read_message_id(reopened), question)
+            self.assertEqual(processing.latest_read_message_id(reopened), question)
             rows = self.store.read(chat.path)[before:]
             self.assertEqual([r['content'] for r in rows], [question, first])
             receipt = self.store.read('test/tools.jsonl')[-1]
@@ -836,7 +847,7 @@ class ConversationConsistencyTests(ChatTestCase):
         hub.busy = True
         voice.synthesize.side_effect = lambda _: hub.stop_turn() and {'id': 'synthesized'}
         with self.assertRaises(RequestFailed):
-            chat.send(**chat_delivery.prepare_regeneration(chat, chat_delivery.latest_reply_message_id(chat)))
+            chat.send(**processing.prepare_regeneration(chat, processing.latest_reply_message_id(chat)))
         voice.discard.assert_called_once_with({'id': 'synthesized'})
         self.assertEqual(self.store.read(chat.path), before)
 
@@ -849,7 +860,7 @@ class ConversationConsistencyTests(ChatTestCase):
         chat, _, _ = self.make_chat(model)
         chat.send('hello', message_id='hello')
         with self.assertRaisesRegex(RequestFailed, '部分新回复'):
-            chat.send(**chat_delivery.prepare_regeneration(chat, chat_delivery.latest_reply_message_id(chat)))
+            chat.send(**processing.prepare_regeneration(chat, processing.latest_reply_message_id(chat)))
         self.assertEqual([r['content'] for r in self.store.read(chat.path) if r['role'] == 'assistant'], ['replacement'])
 
     def test_repeated_regeneration_checks_all_versions_even_after_restart(self):
@@ -867,7 +878,7 @@ class ConversationConsistencyTests(ChatTestCase):
             for _ in range(2):
                 chat, hub, shown = self.make_chat(model)
                 replaced_reply_id = chat.history_events[-1]['message_id']
-                request = chat_delivery.prepare_regeneration(chat, replaced_reply_id)
+                request = processing.prepare_regeneration(chat, replaced_reply_id)
                 self.assertEqual(request['regeneration_parent_message_id'], 'original-facts')
                 self.assertEqual([r['message_id'] for r in request['replaced_replies']], [replaced_reply_id])
                 inputs = iter([ChatAction('regenerate', request), '/quit'])
@@ -914,7 +925,7 @@ class ConversationConsistencyTests(ChatTestCase):
         chat.send('Fictional historical photo', message_id='older-photo',
                   media={'id': 'fixture', 'filename': 'fixture.png', 'mime': 'image/png'})
         self.store.append('test/message-processing.jsonl',
-                          {'viewed_message_ids': [chat_delivery.latest_reply_message_id(chat)], 'time': now()})
+                          {'viewed_message_ids': [processing.latest_reply_message_id(chat)], 'time': now()})
         events = [
             {'content': 'compare this', 'message_id': 'one',
              'media': {'id': 'second-photo', 'filename': 'fixture.png', 'mime': 'image/png'}},
@@ -925,7 +936,7 @@ class ConversationConsistencyTests(ChatTestCase):
         original_parts = prompts[-1][-1]['content']
         user_count = sum(m['role'] == 'user' for m in prompts[-1])
         for _ in range(2):
-            request = chat_delivery.prepare_regeneration(chat, chat_delivery.latest_reply_message_id(chat))
+            request = processing.prepare_regeneration(chat, processing.latest_reply_message_id(chat))
             inputs = iter([ChatAction('regenerate', request), '/quit'])
             run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
             sent = prompts[-1]
@@ -961,7 +972,7 @@ class ConversationConsistencyTests(ChatTestCase):
                     self.store.append('test/tools.jsonl', {
                         'request_id': request_id, 'call_id': 'uncertain',
                         'tool': 'jot_about_lan', 'state': state, 'detail': 'interrupted during execution'})
-                request = chat_delivery.prepare_regeneration(chat, chat_delivery.latest_reply_message_id(chat))
+                request = processing.prepare_regeneration(chat, processing.latest_reply_message_id(chat))
                 inputs = iter([ChatAction('regenerate', request), '/quit'])
                 with patch.object(chat_dispatch, '_execute_tool_call', execute):
                     run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)

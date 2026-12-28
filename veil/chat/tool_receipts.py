@@ -2,7 +2,8 @@
 import time
 from dataclasses import replace
 
-from veil.chat import delivery, tool_dispatch
+from veil.chat import bubbles, tool_dispatch
+from veil.chat.turn import turn_output
 from veil.core.agent_types import ChatOutput, _ToolExecution, now
 from veil.core.facts import autonomy_tool_refs, decode_tool_arguments, stable_hash
 from veil.tools.host_turn import current_execution_task
@@ -40,7 +41,7 @@ class TurnJournal:
         self.goal = goal
         self.run_id = chat.bg.run_id if self.turn.autonomy and chat.bg else None
         self.monitor, self.publish = chat.runtime_monitor, chat.publish_timeline
-        self.output = delivery.turn_output(chat)
+        self.output = turn_output(chat)
         self.receipt_output = chat.message_receipt_output or self.output
         self.trace_started = time.monotonic()
         self.results = {}
@@ -112,9 +113,12 @@ class TurnJournal:
             regeneration_parent=None if self.turn.autonomy else self.turn.regeneration_parent_message_id,
             autonomy_run_id=self.run_id, autonomous=self.turn.autonomy,
             call_id=call_id, detail=detail, stamp=now(), metadata=metadata, result_limit=(self.cfg.tools or {}).get('max_result_bytes', 8192))
-        if tool == 'mcp__printer__print_note' and callable(self.publish):
+        if tool in ('mcp__printer__print_note', 'mcp__printer__submit_print'):
             for receipt in visible_tool_timeline([row], ''):
-                self.publish(receipt)
+                if self.publish:
+                    self.publish(receipt)
+                else:
+                    self.output(ChatOutput(receipt['content']))
         if self.monitor and state != '进行中':
             receipt = (
                 f'{"receipt" if self.turn.autonomy else "foreground"}:{self.turn.request_id}:{call_id}'
@@ -198,7 +202,7 @@ class ToolAttempt:
         target = chat.long_tasks.checkpoint_target(name, args, name if name in INDIVIDUAL_RECEIPT else self.summary)
         self.hashes = receipt_hashes(name, args, workspace=getattr(chat.files, 'workspace', None))
         if name == 'bubble_up' and isinstance(args, dict):
-            self.hashes['effect_hash'] = stable_hash(delivery.bubble_effect(args, journal.cfg.tools))
+            self.hashes['effect_hash'] = stable_hash(bubbles.bubble_effect(args, journal.cfg.tools))
         blocked = refusal
         if not blocked and self.replay_effect:
             current = [(row, False) for _, row in journal.results.values()]
@@ -217,6 +221,8 @@ class ToolAttempt:
             self.mcp_detail = result.activity_detail or self.mcp_detail
             result = replace(result, summary=name)
         state, self.metadata = tool_activity_facts(name, args, result.result, result.state, private=self.private)
+        if not blocked and name == 'mcp__printer__submit_print' and state == '成功' and isinstance(args, dict):
+            self.metadata['print_proof_id'] = args.get('proof')
         if state != result.state:
             result = replace(result, state=state)
         if not blocked or refusal:
@@ -240,7 +246,7 @@ class ToolAttempt:
             )
         except BaseException as exc:
             state = '结果未知' if self.side_effect else '出错'
-            if self.offered_name == 'bubble_up' and (partial := journal.turn.bubble_outcome(before)):
+            if self.offered_name == 'bubble_up' and (partial := self._bubble_outcome(before)):
                 note, state = partial.result, partial.state
             elif self.mcp_detail:
                 note = self.mcp_detail
@@ -250,7 +256,19 @@ class ToolAttempt:
                         **self.hashes, side_effect=self.side_effect)
             self._checkpoint(state, self.summary, note)
             raise
-        return journal.turn.bubble_outcome(before, execution) if self.offered_name == 'bubble_up' else execution
+        return self._bubble_outcome(before, execution) if self.offered_name == 'bubble_up' else execution
+
+    def _bubble_outcome(self, offset, execution=None):
+        turn = self.journal.turn
+        queued = tuple(turn.queued_message_ids)
+        turn.queued_message_ids.clear()
+        sent = [row['message_id'] for row in turn.sent_messages[offset:]]
+        if sent and (execution is None or execution.state not in ('成功', '已存在', '已暂缓')):
+            return _ToolExecution('Sent before interruption: ' + ','.join(sent), '部分完成', 'bubble_up', queued_ids=queued)
+        if sent:
+            ids = f'message_id={sent[0]}' if len(sent) == 1 else 'message_ids=' + ','.join(sent)
+            execution = replace(execution, result=f'{execution.result} {ids}')
+        return replace(execution, queued_ids=queued) if queued and execution else execution
 
     def _activity_detail(self, execution, result_state):
         from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES

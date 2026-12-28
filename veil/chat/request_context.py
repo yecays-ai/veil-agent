@@ -9,7 +9,7 @@ from veil import prompts
 from veil.brain.recent_experiences import heart_context, recent_experience_context
 from veil.brain.recall.recall_budget import protected_recent_tokens, reading_tools
 from veil.brain.relationship_base import build as build_relationship_base, message as relationship_message
-from veil.chat import delivery as chat_delivery
+from veil.chat import processing
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN, printer_original_parts, register_tool_captures
 from veil.chat.chat_search import project_search_history
 from veil.chat.history_compaction import compacted_history_context
@@ -18,8 +18,9 @@ from veil.chat.interactions import (
     memory_mode, project_open_state, quote_sources, recall_context, self_facts,
 )
 from veil.chat.message_media import degrade_oldest_media
+from veil.chat.turn import turn_output
 from veil.core.agent_types import (
-    MESSAGE_ID_RE, QQ_CHANNEL_TAG, SubagentResult, TooLong, UserError, character_chat_batch_text,
+    MESSAGE_ID_RE, QQ_CHANNEL_TAG, ChatOutput, SubagentResult, TooLong, UserError, character_chat_batch_text,
     character_chat_text, identity_names, identity_text, is_shared_chat_message,
 )
 from veil.core.facts import (
@@ -27,6 +28,7 @@ from veil.core.facts import (
     estimate_message_tokens, estimate_request_tokens, image_tokens_for_provider,
     request_schema_bytes, requires_user_wake_after_system, usage_status_for, wrap_untrusted_tool_data,
 )
+from veil.life import virtual_cards
 from veil.life.life_state import MAX_FINISHED, _time, local_time_label, state_brief, time_separator
 from veil.persona.background import background_context, context_chars
 from veil.persona.persona_versions import read_response_directive
@@ -105,10 +107,10 @@ def user_message_content(chat, text, media, user_events=None):
 
 
 def accept_steer(chat, item, request_id):
-    events = chat_delivery._incoming_rows(item.user_events)
+    events = processing.incoming_rows(item.user_events)
     chat.set_reply_route(chat.reply_route_for_user(events[-1]))
     if not chat.turn.autonomy:
-        chat_delivery.commit_steer(chat, events, request_id, item.complete)
+        processing.commit_steer(chat, events, request_id, item.complete)
     content = user_message_content(chat, str(item), item.media, events)
     return {'role': 'user', 'content': content}, events
 
@@ -785,13 +787,16 @@ def _runtime_facts(chat, request, stamp, tool_rows, system_event):
         notices = [(identity_text('{user_name}的设置通知', cfg), lambda: chat.user_notices.chat_context(chat))]
         if not system_event:
             notices.append(('待审批记录', chat.pending_approvals.context))
+        failures = chat.__dict__.setdefault('_context_read_failures', {})
         for label, reader in notices:
             try:
                 blocks.append(reader())
             except UserError as exc:
-                chat_delivery.note_context_read_failure(chat, label, exc)
+                if failures.get(label) != str(exc):
+                    failures[label] = str(exc)
+                    turn_output(chat)(ChatOutput(f'{label}读不出来，这一轮先不带这部分信息：{exc}', is_error=True))
             else:
-                chat_delivery.note_context_read_failure(chat, label, None)
+                failures.pop(label, None)
     return stable, '\n'.join(filter(None, blocks))
 
 
@@ -811,7 +816,7 @@ def prepare_request(chat, request, text, *, dropped, stamp, persist_user, system
     if ids := chat.turn.input_message_ids:
         request.rows = [dict(r, persisted=True) for r in chat.history_events if r.get('message_id') in ids]
     elif isinstance(user_events, list) and user_events:
-        request.rows = chat_delivery._incoming_rows(user_events)
+        request.rows = processing.incoming_rows(user_events)
     else:
         request.rows = [{'content': text, 'message_id': message_id, 'media': media}]
     bg_query = (request.current_text if isinstance(text, str) else '') + ('\n' + extra_context if autonomy and extra_context else '')
@@ -826,7 +831,7 @@ def prepare_request(chat, request, text, *, dropped, stamp, persist_user, system
             pass
     request.add(request.auxiliary_context, ('work_checkpoint', work_cp), ('background', request.background_message),
                 ('recall_candidates', recall_context(chat) if tool_schema else None),
-                ('virtual_cards', chat_delivery.virtual_card_context(chat) if tool_schema else None),
+                ('virtual_cards', virtual_cards.virtual_card_context(chat) if tool_schema else None),
                 ('recent_experiences', recent_experience_context(chat.store, cfg, now_stamp=stamp, for_autonomy=autonomy and request.role != 'glance')),
                 ('tool_facts', recent_tool_facts_context(tool_rows[-400:])), ('extra', None if reply_later_batch else extra_context),
                 ('screen_pop', screen_pop_history_context(tool_rows)))
