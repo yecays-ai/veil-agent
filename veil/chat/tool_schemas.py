@@ -211,6 +211,7 @@ def tool_arguments(raw):
 def _available_schemas(chat, configurable):
     from veil.autonomy.thoughts import THOUGHT_TOOL
     from veil.chat.chat_search import TOOL_SCHEMA as CHAT_SEARCH
+    from veil.chat.chat_appearance import TOOL as CHAT_APPEARANCE
     from veil.life.life_records import LIFE_TOOL
     from veil.life.wallet import WALLET_TOOL
     from veil.life.bookkeeping import BOOKKEEPING_TOOL
@@ -231,7 +232,7 @@ def _available_schemas(chat, configurable):
         schemas.extend([
             send_message_schema(chat.voice is not None, files=callable(chat.attachment_reader) and callable(chat.attachment_saver),
                                 stickers=chat.sticker_library is not None, captures=callable(chat.attachment_saver)),
-            with_text(RECALL_MESSAGE, 'chat.recall_message'), CARD_ACTION, MESSAGE_INTERACT_TOOL,
+            with_text(RECALL_MESSAGE, 'chat.recall_message'), CARD_ACTION, MESSAGE_INTERACT_TOOL, CHAT_APPEARANCE,
         ])
         if not chat.turn.force_reply:
             choices = (STAY_SILENT, REPLY_LATER) if not chat.turn.autonomy or chat.turn.reply_later_batch else (REPLY_LATER,)

@@ -26,6 +26,8 @@ interface ChatSettingsDrawerProps {
   onChangeChatWallpaper: (dataUrl: string | null) => void;
   showTranslation: boolean;
   onToggleTranslation: () => void;
+  characterStyle: boolean;
+  onCharacterStyle: (enabled: boolean) => void;
   phonePush?: MobilePushState | null;
   onPhonePush?: (enabled: boolean) => void;
 }
@@ -48,6 +50,8 @@ export function ChatSettingsDrawer({
   onChangeChatWallpaper,
   showTranslation,
   onToggleTranslation,
+  characterStyle,
+  onCharacterStyle,
   phonePush,
   onPhonePush,
 }: ChatSettingsDrawerProps) {
@@ -164,6 +168,10 @@ export function ChatSettingsDrawer({
           {relationField("pat_text", "我的拍一拍文案", "例如：揉了揉{name}的脑袋", "拍一拍文案已保存")}
         </section>
 
+        <section className="rounded-[20px] p-4 flex items-center justify-between gap-3 veil-card">
+          <span className="text-[13px] font-medium">{peterName} 的临时聊天装饰</span>
+          <HairlineSwitch ariaLabel="临时聊天装饰" checked={characterStyle} onChange={() => onCharacterStyle(!characterStyle)} />
+        </section>
         <AppearanceControls
           chat
           appearance={appearance}

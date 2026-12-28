@@ -27,6 +27,8 @@ interface ChatWorkspaceProps {
   onBackMobile?: () => void;
   isEditingMobileDraft?: () => boolean;
   timeline: ReturnType<typeof useLiveTimeline>;
+  characterStyle: boolean;
+  onCharacterStyle: (enabled: boolean) => void;
   stickerCatalog: StickerCatalog;
   signals: { current: TimelineSignals };
   pendingApprovals: ReturnType<typeof usePendingApprovals>;
@@ -373,6 +375,8 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
         onChangeChatWallpaper={props.onChangeChatWallpaper}
         showTranslation={translation}
         onToggleTranslation={toggleTranslation}
+        characterStyle={props.characterStyle}
+        onCharacterStyle={props.onCharacterStyle}
         phonePush={props.phonePush}
         onPhonePush={props.onPhonePush}
       />

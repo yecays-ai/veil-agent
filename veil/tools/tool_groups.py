@@ -8,7 +8,7 @@ from veil.tools.recorded_tools import recorded_tool_name
 
 ALWAYS_ON = frozenset({
     # Everyday conversation and tangible gestures: keep these reachable before expanding.
-    'bubble_up', 'unsend', 'nudge', 'stay_silent', 'reply_later', 'stickers', 'ambush_screen',
+    'bubble_up', 'unsend', 'nudge', 'stay_silent', 'reply_later', 'stickers', 'ambush_screen', 'decorate_chat',
     'mcp__printer__preview_note', 'mcp__printer__preview_image', 'mcp__printer__submit_print',
     'launch_game', 'test_drive', 'file_hash',
     # memory he uses in most conversations

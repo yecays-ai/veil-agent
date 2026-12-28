@@ -231,6 +231,13 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
       flushReplies.current = () => {};
     };
   }, []);
+  const appearanceExpires = snapshot?.chat_appearance?.expires_at;
+  useEffect(() => {
+    if (!appearanceExpires) return;
+    const timer = setTimeout(() => setSnapshot(old => old?.chat_appearance?.expires_at === appearanceExpires
+      ? {...old, chat_appearance: null} : old), Math.max(0, appearanceExpires * 1000 - Date.now()));
+    return () => clearTimeout(timer);
+  }, [appearanceExpires]);
   const readContext = async () =>
     (await api<{ live_context?: LiveContext }>("/api/events?after=" + cursor.current)).live_context;
   return {

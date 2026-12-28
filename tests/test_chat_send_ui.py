@@ -209,6 +209,56 @@ class ChatSendUITests(unittest.TestCase):
             expect(phone.get_by_text('Fictional screen request', exact=False)).to_have_count(0)
             expect(phone.get_by_text('我主动分享的图片', exact=False)).to_have_count(0)
 
+    def test_character_decorates_live_chat_on_both_devices(self):
+        fixture, token, request = self.paired_chat(tools={'enabled': True, 'max_steps': 8})
+        chat = fixture.hub.chat
+        chat.cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 32000}}})
+        fixture._attach_chat(chat)
+        with chat_browser(fixture, token) as (browser, port, expect):
+            desktop = desktop_page(browser, request)
+            phone = browser.new_page(viewport={'width': 430, 'height': 932}, is_mobile=True, has_touch=True)
+            open_phone_chat(phone, port, token)
+            for page in (desktop, phone):
+                expect(page.locator('[data-character-tint]')).to_have_count(0)
+
+            def turn(call_id, args):
+                fixture.model.return_value = (_tool_message(
+                    (call_id, 'decorate_chat', args),
+                    (call_id + '-reply', 'bubble_up', {'text': 'Look at our chat!', 'done': True})), 100, 20, 0)
+                self.assertTrue(request('/api/send', {'text': call_id, 'request_id': call_id})['ok'])
+                fixture._run_one_chat_input(chat)
+                self.assertIn('decorate_chat', [s['function']['name'] for s in fixture.model.call_args.kwargs['tools']])
+
+            turn('color', {'background': '#d34855', 'bubble': '#a43fed', 'outline': '#bb6342', 'radius': 24, 'minutes': 5})
+            for page in (desktop, phone):
+                expect(page.locator('[data-character-tint]')).to_have_css('background-color', 'rgb(211, 72, 85)')
+                expect(page.locator('.veil-bubble-ai').first).to_have_css('border-top-left-radius', '24px')
+                expect(page.locator('.veil-bubble-ai').first).to_have_css('outline-color', 'rgb(187, 99, 66)')
+                expect(page.locator('[data-chat-draft]').first).to_be_visible()
+            original = request('/api/events?after=0&compact=1')['data']['chat_appearance']
+            turn('rejected', {'background': 'url(https://example.invalid/pixel)'})
+            self.assertEqual(request('/api/events?after=0&compact=1')['data']['chat_appearance'], original)
+            desktop.get_by_role('button', name='聊天设置').click()
+            user_css = '.veil-bubble-ai { border-radius: 18px !important; }'
+            desktop.get_by_role('textbox', name='聊天专属 CSS').fill(user_css)
+            expect(desktop.locator('.veil-bubble-ai').first).to_have_css('border-top-left-radius', '18px')
+            toggle = desktop.get_by_role('switch', name='临时聊天装饰')
+            toggle.click()
+            expect(desktop.locator('[data-character-tint]')).to_have_count(0)
+            expect(phone.locator('[data-character-tint]')).to_be_visible()
+            toggle.click()
+            expect(desktop.locator('[data-character-tint]')).to_be_visible()
+            turn('reset', {'reset': True})
+            expect(phone.locator('[data-character-tint]')).to_have_count(0)
+            self.assertIsNone(request('/api/events?after=0&compact=1')['data']['chat_appearance'])
+            expect(desktop.get_by_role('textbox', name='聊天专属 CSS')).to_have_value(user_css)
+            turn('short', {'background': '#994455', 'minutes': 1})
+            expect(phone.locator('[data-character-tint]')).to_be_visible()
+            from types import SimpleNamespace
+            with patch('veil.chat.chat_appearance.time', SimpleNamespace(time=lambda: chat.chat_appearance['expires_at'] + 1)):
+                expect(phone.locator('[data-character-tint]')).to_have_count(0)
+                self.assertIsNone(request('/api/events?after=0&compact=1')['data']['chat_appearance'])
+
     def test_live_answer_and_quote_follow_edit_and_deletion(self):
         fixture, token, request = self.paired_chat(tools={'enabled': True, 'max_steps': 4})
         chat = fixture.hub.chat
