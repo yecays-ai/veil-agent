@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 from tests.timeline_support import without_time
 from veil.brain.content_safety import safe_tool_activity_detail
 from veil.chat.chat_search import search_tool_history
-from veil.tools.tool_activity import recent_tool_facts_context, tool_activity_metadata
+from veil.tools.tool_activity import recent_tool_facts_context, tool_activity_facts
 from veil.chat.attachment_utils import CapturePayload, CaptureToolResult
 from veil.chat.stickers import StickerLibrary
 from veil.core.veil_agent import (
@@ -204,6 +204,22 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
             self.assertNotIn(original, snapshot.read_text(encoding='utf-8'))
 
 
+    def test_empty_mcp_arguments_match_the_effect_on_retry(self):
+        name = 'mcp__fixture__publish'
+        replies = [self.message([self.tool_call(name, raw, key)]) for key, raw in (('old', 'null'), ('new', '{}'))]
+        done = self.message(content='Done.')
+        model = Mock(side_effect=[(step, 50, 5, 0) for step in (replies[0], done, replies[1], done)])
+        chat = Chat(self.cfg, self.store, self.budget, model, output=lambda _: None)
+        schema = {'type': 'function', 'function': {'name': name, 'parameters': {'type': 'object'}}}
+        with (patch.object(chat.mcp_services, 'schemas', return_value=[schema]),
+              patch.object(chat.mcp_services, 'needs_checkpoint', return_value=True),
+              patch.object(chat.mcp_services, 'invoke', return_value=('posted', '成功', name)) as invoke):
+            chat.send('Publish once.')
+            chat.send('Review the receipt.', persist_user=False, retry_of_request_id=chat.turn.request_id)
+        invoke.assert_called_once()
+        self.assertEqual(invoke.call_args.args[1], {})
+        self.assertIn('already completed', model.call_args.args[0][-1]['content'])
+
     def test_confirmation_survives_result_clipping_and_reopening_chat(self):
         from veil.server.activity_view import tool_activity_snapshot
         from veil.server.chat_timeline import restore_chat_timeline
@@ -233,7 +249,7 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
     def test_mcp_history_keeps_link_location_without_link_credentials(self):
         tool = 'mcp__test__fetch'
         url = 'https://example.invalid/report?fixture=private#fragment'
-        meta = tool_activity_metadata(tool, {'url': url, 'query': f'open {url}'}, None, '成功')
+        _, meta = tool_activity_facts(tool, {'url': url, 'query': f'open {url}'}, None, '成功')
         self.assertEqual(meta['tool_target'],
                          'query=open https://example.invalid/report, url=https://example.invalid/report')
 
@@ -311,7 +327,7 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
 
     def test_tool_facts_projection_covers_confirmed_unconfirmed_failed_partial_and_autonomy(self):
         # Sanitized MCP metadata never preserves secrets/bodies.
-        meta = tool_activity_metadata(
+        _, meta = tool_activity_facts(
             'mcp__galatea_garden__create_reply',
             {'thread_id': 42, 'body': 'SECRET_LONG_BODY', 'token': 'fake-credential'},
             json.dumps({'id': 88, 'thread_id': 42, 'floor': 7}),

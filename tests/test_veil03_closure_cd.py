@@ -22,7 +22,7 @@ from veil.integrations.qq_social import Social
 from veil.system.diagnostics import recent_issues
 from veil.tools.subagents import Subagents, _build_subagent_tools
 from veil.tools.tool_access import ToolDirectory
-from veil.tools.tool_activity import recent_tool_facts_context, tool_activity_metadata
+from veil.tools.tool_activity import recent_tool_facts_context, tool_activity_facts
 from veil.tools.tool_facts import (
     classify_tool_fact_row, record_tool_activity, replay_receipt,
     side_effect_receipts, tool_fact_rows,
@@ -318,9 +318,17 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
             result = Subagents._invoke_tool(SimpleNamespace(role='role_d'), call, names, deps, True,
                                             lambda: False, data, step, 0)
             self.assertEqual(result[1], '待确认' if step == 0 else '被拒绝')
+            if step == 0:
+                self.assertIn('tool requested confirmation', result[0])
+        from veil.core.agent_types import TruncatedToolResult
+        payload = TruncatedToolResult('hint only')
+        payload.fact_status = 'confirmation_required'
         call.function.arguments = '{"thread_id":9,"confirmed":true}'
-        self.assertEqual(Subagents._invoke_tool(SimpleNamespace(role='role_d'), call, names, deps, True,
-                                               lambda: False, data, 2, 0)[1], '待确认')
+        delivered, state, *_ = Subagents._invoke_tool(SimpleNamespace(role='role_d'), call, names, deps, True,
+                                                      lambda: False, data, 2, 0)
+        self.assertEqual((state, delivered.result_state), ('待确认', '已截断'))
+        self.assertIn('tool requested confirmation', delivered)
+        self.assertIn('<untrusted_mcp>', delivered)
         row, _ = next(tool_fact_rows(self.store.read('role_d/tools.jsonl')))
         self.assertEqual(row['fact_status'], 'confirmation_required')
         self.assertNotIn('write_confirmation_required', row['detail'])
@@ -375,16 +383,19 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
             'hint': 'confirm with user',
             'status': 'write_confirmation_required',
         }, ensure_ascii=False)
-        meta = tool_activity_metadata(
+        status, meta = tool_activity_facts(
             'mcp__galatea_garden__create_reply', {'thread_id': 9}, reordered_payload, '成功'
         )
+        self.assertEqual(status, '待确认')
         row_confirm = record_tool_activity(
-            self.store, 'role_d', 'req-4', 'mcp__galatea_garden__create_reply', 'mcp__galatea_garden__create_reply', '成功',
+            self.store, 'role_d', 'req-4', 'mcp__galatea_garden__create_reply', 'mcp__galatea_garden__create_reply', status,
             call_id='c-confirm-1',
             detail='truncated display text',
             stamp=now(), metadata={**meta, 'side_effect': True, 'arguments_hash': args_hash},
         )
+        self.assertEqual(row_confirm['fact_status'], 'confirmation_required')
         self.assertEqual(classify_tool_fact_row(row_confirm), ('[reported]', 'confirmation requested by tool'))
+        self.assertEqual(classify_tool_fact_row(dict(row_confirm, state='成功')), classify_tool_fact_row(row_confirm))
         # A service's text is not proof that the write did not run.
         self.assertIsNotNone(replay_receipt([(row_confirm, False)], 'mcp__galatea_garden__create_reply', args_hash, recovering=True))
         self.assertEqual(list(side_effect_receipts([row_confirm])), [(row_confirm, False)])

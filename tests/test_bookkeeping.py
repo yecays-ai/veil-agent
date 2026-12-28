@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from tests import test_web as web
-from tests.chat_fixture import _call, _tool_message
+from tests.chat_fixture import _call, _model_script, _text_message, _tool_message
 from veil.chat.tool_dispatch import _execute_tool_call
 from veil.chat.tool_schemas import tool_schemas
 from veil.core.veil_agent import Budget, Chat
@@ -325,13 +325,17 @@ class BookkeepingTests(unittest.TestCase):
 
         incoming = dict(amount='1.25', note='oldincoming', client_id='oldincoming')
         self.assertEqual(f.call('/api/message/action', dict(action='create_transfer', card=incoming))[0], 200)
-        sent = self.tool('bubble_up', dict(transfer={'amount': 5.05, 'note': 'Window test'}))
-        self.assertEqual(sent.state, '成功', sent.result)
+        chat.cfg.models.save({"builtin_overrides": {"fake": {"max_input_tokens": 12000}}})
+        transfer = dict(transfer={'amount': 5.05, 'note': 'Window test'}, done=False)
+        chat.model, requests = _model_script(_tool_message(('pay', 'bubble_up', transfer)), _text_message(''))
+        chat.send('Send the transfer')
+        self.assertEqual(chat.turn.tool_summaries[-1]['state'], '成功')
+        sent = next(m['content'] for m in requests[-1][0] if m.get('tool_call_id') == 'pay')
         for i in range(chat.cfg.history_rounds + 1):
             f.store.append(chat.path, dict(role='user', content=f'Message {i}'))
         chat.history, chat.rounds = chat.recent()
         mid = f.call('/api/chat/search?kind=keepsakes')[1]['items'][0]['id']
-        self.assertIn('message_id=' + mid, sent.result)
+        self.assertIn('message_id=' + mid, sent)
         self.assertNotIn(mid, {r['message_id'] for r in chat.history_events})
         receive = dict(action='card_receive', message_id=mid)
         with patch.object(f.store, 'update_record', side_effect=OSError('interrupted')):

@@ -9,7 +9,7 @@ from veil.core.agent_types import UserError, now
 from veil.core.facts import UNCONFIRMED_STATES, tool_arguments_hash
 from veil.paths import atomic_write_bytes
 from veil.tools.recorded_tools import recorded_tool_name
-from veil.tools.tool_facts import action_replay_guard, requires_replay_guard, tool_fact_rows, verified_not_executed
+from veil.tools.tool_facts import action_replay_guard, replay_refusal, requires_replay_guard, tool_fact_rows, verified_not_executed
 
 
 MAX_EVIDENCE = 16
@@ -104,7 +104,7 @@ class InvestigationCheckpoint:
 
     def tool_replay_guard(self, *, autonomy, checkpoint_resuming, history_events,
                           regeneration_parent_message_id, retry_of_request_id, task_id=None,
-                          current_rows=(), before_switch=(), resumed_receipts=()):
+                          resumed_receipts=()):
         parent = None
         if not autonomy and regeneration_parent_message_id:
             parent = next((row for row in history_events
@@ -117,12 +117,12 @@ class InvestigationCheckpoint:
             self.store, self.character_id, self.long_tasks, autonomy=autonomy, task_id=task_id,
             prior_request_id=retry_of_request_id, parent_request_id=parent_request,
             parent_message_id=regeneration_parent_message_id if parent else None,
-            current_rows=current_rows, before_switch=before_switch, resumed_receipts=resumed_receipts)
+            resumed_receipts=resumed_receipts)
 
-        def continuation(name, arguments, side_effect, target=None, *, hashes=None):
+        def continuation(name, arguments, side_effect, target=None, *, hashes=None, current=(), switched_at=0):
             if not requires_replay_guard(name, arguments, side_effect):
                 return None
-            guarded = receipt_guard(name, arguments, target, hashes=hashes)
+            guarded = receipt_guard(name, arguments, target, hashes=hashes, current=current, switched_at=switched_at)
             if guarded or autonomy:
                 return guarded
             return self.resume_guard(name, arguments, recorded=recorded,
@@ -164,9 +164,7 @@ class InvestigationCheckpoint:
                 if all(verified_not_executed(self.store, self.character_id, task['request_id'], row, arguments)
                        for row in unknown):
                     return None
-            outcome = {'成功': 'was already completed', '部分完成': 'was partially completed', '已停止': 'was stopped',
-                       '被拒绝': 'was rejected', '结果未确认': 'has an unknown outcome', '待确认': 'requested confirmation'}
-            return f"This side effect {outcome[item['state']]}; do not replay it automatically."
+            return replay_refusal(item)
         return None
 
     def record(self, goal, request_id, name, arguments, state, summary, result, resuming=False,

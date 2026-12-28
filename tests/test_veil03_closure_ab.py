@@ -176,12 +176,12 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         request = TurnContext.__new__(TurnContext)
         request.heart_message = {'content': 'private'}
         request.thought_offer, request.heart_time = None, None
-        request.projected_heart = 'note'
+        request.turn = TurnState(projected_heart='note')
         request.time_ledger, request.time_ledger_base = {'content': ''}, ''
         messages = [request.heart_message]
         request._fit_private_context(messages, lambda: True)
         self.assertEqual(messages, [])
-        self.assertIsNone(request.projected_heart)
+        self.assertIsNone(request.turn.projected_heart)
 
     def test_hub_binds_only_channel_hooks_and_keeps_the_model(self):
         from veil.server.web_agent import serve_chat

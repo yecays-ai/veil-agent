@@ -34,25 +34,25 @@ def preview_args(args, reader):
     return {**args, 'file': base64.b64encode(image['data']).decode('ascii')}
 
 
-def local_mcp_tool(chat, function, autonomy):
+def local_mcp_tool(chat, arguments, autonomy):
     from veil.integrations.mcp_services import MCPConfigError
     services = chat.mcp_services
     if autonomy or not chat_tools.can_manage_mcp(chat):
-        return 'Only available in a user host task.', '被拒绝', function.name
+        return 'Only available in a user host task.', '被拒绝', 'mcp_local'
     try:
-        if not isinstance(args := decode_tool_arguments(function.arguments), dict):
+        if not isinstance(args := decode_tool_arguments(arguments), dict):
             raise MCPConfigError('Expected a JSON object.')
         folder = chat.files.workspace.resolve() / 'mcp-local'
         if not args:
             with services.lock:
-                return f'python={sys.executable}\nrevision={services.revision}\nscript folder={folder}', '成功', function.name
+                return f'python={sys.executable}\nrevision={services.revision}\nscript folder={folder}', '成功', 'mcp_local'
         result = change_local(services, args, chat.user_stop, folder=folder)
         chat.refresh_tool_inventory()
-        return result, '成功', function.name
+        return result, '成功', 'mcp_local'
     except ValueError as exc:
-        return str(exc), '被拒绝', function.name
+        return str(exc), '被拒绝', 'mcp_local'
     except OSError:
-        return 'Local MCP file operation failed.', '出错', function.name
+        return 'Local MCP file operation failed.', '出错', 'mcp_local'
 
 
 def invoke_mcp(chat, name, args, request_id, tool_call_id, autonomy):
@@ -115,10 +115,9 @@ def _approve_profile(chat, autonomy, op, section, preview, denied_text):
         return str(exc), '被拒绝'
 
 
-def execute_profile_tool(chat, call, *, autonomy, request_id, tool_call_id):
-    name = call.function.name
+def execute_profile_tool(chat, name, arguments, *, autonomy, request_id, tool_call_id):
     try:
-        args = chat_tools.tool_arguments(call.function.arguments)
+        args = chat_tools.tool_arguments(arguments)
     except ValueError:
         return 'arguments must be an object.', '被拒绝', name
     if name == 'profile_sheet':
@@ -222,16 +221,10 @@ def _invoke_subagent_tool(chat, args, autonomy):
                              task_control=host_access, start_fn=start_fn, should_stop=should_stop)
 
 
-def _dispatch_builtin(chat, name, call, request_id, tool_call_id, autonomy, offered, messages):
-    jargs = lambda: decode_tool_arguments(call.function.arguments)
+def _dispatch_builtin(chat, name, arguments, request_id, tool_call_id, autonomy, offered, messages):
+    jargs = lambda: decode_tool_arguments(arguments)
     if name == 'bubble_up':
-        before = len(chat.turn.sent_messages)
-        result, state, summary = chat_delivery.send_message(chat, call.function.arguments, request_id, tool_call_id)
-        if sent := chat.turn.sent_ids_since(before):
-            if state not in ('成功', '已存在', '已暂缓'):
-                return chat_delivery.partial_bubble_receipt(sent)
-            result += ' ' + (f'message_id={sent[0]}' if len(sent) == 1 else 'message_ids=' + ','.join(sent))
-        return result, state, summary
+        return chat_delivery.send_message(chat, arguments, request_id, tool_call_id)
     if name == 'unsend':
         if not isinstance(mid := (a.get('message_id') if isinstance(a := jargs(), dict) else None), str):
             return 'This recall request is not available.', '被拒绝', name
@@ -269,7 +262,7 @@ def _dispatch_builtin(chat, name, call, request_id, tool_call_id, autonomy, offe
         from veil.chat.chat_search import query_chat_history
         return (*query_chat_history(chat, jargs(), wrap_untrusted_tool_data, tool_call_id=tool_call_id), name)
     if chat.profile and name in ('profile_sheet', 'jot_about_lan', 'ongoing'):
-        return execute_profile_tool(chat, call, autonomy=autonomy, request_id=request_id, tool_call_id=tool_call_id)
+        return execute_profile_tool(chat, name, arguments, autonomy=autonomy, request_id=request_id, tool_call_id=tool_call_id)
     if name == 'check_phone':
         from veil.phone_activity import query_history
         return query_history(chat.store.root / chat.cfg.id, jargs())
@@ -282,21 +275,21 @@ def _dispatch_builtin(chat, name, call, request_id, tool_call_id, autonomy, offe
         from veil.life.wallet import invoke
         return invoke(chat, jargs(), f'{request_id}:{tool_call_id}' if request_id and tool_call_id else None)
     simple = {
-        'reply_later': lambda: chat_cadence.reply_later(chat, call.function.arguments),
+        'reply_later': lambda: chat_cadence.reply_later(chat, arguments),
         'stay_silent': lambda: chat_cadence.stay_silent(chat),
-        'card_action': lambda: chat_delivery.card_action(chat, call.function.arguments),
-        'nudge': lambda: execute_message_interact(chat, call.function.arguments),
-        'expand_capability': lambda: chat_tools.expand_capability(chat, call.function.arguments),
-        'mcp_status': lambda: chat.mcp_services.status_tool(call.function.arguments, can_request=not autonomy and any(
+        'card_action': lambda: chat_delivery.card_action(chat, arguments),
+        'nudge': lambda: execute_message_interact(chat, arguments),
+        'expand_capability': lambda: chat_tools.expand_capability(chat, arguments),
+        'mcp_status': lambda: chat.mcp_services.status_tool(arguments, can_request=not autonomy and any(
             s['function']['name'] == 'beg_lan' for s in offered)),
-        'mcp_local': lambda: local_mcp_tool(chat, call.function, autonomy),
+        'mcp_local': lambda: local_mcp_tool(chat, arguments, autonomy),
         'swap_brain': lambda: chat.model_router.invoke_tool(
             chat.cfg, chat.budget, chat.model, jargs(),
             role='glance' if (chat.bg and chat.bg.is_glance) else 'autonomy' if autonomy else 'peter',
             messages=messages, tools=offered, autonomy=chat.turn.autonomy, actual_model=chat.turn.actual_model,
             find_paused_task=chat.paused_tasks.find, hold=chat.turn.next_reservation),
         'patch_notes': lambda: (chat_tools.capability_history_record(chat) or 'No capability changes are recorded yet.', '成功', name),
-        'my_log': lambda: approval_requests.read_activity(chat, chat_tools.tool_arguments(call.function.arguments)),
+        'my_log': lambda: approval_requests.read_activity(chat, chat_tools.tool_arguments(arguments)),
         'life_record': lambda: chat.life_records.invoke(jargs()),
         'beg_lan': lambda: approval_requests.request(chat, jargs()),
         'thought': lambda: chat_delivery.manage_thought(chat, jargs()),
@@ -307,7 +300,7 @@ def _dispatch_builtin(chat, name, call, request_id, tool_call_id, autonomy, offe
 
 
 def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_UNSET_TOOL_SCHEMAS, *,
-                       messages=None, private_browser=None):
+                       messages=None, private_browser=None, arguments=None):
     from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
     name = call.function.name
     if offered is _UNSET_TOOL_SCHEMAS:
@@ -316,14 +309,18 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
         return _ToolExecution('The program rejected this call because the current step has no available tools.', '被拒绝', name)
     if not any(schema['function']['name'] == name for schema in offered):
         return _ToolExecution('That tool is not offered on this step. Use a listed tool or open an available group.', '被拒绝', name)
+    if not isinstance(arguments, dict):
+        arguments = call.function.arguments
     activity_detail = failure_detail = None
     if private_browser is None:
         private_browser = private_browser_tool(getattr(chat, 'mcp_services', None), name)
     try:
-        if (dispatched := _dispatch_builtin(chat, name, call, request_id, tool_call_id, autonomy, offered, messages)) is not None:
+        if (dispatched := _dispatch_builtin(chat, name, arguments, request_id, tool_call_id, autonomy, offered, messages)) is not None:
             result, state, summary = dispatched
         else:
-            args = {} if (raw_args := decode_tool_arguments(call.function.arguments)) is None else raw_args
+            args = decode_tool_arguments(arguments)
+            if args is None:
+                args = {}
             if not isinstance(args, dict):
                 raise ValueError('arguments must be an object')
             if name.startswith('mcp__'):

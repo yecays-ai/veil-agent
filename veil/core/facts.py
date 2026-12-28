@@ -234,7 +234,7 @@ def stable_hash(value):
 
 
 def decode_tool_arguments(arguments):
-    return json.loads(arguments or '{}')
+    return arguments if isinstance(arguments, dict) else json.loads(arguments or '{}')
 
 
 def tool_arguments_hash(arguments):

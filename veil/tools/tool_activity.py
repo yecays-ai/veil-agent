@@ -4,13 +4,14 @@ import re
 
 from veil import prompts
 from veil.brain.content_safety import safe_tool_activity_detail
-from veil.core.agent_types import timeline_time
+from veil.core.agent_types import character_name, timeline_time
 from veil.core.facts import mcp_result_object, requests_write_confirmation
 from veil.integrations.mcp_local import CHROME_BRIDGE_SERVICE
 from veil.life.life_state import local_time_label
 from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 from veil.tools.tool_facts import (
-    LOOP_DEDUP_TOOLS, RESULT_VISIBILITY, classify_tool_fact_row, strip_link_credentials, tool_fact_rows, tool_fact_status, unresolved_autonomous_actions,
+    LOOP_DEDUP_TOOLS, RESULT_VISIBILITY, classify_tool_fact_row, strip_link_credentials, tool_display_state,
+    tool_fact_rows, tool_fact_status, unresolved_autonomous_actions,
 )
 
 
@@ -128,18 +129,18 @@ def _mcp_tool_fact_metadata(args, payload, state):
     return metadata
 
 
-def tool_activity_metadata(canonical_name, args, result, state, *, private=False):
+def tool_activity_facts(canonical_name, args, result, state, *, private=False):
     if private:
-        return {}
+        return state, {}
     mcp = (canonical_name or '').startswith('mcp__')
     payload = mcp_result_object(result) if mcp and state == '成功' else result
     metadata = nowhere_activity_metadata(canonical_name, args, payload, state)
     if mcp:
         metadata.update(_mcp_tool_fact_metadata(args, payload, state))
         if state == '成功' and (getattr(result, 'fact_status', None) == 'confirmation_required' or requests_write_confirmation(payload)):
-            metadata['fact_status'] = 'confirmation_required'
+            state = '待确认'
     if state == '进行中':
-        return metadata
+        return state, metadata
     if canonical_name == 'read_notes' and isinstance(args, dict) and 'paths' in args:
         metadata['batch_read'] = True
     if state == '成功' and isinstance(args, dict):
@@ -162,7 +163,22 @@ def tool_activity_metadata(canonical_name, args, result, state, *, private=False
             elif canonical_name == 'trace_mem' and edited is True:
                 metadata.update(tool_target=f'memory_id={target_id}',
                                 result_id='memory body edited; previous version kept; no timeline stages merged')
-    return metadata
+    return state, metadata
+
+
+def display_call(cfg, row, *, history=False):
+    name, state = recorded_tool_name(row), tool_display_state(row)
+    delivery = row.get('result_state')
+    if state == '成功' and not delivery and name in ('bubble_up', 'stay_silent', 'reply_later', 'nudge'):
+        return None
+    summary = recorded_target(row, row.get('path'))
+    target = '：' + safe_tool_activity_detail(summary) if summary else ''
+    reason = ''
+    if not history and state != '成功' and not delivery and not row.get('batch_read') and row.get('detail'):
+        reason = '：' + ' '.join(row['detail'].split())[:400]
+    if delivery and delivery != state:
+        state = f'{state} · {delivery}'
+    return f'🔧 {character_name(cfg)} 用了 {name}{target}（{state}）{reason}'
 
 
 def visible_tool_timeline(rows, after):

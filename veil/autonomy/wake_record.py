@@ -18,7 +18,7 @@ def finish_turn(record, turn, answer, cfg, activity, *, interrupted, budget_exha
         record.update(note=note, reason='', decision=note[:300] or quiet)
         if interrupted or (turn and turn.autonomy_interrupted):
             record.update(result='被打断', result_reason='在当前工具步骤后让位给聊天、暂停或服务退出。')
-        elif turn and turn.autonomy_budget_limited:
+        elif turn and turn.autonomy_budget_reason is not None:
             budget_exhausted = True
             record.update(result='搁置', result_reason=turn.autonomy_budget_reason or '后台预算池或程序总预算已到上限。')
         elif turn and turn.autonomy_cost_limited and not turn.autonomy_step_limited:

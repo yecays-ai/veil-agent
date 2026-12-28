@@ -591,7 +591,7 @@ class ConversationConsistencyTests(ChatTestCase):
 
         chat, hub, _ = self.make_chat(model)
         chat.send('original query', message_id='original')
-        chat.send(**chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id))
+        chat.send(**chat_delivery.prepare_regeneration(chat, chat_delivery.latest_reply_message_id(chat)))
         reopened, _, _ = self.make_chat(model)
         self.assertEqual(chat_delivery.latest_read_message_id(reopened), 'extra')
         reopened.send(**chat_delivery.prepare_regeneration(reopened, reopened.history_events[-1]['message_id']))
@@ -614,7 +614,7 @@ class ConversationConsistencyTests(ChatTestCase):
 
         chat, hub, _ = self.make_chat(model)
         chat.send('question', message_id='source')
-        chat.send(**chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id))
+        chat.send(**chat_delivery.prepare_regeneration(chat, chat_delivery.latest_reply_message_id(chat)))
         reply, prompts = _model_script(_text_message('revised'))
         reopened, _, shown = self.make_chat(reply)
         with patch.object(reply_cadence, 'datetime', wraps=datetime) as clock:
@@ -639,10 +639,26 @@ class ConversationConsistencyTests(ChatTestCase):
         original = self.store.read(chat.path)
         with patch.object(ToolTurn, '_reserve_next_step', side_effect=BudgetExceeded('test limit')):
             with self.assertRaisesRegex(RequestFailed, '剩余预算不足'):
-                chat.send(**chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id))
+                chat.send(**chat_delivery.prepare_regeneration(chat, chat_delivery.latest_reply_message_id(chat)))
         self.assertEqual(self.store.read(chat.path), original)
         reopened, _, _ = self.make_chat(model)
         self.assertEqual(reopened.history_events[-1]['content'], 'original')
+
+    def test_a_completed_bubble_cannot_cut_the_next_call_short(self):
+        model, requests = _model_script(_tool_message(
+            ('first', 'bubble_up', {'text': 'one', 'done': True}),
+            ('next', 'bubble_up', {'text': 'two\nthree', 'done': True}),
+        ))
+        chat, _, _ = self.make_chat(model)
+        self.assertEqual(chat.send('send all', message_id='all'), 'three')
+        self.assertEqual(len(requests), 1)
+        replies = [r for r in self.store.read(chat.path) if r['role'] == 'assistant']
+        self.assertEqual([r['content'] for r in replies], ['one', 'two', 'three'])
+        receipt = self.store.read('test/tools.jsonl')[-1]
+        self.assertEqual(receipt['state'], '成功')
+        self.assertNotIn(replies[0]['message_id'], receipt['detail'])
+        for row in replies[1:]:
+            self.assertIn(row['message_id'], receipt['detail'])
 
     def test_stop_between_bubbles_keeps_the_first_delivery_as_partial(self):
         model, requests = _model_script(_tool_message(('send', 'bubble_up', {'text': 'one\ntwo', 'done': True})))
@@ -657,6 +673,38 @@ class ConversationConsistencyTests(ChatTestCase):
         self.assertEqual((receipt['state'], receipt['fact_status']), ('部分完成', 'partial'))
         self.assertIn(reopened.history_events[-1]['message_id'], receipt['detail'])
         self.assertNotIn('no message was sent', receipt['detail'])
+
+    def test_bubble_saved_before_output_failure_keeps_its_id(self):
+        model, sent = _model_script(_tool_message(('send', 'bubble_up', {'text': 'first\nsecond'})), _text_message(''))
+        chat, _, _ = self.make_chat(model)
+
+        def fail_after_save(line):
+            if str(line) == 'Test: first':
+                raise RuntimeError('fixture output unavailable')
+
+        chat.output = fail_after_save
+        chat.send('two bubbles', message_id='pair')
+        replies = [r for r in self.store.read(chat.path) if r['role'] == 'assistant']
+        self.assertEqual([r['content'] for r in replies], ['first'])
+        row = self.store.read('test/tools.jsonl')[-1]
+        self.assertEqual(row['state'], '部分完成')
+        self.assertIn(replies[0]['message_id'], row['detail'])
+        self.assertIn(replies[0]['message_id'], next(m['content'] for m in sent[-1][0] if m['role'] == 'tool'))
+        self.assertTrue(self.store.read('test/tool-errors.jsonl'))
+
+    def test_tool_after_an_answered_regeneration_belongs_to_the_supplement(self):
+        model, _ = _model_script(
+            _text_message('original reply'),
+            _tool_message(('answer', 'bubble_up', {'text': 'replacement', 'done': False})),
+            _tool_message(('next', 'bubble_up', {'text': 'fresh reply', 'done': True})),
+        )
+        chat, hub, _ = self.make_chat(model)
+        chat.send('original question', message_id='original')
+        chat.output = lambda line: hub.submit('extra question', 'extra') if str(line) == 'Test: replacement' else None
+        chat.send(**chat_delivery.prepare_regeneration(chat, chat_delivery.latest_reply_message_id(chat)))
+        receipts = self.store.read('test/tools.jsonl')
+        self.assertEqual([r.get('regeneration_parent_message_id') for r in receipts], ['original', 'original', None, None])
+        self.assertEqual(self.store.read(chat.path)[-1]['input_message_ids'], ['extra'])
 
     def test_partial_save_after_tool_bubble_stops_without_resending(self):
         from veil.core.agent_types import UserError
@@ -698,7 +746,7 @@ class ConversationConsistencyTests(ChatTestCase):
         hub.busy = True
         voice.synthesize.side_effect = lambda _: hub.stop_turn() and {'id': 'synthesized'}
         with self.assertRaises(RequestFailed):
-            chat.send(**chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id))
+            chat.send(**chat_delivery.prepare_regeneration(chat, chat_delivery.latest_reply_message_id(chat)))
         voice.discard.assert_called_once_with({'id': 'synthesized'})
         self.assertEqual(self.store.read(chat.path), before)
 
@@ -711,7 +759,7 @@ class ConversationConsistencyTests(ChatTestCase):
         chat, _, _ = self.make_chat(model)
         chat.send('hello', message_id='hello')
         with self.assertRaisesRegex(RequestFailed, '部分新回复'):
-            chat.send(**chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id))
+            chat.send(**chat_delivery.prepare_regeneration(chat, chat_delivery.latest_reply_message_id(chat)))
         self.assertEqual([r['content'] for r in self.store.read(chat.path) if r['role'] == 'assistant'], ['replacement'])
 
     def test_repeated_regeneration_checks_all_versions_even_after_restart(self):
@@ -776,7 +824,7 @@ class ConversationConsistencyTests(ChatTestCase):
         chat.send('Fictional historical photo', message_id='older-photo',
                   media={'id': 'fixture', 'filename': 'fixture.png', 'mime': 'image/png'})
         self.store.append('test/message-processing.jsonl',
-                          {'viewed_message_ids': [chat.turn.reply_message_id], 'time': now()})
+                          {'viewed_message_ids': [chat_delivery.latest_reply_message_id(chat)], 'time': now()})
         events = [
             {'content': 'compare this', 'message_id': 'one',
              'media': {'id': 'second-photo', 'filename': 'fixture.png', 'mime': 'image/png'}},
@@ -787,7 +835,7 @@ class ConversationConsistencyTests(ChatTestCase):
         original_parts = prompts[-1][-1]['content']
         user_count = sum(m['role'] == 'user' for m in prompts[-1])
         for _ in range(2):
-            request = chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id)
+            request = chat_delivery.prepare_regeneration(chat, chat_delivery.latest_reply_message_id(chat))
             inputs = iter([ChatAction('regenerate', request), '/quit'])
             run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
             sent = prompts[-1]
@@ -823,7 +871,7 @@ class ConversationConsistencyTests(ChatTestCase):
                     self.store.append('test/tools.jsonl', {
                         'request_id': request_id, 'call_id': 'uncertain',
                         'tool': 'jot_about_lan', 'state': state, 'detail': 'interrupted during execution'})
-                request = chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id)
+                request = chat_delivery.prepare_regeneration(chat, chat_delivery.latest_reply_message_id(chat))
                 inputs = iter([ChatAction('regenerate', request), '/quit'])
                 with patch.object(chat_dispatch, '_execute_tool_call', execute):
                     run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)

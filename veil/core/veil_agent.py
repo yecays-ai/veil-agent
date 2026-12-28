@@ -503,7 +503,7 @@ class Chat:
             self.opening_refresh_needed = False
         if self.memory and replaced_replies:
             self.memory.release_recall([ref for r in replaced_replies for ref in r.get('memory_refs') or [] if isinstance(ref, str)])
-        context = start_request(self, visible_text, opening_turn=opening_turn, autonomy=autonomy, memory_query=memory_query)
+        context = start_request(self, visible_text, opening_turn=opening_turn, memory_query=memory_query)
         received, stamp = chat_delivery.incoming_times(self, message_id, user_events)
         previous_groups = self.expanded_groups, self._saved_chat_expanded_groups
         try:
@@ -519,9 +519,6 @@ class Chat:
                 user_events=user_events, transient_images=transient_images, event_time=event_time,
                 capability_snapshot=capabilities,
             )
-            self.turn.heart_enabled = context.heart_enabled
-            self.turn.projected_heart = context.projected_heart
-            self.turn.thought_sources = context.thought_sources
             request_id = self.model_router.reserve_for_turn(
                 self, context.role, context.messages, context.tool_schema, tool_turn=context.tool_schema is not None)
         except BaseException:
@@ -535,8 +532,7 @@ class Chat:
             kind = request_kind(self, autonomy)
             self._log_context(kind, request_id, context)
             self.last_self = facts
-            turn = ToolTurn(self, context, request_id, checkpoint_goal=visible_text,
-                            retry_of_request_id=retry_of_request_id, kind=kind)
+            turn = ToolTurn(self, context, retry_of_request_id=retry_of_request_id, kind=kind)
             reply = turn.run()
             if self.tool_mode:
                 self._capture_work_checkpoint()

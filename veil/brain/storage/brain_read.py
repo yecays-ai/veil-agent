@@ -582,8 +582,7 @@ def version_columns(conn):
     return ('version_id' if 'version_id' in cols else 'seq', 'content' if 'content' in cols else 'old_content')
 
 
-def query_recent_activity(conn, *, journal_limit=12, event_limit=6):
-    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+def query_recent_activity(conn, tables, *, journal_limit=12, event_limit=6):
     journal = [dict(r) for r in conn.execute('SELECT time, operation, memory_id, detail_json, status FROM write_journal ORDER BY seq DESC LIMIT ?', (int(journal_limit),))] if 'write_journal' in tables else []
     ids = tuple(dict.fromkeys(jr['memory_id'] for jr in journal if jr['memory_id']))
     mem_bodies = ({r['id']: dict(r) for r in conn.execute('SELECT id, title, body, why_remembered FROM memories WHERE id IN (SELECT value FROM json_each(?))', (json.dumps(ids),))}

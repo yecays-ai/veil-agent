@@ -1,6 +1,6 @@
 """Publish messages and cards, track per-turn delivery state, and own the message-processing ledger."""
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import re
 import signal
@@ -13,7 +13,7 @@ from veil.chat import interactions as chat_interactions, stickers as sticker_mod
 from veil.chat.message_media import compact_media
 from veil.core.agent_types import (
     BudgetExceeded, ChatOutput, EmptyReplyError, RequestFailed, SavedBubble, UserError,
-    external_chat_source, identity_fields, identity_text, now, semantic_role, user_name,
+    _ToolExecution, external_chat_source, identity_fields, identity_text, now, semantic_role, user_name,
 )
 from veil.core.facts import decode_tool_arguments
 from veil.life import wallet
@@ -127,7 +127,6 @@ class TurnState:
     silent_chosen: bool = False
     sent_messages: list = field(default_factory=list)
     reply_bubbles: list = field(default_factory=list)
-    reply_message_id: Any = None
     interaction_reply_ids: set = field(default_factory=set)
     heart_enabled: bool = False
     heart_repeated: bool = False
@@ -149,8 +148,7 @@ class TurnState:
     autonomy_interrupted: bool = False
     autonomy_step_limited: bool = False
     autonomy_cost_limited: bool = False
-    autonomy_budget_limited: bool = False
-    autonomy_budget_reason: str = ''
+    autonomy_budget_reason: str | None = None
     execution_task_id: str = ''
     sent_before_input: int = 0
 
@@ -204,8 +202,16 @@ class TurnState:
         self.tool_stop_reason = str(reason or '')
         return True
 
-    def sent_ids_since(self, offset):
-        return [row['message_id'] for row in self.sent_messages[offset:]]
+    def bubble_outcome(self, offset, execution=None):
+        queued = tuple(self.queued_message_ids)
+        self.queued_message_ids.clear()
+        sent = [row['message_id'] for row in self.sent_messages[offset:]]
+        if sent and (execution is None or execution.state not in ('成功', '已存在', '已暂缓')):
+            return _ToolExecution('Sent before interruption: ' + ','.join(sent), '部分完成', 'bubble_up', queued_ids=queued)
+        if sent:
+            ids = f'message_id={sent[0]}' if len(sent) == 1 else 'message_ids=' + ','.join(sent)
+            execution = replace(execution, result=f'{execution.result} {ids}')
+        return replace(execution, queued_ids=queued) if queued and execution else execution
 
     @property
     def bubbles_since_input(self):
@@ -621,7 +627,8 @@ def commit_input(chat, context, request_id, received, stamp, persist_user, on_in
             _save_incoming_chat_rows(chat, context.rows, request_id, received, chat.history_events, stamp)
             record_processing(chat, turn.processing_batch, 'pending', message_ids=ids, request_id=request_id)
             turn.persisted = True
-    turn.request_id = context.bind_recall_request(request_id)
+    turn.request_id = request_id
+    context.bind_recall_request()
     if turn.persisted:
         if callable(on_input_committed):
             on_input_committed(True)
@@ -699,8 +706,7 @@ def _publish_send_reply(chat, reply, request_id, autonomy, opening_turn):
         if not reply.strip() and not turn.delivery_rejected and not (autonomy and turn.has_private_update) and not (
                 autonomy and chat.tool_mode and (turn.tool_summaries or turn.tool_stop_reason or turn.autonomy_step_limited)):
             if (autonomy or not chat.tool_mode or turn.force_reply
-                    or not (turn.sent_since_input or turn.allows_empty_reply or turn.tool_stop_reason
-                            or (turn.reply_displayed and turn.reply_message_id))):
+                    or not (turn.sent_since_input or turn.allows_empty_reply or turn.tool_stop_reason)):
                 raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
             turn.reply_displayed, reply = True, ''
         if autonomy and reply.strip():
@@ -722,7 +728,6 @@ def _publish_send_reply(chat, reply, request_id, autonomy, opening_turn):
                     _refresh_history(chat)
                     finish_processing(chat, failure=reason)
                     raise RequestFailed(reason) from exc
-                turn.reply_message_id = event['message_id']
                 turn.reply_bubbles.append(event)
         if turn.has_private_update and not turn.autonomy_interrupted and not chat.user_stop.is_set():
             _commit_private_note(chat, request_id, autonomy, message_ids)
@@ -920,10 +925,6 @@ def _bubble_messages(args, stickers, captures, allowed, tools):
     return messages, capture
 
 
-def partial_bubble_receipt(sent):
-    return 'Sent before interruption: ' + ','.join(sent), '部分完成', 'bubble_up'
-
-
 def send_message(chat, arguments, request_id, tool_call_id=None):
     try:
         args = arguments.copy() if isinstance(arguments, dict) else json.loads(arguments)
@@ -965,7 +966,7 @@ def send_message(chat, arguments, request_id, tool_call_id=None):
                 call_id = f'{tool_call_id}{suffix}' if tool_call_id and suffix else tool_call_id
                 outcome = _deliver_message(chat, piece, request_id, call_id, capture if last else None, include_heart=last)
                 saved |= outcome[1] in ('成功', '已暂缓')
-                if outcome[1] not in ('成功', '已存在', '已暂缓') or turn.turn_done:
+                if outcome[1] not in ('成功', '已存在', '已暂缓'):
                     break
             return outcome
         finally:
@@ -1025,7 +1026,6 @@ def _bubble_receipt(turn, event, cfg, *, done, fallback):
     if event.get('delivery_rejected'):
         if done:
             turn.message_turn_done = turn.reply_displayed = True
-            turn.reply_message_id = event['message_id']
         return 'Message recorded but rejected: the recipient has blocked you.', '被拒绝', 'bubble_up'
     if fallback:
         return fallback

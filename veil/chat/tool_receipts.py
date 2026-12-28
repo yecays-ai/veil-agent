@@ -3,7 +3,7 @@ import time
 from dataclasses import replace
 
 from veil.chat import delivery, tool_dispatch
-from veil.core.agent_types import _ToolExecution, now
+from veil.core.agent_types import ChatOutput, _ToolExecution, now
 from veil.core.facts import autonomy_tool_refs, decode_tool_arguments, stable_hash
 from veil.tools.host_turn import current_execution_task
 from veil.tools.job_control import is_live_job_poll
@@ -15,8 +15,9 @@ from veil.tools.tool_access import (
 from veil.tools.tool_activity import (
     PRIVATE_BROWSER_RESULT,
     PRIVATE_PRINT_TOOLS,
+    display_call,
     private_browser_tool,
-    tool_activity_metadata,
+    tool_activity_facts,
     visible_tool_timeline,
 )
 from veil.tools.tool_facts import (
@@ -34,61 +35,61 @@ LOOP_MESSAGE_TOOLS = frozenset({'bubble_up', 'stay_silent', 'reply_later'})
 
 
 class TurnJournal:
-    def __init__(self, chat, request_id, goal, retry_of_request_id, run_id):
-        self.request_id, self.goal, self.run_id = request_id, goal, run_id
+    def __init__(self, chat, goal, retry_of_request_id):
         self.turn, self.cfg, self.store = chat.turn, chat.cfg, chat.store
+        self.goal = goal
+        self.run_id = chat.bg.run_id if self.turn.autonomy and chat.bg else None
         self.monitor, self.publish = chat.runtime_monitor, chat.publish_timeline
         self.output = delivery.turn_output(chat)
         self.receipt_output = chat.message_receipt_output or self.output
         self.trace_started = time.monotonic()
         self.results = {}
         self.checkpoint = chat.investigation
-        self.autonomy = self.turn.autonomy
         self.retry_of_request_id = retry_of_request_id
         self.interrupted = False
         self.seen = set()
-        self.regeneration_parent = None if self.autonomy else self.turn.regeneration_parent_message_id
-        task = chat.long_tasks.read() if self.autonomy else None
+        task = chat.long_tasks.read() if self.turn.autonomy else None
         self.replay_task_id = task['task_id'] if task and task.get('status') == 'active' else None
         self.turn.execution_task_id = (
-            current_execution_task() or self.replay_task_id or self.retry_of_request_id or self.request_id
+            current_execution_task() or self.replay_task_id or self.retry_of_request_id or self.turn.request_id
         )
-        self.replay_rows, self.before_switch = [], []
+        self.switched_at = 0
         self.resuming = (
-            not self.autonomy and bool(self.retry_of_request_id)
+            not self.turn.autonomy and bool(self.retry_of_request_id)
             and self.checkpoint.resumes(self.retry_of_request_id)
         )
-        parent = self.regeneration_parent
+        parent = None if self.turn.autonomy else self.turn.regeneration_parent_message_id
         if self.retry_of_request_id and self.turn.input_message_ids:
             parent = self.turn.input_message_ids[0]
         resumed = []
-        if self.autonomy and self.retry_of_request_id and self.run_id:
+        if self.turn.autonomy and self.retry_of_request_id and self.run_id:
             rows = self.store.read_incremental(f'{self.cfg.id}/tools.jsonl')
             resumed = list(tool_fact_rows(r for r in rows if isinstance(r, dict) and r.get('autonomy_run_id') == self.run_id))
         self.replay_guard = self.checkpoint.tool_replay_guard(
-            autonomy=self.autonomy, checkpoint_resuming=self.resuming, history_events=chat.history_events,
+            autonomy=self.turn.autonomy, checkpoint_resuming=self.resuming, history_events=chat.history_events,
             regeneration_parent_message_id=parent, retry_of_request_id=self.retry_of_request_id,
-            task_id=self.replay_task_id, current_rows=self.replay_rows, before_switch=self.before_switch,
-            resumed_receipts=resumed,
+            task_id=self.replay_task_id, resumed_receipts=resumed,
         )
         self.resumed_steps = len(resumed)
 
     def route_changed(self):
-        self.before_switch[:] = tool_fact_rows(self.replay_rows)
+        self.switched_at = len(self.results)
 
     def interrupt(self, reason):
-        if not self.autonomy and not self.interrupted:
-            self.checkpoint.interrupt(reason, self.request_id, self.resuming)
+        if not self.turn.autonomy and not self.interrupted:
+            self.checkpoint.interrupt(reason, self.turn.request_id, self.resuming)
             self.interrupted = True
 
     def complete(self):
-        if not self.autonomy and not self.interrupted:
-            self.checkpoint.complete(self.request_id, self.resuming)
+        if not self.turn.autonomy and not self.interrupted:
+            self.checkpoint.complete(self.turn.request_id, self.resuming)
 
     def record_truncation(self, message):
-        if not (receipt := self.results.pop(id(message), None)):
+        if not (receipt := self.results.get(id(message))):
             return
         summary, row = receipt
+        if summary.get('result_state'):
+            return
         summary['result_state'] = '已截断'
         keys = ('request_id', 'call_id', 'tool', 'path', 'state', 'time', 'fact_status',
                 'autonomy_run_id', 'chat_message_ids', 'chat_elapsed')
@@ -96,9 +97,9 @@ class TurnJournal:
         append_tool_receipt(self.store, self.cfg.id, dict(update, result_state='已截断'))
 
     def trace(self, text, kind):
-        from veil.tools.tools_agent import TraceLine
-        output = self.receipt_output if self.turn.steered_message_ids else self.output
-        output(TraceLine(text, kind, self.request_id, round(time.monotonic() - self.trace_started, 1)))
+        if text:
+            output = self.receipt_output if self.turn.steered_message_ids else self.output
+            output(ChatOutput(text, trace=kind, request_id=self.turn.request_id, elapsed=round(time.monotonic() - self.trace_started, 1)))
 
     def log(self, tool, path, state, call_id=None, detail=None, **metadata):
         metadata['execution_task_id'] = self.turn.execution_task_id
@@ -106,19 +107,18 @@ class TurnJournal:
             metadata['chat_message_ids'] = list(self.turn.steered_message_ids)
             metadata['chat_elapsed'] = round(time.monotonic() - self.trace_started, 1)
         row = record_tool_activity(
-            self.store, self.cfg.id, self.request_id, tool, path if isinstance(path, str) else tool, state,
-            retry_of_request_id=None if self.autonomy else self.retry_of_request_id,
-            regeneration_parent=self.regeneration_parent, autonomy_run_id=self.run_id, autonomous=self.autonomy,
+            self.store, self.cfg.id, self.turn.request_id, tool, path if isinstance(path, str) else tool, state,
+            retry_of_request_id=None if self.turn.autonomy else self.retry_of_request_id,
+            regeneration_parent=None if self.turn.autonomy else self.turn.regeneration_parent_message_id,
+            autonomy_run_id=self.run_id, autonomous=self.turn.autonomy,
             call_id=call_id, detail=detail, stamp=now(), metadata=metadata, result_limit=(self.cfg.tools or {}).get('max_result_bytes', 8192))
-        # A fallback also needs receipts for calls outside the long-task write set.
-        self.replay_rows.append(row)
         if tool == 'mcp__printer__print_note' and callable(self.publish):
             for receipt in visible_tool_timeline([row], ''):
                 self.publish(receipt)
         if self.monitor and state != '进行中':
             receipt = (
-                f'{"receipt" if self.autonomy else "foreground"}:{self.request_id}:{call_id}'
-                if call_id and not self.replay_task_id and (self.autonomy or row.get('foreground_unknown')) else None
+                f'{"receipt" if self.turn.autonomy else "foreground"}:{self.turn.request_id}:{call_id}'
+                if call_id and not self.replay_task_id and (self.turn.autonomy or row.get('foreground_unknown')) else None
             )
             self.monitor.observe_tool(tool, state, receipt=receipt, **metadata)
         return row
@@ -127,26 +127,34 @@ class TurnJournal:
 class ToolAttempt:
     """One provider call keeps the same identity and effect classification through its final receipt."""
 
-    def __init__(self, journal, chat, step, call, offered_name):
-        self.journal, self.call, self.offered_name = journal, call, offered_name
+    def __init__(self, journal, step, call, offered):
+        self.journal, self.call = journal, call
         self.tag = f'{step}:{call.id}'
-        self.id = f'{journal.request_id}:{self.tag}'
-        self.sent_before = len(journal.turn.sent_messages)
-        self.name = name = call.function.name
+        self.id = f'{journal.turn.request_id}:{self.tag}'
+        self.name = call.function.name
+        self.offered_name = self.name if self.name in offered else None
+        try:
+            parsed = decode_tool_arguments(call.function.arguments)
+            self.args = {} if parsed is None else parsed
+        except (ValueError, TypeError):
+            self.args = None
+
+    def prepare(self, chat):
+        # Permissions can change between calls in the same batch.
+        name = self.name
         self.private_browser = private_browser_tool(chat.mcp_services, name)
         self.mcp_detail = PRIVATE_BROWSER_RESULT if self.private_browser else None
         if name in PRIVATE_PRINT_TOOLS:
             self.mcp_detail = 'Private printer tool.'
-        self.args, self.summary = {}, name
-        try:
-            self.args = decode_tool_arguments(call.function.arguments) or {}
-            preview = getattr(chat.tools, 'preview_summary', None)
-            if preview and offered_name not in (None, 'bubble_up', 'check_phone') and not self.private_browser:
-                summary = preview(offered_name, self.args)
+        self.summary = name
+        preview = getattr(chat.tools, 'preview_summary', None)
+        if preview and self.offered_name not in (None, 'bubble_up', 'check_phone') and not self.private_browser:
+            try:
+                summary = preview(name, self.args)
                 if isinstance(summary, str):
                     self.summary = summary
-        except (ValueError, TypeError, AttributeError):
-            pass
+            except (ValueError, TypeError, AttributeError):
+                pass
         if name.startswith('mcp__'):
             self.effect = chat.mcp_services.needs_checkpoint(name, self.args)
             self.github_read = self.effect is False and chat.mcp_services.managed_provider(name) == 'github'
@@ -162,22 +170,21 @@ class ToolAttempt:
 
     def _checkpoint(self, state, summary, evidence, *, refused=False):
         journal = self.journal
-        if journal.autonomy or self.name == 'check_phone':
+        if journal.turn.autonomy or self.name == 'check_phone':
             return
         # Browser actions keep a masked checkpoint to prevent a second click on retry.
         if not refused and self.private and not self.private_browser:
             return
         args = {} if refused and not isinstance(self.args, dict) else self.args
         journal.checkpoint.record(
-            journal.goal, journal.request_id, self.name, args, state, summary, evidence,
+            journal.goal, journal.turn.request_id, self.name, args, state, summary, evidence,
             journal.resuming, self.effect if refused else self.replay_effect, call_id=self.id,
         )
 
     def refuse(self, reason):
-        from veil.tools.tools_agent import display_call
-        self.journal.trace(display_call(self.journal.cfg, self.name, self.summary, '被拒绝', reason), 'tool')
-        self.journal.log(self.name, self.summary, '被拒绝', call_id=self.id, detail=reason)
+        row = self.journal.log(self.name, self.summary, '被拒绝', call_id=self.id, detail=reason)
         self._checkpoint('被拒绝', self.summary, reason, refused=True)
+        self.journal.trace(display_call(self.journal.cfg, row), 'tool')
 
     def execute(self, chat, offered, messages, refusal):
         name, args, journal = self.name, self.args, self.journal
@@ -185,43 +192,49 @@ class ToolAttempt:
         self.hashes = receipt_hashes(name, args, workspace=getattr(chat.files, 'workspace', None))
         if name == 'bubble_up' and isinstance(args, dict):
             self.hashes['effect_hash'] = stable_hash(delivery.bubble_effect(args, journal.cfg.tools))
-        blocked = refusal or journal.replay_guard(name, args, self.replay_effect, target, hashes=self.hashes)
+        blocked = refusal
+        if not blocked and self.replay_effect:
+            current = [(row, False) for _, row in journal.results.values()]
+            blocked = journal.replay_guard(name, args, True, target, hashes=self.hashes,
+                                           current=current, switched_at=journal.switched_at)
         if blocked:
+            self.started = {}
             result = blocked if isinstance(blocked, _ToolExecution) else _ToolExecution(blocked, '被拒绝', self.summary)
         else:
             result = self._dispatch(chat, offered, messages, target)
         if self.side_effect and result.state == '出错' and (
-            result.outcome_unknown or journal.autonomy and name not in WINDOWS_WRITES | {'hold', 'trace_mem', 'generate_image'}
+            result.outcome_unknown or journal.turn.autonomy and name not in WINDOWS_WRITES | {'hold', 'trace_mem', 'generate_image'}
         ):
             result = replace(result, state='结果未确认')
         if self.private_browser:
             self.mcp_detail = result.activity_detail or self.mcp_detail
             result = replace(result, summary=name)
-        self.metadata = tool_activity_metadata(name, args, result.result, result.state, private=self.private)
-        if self.metadata.get('fact_status') == 'confirmation_required':
-            result = replace(result, state='待确认')
+        state, self.metadata = tool_activity_facts(name, args, result.result, result.state, private=self.private)
+        if state != result.state:
+            result = replace(result, state=state)
         if not blocked or refusal:
             self._checkpoint(result.state, result.summary, self.mcp_detail or result.result)
         return result
 
     def _dispatch(self, chat, offered, messages, target):
         journal = self.journal
-        journal.log(
+        _, metadata = tool_activity_facts(self.offered_name, self.args, None, '进行中', private=self.private)
+        self.started = journal.log(
             self.name, self.summary, '进行中', call_id=self.id, **self.hashes,
             side_effect=self.side_effect, task_id=journal.replay_task_id,
-            **autonomous_receipt_metadata(self.name, target, journal.autonomy),
-            **tool_activity_metadata(self.offered_name, self.args, None, '进行中', private=self.private),
+            **autonomous_receipt_metadata(self.name, target, journal.turn.autonomy), **metadata,
         )
         self._checkpoint('结果未知', self.summary, 'Tool execution started; its outcome was not recorded.')
+        before = len(journal.turn.sent_messages)
         try:
-            return tool_dispatch._execute_tool_call(
-                chat, self.call, journal.request_id, self.tag, journal.autonomy, offered, messages=messages,
-                private_browser=self.private_browser,
+            execution = tool_dispatch._execute_tool_call(
+                chat, self.call, journal.turn.request_id, self.tag, journal.turn.autonomy, offered, messages=messages,
+                private_browser=self.private_browser, arguments=self.args,
             )
         except BaseException as exc:
             state = '结果未知' if self.side_effect else '出错'
-            if self.offered_name == 'bubble_up' and (sent := journal.turn.sent_ids_since(self.sent_before)):
-                note, state, _ = delivery.partial_bubble_receipt(sent)
+            if self.offered_name == 'bubble_up' and (partial := journal.turn.bubble_outcome(before)):
+                note, state = partial.result, partial.state
             elif self.mcp_detail:
                 note = self.mcp_detail
             else:
@@ -230,28 +243,27 @@ class ToolAttempt:
                         **self.hashes, side_effect=self.side_effect)
             self._checkpoint(state, self.summary, note)
             raise
+        return journal.turn.bubble_outcome(before, execution) if self.offered_name == 'bubble_up' else execution
 
-    def _activity_details(self, execution, display, result_state):
+    def _activity_detail(self, execution, result_state):
         from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
-        if execution.state == '待确认':
-            return '工具要求确认，尚无执行成功的回执。', None
         if self.omit_detail:
-            return None, None
+            return None
         if self.mcp_detail:
-            return self.mcp_detail, self.mcp_detail
+            return self.mcp_detail
         if self.job:
-            return execution.summary, execution.summary
+            return execution.summary
         if self.name == 'thought' and execution.state == '成功':
-            return 'Private thought updated or read.', 'Private thought updated or read.'
+            return 'Private thought updated or read.'
         desktop = self.name in WINDOWS_DESKTOP_TOOL_NAMES
         detail = (execution.activity_detail or 'Windows desktop action completed.') if desktop else execution.result
         if result_state == '结果过长':
-            detail = display
+            detail = '结果过长，未提供给模型。'
         if execution.state != '成功':
             if desktop and (text := str(execution.result or '').strip()[:400]) and text not in str(detail or ''):
                 detail = text if text.startswith(detail) else f'{detail} {text}'
             detail = execution.failure_detail or detail
-        return detail, display
+        return detail
 
     def _advances(self, state, raw_result, result_hash, bounded):
         key = (self.name, self.hashes['arguments_hash'], result_hash, state)
@@ -262,34 +274,21 @@ class ToolAttempt:
         return (bounded and self.offered_name not in LOOP_DEDUP_TOOLS and not self.github_read
                 or is_live_job_poll(self.offered_name, self.args, raw_result))
 
-    def finish(self, execution, raw_result, display, result_state, message, *, bounded):
-        result_hash = stable_hash(raw_result)
-        advances = self._advances(execution.state, raw_result, result_hash, bounded)
-        detail, display = self._activity_details(execution, display, result_state)
-        receipt = self._receipt(execution, result_state, display)
+    def finish(self, execution, result_state, message, *, bounded):
+        result_hash = stable_hash(execution.result)
+        advances = self._advances(execution.state, execution.result, result_hash, bounded)
+        detail = self._activity_detail(execution, result_state)
+        receipt = {'tool': self.name, 'path': execution.summary, 'state': execution.state}
+        if result_state:
+            receipt['result_state'] = result_state
+        if execution.queued_ids:
+            receipt['queued_ids'] = list(execution.queued_ids)
         self.journal.turn.tool_summaries.append(receipt)
         row = self.journal.log(**receipt, call_id=self.id, detail=detail, result_hash=result_hash,
                                side_effect=self.side_effect, **self.hashes, **self.metadata)
         receipt.update(autonomy_tool_refs(self.metadata))
         # Providers can reuse a call ID in each step. Track the exact result message.
-        if message is not None and not result_state:
-            self.journal.results[id(message)] = receipt, row
+        key = id(message) if message is not None else self.id
+        self.journal.results[key] = receipt, {**self.started, **row}
+        self.journal.trace(display_call(self.journal.cfg, row), 'tool')
         return advances
-
-    def _receipt(self, execution, result_state, display):
-        from veil.tools.tools_agent import display_call
-        if execution.state != '成功' or result_state or self.name not in LOOP_MESSAGE_TOOLS | {'nudge'}:
-            detail = None
-            if execution.state != '成功' and display and not result_state:
-                detail = ' '.join(str(display).split())[:400]
-            line = display_call(self.journal.cfg, self.name, execution.summary, execution.state, detail, result_state=result_state)
-            self.journal.trace(line, 'tool')
-        receipt = {'tool': self.name, 'path': execution.summary, 'state': execution.state}
-        if result_state:
-            receipt['result_state'] = result_state
-        if self.name == 'bubble_up':
-            ids = execution.queued_ids or self.journal.turn.queued_message_ids
-            self.journal.turn.queued_message_ids = []
-            if ids:
-                receipt['queued_ids'] = list(ids)
-        return receipt

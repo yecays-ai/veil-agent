@@ -3,7 +3,6 @@ import json
 import sys
 import time
 from contextlib import suppress
-from dataclasses import replace
 from functools import partial
 from itertools import count
 
@@ -11,12 +10,13 @@ from veil import prompts
 from veil.chat import delivery as chat_delivery
 from veil.chat import interactions as chat_interactions
 from veil.chat import tool_schemas as chat_tools
-from veil.chat.attachment_utils import register_tool_captures, voice_recording
+from veil.chat.attachment_utils import voice_recording
 from veil.chat.delivery import _filter_delivered_restatement, join_reply_continuation
 from veil.chat.request_context import (
     OMITTED_RESULT,
     accept_steer,
     assistant_retry_turn,
+    content_parts,
     copy_reasoning,
     empty_memory_notice,
     message_field,
@@ -36,12 +36,13 @@ from veil.core.agent_types import (
     identity_text,
     now,
 )
-from veil.core.facts import decode_tool_arguments, request_byte_size
+from veil.core.facts import request_byte_size
 from veil.persona.background import append_context_log
 from veil.system.request_snapshots import TurnSnapshots
 from veil.tools.host_turn import execution_task
 from veil.tools.tool_access import valid_call_ids
 
+MAX_THOUGHT_CHARS = 8000
 LIMIT_MESSAGE = '本轮工具调用已达到步数上限。'
 LENGTH_STOP_MESSAGE = '模型回复达到输出上限，结果不完整。'
 BUDGET_REFUSAL = 'Continuing would exceed the spending limit.'
@@ -63,52 +64,40 @@ def _bind_voice_delivery(messages, rows):
 
 
 class ToolTurn:
-    def __init__(self, chat, context, request_id, *, checkpoint_goal, retry_of_request_id, kind):
+    def __init__(self, chat, context, *, retry_of_request_id, kind):
         self.chat, self.context = chat, context
-        self.turn = chat.turn
-        self.cfg = chat.cfg
-        self.request_id = request_id
-        self.autonomy = self.turn.autonomy
+        self.turn = context.turn
         self.tools_enabled = chat.tool_mode
-        background = chat.bg if self.autonomy else None
-        self.run_id = background.run_id if background else None
-        self.should_yield = background.should_yield if background else None
-        self.snapshots = TurnSnapshots(chat, context, request_id, kind)
-
-        self.journal = TurnJournal(chat, request_id, checkpoint_goal, retry_of_request_id, self.run_id)
+        self.background = chat.bg if self.turn.autonomy else None
+        self.snapshots = TurnSnapshots(chat, context, self.turn.request_id, kind)
+        self.journal = TurnJournal(chat, context.current_text, retry_of_request_id)
         context.bind_tool_loop(self.journal)
         self.messages = context.messages
         _bind_voice_delivery(self.messages, context.rows)
         self.autonomy_tool_limit, self.max_steps = (
-            chat_tools._tool_step_limits(chat, self.autonomy) if self.tools_enabled else (0, float('inf'))
+            chat_tools._tool_step_limits(chat, self.turn.autonomy) if self.tools_enabled else (0, float('inf'))
         )
-        self.offered = self.shown_thoughts = self.pending_steer = None
-        self.active_cfg, self.final, self.continuation_prefix = context.cfg, '', ''
-        self.output_recovered = self.force_text_only_reply = False
+        self.offered = self.pending_steer = None
+        self.final = self.continuation_prefix = ''
+        self.output_recovered = self.short_receipt = False
         self.snapshot_step_no, self.autonomy_tool_steps = int(self.tools_enabled), self.journal.resumed_steps
         self.no_progress_batches = self.no_progress_nudges = self.empty_memory_notices_omitted = 0
-        self.turn.next_reservation = self.request_id
-
-    def _fit_context(self, offered):
-        if (size := self.context.fit_old_tool_results(offered)) is None:
-            self.context.fit_history(offered)
-            size = self.context.request_size(offered)
-        return size
+        self.turn.next_reservation = self.turn.request_id
 
     def _log_step_context(self, offered, step, estimated_tokens, **extra):
         defaults = dict.fromkeys(('completion_tokens', 'cached_tokens', 'latency_seconds', 'actual_input_tokens', 'actual_input_bytes',
                                   'last_actual_input_tokens', 'last_actual_input_bytes', 'local_limit_trigger'))
         with suppress(OSError, UserError):
-            append_context_log(self.chat.store, self.cfg.id, {
-                'kind': 'tool_step_context', 'request_id': self.request_id, 'step': step, 'time': now(), 'sent': True,
+            append_context_log(self.chat.store, self.context.cfg.id, {
+                'kind': 'tool_step_context', 'request_id': self.turn.request_id, 'step': step, 'time': now(), 'sent': True,
                 'usage_status': 'reported', 'finish_reason': '', 'empty_memory_notices_omitted': self.empty_memory_notices_omitted,
-                'model': self.active_cfg.provider['model'], 'model_input_limit': self.active_cfg.provider['max_input_tokens'],
+                'model': self.context.cfg.provider['model'], 'model_input_limit': self.context.cfg.provider['max_input_tokens'],
                 'estimated_input_tokens': estimated_tokens, 'tool_schema_bytes': len(json.dumps(offered or [], ensure_ascii=False).encode('utf-8')),
                 **defaults, **extra,
             })
 
     def _diagnostic(self, code, **fields):
-        self.chat.store.append(f'{self.cfg.id}/memory/_agent/diagnostics.jsonl', {'time': now(), 'code': code, **fields})
+        self.chat.store.append(f'{self.context.cfg.id}/memory/_agent/diagnostics.jsonl', {'time': now(), 'code': code, **fields})
 
     def _end_turn_here(self):
         if sent := self.turn.bubbles_since_input:
@@ -118,10 +107,10 @@ class ToolTurn:
             return ''
         if self.turn.sent_before_input:
             raise RequestFailed('已停止，补充的消息尚未回复。')
-        raise RequestFailed(identity_text('已停止：{character_name} 这一轮还没有发出消息。', self.cfg))
+        raise RequestFailed(identity_text('已停止：{character_name} 这一轮还没有发出消息。', self.context.cfg))
 
     def _stopped_by_user(self):
-        if self.autonomy or not self.chat.user_stop.is_set():
+        if self.turn.autonomy or not self.chat.user_stop.is_set():
             return False
         self.journal.interrupt('user_stop')
         self.final = self._end_turn_here()
@@ -135,51 +124,48 @@ class ToolTurn:
             return claim() if wait else claim(wait=False)
 
     def _lan_wrote_meanwhile(self, step):
-        return bool(not self.autonomy and not self.chat.user_stop.is_set() and step + 1 < self.max_steps and self._steer_pending())
+        return bool(not self.turn.autonomy and not self.chat.user_stop.is_set() and step + 1 < self.max_steps and self._steer_pending())
 
     def _take_steer(self, steered):
-        if self.autonomy:
-            chat_delivery.finish_steer(self.chat, self.request_id)
+        if self.turn.autonomy:
+            chat_delivery.finish_steer(self.chat, self.turn.request_id)
             self.journal.trace_started = time.monotonic()
             if not self.turn.reply_later_batch:
-                self.messages.append({'role': 'system', 'content': identity_text(prompts.text('autonomy.incoming_chat'), self.cfg)})
+                self.messages.append({'role': 'system', 'content': identity_text(prompts.text('autonomy.incoming_chat'), self.context.cfg)})
             self.turn.reply_later_batch, self.turn.reply_later_called = steered.message_id, False
         else:
             self.messages.extend(self.context.pending_image_messages)
             self.context.pending_image_messages.clear()
-        incoming, rows = accept_steer(self.chat, steered, self.request_id)
+        incoming, rows = accept_steer(self.chat, steered, self.turn.request_id)
         if self.messages[-1].get('role') == 'user':
             prior, extra = self.messages[-1]['content'], incoming['content']
-            incoming['content'] = (prior + '\n' + extra if self.tools_enabled and isinstance(prior, str) and isinstance(extra, str)
-                                   else [*(prior if isinstance(prior, list) else [{'type': 'text', 'text': prior}]),
-                                         *(extra if isinstance(extra, list) else [{'type': 'text', 'text': extra}])])
+            if self.tools_enabled and isinstance(prior, str) and isinstance(extra, str):
+                incoming['content'] = prior + '\n' + extra
+            else:
+                incoming['content'] = content_parts(prior) + content_parts(extra)
             self.messages[-1] = incoming
         else:
             self.messages.append(incoming)
-        if self.autonomy:
+        if self.turn.autonomy:
             ids = () if self.context.role == 'glance' else tuple(r['message_id'] for r in rows if r.get('message_id'))
             self.pending_steer = rows, steered.complete, ids
             if ids:
                 chat_delivery.publish_message_receipt(self.chat, 'message_processing', ids[-1])
-                self.context.refresh_quote_targets(self.messages, rows)
+                self.context.refresh_quote_targets(rows)
         else:
             known = set(self.context.mids)
             added = [r for r in rows if r.get('message_id') not in known]
             chat_delivery.extend_processing(self.chat, tuple(r['message_id'] for r in added if r.get('message_id')))
-            self.context.refresh_input(str(steered), added, history=self.chat.history, recall_id=self.turn.request_id)
+            self.context.refresh_input(str(steered), added, self.chat.history)
             rows = self.context.rows
         _bind_voice_delivery([incoming], rows)
         if not self.tools_enabled:
-            self.context.refit_plain_input(self.messages)
-            self.turn.projected_heart = self.context.projected_heart
+            self.context.refit_plain_input()
         self.turn.reply_displayed = False
 
     def _prepare_model_step(self, messages, model_messages, cfg):
         if callable(stage := getattr(self.context.memory, 'stage_recall_attempt', None)):
-            stage(messages, self.request_id)
-        if self.context.thought_offer:
-            channel, content, ideas = self.context.thought_offer
-            self.shown_thoughts = (channel, ideas) if any(m.get('role') == 'system' and m.get('content') == content for m in messages) else None
+            stage(messages, self.turn.request_id)
         self.snapshot_step_no += 1
         steered_ids = self.pending_steer[2] if self.pending_steer else self.turn.steered_message_ids
         self.snapshots.tool_step(self.snapshot_step_no, model_messages, self.offered, cfg, message_ids=steered_ids or None)
@@ -189,28 +175,30 @@ class ToolTurn:
         chat = self.chat
         if chat.turn is not self.turn:
             return
-        if not self.autonomy or (chat.bg and self.run_id and not chat.bg.is_glance):
+        if not self.turn.autonomy or (self.background and self.background.run_id and not self.background.is_glance):
             chat.pending_approvals.confirm_delivery(model_messages)
             with suppress(UserError):
                 chat.user_notices.confirm_delivery(model_messages)
         if callable(recv := getattr(chat.memory, 'receive_recall', None)):
-            if isinstance(received := recv(self.request_id), dict):
-                self.turn.record_memory_receipt(self.request_id, received)
-        if self.shown_thoughts:
-            with suppress(OSError, UserError):
-                chat.thoughts.confirm_shown(*self.shown_thoughts)
-            self.context.thought_offer = self.shown_thoughts = None
+            if isinstance(received := recv(self.turn.request_id), dict):
+                self.turn.record_memory_receipt(self.turn.request_id, received)
+        if self.context.thought_offer:
+            channel, content, ideas = self.context.thought_offer
+            if any(m.get('role') == 'system' and m.get('content') == content for m in self.messages):
+                with suppress(OSError, UserError):
+                    chat.thoughts.confirm_shown(channel, ideas)
+                self.context.thought_offer = None
 
     def _yielded(self, reason):
-        if self.autonomy and self.should_yield and self.should_yield():
+        if self.background and self.background.should_yield and self.background.should_yield():
             self.turn.autonomy_interrupted, self.final = True, reason
             return True
         return False
 
     def _report_continuation_failure(self, reason):
         self.journal.interrupt('output_limit')
-        self.turn.record_stop_reason(self.request_id, reason)
-        self.journal.output(ChatOutput(reason, request_id=self.request_id, is_error=True))
+        self.turn.record_stop_reason(self.turn.request_id, reason)
+        self.journal.output(ChatOutput(reason, request_id=self.turn.request_id, is_error=True))
         return self.continuation_prefix
 
     def _next_step_tools(self, step):
@@ -234,9 +222,9 @@ class ToolTurn:
                 self.snapshots.step(1, self.context.messages, self.context.tool_schema, sent=False)
             with execution_task(self.turn.execution_task_id):
                 for step in count():
-                    if step > self.max_steps or (step == self.max_steps and not self.force_text_only_reply):
+                    if step >= self.max_steps:
                         break
-                    if step == 0 and not self.autonomy:
+                    if step == 0 and not self.turn.autonomy:
                         while (prepared := self._claim_steer()) is not None:
                             self._take_steer(prepared)
                     if step > 0:
@@ -245,22 +233,21 @@ class ToolTurn:
                         self.empty_memory_notices_omitted += before - len(self.messages)
                     if self._stopped_by_user():
                         break
-                    limit_hit = self.tools_enabled and self.autonomy and self.autonomy_tool_steps >= self.autonomy_tool_limit
+                    limit_hit = self.tools_enabled and self.turn.autonomy and self.autonomy_tool_steps >= self.autonomy_tool_limit
                     self.turn.autonomy_step_limited |= limit_hit
                     if self._yielded('Autonomous activity stopped before this tool step.'):
                         break
-                    self.text_only_recovery, self.force_text_only_reply = self.force_text_only_reply, False
                     offer_tools = (
                         self.tools_enabled and step < self.max_steps - 1 and not limit_hit
                         and not self.turn.autonomy_cost_limited and not self.continuation_prefix
-                        and not self.text_only_recovery
+                        and not self.short_receipt
                     )
-                    if offer_tools and self.autonomy and (steered := self._claim_steer(wait=False)) is not None:
+                    if offer_tools and self.turn.autonomy and (steered := self._claim_steer(wait=False)) is not None:
                         self._take_steer(steered)
                     self.offered = chat_tools.tool_schemas(self.chat) if offer_tools else None
                     if (response := self._request_step(step)) is None or not self._handle_response(step, *response):
                         break
-                if not self.final and not self.turn.reply_displayed and not self.autonomy and self.tools_enabled:
+                if not self.final and not self.turn.reply_displayed and not self.turn.autonomy and self.tools_enabled:
                     self._stop_tools('step_limit', LIMIT_MESSAGE)
                 self.journal.complete()
                 return self.final
@@ -271,15 +258,15 @@ class ToolTurn:
                 self.chat.budget.release_not_sent(self.turn.next_reservation)
             if self.tools_enabled:
                 self.snapshots.save_relationship()
-            chat_delivery.finish_steer(self.chat, self.request_id, failed=sys.exc_info()[0] is not None or self.turn.autonomy_interrupted)
+            chat_delivery.finish_steer(self.chat, self.turn.request_id, failed=sys.exc_info()[0] is not None or self.turn.autonomy_interrupted)
 
     def _request_step(self, step):
-        if step and not self.autonomy and (update := self.chat.user_notices.chat_context(jobs_only=True)):
+        if step and not self.turn.autonomy and (update := self.chat.user_notices.chat_context(jobs_only=True)):
             self.messages.append({'role': 'system', 'content': update})
         chat_tools._refresh_request_capabilities(self.chat, self.messages, self.offered, include_names=False)
-        estimated = self._fit_context(self.offered) if self.tools_enabled else self.context.request_size(self.offered)
+        estimated = self.context.fit_old_tool_results(self.offered) if self.tools_enabled else self.context.request_size(self.offered)
         if self.offered and self.context.role == 'autonomy' and not self.chat.model_router.wake_tool_route_fits(
-            self.chat, self.active_cfg, self.messages, self.offered,
+            self.chat, self.context.cfg, self.messages, self.offered,
         ):
             self.turn.autonomy_cost_limited, self.offered = True, None
             chat_tools._refresh_request_capabilities(self.chat, self.messages, None, include_names=False)
@@ -287,10 +274,10 @@ class ToolTurn:
         try:
             hold, self.turn.next_reservation = self.turn.next_reservation, None
             response, step_cfg, sent_bytes, latency, model_messages, switched = self.chat.model_router.dispatch_step(
-                self.chat, role=self.context.role, messages=self.messages, tools=self.offered, request_id=self.request_id,
-                autonomy=self.autonomy, tool_turn=self.tools_enabled, precomputed_tokens=estimated, reservation=hold,
+                self.chat, role=self.context.role, messages=self.messages, tools=self.offered, request_id=self.turn.request_id,
+                autonomy=self.turn.autonomy, tool_turn=self.tools_enabled, precomputed_tokens=estimated, reservation=hold,
                 previous_usage=(self.context.measured_tokens, self.context.measured_bytes),
-                short_receipt=self.autonomy and self.text_only_recovery, prepare_step=self._prepare_model_step,
+                short_receipt=self.short_receipt, prepare_step=self._prepare_model_step,
                 voice_listener=partial(chat_interactions.record_character_voice_listen, self.chat))
         except TooLong:
             self._log_step_context(self.offered, step, estimated, sent=False, usage_status='preflight',
@@ -317,9 +304,10 @@ class ToolTurn:
         if switched:
             self.journal.route_changed()
         self._confirm_delivery(model_messages)
-        if step_cfg.provider != self.context.provider:
-            self.context.set_provider(step_cfg.provider, self.chat.budget.input_token_ratio(step_cfg))
-        self.active_cfg = step_cfg
+        if step_cfg.provider != self.context.cfg.provider:
+            self.context.set_provider(step_cfg, self.chat.budget.input_token_ratio(step_cfg))
+        else:
+            self.context.cfg = step_cfg
         message, prompt, completion, cached, *tail = response
         finish = tail[0] if tail else None
         if self.tools_enabled:
@@ -330,7 +318,6 @@ class ToolTurn:
         return message, prompt, completion, finish
 
     def _handle_response(self, step, message, prompt, completion, finish):
-        from veil.tools.tools_agent import MAX_THOUGHT_CHARS
         ready = not self.chat.wait_for_composer or self.chat.wait_for_composer()
         if self._yielded('Autonomous activity yielded after the model request to let chat or a control action proceed.'):
             return False
@@ -338,36 +325,32 @@ class ToolTurn:
             self.journal.interrupt('user_stop')
             self.final = self._end_turn_here()
             return False
-        if not self.autonomy:
-            if self.chat.user_stop.is_set():
-                self.final = self._end_turn_here()
+        if self._stopped_by_user():
+            return False
+        if not self.turn.autonomy and (not self.tools_enabled or self._steer_pending()):
+            if (steered := self._claim_steer()) is not None:
+                self._take_steer(steered)
+                if step + 1 >= self.max_steps:
+                    raise RequestFailed('已保留补充，没有发送旧回复。')
+                if self.tools_enabled:
+                    self._reserve_next_step(self._next_step_tools(step))
+                return True
+            if self._stopped_by_user():
                 return False
-            if not self.tools_enabled or self._steer_pending():
-                if (steered := self._claim_steer()) is not None:
-                    self._take_steer(steered)
-                    if step + 1 >= self.max_steps:
-                        raise RequestFailed('已保留补充，没有发送旧回复。')
-                    if self.tools_enabled:
-                        self._reserve_next_step(self._next_step_tools(step))
-                    self.continuation_prefix = ''
-                    return True
-                if self.chat.user_stop.is_set():
-                    self.final = self._end_turn_here()
-                    return False
         if finish == 'length' and self.turn.regeneration_parent_message_id:
             if self.turn.regeneration_replaced_ids:
                 raise RequestFailed('重新生成达到输出上限，旧回复已保留。')
             raise RequestFailed('重新生成达到输出上限，只发出了部分新回复。')
         if not self.tools_enabled:
             self.final = chat_delivery.separate_heart(self.turn, message)
-            if not (isinstance(self.final, str) and (self.final.strip() or (self.autonomy and self.turn.has_private_update))):
+            if not (isinstance(self.final, str) and (self.final.strip() or (self.turn.autonomy and self.turn.has_private_update))):
                 raise EmptyReplyError('接口没有返回文字回复。')
             return False
         if self.pending_steer is not None:
             rows, complete, ids = self.pending_steer
-            chat_delivery.commit_steer(self.chat, rows, self.request_id, complete, read_ids=ids)
+            chat_delivery.commit_steer(self.chat, rows, self.turn.request_id, complete, read_ids=ids)
             self.pending_steer = None
-        field = reasoning_field_for(self.active_cfg.provider)
+        field = reasoning_field_for(self.context.cfg.provider)
         reasoning = message_field(message, field)
         thought = reasoning.strip()[:MAX_THOUGHT_CHARS] if isinstance(reasoning, str) and reasoning.strip() else ''
         if thought and '<heart' not in reasoning.lower() and '</heart' not in reasoning.lower():
@@ -375,11 +358,11 @@ class ToolTurn:
         if message.tool_calls:
             if finish == 'length':
                 failed = '模型输出达到长度上限，本步工具没有执行，已完成的操作保留。'
-                if self.autonomy and not self.output_recovered and step + 1 < self.max_steps:
+                if self.turn.autonomy and not self.output_recovered and step + 1 < self.max_steps:
                     try:
                         self._reserve_next_step(self._next_step_tools(step))
                     except BudgetExceeded as exc:
-                        self.turn.autonomy_budget_limited, self.turn.autonomy_budget_reason = self.autonomy, str(exc)
+                        self.turn.autonomy_budget_reason = str(exc)
                     else:
                         self.output_recovered, self.turn.tool_stop_reason, self.final = True, '', ''
                         self.messages.append({'role': 'system', 'content': prompts.text('chat.loop.output_recovery')})
@@ -398,10 +381,10 @@ class ToolTurn:
         content = message.content or ''
         if finish == 'length':
             self.turn.tool_stop_reason = LENGTH_STOP_MESSAGE
-            if content.strip() or self.continuation_prefix or self.autonomy:
-                short_wake = self.autonomy and self.context.role != 'glance' and bool(message_field(message, field))
+            if content.strip() or self.continuation_prefix or self.turn.autonomy:
+                short_wake = self.turn.autonomy and self.context.role != 'glance' and bool(message_field(message, field))
                 if (
-                    self.autonomy and (content.strip() or short_wake) and not self.output_recovered
+                    self.turn.autonomy and (content.strip() or short_wake) and not self.output_recovered
                     and step + 1 < self.max_steps and self._try_reserve(step, text_only=True)
                 ):
                     self.output_recovered, self.turn.tool_stop_reason = True, ''
@@ -414,34 +397,34 @@ class ToolTurn:
                             'do not call tools in this continuation.'
                         )
                     else:
-                        self.force_text_only_reply = True
+                        self.short_receipt = True
                         inst = 'Finish briefly from the confirmed tool results. Do not use tools or claim unfinished work.'
                     self.messages.append({'role': 'system', 'content': inst})
                     self._diagnostic('reply_output_continuation', attempt=1, prompt_tokens=prompt, completion_tokens=completion)
                     return True
                 self.journal.interrupt('output_limit')
-                self.journal.output(LENGTH_STOP_MESSAGE if self.autonomy else ChatOutput(LENGTH_STOP_MESSAGE, request_id=self.request_id, is_error=True))
+                self.journal.output(LENGTH_STOP_MESSAGE if self.turn.autonomy else ChatOutput(LENGTH_STOP_MESSAGE, request_id=self.turn.request_id, is_error=True))
                 self.final = join_reply_continuation(self.continuation_prefix, content) if self.continuation_prefix else content
-                if not self.final.strip() and not self.autonomy:
+                if not self.final.strip() and not self.turn.autonomy:
                     self.turn.reply_displayed = True
                 return False
         if self.continuation_prefix:
             content, self.continuation_prefix, self.turn.tool_stop_reason = join_reply_continuation(self.continuation_prefix, content), '', ''
         sent = self.turn.bubbles_since_input
         content = chat_delivery.separate_heart(self.turn, content)
-        if not self.autonomy and not content.strip() and not sent and (self.turn.force_reply or not self.turn.allows_empty_reply):
+        if not self.turn.autonomy and not content.strip() and not sent and (self.turn.force_reply or not self.turn.allows_empty_reply):
             reasoning = message_field(message, field)
-            self._diagnostic('empty_reply', attempt=1, request_id=self.request_id, step=step, model=self.active_cfg.provider.get('model'),
+            self._diagnostic('empty_reply', attempt=1, request_id=self.turn.request_id, step=step, model=self.context.cfg.provider.get('model'),
                              finish_reason=finish, prompt_tokens=prompt, completion_tokens=completion,
                              reasoning_chars=len(reasoning) if isinstance(reasoning, str) else 0)
             raise RequestFailed('模型返回了空内容，这次没发出新回复。没有自动重试。')
         if raw_format := raw_tool_call_text_format(content):
             self.final = self.turn.tool_stop_reason = '接口返回了无法识别的工具调用文本；这段内容未执行，请重试。'
             self._diagnostic(
-                'raw_tool_call_text', format=raw_format, request_id=self.request_id, step=step,
-                model=self.active_cfg.provider.get('model'), finish_reason=finish, content_chars=len(content),
+                'raw_tool_call_text', format=raw_format, request_id=self.turn.request_id, step=step,
+                model=self.context.cfg.provider.get('model'), finish_reason=finish, content_chars=len(content),
             )
-            if not self.autonomy:
+            if not self.turn.autonomy:
                 if sent:
                     self.turn.reply_displayed, self.final = True, sent[-1]
                 elif self.offered is None:
@@ -450,9 +433,9 @@ class ToolTurn:
                     raise RequestFailed(self.final)
         else:
             self.final = content
-            if not self.autonomy and not self.final.strip() and not self.turn.force_reply:
+            if not self.turn.autonomy and not self.final.strip() and not self.turn.force_reply:
                 self.turn.reply_displayed = True
-            if not self.autonomy and sent:
+            if not self.turn.autonomy and sent:
                 filtered = _filter_delivered_restatement(self.final, sent)
                 self.final = sent[-1] if not filtered.strip() else filtered
                 self.turn.reply_displayed |= self.final in sent
@@ -461,24 +444,21 @@ class ToolTurn:
                 self.final = ''
                 self._take_steer(steered)
                 return True
-            if self.chat.user_stop.is_set():
-                self.final = self._end_turn_here()
+            if self._stopped_by_user():
                 return False
         if step == self.max_steps - 1 and self.turn.tool_summaries:
             self.journal.interrupt('step_limit')
             self.journal.output(LIMIT_MESSAGE)
-        elif self.text_only_recovery and step >= self.max_steps and self.turn.tool_summaries and not self.autonomy:
-            self.journal.interrupt('step_limit')
         return False
 
     def _stop_tools(self, reason, message):
         self.journal.interrupt(reason)
         self.turn.tool_stop_reason = message
-        if self.autonomy:
+        if self.turn.autonomy:
             self.final = message
             self.journal.output(message)
         elif self.turn.bubbles_since_input:
-            self.journal.output(ChatOutput(message, request_id=self.request_id, is_error=True))
+            self.journal.output(ChatOutput(message, request_id=self.turn.request_id, is_error=True))
             self.final = self._end_turn_here()
         else:
             raise RequestFailed(message)
@@ -486,7 +466,7 @@ class ToolTurn:
 
     def _append_voice_replay(self, replay):
         try:
-            recording = voice_recording(self.chat.store.root / self.cfg.id / 'media', replay)
+            recording = voice_recording(self.chat.store.root / self.context.cfg.id / 'media', replay)
         except UserError:
             return
         if recording is None:
@@ -501,70 +481,37 @@ class ToolTurn:
             '_voice_replay_call_id': replay['tool_call_id'],
         })
 
-    def _deliver_result(self, call, execution, next_offered, private_browser, unsent_reply):
-        name = call.function.name
-        reply_note = ''
-        if unsent_reply and name == 'hold' and execution.state == '成功':
-            reply_note = identity_text(
-                "\n\nThe reply text you wrote alongside the tool call was not sent to {user_name}. "
-                "In your final reply, answer {user_name}'s original question in full.", self.cfg,
-            )
-            unsent_reply = False
-        display, result_state = self.context.append_tool_result(
-            call.id, execution, name, next_offered, reply_note=reply_note, private_browser=private_browser,
-        )
-        if execution.state == '成功' and (replay := getattr(execution.result, 'voice_replay', None)):
-            self._append_voice_replay(replay)
-        return display, result_state, unsent_reply
-
-    def _run_batch_call(self, step, call, offered_name, refusal, overflow, next_offered, unsent_reply):
-        chat = self.chat
-        attempt = ToolAttempt(self.journal, chat, step, call, offered_name)
+    def _run_batch_call(self, attempt, refusal, overflow, next_offered, unsent_reply):
+        attempt.prepare(self.chat)
         if refusal and not overflow:
             attempt.refuse(refusal)
             return False, unsent_reply
 
-        execution = attempt.execute(chat, self.offered, self.messages, refusal)
-        raw = execution.result
-        if execution.state == '成功' and getattr(raw, 'capture_payload', None):
-            execution = replace(execution, result=register_tool_captures(chat, raw))
-        if overflow:
-            display, result_state, message = execution.result, None, None
-        else:
-            display, result_state, unsent_reply = self._deliver_result(
-                call, execution, next_offered, attempt.private_browser, unsent_reply)
+        execution = attempt.execute(self.chat, self.offered, self.messages, refusal)
+        message = result_state = None
+        if not overflow:
+            note = ''
+            if unsent_reply and attempt.name == 'hold' and execution.state == '成功':
+                note = identity_text(
+                    "\n\nThe reply text you wrote alongside the tool call was not sent to {user_name}. "
+                    "In your final reply, answer {user_name}'s original question in full.", self.context.cfg,
+                )
+                unsent_reply = False
+            result_state = self.context.append_tool_result(
+                attempt.call.id, execution, attempt.name, next_offered, reply_note=note, private_browser=attempt.private_browser)
             message = self.messages[-1]
-        advances = attempt.finish(execution, raw, display, result_state, message, bounded=self.max_steps != float('inf'))
-        if execution.state == '成功' and (offered_name in ('stay_silent', 'reply_later')
-                                         or (offered_name == 'bubble_up' and attempt.args.get('done') is True)):
-            chat_delivery.finish_steer(self.chat, self.request_id)
+            if execution.state == '成功' and (replay := getattr(execution.result, 'voice_replay', None)):
+                self._append_voice_replay(replay)
+        advances = attempt.finish(execution, result_state, message, bounded=self.max_steps != float('inf'))
+        if execution.state == '成功' and (attempt.name in ('stay_silent', 'reply_later')
+                                         or (attempt.name == 'bubble_up' and attempt.args.get('done') is True)):
+            chat_delivery.finish_steer(self.chat, self.turn.request_id)
         return advances, unsent_reply
-
-    def _final_bubbles(self, names, calls):
-        if self.autonomy or any(name != 'bubble_up' for name in names):
-            return []
-        try:
-            bubbles = [decode_tool_arguments(call.function.arguments) for call in calls]
-        except (ValueError, TypeError):
-            return []
-        if any(not isinstance(args, dict) or args.get('done') is False for args in bubbles):
-            return []
-        return bubbles
-
-    @staticmethod
-    def _route_change(names, calls):
-        if names != ['swap_brain']:
-            return False
-        try:
-            args = chat_tools.tool_arguments(calls[0].function.arguments)
-        except ValueError:
-            return False
-        return isinstance(args, dict) and args.get('action') in ('select', 'reset')
 
     def _stage_tool_batch(self, step, message, next_offered):
         assistant_record = message.model_dump(exclude_none=True)
-        copy_reasoning(assistant_record, message, reasoning_field_for(self.active_cfg.provider))
-        if not self.autonomy and step + 1 == self.max_steps - 1:
+        copy_reasoning(assistant_record, message, reasoning_field_for(self.context.cfg.provider))
+        if not self.turn.autonomy and step + 1 == self.max_steps - 1:
             self.messages.append({
                 'role': 'system',
                 'content': 'Tool steps are finished. Reply with confirmed results and say what is unfinished. No more tools.',
@@ -572,7 +519,7 @@ class ToolTurn:
         self.messages.append(assistant_record)
         placeholders = [{'role': 'tool', 'tool_call_id': c.id, 'content': OMITTED_RESULT} for c in message.tool_calls]
         self.messages.extend(placeholders)
-        can_report = self._fit_context(next_offered) <= self.context.limit
+        can_report = self.context.fit_old_tool_results(next_offered) <= self.context.limit
         del self.messages[-len(placeholders):]
         return placeholders if can_report else None
 
@@ -583,15 +530,21 @@ class ToolTurn:
             return self._stop_tools('tool_failure', '本步工具调用 ID 重复或缺失，本步没有执行。')
         overflow = budget_refusal = None
         offered = {schema['function']['name'] for schema in self.offered}
-        names = [c.function.name if c.function.name in offered else None for c in message.tool_calls]
-        final_bubbles = self._final_bubbles(names, message.tool_calls)
-        text_only = final_bubbles and all(not a.get('voice') and a.keys() <= {'text', 'done', 'reply_to', 'voice'} for a in final_bubbles)
+        attempts = [ToolAttempt(self.journal, step, call, offered) for call in message.tool_calls]
+        final_bubbles = not self.turn.autonomy and all(
+            a.offered_name == 'bubble_up' and isinstance(a.args, dict) and a.args.get('done') is not False for a in attempts)
+        text_only = final_bubbles and all(
+            not a.args.get('voice') and a.args.keys() <= {'text', 'done', 'reply_to', 'voice'} for a in attempts)
+        first = attempts[0]
+        route_change = (len(attempts) == 1 and first.offered_name == 'swap_brain' and isinstance(first.args, dict)
+                        and first.args.get('action') in ('select', 'reset'))
         next_offered = self._next_step_tools(step)
         try:
-            if not text_only and not self._route_change(names, message.tool_calls):
+            if not text_only and not route_change:
                 self._reserve_next_step(next_offered)
         except BudgetExceeded as exc:
-            self.turn.autonomy_budget_reason, self.turn.autonomy_budget_limited = str(exc), self.autonomy
+            if self.turn.autonomy:
+                self.turn.autonomy_budget_reason = str(exc)
             budget_refusal = BUDGET_REFUSAL
         else:
             placeholders = self._stage_tool_batch(step, message, next_offered)
@@ -601,10 +554,10 @@ class ToolTurn:
         batch_new_info = False
         batch_start = len(self.turn.tool_summaries)
         unsent_reply = (
-            not (self.autonomy or self.context.role == 'glance' or self.turn.bubbles_since_input)
-            and bool((message.content or '').strip()) and 'bubble_up' not in names
+            not (self.turn.autonomy or self.context.role == 'glance' or self.turn.bubbles_since_input)
+            and bool((message.content or '').strip()) and not any(a.offered_name == 'bubble_up' for a in attempts)
         )
-        for idx, (call, offered_name) in enumerate(zip(message.tool_calls, names)):
+        for idx, attempt in enumerate(attempts):
             if idx and not budget_refusal and self._lan_wrote_meanwhile(step):
                 if overflow or self.turn.reply_later_called:
                     break
@@ -615,14 +568,14 @@ class ToolTurn:
                     return True
             if self._stopped_by_user():
                 return False
-            blocked = budget_refusal or (overflow if offered_name != 'bubble_up' else None)
-            if self.autonomy and not blocked:
+            blocked = budget_refusal or (overflow if attempt.offered_name != 'bubble_up' else None)
+            if self.turn.autonomy and not blocked:
                 if self.autonomy_tool_steps >= self.autonomy_tool_limit:
                     self.turn.autonomy_step_limited = True
                     self.final = f'Autonomous activity reached the {self.autonomy_tool_limit}-tool-step limit for this run.'
                     break
                 self.autonomy_tool_steps += 1
-            adv, unsent_reply = self._run_batch_call(step, call, offered_name, blocked, overflow, next_offered, unsent_reply)
+            adv, unsent_reply = self._run_batch_call(attempt, blocked, overflow, next_offered, unsent_reply)
             batch_new_info |= adv
             if self._yielded('Autonomous activity yielded after this step to let chat or a control action proceed.'):
                 break
@@ -638,29 +591,28 @@ class ToolTurn:
         self.no_progress_batches = 0 if advanced else self.no_progress_batches + 1
         if self.no_progress_batches < 2 or self.turn.turn_done or self.turn.autonomy_interrupted or self.chat.user_stop.is_set():
             return False
-        if not self.autonomy and self.no_progress_nudges < 2 and step + 1 < self.max_steps:
+        if not self.turn.autonomy and self.no_progress_nudges < 2 and step + 1 < self.max_steps:
             self.messages.append({'role': 'system', 'content': prompts.text('chat.loop.no_progress')})
             self.no_progress_batches = 0
             self.no_progress_nudges += 1
             return False
-        return self.max_steps == float('inf') and (self.autonomy or self.no_progress_nudges >= 2)
+        return self.max_steps == float('inf') and (self.turn.autonomy or self.no_progress_nudges >= 2)
 
     def _finish_tool_batch(self, step, final_bubbles, batch_start, batch_new_info):
         mixed, batch_rows = self.turn.bubbles_since_input, self.turn.tool_summaries[batch_start:]
         deferred = self.turn.reply_later_called or self.turn.silent_chosen
-        if final_bubbles and mixed and not deferred and not self.turn.turn_done:
-            if batch_rows and all(r.get('state') == '成功' for r in batch_rows):
-                self.turn.message_turn_done = True
+        if final_bubbles and mixed and batch_rows and all(r['state'] == '成功' for r in batch_rows):
+            self.turn.message_turn_done = True
         if self._batch_stalled(step, batch_new_info):
             return self._stop_tools('tool_failure', '工具结果反复没有变化，已暂停；已有进度保留。')
         if self.turn.autonomy_interrupted or self.turn.autonomy_step_limited:
             self.context.pending_image_messages.clear()
             return False
-        if (not self.autonomy and not self.turn.reply_later_called and step + 1 < self.max_steps
+        if (not self.turn.autonomy and not self.turn.reply_later_called and step + 1 < self.max_steps
                 and (steered := self._claim_steer()) is not None):
             self._take_steer(steered)
             return True
-        if self.turn.turn_done and (not self.autonomy or (self.context.role == 'glance' and mixed)):
+        if self.turn.turn_done and (not self.turn.autonomy or (self.context.role == 'glance' and mixed)):
             if not mixed and deferred:
                 self.turn.reply_displayed, self.final = True, ''
                 return False

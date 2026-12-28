@@ -12,7 +12,7 @@ from functools import partial
 from pathlib import Path, PureWindowsPath
 
 from veil.brain.memory_tool_protocol import NATIVE_TOOLS
-from veil.core.agent_types import character_name, identity_text, UserError
+from veil.core.agent_types import identity_text, UserError
 from veil.paths import atomic_write_bytes, file_identity, is_reparse_or_link, lab_name_problem, path_key
 from veil.tools import approvals, tool_failures
 from veil.tools.tool_access import ToolBinding, ToolDirectory, local_tool, tool_policy
@@ -34,7 +34,6 @@ from veil.windows.screen_pop import SCREEN_POP_TOOL, SCREEN_POP_TOOL_NAMES, norm
 from veil.tools.windows_file_scope import WindowsFileScope, windows_path
 
 VERSION = 1
-MAX_THOUGHT_CHARS = 8000
 _SCREEN_POP_ERRORS = {
     'locked': ("{user_name}'s screen is locked right now; nothing was shown.", '被拒绝', True),
     'platform': ('VEIL Desktop is not available on this platform; nothing was shown.', '出错', False),
@@ -119,23 +118,6 @@ def _rename_noreplace(source, destination):
     if renameat2(-100, os.fsencode(source), -100, os.fsencode(destination), 1) != 0:
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code), str(source), str(destination))
-
-
-def display_call(cfg, name, summary, state, reason=None, *, result_state=None):
-    if result_state and result_state != state:
-        state = f'{state} · {result_state}'
-    detail = f'：{summary}' if summary and summary != name else ''
-    line = f'🔧 {character_name(cfg)} 用了 {name}{detail}（{state}）'
-    return f'{line}：{reason}' if reason else line
-
-
-class TraceLine(str):
-    """Output line belonging in the collapsible thinking block of one reply."""
-
-    def __new__(cls, text, trace, request_id=None, elapsed=None):
-        line = super().__new__(cls, text)
-        line.trace, line.request_id, line.elapsed = trace, request_id, elapsed
-        return line
 
 
 def describe_tools(cfg, names, *, lab=None, host_ready=False, applications=()):

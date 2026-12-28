@@ -4,15 +4,14 @@ from datetime import date, datetime, timedelta
 import json
 import re
 
-from veil.brain.content_safety import safe_tool_activity_detail
 from veil.chat import delivery as chat_delivery, interactions as chat_interactions
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN
 from veil.chat.delivery import latest_read_message_id, latest_reply_message_id, unresolved_chat_notice
 from veil.chat.reply_cadence import reconcile_reply_later
 from veil.core.agent_types import ChatOutput, MESSAGE_ID_RE, UserError, identity_text, timeline_time
 from veil.life.wallet import transfer_message_id
-from veil.tools.recorded_tools import recorded_tool_name, recorded_target
-from veil.tools.tool_facts import tool_display_state, tool_fact_rows
+from veil.tools.tool_activity import display_call
+from veil.tools.tool_facts import tool_fact_rows
 
 REACTION_REPLY_WINDOW_SECONDS = 300
 CARD_ACTIONS = {'create_transfer': 'transfer', 'create_gift': 'gift', 'card_receive': 'receive', 'card_accept': 'accept', 'card_decline': 'decline'}
@@ -255,8 +254,6 @@ def _heart_ids(chat, rows):
 
 
 def restore_chat_timeline(hub, chat, *, unsent=()):
-    from veil.tools.tools_agent import display_call
-
     chat.interaction_updated = lambda payload: publish_interaction_update(hub, chat, payload)
     records = chat_interactions.processing_records(chat)
     interaction_events = chat_interactions.read_interactions(chat, records)
@@ -286,13 +283,8 @@ def restore_chat_timeline(hub, chat, *, unsent=()):
               if row.get('call_id') and (user_ids.intersection(row.get('chat_message_ids') or ()) or (
                   not row.get('autonomy_run_id') and row.get('source') != '自主活动' and row.get('request_id') in request_ids)))
     for row, orphaned in tool_fact_rows(linked):
-        if orphaned:
+        if orphaned or not (text := display_call(chat.cfg, row, history=True)):
             continue
-        state, name = tool_display_state(row), recorded_tool_name(row)
-        if state == '成功' and name in ('bubble_up', 'stay_silent', 'reply_later', 'nudge'):
-            continue
-        summary = recorded_target(row, row.get('path')) or name
-        text = display_call(chat.cfg, name, safe_tool_activity_detail(summary), state, result_state=row.get('result_state'))
         traces.append({'role': 'trace', 'content': text, 'time': row['time'],
                        'request_id': row['request_id'], 'elapsed': row.get('chat_elapsed')})
     timeline = [*chat.history_events, *activities, *unsent]

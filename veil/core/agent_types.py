@@ -176,12 +176,13 @@ class SavedBubble:
 
 class ChatOutput(str):
     def __new__(cls, text, *, message_id=None, request_id=None, is_error=False,
-                receipt=None, reset=False):
+                receipt=None, reset=False, trace=None, elapsed=None):
         value = super().__new__(cls, text)
         value.message_id = message_id
         value.request_id = request_id
         value.is_error = bool(is_error)
         value.receipt = receipt
+        value.trace, value.elapsed = trace, elapsed
         value.reset = reset
         return value
 

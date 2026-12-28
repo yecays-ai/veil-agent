@@ -145,6 +145,9 @@ class P4P5BrainRoutesTest(TestCase):
                          "VALUES('2026-11-25', 'edit', 'm2', ?, 'ok')", (json.dumps({'content': 'new'}),))
             conn.executemany("INSERT INTO versions(memory_id, time, old_content) VALUES('m2', '2026-11-25', ?)",
                              [('first',), ('previous',), ('new',)])
+            conn.execute("INSERT INTO memories(id, bucket, pinned, vector_state) VALUES ('old', 'archive', 1, 'pending')")
+            conn.execute("INSERT INTO memories(id, is_deleted, pinned, vector_state) VALUES ('gone', 1, 1, 'pending')")
+            conn.execute("INSERT INTO tombstones(memory_id) VALUES ('removed')")
             conn.commit()
         before = self.db_path.read_bytes()
         overview = self.get('/api/brain/overview')
@@ -154,20 +157,33 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertEqual(activity['content'], current)
         self.assertEqual(activity['diff'][-2:], ['-旧版内容', f'+{current}'])
         self.assertEqual(self.db_path.read_bytes(), before)
-        self.assertEqual(1, overview['counts']['active'])
-        self.assertEqual(1, overview['counts']['pinned'])
-        self.assertEqual(1, overview['counts']['pending_vector'])
-        self.assertEqual(1, overview['counts']['events_total'])
-        self.assertEqual(1, overview['counts']['events_pending_story'])
-        self.assertEqual(0, overview['counts']['events_pending_review'])
         self.assertEqual(5, len(overview['layers']))
         standalone = self.get('/api/brain/growth?range=7d')
+        summary = standalone['summary']
+        self.assertEqual({'days', 'summary'}, set(standalone))
+        self.assertEqual(overview['counts'], dict(
+            active=1, pinned=1, archived=1, tombstones=1, pending_vector=1,
+            events_total=1, events_pending_story=1, events_pending_review=0,
+            week_added=summary['actual_added'], week_updated=summary['actual_updated'],
+            by_bucket={'dynamic': 1}, by_type={'memory': 1},
+        ))
         self.assertEqual(standalone['days'], overview['growth']['days'])
         self.assertEqual(len(overview['trends']['7d']), 7)
         self.assertEqual(len(overview['trends']['30d']), 4)
         self.assertEqual({k: v for k, v in standalone['summary'].items() if k != 'last_updated_at'},
                          {k: v for k, v in overview['growth']['summary'].items() if k != 'last_updated_at'})
-        self.assertEqual(standalone['summary']['actual_added'], overview['counts']['week_added'])
+
+    def test_overview_reads_unmigrated_memory_and_event_columns_without_writing(self):
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.execute('ALTER TABLE memories DROP COLUMN vector_state')
+            db.execute('ALTER TABLE events DROP COLUMN payload_json')
+        before = self.db_path.read_bytes()
+        overview = self.get('/api/brain/overview')
+        self.assertEqual(1, overview['counts']['pinned'])
+        self.assertEqual(0, overview['counts']['pending_vector'])
+        self.assertEqual(1, overview['counts']['events_total'])
+        self.assertEqual(0, overview['counts']['events_pending_story'])
+        self.assertEqual(before, self.db_path.read_bytes())
 
     def test_missing_store_profile_and_paused_services_are_not_reported_as_running(self):
         chat = self.hub.chat
