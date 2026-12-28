@@ -269,6 +269,12 @@ def _dispatch_builtin(chat, name, call, request_id, tool_call_id, autonomy, offe
         return (*query_chat_history(chat, jargs(), wrap_untrusted_tool_data, tool_call_id=tool_call_id), name)
     if chat.profile and name in ('profile_sheet', 'jot_about_lan', 'ongoing'):
         return execute_profile_tool(chat, call, autonomy=autonomy, request_id=request_id, tool_call_id=tool_call_id)
+    if name=='life_record':
+        args=jargs()
+        if isinstance(args,dict) and args.get('kind')=='care' and args.get('action')!='list' and (
+                autonomy or not chat.host_turn.owner_host_turn or chat.host_turn.host_work_followup):
+            return 'Only an explicit owner request can change sleep care.','被拒绝','睡眠约定'
+        return chat.life_records.invoke(args)
     if name == 'check_phone':
         from veil.phone_activity import query_history
         return query_history(chat.store.root / chat.cfg.id, jargs())
@@ -296,7 +302,6 @@ def _dispatch_builtin(chat, name, call, request_id, tool_call_id, autonomy, offe
             find_paused_task=chat.paused_tasks.find, hold=chat.turn.next_reservation),
         'patch_notes': lambda: (chat_tools.capability_history_record(chat) or 'No capability changes are recorded yet.', '成功', name),
         'my_log': lambda: approval_requests.read_activity(chat, chat_tools.tool_arguments(call.function.arguments)),
-        'life_record': lambda: chat.life_records.invoke(jargs()),
         'beg_lan': lambda: approval_requests.request(chat, jargs()),
         'thought': lambda: chat_delivery.manage_thought(chat, jargs()),
         'minime': lambda: _invoke_subagent_tool(chat, jargs(), autonomy),

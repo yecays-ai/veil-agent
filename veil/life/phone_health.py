@@ -1,0 +1,187 @@
+"""Normalize iPhone sleep stages before writing a snapshot or a daily measurement."""
+
+import math
+import re
+from collections import Counter
+from datetime import datetime, timedelta
+
+STAMP = r'\d{4}年\d{1,2}月\d{1,2}日\s+\d{1,2}:\d{2}'
+DATE = '%Y年%m月%d日 %H:%M'
+STAGES = {'Core', 'Deep', 'REM', 'Awake', 'In Bed', 'Asleep'}
+ALIASES = {
+    '核心睡眠': 'Core',
+    '深度睡眠': 'Deep',
+    '快速眼动睡眠': 'REM',
+    '清醒': 'Awake',
+    '在床': 'In Bed',
+    '睡着': 'Asleep',
+}
+SAMPLE = re.compile(rf'({STAMP})\s*\|\s*(\d+(?:\.\d+)?)\s*(?:bpm|count/min|次/分)?')
+SLEEP_LINE = re.compile(rf'({STAMP})\s*→\s*({STAMP})\s*(Core|Deep|REM|Awake|In Bed|Asleep|{"|".join(ALIASES)})')
+
+
+def instant(value):
+    if not isinstance(value, str):
+        raise ValueError('需要带时区的采集时间')
+    dt = datetime.fromisoformat(value)
+    if dt.tzinfo is None:
+        raise ValueError('时间缺少时区')
+    return dt
+
+
+def number(value, *, ceiling, allow_zero=True):
+    if (
+        type(value) not in (int, float)
+        or not 0 <= value <= ceiling
+        or not math.isfinite(value)
+        or not allow_zero
+        and not value
+    ):
+        raise ValueError('指标数值无效')
+    return value
+
+
+def sleep_totals(intervals, samples=()):
+    """In-bed spans overlap stages. Count each second once, preferring specific stages."""
+    edges = []
+    for start, end, stage in intervals:
+        if stage not in STAGES or start >= end or end - start > timedelta(hours=26):
+            raise ValueError('睡眠阶段或起止时间无效')
+        if stage != 'In Bed':
+            edges.extend(((start, stage, 1), (end, stage, -1)))
+    active, seconds = Counter(), Counter()
+    previous = None
+    asleep = []
+    for at, stage, change in sorted(edges):
+        if previous is not None and at > previous and active:
+            labels = set(active) - {'Asleep'} or {'Asleep'}
+            if len(labels) > 1:
+                return {'incomplete': '睡眠阶段冲突'}
+            label = labels.pop()
+            seconds[label] += (at - previous).total_seconds()
+            if label != 'Awake':
+                asleep.append((previous, at))
+        active[stage] += change
+        if not active[stage]:
+            del active[stage]
+        previous = at
+    if not asleep:
+        return {'incomplete': '未记录有效睡眠阶段'}
+    first, last = asleep[0][0], asleep[-1][1]
+    if last - first > timedelta(hours=26):
+        return {'incomplete': '需要按主睡眠和小睡分开上报'}
+    info = dict(
+        start=first.isoformat(),
+        end=last.isoformat(),
+        stages=dict(seconds),
+        seconds=sum(seconds.values()) - seconds['Awake'],
+        awake=seconds['Awake'],
+    )
+    values = [v for at, v in samples if any(left <= at < right for left, right in asleep)]
+    if values:
+        info['sleep_hr'] = dict(min=min(values), max=max(values), count=len(values))
+    return info
+
+
+def text_sleep(content, samples=()):
+    matches = SLEEP_LINE.findall(content)
+    if content.count('→') != len(matches):
+        return {'incomplete': '存在无法识别的睡眠阶段'}
+    try:
+        intervals = [
+            (datetime.strptime(start, DATE), datetime.strptime(end, DATE), ALIASES.get(stage, stage))
+            for start, end, stage in matches
+        ]
+        return sleep_totals(intervals, samples) if matches else {}
+    except ValueError:
+        return {'incomplete': '睡眠阶段时间无效'}
+
+
+def snapshot_lines(lines, event_names):
+    """Normalize old Shortcuts text. A raw sample is never a fallback detail."""
+    sections = []
+    for line in lines:
+        line = line.strip()
+        if line.startswith('快照 '):
+            sections.append([line])
+        elif line:
+            if not sections or line.partition(' ')[0] in event_names or re.match(r'\d{4}-\d\d-\d\dT.*\|', line):
+                raise ValueError('请将快照和普通活动分批上报')
+            sections[-1].append(line)
+    for section in sections:
+        title, *rest = section
+        if title.split()[:2] == ['快照', '睡眠']:
+            marker = next((i for i, item in enumerate(rest) if item.startswith('睡眠心率样本')), None)
+            if marker is not None:
+                samples = []
+                for item in [rest[marker].removeprefix('睡眠心率样本').strip(' ：:'), *rest[marker + 1 :]]:
+                    if item:
+                        match = SAMPLE.fullmatch(item)
+                        if not match:
+                            raise ValueError('睡眠心率样本格式错误')
+                        samples.append(
+                            (datetime.strptime(match[1], DATE), number(float(match[2]), ceiling=1000, allow_zero=False))
+                        )
+                rest = rest[:marker]
+                hr = text_sleep('；'.join([title, *rest]), samples).get('sleep_hr')
+                rest.append(
+                    (
+                        f'睡眠心率：{hr["min"]:g}–{hr["max"]:g} 次/分（{hr["count"]} 个睡着时样本）'
+                        if hr
+                        else '睡眠心率：暂无可匹配的样本'
+                    )
+                )
+        result = title + ' ' + '；'.join(rest)
+        if '睡眠心率样本' in result or re.search(r'\d{1,2}:\d\d\s*\|', result):
+            raise ValueError('样本必须单独列在睡眠心率样本之后')
+        yield result.strip()
+
+
+def structured_sleep(value, day, observed):
+    if not isinstance(value, dict) or not value.keys() <= {
+        'stages',
+        'samples',
+        'nap_seconds',
+        'start',
+        'end',
+        'seconds',
+    }:
+        raise ValueError('睡眠格式错误')
+    if 'stages' in value:
+        if 'seconds' in value or 'start' in value or 'end' in value:
+            raise ValueError('请选择阶段或主睡眠汇总')
+        stages = value['stages']
+        samples = value.get('samples', [])
+        if not isinstance(stages, list) or not isinstance(samples, list):
+            raise ValueError('睡眠阶段与样本需要数组')
+        intervals = []
+        for stage in stages:
+            if not isinstance(stage, dict) or not isinstance(stage.get('stage'), str):
+                raise ValueError('睡眠阶段格式错误')
+            start, end = instant(stage.get('start')), instant(stage.get('end'))
+            if end > observed or abs((day - end.date()).days) > 1:
+                raise ValueError('睡眠与上报日期不符')
+            intervals.append((start, end, stage['stage']))
+        readings = []
+        for item in samples:
+            if not isinstance(item, dict):
+                raise ValueError('心率样本格式错误')
+            readings.append((instant(item.get('at')), number(item.get('bpm'), ceiling=1000, allow_zero=False)))
+        info = sleep_totals(intervals, readings)
+        if 'incomplete' in info:
+            return info
+        end = instant(info['end'])
+        info['segments'] = [[a.isoformat(), b.isoformat(), stage] for a, b, stage in sorted(intervals)]
+    else:
+        if 'samples' in value:
+            raise ValueError('心率样本需要睡眠阶段')
+        start, end = instant(value.get('start')), instant(value.get('end'))
+        seconds = number(value.get('seconds'), ceiling=(end - start).total_seconds(), allow_zero=False)
+        if end > observed or end - start > timedelta(hours=26):
+            raise ValueError('睡眠与采集时间不符')
+        info = dict(start=start.isoformat(), end=end.isoformat(), seconds=seconds)
+    if end.date() != day:
+        raise ValueError('主睡眠按醒来日归档')
+    if 'nap_seconds' in value:
+        info['nap_seconds'] = number(value['nap_seconds'], ceiling=86400)
+    return info

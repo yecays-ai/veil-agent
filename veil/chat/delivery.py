@@ -489,7 +489,11 @@ def _save_prepared_message(chat, event, output, *, track=True, cond=None):
     with saving():
         try:
             save = append_reply if track else _append_local_reply
-            projected = save(chat, event)
+            if event.get('care_ref'):
+                from veil.life.life_care import save_bubble
+                projected=save_bubble(chat,event,save)
+            else:
+                projected = save(chat, event)
         except BaseException as exc:
             if not external_chat_source(event.get('source')):
                 _discard_prepared_message(chat, event)
@@ -934,6 +938,11 @@ def send_message(chat, arguments, request_id, tool_call_id=None):
             return _MISSING_QUOTE
         args['reply_to'] = quote['message_id']
     allowed = {'text', 'done', 'reply_to'}
+    if 'care_ref' in args:
+        if (not turn.autonomy or not isinstance(args['care_ref'],str) or not args['care_ref']
+                or args.keys()-{'care_ref','text','done'}):
+            return 'Use a single text bubble for a due sleep reminder.', '被拒绝', 'bubble_up'
+        allowed.add('care_ref')
     if chat.voice is not None:
         allowed.add('voice')
     if callable(chat.attachment_saver):
@@ -983,6 +992,8 @@ def _delivery_heart(chat):
 def _prepare_message(chat, args, request_id, capture):
     """Return the outgoing event and any refusal or voice fallback for the tool."""
     event = chat.turn.reply_event(args.get('text', ''), request_id)
+    if 'care_ref' in args:
+        event['care_ref']=args['care_ref']
     if card := args.get('virtual_card'):
         try:
             wallet.check_transfer(chat, card)
@@ -1017,6 +1028,8 @@ def _prepare_message(chat, args, request_id, capture):
 
 
 def _bubble_receipt(turn, event, cfg, *, done, fallback):
+    if event.get('delivery_rejected')=='care_no_longer_due':
+        return 'This reminder is no longer due. Nothing sent.', '被拒绝','bubble_up'
     if event.get('delivery_rejected'):
         if done:
             turn.turn_done = turn.message_turn_done = turn.reply_displayed = True

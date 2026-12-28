@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, Footprints, RefreshCw } from "lucide-react";
+import LifeMetrics, { MetricsGuide } from "./LifeMetrics";
 import { MobileActivityTimeline } from "./MobileActivityTimeline";
 import { HairlineSwitch, useAsyncTask, VEIL_ACCENT_STYLE, VEIL_PANEL_STYLE } from "./uiPrimitives";
 import { api, copyText } from "../liveChat";
@@ -12,6 +13,9 @@ type Props = { userName: string; onBack: () => void; revision?: string };
 
 export default function PhoneActivity({ userName, onBack, revision }: Props) {
   const [state, setState] = useState<Activity>();
+  const [metrics, setMetrics] = useState(false);
+  const [index, setIndex] = useState<{day:string;topic:string}[]>();
+  const [snapshot, setSnapshot] = useState<{title:string;detail:string}>();
   const [settings, setSettings] = useState(false);
   const [note, setNote] = useState("");
   const { busy, error, run, runLatest } = useAsyncTask();
@@ -20,13 +24,14 @@ export default function PhoneActivity({ userName, onBack, revision }: Props) {
 
   function update(action = "list") {
     const questions: Record<string, string> = {
-      disable: "停用并清空手机活动？现有快捷指令会失效。",
-      clear: "清空手机活动？已发送的聊天和模型请求不会改变。",
+      disable: "停用并清空足迹、长期统计与睡眠约定？旧快捷指令会失效。聊天、备份和已发送的模型请求不受影响。",
+      clear: "清空足迹、长期统计与睡眠约定？聊天、备份和已发送的模型请求不受影响。",
       pair: state?.damaged ? "原记录损坏。清除损坏的记录并生成新配对码？"
         : state?.key ? "重新配对会让旧快捷指令失效，继续吗？" : "",
     };
     if (busy || (questions[action] && !window.confirm(questions[action]))) return;
     setNote("");
+    setSnapshot(undefined);
     void run(async () => {
       ++version.current;
       if (action === "test") {
@@ -88,11 +93,17 @@ export default function PhoneActivity({ userName, onBack, revision }: Props) {
 
   const key = state?.key;
   const paired = !!key;
+  function openSnapshot(title:string, day:number|string) {
+    void runLatest(version, () => api<{detail:string}>(endpoint, {action:"snapshot", topic:title, day:typeof day==="string"?day:day?"yesterday":"today"}),
+      data=>setSnapshot({title,detail:data.detail}));
+  }
+  useEffect(()=>{ setSnapshot(undefined); setIndex(undefined); },[revision]);
   const groups = [state?.rows, state?.yesterday].flatMap((rows, day) => !rows?.length ? [] : [{
     dayKey: day ? "yesterday" : "today", label: day ? "昨天" : "今天", isToday: !day, folded: !!day,
     items: rows.map((row, index) => ({
       key: row.time + row.kind + index, tool: row.title, timeText: row.time,
       status: row.title === row.kind ? "设备" : row.kind, snippet: row.detail,
+      onClick: row.kind==="快照" ? ()=>openSnapshot(row.title,day) : undefined,
     })),
   }]);
   const today = state?.rows || [];
@@ -107,22 +118,24 @@ export default function PhoneActivity({ userName, onBack, revision }: Props) {
           className="w-9 h-10 -ml-2 inline-flex items-center justify-center veil-press text-accent">
           <ChevronLeft size={22} />
         </button>
-        <h1 className="font-editorial text-[22px] font-semibold truncate flex-1">{userName}’s Footprints</h1>
-        {paired && <button type="button" onClick={() => setSettings(!settings)}
+        <h1 className="font-editorial text-[22px] font-semibold truncate flex-1">{metrics?"生活统计":settings?"连接设置":<><span className="hidden min-[450px]:inline">{userName}’s </span>Footprints</>}</h1>
+        {paired && !settings && <button type="button" className="px-3 h-9 text-[13px] font-medium veil-press" onClick={()=>setMetrics(!metrics)}>{metrics?"时间线":"统计"}</button>}
+        {paired && <button type="button" onClick={() => {setSettings(!settings);setMetrics(false);}}
           className="px-3 h-9 text-[13px] font-medium rounded-full veil-card-strong">
           {settings ? "时间线" : "连接"}
         </button>}
-        <button type="button" aria-label="刷新记录" disabled={busy} onClick={() => update()}
+        {!metrics && <button type="button" aria-label="刷新记录" disabled={busy} onClick={() => update()}
           className="veil-card-strong rounded-full w-9 h-9 inline-flex items-center justify-center">
           <RefreshCw size={15} className={busy ? "animate-spin" : ""} />
-        </button>
+        </button>}
       </header>
       <div className="flex-1 min-h-0 overflow-y-auto veil-scroll space-y-4 pt-1 text-[13px] leading-relaxed"
         style={{ paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 28px)" }}>
         {error && <p role="alert" className="px-1">{error}</p>}
         {!error && note && <p role="status" className="px-1">{note}</p>}
         {!state && !error && !note && <p className="text-center pt-10">正在读取足迹…</p>}
-        {state && !settings && <>
+        {paired && metrics && !settings && <LifeMetrics revision={revision}/>}
+        {state && !settings && !metrics && <>
           <section className="veil-accent-hero relative overflow-hidden rounded-[24px] px-5 py-5">
             <div className="flex items-center gap-2 text-[12px] opacity-90">
               <Footprints size={16} />{new Date().toLocaleDateString("zh-CN", {month:"long", day:"numeric", weekday:"long"})}
@@ -137,6 +150,15 @@ export default function PhoneActivity({ userName, onBack, revision }: Props) {
             </div>
             <p className="mt-2 text-[12px] opacity-90">{latest ? "最近更新于 " + latest : emptyText}</p>
           </section>
+          {paired && <button type="button" className={action} style={VEIL_PANEL_STYLE} disabled={busy}
+            onClick={()=>index ? setIndex(undefined) : void run(async()=>{
+              setIndex((await api<{rows:{day:string;topic:string}[]}>(endpoint,{action:"snapshots"})).rows);
+            })}>{index?"收起快照":"最近 7 天快照"}</button>}
+          {paired && index && <section className={panel}>
+            {!index.length && <p>最近七天没有快照</p>}
+            {index.map(row=><button className="block w-full py-2 text-left" type="button" key={row.day+row.topic}
+              onClick={()=>openSnapshot(row.topic,row.day)}>{row.day}　{row.topic}</button>)}
+          </section>}
           {paired && <MobileActivityTimeline groups={groups} />}
         </>}
         {state && (settings || !paired) && <>
@@ -165,6 +187,7 @@ export default function PhoneActivity({ userName, onBack, revision }: Props) {
             </>}
           </section>
           <section className={panel}>
+            <MetricsGuide />
             <details>
               <summary className="cursor-pointer font-medium">如何连接快捷指令</summary>
               <ol className="list-decimal pl-5 space-y-2 pt-2">
@@ -202,6 +225,13 @@ export default function PhoneActivity({ userName, onBack, revision }: Props) {
           </section>}
         </>}
       </div>
+      {snapshot && <div className="absolute inset-0 z-50 flex flex-col justify-end bg-black/25" role="dialog" aria-label={snapshot.title} aria-modal="true">
+        <section className="max-h-[75%] overflow-y-auto rounded-t-3xl p-5 space-y-4" style={VEIL_PANEL_STYLE}>
+          <h2 className="font-semibold">{snapshot.title}</h2>
+          <div className="whitespace-pre-wrap break-words text-sm leading-relaxed">{snapshot.detail.replaceAll("；","\n")}</div>
+          <button type="button" autoFocus className={action} style={VEIL_ACCENT_STYLE} onClick={()=>setSnapshot(undefined)}>关闭详情</button>
+        </section>
+      </div>}
     </div>
   );
 }

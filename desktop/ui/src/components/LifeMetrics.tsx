@@ -1,0 +1,242 @@
+import { useEffect, useRef, useState } from "react";
+import { api, copyText } from "../liveChat";
+import { HairlineSwitch, useAsyncTask, VEIL_ACCENT_STYLE, VEIL_INPUT, VEIL_INPUT_STYLE, VEIL_MUTED, VEIL_PANEL_STYLE } from "./uiPrimitives";
+
+const labels = { sleep: "睡眠", steps: "步数", heart: "心率", usage: "使用情况" };
+type Metric = keyof typeof labels;
+const periods = { "7d": "近 7 天", "30d": "近 30 天", this_week: "本周", last_week: "上周", this_month: "本月", last_month: "上月", custom: "自选日期" };
+const endpoint = "/api/mobile/activity";
+type Info = {
+  settings: { enabled: Metric[]; paused: boolean; apps: boolean; care: boolean; sources: Partial<Record<Metric,string>>; from?: Partial<Record<Metric,string>> };
+  rule: { cancelled?: boolean; paused?: boolean; enabled: boolean; nights?: number; goal_minutes?: number; time?: string; streak?: number;
+    pending?: {due:string}; review?: string; last?: {via:string; at:string}; acknowledged?: string };
+  last_sync?: number; last_error?: string;
+};
+type Values = { mean_seconds?:number; mean?:number; seconds?:number; count?:number; min?:number; max?:number; latest?:number|string; recorded_seconds?:number };
+type Summary = Values & { start:string; end:string; valid:number; days:number; missing:string[]; missing_count:number; mean_bedtime?:string; goal_nights?:number; below?:number; sources:string[] };
+type Day = Values & { day:string; sources:string[]; complete:boolean; incomplete?:string; observed_at?:string; start?:string; end?:string;
+  segments?:[string,string,string][]; stages?:Record<string,number>; nap_seconds?:number; sleep_hr?:Values; veil_seconds?:number; chat_seconds?:number;
+  apps?:{name:string; opens:number; seconds?:number}[] };
+type Report = {current:Summary; previous:Summary; rows:Day[]; next_offset?:number};
+const panel = "veil-card-strong rounded-[20px] p-4 space-y-3";
+const button = "rounded-full px-3 py-2.5 text-[13px] font-medium veil-press disabled:opacity-50";
+const field = { className: VEIL_INPUT + " min-w-0", style: VEIL_INPUT_STYLE };
+const short = (stamp:string) => new Date(stamp).toLocaleString("zh-CN", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
+const units: Record<string,string> = {"In Bed":"在床",Core:"核心",Deep:"深睡",REM:"快速眼动",Asleep:"其他睡眠",Awake:"清醒"};
+function duration(seconds?:number) {
+  if (seconds == null) return "无记录";
+  const mins = Math.round(seconds / 60);
+  return (mins >= 60 ? Math.floor(mins / 60) + " 小时 " : "") + mins % 60 + " 分";
+}
+function value(key: Metric, v:Values) {
+  if ("valid" in v && !v.valid) return "暂无完整记录";
+  if (key === "sleep") return duration(v.mean_seconds ?? v.seconds);
+  if (key === "usage") return duration(v.recorded_seconds);
+  if (key === "steps") return (v.mean ?? v.count)?.toLocaleString() + " 步";
+  return (v.min == null ? v.latest : v.min + "–" + v.max) + " 次/分";
+}
+
+export default function LifeMetrics({ revision }: { revision?: string }) {
+  const [info, setInfo] = useState<Info>();
+  const [result, setResult] = useState<Report>();
+  const [metric, setMetric] = useState<Metric>("sleep");
+  const [period, setPeriod] = useState("7d");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [refresh, setRefresh] = useState(0);
+  const [segments,setSegments]=useState<{day:string;list?:Day["segments"]}>();
+  const [notice, setNotice] = useState("");
+  const {runLatest, run, busy, error} = useAsyncTask();
+  const version = useRef(0);
+  const custom = period === "custom";
+  useEffect(() => { setResult(undefined); }, [metric,period,from,to,offset]);
+  useEffect(() => { setSegments(undefined); }, [metric,period,from,to,offset,revision,refresh]);
+  useEffect(() => {
+    const load = () => {
+      if (document.hidden) return;
+      void runLatest(version, async () => {
+        const data = await api<Info>(endpoint, {action:"metrics_info"});
+        const report = custom && !(from && to) ? undefined : await api<Report>(endpoint, {
+          action:"metrics_query", topic:metric, offset, limit:7,
+          ...(custom ? {date_from:from, date_to:to} : {period}),
+        });
+        return {data,report};
+      }, ({data,report}) => { setInfo(data); setResult(report); });
+    };
+    load();
+    document.addEventListener("visibilitychange",load);
+    return () => { ++version.current; document.removeEventListener("visibilitychange",load); };
+  },[revision,refresh,metric,period,from,to,offset]);
+
+  function change(action:string, fields:Record<string,unknown>, text="已保存") {
+    if (busy) return;
+    ++version.current;
+    setNotice("");
+    void run(async () => {
+      await api(endpoint,{action,...fields});
+      setNotice(text);
+      setOffset(0);
+      setRefresh(n=>n+1);
+    });
+  }
+  const settings = info?.settings;
+  const rule = info?.rule;
+  const on = settings?.enabled.includes(metric);
+  const current = result?.current;
+  const toggle = (key:string, title:string, checked:boolean, fields:Record<string,unknown>) =>
+    <HairlineSwitch key={key} ariaLabel={title} checked={checked} disabled={busy} onChange={()=>change("metrics_settings",fields)} />;
+  function remove(day?:string) {
+    if (window.confirm("删除"+(day || "全部")+labels[metric]+"记录？相关快照将清除，待办会按剩余数据复核，已有聊天和备份不变。自动补传不会恢复。"))
+      change("metrics_delete",{metric,day},"已删除");
+  }
+
+  return <div className="space-y-4 pb-5 text-[13px] leading-relaxed">
+    <div className="grid grid-cols-4 gap-1" role="group" aria-label="生活指标">
+      {(Object.keys(labels) as Metric[]).map(k=><button type="button" key={k} aria-pressed={k===metric}
+        className="rounded-full py-2.5 font-medium" style={k===metric ? VEIL_ACCENT_STYLE : VEIL_PANEL_STYLE}
+        onClick={()=>{ setMetric(k); setOffset(0); setNotice(""); }}>{labels[k]}</button>)}
+    </div>
+    <div className="flex items-center gap-2">
+      <select {...field} aria-label="统计区间" value={period} onChange={e=>{setOffset(0);setPeriod(e.target.value);}}>
+        {Object.entries(periods).map(([k,label])=><option key={k} value={k}>{label}</option>)}
+      </select>
+      <button type="button" className={button+" shrink-0"} style={VEIL_PANEL_STYLE} disabled={busy} onClick={()=>setRefresh(n=>n+1)}>刷新统计</button>
+    </div>
+    {custom && <div className="grid grid-cols-2 gap-2">
+      <label>开始日期<input {...field} type="date" value={from} onChange={e=>{setFrom(e.target.value);setOffset(0);}}/></label>
+      <label>结束日期<input {...field} type="date" value={to} onChange={e=>{setTo(e.target.value);setOffset(0);}}/></label>
+    </div>}
+    {error && <p role="alert">{error}</p>}
+    {notice && !error && <p role="status">{notice}</p>}
+    {current && result && <section className={panel}>
+      <p style={VEIL_MUTED}>{current.start} 至 {current.end} · {metric==="heart"?"心率范围":metric==="usage"?"已记录区间合计":"日均"+labels[metric]}</p>
+      <p className="font-editorial text-[28px] leading-tight tabular-nums">{value(metric,current)}</p>
+      <p>有效 {current.valid} / {current.days} {metric==="sleep"?"晚":"天"} · 缺测与未结算均不计入</p>
+      {!!current.goal_nights && <p>有目标的 {current.goal_nights} 晚中，{current.below} 晚低于目标</p>}
+      {current.mean_bedtime && <p>平均入睡 {current.mean_bedtime}</p>}
+      <div className="border-t border-hairline pt-2" style={VEIL_MUTED}>对照 {result.previous.start} 至 {result.previous.end}
+        <div>{value(metric,result.previous)} · 有效 {result.previous.valid}/{result.previous.days}</div>
+      </div>
+      {metric==="usage" && <p>只计算收到的完整区间，和系统屏幕时间可能有差异。</p>}
+      {!!current.missing_count && <details><summary>缺失或未结算 {current.missing_count} 天</summary>
+        <p className="break-words">{current.missing.join("、")}{current.missing_count>31?"…请缩小日期范围查看":""}</p>
+      </details>}
+    </section>}
+    {settings && <section className={panel}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-semibold">长期保存{labels[metric]}</span>
+        {toggle(metric,"长期保存"+labels[metric],!!on,{enabled:on?settings.enabled.filter(k=>k!==metric):[...settings.enabled,metric]})}
+      </div>
+      <p style={VEIL_MUTED}>按日保存在这台电脑。角色主动查询时会把所需结果交给当前模型。关闭后保留已有历史。</p>
+      {metric==="usage" && <div className="flex items-center justify-between">保存各 App 明细{toggle("apps","保存各 App 明细",settings.apps,{apps:!settings.apps})}</div>}
+      <div className="flex items-center justify-between">暂停手机采集{toggle("paused","暂停手机采集",settings.paused,{paused:!settings.paused})}</div>
+      <p>{info?.last_sync ? "指标同步于 "+short(new Date(info.last_sync*1000).toISOString()):"还没收到长期指标"}</p>
+      {info?.last_error && <p role="alert">{info.last_error}</p>}
+      {!!settings.from?.[metric] && <p>从 {settings.from[metric]} 起接收。<button className="underline" disabled={busy} onClick={()=>change("metrics_restore",{metric})}>允许补录更早日期</button></p>}
+    </section>}
+    {metric==="sleep" && settings && rule && <section className={panel}>
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="font-semibold">主动关心睡眠</h2>
+        {toggle("care","主动关心睡眠",settings.care,{care:!settings.care})}
+      </div>
+      <p style={VEIL_MUTED}>允许角色在自主活动时注意到趋势。明确约定的提醒会在指定时间后处理，满一小时仍未发出时由系统提醒。遵守静默和暂停设置。</p>
+      {!rule.enabled && <p>需开启睡眠长期保存和主动关心，并恢复采集。</p>}
+      <form key={[rule.goal_minutes,rule.nights,rule.time].join("-")} className="space-y-3" onSubmit={e=>{
+        e.preventDefault();
+        const f=new FormData(e.currentTarget);
+        change("care",{op:rule.nights?"update":"create",goal_minutes:Number(f.get("goal")),nights:Number(f.get("nights")),time:f.get("time")},"睡眠约定已保存");
+      }}>
+        <div className="grid grid-cols-2 gap-2">
+          <label>每晚目标（分钟）<input required type="number" {...field} min="1" max="1440" name="goal" defaultValue={rule.goal_minutes}/></label>
+          <label>连续不足（晚）<input required type="number" {...field} min="1" max="31" name="nights" defaultValue={rule.nights}/></label>
+        </div>
+        <label className="block">最早提醒时间<input required type="time" {...field} name="time" defaultValue={rule.time||"09:00"}/></label>
+        <button disabled={busy || !rule.enabled} style={VEIL_ACCENT_STYLE} className={button}>保存睡眠约定</button>
+      </form>
+      {rule.nights && <p>连续未达标 {rule.streak} / {rule.nights} 晚 · {!rule.enabled || rule.paused?"约定已暂停":rule.pending?"待提醒":rule.acknowledged?"本次已确认":"约定生效中"}</p>}
+      {rule.last && <p>{short(rule.last.at)} · {rule.last.via==="chat"?"已写入聊天":"已发系统提醒"}</p>}
+      {rule.review && <p>约好在 {short(rule.review)} 复查</p>}
+      {rule.cancelled && <p>已停止提醒</p>}
+      {(rule.nights || rule.review) && <div className="flex flex-wrap gap-2">
+        {([["completed","知道了"],[rule.paused?"active":"paused",rule.paused?"恢复约定":"暂停约定"],["cancelled","停止提醒"]]).map(([status,title])=>
+          <button key={status} className={button} style={VEIL_PANEL_STYLE} disabled={busy}
+            onClick={()=>change("care",{op:"followup",followup_status:status})}>{title}</button>)}
+      </div>}
+      <form className="flex items-end gap-2" onSubmit={e=>{
+        e.preventDefault();
+        change("care",{op:"followup",followup_status:"snoozed",snoozed_until:new Date(String(new FormData(e.currentTarget).get("at"))).toISOString()});
+      }}>
+        <label className="min-w-0">下次复查<input {...field} required name="at" type="datetime-local"/></label>
+        <button disabled={busy || !rule.enabled} className={button+" shrink-0"} style={VEIL_PANEL_STYLE}>约时间</button>
+      </form>
+    </section>}
+    {!!result?.rows.length && <section className={panel}>
+      <h2 className="font-semibold">每天的记录</h2>
+      {result.rows.map(r=><details key={r.day} className="border-t border-hairline py-2">
+        <summary>{r.day}　{r.incomplete || value(metric,r)}{!r.complete && " · 未结算"}</summary>
+        <div className="space-y-2 pt-2 break-words">
+          <p>{r.sources.join("、")}{r.observed_at && " · 采集于 "+short(r.observed_at)}</p>
+          {r.start && r.end && <p>{short(r.start)} 至 {short(r.end)} · 按醒来日</p>}
+          {r.stages && <p>{Object.entries(r.stages).map(([k,v])=>(units[k]||k)+" "+duration(v)).join(" · ")}</p>}
+          {r.stages && <button type="button" disabled={busy} className="underline" onClick={()=>void run(async()=>{
+            const data=await api<Report>(endpoint,{action:"metrics_query",topic:"sleep",date_from:r.day,date_to:r.day});
+            setSegments({day:r.day,list:data.rows[0]?.segments});
+          })}>查看阶段时间</button>}
+          {segments?.day===r.day && (segments.list?.map(([a,b,k],i)=><p key={i}>{short(a)} – {short(b)} · {units[k] || k}</p>) ||
+            <p>暂无分段明细。仅保留近七天的阶段时间，日汇总仍可查看。</p>)}
+          {r.nap_seconds!=null && <p>小睡 {duration(r.nap_seconds)}</p>}
+          {r.sleep_hr && <p>睡眠心率 {value("heart",r.sleep_hr)} · {r.sleep_hr.count} 次采样</p>}
+          {metric==="usage" && <p>VEIL {duration(r.veil_seconds)} · 聊天 {duration(r.chat_seconds)}</p>}
+          {r.apps?.map(a=><p key={a.name}>{a.name} · {a.opens} 次 · {duration(a.seconds)}</p>)}
+          {r.sources.length>1 && r.sources.map(source=><button className={button} key={source} disabled={busy}
+            style={VEIL_PANEL_STYLE} onClick={()=>change("metrics_settings",{metric,source,day:r.day})}>从这天起采用 {source}</button>)}
+          <button type="button" className="underline" disabled={busy} onClick={()=>remove(r.day)}>删除这一天</button>
+        </div>
+      </details>)}
+      <div className="flex justify-between">
+        <button className={button} disabled={!offset} onClick={()=>setOffset(offset-7)}>上一页</button>
+        <button className={button} disabled={!result.next_offset} onClick={()=>setOffset(result.next_offset!)}>下一页</button>
+      </div>
+    </section>}
+    <details className={panel}>
+      <summary>补录与数据管理</summary>
+      <p>选择自选日期核对缺口。在快捷指令中按日期重新读取并发送，历史数据不会从手机页面自动取得。自动重读会跳过手动删除的日期。</p>
+      <form className="space-y-2" onSubmit={e=>{
+        e.preventDefault();
+        change("metrics_restore",{metric,day:new FormData(e.currentTarget).get("day")},"已允许该日重新导入，请重跑快捷指令");
+      }}>
+        <label>恢复自动导入的日期<input {...field} required type="date" name="day"/></label>
+        <button disabled={busy} className={button} style={VEIL_PANEL_STYLE}>允许重新导入这天</button>
+      </form>
+      <button className={button} style={{color:"var(--veil-danger)"}} disabled={busy} onClick={()=>remove()}>删除全部{labels[metric]}数据</button>
+    </details>
+  </div>;
+}
+
+export function MetricsGuide() {
+  const [copied,setCopied]=useState("");
+  const {run,error}=useAsyncTask();
+  const examples = {
+    "查补录日期":{sync:{metric:"steps",source:"apple_health",date_from:"2026-11-01",date_to:"2026-11-30"}},
+    "步数":{metrics:[{metric:"steps",day:"2026-11-29",source:"apple_health",observed_at:"2026-11-30T08:10:00+08:00",complete:true,value:5830,unit:"count"}]},
+    "睡眠":{metrics:[{metric:"sleep",day:"2026-11-29",source:"apple_health",observed_at:"2026-11-29T09:45:00+08:00",complete:true,unit:"s",value:{start:"2026-11-28T23:05:00+08:00",end:"2026-11-29T06:33:00+08:00",seconds:24840}}]},
+    "心率":{metrics:[{metric:"heart",day:"2026-11-29",source:"apple_health",observed_at:"2026-11-30T08:10:00+08:00",complete:true,unit:"bpm",value:{min:58,max:112}}]},
+  };
+  return <details className="space-y-2">
+    <summary>用快捷指令长期采集与补录</summary>
+    <ol className="list-decimal pl-5 space-y-2">
+      <li>保留原指令，复制一份。先在「统计」开启想保存的指标。沿用上报地址、POST 和 X-Token，使用 JSON 字典替代原 event 文本。</li>
+      <li>选择起止日期，先发「查补录日期」。把 metric 换成 sleep、steps 或 heart。取返回的 dates，逐日重复。补录建议先选最近 30 天，日常从上次确认日期往前 2 天查到今天，没收到确认不向前移。</li>
+      <li>添加「查找健康样本」，按类型和日期过滤。步数与心率取同一可信来源的日汇总，不把手表和手机相加。睡眠从前一天开始查，按醒来日归档。选主睡眠，扣除清醒时间，时长用秒。无法确认时 complete 设为否。</li>
+      <li>参考下方样例，把日期、时间和数值换成变量。用带时区的 ISO 8601 采集时间。一天一批，查看 items 中的结果。added、updated、duplicate 表示已接收，旧版或未结算请重新核对。</li>
+      <li>有睡眠阶段时，value 也可用 stages 列表，每段含 start、end、stage（Core、Deep、REM、Asleep、Awake 或 In Bed），samples 列表每条含 at 和 bpm。只传一次主睡眠，另用 nap_seconds 记录小睡。</li>
+      <li>用「个人自动化」在起床后和白天运行。锁屏、离网时可能失败，解锁联网后再运行补录。需要回退时停用新自动化，原来的指令仍可用。</li>
+    </ol>
+    <p>示例均为虚构，仅供替换字段。</p>
+    {Object.entries(examples).map(([k,v])=><button type="button" key={k} className={button+" mr-1"} style={VEIL_PANEL_STYLE}
+      onClick={()=>void run(async()=>{await copyText(JSON.stringify(v)); setCopied(k);})}>复制{k}示例</button>)}
+    {copied && <p role="status">已复制{copied}示例</p>}
+    {error && <p role="alert">{error}</p>}
+  </details>;
+}
