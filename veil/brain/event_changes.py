@@ -65,10 +65,10 @@ def regroup_stages(db, stage_ids, why, *, source_id=None, target_id=None, title=
         if state:
             return None
     split = target is None
+    count, = db.execute("SELECT COUNT(*) FROM event_stages WHERE event_id=? AND state='committed'", (source_id,)).fetchone()
+    if len(stage_ids) == count and (split or brain_events.has_unfinished_stages(db, [source_id])):
+        return None
     if split:
-        count, = db.execute("SELECT COUNT(*) FROM event_stages WHERE event_id=? AND state='committed'", (source_id,)).fetchone()
-        if len(stage_ids) == count:
-            return None
         when = record_time(min(at or '' for _, at in stages)) or datetime.now().astimezone()
         target_id = f'e-{when:%Y%m%d}-{uuid.uuid4().hex[:12]}'
         target = {'event_id': target_id, 'title': (title or source.get('title') or 'Event')[:100],

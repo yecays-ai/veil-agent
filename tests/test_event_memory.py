@@ -1300,6 +1300,40 @@ class EventMemoryTests(EventFixture):
                          {first['stage_id'], second['stage_id']})
         self.assertEqual([row['stage_id'] for row in self.events.pending_stages()], [pending_id])
 
+    def test_moving_the_last_stage_waits_for_an_interrupted_continuation(self):
+        first = self.events.record('A blue lantern.', 'Lantern', from_experience=True)
+        other = self.events.record('A harbour.', 'Harbour', from_experience=True)
+        eid = first['event_id']
+        with patch.object(self.memory.brain_authority, 'commit_event_bundle', side_effect=OSError('disk busy')):
+            draft = self.events.record('It turned green.', 'Lantern', event_id=eid)
+        self.assertTrue(draft['pending'])
+        self.assertFalse(self.events.move_stage(first['stage_id'], other['event_id']))
+        self.assertFalse(self.memory.is_archived(first['memory_id']))
+        self.events.dream_pass('startup')
+        self.assertFalse(self.events.pending_stages())
+        self.assertTrue(self.events.move_stage(first['stage_id'], other['event_id']))
+        self.assertEqual([s['text'] for s in self.events.stages(eid)], ['It turned green.'])
+        self.assertEqual(len(self.events.stages(other['event_id'])), 2)
+
+    def test_old_emptied_owner_recovers_only_the_waiting_stage_after_unarchive(self):
+        first = self.events.record('A blue lantern.', 'Lantern', from_experience=True)
+        other = self.events.record('A harbour.', 'Harbour', from_experience=True)
+        eid = first['event_id']
+        with patch.object(self.memory.brain_authority, 'commit_event_bundle', side_effect=OSError('disk busy')):
+            self.events.record('It turned green.', 'Lantern', event_id=eid)
+        # Reproduce a database saved before moving the last committed stage checked unfinished work.
+        with patch.object(brain_events, 'has_unfinished_stages', return_value=False):
+            self.assertTrue(self.events.move_stage(first['stage_id'], other['event_id']))
+        self.events.dream_pass('startup')
+        self.assertTrue(self.memory.is_archived(first['memory_id']))
+        self.assertEqual(len(self.events.pending_stages()), 1)
+        self.assertTrue(self.native.panel_unarchive(first['memory_id'])[0])
+        self.events.dream_pass('startup')
+        self.assertFalse(self.events.pending_stages())
+        self.assertEqual(self.events.story.event(eid)['status'], 'open')
+        self.assertEqual([s['text'] for s in self.events.stages(eid)], ['It turned green.'])
+        self.assertEqual(len(self.events.stages(other['event_id'])), 2)
+
     def test_move_last_stage_archives_atomically_and_rolls_back_on_archive_failure(self):
         self.save('First part of the lantern walk.', 'Lantern walk')
         self.save('Second part of the lantern walk.', 'Lantern walk')

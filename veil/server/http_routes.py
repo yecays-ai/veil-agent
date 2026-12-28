@@ -152,7 +152,7 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
                 moved = (events.move_stage(memory_id, body.get('to'))
                          if events is not None and isinstance(body.get('to'), str) else False)
                 if not moved:
-                    error = identity_text('这段经历被 {user_name} 改过或锁定，不能移动。', getattr(self.hub.chat, 'cfg', None))
+                    error = identity_text('暂时不能移动。请等续写保存完毕，再确认这段经历是否被 {user_name} 修改或锁定。', getattr(self.hub.chat, 'cfg', None))
                     return http_response(409, {'error': error})
                 return http_response(200, {'ok': True, 'message': ''})
             else:

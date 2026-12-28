@@ -22,7 +22,7 @@ from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLoc
 from veil.brain.storage.brain_lock import event_write_lock
 from veil.brain.storage.brain_read import BrainRead, linked_events
 from veil.brain.storage.primitives import (
-    event_clock_time, event_edit_state, is_finished, is_retired, normalize_paragraphs, parse_json_object,
+    CLOSED_EMPTIED, event_clock_time, event_edit_state, is_finished, is_retired, normalize_paragraphs, parse_json_object,
     json_fingerprint, record_time, reopened,
 )
 from veil.core.agent_types import UserError
@@ -392,10 +392,13 @@ class EventMemory:
         seed = draft['event_row']
         event = {k: v for k, v in seed.items() if k not in ('importance', 'pinned')}
         if replay and current:
-            if is_retired(current):
+            # Older versions could archive the last stage's owner while a draft was waiting.
+            emptied = (current.get('status') == 'closed' and current.get('closed_reason') == CLOSED_EMPTIED
+                       and not committed and current.get('memory_id') and current['memory_id'] == seed.get('memory_id'))
+            if is_retired(current) and not emptied:
                 raise ProjectionConflict('stage owner retired')
-            owner = current.get('memory_id') or event.get('memory_id')
-            event = dict(reopened(current) if is_finished(current) else current, memory_id=owner)
+            owner = current.get('memory_id') or seed.get('memory_id')
+            event = dict(reopened(current) if emptied or is_finished(current) else current, memory_id=owner)
         if replay and not event.get('memory_id'):
             rows = self.story.read_ledger('event-projection', stage_ids=(stage['stage_id'],))
             event['memory_id'] = next((r['memory_id'] for r in reversed(rows) if r.get('memory_id')), None)
