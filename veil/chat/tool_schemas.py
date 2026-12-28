@@ -234,7 +234,7 @@ def _available_schemas(chat, configurable):
                                 stickers=chat.sticker_library is not None, captures=callable(chat.attachment_saver)),
             with_text(RECALL_MESSAGE, 'chat.recall_message'), CARD_ACTION, MESSAGE_INTERACT_TOOL,
         ])
-        if callable(getattr(chat, 'publish_timeline', None)):
+        if callable(getattr(chat, 'publish_timeline', None)) and (configurable or not chat.turn.omit_chat_decoration):
             schemas.append(CHAT_APPEARANCE)
         if not chat.turn.force_reply:
             choices = (STAY_SILENT, REPLY_LATER) if not chat.turn.autonomy or chat.turn.reply_later_batch else (REPLY_LATER,)
@@ -332,7 +332,7 @@ def expand_capability(chat, arguments):
     schemas = tool_schemas(chat)
     available, _ = grouped_schemas(schemas, chat.tool_groups, chat.mcp_services, autonomy=chat.turn.autonomy)
     names = [name for g in opened for name in available.get(g, ())]
-    return f'Available next step: {", ".join(names) or "none"}. {directory}'.rstrip(), '成功', 'expand_capability'
+    return f'Opened: {", ".join(names) or "none"}. Use the tools offered next step. {directory}'.rstrip(), '成功', 'expand_capability'
 
 
 def _tick_expanded_groups(chat, autonomy):

@@ -196,14 +196,19 @@ def response_directive_path(chat):
     return chat.store.root / chat.cfg.id / 'response-directive.md'
 
 
-def read_response_directive(chat):
+def read_response_directive(chat, *, editing=False):
     path = response_directive_path(chat)
     try:
-        return path.read_text(encoding='utf-8-sig').strip()[:RESPONSE_DIRECTIVE_MAX_CHARS]
+        text = path.read_text(encoding='utf-8-sig').strip()
+        if editing and len(text) > RESPONSE_DIRECTIVE_MAX_CHARS:
+            raise UserError('回复指令超过编辑长度上限，原文已保留。')
+        return text[:RESPONSE_DIRECTIVE_MAX_CHARS]
     except FileNotFoundError:
         return ''
     except (OSError, UnicodeError) as exc:
         _page_error(chat, 'read_response_directive', path, exc)
+        if editing:
+            raise UserError('无法读取回复指令，原文已保留。请检查文件后重试。') from exc
         return ''
 
 
@@ -255,11 +260,15 @@ def save_peter_page(chat, body):
         chat.reload_persona()
         return peter_page(chat)
     if action == 'load_response_directive':
-        return {'text': read_response_directive(chat), 'max_chars': RESPONSE_DIRECTIVE_MAX_CHARS}
+        return {'text': read_response_directive(chat, editing=True), 'max_chars': RESPONSE_DIRECTIVE_MAX_CHARS}
     if action == 'save_response_directive':
         text = body.get('text')
-        if set(body) != {'action', 'text'} or not isinstance(text, str) or len(text.strip()) > RESPONSE_DIRECTIVE_MAX_CHARS:
+        if (set(body) != {'action', 'text', 'previous_text'} or not isinstance(body['previous_text'], str)
+                or not isinstance(text, str) or len(text.strip()) > RESPONSE_DIRECTIVE_MAX_CHARS):
             raise UserError(f'回复指令必须为 {RESPONSE_DIRECTIVE_MAX_CHARS} 字以内的文字。')
+        current = read_response_directive(chat, editing=True)
+        if current not in (body['previous_text'], text.strip()):
+            raise UserError('回复指令已在别处更新，未覆盖。')
         path = response_directive_path(chat)
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_bytes(path, text.strip().encode('utf-8'), mode=None, sync_parent=False)

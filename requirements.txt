@@ -8,7 +8,7 @@ uiautomation==2.0.29; sys_platform == "win32"
 pywin32==312; sys_platform == "win32"
 wgcapture==0.2.0; sys_platform == "win32"
 python-docx==1.2.0
-pypdf==6.21.4
+pypdf==7.4.2
 jieba==0.42.1
 rank-bm25==0.2.2
 pillow==13.0.0

@@ -7,7 +7,8 @@ import re
 from threading import BoundedSemaphore, Lock
 from unicodedata import normalize
 
-from openai import APIError
+from httpx import RequestError, TimeoutException
+from openai import APIError, APITimeoutError
 
 from veil import prompts
 from veil.core.agent_types import BudgetExceeded, UserError
@@ -91,7 +92,7 @@ def translate_bubble(text, chat, revision=None):
             return pending.result(timeout=_REQUEST_TIMEOUT + 5)
         except TimeoutError:
             return 429, {'code': 'translation_busy'}
-    result = 502, {'code': 'translation_unavailable'}
+    result = 502, {'code': 'translation_unavailable', 'error': '翻译暂时不可用，请稍后重试。'}
     try:
         result = _translate_response(text, chat, cfg)
         return result
@@ -113,16 +114,19 @@ def _translate_response(text, chat, cfg):
         return 200, {'translation': _translate(text, chat, cfg)}
     except BudgetExceeded as exc:
         return 429, {'code': 'translation_budget_blocked', 'error': str(exc)}
+    except (TimeoutException, APITimeoutError):
+        return 504, {'code': 'translation_timeout', 'error': '翻译请求超时，请稍后重试。'}
     except (APIError, ProviderHTTPError) as exc:
         status = getattr(exc, 'status_code', None)
         if status == 429:
             return 429, {'code': 'translation_busy', 'error': '翻译模型当前额度不足或请求过多，请稍后再试。'}
         if status in (401, 402, 403):
-            return status, {'code': 'translation_provider_refused', 'status': status}
-        return 502, {'code': 'translation_unavailable'}
+            reason = {401: '请检查登录或 API Key', 402: '请检查余额或用量额度', 403: '请检查模型访问权限'}[status]
+            return status, {'code': 'translation_provider_refused', 'status': status, 'error': f'翻译服务拒绝请求，{reason}。'}
+        return 502, {'code': 'translation_unavailable', 'error': '翻译服务暂时不可用，请稍后重试。'}
     except UserError as exc:
         return 503, {'code': 'translation_unavailable', 'error': str(exc)}
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError, IndexError):
-        return 502, {'code': 'translation_unavailable'}
+    except (RequestError, OSError, RuntimeError, ValueError, TypeError, KeyError, IndexError):
+        return 502, {'code': 'translation_unavailable', 'error': '未能取得有效译文，请稍后重试。'}
     finally:
         _SLOT.release()

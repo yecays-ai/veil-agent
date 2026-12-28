@@ -315,6 +315,7 @@ class ChatSendUITests(unittest.TestCase):
                 return field, section.get_by_role('button', name='保存', exact=True)
 
             field, save = editor(phone)
+            mobile_field, mobile_save = field, save
             field.fill(directive)
             save.click()
             expect(phone.get_by_text('Response Directive 已保存', exact=True)).to_be_visible()
@@ -330,6 +331,13 @@ class ChatSendUITests(unittest.TestCase):
             save.click()
             expect(desktop.get_by_text('Response Directive 已保存', exact=True)).to_be_visible()
             self.assertEqual(request('/api/peter-page', {'action': 'load_response_directive'})['data']['text'], '')
+            mobile_field.fill('A draft from before the desktop edit.')
+            mobile_save.click()
+            expect(phone.get_by_role('button', name='用草稿覆盖')).to_be_visible()
+            expect(mobile_field).to_have_value('A draft from before the desktop edit.')
+            self.assertEqual(request('/api/peter-page', {'action': 'load_response_directive'})['data']['text'], '')
+            phone.get_by_role('button', name='使用最新内容').click()
+            expect(mobile_field).to_have_value('')
             self.assertTrue(request('/api/send', {'text': 'After clearing', 'request_id': 'directive-clear'})['ok'])
             fixture._run_one_chat_input(chat)
             self.assertNotIn(directive, str(fixture.model.call_args.args[0]))

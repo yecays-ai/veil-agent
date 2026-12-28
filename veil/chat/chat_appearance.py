@@ -94,6 +94,8 @@ def invoke(chat, args):
         style = current(chat)
         detail = f"Current CSS (expires at Unix time {style['expires_at']:.0f}):\n{style['css']}" if style else 'Current CSS: (none)'
         return GUIDE + detail, '成功', name
+    if isinstance(args, dict) and args.get('reset') is False:
+        args = {k: v for k, v in args.items() if k != 'reset'}
     if isinstance(args, dict) and (set(args) == {'reset'} and args['reset'] is True
                                    or set(args) == {'css'} and args['css'] == ''):
         with chat.store.mutex:

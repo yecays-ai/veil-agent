@@ -33,7 +33,8 @@ jobs:
             ':(top,glob)**/requirements*.txt' ':(top,glob)**/constraints*.txt' \
             ':(top,glob)**/pyproject.toml' ':(top,glob)**/setup.py' ':(top,glob)**/setup.cfg' \
             ':(top,glob)**/Pipfile*' ':(top,glob)**/uv.lock' ':(top,glob)**/poetry.lock' \
-            ':(top,glob)**/*.whl'; then
+            ':(top,glob)**/*.whl' .github/workflows/dependency-security.yml &&
+            git diff --quiet --no-renames -G '[Ii]mage[Mm]ath' "$BASE...$HEAD" -- '*.py'; then
             echo 'python_unchanged=true' >> "$GITHUB_OUTPUT"
           else
             echo 'python_unchanged=false' >> "$GITHUB_OUTPUT"
@@ -59,12 +60,24 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements.lock.txt
+      - name: Check temporary Pillow exception
+        id: pillow
+        shell: bash
+        run: |
+          # No patched Pillow release yet. Expire on a version change or use of ImageMath.
+          status=0
+          git grep -iq ImageMath -- '*.py' || status=$?
+          if [[ "$status" == 1 ]] && grep -Fxq 'pillow==13.0.0' requirements.lock.txt; then
+            echo 'advisory=CVE-2026-137940' >> "$GITHUB_OUTPUT"
+            echo '::warning::Temporary exception for CVE-2026-137940 on Pillow 13.0.0 (ImageMath unused).'
+          fi
       - name: Audit main application lock
         id: project-audit
         continue-on-error: true
         uses: pypa/gh-action-pip-audit@1220774d901786e6f652ae159f7b6bc8fea6d266 # v1.1.0
         with:
           inputs: requirements.lock.txt
+          ignore-vulns: ${{ steps.pillow.outputs.advisory }}
       - name: Audit Nowhere Python 3.12 lock
         id: nowhere312-audit
         continue-on-error: true

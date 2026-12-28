@@ -512,11 +512,12 @@ class TurnSnapshots:
         self.request_id = request_id
         self.kind = kind
         self.saved_relationship = False
-        self.system_labels = [context.labels[id(message)] for message in context.messages
-                              if message.get('role') == 'system' and context.labels.get(id(message))]
 
     def labels_for(self, messages):
-        return turn_labels(messages, self.context.labels, self.system_labels)
+        context = self.context
+        system_labels = [context.labels[id(message)] for message in context.messages
+                         if message.get('role') == 'system' and context.labels.get(id(message))]
+        return turn_labels(messages, context.labels, system_labels)
 
     def step(self, step, messages, tools, sent=True, cfg=None, message_ids=None):
         context = self.context

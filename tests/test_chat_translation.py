@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -48,12 +48,13 @@ class BubbleTranslationTests(TestCase):
     def select_paid(self):
         self.cfg.models.use('translation', 'builtin:fake')
 
-    def add_model(self, *, plan=False):
+    def add_model(self, *, plan=False, protocol=None):
         endpoint = {'name': 'Quota', 'base_url': PLAN_URL, 'auth': PLAN_PROTOCOL} if plan else {
             'name': 'Quota', 'base_url': 'https://quota.invalid/v1', 'key': 'synthetic-quota'}
         view = self.cfg.models.save({'endpoints': [endpoint], 'models': []})
         view = self.cfg.models.save({'endpoints': view['endpoints'], 'models': [
             {'endpoint': view['endpoints'][0]['id'], 'model': 'quota-model', 'billing': 'subscription',
+             **({'protocol': protocol} if protocol else {}),
              'max_input_tokens': 6000}]})
         return next(m['id'] for m in view['models'] if not m['builtin'])
 
@@ -119,11 +120,21 @@ class BubbleTranslationTests(TestCase):
     def test_failures_never_dispatch_another_route_and_do_not_cache(self):
         self.select_paid()
         self.add_model()
-        for status in (429, 402, 429):
+        for status in (429, 402, 401, 403):
             self.status = status
-            self.assertEqual(self.translate('Try next week.')[0], status)
-        self.assertEqual(len(self.requests), 3)
+            code, response = self.translate('Try next week.')
+            self.assertEqual(code, status)
+            self.assertIn('翻译', response['error'])
+        self.assertEqual(len(self.requests), 4)
         self.assertEqual({r['model'] for r in self.requests}, {'fake-model'})
+
+    def test_native_translation_timeout_reports_failure_without_switching_or_retry(self):
+        self.cfg.models.use('translation', self.add_model(protocol='gemini_native'))
+        self.respond = Mock(side_effect=httpx.ReadTimeout('synthetic'))
+        status, response = self.translate('A slow bubble.')
+        self.assertEqual(status, 504)
+        self.assertIn('超时', response['error'])
+        self.respond.assert_called_once()
 
     def test_paid_model_respects_money_budget_and_subscription_does_not(self):
         self.select_paid()

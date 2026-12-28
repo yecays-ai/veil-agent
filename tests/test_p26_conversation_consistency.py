@@ -204,7 +204,7 @@ class ConversationConsistencyTests(ChatTestCase):
             return _text_message('Final reply'), 100, 20, 0
 
         chat, hub, _ = self.make_chat(model)
-        save_peter_page(chat, {'action': 'save_response_directive', 'text': directive})
+        save_peter_page(chat, {'action': 'save_response_directive', 'text': directive, 'previous_text': ''})
         self.assertEqual(chat.send('First question', message_id='first'), 'Final reply')
         self.assertEqual(len(prompts), 3)
         self.assertTrue(any(row['role'] == 'tool' for row in prompts[1]))

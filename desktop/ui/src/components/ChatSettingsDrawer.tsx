@@ -9,6 +9,7 @@ import { AppearanceControls } from "./AppearanceControls";
 import { errorMessage, HairlineSwitch, useAsyncTask, VEIL_PANEL_STYLE } from "./uiPrimitives";
 
 type Directive = { text: string; max_chars: number };
+const loadDirective = () => api<Directive>("/api/peter-page", { action: "load_response_directive" });
 
 interface ChatSettingsDrawerProps {
   open: boolean;
@@ -61,7 +62,7 @@ export function ChatSettingsDrawer({
 }: ChatSettingsDrawerProps) {
   const [edits, setEdits] = useState<Partial<Record<"remark" | "signature" | "pat_text", string>>>({});
   const fieldValue = (field: keyof typeof edits) => edits[field] ?? relationship?.user[field] ?? "";
-  const [directive, setDirective] = useState<(Directive & { draft?: string }) | null>(null);
+  const [directive, setDirective] = useState<(Directive & { draft?: string; conflict?: boolean }) | null>(null);
   const directiveDraft = directive?.draft ?? directive?.text ?? "";
   const [notice, setNotice] = useState("");
   const { busy, error, setError, run } = useAsyncTask();
@@ -73,19 +74,26 @@ export function ChatSettingsDrawer({
     setError("");
     setDirective(null);
     let alive = true;
-    api<Directive>("/api/peter-page", { action: "load_response_directive" }).then((saved) => {
+    loadDirective().then((saved) => {
       if (alive) setDirective(saved);
     }).catch((e) => { if (alive) setError(errorMessage(e)); });
     return () => { alive = false; };
   }, [open, setError]);
 
   const saveDirective = () => void run(async () => {
+    if (!directive) return;
     setNotice("");
-    const saved = await api<Directive>("/api/peter-page", {
-      action: "save_response_directive", text: directiveDraft,
-    });
-    setDirective(saved);
-    setNotice("Response Directive 已保存");
+    try {
+      const saved = await api<Directive>("/api/peter-page", {
+        action: "save_response_directive", text: directiveDraft, previous_text: directive.text,
+      });
+      setDirective(saved);
+      setNotice("Response Directive 已保存");
+    } catch (e) {
+      if ((e as { status?: number }).status !== 409) throw e;
+      const latest = await loadDirective();
+      setDirective({ ...latest, draft: directiveDraft, conflict: true });
+    }
   });
 
   const blocked = !!relationship?.user.blocked;
@@ -202,13 +210,19 @@ export function ChatSettingsDrawer({
             className="w-full rounded-[14px] px-3 py-2 text-[13px] leading-relaxed resize-y"
             style={{ ...VEIL_PANEL_STYLE, color: "var(--veil-ink)" }}
           />
-          <div className="flex justify-end">
+          {directive?.conflict && <div role="alert" className="text-[12px] text-ink-secondary space-y-1">
+            <p>另一端已更新。上方保留了你的草稿，当前生效的内容如下。</p>
+            <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{directive.text || "已清空"}</p>
+          </div>}
+          <div className="flex justify-end gap-3">
+            {directive?.conflict && <button type="button" disabled={busy} className="text-[12px] text-accent cursor-pointer"
+              onClick={() => setDirective({ text: directive.text, max_chars: directive.max_chars })}>使用最新内容</button>}
             <button
               type="button"
               disabled={busy || !directive || directiveDraft.trim() === directive.text}
               onClick={saveDirective}
               className="px-3.5 py-2 rounded-full text-[12px] font-medium cursor-pointer disabled:opacity-40 bg-accent text-accent-ink"
-            >保存</button>
+            >{directive?.conflict ? "用草稿覆盖" : "保存"}</button>
           </div>
         </section>
 
