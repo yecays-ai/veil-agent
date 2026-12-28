@@ -1006,6 +1006,7 @@ class MobileLanTest(TestCase):
     def test_sticker_pack_pointer_reorder_persists_across_phone_and_desktop(self):
         import test_web as web
         from playwright.sync_api import expect, sync_playwright
+
         from veil.chat.stickers import StickerLibrary
 
         fixture = web.WebTests()
