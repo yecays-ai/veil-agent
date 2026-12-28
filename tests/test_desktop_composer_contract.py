@@ -263,6 +263,21 @@ class DesktopComposerContract(unittest.TestCase):
         expect(page.get_by_text('translated edited fictional sentence',exact=True)).to_be_visible()
         self.assertEqual(page.evaluate('translationRequests'), ['original fictional sentence','original fictional sentence','edited fictional sentence'])
 
+    def test_translation_refreshes_when_model_selection_changes(self):
+        from playwright.sync_api import expect
+        page = self.open()
+        page.evaluate("""snapshot.models={use:{peter:'chat',translation:'first'},models:[],revision:'one'};
+            snapshot.events=[{id:1,kind:'assistant',text:'fictional sentence',message_id:'t',time:new Date().toISOString(),history:true}];""")
+        page.clock.run_for(1500)
+        page.get_by_title('双语译文', exact=True).click()
+        page.clock.run_for(1000)
+        expect(page.get_by_text('translated fictional sentence', exact=True)).to_be_visible()
+        self.assertEqual(page.evaluate('translationRequests'), ['fictional sentence'])
+        page.evaluate("snapshot.models={...snapshot.models,use:{peter:'chat',translation:'second'},revision:'two'}")
+        page.clock.run_for(3000)
+        expect(page.get_by_text('translated fictional sentence', exact=True)).to_be_visible()
+        self.assertEqual(page.evaluate('translationRequests'), ['fictional sentence', 'fictional sentence'])
+
     def test_translation_ignores_observer_callback_after_message_removed(self):
         from playwright.sync_api import expect
         page = self.open()

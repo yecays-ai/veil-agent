@@ -101,6 +101,119 @@ class PeterPageTests(unittest.TestCase):
                 })
                 self.assertEqual(status, 200)
                 self.assertEqual(self.hub.chat.cfg.persona, 'Old persona')
+                for invalid in ({'action': 'save_response_directive', 'text': 42},
+                                {'action': 'save_response_directive', 'text': 'x' * 501},
+                                {'action': 'save_response_directive', 'text': 'x', 'role': 'other'}):
+                    self.assertEqual(request(phone, path, {**invalid, 'previous_text': ''})[0], 400)
+                self.assertEqual(request(phone, path, {'action': 'save_response_directive', 'text': 'x'}, key=None)[0], 403)
+
+    def test_response_directive_is_role_specific_and_reaches_only_live_turns(self):
+        from dataclasses import replace
+        from types import SimpleNamespace
+
+        from tests.chat_fixture import _model_script, _text_message, _tool_message
+
+        base = self.hub.chat
+        cfg = replace(base.cfg, tools={'enabled': True, 'max_steps': 6})
+        cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 32000, 'requires_user_wake': True}}})
+        base.life_records.set_auto_record_enabled(False)
+        text = 'Think independently. Choose your own tools.'
+        self.assertEqual(persona_versions.save_peter_page(base, {'action': 'load_response_directive'}), {'text': '', 'max_chars': 500})
+        persona_versions.save_peter_page(base, {'action': 'save_response_directive', 'text': text, 'previous_text': ''})
+        other = SimpleNamespace(store=base.store, cfg=SimpleNamespace(id='another'))
+        self.assertEqual(persona_versions.read_response_directive(other), '')
+        original = base.cfg.persona
+        with self.assertRaises(UserError):
+            persona_versions.save_peter_page(base, {'action': 'save_response_directive', 'text': 'x' * 501, 'previous_text': text})
+        with self.assertRaises(UserError):
+            persona_versions.save_peter_page(base, {'action': 'save_response_directive', 'text': 'No', 'role': 'another', 'previous_text': text})
+        self.assertEqual(persona_versions.read_response_directive(base), text)
+
+        responses, captured = _model_script(
+            _tool_message(('lookup', 'patch_notes', {})),
+            _tool_message(('reply', 'bubble_up', {'text': 'A fictional reply', 'done': True})),
+        )
+        chat = Chat(cfg, base.store, base.budget, responses, output=lambda _: None)
+        chat.life_records.set_auto_record_enabled(False)
+        chat.send('A fictional user message')
+        self.assertEqual(len(captured), 2)
+        for payload, _ in captured:
+            rows = [row for row in payload if text in str(row.get('content', ''))]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]['role'], 'system')
+        first = captured[0][0]
+        self.assertIn(text, first[-2]['content'])
+        self.assertEqual(first[-1]['role'], 'user')
+        self.assertNotIn(text, str(chat.store.read(chat.path)))
+        self.assertEqual(chat.cfg.persona, original)
+
+        updated = 'Speak English. Follow your curiosity.'
+        persona_versions.save_peter_page(base, {'action': 'save_response_directive', 'text': updated, 'previous_text': text})
+        responses, captured = _model_script(
+            _tool_message(('awake-lookup', 'patch_notes', {})),
+            _text_message('An autonomous thought.'),
+        )
+        chat.model = responses
+        with chat.background_turn('directive-wake'):
+            chat.send('Fictional wake', autonomy=True, persist_user=False, system_event=True)
+        self.assertEqual(len(captured), 2)
+        for payload, _ in captured:
+            self.assertEqual(sum(updated in str(row.get('content', '')) for row in payload), 1)
+            self.assertNotIn(text, str(payload))
+            self.assertEqual(sum(row['role'] == 'user' and 'VEIL runtime wake' in str(row['content']) for row in payload), 1)
+        self.assertNotIn(updated, str(chat.store.read(chat.path)))
+        responses, captured = _model_script(_text_message('A separate observation.'))
+        chat.model = responses
+        with chat.background_turn('directive-glance', glance_steps=1):
+            chat.send('Fictional glance', autonomy=True, persist_user=False, system_event=True)
+        self.assertEqual(len(captured), 1)
+        self.assertNotIn(updated, str(captured[0][0]))
+
+        persona_versions.save_peter_page(base, {'action': 'save_response_directive', 'text': '', 'previous_text': updated})
+        reopened = Chat(cfg, base.store, base.budget, Mock(return_value=(_text_message('after reset'), 100, 20, 0)), output=lambda _: None)
+        reopened.life_records.set_auto_record_enabled(False)
+        reopened.send('After reset')
+        self.assertNotIn(updated, str(reopened.model.call_args.args[0]))
+        self.assertNotIn('Response Directive (style and initiative', str(reopened.model.call_args.args[0]))
+
+    def test_directive_edits_reach_next_tool_request_without_breaking_the_exchange(self):
+        from dataclasses import replace
+
+        from tests.chat_fixture import _text_message, _tool_message
+
+        base = self.hub.chat
+        cfg = replace(base.cfg, tools={'enabled': True, 'max_steps': 6})
+        cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 32000}}})
+        changes = ['', 'First directive.', 'New directive.', '']
+        calls = []
+
+        def model(messages, **_):
+            step = len(calls)
+            calls.append([m['content'] for m in messages if str(m.get('content')).startswith('Response Directive (')])
+            if step:
+                self.assertEqual([m['role'] for m in messages[-2:]], ['assistant', 'tool'])
+            if step == len(changes) - 1:
+                return _text_message('Done.'), 100, 20, 0
+            persona_versions.save_peter_page(base, {'action': 'save_response_directive',
+                'previous_text': changes[step], 'text': changes[step + 1]})
+            return _tool_message((f'lookup-{step}', 'patch_notes', {})), 100, 20, 0
+
+        chat = Chat(cfg, base.store, base.budget, model, output=lambda _: None)
+        chat.life_records.set_auto_record_enabled(False)
+        chat.send('One long conversation turn.')
+        self.assertEqual([[item.splitlines()[-1] for item in rows] for rows in calls],
+                         [[], ['First directive.'], ['New directive.'], []])
+
+    def test_unreadable_directive_does_not_look_blank_in_editor(self):
+        chat = self.hub.chat
+        path = persona_versions.response_directive_path(chat)
+        path.write_bytes(b'\xff\xfe')
+        self.assertEqual(persona_versions.read_response_directive(chat), '')
+        with self.assertRaises(UserError):
+            persona_versions.save_peter_page(chat, {'action': 'load_response_directive'})
+        with self.assertRaises(UserError):
+            persona_versions.save_peter_page(chat, {'action': 'save_response_directive', 'previous_text': '', 'text': 'draft'})
+        self.assertEqual(path.read_bytes(), b'\xff\xfe')
 
     def test_over_budget_and_empty_persona_are_rejected(self):
         with self.assertRaises(UserError):

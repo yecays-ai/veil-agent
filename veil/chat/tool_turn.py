@@ -158,6 +158,7 @@ class ToolTurn:
             chat_delivery.extend_processing(self.chat, tuple(r['message_id'] for r in added if r.get('message_id')))
             self.context.refresh_input(str(steered), added, self.chat.history)
             rows = self.context.rows
+        self.context.sync_response_directive(self.chat, incoming)
         _bind_voice_delivery([incoming], rows)
         if not self.tools_enabled:
             self.context.refit_plain_input()
@@ -261,8 +262,11 @@ class ToolTurn:
             chat_delivery.finish_steer(self.chat, self.turn.request_id, failed=sys.exc_info()[0] is not None or self.turn.autonomy_interrupted)
 
     def _request_step(self, step):
+        if step:
+            self.context.sync_response_directive(self.chat)
         if step and not self.turn.autonomy and (update := self.chat.user_notices.chat_context(jobs_only=True)):
             self.messages.append({'role': 'system', 'content': update})
+        self.context.fit_decoration(self.offered)
         chat_tools._refresh_request_capabilities(self.chat, self.messages, self.offered, include_names=False)
         estimated = self.context.fit_old_tool_results(self.offered) if self.tools_enabled else self.context.request_size(self.offered)
         if self.offered and self.context.role == 'autonomy' and not self.chat.model_router.wake_tool_route_fits(

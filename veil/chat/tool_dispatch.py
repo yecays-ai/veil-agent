@@ -263,6 +263,9 @@ def _dispatch_builtin(chat, name, arguments, request_id, tool_call_id, autonomy,
         return (*query_chat_history(chat, jargs(), wrap_untrusted_tool_data, tool_call_id=tool_call_id), name)
     if chat.profile and name in ('profile_sheet', 'jot_about_lan', 'ongoing'):
         return execute_profile_tool(chat, name, arguments, autonomy=autonomy, request_id=request_id, tool_call_id=tool_call_id)
+    if name == 'decorate_chat':
+        from veil.chat.chat_appearance import invoke
+        return invoke(chat, jargs())
     if name == 'check_phone':
         from veil.phone_activity import query_history
         return query_history(chat.store.root / chat.cfg.id, jargs())

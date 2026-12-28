@@ -63,6 +63,8 @@ class ChatRoutes:
                         env_lock.release()
         context = (query.get('context') or ['full'])[0]
         snapshot = self.hub.snapshot(after, compact=compact, context=context)
+        from veil.chat.chat_appearance import current
+        snapshot['chat_appearance'] = current(self.hub.chat)
         chat = self.hub.chat
         if chat and getattr(chat, 'store', None):
             if records := getattr(chat, 'life_records', None):
@@ -258,7 +260,7 @@ class ChatRoutes:
         return http_response(status, result)
 
     def _post_translate(self, body):
-        return http_response(*translate_bubble(body.get('text'), self.hub.config_root, self.hub.data_root))
+        return http_response(*translate_bubble(body.get('text'), self.hub.chat, body.get('revision')))
 
     def _post_message_action(self, body):
         return http_response(*chat_timeline.post_message_action(self.hub, body))

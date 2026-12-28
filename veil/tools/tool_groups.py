@@ -32,7 +32,7 @@ GROUP_TOOL_NAMES = {
                                   'poke_canvas', 'scout_apps'}),
     'memory_admin': frozenset({'trace_mem', 'memory_history', 'mem_shelf', 'memory_timeline'}),
     'lab': frozenset({'shove_it', 'minime', 'mcp_local'}),
-    'self': frozenset({'adjust_my_clock', 'card_action', 'patch_notes', 'swap_brain', 'generate_image', 'pocket', 'ledger'}),
+    'self': frozenset({'adjust_my_clock', 'card_action', 'patch_notes', 'swap_brain', 'generate_image', 'pocket', 'ledger', 'decorate_chat'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
         'get_thread', 'list_threads', 'create_thread', 'create_reply', 'delete_reply', 'list_notifications',
         'list_activity', 'get_self', 'get_tool_schema')),
@@ -66,7 +66,7 @@ GROUP_SUMMARIES = {
     'nowhere': 'Nowhere travel',
     'other': 'newer abilities that are not sorted into a group yet',
     'lab': 'Lab files and delegated work',
-    'self': 'wake rhythm, virtual cards, virtual wallet, shared bookkeeping, image generation and ability history',
+    'self': 'wake rhythm, virtual cards, virtual wallet, shared bookkeeping, image generation, temporary chat CSS and selectors, ability history',
     'social': 'the Galatea garden forum and drift bottle, Nowhere travel',
 }
 # A role may still choose the combined social group instead of its parts.

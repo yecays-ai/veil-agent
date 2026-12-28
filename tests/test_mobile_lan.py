@@ -666,6 +666,13 @@ class MobileLanTest(TestCase):
                 with self.subTest(path=path):
                     self.assertEqual(self.request(port, path, data)[0], 200)
                     self.assertEqual(calls[-1], ('POST', path, data))
+            for model in ('mock', ''):
+                selection = {'role': 'translation', 'model': model}
+                self.assertEqual(self.request(port, '/api/models/use', selection)[0], 200)
+                self.assertEqual(calls[-1], ('POST', '/api/models/use', selection))
+            translation = {'text': 'Good morning.', 'revision': 'a' * 64}
+            self.assertEqual(self.request(port, '/api/chat/translate', translation)[0], 200)
+            self.assertEqual(calls[-1], ('POST', '/api/chat/translate', translation))
             self.assertEqual(self.request(port, '/api/life')[0], 200)
 
     def test_phone_pages_work_with_same_persona_and_no_host_control(self):

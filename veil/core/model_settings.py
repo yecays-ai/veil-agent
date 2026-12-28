@@ -20,7 +20,8 @@ from veil.core.runtime_env import env_file, exclusive_file_lock
 from veil.paths import atomic_write_bytes, snapshot_base64, sync_directory
 
 BUILTIN_PREFIX = 'builtin:'
-ROLES = ('peter', 'autonomy', 'background', 'glance', 'delegate', 'image_gen')
+OPTIONAL_ROLES = ('delegate', 'image_gen', 'translation')
+ROLES = ('peter', 'autonomy', 'background', 'glance', *OPTIONAL_ROLES)
 GLANCE_DEFAULT_MODEL = 'grok-4.6'
 PROTOCOLS = ('openai', 'gemini_native')
 INPUT_MODALITIES = ('text', 'image', 'audio', 'pdf', 'video')
@@ -28,7 +29,7 @@ PROTOCOL_FIELDS = ('requires_user_wake', 'story_thinking')
 MODEL_CAPABILITIES = ('provider_output_tokens', 'reasoning_field', 'input_modalities', *PROTOCOL_FIELDS)
 FOLLOW_CHAT = 'follow-chat'
 ROLE_LABELS = {'peter': '聊天', 'autonomy': '自主活动', 'background': '记忆后台',
-               'glance': '瞄一眼', 'delegate': '委派任务', 'image_gen': '生图模型'}
+               'glance': '瞄一眼', 'delegate': '委派任务', 'image_gen': '生图模型', 'translation': '翻译'}
 DEFAULT_DAILY, DEFAULT_MONTHLY, MAX_DAILY_CAP = Decimal('10'), Decimal('300'), Decimal(1000)
 DEFAULT_MAX_INPUT, MAX_OUTPUT_TOKENS = 32768, 2_000_000
 BASIC_REQUEST_FIELDS = frozenset({'temperature', 'top_p', 'max_tokens', 'reasoning_effort'})
@@ -270,7 +271,7 @@ class ModelSettings:
         self.data = self._clean(self._read())
         self._source_bytes = self._current_bytes()
 
-    def _snapshot_id(self):
+    def configuration_revision(self):
         return hashlib.sha256(self._source_bytes or b'').hexdigest()
 
     def _check_source(self):
@@ -352,7 +353,7 @@ class ModelSettings:
             raise SettingsError(f'模型配置 models.json 的接口或模型无效：{exc}；原文件已保留。') from None
         data = {'endpoints': endpoints, 'models': models, 'use': {}}
         for role, val in (raw.get('use') or {}).items():
-            if role not in ROLES or (role == 'autonomy' and val == FOLLOW_CHAT) or (role in ('delegate', 'image_gen') and val in (None, '')):
+            if role not in ROLES or (role == 'autonomy' and val == FOLLOW_CHAT) or (role in OPTIONAL_ROLES and val in (None, '')):
                 continue
             if not self._choice_ok(data, role, val):
                 raise SettingsError(f'模型配置 models.json 中 {role} 选中的模型不存在或无效；原文件已保留。')
@@ -624,7 +625,7 @@ class ModelSettings:
     def _selected(self, data, role):
         if role in data['use']:
             return data['use'][role]
-        if role in ('delegate', 'image_gen'):
+        if role in OPTIONAL_ROLES:
             return None
         if role == 'glance':
             for m in data['models']:
@@ -734,7 +735,7 @@ class ModelSettings:
                 notice = '还没有可用的聊天模型；请在模型设置里添加接口和模型。'
             elif not self._key_available(choice[2]):
                 notice = PLAN_LOGIN if choice[2]['protocol'] == PLAN_PROTOCOL else '当前聊天模型缺少 API Key；请填写 Key 或在模型设置里重新选择。'
-            return {'revision': self._snapshot_id(), 'endpoints': endpoints, 'models': models, 'use': use,
+            return {'revision': self.configuration_revision(), 'endpoints': endpoints, 'models': models, 'use': use,
                     'use_explicit': {r: r in self.data['use'] for r in ROLES}, 'migration_notice': notice,
                     'request_options': self._public_options(self.data), 'presets': self.data['presets'],
                     'builtin_overrides': self.data['builtin_overrides'], 'output_limits': self.effective_output_limits(),
@@ -753,7 +754,7 @@ class ModelSettings:
                 self._recover()
                 self._source_bytes = self._current_bytes()
             self._check_source()
-            if 'revision' in payload and payload['revision'] != self._snapshot_id():
+            if 'revision' in payload and payload['revision'] != self.configuration_revision():
                 raise SettingsConflict('模型配置已更新，请核对后重试。')
             if 'previous_limits' in payload and payload['previous_limits'] != self._public_limits():
                 raise SettingsConflict('预算上限已更新，请重新打开核对后再保存。')
@@ -803,7 +804,7 @@ class ModelSettings:
             use = payload.get('use') if isinstance(payload.get('use'), dict) else self.data['use']
             for role in ROLES:
                 mid = use.get(role, self.data['use'].get(role))
-                if not ((role == 'autonomy' and mid == FOLLOW_CHAT) or (role in ('delegate', 'image_gen') and mid in (None, ''))) and self._choice_ok(data, role, mid):
+                if not (role == 'autonomy' and mid == FOLLOW_CHAT) and self._choice_ok(data, role, mid):
                     data['use'][role] = mid
             for role in ROLES:
                 old = self._effective_id(self.data, role)
@@ -851,7 +852,7 @@ class ModelSettings:
                 raise SettingsError('模型设置保存未完成；请重启恢复后再切换。')
             self._check_source()
             use = dict(self.data['use'])
-            clear = (role in ('delegate', 'image_gen') and model_id in (None, '')) or (role == 'autonomy' and model_id == FOLLOW_CHAT)
+            clear = (role in OPTIONAL_ROLES and model_id in (None, '')) or (role == 'autonomy' and model_id == FOLLOW_CHAT)
             if clear:
                 use.pop(role, None)
             elif not self._choice_ok(self.data, role, model_id):

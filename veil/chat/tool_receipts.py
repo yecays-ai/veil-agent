@@ -165,7 +165,7 @@ class ToolAttempt:
         self.job = isinstance(self.args, dict) and (
             name == 'minime' or (name == 'quest_check' and ('job_id' in self.args or self.args.get('action') == 'list'))
         )
-        self.omit_detail = name in ('dig_back', 'check_phone')
+        self.omit_detail = name in ('dig_back', 'check_phone', 'decorate_chat')
         self.private = self.job or self.omit_detail or name == 'thought' or self.mcp_detail is not None
 
     def _checkpoint(self, state, summary, evidence, *, refused=False):
