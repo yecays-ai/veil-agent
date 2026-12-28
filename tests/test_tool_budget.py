@@ -1,6 +1,6 @@
 """Ticket 357: every tool is registered in one table, rarely used ones are opened on demand, and the text carried
 on every request has a ceiling. Fictional tools and a fake model only."""
-from tests.chat_fixture import _call, _text_msg, _tool_msg, write_character
+from tests.chat_fixture import _call, _text_message, tool_response, write_character
 from veil.chat import tool_schemas as chat_tools
 import importlib
 import json
@@ -195,11 +195,11 @@ tool_groups = [{groups}]
                 self.assertNotIn('31.222200', str(messages))
                 self.assertIn('check_phone', tools)
                 self.assertIn('ask_phone_screen', tools)
-                reply = _tool_msg([_call('check_phone', {}, 'read')])
+                reply = tool_response([_call('check_phone', {}, 'read')])
             else:
                 receipt = next(m['content'] for m in messages if m.get('tool_call_id') == 'read')
                 self.assertIn('31.222200', receipt)
-                reply = _text_msg('Read it.')
+                reply = _text_message('Read it.')
             return reply, 10, 2, 0
 
         self.chat.model.side_effect = model
@@ -259,14 +259,14 @@ tool_groups = [{groups}]
             if len(seen) == 1:
                 self.assertTrue({'rabbit_hole', 'skim_page', 'expand_capability'} <= names)
                 self.assertTrue({'dig_deep', 'shell'}.isdisjoint(names))
-                reply = _tool_msg([_call('rabbit_hole', {'query': 'fictional example'}, 'search')])
+                reply = tool_response([_call('rabbit_hole', {'query': 'fictional example'}, 'search')])
             elif len(seen) == 2:
                 self.assertTrue(any(result_url in str(row['content']) for row in messages if row['role'] == 'tool'))
-                reply = _tool_msg([_call('skim_page', {'url': result_url}, 'read')])
+                reply = tool_response([_call('skim_page', {'url': result_url}, 'read')])
             else:
                 self.assertTrue(any('Fictional public page excerpt.' in str(row['content'])
                                     for row in messages if row['role'] == 'tool'))
-                reply = _text_msg('Read it.')
+                reply = _text_message('Read it.')
             return reply, 10, 2, 0
 
         chat = Chat(self.cfg, store, Budget(store), model, tools=tools, files=files, output=lambda *_: None)

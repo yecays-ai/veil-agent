@@ -7,7 +7,6 @@ import copy
 from types import SimpleNamespace
 import unittest
 
-from tests.test_free_reply import _text_message, _tool_message
 from test_recall_budget_419 import CAT_STAGES, ChatAssemblyFixture, message_text, native_chat_tools
 
 
@@ -44,6 +43,7 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
 
 """Ticket 419 second review: Chat tool-loop read-through and real Chat restart."""
 
+from tests.chat_fixture import _text_message, _tool_message
 from veil.brain.memory_native import NativeMemoryTools
 from veil.core.veil_agent import Store
 

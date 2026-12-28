@@ -1900,10 +1900,11 @@ class G202ModelRoutingTests(unittest.TestCase):
         kwargs = ({'transient_images': [photo], 'autonomy': True} if is_glance else
                   {'media': {'filename': 'fake.png', 'mime': 'image/png'}})
         before_dispatched = {r['id'] for r in budget.store.read('costs.jsonl') if r['type'] == 'dispatch'}
-        with (patch.object(chat, '_photo_content', return_value=[
-                    {'type': 'text', 'text': 'photo'},
-                    {'type': 'image_url', 'image_url': {'url': photo}}]),
-              budget.glancing(chat.cfg.id) if is_glance else nullcontext()):
+        if not is_glance:
+            folder = chat.store.root / chat.cfg.id / 'media'
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / 'fake.png').write_bytes(bytes(3))
+        with budget.glancing(chat.cfg.id) if is_glance else nullcontext():
             if refused:
                 with self.assertRaisesRegex(RequestFailed, '当前模型接口不接收这张图'):
                     chat.send('Look at this', **kwargs)

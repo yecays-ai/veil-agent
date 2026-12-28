@@ -10,6 +10,7 @@ from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
+from veil.core.url_requests import NoRedirect, url_request_not_sent
 from veil.tools.tool_access import local_tool
 
 try:
@@ -57,12 +58,6 @@ def _redact_userinfo(text):
     return re.sub(r'(?i)\b([a-z][a-z0-9+.-]*://)[^/@\s:]+(?::[^/@\s]*)?@', r'\1***@', text)
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Never follow a redirect: it would carry the DeepSeek key's Authorization header to another host."""
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 def deepseek_search(query, key, *, proxy=None, timeout=8):
     """One DeepSeek search request: [{'title','href','body'}] (the summary is written for models)."""
     payload = json.dumps({'query': query[:DEEPSEEK_QUERY_CHARS], 'count': SEARCH_RESULT_LIMIT,
@@ -70,7 +65,7 @@ def deepseek_search(query, key, *, proxy=None, timeout=8):
     request = urllib.request.Request(
         DEEPSEEK_SEARCH_URL, data=payload, method='POST',
         headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
-    handlers = [_NoRedirect()]
+    handlers = [NoRedirect()]
     if proxy:
         handlers.append(urllib.request.ProxyHandler({'http': proxy, 'https': proxy}))
     with urllib.request.build_opener(*handlers).open(request, timeout=timeout) as response:
@@ -288,7 +283,6 @@ class WebTools:
 
     def _deepseek_results(self, query, key, proxy, timeout):
         """Search through DeepSeek and record its price in the shared cost ledger."""
-        from veil.core.agent_types import url_request_not_sent
         budget, reservation = self.budget, None
         if budget is not None:
             reservation = budget.reserve_amount(

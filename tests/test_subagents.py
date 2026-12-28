@@ -1,5 +1,5 @@
 """Parallel subagents: real host execution, non-blocking chat, stop, permissions, budget and restart."""
-from tests.chat_fixture import _call, _text_msg, _tool_msg, write_character
+from tests.chat_fixture import _call, _text_message, tool_response, write_character
 from tests.file_tool_fixture import file_tool_options
 from veil.chat import tool_dispatch as chat_dispatch, tool_schemas as chat_tools
 from decimal import Decimal
@@ -128,28 +128,28 @@ class ParallelSubagentTests(unittest.TestCase):
                 if results:
                     owner_receipts.extend(results)
                 if owner_calls:
-                    return _tool_msg(owner_calls.pop(0)), 100, 20, 0
-                return _text_msg('Chatting normally.'), 80, 20, 0
+                    return tool_response(owner_calls.pop(0)), 100, 20, 0
+                return _text_message('Chatting normally.'), 80, 20, 0
 
             self.assertEqual(kwargs['max_tokens'], 16000)
             self.assertFalse(visible & {'minime', 'bubble_up', 'swap_brain'})
             if messages[1]['content'] == 'Research':
                 if not results:
                     self.assertIn('rabbit_hole', visible)
-                    return _tool_msg([_call('rabbit_hole', {'query': 'python 3.12'})]), 60, 15, 0
+                    return tool_response([_call('rabbit_hole', {'query': 'python 3.12'})]), 60, 15, 0
                 self.assertIn('Fictional search result', results[-1])
                 command = {'command': py + ' research_loop.py', 'cwd': str(project), 'timeout': 60}
-                return _tool_msg([_call('shell', command, 'loop')]), 60, 15, 0
+                return tool_response([_call('shell', command, 'loop')]), 60, 15, 0
             stage = next(fix_stages)
             if stage == 'edit':
                 self.assertIn('exit_code: 1', results[-1])
                 fix_waiting.set()
                 if not release_fix.wait(10):
                     raise AssertionError('Fixture never released the repair')
-                return _tool_msg([_call('scribble', repair, 'edit')]), 60, 15, 0
+                return tool_response([_call('scribble', repair, 'edit')]), 60, 15, 0
             if stage != 'finish':
-                return _tool_msg([_call('shell', run_suite, stage)]), 60, 15, 0
-            return _text_msg(results[-1][:600]), 80, 25, 0
+                return tool_response([_call('shell', run_suite, stage)]), 60, 15, 0
+            return _text_message(results[-1][:600]), 80, 25, 0
 
         stack = ExitStack()
         self.addCleanup(stack.close)
@@ -246,14 +246,14 @@ class ParallelSubagentTests(unittest.TestCase):
 
         def model(messages, **kwargs):
             if messages and 'background subagent' in messages[0].get('content', ''):
-                return _tool_msg([_call('shell', {'command': f"{cmd} {messages[1]['content']}", 'cwd': str(project), 'timeout': 60}, 's1')]), 50, 10, 0
+                return tool_response([_call('shell', {'command': f"{cmd} {messages[1]['content']}", 'cwd': str(project), 'timeout': 60}, 's1')]), 50, 10, 0
             if not launched:
                 launched.append(True)
-                return _tool_msg([
+                return tool_response([
                     _call('minime', {'action': 'start', 'label': 'worker-1', 'task': 'worker-1'}, 'm1'),
                     _call('minime', {'action': 'start', 'label': 'worker-2', 'task': 'worker-2'}, 'm2'),
                 ]), 80, 20, 0
-            return _text_msg('Launched both.'), 60, 10, 0
+            return _text_message('Launched both.'), 60, 10, 0
 
         chat = Chat(cfg, store, budget, model, **file_tool_options(files), output=lambda *_: None)
         subs = chat.user_notices.subagents
@@ -289,7 +289,7 @@ class ParallelSubagentTests(unittest.TestCase):
 
         def inspect_model(messages, **kwargs):
             seen_tools.append({t['function']['name'] for t in kwargs.get('tools') or []})
-            return _text_msg('ok'), 40, 10, 0
+            return _text_message('ok'), 40, 10, 0
 
         chat = Chat(cfg, store, budget, inspect_model, **file_tool_options(files), output=lambda *_: None)
         chat.send('Autonomous check.', autonomy=True, persist_user=False)
@@ -319,12 +319,12 @@ class ParallelSubagentTests(unittest.TestCase):
                             offered.extend(tool['function']['name'] for tool in kwargs.get('tools') or [])
                             command = _call('shell', {'command': 'Write-Output bad'}, 'run')
                             journal = _call('scribble', {'path': 'growth-journal.md', 'content': 'entry'}, 'journal')
-                            return _tool_msg([command, action, journal]), 40, 10, 0
+                            return tool_response([command, action, journal]), 40, 10, 0
                         results.extend(tool_results)
-                        return _text_msg('Done checking.'), 40, 10, 0
+                        return _text_message('Done checking.'), 40, 10, 0
                     if not tool_results:
-                        return _tool_msg([_call('minime', {'action': 'start', 'mode': mode, 'task': 'Check scope'})]), 60, 15, 0
-                    return _text_msg('Started.'), 40, 10, 0
+                        return tool_response([_call('minime', {'action': 'start', 'mode': mode, 'task': 'Check scope'})]), 60, 15, 0
+                    return _text_message('Started.'), 40, 10, 0
 
                 parent = Chat(role, data, Budget(data), child_and_parent,
                               **file_tool_options(FilesystemTools(root, role, data)), output=lambda *_: None)
@@ -353,10 +353,10 @@ class ParallelSubagentTests(unittest.TestCase):
         def model(messages, **kwargs):
             if 'background subagent' in messages[0]['content']:
                 if content := next(versions, None):
-                    return _tool_msg([_call('scribble', {'path': target.name, 'content': content})]), 40, 10, 0
+                    return tool_response([_call('scribble', {'path': target.name, 'content': content})]), 40, 10, 0
             elif not any(row['role'] == 'tool' for row in messages):
-                return _tool_msg([_call('minime', {'action': 'start', 'task': 'Write, revise, then restore.'})]), 50, 10, 0
-            return _text_msg('Done.'), 40, 10, 0
+                return tool_response([_call('minime', {'action': 'start', 'task': 'Write, revise, then restore.'})]), 50, 10, 0
+            return _text_message('Done.'), 40, 10, 0
 
         chat = Chat(cfg, store, Budget(store), model, **file_tool_options(files), output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
@@ -416,12 +416,12 @@ class ParallelSubagentTests(unittest.TestCase):
                 if len(results) < 4:
                     step = len(results) // 2
                     write = dict(action, path='./fixture.txt') if step else action
-                    return _tool_msg([_call('scribble', write, f'append-{step}'),
+                    return tool_response([_call('scribble', write, f'append-{step}'),
                                       _call('read_notes', read, f'read-{step}')]), 40, 10, 0
-                return _text_msg('Checked the temporary file.'), 40, 10, 0
+                return _text_message('Checked the temporary file.'), 40, 10, 0
             if not results:
-                return _tool_msg([_call('minime', {'action': 'start', 'task': 'Append an entry and inspect.'})]), 50, 10, 0
-            return _text_msg('Dispatched.'), 50, 10, 0
+                return tool_response([_call('minime', {'action': 'start', 'task': 'Append an entry and inspect.'})]), 50, 10, 0
+            return _text_message('Dispatched.'), 50, 10, 0
 
         chat = Chat(cfg, store, Budget(store), model, **options, output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
@@ -452,8 +452,8 @@ class ParallelSubagentTests(unittest.TestCase):
                 sub_calls['n'] += 1
                 raise RequestNotSent('No API key configured')
             if not any(msg.get('role') == 'tool' for msg in messages):
-                return _tool_msg([_call('minime', {'action': 'start', 'task': 'Run work'}, 'm1')]), 50, 10, 0
-            return _text_msg('Dispatched.'), 50, 10, 0
+                return tool_response([_call('minime', {'action': 'start', 'task': 'Run work'}, 'm1')]), 50, 10, 0
+            return _text_message('Dispatched.'), 50, 10, 0
 
         chat = Chat(cfg, store, budget, model, **file_tool_options(files), output=lambda *_: None)
         subs = chat.user_notices.subagents
@@ -486,13 +486,13 @@ class ParallelSubagentTests(unittest.TestCase):
             offered = {t['function']['name']: t['function'] for t in kwargs.get('tools') or []}
             if 'background subagent' in messages[0]['content']:
                 if not offered:
-                    return _tool_msg([_call('scribble', dict(path='unsent.txt', content='x'))], 'Saving now'), 20, 5, 0
-                return _tool_msg([_call('case_the_lab', {})]), 20, 5, 0
+                    return tool_response([_call('scribble', dict(path='unsent.txt', content='x'))], 'Saving now'), 20, 5, 0
+                return tool_response([_call('case_the_lab', {})]), 20, 5, 0
             if messages[-1]['role'] != 'tool':
                 self.assertNotIn('any host path', offered['read_notes']['description'])
                 self.assertIn('start', offered['minime']['parameters']['properties']['action']['enum'])
-                return _tool_msg([_call('minime', dict(action='start', task='Write a file'))]), 20, 5, 0
-            return _text_msg('Started.'), 20, 5, 0
+                return tool_response([_call('minime', dict(action='start', task='Write a file'))]), 20, 5, 0
+            return _text_message('Started.'), 20, 5, 0
 
         chat = Chat(cfg, store, Budget(store), model, **file_tool_options(files), output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
@@ -514,7 +514,7 @@ class ParallelSubagentTests(unittest.TestCase):
         answer = 'Start' + 'x' * 16000 + 'End'
         with execution_task('task-report'):
             raw = subs.start('Report', deps={
-                'model': Mock(return_value=(_text_msg(answer), 20, 2000, 0)),
+                'model': Mock(return_value=(_text_message(answer), 20, 2000, 0)),
                 'step_cfg': cfg, 'purpose': 'peter', 'budget': Budget(store), 'store': store,
                 'tools': files, 'mcp_services': None, 'workspace': files.workspace,
                 'host_access': False, 'max_steps': 5, 'parse_args': json.loads,
@@ -553,11 +553,11 @@ class ParallelSubagentTests(unittest.TestCase):
         def model(messages, **kwargs):
             if 'background subagent' in messages[0]['content']:
                 if messages[-1]['role'] != 'tool':
-                    return _tool_msg(calls), 40, 10, 0
+                    return tool_response(calls), 40, 10, 0
                 seen.extend(m['content'] for m in messages if m['role'] == 'tool')
             elif messages[-1]['role'] != 'tool':
-                return _tool_msg([_call('minime', dict(action='start', task='Read the files'))]), 40, 10, 0
-            return _text_msg('Done.'), 20, 5, 0
+                return tool_response([_call('minime', dict(action='start', task='Read the files'))]), 40, 10, 0
+            return _text_message('Done.'), 20, 5, 0
 
         chat = Chat(cfg, store, Budget(store), model, **file_tool_options(files), output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
@@ -587,16 +587,16 @@ class ParallelSubagentTests(unittest.TestCase):
             if 'background subagent' in messages[0]['content']:
                 if messages[-1]['role'] == 'tool':
                     receipts.extend(m['content'] for m in messages if m['role'] == 'tool')
-                    return _text_msg('Done.'), 20, 5, 0
-                return _tool_msg([
+                    return _text_message('Done.'), 20, 5, 0
+                return tool_response([
                     _call('read_notes', {'path': 'a.txt'}, 'read'),
                     _call('file_hash', {'path': 'a.txt'}, 'hash'),
                     _call('shove_it', {'source': 'a.txt', 'destination': 'b.txt'}, 'move'),
                     _call('scribble', {'path': '@desktop/copy.txt', 'source': 'b.txt'}, 'copy'),
                 ]), 30, 10, 0
             if messages[-1]['role'] != 'tool':
-                return _tool_msg([_call('minime', dict(action='start', cwd='lab/proj', task='Rename a.txt'))]), 30, 10, 0
-            return _text_msg('Started.'), 20, 5, 0
+                return tool_response([_call('minime', dict(action='start', cwd='lab/proj', task='Rename a.txt'))]), 30, 10, 0
+            return _text_message('Started.'), 20, 5, 0
 
         chat = Chat(cfg, store, Budget(store), model, **file_tool_options(files), output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
@@ -635,17 +635,17 @@ class ParallelSubagentTests(unittest.TestCase):
                 self.assertNotIn('detach', run_schema['parameters']['properties'])
                 sub_turn['n'] += 1
                 if sub_turn['n'] == 1:
-                    return _tool_msg([
+                    return tool_response([
                         _call('shell', {'command': command(markers['default']), 'timeout': 30}, 'c1'),
                         _call('shell', {'command': command(markers['dot']), 'cwd': '.', 'timeout': 30}, 'c2'),
                         _call('shell', {'command': command(markers['src']), 'cwd': 'src', 'timeout': 30}, 'c3'),
                         _call('shell', {'command': command(markers['absolute']), 'cwd': str(project), 'timeout': 30}, 'c4'),
                     ]), 80, 20, 0
-                return _text_msg('Working directories checked.'), 40, 10, 0
+                return _text_message('Working directories checked.'), 40, 10, 0
             if not any(msg.get('role') == 'tool' for msg in messages):
-                return _tool_msg([_call('minime', {'action': 'start', 'label': 'cwd',
+                return tool_response([_call('minime', {'action': 'start', 'label': 'cwd',
                                                     'cwd': str(project), 'task': 'Check working directories.'}, 'm1')]), 60, 15, 0
-            return _text_msg('Started.'), 40, 10, 0
+            return _text_message('Started.'), 40, 10, 0
 
         chat = Chat(cfg, store, budget, model, **file_tool_options(files), output=lambda *_: None)
         subs = chat.user_notices.subagents
@@ -713,16 +713,16 @@ class ParallelSubagentTests(unittest.TestCase):
             if 'background subagent' in messages[0].get('content', ''):
                 if not any(msg.get('role') == 'tool' for msg in messages):
                     self.assertTrue(refreshed.wait(10))
-                    return _tool_msg([_call('look_pic', {'path': str(image)})]), 40, 10, 0
+                    return tool_response([_call('look_pic', {'path': str(image)})]), 40, 10, 0
                 from veil.core.model_settings import read_request_key
                 self.assertEqual(read_request_key(self.root, cfg.models, kwargs['_provider']), 'fake')
                 seen.extend(part['image_url']['url'] for msg in messages
                             if isinstance(msg.get('content'), list) for part in msg['content']
                             if part.get('type') == 'image_url')
-                return _text_msg('Image checked.'), 40, 10, 0
+                return _text_message('Image checked.'), 40, 10, 0
             if not any(msg.get('role') == 'tool' for msg in messages):
-                return _tool_msg([_call('minime', {'action': 'start', 'task': 'Check the image'})]), 40, 10, 0
-            return _text_msg('Started.'), 40, 10, 0
+                return tool_response([_call('minime', {'action': 'start', 'task': 'Check the image'})]), 40, 10, 0
+            return _text_message('Started.'), 40, 10, 0
 
         model.raw = model
         chat = Chat(cfg, store, Budget(store), model, **file_tool_options(FilesystemTools(self.root, cfg, store)),
@@ -763,10 +763,10 @@ class ParallelSubagentTests(unittest.TestCase):
                 calls.append(read_request_key(self.root, cfg.models, kwargs['_provider']))
                 started.set()
                 self.assertTrue(changed.wait(10))
-                return _tool_msg([_call('read_notes', {'path': str(image)})]), 40, 10, 0
+                return tool_response([_call('read_notes', {'path': str(image)})]), 40, 10, 0
             if not any(msg.get('role') == 'tool' for msg in messages):
-                return _tool_msg([_call('minime', {'action': 'start', 'task': 'Read a fixture'})]), 40, 10, 0
-            return _text_msg('Started.'), 40, 10, 0
+                return tool_response([_call('minime', {'action': 'start', 'task': 'Read a fixture'})]), 40, 10, 0
+            return _text_message('Started.'), 40, 10, 0
 
         model.raw = model
         budget = Budget(store)
@@ -807,7 +807,7 @@ class ParallelSubagentTests(unittest.TestCase):
         subs = Subagents(UserNotices(self.root / 'notices', 'test'))
         with execution_task('child-bad-usage'):
             sub_id = self.start_workspace_budget_case(
-                subs, cfg, store, budget, files, Mock(return_value=(_text_msg('done'), None, None, None)))
+                subs, cfg, store, budget, files, Mock(return_value=(_text_message('done'), None, None, None)))
             _wait(lambda: not subs.active_count())
             self.assertEqual(subs._record(sub_id)['status'], 'failed')
         costs = store.read('costs.jsonl')
@@ -828,7 +828,7 @@ class ParallelSubagentTests(unittest.TestCase):
         def slow_model(*args, **kwargs):
             started.set()
             release.wait(10)
-            return _text_msg('Late response'), 40, 10, 0
+            return _text_message('Late response'), 40, 10, 0
 
         subs = Subagents(UserNotices(self.root / 'notices', 'test'))
         try:
@@ -924,34 +924,34 @@ class ParallelSubagentTests(unittest.TestCase):
             if messages and 'background subagent' in messages[0].get('content', ''):
                 stage['n'] += 1
                 if stage['n'] == 1:
-                    return _tool_msg([_call('shell', {'command': cmd, 'cwd': str(project),
+                    return tool_response([_call('shell', {'command': cmd, 'cwd': str(project),
                                                             'background': True, 'timeout': 30}, 'bg1')]), 50, 10, 0
                 if stage['n'] == 2:
                     m = re.search(r'host-[0-9a-f]{16}', messages[-1]['content'])
                     self.assertIsNotNone(m)
                     child_job_id['id'] = m.group(0)
                     _wait(lambda: (project / 'bg_live').exists())
-                    return _tool_msg([_call('quest_check', {
+                    return tool_response([_call('quest_check', {
                         'action': 'output', 'job_id': child_job_id['id'], 'stream': 'stdout', 'offset': 0,
                     }, 'bg2')]), 50, 10, 0
                 if 3 <= stage['n'] <= 5:
                     self.assertIn('child-bg-ready', messages[-1]['content'])
                     self.assertIn('"status": "running"', messages[-1]['content'])
-                    return _tool_msg([_call('quest_check', {
+                    return tool_response([_call('quest_check', {
                         'action': 'output', 'job_id': child_job_id['id'], 'stream': 'stdout', 'offset': 0,
                     }, f"poll-{stage['n']}")]), 50, 10, 0
                 if stage['n'] == 6:
                     self.assertIn('child-bg-ready', messages[-1]['content'])
-                    return _tool_msg([_call('quest_check', {
+                    return tool_response([_call('quest_check', {
                         'action': 'stop', 'job_id': child_job_id['id'],
                     }, 'bg3')]), 50, 10, 0
-                return _text_msg(f"Child job {child_job_id['id']} verified and stopped."), 50, 10, 0
+                return _text_message(f"Child job {child_job_id['id']} verified and stopped."), 50, 10, 0
             if not any(msg.get('role') == 'tool' for msg in messages):
-                return _tool_msg([_call('minime', {'action': 'start', 'label': 'bg-worker',
+                return tool_response([_call('minime', {'action': 'start', 'label': 'bg-worker',
                                                      'task': 'Start and inspect child host job'}, 'm1')]), 60, 15, 0
             receipt = next(msg['content'] for msg in reversed(messages) if msg.get('role') == 'tool')
             submitted.append(re.search(r'sub-[0-9a-f]{16}', receipt).group(0))
-            return _text_msg('Dispatched bg-worker.'), 50, 10, 0
+            return _text_message('Dispatched bg-worker.'), 50, 10, 0
 
         chat = Chat(cfg, store, budget, model, **file_tool_options(files), output=lambda *_: None)
         subs = chat.user_notices.subagents

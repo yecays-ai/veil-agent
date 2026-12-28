@@ -1,6 +1,6 @@
 """Host command execution, real-path file tools, process-tree cleanup and direct task permissions."""
 
-from tests.chat_fixture import _call, _text_msg, _tool_msg, write_character
+from tests.chat_fixture import _call, _text_message, tool_response, write_character
 from tests.file_tool_fixture import file_tool_options
 from veil.chat import tool_schemas as chat_tools
 import json
@@ -777,9 +777,9 @@ enabled = true
     def test_file_pages_keep_missing_paths_and_partial_delivery_visible(self):
         (self.tools.workspace / 'long.txt').write_text('x' * 9200)
         model = Mock(side_effect=[
-            (_tool_msg([_call('read_notes', {'paths': ['long.txt', 'missing.txt']})]), 10, 5, 0),
-            (_tool_msg([_call('read_notes', {'path': 'long.txt'})]), 10, 5, 0),
-            (_text_msg('done'), 10, 5, 0),
+            (tool_response([_call('read_notes', {'paths': ['long.txt', 'missing.txt']})]), 10, 5, 0),
+            (tool_response([_call('read_notes', {'path': 'long.txt'})]), 10, 5, 0),
+            (_text_message('done'), 10, 5, 0),
         ])
         chat = Chat(self.cfg, self.store, Budget(self.store), model, **file_tool_options(self.tools), output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
@@ -801,7 +801,7 @@ enabled = true
 
         (self.tools.workspace / 'big.txt').write_text('input-marker' + 'x' * 9300)
         call = _call('read_notes', {'paths': ['big.txt', 'unknown.txt']})
-        model = Mock(side_effect=[(_tool_msg([call]), 10, 5, 0), (_text_msg('done'), 10, 5, 0)])
+        model = Mock(side_effect=[(tool_response([call]), 10, 5, 0), (_text_message('done'), 10, 5, 0)])
         for restoring in (False, True):
             hub = Hub(self.cfg.name, ActivityState(self.root / 'activity.json'), media_root=self.root / 'media')
             hub.chat = Chat(self.cfg, self.store, Budget(self.store), model, **file_tool_options(self.tools), output=hub.output)
@@ -833,10 +833,10 @@ enabled = true
         args = dict(path=path.name, operation='append', content='one')
         write = _call('scribble', args, 'call_0')
         model = Mock(side_effect=[
-            (_tool_msg([write, write]), 10, 5, 0),
-            (_tool_msg([write]), 10, 5, 0),
-            (_tool_msg([_call('read_notes', {'path': path.name}, 'call_0')]), 10, 5, 0),
-            (_text_msg('done'), 10, 5, 0),
+            (tool_response([write, write]), 10, 5, 0),
+            (tool_response([write]), 10, 5, 0),
+            (tool_response([_call('read_notes', {'path': path.name}, 'call_0')]), 10, 5, 0),
+            (_text_message('done'), 10, 5, 0),
         ])
         chat = Chat(self.cfg, self.store, Budget(self.store), model, **file_tool_options(self.tools), output=lambda *_: None)
         with self.assertRaisesRegex(RequestFailed, 'ID'):
@@ -855,8 +855,8 @@ enabled = true
         command = f'"{sys.executable}" -c "import time; time.sleep(20)"'
         if os.name == 'nt':
             command = '& ' + command
-        launch = _tool_msg([_call('shell', dict(command=command, background=True))])
-        model = Mock(side_effect=[(launch, 10, 5, 0), (_text_msg('started'), 10, 5, 0)])
+        launch = tool_response([_call('shell', dict(command=command, background=True))])
+        model = Mock(side_effect=[(launch, 10, 5, 0), (_text_message('started'), 10, 5, 0)])
         chat = hub.chat = Chat(self.cfg, self.store, Budget(self.store), model,
                                **file_tool_options(self.tools), output=lambda *_: None)
         jobs = chat.user_notices.host_jobs
@@ -925,11 +925,11 @@ enabled = true
             stage = len(writes)
             writes.append(messages[-1]['content'])
             if stage >= len(steps):
-                return _text_msg('Done.'), 10, 2, 0
+                return _text_message('Done.'), 10, 2, 0
             offered = {item['function']['name'] for item in kwargs['tools']}
             self.assertIn('read_notes', offered)
             self.assertNotIn(HOST_COMMAND_TOOL_NAME, offered)
-            return _tool_msg([_call('read_notes', {'paths': steps[stage]}, f'batch-{stage}')]), 10, 2, 0
+            return tool_response([_call('read_notes', {'paths': steps[stage]}, f'batch-{stage}')]), 10, 2, 0
 
         chat = Chat(self.cfg, self.store, Budget(self.store), model, **file_tool_options(self.tools), output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
@@ -1029,10 +1029,10 @@ enabled = true
             self.assertIn('source', schemas['scribble']['parameters']['properties'])
             observed.append(messages[-1]['content'])
             if index == len(actions):
-                return _text_msg('Left you two things.'), 100, 20, 0
+                return _text_message('Left you two things.'), 100, 20, 0
             name, args = actions[index]
             self.assertIn(name, schemas)
-            return _tool_msg([_call(name, args, f'gift-{index}')]), 100, 20, 0
+            return tool_response([_call(name, args, f'gift-{index}')]), 100, 20, 0
 
         approval = Mock(side_effect=AssertionError('no approval for new gifts'))
         budget = Budget(self.store)
@@ -1162,8 +1162,8 @@ enabled = true
             if idx < len(actions):
                 name, args = actions[idx]
                 self.assertIn(name, seen_schemas[-1])
-                return _tool_msg([_call(name, args, f'c{idx}')]), 100, 20, 0
-            return _text_msg('Fixed add() and tests pass.'), 100, 20, 0
+                return tool_response([_call(name, args, f'c{idx}')]), 100, 20, 0
+            return _text_message('Fixed add() and tests pass.'), 100, 20, 0
 
         no_approval = Mock(side_effect=AssertionError('must not ask approval for host project repair'))
         budget = Budget(self.store)
@@ -1277,8 +1277,8 @@ enabled = true
                 name, args = planned.pop(0)
                 self.assertIn(name, offered)
                 seq += 1
-                return _tool_msg([_call(name, args, f'b{seq}')]), 100, 20, 0
-            return _text_msg('I can still chat.'), 100, 20, 0
+                return tool_response([_call(name, args, f'b{seq}')]), 100, 20, 0
+            return _text_message('I can still chat.'), 100, 20, 0
 
         budget = Budget(self.store)
         native = NativeMemoryTools(SimpleNamespace(
@@ -1460,8 +1460,8 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
             if calls_left:
                 name, args = calls_left.pop(0)
                 self.assertIn(name, seen_tools[-1])
-                return _tool_msg([_call(name, args, f'img-{len(seen_tools)}')]), 20, 10, 0
-            return _text_msg('I see a 16x12 blue PNG image.'), 40, 10, 0
+                return tool_response([_call(name, args, f'img-{len(seen_tools)}')]), 20, 10, 0
+            return _text_message('I see a 16x12 blue PNG image.'), 40, 10, 0
 
         chat = Chat(self.cfg, self.store, Budget(self.store), model, **file_tool_options(self.tools),
                     approval=no_approval, output=lambda *_: None)
@@ -1493,7 +1493,7 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         ctx = TurnContext('Look at the image.', role='peter', cfg=self.cfg, memory=None, history=[],
                           observed_ratio=None, opening_turn=False, autonomy=False, memory_query=None)
         ctx.messages = [{'role': 'user', 'content': 'Look at the image.'}]
-        ctx.bind_tool_loop(degrade_photo=Mock(), log_tool=Mock())
+        ctx.bind_tool_loop(log_tool=Mock())
         receipt = 'Image not sent; the model has not seen it.'
         ctx.messages.append({'role': 'tool', 'tool_call_id': 'image-1', 'content': receipt})
         ctx.limit = ctx.request_size([])

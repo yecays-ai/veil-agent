@@ -305,7 +305,8 @@ def _dispatch_builtin(chat, name, call, request_id, tool_call_id, autonomy, offe
     return simple[name]() if name in simple else None
 
 
-def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_UNSET_TOOL_SCHEMAS, *, messages=None):
+def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_UNSET_TOOL_SCHEMAS, *,
+                       messages=None, private_browser=None):
     from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
     name = call.function.name
     if offered is _UNSET_TOOL_SCHEMAS:
@@ -315,7 +316,8 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
     if not any(schema['function']['name'] == name for schema in offered):
         return _ToolExecution('That tool is not offered on this step. Use a listed tool or open an available group.', '被拒绝', name)
     activity_detail = failure_detail = None
-    private_browser = private_browser_tool(getattr(chat, 'mcp_services', None), name)
+    if private_browser is None:
+        private_browser = private_browser_tool(getattr(chat, 'mcp_services', None), name)
     try:
         if (dispatched := _dispatch_builtin(chat, name, call, request_id, tool_call_id, autonomy, offered, messages)) is not None:
             result, state, summary = dispatched
@@ -356,7 +358,7 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
         if private_browser:
             activity_detail = activity_detail.split('；', 1)[0] + '。'
         state, summary, failure_detail = '出错', name, activity_detail
-        _record_internal_failure(chat, name, eid, exc, getattr(call.function, 'arguments', None))
+        _record_internal_failure(chat, name, eid, exc, getattr(call.function, 'arguments', None), private_browser)
     text, ledger = tool_failures.finalize(result, state, activity_detail)
     structured = getattr(result, 'fix', None) is not None or getattr(result, 'received', None) is not None
     return _ToolExecution(
@@ -365,10 +367,9 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
     )
 
 
-def _record_internal_failure(chat, tool, error_id, exc, arguments):
+def _record_internal_failure(chat, tool, error_id, exc, arguments, private_browser):
     import traceback
     try:
-        private_browser = private_browser_tool(getattr(chat, 'mcp_services', None), tool)
         chat.store.append(f'{chat.cfg.id}/tool-errors.jsonl', {
             'time': now(), 'error_id': error_id, 'tool': tool, 'type': type(exc).__name__,
             'arguments': tool_failures.redact(arguments) if arguments and not private_browser else None,
@@ -382,7 +383,8 @@ def _internal_note(chat, tool, exc, arguments):
     if isinstance(exc, UserError):
         return str(exc) or type(exc).__name__
     _, detail, eid = tool_failures.internal_failure(tool, exc)
-    _record_internal_failure(chat, tool, eid, exc, arguments)
+    private_browser = private_browser_tool(getattr(chat, 'mcp_services', None), tool)
+    _record_internal_failure(chat, tool, eid, exc, arguments, private_browser)
     return detail
 
 
@@ -392,19 +394,3 @@ def _trace(chat, text, trace):
     elapsed = round(time.monotonic() - started, 1) if started is not None else None
     output = getattr(chat, 'message_receipt_output', None) if chat.turn.steered_message_ids else None
     (output or chat_delivery.turn_output(chat))(TraceLine(text, trace, chat.turn.trace_request_id, elapsed))
-
-
-def tool_receipt(chat, name, execution, result_state, display_detail):
-    from veil.tools.tools_agent import display_call
-    if name not in ('bubble_up', 'stay_silent', 'reply_later', 'nudge') or result_state != '成功':
-        detail = None
-        if execution.state != '成功' and display_detail and result_state == execution.state:
-            detail = ' '.join(str(display_detail).split())[:400]
-        _trace(chat, display_call(chat.cfg, name, execution.summary, execution.state, detail, result_state=result_state), 'tool')
-    delivery = {'result_state': result_state} if result_state != execution.state else {}
-    if name == 'bubble_up':
-        ids = execution.queued_ids or chat.turn.queued_message_ids
-        chat.turn.queued_message_ids = []
-        if ids:
-            delivery['queued_ids'] = list(ids)
-    return {'tool': name, 'path': execution.summary, 'state': execution.state, **delivery}

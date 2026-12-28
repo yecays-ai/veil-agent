@@ -18,15 +18,14 @@ import uuid
 
 from veil.core.runtime_env import lock_file
 from veil.system import ledger_recovery
+from veil.system.ledger_recovery import RECOVERY_MARKER_NAME, utc_stamp
 from veil.paths import atomic_write_bytes
 
 
 FORMAT_VERSION = 1
 DATA_LAYOUT_VERSION = 1
 PAYLOAD_ROOTS = ("data", "characters", "persona", ".env")
-# Desktop-app state lives outside the project folder. Only the two things that cannot be
-# regenerated are saved: window/settings and the chosen chat background. The attachment
-# cache and Chromium session data are copies/caches and are deliberately left out.
+# Only window settings and the chat background need restoring outside the project.
 DESKTOP_COMPONENT = "desktop-data"
 DESKTOP_FILES = ("desktop.json",) + tuple(
     "appearance-background" + extension for extension in (".png", ".jpg", ".jpeg", ".webp")
@@ -36,35 +35,14 @@ _AUTO = object()
 MANIFEST_NAME = "manifest.json"
 MANIFEST_HASH_NAME = "manifest.sha256"
 README_NAME = "README.txt"
-RECOVERY_MARKER_NAME = ".veil-restore-incomplete.json"
 
 
 class BackupError(Exception):
     """A safe, user-displayable backup or restore failure."""
 
 
-def _recovery_marker(target):
-    return target / RECOVERY_MARKER_NAME
-
-
-def _read_recovery_marker(target):
-    """The previous incomplete-restore marker as a dict, or None."""
-    try:
-        value = json.loads(_recovery_marker(target).read_text(encoding="utf-8"))
-        return value if isinstance(value, dict) else {"status": "restore-incomplete"}
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError, UnicodeError):
-        return {"status": "restore-incomplete"}
-
-
 def _write_recovery_marker(target, backup, safety=None, original_safety=None):
-    """Persist a fail-closed marker before changing a restore target.
-
-    This is deliberately a target-root file rather than data/ content: replace
-    restores move data/ aside, while the marker must survive every switch
-    boundary and be visible to the normal Store startup path.
-    """
+    """Keep the startup block outside data/ so it survives directory replacement."""
     payload = {
         "status": "restore-incomplete",
         "backup": str(backup),
@@ -73,12 +51,8 @@ def _write_recovery_marker(target, backup, safety=None, original_safety=None):
         # later copies may only hold half-restored files.
         "original_safety_copy": str(original_safety or safety) if (original_safety or safety) else None,
     }
-    atomic_write_bytes(_recovery_marker(target),
+    atomic_write_bytes(target / RECOVERY_MARKER_NAME,
                        (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), sync_parent=False)
-
-
-def _clear_recovery_marker(target):
-    _recovery_marker(target).unlink(missing_ok=True)
 
 
 def default_desktop_dir():
@@ -115,18 +89,6 @@ def _desktop_app_running():
     if result.returncode != 0:
         return True  # the check itself failed: do not assume the desktop app is closed
     return "VEIL.exe" in (result.stdout or "")
-
-
-def utc_stamp():
-    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
-
-
-def _inside(path, parent):
-    try:
-        path.relative_to(parent)
-        return True
-    except ValueError:
-        return False
 
 
 def sha256_file(path):
@@ -206,7 +168,6 @@ def _git_revision(root):
 
 class _FileLock:
     def __init__(self, path, create):
-        self.path = path
         self.handle = None
         if path.is_symlink():
             raise BackupError("服务锁文件是符号链接，已停止。")
@@ -292,7 +253,7 @@ def create_backup(root, destination, desktop_dir=_AUTO):
     if destination.is_symlink():
         raise BackupError("备份位置不能是符号链接。")
     destination = destination.resolve()
-    if _inside(destination, root):
+    if destination.is_relative_to(root):
         raise BackupError("备份位置必须在 VEIL 项目目录之外，建议使用另一块磁盘。")
     if destination.exists() and (destination.is_symlink() or not destination.is_dir()):
         raise BackupError("备份位置必须是普通目录。")
@@ -362,7 +323,7 @@ def create_backup(root, destination, desktop_dir=_AUTO):
             os.replace(stage, final)
             return final, len(manifest_files)
     except BaseException:  # includes Ctrl+C: never leave a half-written staging folder behind
-        if stage.exists() and _inside(stage.resolve(), destination):
+        if stage.exists() and stage.resolve().is_relative_to(destination):
             shutil.rmtree(stage, ignore_errors=True)
         raise
 
@@ -670,7 +631,7 @@ def _restore_inputs(backup, target):
     if target.is_symlink():
         raise BackupError("恢复目标不能是符号链接。")
     target = target.resolve()
-    if _inside(target, backup) or _inside(backup, target):
+    if target.is_relative_to(backup) or backup.is_relative_to(target):
         raise BackupError("备份与恢复目标不能互相包含。")
     if target.exists() and (target.is_symlink() or not target.is_dir()):
         raise BackupError("恢复目标必须是普通目录或尚不存在的目录。")
@@ -721,7 +682,8 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
         desktop_dir = default_desktop_dir()
     notice = notice or (lambda message: None)
     backup, target, manifest, desktop_names = _restore_inputs(backup, target)
-    previous_marker = _read_recovery_marker(target) if target.exists() else None
+    marker = target / RECOVERY_MARKER_NAME
+    previous_marker = ledger_recovery.read_recovery_marker(marker) if target.exists() else None
     original_safety = None
     if previous_marker:
         original_safety = previous_marker.get("original_safety_copy") or previous_marker.get("safety_copy")
@@ -799,12 +761,12 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
                 if marker_written:
                     if previous_marker:
                         atomic_write_bytes(
-                            _recovery_marker(target),
+                            marker,
                             (json.dumps(previous_marker, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
                             sync_parent=False,
                         )
                     else:
-                        _clear_recovery_marker(target)
+                        marker.unlink(missing_ok=True)
                 raise
             finally:
                 data = target / "data"
@@ -813,7 +775,7 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
                         lock.callback(_acquire_cold_lock(target, create_session=True).close)
                     except (OSError, BackupError) as exc:
                         raise BackupError(f"恢复后无法重新锁定 data/；原有数据安全副本位置：{safety}") from exc
-            _clear_recovery_marker(target)
+            marker.unlink(missing_ok=True)
         if previous_marker and original_safety:
             if safety is not None and str(safety) != str(original_safety):
                 notice(
@@ -871,6 +833,9 @@ def pre_update_backup(root):
 
 
 def _tree_size(path):
+    with suppress(OSError):
+        if path.is_file():
+            return path.lstat().st_size
     total = 0
     for current, _dirs, names in os.walk(path, followlinks=False):
         for name in names:
@@ -892,7 +857,8 @@ def usage_report(root, destination=None):
     copies = sorted((root / "data").glob("*/memory.backup-*"))
     lines.append(f"旧版自动留的记忆副本（data/<角色>/memory.backup-*）：{len(copies)} 份，"
                  f"共 {_mb(sum(_tree_size(path) for path in copies))}")
-    stray = [path for path in (root / "data").glob("*.tmp")] + [path for path in (root / "data").glob("*/*.tmp")]
+    data = root / "data"
+    stray = [*data.glob("*.tmp"), *data.glob("*/*.tmp")]
     lines.append(f"数据目录里遗留的 .tmp 文件：{len(stray)} 个，共 {_mb(sum(_tree_size(path) for path in stray))}")
     safety = sorted(root.parent.glob(root.name + ".before-restore-*"))
     lines.append(f"恢复时留下的安全副本（{root.name}.before-restore-*，位于项目目录旁）：{len(safety)} 份，"

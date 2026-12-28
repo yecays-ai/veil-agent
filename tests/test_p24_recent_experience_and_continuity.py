@@ -1,3 +1,4 @@
+from tests.chat_fixture import _model_script, _text_message, _tool_message
 from veil.chat.delivery import BackgroundContext
 """P2-4: unified recent experience projection, visual glance, cross-day time, travel pack,
 budget-constrained multi-batch historical photos, and autonomy cleanup."""
@@ -8,7 +9,6 @@ from dataclasses import replace
 from unittest.mock import Mock
 
 import test_chat
-from tests.test_free_reply import _model_script, _tool_message, _text_message
 from veil.autonomy.glance import GlanceController
 from veil.brain.recent_experiences import (
     begin_glance,

@@ -1,4 +1,4 @@
-from tests.chat_fixture import _call, _text_msg, _tool_msg, write_character
+from tests.chat_fixture import _call, _text_message, tool_response, write_character
 from veil.chat.delivery import BackgroundContext
 from veil.chat import tool_dispatch as chat_dispatch
 import contextlib
@@ -746,8 +746,8 @@ idle_seconds = 3
                 requests.append(list(messages))
                 if len(requests) == 1:
                     self.assertIn('poke_control', {item['function']['name'] for item in kwargs['tools']})
-                    return _tool_msg([call]), 100, 20, 0, 'stop'
-                return _text_msg('The note is visible.'), 100, 20, 0, 'stop'
+                    return tool_response([call]), 100, 20, 0, 'stop'
+                return _text_message('The note is visible.'), 100, 20, 0, 'stop'
 
             approval = Mock(return_value='y')
             chat = Chat(cfg, store, Budget(store), model, tools=directory, files=files, windows=windows,

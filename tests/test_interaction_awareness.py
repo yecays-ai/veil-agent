@@ -369,8 +369,8 @@ class InteractionAwarenessTests(unittest.TestCase):
 
         # Active old chat review triggers soft notice once within cooldown, never lock-screen push.
         events_seen.clear()
-        record_character_chat_review(chat, since='2026-12-01', until='2026-12-08', found=True)
-        record_character_chat_review(chat, since='2026-12-01', until='2026-12-08', found=True)
+        record_character_chat_review(chat, since='2026-12-01', until='2026-12-08')
+        record_character_chat_review(chat, since='2026-12-01', until='2026-12-08')
         self.assertEqual(len(events_seen), 1)
         self.assertEqual(events_seen[0]['kind'], 'chat_review')
         self.assertTrue(events_seen[0]['soft_notice'])
@@ -391,9 +391,10 @@ class InteractionAwarenessTests(unittest.TestCase):
         from veil.chat.chat_search import query_chat_history
 
         chat, _ = _make_chat(self.root)
+        chat.cfg.tools['max_result_bytes'] = 12000
         chat.store.append(chat.path, {'role': 'assistant', 'id': 'retired-id',
                                      'time': '2026-12-10T09:00:00+00:00',
-                                     'content': 'A fictional green piano.'})
+                                     'content': 'A fictional green piano.' + '中文' * 1800})
         def wrap(_kind, _label, text):
             return text
 
@@ -401,6 +402,7 @@ class InteractionAwarenessTests(unittest.TestCase):
         ref = re.search(r'\[(chat:[^\]]+)\]', result).group(1)
         result, _ = query_chat_history(chat, {'message_id': ref}, wrap)
         self.assertIn(f'[{ref}] A fictional green piano.', result)
+        self.assertTrue(result.endswith('中文' * 1800))
 
     def test_recent_reuses_chat_rows_for_interaction_notice(self):
         chat, _ = _make_chat(self.root)

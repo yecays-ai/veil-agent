@@ -5,8 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tests.chat_fixture import write_character
-from tests.test_free_reply import _text_message, _tool_message
+from tests.chat_fixture import _text_message, _tool_message, write_character
 from veil.autonomy.long_tasks import LongTaskStore
 from tests.file_tool_fixture import file_tool_options
 from veil.tools.tool_access import ToolBinding, ToolDirectory

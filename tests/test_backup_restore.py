@@ -540,12 +540,12 @@ class DesktopAndRecoveryTests(BackupFixture, unittest.TestCase):
         copy = self.source / "data" / "fixture" / "memory.backup-20261101T000000Z"
         copy.mkdir()
         (copy / "note.md").write_bytes(b"x" * 2048)
-        (self.source / "data" / "stray.tmp").write_bytes(b"y")
+        (self.source / "data" / "stray.tmp").write_bytes(b"y" * 1_048_576)
         self._create()
         lines = backup_restore.usage_report(self.source, self.backups)
         text = "\n".join(lines)
         self.assertIn("1 份", text)
-        self.assertIn("遗留的 .tmp 文件：1 个", text)
+        self.assertIn("遗留的 .tmp 文件：1 个，共 1.0 MB", text)
         self.assertIn("备份：1 份", text)
         self.assertTrue((copy / "note.md").exists() and (self.source / "data" / "stray.tmp").exists())
 

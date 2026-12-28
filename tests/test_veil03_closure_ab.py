@@ -11,7 +11,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from tests.chat_fixture import _text_msg, _tool_msg, write_character
+from tests.chat_fixture import _text_message, tool_response, write_character
 from veil.autonomy.autonomy import AutonomyController
 from veil.autonomy.glance import GlanceController
 from veil.autonomy.long_tasks import PausedTasks
@@ -97,8 +97,8 @@ class TestItemABackgroundCallbackIsolation(unittest.TestCase):
             observed_identities.append((chat.output is fg_output, chat.approval is fg_approval))
             step_box['n'] += 1
             if step_box['n'] == 1:
-                return _tool_msg([_call('read_notes', {'path': 'a.txt'}, 'bg-c1')]), 50, 10, 0
-            return _text_msg('Background done.'), 50, 10, 0
+                return tool_response([_call('read_notes', {'path': 'a.txt'}, 'bg-c1')]), 50, 10, 0
+            return _text_message('Background done.'), 50, 10, 0
 
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, approval=fg_approval, output=fg_output)
         self.addCleanup(chat.mcp_services.close)
@@ -222,11 +222,11 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         def model(messages, **kwargs):
             calls['n'] += 1
             if calls['n'] == 1:
-                return _text_msg('Hello without Hub.'), 80, 20, 0
+                return _text_message('Hello without Hub.'), 80, 20, 0
             if calls['n'] == 2:
-                return _tool_msg([_call('read_notes', {'path': 'note.txt'}, 'c-read')]), 90, 25, 0
+                return tool_response([_call('read_notes', {'path': 'note.txt'}, 'c-read')]), 90, 25, 0
             tool_out = next(m['content'] for m in messages if m.get('role') == 'tool')
-            return _text_msg(f'Read content: {tool_out}'), 120, 30, 0
+            return _text_message(f'Read content: {tool_out}'), 120, 30, 0
 
         chat = Chat(self.cfg, self.store, self.budget, model, **options, approval=lambda _p='': 'y', output=outputs.append)
         self.addCleanup(chat.mcp_services.close)
@@ -331,12 +331,12 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         def model(messages, **kwargs):
             step['n'] += 1
             if step['n'] == 1:
-                return _tool_msg([_call('bubble_up', {'text': 'bubble-one', 'done': False}, 'sm-1')]), 50, 10, 0
+                return tool_response([_call('bubble_up', {'text': 'bubble-one', 'done': False}, 'sm-1')]), 50, 10, 0
             if step['n'] == 2:
                 # First bubble must already be observable BEFORE the turn finishes!
                 observed_before_end.append(len([x for x in active['sink'] if isinstance(x, SavedBubble)]))
-                return _text_msg('bubble-two'), 50, 10, 0
-            return _text_msg('second-turn-on-sink-b'), 50, 10, 0
+                return _text_message('bubble-two'), 50, 10, 0
+            return _text_message('second-turn-on-sink-b'), 50, 10, 0
 
         chat = Chat(self.cfg, self.store, self.budget, model, approval=lambda _p='': 'y', output=routed_output)
         self.addCleanup(chat.mcp_services.close)
@@ -406,10 +406,10 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         def model(messages, **kwargs):
             turn_num['n'] += 1
             if turn_num['n'] == 1:
-                return _text_msg('<heart>warm-note-1</heart>Reply one'), 60, 15, 0
+                return _text_message('<heart>warm-note-1</heart>Reply one'), 60, 15, 0
             if turn_num['n'] == 2:
                 raise RequestNotSent('simulated pre-dispatch failure')
-            return _text_msg('Reply three clean'), 70, 20, 0
+            return _text_message('Reply three clean'), 70, 20, 0
 
         chat = Chat(self.cfg, self.store, self.budget, model, memory=_StubMemory(),
                     approval=lambda _p='': 'y', output=lambda _: None)
@@ -469,7 +469,7 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         seen = []
 
         def model(messages, **kwargs):
-            return _tool_msg([
+            return tool_response([
                 _call('read_notes', {'path': 'note.txt'}, 'c-1'),
                 _call('bubble_up', {'text': 'AFTER_STOP'}, 'c-2'),
             ]), 90, 25, 0
@@ -497,7 +497,7 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         from veil.core.budget import ActivityState
         from veil.server.web_agent import Hub
 
-        chat = Chat(self.cfg, self.store, self.budget, lambda m, **kw: (_text_msg('ok'), 10, 5, 0), output=lambda _: None)
+        chat = Chat(self.cfg, self.store, self.budget, lambda m, **kw: (_text_message('ok'), 10, 5, 0), output=lambda _: None)
         self.addCleanup(chat.mcp_services.close)
         hub = Hub(self.cfg.name, ActivityState(self.root / 'resident-state.json'),
                   media_root=self.root / 'media', data_root=self.root / 'data', config_root=self.root)
@@ -550,7 +550,7 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
     def _assert_stop_waits_for_autonomy_commit(self, *, held):
         from veil.server.web_agent import Hub
 
-        chat = Chat(self.cfg, self.store, self.budget, lambda m, **kw: (_text_msg('ok'), 10, 5, 0), output=lambda _: None)
+        chat = Chat(self.cfg, self.store, self.budget, lambda m, **kw: (_text_message('ok'), 10, 5, 0), output=lambda _: None)
         self.addCleanup(chat.mcp_services.close)
         hub = Hub(self.cfg.name, ActivityState(self.root / 'resident-state.json'),
                   media_root=self.root / 'media', data_root=self.root / 'data', config_root=self.root)

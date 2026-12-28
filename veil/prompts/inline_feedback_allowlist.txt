@@ -1,6 +1,4 @@
-# Ticket 402/404: runtime feedback, tool-parameter text and user-facing errors still inline.
-# NOT preset prompts: these are short program messages. New prompt prose belongs in
-# veil/prompts/defaults (call prompts.text) or in a tool description (managed by prompts/tools.py).
+# Reviewed runtime feedback. Put prompt prose in veil/prompts/defaults.
 # Format: <sha1-12> <reason:...> <file>:<line> <preview>
 4127627e9424 feedback:runtime veil/brain/memory_agent.py:604 unavailable content was not treated as memory. See memory/_agent/diagnostics.jso
 1fdb5f8687a8 feedback:runtime veil/brain/memory_native.py:140 This tool is not authorized for the current role. Choose an available tool; perm

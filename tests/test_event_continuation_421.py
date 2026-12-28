@@ -20,6 +20,7 @@ from test_event_memory import EventFixture
 from test_memory import seed_brain_memory
 from test_native_memory import fixture_event_append, fixture_event_read
 
+from tests.chat_fixture import _text_message
 from veil.brain.event_memory import EventMemory
 from veil.brain.experience_memory import ExperienceMemory, load_settings
 from veil.brain.memory_agent import Memory
@@ -1112,7 +1113,6 @@ class BackgroundFlowTests(Fixture):
         self.assertFalse(feature.pending())
 
     def test_regeneration_hides_the_old_draft_and_retires_it_only_on_success(self):
-        from tests.test_free_reply import _text_message
         from veil.chat.delivery import prepare_regeneration
 
         feature = self.make_feature(['2026-11-20T11:00:00+08:00'])

@@ -240,11 +240,11 @@ class ChatRoutes:
             except OSError as exc:
                 return http_response(500, {'error': str(exc)})
 
-    def _get_chat_archive(self, url, query):
+    def _get_chat_archive(self, query):
         chat = self.hub.chat
         if chat is None:
             return http_response(503, {'error': '聊天记录还没准备好。'})
-        elif url.path.endswith('/search'):
+        elif self.request.url.path.endswith('/search'):
             return http_response(*chat_timeline.archive_search(chat, query, self.hub.media.attachment_info))
         else:
             return http_response(*chat_timeline.archive_together(chat))
@@ -263,7 +263,7 @@ class ChatRoutes:
     def _post_message_action(self, body):
         return http_response(*chat_timeline.post_message_action(self.hub, body))
 
-    def _get_attachment(self, url, query):
+    def _get_attachment(self, query):
         media_ids = query.get('id', [])
         if len(query) != 1 or len(media_ids) != 1 or not MEDIA_ID_PATTERN.fullmatch(media_ids[0]):
             return http_response(400, {'error': 'invalid attachment'})
@@ -271,7 +271,7 @@ class ChatRoutes:
         if not saved:
             return http_response(404, {'error': 'attachment not found'})
         media, raw = saved
-        if url.path == '/api/attachment':
+        if self.request.url.path == '/api/attachment':
             return http_response(200, {'attachment': media})
         elif media.get('view') != 'text':
             return http_response(415, {'error': 'attachment is not plain text'})
@@ -460,8 +460,8 @@ class ChatRoutes:
         else:
             return http_response(200, {'commands': self.hub.screen_pop.pending()})
 
-    def _post_screen_pop(self, url, body):
-        if url.path == '/api/screen-pop/claim':
+    def _post_screen_pop(self, body):
+        if self.request.url.path == '/api/screen-pop/claim':
             if set(body) != {'id'} or not isinstance(body.get('id'), str):
                 return http_response(400, {'error': 'invalid screen-pop id'})
             command = self.hub.screen_pop.claim(body['id'])

@@ -1,11 +1,10 @@
 """Single, role-local durable long task state for autonomous activities."""
 from veil.paths import atomic_write_bytes
-from veil.tools.recorded_tools import recorded_tool_name
+from veil.tools.recorded_tools import normalized_target, recorded_tool_name
 from datetime import datetime, timedelta
 from decimal import Decimal
 import hashlib
 import json
-import ntpath
 from pathlib import Path
 from types import SimpleNamespace
 import uuid
@@ -342,11 +341,6 @@ class LongTaskStore:
         return f"Long task updated; status: {task['status']}.", '成功', task['title']
 
     @staticmethod
-    def normalized_target(target):
-        value = ntpath.normcase(ntpath.normpath(str(target).strip()))
-        return value.replace('\\', '/').casefold().rstrip('/')
-
-    @staticmethod
     def checkpoint_target(name, args, fallback):
         """Use stable targets for replay checks because a successful edit can change its display title."""
         if name.startswith('mcp__') and isinstance(args, dict):
@@ -409,11 +403,11 @@ class LongTaskStore:
             if (request_id, call_id) not in verified:
                 yield {'request_id': request_id, 'call_id': call_id, 'time': pending['started_at'],
                        'tool': recorded_tool_name(pending), 'target': pending['target'],
-                       'target_key': pending.get('normalized_target') or self.normalized_target(pending['target'])}
+                       'target_key': pending.get('normalized_target') or normalized_target(pending['target'])}
 
     def legacy_replay_refusal(self, name, target):
         """A historical unknown receipt blocks only its operation, not new work."""
-        normalized = self.normalized_target(target)
+        normalized = normalized_target(target)
         if any(item['tool'] == name and item['target_key'] == normalized
                for item in self.legacy_unknown_actions()):
             return 'A prior operation on this target has an unknown outcome. Verify it without repeating it.'

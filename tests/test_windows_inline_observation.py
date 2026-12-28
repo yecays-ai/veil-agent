@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from tests.chat_fixture import _call, _text_msg, _tool_msg
+from tests.chat_fixture import _call, _text_message, tool_response, write_chat_character
 from tests.windows_interaction_fixture import (
     CONTROL_ID,
     NOTEPAD_PATH,
@@ -163,8 +163,6 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
         from contextlib import ExitStack
         from dataclasses import replace
 
-        from tests.test_free_reply import TOML
-        from veil.core.veil_agent import load_character
         from veil.tools.host_turn import HostWork, execution_task, host_work_scope
         from veil.tools.tools_agent import open_tool_services
         from veil.windows.windows_observer import WindowsToolResult
@@ -173,20 +171,17 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / 'characters/test').mkdir(parents=True)
-            (root / 'persona').mkdir()
-            (root / 'persona/test.md').write_text('Persona', encoding='utf-8')
             (root / 'characters/test/windows-apps.toml').write_text(
                 f'[applications.notepad]\nlabel = "Notepad"\nlaunch_path = "{NOTEPAD_PATH.replace(chr(92), chr(92) * 2)}"\n'
                 f'process_paths = ["{NOTEPAD_PATH.replace(chr(92), chr(92) * 2)}"]\n'
                 'actions = ["activate", "minimize", "restore", "invoke", "select", "toggle", "expand", "collapse", "set_text"]\n',
                 encoding='utf-8',
             )
-            (root / 'characters/test/character.toml').write_text(
-                TOML.replace('max_input_tokens = 6000', 'max_input_tokens = 32768')
-                + '\n[windows_observation]\nenabled = true\n[windows_interaction]\nenabled = true\napps_file = "windows-apps.toml"\n',
-                encoding='utf-8',
+            cfg = write_chat_character(
+                root, input_tokens=32768, persona='Persona',
+                config='[windows_observation]\nenabled = true\n[windows_interaction]\nenabled = true\napps_file = "windows-apps.toml"',
             )
-            cfg = replace(load_character(root, 'test'), tools={'enabled': True, 'max_steps': 5})
+            cfg = replace(cfg, tools={'enabled': True, 'max_steps': 5})
             store, files = Store(root / 'data'), FilesystemTools(root, cfg, Store(root / 'data'))
             backend = FakeInteractionBackend()
             backend.windows[0].update(foreground=False, state='visible')
@@ -216,18 +211,18 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
             def model(messages, **kwargs):
                 seen.append(list(messages))
                 if len(seen) == 1:
-                    return _tool_msg([_call('open_app', {'app_id': 'notepad', 'observe': 'auto'}, 'c1')]), 100, 20, 0, 'stop'
+                    return tool_response([_call('open_app', {'app_id': 'notepad', 'observe': 'auto'}, 'c1')]), 100, 20, 0, 'stop'
                 if len(seen) == 2:
                     tool_text = next(m['content'] for m in messages if m.get('role') == 'tool')
                     data = json.loads(tool_text[tool_text.index('{'):tool_text.rindex('}') + 1])
                     fid = data['observation']['screenshot_frame']['frame_id']
-                    return _tool_msg([_call('poke_control', {
+                    return tool_response([_call('poke_control', {
                         'app_id': 'notepad', 'window_id': data['window_id'], 'action': 'visual_click',
                         'frame_id': fid, 'x': 10, 'y': 10,
                     }, 'c2')]), 120, 20, 0, 'stop'
                 tool_texts = [m['content'] for m in messages if m.get('role') == 'tool']
                 self.assertIn('Playing - Notepad', tool_texts[-1])
-                return _text_msg('Done.'), 130, 10, 0, 'stop'
+                return _text_message('Done.'), 130, 10, 0, 'stop'
 
             chat = Chat(cfg, store, Budget(store), model, tools=directory, files=files, output=lambda _: None)
             self.addCleanup(chat.mcp_services.close)

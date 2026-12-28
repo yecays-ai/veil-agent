@@ -1,4 +1,4 @@
-from tests.chat_fixture import _call, _text_msg, _tool_msg, write_character
+from tests.chat_fixture import _call, _text_message, _tool_message, tool_response, write_character
 from tests.file_tool_fixture import file_tool_options
 from veil.chat import delivery as chat_delivery
 from veil.chat import tool_schemas as chat_tools
@@ -150,7 +150,6 @@ class WebTests(unittest.TestCase):
         self.model.assert_not_called()
 
     def test_blocked_request_keeps_deferred_reply_for_both_delivery_paths(self):
-        from tests.test_free_reply import _text_message, _tool_message
         from veil.chat import reply_cadence
 
         self.cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 32000}}})
@@ -447,8 +446,8 @@ class WebTests(unittest.TestCase):
             interact('older', 'react', emoji='🙂')
             interact('older', 'react', emoji='🙂')
             interact('latest', 'react', emoji='🙂')
-            record_character_chat_review(chat, since='2026-12-01', found=True)
-            record_character_chat_review(chat, since='2026-12-01', found=True)
+            record_character_chat_review(chat, since='2026-12-01')
+            record_character_chat_review(chat, since='2026-12-01')
             self.assertEqual(2, push.call_count)
         events = self.call('/api/events')[1]['events']
         self.assertFalse(any(e['kind'] == 'interaction_notice' for e in events))
@@ -919,7 +918,6 @@ class WebTests(unittest.TestCase):
         self.hub.busy = False  # serve_chat's loop normally owns this flag
 
     def test_host_ready_bootstrap_delivers_html_to_the_mobile_preview(self):
-        from tests.test_free_reply import _text_message, _tool_message
         from tests.test_mobile_lan import KEY, serve
         from veil.autonomy.autonomy import AutonomyController
         from veil.server.mobile_gateway import create_server
@@ -969,7 +967,6 @@ class WebTests(unittest.TestCase):
 
     def test_quote_file_and_regeneration_round_trip(self):
         from veil.chat.attachment_utils import inspect_attachment
-        from tests.test_free_reply import _text_message, _tool_message
 
         # This tests quote/file and regeneration semantics, not a deliberately tight model budget.
         cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 12000},
@@ -1081,7 +1078,6 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.call('/api/send', {**send, 'text': 'different'})[0], 409)
 
     def test_seven_withdrawals_report_success_only_when_they_land(self):
-        from tests.test_free_reply import _text_message, _tool_message
 
         cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 12000}, tools={'enabled': True,'max_steps': 8})
         seen = []
@@ -1117,7 +1113,6 @@ class WebTests(unittest.TestCase):
         self.assertEqual(sum(e.get('recalled') is True for e in replay.events), 7)
 
     def test_tool_can_withdraw_its_own_new_messages_before_the_turn_ends(self):
-        from tests.test_free_reply import _text_message, _tool_message
 
         cfg = replace(self.cfg, tools={'enabled': True,'max_steps': 8})
         cfg.models.save({"builtin_overrides": {"fake": {"max_input_tokens": 12000}}})
@@ -2949,8 +2944,8 @@ class WebTests(unittest.TestCase):
                     tool = 'get_me' if action == 'read' else 'browser_click' if source == 'chrome_bridge' else 'issue_write'
                     name = 'mcp__' + source + '__' + tool
                     args = {'ref': 'e-e1'} if source == 'chrome_bridge' else {'owner': 'fixture', 'repo': 'fixture'}
-                    msg = _tool_msg([_call(name, args)])
-                    self.model.side_effect = [(msg, 80, 20, 0), (_text_msg('Done.'), 80, 20, 0)]
+                    msg = tool_response([_call(name, args)])
+                    self.model.side_effect = [(msg, 80, 20, 0), (_text_message('Done.'), 80, 20, 0)]
                     cards = sum(e['kind'] == 'approval' for e in hub.events)
                     with patch('veil.server.web_agent.APPROVAL_WAIT_SECONDS', 0 if action == 'timeout' else 3):
                         thread = threading.Thread(target=runner.run)

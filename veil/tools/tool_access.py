@@ -102,6 +102,13 @@ SIDE_EFFECT_TOOLS = tools_with('w')
 READ_ONLY_TOOLS = tools_with('r')
 REPLAY_READ_ONLY_TOOLS = READ_ONLY_TOOLS | tools_with('p')
 POLLING_TOOLS = tools_with('o')
+STICKER_MANAGEMENT_ACTIONS = ('rename', 'delete', 'rename_pack', 'delete_pack')
+
+
+def sticker_write_requested(args):
+    return isinstance(args, dict) and (
+        args.get('add') is not None or any(key in args for key in STICKER_MANAGEMENT_ACTIONS)
+    )
 
 
 def valid_call_ids(calls):

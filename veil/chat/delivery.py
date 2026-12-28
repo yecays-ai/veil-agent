@@ -10,6 +10,7 @@ import uuid
 
 from veil.brain.recent_experiences import record_experience
 from veil.chat import interactions as chat_interactions, stickers as sticker_module
+from veil.chat.message_media import compact_media
 from veil.core.agent_types import (
     BudgetExceeded, ChatOutput, EmptyReplyError, RequestFailed, SavedBubble, UserError,
     external_chat_source, identity_fields, identity_text, now, semantic_role, user_name,
@@ -67,23 +68,21 @@ def bubble_effect(args, tools):
     body.pop('done', None)
     if body.get('voice') is False:
         del body['voice']
-    try:
-        card = _pop_card(body) if 'transfer' in body or 'gift' in body else None
-    except VirtualCardError:
-        return args
-    sticker = body.pop('sticker', None)
-    parts = _bubble_parts(body, tools)
-    if len(parts) > 1:
-        body['text'] = parts
-    if card:
+    if 'transfer' in body or 'gift' in body:
+        try:
+            card = _pop_card(body)
+        except VirtualCardError:
+            return args
         body[card['type']] = card
-    if sticker is not None:
-        body['sticker'] = sticker
+    if len(parts := _bubble_parts(body, tools)) > 1:
+        body['text'] = parts
     return body
 
 
 def _bubble_parts(args, tools):
-    if (tools or {}).get('split_bubbles', True) and not args.get('voice') and args.keys() <= {'text', 'done', 'voice'}:
+    # Cards and stickers occupy their own bubble and leave the caption splittable.
+    if (not args.get('voice') and (tools or {}).get('split_bubbles', True)
+            and args.keys() <= {'text', 'done', 'voice', 'transfer', 'gift', 'sticker'}):
         return split_bubbles(args.get('text'))
     return []
 
@@ -177,6 +176,15 @@ class TurnState:
         refs = list(self.memory_refs or [])
         labelled = {k: self.memory_kinds[k] for k in refs if isinstance(self.memory_kinds.get(k), str)}
         return {'memory_refs': refs, **({'memory_ref_kinds': labelled} if labelled else {})}
+
+    def reply_event(self, content, request_id):
+        event = {'role': 'assistant', 'content': content, 'request_id': request_id, 'origin': 'reply',
+                 'message_id': uuid.uuid4().hex, **self.memory_ref_fields()}
+        if self.regeneration_parent_message_id:
+            event['regeneration_parent_message_id'] = self.regeneration_parent_message_id
+        if ids := self.steered_message_ids or self.input_message_ids:
+            event['input_message_ids'] = list(ids)
+        return event
 
     def _matches(self, request_id):
         return not (request_id and self.recall_request_id and request_id != self.recall_request_id)
@@ -355,11 +363,13 @@ def separate_heart(turn, text):
     return public
 
 
+_MISSING_QUOTE = 'That user message is no longer available to quote; nothing was sent.', '被拒绝', 'bubble_up'
+
+
 def _quote_target(chat, ref):
-    if not isinstance(ref, str):
-        return None
-    mid = ref.removeprefix('chat:')
-    return next((r for r in chat_interactions.chat_rows(chat) if r.get('message_id') == mid and r.get('role') == 'user' and not r.get('recalled') and not r.get('delivery_rejected')), None)
+    row = chat_interactions.find_chat_row(chat, ref)
+    if row and row.get('role') == 'user' and not row.get('recalled') and not row.get('delivery_rejected'):
+        return row
 
 
 def latest_reply_group(rows, pending_ids=()):
@@ -426,13 +436,6 @@ def _discard_prepared_message(chat, event):
         chat.attachment_discarder(event['attachments'][0])
 
 
-def _reply_event(chat, content, request_id, *, mid=None, extra=None):
-    parent = chat.turn.regeneration_parent_message_id
-    return {'role': 'assistant', 'content': content, 'request_id': request_id, 'origin': 'reply', 'message_id': mid or uuid.uuid4().hex,
-            **chat.turn.memory_ref_fields(), **({'regeneration_parent_message_id': parent} if parent else {}),
-            **({'input_message_ids': list(ids)} if (ids := chat.turn.steered_message_ids or chat.turn.input_message_ids) else {}), **(extra or {})}
-
-
 def append_reply(chat, event):
     channel = chat.reply_channel()
     if channel:
@@ -482,24 +485,27 @@ def _reply_save_failure(turn, exc):
     return ('只保存了部分回复。' if partial else '回复未能保存。') + '请检查本机存储。'
 
 
-def _save_prepared_message(chat, event, output, *, track=True):
+def _save_prepared_message(chat, event, output, *, track=True, cond=None):
     with saving():
-        projected = False
         try:
-            if track:
-                projected = append_reply(chat, event)
-            else:
-                _append_local_reply(chat, event)
+            save = append_reply if track else _append_local_reply
+            projected = save(chat, event)
         except BaseException as exc:
             if not external_chat_source(event.get('source')):
                 _discard_prepared_message(chat, event)
             if track and not chat.turn.autonomy and isinstance(exc, (OSError, UserError)):
                 raise RequestFailed(_reply_save_failure(chat.turn, exc)) from exc
             raise
-        if 'autonomy_run_id' in event or 'virtual_card' in event:
-            chat.history, chat.rounds = chat.recent()
-        if not projected:
-            output(SavedBubble(chat.cfg.name, event))
+        else:
+            if 'autonomy_run_id' in event or 'virtual_card' in event:
+                chat.history, chat.rounds = chat.recent()
+            if not projected:
+                output(SavedBubble(chat.cfg.name, event))
+        finally:
+            if cond is not None:
+                with cond:
+                    chat._autonomy_delivery_committing = None
+                    cond.notify_all()
 
 
 def note_context_read_failure(chat, label, exc):
@@ -526,38 +532,20 @@ def autonomy_delivery_lock(chat):
     return chat.__dict__.setdefault('_autonomy_delivery_lock', RLock())
 
 
-@contextmanager
-def autonomy_delivery_receipt(chat, cond):
-    try:
-        yield
-    finally:
-        with cond:
-            chat._autonomy_delivery_committing = None
-            cond.notify_all()
-
-
-def pop_held_autonomy_message(chat):
-    pending = getattr(chat, '_held_autonomy_messages', None)
-    return pending.pop(next(iter(pending))) if pending else None
-
-
-def deliver_held_autonomy_message(chat, event, output):
-    try:
-        _save_prepared_message(chat, event, output, track=False)
-    except (OSError, UserError):
-        turn_output(chat)(ChatOutput('一条自主消息未能确认送达，请在聊天记录里核对。', request_id=event['request_id'], is_error=True))
-
-
 def flush_autonomy_messages(chat, cond=None, can_deliver=None):
     with autonomy_delivery_lock(chat):
         while True:
             with cond if cond is not None else nullcontext():
-                if (can_deliver is not None and not can_deliver()) or (item := pop_held_autonomy_message(chat)) is None:
+                pending = getattr(chat, '_held_autonomy_messages', None)
+                if not pending or (can_deliver is not None and not can_deliver()):
                     return
+                event, output = pending.pop(next(iter(pending)))
                 if cond is not None:
                     chat._autonomy_delivery_committing = object()
-            with autonomy_delivery_receipt(chat, cond) if cond is not None else nullcontext():
-                deliver_held_autonomy_message(chat, *item)
+            try:
+                _save_prepared_message(chat, event, output, track=False, cond=cond)
+            except (OSError, UserError):
+                turn_output(chat)(ChatOutput('一条自主消息未能确认送达，请在聊天记录里核对。', request_id=event['request_id'], is_error=True))
 
 
 def _incoming_rows(rows):
@@ -624,7 +612,7 @@ def _save_incoming_chat_rows(chat, rows, request_id, received, history, stamp=No
             'role': 'user', 'content': row['content'], 'request_id': request_id, 'message_id': mid, 'source': row.get('source'),
             **({'time': t} if (t := received.get(mid) or stamp) else {}),
             **({'reply_to': row['reply_to']} if row.get('reply_to') else {}),
-            **({'media': chat._compact_media(row['media'])} if isinstance(row.get('media'), dict) else {}),
+            **({'media': compact_media(row['media'])} if isinstance(row.get('media'), dict) else {}),
         })
         in_history.add(mid)
     if tracked := [m for r in rows if (m := r.get('message_id')) and m in received]:
@@ -717,10 +705,11 @@ def _publish_send_reply(chat, reply, request_id, autonomy, opening_turn):
         if autonomy and reply.strip():
             turn.autonomy_reply_delivered = True
         if not autonomy and not turn.reply_displayed:
-            parts = ([p for p in split_bubbles(reply) if isinstance(p, str) and p.strip()] or [reply]
-                     if (chat.cfg.tools or {}).get('split_bubbles', True) else [reply])
+            parts = split_bubbles(reply) if (chat.cfg.tools or {}).get('split_bubbles', True) else [reply]
             for idx, part in enumerate(parts):
-                event = _reply_event(chat, part, request_id, extra=turn.heart_fields() if idx == len(parts) - 1 else None)
+                event = turn.reply_event(part, request_id)
+                if idx == len(parts) - 1:
+                    event.update(turn.heart_fields())
                 try:
                     append_reply(chat, event)
                 except (OSError, UserError) as exc:
@@ -837,25 +826,23 @@ def virtual_card_context(chat):
     return card_context(chat.history_events, chat.cfg.name, user_name(chat.cfg))
 
 
-def _prepare_attachment(chat, args, capture_payload):
-    if 'file' in args:
+def _prepare_attachment(reader, saver, path, capture_payload):
+    if path is not None:
         try:
-            snap = chat.attachment_reader(args['file'])
+            snap = reader(path)
         except (OSError, ValueError, UserError):
             msg = ('The Lab file was rejected or could not be copied safely; nothing was sent. '
                    'Use an ordinary supported file inside your own Lab, no larger than 5 MB.')
             return None, (msg, '被拒绝', 'bubble_up')
-    elif capture_payload is not None:
+    else:
         try:
             from veil.chat.attachment_utils import inspect_attachment
-            meta = inspect_attachment(capture_payload.filename, capture_payload.data)
-            snap = {**{k: meta[k] for k in ('name', 'mime', 'view', 'size')}, 'data': capture_payload.data}
+            snap = inspect_attachment(capture_payload.filename, capture_payload.data)
+            snap['data'] = capture_payload.data
         except ValueError:
             return None, ('The captured image could not be validated; nothing was sent.', '被拒绝', 'bubble_up')
-    else:
-        return None, None
     try:
-        saved = chat.attachment_saver(snap)
+        saved = saver(snap)
     except (OSError, ValueError, UserError):
         return None, ('The attachment was rejected or could not be saved safely; nothing was sent.', '被拒绝', 'bubble_up')
     if not isinstance(saved, dict):
@@ -864,7 +851,7 @@ def _prepare_attachment(chat, args, capture_payload):
     return saved, None
 
 
-def _validate_bubble(turn, args, allowed):
+def _validate_bubble(captures, args, allowed):
     if unknown := sorted(set(args) - allowed):
         raise ValueError(f'bubble_up requires non-empty text (or supported attachments); unknown field(s): {", ".join(unknown)}.')
     if 'file' in args and 'capture_ref' in args:
@@ -876,7 +863,7 @@ def _validate_bubble(turn, args, allowed):
     if 'capture_ref' in args:
         if not isinstance(ref := args['capture_ref'], str) or not ref.strip() or len(ref) > 80:
             raise ValueError('bubble_up capture_ref must be the token returned by a browsing tool.')
-        if (capture_payload := turn.captures.get(ref.strip())) is None:
+        if (capture_payload := captures.get(ref.strip())) is None:
             raise ValueError('This capture_ref is invalid, expired, or not from the current turn; nothing was sent.')
         if args.get('voice') is True:
             raise ValueError('A captured image cannot be sent as a voice message; nothing was sent.')
@@ -889,87 +876,96 @@ def _validate_bubble(turn, args, allowed):
     return capture_payload
 
 
-def send_message(chat, arguments, request_id, tool_call_id=None):
-    def reject(message):
-        return message, '被拒绝', 'bubble_up'
+def _bubble_messages(args, stickers, captures, allowed, tools):
+    """Validate the whole call before sending the first bubble. Suffixes are durable replay keys."""
+    prefix = None
+    has_text = isinstance(args.get('text'), str) and args['text'].strip()
+    if 'transfer' in args or 'gift' in args:
+        if 'transfer' in args and 'gift' in args:
+            raise ValueError('Send a transfer or a gift, not both in one call. Nothing was sent.')
+        if args.get('voice') is True or 'file' in args or 'sticker' in args:
+            raise ValueError('A virtual card cannot include voice, a file, or a sticker. Nothing was sent.')
+        prefix = {'virtual_card': _pop_card(args)}
+        if not has_text:
+            if args.keys() - {'done'} or type(args.get('done', False)) is not bool:
+                raise ValueError('A virtual card is its own message. Nothing was sent.')
+            return [(prefix, '')], None
+        allowed.discard('reply_to')
+    elif 'sticker' in args and stickers is not None:
+        if args.get('voice') is True:
+            raise ValueError('A sticker cannot be sent as a voice message; nothing was sent.')
+        ref = args.pop('sticker')
+        pack, _, name = ref.partition('/') if isinstance(ref, str) else ('', '', '')
+        if not name or not (found := stickers.find(pack, name)):
+            hint = sticker_module.not_found_hint(stickers, pack, name or None)
+            raise ValueError(
+                f'No sticker "{str(ref)[:80]}"; nothing was sent. {hint} '
+                'Use the stickers tool to list a pack, and copy "pack/name" exactly.'
+            )
+        marker = sticker_module.marker(found['pack'], found['name'])
+        if has_text or 'capture_ref' in args or 'file' in args:
+            prefix = {'text': marker}
+        else:
+            args['text'] = marker
 
+    capture = _validate_bubble(captures, args, allowed)
+    messages = [(prefix, '')] if prefix else []
+    suffix = ':text' if prefix else ''
+    parts = _bubble_parts(args, tools)
+    if len(parts) > 1:
+        messages.extend(({'text': part}, f'{suffix}:{index}') for index, part in enumerate(parts))
+    else:
+        messages.append((args, suffix))
+    return messages, capture
+
+
+def send_message(chat, arguments, request_id, tool_call_id=None):
     try:
         args = arguments.copy() if isinstance(arguments, dict) else json.loads(arguments)
     except (ValueError, TypeError):
         args = None
     if not isinstance(args, dict):
-        return reject('bubble_up requires non-empty text inside a JSON object.')
-    if isinstance(args.get('text'), str):
-        args['text'] = separate_heart(chat.turn, args['text'])
-    allowed = {'text', 'done', 'reply_to'} | ({'voice'} if chat.voice is not None else set()) | (
-        ({'capture_ref'} | ({'file'} if callable(chat.attachment_reader) else set())) if callable(chat.attachment_saver) else set())
-    quote = _quote_target(chat, args['reply_to']) if 'reply_to' in args else None
-    if 'reply_to' in args and quote is None:
-        return reject('That user message is no longer available to quote; nothing was sent.')
-    card = prefix = None
-    if 'transfer' in args or 'gift' in args:
-        if 'transfer' in args and 'gift' in args:
-            return reject('Send a transfer or a gift, not both in one call. Nothing was sent.')
-        if args.get('voice') is True or 'file' in args or 'sticker' in args:
-            return reject('A virtual card cannot include voice, a file, or a sticker. Nothing was sent.')
-        try:
-            card = _pop_card(args)
-        except VirtualCardError as exc:
-            return reject(f'{exc.en} Nothing was sent.')
-        if not isinstance(args.get('text'), str) or not args['text'].strip():
-            if set(args) - {'done'} or type(args.get('done', False)) is not bool:
-                return reject('A virtual card is its own message. Nothing was sent.')
-            return _deliver_message(chat, args, request_id, tool_call_id, None, card=card)
-        allowed.discard('reply_to')
-        prefix = {}
-    elif 'sticker' in args and chat.sticker_library is not None:
-        if args.get('voice') is True:
-            return reject('A sticker cannot be sent as a voice message; nothing was sent.')
-        ref = args.pop('sticker')
-        pack, _, name = ref.partition('/') if isinstance(ref, str) else ('', '', '')
-        if not (found := chat.sticker_library.find(pack, name) if name else None):
-            hint = sticker_module.not_found_hint(chat.sticker_library, pack, name or None)
-            return reject(
-                f'No sticker "{str(ref)[:80]}"; nothing was sent. {hint} '
-                'Use the stickers tool to list a pack, and copy "pack/name" exactly.'
-            )
-        marker = sticker_module.marker(found['pack'], found['name'])
-        if (isinstance(args.get('text'), str) and args['text'].strip()) or 'capture_ref' in args or 'file' in args:
-            prefix = {'text': marker}
-            args.setdefault('text', '')
-        else:
-            args['text'] = marker
+        return 'bubble_up requires non-empty text inside a JSON object.', '被拒绝', 'bubble_up'
+    turn = chat.turn
+    if 'text' in args:
+        args['text'] = separate_heart(turn, args['text'])
+    if 'reply_to' in args:
+        if not (quote := _quote_target(chat, args['reply_to'])):
+            return _MISSING_QUOTE
+        args['reply_to'] = quote['message_id']
+    allowed = {'text', 'done', 'reply_to'}
+    if chat.voice is not None:
+        allowed.add('voice')
+    if callable(chat.attachment_saver):
+        allowed.add('capture_ref')
+        if callable(chat.attachment_reader):
+            allowed.add('file')
     try:
-        capture_payload = _validate_bubble(chat.turn, args, allowed)
+        messages, capture = _bubble_messages(args, chat.sticker_library, turn.captures, allowed, chat.cfg.tools)
+    except VirtualCardError as exc:
+        return f'{exc.en} Nothing was sent.', '被拒绝', 'bubble_up'
     except ValueError as exc:
-        return reject(str(exc))
+        return str(exc), '被拒绝', 'bubble_up'
+
+    multiple = len(messages) > 1
     saved = False
-    if prefix is not None:
-        first = _deliver_message(chat, prefix, request_id, tool_call_id, None, card=card, include_heart=False)
-        if first[1] not in ('成功', '已存在', '已暂缓'):
-            return first
-        saved = first[1] != '已存在'
-        if tool_call_id:
-            tool_call_id = f'{tool_call_id}:text'
-    parts = _bubble_parts(args, chat.cfg.tools)
-    gate = autonomy_delivery_lock(chat) if len(parts) > 1 and chat.turn.autonomy and chat.bg else None
-    with (gate if gate is not None else nullcontext()):
+    with autonomy_delivery_lock(chat) if multiple and turn.autonomy else nullcontext():
         try:
-            if len(parts) <= 1:
-                if prefix is not None and quote and not _quote_target(chat, args['reply_to']):
-                    return reject('That user message is no longer available to quote; nothing was sent.')
-                return _deliver_message(chat, args, request_id, tool_call_id, capture_payload, reply_to=quote['message_id'] if quote else None)
-            for idx, part in enumerate(parts):
-                last = idx == len(parts) - 1
-                piece = {'text': part, **({'done': args['done']} if last and 'done' in args else {})}
-                outcome = _deliver_message(chat, piece, request_id, f'{tool_call_id}:{idx}' if tool_call_id else tool_call_id, None, include_heart=last)
+            for index, (piece, suffix) in enumerate(messages):
+                last = index == len(messages) - 1
+                if multiple and 'reply_to' in piece and not _quote_target(chat, piece['reply_to']):
+                    return _MISSING_QUOTE
+                if last and args.get('done'):
+                    piece['done'] = True
+                call_id = f'{tool_call_id}{suffix}' if tool_call_id and suffix else tool_call_id
+                outcome = _deliver_message(chat, piece, request_id, call_id, capture if last else None, include_heart=last)
                 saved |= outcome[1] in ('成功', '已暂缓')
-                if outcome[1] not in ('成功', '已存在', '已暂缓') or chat.turn.turn_done:
+                if outcome[1] not in ('成功', '已存在', '已暂缓') or turn.turn_done:
                     break
             return outcome
         finally:
-            if saved:
-                _commit_private_note(chat, request_id, chat.turn.autonomy, ())
+            if multiple and saved:
+                _commit_private_note(chat, request_id, turn.autonomy, ())
 
 
 def _delivery_heart(chat):
@@ -984,111 +980,123 @@ def _delivery_heart(chat):
     return fields
 
 
-def _reply_voice(chat, text, attachment):
-    from veil.chat.voice_output import VoiceError
-
-    try:
-        return chat.voice.synthesize(text), None
-    except BudgetExceeded as exc:
-        return None, str(exc)
-    except VoiceError as exc:
-        return None, exc.user_message
-    except Exception:
-        if attachment and callable(chat.attachment_discarder):
-            chat.attachment_discarder(attachment)
-        raise
-
-
-def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, print_receipt=None, reply_to=None, card=None, include_heart=True):
-    text, autonomy = args.get('text', ''), chat.turn.autonomy
-    if not print_receipt and chat.wait_for_composer and not chat.wait_for_composer():
-        return 'This turn was stopped; no message was sent.', '被拒绝', 'bubble_up'
-    bg = chat.bg if autonomy else None
-    input_gate = bg.message_lock if bg and bg.message_lock is not None else nullcontext()
-    with (autonomy_delivery_lock(chat) if autonomy else nullcontext()):
-        with input_gate:
-            if not print_receipt and bg and bg.should_yield and bg.should_yield():
-                chat.turn.autonomy_interrupted = True
-                return 'Autonomous activity yielded before sending this message; nothing was sent.', '被拒绝', 'bubble_up'
-            run_id = bg.run_id if bg else None
-            if autonomy and (not isinstance(run_id, str) or not run_id or not isinstance(tool_call_id, str) or not tool_call_id):
-                return 'The current autonomous wake or tool-call identifier is missing; nothing was sent.', '被拒绝', 'bubble_up'
-            pending, key = getattr(chat, '_held_autonomy_messages', None), (run_id, request_id, tool_call_id)
-            queued = ('Message queued in memory; not saved or delivered yet.', '已暂缓', 'bubble_up')
-            if autonomy and pending and key in pending:
-                return queued
-        if autonomy and any(
-            (r.get('autonomy_run_id'), r.get('request_id'), r.get('autonomy_tool_call_id')) == key
-            for r in chat.store.read_incremental(chat.path)
-        ):
-            chat.history, chat.rounds = chat.recent()
-            return 'This message was already saved and will not be sent again.', '已存在', 'bubble_up'
+def _prepare_message(chat, args, request_id, capture):
+    """Return the outgoing event and any refusal or voice fallback for the tool."""
+    event = chat.turn.reply_event(args.get('text', ''), request_id)
+    if card := args.get('virtual_card'):
         try:
             wallet.check_transfer(chat, card)
         except UserError as exc:
-            return str(exc), '被拒绝', 'bubble_up'
-        voice_requested = args.get('voice') is True
-        if voice_requested and not autonomy and external_chat_source(getattr(chat, 'reply_source', None)):
-            return f'{chat.reply_source.upper()} voice is unavailable. Use text or an image.', '被拒绝', 'bubble_up'
-        attachment, att_err = _prepare_attachment(chat, args, capture_payload)
-        if att_err is not None:
-            return att_err
-        media, voice_failure = _reply_voice(chat, text, attachment) if voice_requested else (None, None)
-        mid = uuid.uuid4().hex
-        content = (
-            card_text(card, mid, user_name(chat.cfg), chat.cfg.name) if card is not None
-            else (f'语音生成失败：{voice_failure}\n{text}' if voice_failure else text)
-        )
-        extra = {k: v for k, v in (
-            ('virtual_card', card), ('media', media), ('attachments', [attachment] if attachment else None), ('reply_to', reply_to),
-            ('capture_source', {'source': capture_payload.source, 'summary': capture_payload.summary} if capture_payload else None),
-        ) if v}
-        if autonomy:
-            from veil.tools.tool_groups import origin_note
-            extra.update(autonomy_run_id=run_id, autonomy_tool_call_id=tool_call_id)
-            if note := origin_note(chat.turn.tool_summaries):
-                extra['autonomy_origin'] = note
-        if print_receipt:
-            extra.update(print_receipt=True, print_proof_id=print_receipt)
-        elif include_heart:
-            extra.update(_delivery_heart(chat))
-        event, output = _reply_event(chat, content, request_id, mid=mid, extra=extra), (bg.on_message if bg else None) or chat.output
-        if not autonomy and not print_receipt and chat.user_stop.is_set():
+            return None, (str(exc), '被拒绝', 'bubble_up')
+        event['virtual_card'] = card
+        event['content'] = card_text(card, event['message_id'], user_name(chat.cfg), chat.cfg.name)
+        return event, None
+
+    if 'reply_to' in args:
+        event['reply_to'] = args['reply_to']
+    if args.get('voice') and not chat.turn.autonomy and external_chat_source(chat.reply_source):
+        return None, (f'{chat.reply_source.upper()} voice is unavailable. Use text or an image.', '被拒绝', 'bubble_up')
+    if 'file' in args or capture is not None:
+        attachment, error = _prepare_attachment(chat.attachment_reader, chat.attachment_saver, args.get('file'), capture)
+        if error:
+            return None, error
+        event['attachments'] = [attachment]
+        if capture is not None:
+            event['capture_source'] = {'source': capture.source, 'summary': capture.summary}
+    if args.get('voice'):
+        from veil.chat.voice_output import VoiceError
+        try:
+            event['media'] = chat.voice.synthesize(event['content'])
+        except (BudgetExceeded, VoiceError) as exc:
+            event['content'] = f'语音生成失败：{exc}\n{event["content"]}'
+            return event, (f'Voice generation failed: {exc} The message was sent as text instead.', '成功', 'bubble_up（语音失败，已发文字）')
+        except BaseException:
             _discard_prepared_message(chat, event)
-            return 'This turn was stopped; no message was sent.', '被拒绝', 'bubble_up'
-        cond = input_gate if isinstance(input_gate, Condition) else None
-        if autonomy:
-            with input_gate:
-                if not print_receipt:
-                    if bg and bg.should_yield and bg.should_yield():
-                        chat.turn.autonomy_interrupted = True
-                        _discard_prepared_message(chat, event)
-                        return 'Autonomous activity yielded before sending this message; nothing was sent.', '被拒绝', 'bubble_up'
-                    pending = getattr(chat, '_held_autonomy_messages', None)
-                    if pending or (bg and callable(bg.composing_active) and bg.composing_active()):
-                        chat._held_autonomy_messages = pending = {} if pending is None else pending
-                        pending[key] = event, output
-                        chat.turn.queued_message_ids.append(mid)
-                        return queued
-                if cond is not None:
-                    chat._autonomy_delivery_committing = object()
-        with (autonomy_delivery_receipt(chat, cond) if cond is not None else nullcontext()):
-            _save_prepared_message(chat, event, output)
+            raise
+    return event, None
+
+
+def _bubble_receipt(turn, event, cfg, *, done, fallback):
     if event.get('delivery_rejected'):
-        if args.get('done') is True:
-            chat.turn.turn_done = chat.turn.message_turn_done = chat.turn.reply_displayed = True
-            chat.turn.reply_message_id = mid
+        if done:
+            turn.turn_done = turn.message_turn_done = turn.reply_displayed = True
+            turn.reply_message_id = event['message_id']
         return 'Message recorded but rejected: the recipient has blocked you.', '被拒绝', 'bubble_up'
-    if voice_failure:
-        return f'Voice generation failed: {voice_failure} The message was sent as text instead.', '成功', 'bubble_up（语音失败，已发文字）'
-    result = (identity_text(
-        f'Sent a virtual {card["type"]} to {{user_name}}. '
-        'It is an in-chat gesture, not real money or property.', chat.cfg)
-              if card is not None else 'Sent as a voice message.' if media else 'Sent.')
-    if args.get('done') is True and (not autonomy or (bg and bg.is_glance)):
-        chat.turn.turn_done = chat.turn.message_turn_done = True
+    if fallback:
+        return fallback
+    if card := event.get('virtual_card'):
+        result = identity_text(f'Sent a virtual {card["type"]} to {{user_name}}. '
+                               'It is an in-chat gesture, not real money or property.', cfg)
+    else:
+        result = 'Sent as a voice message.' if event.get('media') else 'Sent.'
+    if done:
+        turn.turn_done = turn.message_turn_done = True
         result += ' Your turn ends here.'
     return result, '成功', 'bubble_up'
+
+
+_STOPPED = 'This turn was stopped; no message was sent.', '被拒绝', 'bubble_up'
+_YIELDED = 'Autonomous activity yielded before sending this message; nothing was sent.', '被拒绝', 'bubble_up'
+_QUEUED = 'Message queued in memory; not saved or delivered yet.', '已暂缓', 'bubble_up'
+
+
+def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, print_receipt=None, include_heart=True):
+    turn = chat.turn
+    if not print_receipt and chat.wait_for_composer and not chat.wait_for_composer():
+        return _STOPPED
+    bg = chat.bg if turn.autonomy else None
+    input_gate = bg.message_lock if bg and bg.message_lock is not None else nullcontext()
+    with autonomy_delivery_lock(chat) if turn.autonomy else nullcontext():
+        if turn.autonomy:
+            with input_gate:
+                if not print_receipt and bg and bg.should_yield and bg.should_yield():
+                    turn.autonomy_interrupted = True
+                    return _YIELDED
+                if not bg or not all(isinstance(value, str) and value for value in (bg.run_id, tool_call_id)):
+                    return 'The current autonomous wake or tool-call identifier is missing; nothing was sent.', '被拒绝', 'bubble_up'
+                key = bg.run_id, request_id, tool_call_id
+                pending = chat.__dict__.setdefault('_held_autonomy_messages', {})
+                if key in pending:
+                    return _QUEUED
+            if any((r.get('autonomy_run_id'), r.get('request_id'), r.get('autonomy_tool_call_id')) == key
+                   for r in chat.store.read_incremental(chat.path)):
+                chat.history, chat.rounds = chat.recent()
+                return 'This message was already saved and will not be sent again.', '已存在', 'bubble_up'
+
+        event, fallback = _prepare_message(chat, args, request_id, capture_payload)
+        if event is None:
+            return fallback
+        if bg:
+            from veil.tools.tool_groups import origin_note
+            event.update(autonomy_run_id=bg.run_id, autonomy_tool_call_id=tool_call_id)
+            if note := origin_note(turn.tool_summaries):
+                event['autonomy_origin'] = note
+        if print_receipt:
+            event.update(print_receipt=True, print_proof_id=print_receipt)
+        elif include_heart:
+            event.update(_delivery_heart(chat))
+
+        output = (bg.on_message if bg else None) or chat.output
+        cond = input_gate if isinstance(input_gate, Condition) else None
+        if bg:
+            with input_gate:
+                if not print_receipt:
+                    if bg.should_yield and bg.should_yield():
+                        turn.autonomy_interrupted = True
+                        _discard_prepared_message(chat, event)
+                        return _YIELDED
+                    if pending or (bg.composing_active and bg.composing_active()):
+                        pending[key] = event, output
+                        turn.queued_message_ids.append(event['message_id'])
+                        return _QUEUED
+                if cond is not None:
+                    chat._autonomy_delivery_committing = object()
+        elif not print_receipt and chat.user_stop.is_set():
+            _discard_prepared_message(chat, event)
+            return _STOPPED
+        _save_prepared_message(chat, event, output, cond=cond)
+    done = args.get('done') and (event.get('delivery_rejected') or not bg or bg.is_glance)
+    return _bubble_receipt(turn, event, chat.cfg, done=done, fallback=fallback)
 
 
 # ── Processing ledger readers ──

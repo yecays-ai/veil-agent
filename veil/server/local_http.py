@@ -9,7 +9,7 @@ from starlette.responses import Response
 
 from veil.chat.attachment_utils import MAX_PHOTO_BYTES, MAX_VOICE_UPLOAD_BYTES
 from veil.paths import atomic_write_bytes
-from veil.server.http_routes import MEMORY_CHANGE_PATHS, ApiRoutes
+from veil.server.http_routes import ApiRoutes
 from veil.server.http_transport import (
     MAX_BODY,
     MAX_MEDIA_BYTES,
@@ -37,100 +37,93 @@ def clear_endpoint(path, token):
         pass
 
 
-def _raw_routes_get():
-    return {
-        '/api/health': lambda h, u, q, b: h._get_health(),
-        '/api/events': lambda h, u, q, b: h._get_events(q),
-        '/api/mobile/screen-share': lambda h, u, q, b: h._phone_screen_share(),
-        '/api/screen-pop/next': lambda h, u, q, b: h._get_screen_pop_next(q),
-        '/api/chat/search': lambda h, u, q, b: h._get_chat_archive(u, q),
-        '/api/chat/together': lambda h, u, q, b: h._get_chat_archive(u, q),
-        '/api/memory/library': lambda h, u, q, b: h._get_memory(u, q),
-        '/api/memory/read': lambda h, u, q, b: h._get_memory(u, q),
-        '/api/memory/events': lambda h, u, q, b: h._get_memory(u, q),
-        '/api/memory/event': lambda h, u, q, b: h._get_memory(u, q),
-        '/api/attachment': lambda h, u, q, b: h._get_attachment(u, q),
-        '/api/attachment-text': lambda h, u, q, b: h._get_attachment(u, q),
-        '/api/config/overview': lambda h, u, q, b: h._get_config_overview(u, q),
-        '/api/budget/summary': lambda h, u, q, b: h._get_budget_summary(u),
-        '/api/pending-approvals': lambda h, u, q, b: h._get_pending_approvals(),
-        '/api/diagnostics/memory-review': lambda h, u, q, b: h._get_memory_review(),
-        '/api/stickers': lambda h, u, q, b: h._get_stickers(q),
-        '/api/life': lambda h, u, q, b: h._get_life(q),
-        '/api/wallet': lambda h, u, q, b: h._wallet(q=q),
-        '/api/bookkeeping': lambda h, u, q, b: h._bookkeeping(q=q),
-        '/api/windows-apps': lambda h, u, q, b: h._get_windows_apps(q),
-        '/api/peter-page': lambda h, u, q, b: h._get_peter_page(q),
-        '/api/instructions': lambda h, u, q, b: h._get_instructions(q),
-        '/api/diagnostics/overview': lambda h, u, q, b: h._get_diagnostics(q),
-        '/api/diagnostics/issues': lambda h, u, q, b: h._get_diagnostics(q),
-        '/api/diagnostics/trace': lambda h, u, q, b: h._get_diagnostics(q),
-        '/api/diagnostics/report': lambda h, u, q, b: h._get_diagnostics(q),
-        '/api/desktop-icons/snapshots': lambda h, u, q, b: h._desktop_icons(),
-        '/api/mcp': lambda h, u, q, b: h._get_mcp(q),
-        '/api/request-snapshots': lambda h, u, q, b: h._get_request_snapshots(q),
-        '/api/request-snapshot': lambda h, u, q, b: h._get_request_snapshot(q),
-    }
-
-
-def _raw_routes_post():
-    routes = {
-        '/api/screen-pop/claim': (lambda h, u, b: h._post_screen_pop(u, b), 'raw_screen_pop'),
-        '/api/screen-pop/event': (lambda h, u, b: h._post_screen_pop(u, b), 'raw_screen_pop'),
-        '/api/life': (lambda h, u, b: h._post_life(b), 'raw_life'),
-        '/api/wallet': (lambda h, u, b: h._wallet(body=b), 'json'),
-        '/api/bookkeeping': (lambda h, u, b: h._bookkeeping(body=b), 'json_peter'),
-        '/api/stickers/upload': (lambda h, u, b: h._post_sticker_upload(b), 'raw_sticker'),
-        '/api/media': (lambda h, u, b: h._post_upload(b, voice=False), 'raw_media'),
-        '/api/mobile/screen-share': (lambda h, u, b: h._phone_screen_share(b), 'raw_screen_share'),
-        '/api/voice': (lambda h, u, b: h._post_upload(b, voice=True), 'raw_voice'),
-        '/api/chat/together': (lambda h, u, b: h._post_chat_archive(b), 'json'),
-        '/api/chat/translate': (lambda h, u, b: h._post_translate(b), 'json'),
-        '/api/message/action': (lambda h, u, b: h._post_message_action(b), 'json'),
-        '/api/activity': (lambda h, u, b: h._post_switch(u.path, b), 'json'),
-        '/api/glance': (lambda h, u, b: h._post_switch(u.path, b), 'json'),
-        '/api/quiet-hours': (lambda h, u, b: h._post_switch(u.path, b), 'json'),
-        '/api/stickers': (lambda h, u, b: h._post_stickers(b), 'json'),
-        '/api/models': (lambda h, u, b: h._post_models(u, b), 'json'),
-        '/api/models/use': (lambda h, u, b: h._post_models(u, b), 'json'),
-        '/api/models/fetch': (lambda h, u, b: h._post_models(u, b), 'json'),
-        '/api/pending-approvals': (lambda h, u, b: h._post_pending_approvals(b), 'json'),
-        '/api/diagnostics/memory-review': (lambda h, u, b: h._post_memory_review(b), 'json'),
-        '/api/send': (lambda h, u, b: h._post_send(b), 'json'),
-        '/api/voice/retry': (lambda h, u, b: h._post_voice_retry(b), 'json'),
-        '/api/approve': (lambda h, u, b: h._post_approve(b), 'json'),
-        '/api/stop': (lambda h, u, b: h._post_stop(b), 'json'),
-        '/api/desktop-icons/restore': (lambda h, u, b: h._desktop_icons(b), 'json'),
-        '/api/composing': (lambda h, u, b: h._post_composing(b), 'json'),
-        '/api/request-reply': (lambda h, u, b: h._post_request_reply(b), 'json'),
-        '/api/budget/category': (lambda h, u, b: h._post_category_budget(b), 'json'),
-        '/api/mcp': (lambda h, u, b: h._post_mcp(b), 'json'),
-        '/api/experience-memory': (lambda h, u, b: h._post_experience_memory(b), 'json'),
-        '/api/work-checkpoint': (lambda h, u, b: h._post_work_checkpoint(b), 'json'),
-        '/api/voice-style': (lambda h, u, b: h._post_voice_style(b), 'json'),
-        '/api/instructions': (lambda h, u, b: h._post_instructions(b), 'json'),
-        '/api/windows-apps': (lambda h, u, b: h._post_windows_apps(b), 'json'),
-        '/api/peter-page': (lambda h, u, b: h._post_peter_page(b), 'json_peter'),
-        '/api/exit': (lambda h, u, b: h._post_exit(b), 'json'),
-    }
-    for path in MEMORY_CHANGE_PATHS:
-        routes[path] = (lambda h, u, b: h._post_memory_change(u, b), 'raw_memory')
-    return routes
+JSON_BODY = (MAX_BODY, 'bad request')
+LARGE_JSON_BODY = (PETER_PAGE_BODY_LIMIT, 'bad request')
 
 
 class LocalRequestHandler(ApiRoutes, HTTPTransport):
-    GET_ROUTES = _raw_routes_get()
-    POST_ROUTES = _raw_routes_post()
-    BODY_RULES = {
-        'json': (MAX_BODY, 'bad request'),
-        'json_peter': (PETER_PAGE_BODY_LIMIT, 'bad request'),
-        'raw_memory': (64 * 1024, '无效请求。'),
-        'raw_screen_pop': (2048, 'invalid screen-pop request'),
-        'raw_life': (20_000, 'invalid life record'),
-        'raw_sticker': (3_300_000, 'bad request'),
-        'raw_media': (MAX_MEDIA_BYTES * 2, 'invalid image'),
-        'raw_screen_share': (MAX_PHOTO_BYTES * 2, 'invalid image'),
-        'raw_voice': (MAX_VOICE_UPLOAD_BYTES * 2, 'invalid voice'),
+    GET_ROUTES = {
+        '/api/health': ApiRoutes._get_health,
+        '/api/events': ApiRoutes._get_events,
+        '/api/mobile/screen-share': lambda h, q: h._phone_screen_share(),
+        '/api/screen-pop/next': ApiRoutes._get_screen_pop_next,
+        '/api/chat/search': ApiRoutes._get_chat_archive,
+        '/api/chat/together': ApiRoutes._get_chat_archive,
+        **dict.fromkeys(
+            ('/api/memory/library', '/api/memory/read', '/api/memory/events', '/api/memory/event'),
+            lambda h, q: h._get_memory(h.request.url, q),
+        ),
+        '/api/attachment': ApiRoutes._get_attachment,
+        '/api/attachment-text': ApiRoutes._get_attachment,
+        '/api/config/overview': lambda h, q: h._get_config_overview(h.request.url, q),
+        '/api/budget/summary': lambda h, q: h._get_budget_summary(h.request.url),
+        '/api/pending-approvals': lambda h, q: h._get_pending_approvals(),
+        '/api/diagnostics/memory-review': lambda h, q: h._memory_review(),
+        '/api/stickers': ApiRoutes._get_stickers,
+        '/api/life': ApiRoutes._get_life,
+        '/api/wallet': lambda h, q: h._wallet(q=q),
+        '/api/bookkeeping': lambda h, q: h._bookkeeping(q=q),
+        '/api/windows-apps': ApiRoutes._get_windows_apps,
+        '/api/peter-page': ApiRoutes._get_peter_page,
+        '/api/instructions': ApiRoutes._get_instructions,
+        '/api/diagnostics/overview': ApiRoutes._get_diagnostics,
+        '/api/diagnostics/issues': ApiRoutes._get_diagnostics,
+        '/api/diagnostics/trace': ApiRoutes._get_diagnostics,
+        '/api/diagnostics/report': ApiRoutes._get_diagnostics,
+        '/api/desktop-icons/snapshots': lambda h, q: h._desktop_icons(),
+        '/api/mcp': ApiRoutes._get_mcp,
+        '/api/request-snapshots': ApiRoutes._get_request_snapshots,
+        '/api/request-snapshot': ApiRoutes._get_request_snapshot,
+    }
+    POST_ROUTES = {
+        **dict.fromkeys(
+            ('/api/screen-pop/claim', '/api/screen-pop/event'),
+            (ApiRoutes._post_screen_pop, (2048, 'invalid screen-pop request')),
+        ),
+        '/api/life': (ApiRoutes._post_life, (20_000, 'invalid life record')),
+        '/api/wallet': (ApiRoutes._wallet, JSON_BODY),
+        '/api/bookkeeping': (ApiRoutes._bookkeeping, LARGE_JSON_BODY),
+        '/api/stickers/upload': (ApiRoutes._post_sticker_upload, (3_300_000, 'bad request')),
+        '/api/media': (ApiRoutes._post_upload, (MAX_MEDIA_BYTES * 2, 'invalid image')),
+        '/api/mobile/screen-share': (ApiRoutes._phone_screen_share, (MAX_PHOTO_BYTES * 2, 'invalid image')),
+        '/api/voice': (lambda h, b: h._post_upload(b, voice=True), (MAX_VOICE_UPLOAD_BYTES * 2, 'invalid voice')),
+        '/api/chat/together': (ApiRoutes._post_chat_archive, JSON_BODY),
+        '/api/chat/translate': (ApiRoutes._post_translate, JSON_BODY),
+        '/api/message/action': (ApiRoutes._post_message_action, JSON_BODY),
+        **dict.fromkeys(
+            ('/api/activity', '/api/glance', '/api/quiet-hours'),
+            (lambda h, b: h._post_switch(h.request.url.path, b), JSON_BODY),
+        ),
+        '/api/stickers': (ApiRoutes._post_stickers, JSON_BODY),
+        **dict.fromkeys(
+            ('/api/models', '/api/models/use', '/api/models/fetch'),
+            (lambda h, b: h._post_models(h.request.url, b), JSON_BODY),
+        ),
+        '/api/pending-approvals': (ApiRoutes._post_pending_approvals, JSON_BODY),
+        '/api/diagnostics/memory-review': (ApiRoutes._memory_review, JSON_BODY),
+        '/api/send': (ApiRoutes._post_send, JSON_BODY),
+        '/api/voice/retry': (ApiRoutes._post_voice_retry, JSON_BODY),
+        '/api/approve': (ApiRoutes._post_approve, JSON_BODY),
+        '/api/stop': (ApiRoutes._post_stop, JSON_BODY),
+        '/api/desktop-icons/restore': (ApiRoutes._desktop_icons, JSON_BODY),
+        '/api/composing': (ApiRoutes._post_composing, JSON_BODY),
+        '/api/request-reply': (ApiRoutes._post_request_reply, JSON_BODY),
+        '/api/budget/category': (ApiRoutes._post_category_budget, JSON_BODY),
+        '/api/mcp': (ApiRoutes._post_mcp, JSON_BODY),
+        '/api/experience-memory': (ApiRoutes._post_experience_memory, JSON_BODY),
+        '/api/work-checkpoint': (ApiRoutes._post_work_checkpoint, JSON_BODY),
+        '/api/voice-style': (ApiRoutes._post_voice_style, JSON_BODY),
+        '/api/instructions': (ApiRoutes._post_instructions, JSON_BODY),
+        '/api/windows-apps': (ApiRoutes._post_windows_apps, JSON_BODY),
+        '/api/peter-page': (ApiRoutes._post_peter_page, LARGE_JSON_BODY),
+        '/api/exit': (ApiRoutes._post_exit, JSON_BODY),
+        '/api/memory/edit': (ApiRoutes._post_memory_change, (MEMORY_EDIT_BODY_LIMIT, '无效请求。')),
+        **dict.fromkeys(
+            ('/api/memory/delete', '/api/memory/versions', '/api/memory/restore-version',
+             '/api/memory/archive', '/api/memory/unarchive', '/api/memory/lock',
+             '/api/memory/seen', '/api/memory/event/split', '/api/memory/event/move'),
+            (ApiRoutes._post_memory_change, (64 * 1024, '无效请求。')),
+        ),
     }
 
     @classmethod
@@ -141,56 +134,37 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
                 return Response(status_code=501)
             raw_path = request.scope['raw_path'].decode('latin-1')
             handler = cls(server, request)
-            url = request.url
-
-            if method == 'GET':
-                if raw_path.startswith('/game/'):
-                    return await anyio.to_thread.run_sync(handler._get_game, raw_path)
-                if raw_path.startswith('/media/'):
-                    return await anyio.to_thread.run_sync(handler._get_media, url, query_dict(request))
-                if raw_path.startswith('/sticker/'):
-                    return await anyio.to_thread.run_sync(handler._get_sticker_file, url, query_dict(request))
-                if raw_path.startswith('/api/brain/'):
-                    if denied := handler._denial(handler.headers.get('X-Token')):
-                        return denied
-                    return await anyio.to_thread.run_sync(handler._get_brain, url, query_dict(request))
-                action = cls.GET_ROUTES.get(raw_path)
-                if action is None:
-                    return http_response(404, {'error': 'not found'})
-                if denied := handler._denial(handler.headers.get('X-Token')):
-                    return denied
-                query = query_dict(request)
-                if raw_path == '/api/health':
-                    return action(handler, url, query, None)
-                return await anyio.to_thread.run_sync(action, handler, url, query, None)
-
-            # POST
             if raw_path.startswith('/game/'):
-                return await handler._handle_game_score(url)
-            if raw_path.startswith('/api/brain/'):
-                if denied := handler._denial(handler.headers.get('X-Token')):
-                    return denied
-                try:
-                    body = await handler._read_json_body_async(MAX_BODY)
-                except ValueError:
-                    return http_response(400, {'error': 'bad request'})
-                return await anyio.to_thread.run_sync(handler._post_brain, url, body)
-            entry = cls.POST_ROUTES.get(raw_path)
-            if entry is None:
+                if method == 'GET':
+                    return await anyio.to_thread.run_sync(handler._get_game, raw_path)
+                return await handler._handle_game_score(request.url)
+
+            brain = raw_path.startswith('/api/brain/')
+            if method == 'GET':
+                if raw_path.startswith('/media/'):
+                    return await anyio.to_thread.run_sync(handler._get_media, request.url, query_dict(request))
+                if raw_path.startswith('/sticker/'):
+                    return await anyio.to_thread.run_sync(handler._get_sticker_file, request.url, query_dict(request))
+                action = cls._get_brain if brain else cls.GET_ROUTES.get(raw_path)
+            else:
+                action, rule = (cls._post_brain, JSON_BODY) if brain else cls.POST_ROUTES.get(raw_path, (None, None))
+            if action is None:
                 return http_response(404, {'error': 'not found'})
             if denied := handler._denial(handler.headers.get('X-Token')):
                 return denied
-            action, mode = entry
-            limit, error = cls.BODY_RULES[mode]
-            if raw_path == '/api/memory/edit':
-                limit = MEMORY_EDIT_BODY_LIMIT
-            try:
-                if mode == 'raw_sticker' and handler.hub.sticker_library is None:
-                    raise ValueError
-                body = await handler._read_json_body_async(limit)
-            except (ValueError, KeyError, TypeError, UnicodeError):
-                return http_response(400, {'error': error})
-            return await anyio.to_thread.run_sync(action, handler, url, body)
+            if method == 'GET':
+                payload = query_dict(request)
+                if raw_path == '/api/health':
+                    return action(handler, payload)
+            else:
+                limit, error = rule
+                try:
+                    if raw_path == '/api/stickers/upload' and handler.hub.sticker_library is None:
+                        raise ValueError
+                    payload = await handler._read_json_body_async(limit)
+                except (ValueError, KeyError, TypeError):
+                    return http_response(400, {'error': error})
+            return await anyio.to_thread.run_sync(action, handler, payload)
 
         return dispatch
 

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from openai.types.chat import ChatCompletionMessage
+from tests.chat_fixture import _tool_message
 from tests.qq_fixture import PNG, QQFixture, eventually
 from veil.core.veil_agent import Store
 from veil.server.web_agent import Hub
@@ -181,7 +182,6 @@ class QQBridgeTest(QQFixture):
     def test_delayed_reply_keeps_its_qq_destination_after_desktop_turn(self):
         from datetime import datetime, timedelta
 
-        from tests.test_free_reply import _tool_message
 
         pending = self.store.root / 'test/reply-later.json'
         self.script = lambda messages, tools: _tool_message(
@@ -212,7 +212,6 @@ class QQBridgeTest(QQFixture):
 
     def test_autonomous_qq_replies_to_friend_and_owner_then_remembers_its_own_action(self):
         from veil.autonomy.autonomy import AutonomyController
-        from tests.test_free_reply import _tool_message
 
         self.endpoint.emit(2002, 81, 'Robin says hi.')
         eventually(lambda: self.qq.history.browse(owner='1200'))
@@ -383,7 +382,6 @@ class QQBridgeTest(QQFixture):
         self.assertEqual(live, local)
 
     def test_request_now_addresses_the_deferred_qq_conversation(self):
-        from tests.test_free_reply import _tool_message
 
         self.script = lambda *_: _tool_message(('r', 'reply_later', {'minutes': 5, 'note': 'defer'}))
         self.endpoint.emit(1200, 115, 'Think about this?')

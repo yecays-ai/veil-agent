@@ -727,7 +727,7 @@ class WindowsInteractionTools:
         if action == 'set_text' and is_unsafe_text_input(meta):
             return 'Text input on path, command or address fields was refused.', '危险文本输入被程序拒绝。'
         if _BLOCKED_CONTROL.search(' '.join((meta.get('name', ''), meta.get('automation_id', ''), *meta.get('ancestor_labels', ())))):
-            return 'This control is within a delete/install/purchase/administrator action scope that this ticket does not open.', '高风险动作被程序拒绝。'
+            return 'This control can delete, install, purchase or request administrator access. The action is blocked.', '高风险动作被程序拒绝。'
         return None
 
     def _visual_action(self, args, approval, should_stop, summary, *, task_access):

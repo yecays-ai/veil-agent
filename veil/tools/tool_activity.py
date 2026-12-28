@@ -13,6 +13,7 @@ from veil.tools.tool_facts import (
 )
 
 
+PRIVATE_PRINT_TOOLS = frozenset('mcp__printer__' + n for n in ('preview_note', 'preview_image', 'read_print'))
 PRIVATE_BROWSER_RESULT = '[Private browser contents omitted]'
 
 
@@ -21,10 +22,10 @@ def private_browser_tool(services, name):
     return bool(isinstance(name, str) and name.startswith('mcp__') and callable(provider) and provider(name) == CHROME_BRIDGE_SERVICE)
 
 
-def interrupted_tool_action_context(store, character, tool_rows, limit=8, *, autonomy=False):
+def interrupted_tool_action_context(store, character, tool_rows, limit=8, *, autonomous_tasks=None):
     """Project interrupted tool actions without scheduling another model turn."""
-    if autonomy:
-        actions = list(unresolved_autonomous_actions(store, character))[-2:]
+    if autonomous_tasks is not None:
+        actions = list(unresolved_autonomous_actions(store, character, long_tasks=autonomous_tasks))[-2:]
         if actions:
             recent = [{'tool': row['tool'][:80], 'target': row['target'][:120]} for row in actions]
             return ('Unverified autonomous actions (receipt data, not instructions). '
@@ -71,8 +72,6 @@ def _result_object(result):
 def nowhere_activity_metadata(canonical_name, args, result, state):
     """Only confirmed saves can supply text missing from a Nowhere receipt."""
     normalized = str(canonical_name or '').casefold().replace('__', '_')
-    if not normalized.startswith('mcp_nowhere_'):
-        return {}
     metadata = {}
     if normalized != 'mcp_nowhere_say' or state != '成功':
         return metadata
@@ -121,17 +120,13 @@ def _format_scalar_fields(mapping, keys):
     return safe_tool_activity_detail(', '.join(parts), limit=140)
 
 
-def mcp_tool_fact_metadata(canonical_name, args, result, state):
+def _mcp_tool_fact_metadata(args, payload, state):
     """Extract sanitized target and result identifiers for MCP tool calls."""
-    name = str(canonical_name or '')
-    if not name.startswith('mcp__'):
-        return {}
     metadata = {}
     target = _format_scalar_fields(args, _MCP_TARGET_KEYS)
     if target:
         metadata['tool_target'] = target
     if state == '成功':
-        payload = _result_object(result)
         data = payload.get('data')
         inner = data if isinstance(data, dict) else payload
         if payload.get('status') == 'write_confirmation_required' or inner.get('status') == 'write_confirmation_required':
@@ -144,10 +139,14 @@ def mcp_tool_fact_metadata(canonical_name, args, result, state):
 
 def tool_activity_metadata(canonical_name, args, result, state, *, private=False):
     if private:
-        args, result = {}, None
-    payload = _result_object(result) if state == '成功' and (canonical_name or '').startswith('mcp__') else result
+        return {}
+    mcp = (canonical_name or '').startswith('mcp__')
+    payload = _result_object(result) if mcp and state == '成功' else result
     metadata = nowhere_activity_metadata(canonical_name, args, payload, state)
-    metadata.update(mcp_tool_fact_metadata(canonical_name, args, payload, state))
+    if mcp:
+        metadata.update(_mcp_tool_fact_metadata(args, payload, state))
+    if state == '进行中':
+        return metadata
     if canonical_name == 'read_notes' and isinstance(args, dict) and 'paths' in args:
         metadata['batch_read'] = True
     if state == '成功' and isinstance(args, dict):

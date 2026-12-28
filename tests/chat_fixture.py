@@ -1,12 +1,20 @@
 """Offline chat fixtures. Every character lives under the supplied test root."""
+import copy
 import json
+import tempfile
+import unittest
+from dataclasses import replace
+from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 
 from veil.core.character_config import load_character
+from veil.core.model_client import _ModelMessage
+from veil.system.ledger_recovery import Store
 
 
 def write_character(root, *, role='test', input_tokens=6000, output_tokens=50, character='', config='',
-                    persona='Fictional test persona', name=None, model='fake-model'):
+                    persona='Fictional test persona', name=None, model='fake-model', api_key_env='FAKE_KEY'):
     folder = root / 'characters' / role
     folder.mkdir(parents=True, exist_ok=True)
     (root / 'persona').mkdir(exist_ok=True)
@@ -19,7 +27,7 @@ max_output_tokens = {output_tokens}
 [providers.fake]
 model = "{model}"
 base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
+api_key_env = "{api_key_env}"
 max_input_tokens = {input_tokens}
 input_cny_per_million = "2"
 cached_input_cny_per_million = "1"
@@ -29,28 +37,46 @@ output_cny_per_million = "8"
     return load_character(root, role)
 
 
-def _tool_msg(calls, content=None):
-    payload = {
-        'role': 'assistant',
-        'content': content,
-        'tool_calls': [
-            {'id': c.id, 'type': 'function', 'function': {'name': c.function.name, 'arguments': c.function.arguments}}
-            for c in calls
-        ],
-    }
-    return SimpleNamespace(
-        content=content, tool_calls=list(calls), reasoning_content='',
-        model_dump=lambda **kw: payload,
-    )
+write_chat_character = partial(
+    write_character, character='user_name = "Lan"\nhistory_rounds = 20', model='fake', api_key_env='FAKE',
+)
 
 
-def _text_msg(text):
-    return SimpleNamespace(
-        content=text, tool_calls=[], reasoning_content='',
-        model_dump=lambda **kw: {'role': 'assistant', 'content': text},
-    )
+class ChatTestCase(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cfg = write_chat_character(self.root, persona='test persona')
+        self.cfg = replace(cfg, tools={'enabled': True, 'max_steps': 20})
+        self.store = Store(self.root / 'data')
+
+
+def _model_script(*replies, usage=(10, 2, 0)):
+    sent = []
+    remaining = iter(replies)
+
+    def respond(messages, **kwargs):
+        # The real tool loop mutates earlier message lists; keep each model request as it was sent.
+        sent.append((copy.deepcopy(messages), copy.deepcopy(kwargs.get('tools'))))
+        reply = next(remaining)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply, *usage
+
+    return respond, sent
 
 
 def _call(name, args, call_id='c1'):
     return SimpleNamespace(id=call_id, type='function',
                            function=SimpleNamespace(name=name, arguments=json.dumps(args)))
+
+
+def tool_response(calls, content=None):
+    return _ModelMessage(content=content, tool_calls=list(calls), reasoning_content='')
+
+
+def _tool_message(*calls):
+    return tool_response(_call(name, args, cid) for cid, name, args in calls)
+
+
+def _text_message(text):
+    return _ModelMessage(content=text, tool_calls=None, reasoning_content='')

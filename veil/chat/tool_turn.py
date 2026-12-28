@@ -1,71 +1,51 @@
 """Model requests and tool execution for one chat turn."""
+import json
+import sys
+import time
 from contextlib import suppress
 from dataclasses import replace
 from functools import partial
 from itertools import count
-import json
-import sys
-import time
 
 from veil import prompts
-from veil.chat import (
-    delivery as chat_delivery, interactions as chat_interactions,
-    tool_dispatch as chat_dispatch, tool_schemas as chat_tools,
-)
+from veil.chat import delivery as chat_delivery
+from veil.chat import interactions as chat_interactions
+from veil.chat import tool_dispatch as chat_dispatch
+from veil.chat import tool_schemas as chat_tools
 from veil.chat.attachment_utils import register_tool_captures, voice_recording
 from veil.chat.delivery import _filter_delivered_restatement, join_reply_continuation
 from veil.chat.request_context import (
-    OMITTED_RESULT, PRIVATE_PRINT_TOOLS, assistant_retry_turn, copy_reasoning, empty_memory_notice,
-    message_field, raw_tool_call_text_format, reasoning_field_for,
+    OMITTED_RESULT,
+    assistant_retry_turn,
+    copy_reasoning,
+    empty_memory_notice,
+    message_field,
+    raw_tool_call_text_format,
+    reasoning_field_for,
 )
+from veil.chat.tool_receipts import ToolAttempt, TurnJournal
 from veil.core.agent_types import (
-    BudgetExceeded, ChatOutput, EmptyReplyError, ModelStopped, RequestFailed, RequestNotSent, TooLong,
-    UserError, _ToolExecution, identity_text, now,
+    BudgetExceeded,
+    ChatOutput,
+    EmptyReplyError,
+    ModelStopped,
+    RequestFailed,
+    RequestNotSent,
+    TooLong,
+    UserError,
+    identity_text,
+    now,
 )
-from veil.core.facts import (
-    autonomy_tool_refs, decode_tool_arguments, request_byte_size, stable_hash,
-)
+from veil.core.facts import decode_tool_arguments, request_byte_size
 from veil.persona.background import append_context_log
 from veil.system.request_snapshots import TurnSnapshots
-from veil.tools.host_turn import current_execution_task, execution_task
-from veil.tools.job_control import is_live_job_poll
-from veil.tools.tool_access import SIDE_EFFECT_TOOLS, WINDOWS_WRITES, replay_has_side_effect, valid_call_ids
-from veil.tools.tool_activity import (
-    PRIVATE_BROWSER_RESULT, mcp_tool_fact_metadata, private_browser_tool, tool_activity_metadata, visible_tool_timeline,
-)
-from veil.tools.tool_facts import (
-    LOOP_DEDUP_TOOLS, autonomous_receipt_metadata, call_effect, receipt_hashes, record_tool_activity, tool_fact_rows,
-)
+from veil.tools.host_turn import execution_task
+from veil.tools.tool_access import valid_call_ids
 
 LIMIT_MESSAGE = '本轮工具调用已达到步数上限。'
 LENGTH_STOP_MESSAGE = '模型回复达到输出上限，结果不完整。'
 BUDGET_REFUSAL = 'Continuing would exceed the spending limit.'
 BUDGET_STOP = '剩余预算不足，未执行本步工具。'
-INDIVIDUAL_RECEIPT = frozenset({'stickers', 'life_record', 'thought', 'set_my_alarm', 'adjust_my_clock'})
-LOOP_MESSAGE_TOOLS = frozenset({'bubble_up', 'stay_silent', 'reply_later'})
-
-
-def _activity_details(name, execution, display, result_state, private_detail, bg_job):
-    from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
-    if name in ('check_phone', 'dig_back'):
-        return None, None
-    if private_detail is not None:
-        return private_detail, private_detail
-    if name in PRIVATE_PRINT_TOOLS:
-        return 'Private printer tool.', 'Private printer tool.'
-    if bg_job:
-        return execution.summary, execution.summary
-    if name == 'thought' and execution.state == '成功':
-        return 'Private thought updated or read.', 'Private thought updated or read.'
-    desktop = name in WINDOWS_DESKTOP_TOOL_NAMES
-    detail = (execution.activity_detail or 'Windows desktop action completed.') if desktop else execution.result
-    if result_state == '结果过长':
-        detail = display
-    if execution.state != '成功':
-        if desktop and (text := str(execution.result or '').strip()[:400]) and text not in str(detail or ''):
-            detail = text if text.startswith(detail) else f'{detail} {text}'
-        detail = execution.failure_detail or detail
-    return detail, display
 
 
 def _bind_voice_delivery(messages, rows):
@@ -93,8 +73,6 @@ class ToolTurn:
         self.turn = chat.turn
         self.cfg = chat.cfg
         self.request_id = request_id
-        self.checkpoint_goal = checkpoint_goal
-        self.retry_of_request_id = retry_of_request_id
         self.autonomy = self.turn.autonomy
         self.tools_enabled = chat.tool_mode
         background = chat.bg if self.autonomy else None
@@ -103,70 +81,23 @@ class ToolTurn:
         self.output = chat_delivery.turn_output(chat, self.autonomy)
         self.snapshots = TurnSnapshots(chat, context, request_id, kind)
 
-        self.regeneration_parent = None if self.autonomy else self.turn.regeneration_parent_message_id
-        task = chat.long_tasks.read() if self.autonomy else None
-        self.replay_task_id = task['task_id'] if task and task.get('status') == 'active' else None
-        self.turn.execution_task_id = (
-            current_execution_task() or self.replay_task_id or self.retry_of_request_id or self.request_id
-        )
-        self.replay_rows, self.before_switch = [], []
-        self.summaries = self.turn.tool_summaries
-        self.checkpoint_resuming = (
-            not self.autonomy and bool(self.retry_of_request_id)
-            and chat.investigation.resumes(self.retry_of_request_id)
-        )
-        parent = self.regeneration_parent
-        if self.retry_of_request_id and self.turn.input_message_ids:
-            parent = self.turn.input_message_ids[0]
-        resumed = []
-        if self.autonomy and self.retry_of_request_id and self.run_id:
-            rows = chat.store.read_incremental(f'{self.cfg.id}/tools.jsonl')
-            resumed = list(tool_fact_rows(r for r in rows if isinstance(r, dict) and r.get('autonomy_run_id') == self.run_id))
-        self.replay_guard = chat.investigation.tool_replay_guard(
-            autonomy=self.autonomy, checkpoint_resuming=self.checkpoint_resuming, history_events=chat.history_events,
-            regeneration_parent_message_id=parent, retry_of_request_id=self.retry_of_request_id,
-            task_id=self.replay_task_id, current_rows=self.replay_rows, before_switch=self.before_switch,
-            resumed_receipts=resumed,
-        )
+        self.journal = TurnJournal(chat, request_id, checkpoint_goal, retry_of_request_id, self.run_id)
         self.turn.trace_request_id, self.turn.trace_started = request_id, time.monotonic()
         context.bind_tool_loop(
-            degrade_photo=chat._degrade_oldest_history_photo, log_tool=self.log_tool,
+            log_tool=self.journal.log,
             trim_note=chat.trim_note if chat.trim_noted else '',
         )
         self.messages = context.messages
         _bind_voice_delivery(self.messages, context.rows)
-        self.run_cap, self.autonomy_tool_limit, self.max_steps = (
-            chat_tools._tool_step_limits(chat, self.autonomy) if self.tools_enabled else (None, 0, float('inf'))
+        self.autonomy_tool_limit, self.max_steps = (
+            chat_tools._tool_step_limits(chat, self.autonomy) if self.tools_enabled else (0, float('inf'))
         )
         self.offered = self.shown_thoughts = self.pending_steer = None
         self.active_cfg, self.final, self.continuation_prefix = context.cfg, '', ''
-        self.checkpoint_interrupted = self.output_recovered = self.force_text_only_reply = False
-        self.snapshot_step_no, self.autonomy_tool_steps = int(self.tools_enabled), len(resumed)
+        self.output_recovered = self.force_text_only_reply = False
+        self.snapshot_step_no, self.autonomy_tool_steps = int(self.tools_enabled), self.journal.resumed_steps
         self.no_progress_batches = self.no_progress_nudges = self.empty_memory_notices_omitted = 0
-        self.mixed_sent_messages, self.loop_progress_seen, self.turn.next_reservation = [], set(), self.request_id
-
-    def log_tool(self, tool, path, state, call_id=None, detail=None, **metadata):
-        observe = metadata.pop('_observe_runtime', True)
-        metadata['execution_task_id'] = self.turn.execution_task_id
-        if self.turn.steered_message_ids:
-            metadata['chat_message_ids'] = list(self.turn.steered_message_ids)
-            metadata['chat_elapsed'] = round(time.monotonic() - self.turn.trace_started, 1)
-        row = record_tool_activity(
-            self.chat.store, self.cfg.id, self.request_id, tool, path if isinstance(path, str) else tool, state,
-            retry_of_request_id=None if self.autonomy else self.retry_of_request_id,
-            regeneration_parent=self.regeneration_parent, autonomy_run_id=self.run_id, autonomous=self.autonomy,
-            call_id=call_id, detail=detail, stamp=now(), metadata=metadata, result_limit=(self.cfg.tools or {}).get('max_result_bytes', 8192))
-        # A fallback also needs receipts for calls outside the long-task write set.
-        self.replay_rows.append(row)
-        if tool == 'mcp__printer__print_note' and callable(self.chat.publish_timeline):
-            for receipt in visible_tool_timeline([row], ''):
-                self.chat.publish_timeline(receipt)
-        if observe and self.chat.runtime_monitor and state != '进行中':
-            receipt = (
-                f'{"receipt" if self.autonomy else "foreground"}:{self.request_id}:{call_id}'
-                if call_id and not self.replay_task_id and (self.autonomy or row.get('foreground_unknown')) else None
-            )
-            self.chat.runtime_monitor.observe_tool(tool, state, receipt=receipt, **metadata)
+        self.mixed_sent_messages, self.turn.next_reservation = [], self.request_id
 
     def _fit_context(self, offered):
         if (size := self.context.fit_old_tool_results(offered)) is None:
@@ -190,12 +121,6 @@ class ToolTurn:
     def _diagnostic(self, code, **fields):
         self.chat.store.append(f'{self.cfg.id}/memory/_agent/diagnostics.jsonl', {'time': now(), 'code': code, **fields})
 
-    def _record_checkpoint(self, name, args, state, summary, result, side_effect, call_id):
-        self.chat.investigation.record(
-            self.checkpoint_goal, self.request_id, name, args, state, summary,
-            result, self.checkpoint_resuming, side_effect, call_id=call_id,
-        )
-
     def _end_turn_here(self):
         if self.mixed_sent_messages:
             self.turn.reply_displayed = True
@@ -209,7 +134,7 @@ class ToolTurn:
     def _stopped_by_user(self):
         if self.autonomy or not self.chat.user_stop.is_set():
             return False
-        self.interrupt('user_stop')
+        self.journal.interrupt('user_stop')
         self.final = self._end_turn_here()
         return True
 
@@ -256,7 +181,7 @@ class ToolTurn:
             rows = self.context.rows
         _bind_voice_delivery([incoming], rows)
         if not self.tools_enabled:
-            self.context.refit_plain_input(self.messages, self.chat._degrade_oldest_history_photo)
+            self.context.refit_plain_input(self.messages)
             self.turn.projected_heart = self.context.projected_heart
         self.turn.reply_displayed = False
         self.mixed_sent_messages.clear()
@@ -296,13 +221,8 @@ class ToolTurn:
             return True
         return False
 
-    def interrupt(self, reason):
-        if not self.autonomy and not self.checkpoint_interrupted:
-            self.chat.investigation.interrupt(reason, self.request_id, self.checkpoint_resuming)
-            self.checkpoint_interrupted = True
-
     def _report_continuation_failure(self, reason):
-        self.interrupt('output_limit')
+        self.journal.interrupt('output_limit')
         self.turn.record_stop_reason(self.request_id, reason)
         self.output(ChatOutput(reason, request_id=self.request_id, is_error=True))
         return self.continuation_prefix
@@ -356,8 +276,7 @@ class ToolTurn:
                         break
                 if not self.final and not self.turn.reply_displayed and not self.autonomy and self.tools_enabled:
                     self._stop_tools('step_limit', LIMIT_MESSAGE)
-                if not self.autonomy and not self.checkpoint_interrupted:
-                    self.chat.investigation.complete(self.request_id, self.checkpoint_resuming)
+                self.journal.complete()
                 return self.final
         finally:
             if self.turn.next_reservation:
@@ -371,17 +290,12 @@ class ToolTurn:
             self.messages.append({'role': 'system', 'content': update})
         chat_tools._refresh_request_capabilities(self.chat, self.messages, self.offered, include_names=False)
         estimated = self._fit_context(self.offered) if self.tools_enabled else self.context.request_size(self.offered)
-        if self.offered and self.run_cap is not None and self.run_id:
-            room = self.run_cap - self.chat.budget.wake_cost(self.cfg.id, self.run_id)
-            minimum = self.chat.budget.estimate_reserve_amount(
-                replace(self.active_cfg, max_output_tokens=1), messages=self.messages, tools=self.offered,
-            )
-            if minimum > 0 and room < minimum and not self.chat.model_router.wake_tool_route_fits(
-                self.chat, self.messages, self.offered, room,
-            ):
-                self.turn.autonomy_cost_limited, self.offered = True, None
-                chat_tools._refresh_request_capabilities(self.chat, self.messages, None, include_names=False)
-                estimated = self.context.request_size(None)
+        if self.offered and self.context.role == 'autonomy' and not self.chat.model_router.wake_tool_route_fits(
+            self.chat, self.active_cfg, self.messages, self.offered,
+        ):
+            self.turn.autonomy_cost_limited, self.offered = True, None
+            chat_tools._refresh_request_capabilities(self.chat, self.messages, None, include_names=False)
+            estimated = self.context.request_size(None)
         try:
             hold, self.turn.next_reservation = self.turn.next_reservation, None
             response, step_cfg, sent_bytes, latency, model_messages, switched = self.chat.model_router.dispatch_step(
@@ -400,7 +314,7 @@ class ToolTurn:
             return None
         except ModelStopped:
             if not self._yielded('Autonomous activity yielded before the next model request.'):
-                self.interrupt('user_stop')
+                self.journal.interrupt('user_stop')
                 if self.continuation_prefix and not self.chat.user_stop.is_set():
                     self.final = self._report_continuation_failure('回复续接已中断，已保留此前生成的内容。')
                 else:
@@ -413,7 +327,7 @@ class ToolTurn:
                                                            else '回复续接未发送，已保留此前生成的内容。' if isinstance(exc, RequestNotSent) else str(exc))
             return None
         if switched:
-            self.before_switch[:] = tool_fact_rows(self.replay_rows)
+            self.journal.route_changed()
         self._confirm_delivery(model_messages)
         if step_cfg.provider != self.context.provider:
             self.context.set_provider(step_cfg.provider, self.chat.budget.input_token_ratio(step_cfg))
@@ -433,7 +347,7 @@ class ToolTurn:
         if self._yielded('Autonomous activity yielded after the model request to let chat or a control action proceed.'):
             return False
         if not ready:
-            self.interrupt('user_stop')
+            self.journal.interrupt('user_stop')
             self.final = self._end_turn_here()
             return False
         if not self.autonomy:
@@ -516,7 +430,7 @@ class ToolTurn:
                     self.messages.append({'role': 'system', 'content': inst})
                     self._diagnostic('reply_output_continuation', attempt=1, prompt_tokens=prompt, completion_tokens=completion)
                     return True
-                self.interrupt('output_limit')
+                self.journal.interrupt('output_limit')
                 self.output(LENGTH_STOP_MESSAGE if self.autonomy else ChatOutput(LENGTH_STOP_MESSAGE, request_id=self.request_id, is_error=True))
                 self.final = join_reply_continuation(self.continuation_prefix, content) if self.continuation_prefix else content
                 if not self.final.strip() and not self.autonomy:
@@ -561,15 +475,15 @@ class ToolTurn:
             if self.chat.user_stop.is_set():
                 self.final = self._end_turn_here()
                 return False
-        if step == self.max_steps - 1 and self.summaries:
-            self.interrupt('step_limit')
+        if step == self.max_steps - 1 and self.turn.tool_summaries:
+            self.journal.interrupt('step_limit')
             self.output(LIMIT_MESSAGE)
-        elif self.text_only_recovery and step >= self.max_steps and self.summaries and not self.autonomy:
-            self.interrupt('step_limit')
+        elif self.text_only_recovery and step >= self.max_steps and self.turn.tool_summaries and not self.autonomy:
+            self.journal.interrupt('step_limit')
         return False
 
     def _stop_tools(self, reason, message):
-        self.interrupt(reason)
+        self.journal.interrupt(reason)
         self.turn.tool_stop_reason = message
         if self.autonomy:
             self.final = message
@@ -580,18 +494,6 @@ class ToolTurn:
         else:
             raise RequestFailed(message)
         return False
-
-    def _preview_call(self, call, offered_name):
-        name = call.function.name
-        args = {}
-        try:
-            args = decode_tool_arguments(call.function.arguments) or {}
-            preview = getattr(self.chat.tools, 'preview_summary', None)
-            summary = preview(offered_name, args) if preview and offered_name not in (None, 'bubble_up') else call.function.name
-        except (ValueError, TypeError, AttributeError):
-            summary = call.function.name
-        effect = self.chat.mcp_services.needs_checkpoint(name, args) if name.startswith('mcp__') else call_effect(name, args)
-        return args, summary if isinstance(summary, str) else name, effect
 
     def _append_voice_replay(self, replay):
         try:
@@ -628,106 +530,29 @@ class ToolTurn:
         return display, state, unsent_reply
 
     def _run_batch_call(self, step, call, offered_name, refusal, overflow, next_offered, unsent_reply):
-        from veil.tools.tools_agent import display_call
-        sent_before = len(self.turn.sent_messages)
-        call_tag = f'{step}:{call.id}'
-        call_id = f'{self.request_id}:{call_tag}'
-        name = call.function.name
-        args, summary, classified = self._preview_call(call, offered_name)
-        private_browser = private_browser_tool(self.chat.mcp_services, name)
-        phone_lookup = name == 'check_phone'
-        if private_browser or phone_lookup:
-            summary = name
+        chat = self.chat
+        attempt = ToolAttempt(self.journal, chat, step, call, offered_name)
         if refusal and not overflow:
-            chat_dispatch._trace(self.chat, display_call(self.cfg, name, summary, '被拒绝', refusal), 'tool')
-            self.log_tool(name, summary, '被拒绝', call_id=call_id, detail=refusal)
-            if not self.autonomy and not phone_lookup:
-                self._record_checkpoint(name, args if isinstance(args, dict) else {}, '被拒绝', summary, refusal, classified, call_id)
+            attempt.refuse(chat, refusal)
             return False, unsent_reply
-        bg_job = isinstance(args, dict) and (
-            name == 'minime' or (name == 'quest_check' and ('job_id' in args or args.get('action') == 'list'))
-        )
-        private_print = name in PRIVATE_PRINT_TOOLS
-        private_result = private_print or bg_job or phone_lookup or name in ('thought', 'dig_back')
-        record_inv = not (self.autonomy or private_result)
-        side_effect = bool(classified if classified is not None else name in SIDE_EFFECT_TOOLS)
-        replay_se = replay_has_side_effect(name, classified)
-        target = self.chat.long_tasks.checkpoint_target(name, args, name if name in INDIVIDUAL_RECEIPT else summary)
-        hashes = receipt_hashes(name, args, workspace=getattr(self.chat.files, 'workspace', None))
-        if name == 'bubble_up' and isinstance(args, dict):
-            hashes['effect_hash'] = stable_hash(chat_delivery.bubble_effect(args, self.cfg.tools))
-        replay_block = refusal or self.replay_guard(name, args, replay_se, target, hashes=hashes)
-        if isinstance(replay_block, _ToolExecution):
-            execution = replay_block
-        elif replay_block:
-            execution = _ToolExecution(replay_block, '被拒绝', summary)
-        else:
-            self.log_tool(
-                name, summary, '进行中', call_id=call_id, **hashes,
-                side_effect=side_effect, task_id=self.replay_task_id,
-                **autonomous_receipt_metadata(name, target, self.autonomy),
-                **mcp_tool_fact_metadata(offered_name, {} if private_print or private_browser else args, None, ''),
-            )
-            if record_inv:
-                self._record_checkpoint(
-                    name, args, '结果未知', summary,
-                    'Tool execution started; its outcome was not recorded.', replay_se, call_id,
-                )
-            try:
-                execution = chat_dispatch._execute_tool_call(
-                    self.chat, call, self.request_id, call_tag, self.autonomy, self.offered,
-                    messages=self.messages,
-                )
-            except BaseException as exc:
-                state = '结果未知' if side_effect else '出错'
-                if offered_name == 'bubble_up' and (sent := self.turn.sent_message_ids[sent_before:]):
-                    state, note = '部分完成', 'Sent before interruption: ' + ','.join(sent)
-                else:
-                    note = ('Private printer tool.' if private_print else PRIVATE_BROWSER_RESULT if private_browser
-                            else chat_dispatch._internal_note(self.chat, name, exc, args))
-                self.log_tool(name, summary, state, call_id=call_id, detail=note,
-                              **hashes, side_effect=side_effect)
-                if record_inv:
-                    self._record_checkpoint(name, args, state, summary, note, replay_se, call_id)
-                raise
-        unknown_side_effect = execution.outcome_unknown or (
-            self.autonomy and name not in WINDOWS_WRITES | {'hold', 'trace_mem', 'generate_image'}
-        )
-        if side_effect and execution.state == '出错' and unknown_side_effect:
-            execution = replace(execution, state='结果未确认')
-        if private_browser:
-            execution = replace(execution, summary=name)
-        private_detail = (execution.activity_detail or PRIVATE_BROWSER_RESULT) if private_browser else None
-        if record_inv and (not replay_block or refusal):
-            evidence = private_detail if private_browser else execution.result
-            self._record_checkpoint(name, args, execution.state, execution.summary, evidence, replay_se, call_id)
-        result_hash = stable_hash(execution.result)
-        advances = tool_result_advances(
-            self.loop_progress_seen, (name, hashes['arguments_hash']), result_hash,
-            execution, offered_name, args, replay_se, bounded=self.max_steps != float('inf'),
-            github_read=(classified is False and name.startswith('mcp__') and self.chat.mcp_services.managed_provider(name) == 'github'),
-        )
-        state, raw_result = execution.state, execution.result
-        if offered_name == 'bubble_up' and state == '成功' and self.turn.sent_messages:
-            self.mixed_sent_messages.extend(self.turn.sent_messages[sent_before:])
-        if state == '成功' and getattr(execution.result, 'capture_payload', None):
-            execution = replace(execution, result=register_tool_captures(self.chat, execution.result))
+
+        execution = attempt.execute(chat, self.offered, self.messages, refusal)
+        raw = execution.result
+        if execution.state == '成功':
+            if offered_name == 'bubble_up':
+                self.mixed_sent_messages.extend(self.turn.sent_messages[attempt.sent_before:])
+            if getattr(raw, 'capture_payload', None):
+                execution = replace(execution, result=register_tool_captures(chat, raw))
         if overflow:
-            display_detail, result_state = execution.result, execution.state
+            display, state = execution.result, execution.state
         else:
-            display_detail, result_state, unsent_reply = self._deliver_result(
-                call, execution, next_offered, private_browser, unsent_reply)
-        log_detail, display_detail = _activity_details(
-            name, execution, display_detail, result_state, private_detail, bg_job)
-        meta = tool_activity_metadata(name, args, raw_result, state, private=private_result or private_browser)
-        receipt = chat_dispatch.tool_receipt(self.chat, name, execution, result_state, display_detail)
-        self.summaries.append(receipt)
-        self.log_tool(**receipt, call_id=call_id, detail=log_detail, result_hash=result_hash,
-                      side_effect=side_effect, **hashes, **meta)
-        receipt.update(autonomy_tool_refs(meta))
+            display, state, unsent_reply = self._deliver_result(
+                call, execution, next_offered, attempt.private_browser, unsent_reply)
+        receipt, advances = attempt.finish(chat, execution, raw, display, state, bounded=self.max_steps != float('inf'))
         if not overflow:
-            self.context.results[id(self.messages[-1])] = receipt, call_id
-        if state == '成功' and (offered_name in ('stay_silent', 'reply_later') or (offered_name == 'bubble_up' and args.get('done') is True)):
+            self.context.results[id(self.messages[-1])] = receipt, attempt.id
+        if execution.state == '成功' and (offered_name in ('stay_silent', 'reply_later')
+                                         or (offered_name == 'bubble_up' and attempt.args.get('done') is True)):
             chat_delivery.finish_steer(self.chat, self.request_id)
         return advances, unsent_reply
 
@@ -790,7 +615,7 @@ class ToolTurn:
                 overflow = '本轮工具结果仍超过输入长度上限；未执行的工具已停止。'
                 next_offered = None
         batch_new_info = False
-        batch_start = len(self.summaries)
+        batch_start = len(self.turn.tool_summaries)
         unsent_reply = (
             not (self.autonomy or self.context.role == 'glance' or self.mixed_sent_messages)
             and bool((message.content or '').strip()) and 'bubble_up' not in names
@@ -825,31 +650,34 @@ class ToolTurn:
             return False
         return self._finish_tool_batch(step, final_bubbles, batch_start, batch_new_info)
 
+    def _batch_stalled(self, step, advanced):
+        self.no_progress_batches = 0 if advanced else self.no_progress_batches + 1
+        if self.no_progress_batches < 2 or self.turn.turn_done or self.turn.autonomy_interrupted or self.chat.user_stop.is_set():
+            return False
+        if not self.autonomy and self.no_progress_nudges < 2 and step + 1 < self.max_steps:
+            self.messages.append({'role': 'system', 'content': prompts.text('chat.loop.no_progress')})
+            self.no_progress_batches = 0
+            self.no_progress_nudges += 1
+            return False
+        return self.max_steps == float('inf') and (self.autonomy or self.no_progress_nudges >= 2)
+
     def _finish_tool_batch(self, step, final_bubbles, batch_start, batch_new_info):
-        mixed, batch_rows = self.mixed_sent_messages, self.summaries[batch_start:]
-        if (final_bubbles and not self.turn.reply_later_called and not self.turn.silent_chosen and not self.turn.turn_done
-                and mixed and batch_rows and all(r.get('state') == '成功' for r in batch_rows)):
-            self.turn.turn_done = self.turn.message_turn_done = True
-        self.no_progress_batches = 0 if batch_new_info else self.no_progress_batches + 1
-        stop_reason = '工具结果反复没有变化，已暂停；已有进度保留。'
-        if self.no_progress_batches >= 2 and not self.turn.turn_done and not self.turn.autonomy_interrupted and not self.chat.user_stop.is_set():
-            if not self.autonomy and self.no_progress_nudges < 2 and step + 1 < self.max_steps:
-                self.messages.append({'role': 'system', 'content': prompts.text('chat.loop.no_progress')})
-                self.no_progress_batches, self.no_progress_nudges = 0, self.no_progress_nudges + 1
-            elif self.max_steps == float('inf') and (self.autonomy or self.no_progress_nudges >= 2):
-                return self._stop_tools('tool_failure', stop_reason)
+        mixed, batch_rows = self.mixed_sent_messages, self.turn.tool_summaries[batch_start:]
+        deferred = self.turn.reply_later_called or self.turn.silent_chosen
+        if final_bubbles and mixed and not deferred and not self.turn.turn_done:
+            if batch_rows and all(r.get('state') == '成功' for r in batch_rows):
+                self.turn.turn_done = self.turn.message_turn_done = True
+        if self._batch_stalled(step, batch_new_info):
+            return self._stop_tools('tool_failure', '工具结果反复没有变化，已暂停；已有进度保留。')
         if self.turn.autonomy_interrupted or self.turn.autonomy_step_limited:
             self.context.pending_image_messages.clear()
-            return False
-        if self.autonomy and self.context.role == 'glance' and self.turn.turn_done and mixed:
-            self.final = self._end_turn_here()
             return False
         if (not self.autonomy and not self.turn.reply_later_called and step + 1 < self.max_steps
                 and (steered := self._claim_steer()) is not None):
             self._take_steer(steered)
             return True
-        if not self.autonomy and self.turn.turn_done:
-            if not mixed and (self.turn.reply_later_called or self.turn.silent_chosen):
+        if self.turn.turn_done and (not self.autonomy or (self.context.role == 'glance' and mixed)):
+            if not mixed and deferred:
                 self.turn.reply_displayed, self.final = True, ''
                 return False
             self.final = self._end_turn_here()
@@ -857,12 +685,3 @@ class ToolTurn:
         self.messages.extend(self.context.pending_image_messages)
         self.context.pending_image_messages.clear()
         return True
-
-
-def tool_result_advances(seen, key, result_hash, execution, name, args, side_effect, *, bounded, github_read=False):
-    fingerprint = (key, result_hash, execution.state)
-    fresh = fingerprint not in seen
-    seen.add(fingerprint)
-    return (fresh or (execution.state == '成功' and name in LOOP_MESSAGE_TOOLS)
-            or (bounded and name not in LOOP_DEDUP_TOOLS and not github_read) or (execution.state == '成功' and side_effect)
-            or is_live_job_poll(name, args, execution.result))

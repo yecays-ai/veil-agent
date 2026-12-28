@@ -1,5 +1,5 @@
 """Offline model, real owner chat turn, shell, role files and stdio."""
-from tests.chat_fixture import _call, _text_msg, _tool_msg
+from tests.chat_fixture import _call, _text_message, tool_response
 from tests.file_tool_fixture import file_tool_options
 from veil.chat import tool_schemas as chat_tools
 import os
@@ -83,10 +83,10 @@ class LocalMCPTest(unittest.TestCase):
             else:
                 self.assertIn('bags=10', last)
                 self.pid = int(re.search(r'pid=(\d+)', last).group(1))
-                return _text_msg('需要 10 个袋子。'), 80, 20, 0
+                return _text_message('需要 10 个袋子。'), 80, 20, 0
             self.assertIn(name, offered)
             steps.append(name)
-            return _tool_msg([_call(name, args, f'c{stage}')]), 100, 20, 0
+            return tool_response([_call(name, args, f'c{stage}')]), 100, 20, 0
 
         approval = Mock(side_effect=AssertionError('unexpected approval'))
         files = FilesystemTools(self.root, self.cfg, self.store)
@@ -353,7 +353,7 @@ class LocalMCPTest(unittest.TestCase):
 
         def model(messages, **kwargs):
             seen.append({t['function']['name'] for t in kwargs['tools'] or []})
-            return _text_msg('ok'), 40, 10, 0
+            return _text_message('ok'), 40, 10, 0
 
         files = FilesystemTools(self.root, self.cfg, self.store)
         chat = Chat(self.cfg, self.store, Budget(self.store), model, **file_tool_options(files), output=lambda *_: None)

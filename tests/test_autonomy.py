@@ -1,4 +1,4 @@
-from tests.chat_fixture import write_character
+from tests.chat_fixture import _text_message, _tool_message, write_character
 from veil.chat.delivery import BackgroundContext
 from veil.chat import delivery as chat_delivery
 from veil.chat import tool_schemas as chat_tools
@@ -242,7 +242,6 @@ daily_budget_cny = "2"
             self.assertEqual(records.daily_checks()['days']['2026-11-13'][pack['id']]['state'], 'completed')
 
     def test_empty_wake_can_originate_an_idea_then_continue_and_deliver_it(self):
-        from test_free_reply import _text_message, _tool_message
 
         cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 12000}, tools={'enabled': True, 'max_steps': 5, 'max_output_tokens': 50})
         self.chat = Chat(cfg, self.store, self.budget, self.model)
@@ -279,7 +278,6 @@ daily_budget_cny = "2"
                             for row in self.controller.rows[-1]['tools']))
 
     def test_wake_releases_its_feeling_even_when_its_message_is_recalled(self):
-        from test_free_reply import _text_message, _tool_message
 
         cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 12000}, tools={'enabled': True, 'max_steps': 5})
         self.chat = Chat(cfg, self.store, self.budget, self.model)
@@ -314,7 +312,6 @@ daily_budget_cny = "2"
         self.check_queued_delivery(interrupted=True)
 
     def check_queued_delivery(self, *, interrupted):
-        from test_free_reply import _text_message, _tool_message
 
         from veil.core.facts import activity_deliveries, activity_history
 
@@ -366,7 +363,6 @@ daily_budget_cny = "2"
 
     def test_queued_wake_heart_survives_cancel_flush_failure_and_restart(self):
         from veil.brain.recent_experiences import latest_heart_note
-        from test_free_reply import _text_message, _tool_message
 
         cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 12000}, tools={'enabled': True, 'max_steps': 5})
         shown = []
@@ -398,7 +394,6 @@ daily_budget_cny = "2"
 
     def test_queued_inline_release_survives_cancel_with_an_old_note(self):
         from veil.brain.recent_experiences import latest_heart_note
-        from test_free_reply import _text_message, _tool_message
 
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
         self.chat = Chat(cfg, self.store, self.budget, self.model)
@@ -421,7 +416,6 @@ daily_budget_cny = "2"
         self.assertIsNone(latest_heart_note(restarted.store, cfg, chat_interactions.private_note_replies(restarted)))
 
     def test_blank_autonomous_provider_response_does_not_dispatch_again(self):
-        from test_free_reply import _text_message
 
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5, 'max_output_tokens': 50})
         self.chat = Chat(cfg, self.store, self.budget, self.model)
@@ -572,7 +566,6 @@ daily_budget_cny = "2"
         self.assertEqual(model.call_count, 2)
 
     def test_autonomy_can_do_tool_work_and_send_a_message_in_the_same_wake(self):
-        from tests.test_free_reply import _text_message, _tool_message
         from veil.tools.tools_agent import FilesystemTools
 
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 6, 'max_output_tokens': 50},

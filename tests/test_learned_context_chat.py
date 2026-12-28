@@ -1,4 +1,5 @@
 
+from tests.chat_fixture import _text_message, _tool_message, write_chat_character
 from veil.chat import interactions as chat_interactions
 import json
 import re
@@ -7,12 +8,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from veil.core.veil_agent import Budget, Chat, Store, load_character
-from tests.test_free_reply import TOML, _text_message, _tool_message
+from veil.core.veil_agent import Budget, Chat, Store
 from tests.test_learned_context import add_note, replace_note
 
 
-CONFIG = TOML + '''
+CONFIG = '''
 [profile]
 file = "learned-context.json"
 learned = true
@@ -29,12 +29,8 @@ class LearnedContextChatTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        (self.root / 'characters' / 'test').mkdir(parents=True)
-        (self.root / 'persona').mkdir()
-        (self.root / 'persona' / 'test.md').write_text('Fictional persona', encoding='utf-8')
+        self.cfg = write_chat_character(self.root, persona='Fictional persona', config=CONFIG)
         (self.root / 'persona' / 'lan.md').write_text('Lan is a designer.', encoding='utf-8')
-        (self.root / 'characters' / 'test' / 'character.toml').write_text(CONFIG, encoding='utf-8')
-        self.cfg = load_character(self.root, 'test')
         self.store = Store(self.root / 'data')
         (self.root / 'data' / 'test').mkdir(parents=True, exist_ok=True)
         (self.root / 'data' / 'test' / 'about-lan.md').write_text('Lan likes blue.\n', encoding='utf-8')

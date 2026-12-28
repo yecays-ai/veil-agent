@@ -5,7 +5,6 @@ import subprocess
 import sys
 import venv
 
-
 from veil.paths import PROJECT_ROOT as ROOT, atomic_write_bytes
 
 VERSION = '2026.10.19'
@@ -21,13 +20,11 @@ def main():
     marker_value = VERSION + ':' + hashlib.sha256(requirements.read_bytes()).hexdigest()
     environment = dep / 'venv'
     python = environment / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    verify = [str(python), '-c', 'import importlib.metadata, mcp_server_fetch; '
+              f'assert importlib.metadata.version("mcp-server-fetch") == "{VERSION}"']
     if marker.exists() and marker.read_text(encoding='utf-8') == marker_value:
         try:
-            check = subprocess.run(
-                [str(python), '-c',
-                 'import importlib.metadata, mcp_server_fetch; '
-                 'assert importlib.metadata.version("mcp-server-fetch") == "' + VERSION + '"'],
-                capture_output=True, timeout=20)
+            check = subprocess.run(verify, capture_output=True, timeout=20)
             if check.returncode == 0:
                 print('Official fetch MCP server is already installed at the pinned version.')
                 return
@@ -37,10 +34,7 @@ def main():
         venv.EnvBuilder(with_pip=True).create(environment)
     subprocess.run([str(python), '-m', 'pip', 'install', '--no-cache-dir',
                     '-r', str(requirements)], check=True)
-    subprocess.run([str(python), '-c',
-                    'import importlib.metadata, mcp_server_fetch; '
-                    'assert importlib.metadata.version("mcp-server-fetch") == "' + VERSION + '"'],
-                   check=True)
+    subprocess.run(verify, check=True)
     atomic_write_bytes(marker, marker_value.encode('utf-8'), mode=None, sync_parent=False)
     print('Pinned official fetch MCP server installed in its isolated environment.')
 

@@ -1,4 +1,4 @@
-from tests.chat_fixture import _text_msg, write_character
+from tests.chat_fixture import _text_message, write_character
 from tests.file_tool_fixture import file_tool_options
 from veil.chat import tool_dispatch as chat_dispatch, tool_schemas as chat_tools
 import json
@@ -184,7 +184,7 @@ tool_groups = ["web", "github"]
         self.chat.cfg.provider['max_input_tokens'] = 32768
         self.tools.tools.append(tool('dig_deep'))
         chat_tools.expand_capability(self.chat, '{"groups":["web"]}')
-        self.chat.model.return_value = (_text_msg('Done'), 50, 5, 0, 'stop')
+        self.chat.model.return_value = (_text_message('Done'), 50, 5, 0, 'stop')
         self.chat.send('Wake fixture', autonomy=True)
         self.chat.send('Second wake fixture', autonomy=True)
         with patch.object(self.chat.model_router, 'reserve_for_turn', side_effect=RuntimeError('no budget')):

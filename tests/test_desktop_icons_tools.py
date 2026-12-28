@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from tests.chat_fixture import write_character
+from tests.chat_fixture import _model_script, _text_message, _tool_message, write_character
 from veil.windows.desktop_icons import DesktopIcon, DisplayMetrics, FakeDesktopIconsBackend
 from veil.tools.tool_access import READ_ONLY_TOOLS
 from veil.tools.tool_access import tool_policy
@@ -238,7 +238,6 @@ class DesktopIconsToolsTests(unittest.TestCase):
                         self.assertEqual(bool(guard(name, args, True)), blocked)
 
     def test_regeneration_after_partial_restore_does_not_move_icons_again(self):
-        from tests.test_free_reply import _model_script, _text_message, _tool_message
         from veil.chat.delivery import latest_reply_message_id, prepare_regeneration
         from veil.core.veil_agent import Budget, Chat
         from veil.tools.tool_access import ToolBinding, ToolDirectory

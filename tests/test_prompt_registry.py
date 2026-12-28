@@ -1,4 +1,4 @@
-"""Ticket 400: the instruction registry stays the only place prompt text can come from."""
+"""Prompt overrides, registration and model-facing text."""
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,26 +9,7 @@ import veil.prompts.inline as inline
 from veil.prompts.store import PromptStore
 
 
-class ScanCoverageTests(unittest.TestCase):
-    """Ticket 405 review: a module that builds model text must never fall outside the scan."""
-
-    def test_scanner_covers_every_model_request_builder(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            bare = Path(tmp, 'request.py')
-            bare.write_text("def turn(text): return [{'role': 'user', 'content': text}]", encoding='utf-8')
-            self.assertTrue(inline.builds_requests(bare))
-        scanned = set(inline.modules())
-        self.assertIn('veil/prompts/instructions.py', scanned)
-        sources = [*inline.ROOT.glob('*.py'), *(inline.ROOT / 'veil').rglob('*.py')]
-        missing = [p.relative_to(inline.ROOT).as_posix() for p in sources
-                   if p.name != '__init__.py' and p.relative_to(inline.ROOT).as_posix() not in scanned
-                   and (inline._imports_prompts(p) or inline.builds_requests(p))]
-        self.assertEqual(missing, [])
-
-
 class PlaceholderTests(unittest.TestCase):
-    """Ticket 405 review: required placeholders carry real data into the request."""
-
     def test_save_refuses_missing_required_placeholder(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = PromptStore(prompts.DEFAULTS, tmp)
@@ -203,10 +184,17 @@ class MaintenanceTests(unittest.TestCase):
 
 
 class InlineProseTests(unittest.TestCase):
-    def test_synthetic_chinese_prompt_is_flagged(self):
-        source = 'PROMPT = "和他说话的时候，要记得先停一下，不要急着回答，也不要替他决定任何事情，除非他明确问你怎么做。"\n'
-        rows = inline.collect_text(source)
-        self.assertTrue(rows)
+    def test_request_builders_and_prompt_consumers_are_scanned(self):
+        prose = '和他说话的时候，要记得先停一下，不要急着回答，也不要替他决定任何事情，除非他明确问你怎么做。'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ui = root / 'veil/prompts/instructions.py'
+            ui.parent.mkdir(parents=True)
+            ui.write_text(f'from veil import prompts\nPROMPT = "{prose}"', encoding='utf-8')
+            (root / 'request.py').write_text(f'messages = [{{"role": "user", "content": "{prose}"}}]', encoding='utf-8')
+            (root / 'veil/extra.py').write_text(f'import veil.prompts\nTEXT = "{prose}"', encoding='utf-8')
+            rows = inline.collect(root)
+        self.assertCountEqual([r['file'] for r in rows], ['request.py', 'veil/extra.py', 'veil/prompts/instructions.py'])
         self.assertNotIn(rows[0]['hash'], inline.feedback())
 
     def test_no_unreviewed_inline_prose(self):
@@ -225,7 +213,7 @@ class InlineProseTests(unittest.TestCase):
             self.assertTrue(reason.startswith(inline.REASONS), digest + ' has no typed reason: ' + reason)
         present = {row['hash'] for row in inline.collect()}
         stale = [digest for digest in allowed if digest not in present]
-        self.assertEqual(stale, [], 'feedback list has stale entries; run python -m prompts.inline --update')
+        self.assertEqual(stale, [], 'feedback list has stale entries; run python -m veil.prompts.inline --update')
 
 
 class ToolRowTests(unittest.TestCase):

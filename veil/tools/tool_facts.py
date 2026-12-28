@@ -6,13 +6,13 @@ import re
 
 from veil.brain.content_safety import resource_location, safe_tool_activity_detail
 from veil.core.agent_types import UserError, _ToolExecution, timeline_time
-from veil.autonomy.long_tasks import LongTaskStore
-from veil.chat.stickers import sticker_write_requested
 from veil.core.facts import UNCONFIRMED_STATES, autonomy_tool_refs, queued_delivery, stable_hash, tool_arguments_hash
 from veil.paths import path_key
 from veil.tools.host_files import host_file_operation, normalized_edits, resolve_host_path, workspace_relative_path
-from veil.tools.recorded_tools import recorded_tool_name, recorded_target
-from veil.tools.tool_access import POLLING_TOOLS, SIDE_EFFECT_TOOLS, WINDOWS_WRITES, replay_has_side_effect
+from veil.tools.recorded_tools import normalized_target, recorded_tool_name, recorded_target
+from veil.tools.tool_access import (
+    POLLING_TOOLS, SIDE_EFFECT_TOOLS, WINDOWS_WRITES, replay_has_side_effect, sticker_write_requested,
+)
 from veil.tools.windows_file_scope import windows_path
 
 DEFAULT_RESULT_BYTES = 8192
@@ -214,7 +214,7 @@ def side_effect_receipts(rows):
 
 
 def _target_hash(target):
-    return stable_hash(LongTaskStore.normalized_target(target)) if target else None
+    return stable_hash(normalized_target(target)) if target else None
 
 
 def autonomous_receipt_metadata(name, target, autonomy):
@@ -228,20 +228,16 @@ def _pending_receipts(store, character, active_run):
             yield row
 
 
-def _legacy_pending(store, character):
-    for row in LongTaskStore(store, character).legacy_unknown_actions():
-        yield {'request_id': row['request_id'], 'call_id': row['call_id'],
-               'time': row['time'], 'tool': row['tool'], 'path': row['target'], 'side_effect': True}
-
-
 def _verification_view(row):
     return {'request_id': row['request_id'], 'call_id': row['call_id'], 'time': row.get('time'),
             'tool': recorded_tool_name(row),
             'target': safe_tool_activity_detail(row.get('tool_target') or row.get('path') or '', limit=180)}
 
 
-def unresolved_autonomous_actions(store, character, active_run=None, *, recent_limit=None):
-    yield from map(_verification_view, _legacy_pending(store, character))
+def unresolved_autonomous_actions(store, character, active_run=None, *, recent_limit=None, long_tasks=None):
+    if long_tasks is not None:
+        for row in long_tasks.legacy_unknown_actions():
+            yield _verification_view({**row, 'path': row['target']})
     current = map(_verification_view, _pending_receipts(store, character, active_run))
     yield from current if recent_limit is None else deque(current, maxlen=recent_limit)
 
@@ -336,7 +332,7 @@ def receipt_hashes(name, args, *, workspace=None):
                 continue
             raw = body[key]
             if windows_path(raw):
-                body[key] = ('windows', LongTaskStore.normalized_target(raw))
+                body[key] = ('windows', normalized_target(raw))
                 continue
             try:
                 target = resolve_host_path(workspace, raw, follow_leaf=body.get('operation') != 'delete')

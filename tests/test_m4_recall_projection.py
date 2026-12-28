@@ -2,8 +2,8 @@
 import re
 import unittest
 
-from test_free_reply import _text_message, _tool_message
 from test_recall_budget_419 import ChatAssemblyFixture, message_text, native_chat_tools
+from tests.chat_fixture import _text_message, _tool_message
 from veil.brain.event_memory import EventMemory
 from veil.brain.experience_memory import ExperienceMemory, load_settings
 

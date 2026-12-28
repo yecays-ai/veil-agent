@@ -6,44 +6,14 @@ from pathlib import Path
 
 from veil.paths import PROJECT_ROOT as ROOT
 
-PROMPT_MODULES = (
-    'veil/core/veil_agent.py',
-    'veil/core/budget.py',
-    'veil/core/budget_reporting.py',
-    'veil/core/model_client.py',
-    'veil/core/model_request.py',
-    'veil/core/model_routing.py',
-    'veil/tools/pending_approvals.py',
-    'veil/tools/user_notices.py',
-    'veil/chat/request_context.py',
-    'veil/chat/delivery.py',
-    'veil/chat/tool_dispatch.py',
-    'veil/integrations/qq_adapter.py',
-    'veil/chat/history_compaction.py',
-    'veil/chat/interactions.py',
-    'veil/server/chat_timeline.py',
-    'veil/server/web_agent.py',
-    'veil/server/chat_translation.py',
-    'veil/autonomy/autonomy.py',
-    'veil/autonomy/glance.py',
-    'veil/autonomy/long_tasks.py',
-    'veil/persona/background.py',
-    'veil/life/calendar_agreements.py',
-    'veil/brain/experience_memory.py',
-    'veil/brain/experience_batch.py',
-    'veil/brain/learned_context.py',
-    'veil/brain/learned_evidence.py',
-    'veil/life/life_state.py',
+# These contribute model text without importing prompts or constructing requests.
+EXTRA_MODULES = {
     'veil/brain/memory_agent.py',
     'veil/brain/memory_native.py',
-    'veil/brain/recall/recall_budget.py',   # ticket 419: builds one request-shaped message to measure its tokens
-    'veil/brain/recall/recall_judge.py',
     'veil/brain/recall/recall_lifecycle.py',
-    'veil/persona/user_persona.py',
-    'veil/persona/voice_style.py',
-    'veil/windows/windows_observer.py',
+    'veil/core/budget_reporting.py',
     'veil/windows/windows_desktop.py',
-)
+}
 
 MIN_CHARS = 100
 MIN_SPACES = 8
@@ -94,7 +64,7 @@ def _is_prose(text):
     spaces = text.count(' ')
     if len(text) >= MIN_CHARS and spaces >= MIN_SPACES:
         letters = sum(1 for char in text if char.isascii() and char.isalpha())
-        if len(text) and letters / len(text) >= MIN_ASCII_RATIO and text.count('.') >= 2:
+        if letters / len(text) >= MIN_ASCII_RATIO and text.count('.') >= 2:
             return True
     return len(CJK.findall(text)) >= MIN_CJK and bool(SENTENCE.search(text))
 
@@ -116,94 +86,46 @@ def _rows_from_tree(tree, name):
     return rows
 
 
-def _imports_prompts(path):
-    """A root module that imports prompts is building model text by definition."""
-    try:
-        tree = ast.parse(path.read_text(encoding='utf-8'))
-    except (OSError, SyntaxError, UnicodeDecodeError):
-        return False
+def _uses_prompts(module):
+    return module in ('prompts', 'veil.prompts') or module.startswith(('prompts.', 'veil.prompts.'))
+
+
+def _builds_requests(tree):
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            if any(alias.name in ('prompts', 'veil.prompts')
-                   or alias.name.startswith(('prompts.', 'veil.prompts.'))
-                   for alias in node.names):
+            if any(_uses_prompts(alias.name) for alias in node.names):
                 return True
         elif isinstance(node, ast.ImportFrom):
-            module = node.module or ''
-            if module in ('prompts', 'veil.prompts') or module.startswith(('prompts.', 'veil.prompts.')):
+            if _uses_prompts(node.module or '') or (node.module == 'veil' and any(a.name == 'prompts' for a in node.names)):
                 return True
-            if module == 'veil' and any(alias.name == 'prompts' for alias in node.names):
+        elif isinstance(node, ast.Dict):
+            if any(isinstance(k, ast.Constant) and k.value == 'role' for k in node.keys):
                 return True
-    return False
-
-
-def builds_requests(path):
-    """Check request shapes too, since a caller can build messages without importing prompts."""
-    try:
-        tree = ast.parse(path.read_text(encoding='utf-8'))
-    except (OSError, SyntaxError, UnicodeDecodeError):
-        return False
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Dict):
-            for key in node.keys:
-                if isinstance(key, ast.Constant) and key.value == 'role':
-                    return True
         elif isinstance(node, ast.keyword) and node.arg == 'messages':
             return True
         elif isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Name) and target.id in ('messages', 'MESSAGES'):
-                    return True
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
-                and node.func.attr == 'tool_schemas':
+            if any(isinstance(t, ast.Name) and t.id in ('messages', 'MESSAGES') for t in node.targets):
+                return True
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'tool_schemas':
             return True
     return False
 
 
-def iter_source_files():
-    """Yield root and veil/ source files, including the prompt-management UI module.
-
-    veil/prompts/instructions.py used to live at the repository root and was part of the
-    scanner's coverage.  Prompt defaults and package plumbing stay out, but the UI module
-    that imports prompts must remain visible so an inline model-facing sentence there is
-    still caught.
-    """
-    files = list(ROOT.glob('*.py'))
-    veil_dir = ROOT / 'veil'
-    if veil_dir.is_dir():
-        for path in sorted(veil_dir.rglob('*.py')):
-            rel = path.relative_to(ROOT).as_posix()
-            if path.name == '__init__.py':
-                continue
-            if rel.startswith('veil/prompts/') and path.name != 'instructions.py':
-                continue
-            files.append(path)
-    return files
-
-
-def modules():
-    """Scan registered modules, prompt consumers and code that builds model requests directly."""
-    found = set(PROMPT_MODULES)
-    for path in iter_source_files():
-        if _imports_prompts(path) or builds_requests(path):
-            found.add(path.relative_to(ROOT).as_posix())
-    return sorted(found)
-
-
-def collect(paths=None):
-    rows = []
-    for name in (paths or modules()):
-        path = ROOT / name
-        try:
-            tree = ast.parse(path.read_text(encoding='utf-8'))
-        except (OSError, SyntaxError):
+def prompt_sources(root):
+    for path in sorted([*root.glob('*.py'), *(root / 'veil').rglob('*.py')]):
+        name = path.relative_to(root).as_posix()
+        if path.name == '__init__.py' or (name.startswith('veil/prompts/') and path.name != 'instructions.py'):
             continue
-        rows.extend(_rows_from_tree(tree, name))
-    return rows
+        try:
+            tree = ast.parse(path.read_text(encoding='utf-8'), filename=name)
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            continue
+        if name in EXTRA_MODULES or _builds_requests(tree):
+            yield name, tree
 
 
-def collect_text(source, name='inline-test.py'):
-    return _rows_from_tree(ast.parse(source), name)
+def collect(root=ROOT):
+    return [row for name, tree in prompt_sources(root) for row in _rows_from_tree(tree, name)]
 
 
 def feedback():
@@ -222,9 +144,7 @@ def feedback():
 
 
 def update_feedback():
-    lines = ['# Ticket 402/404: runtime feedback, tool-parameter text and user-facing errors still inline.',
-             '# NOT preset prompts: these are short program messages. New prompt prose belongs in',
-             '# veil/prompts/defaults (call prompts.text) or in a tool description (managed by prompts/tools.py).',
+    lines = ['# Reviewed runtime feedback. Put prompt prose in veil/prompts/defaults.',
              '# Format: <sha1-12> <reason:...> <file>:<line> <preview>']
     seen = set()
     for row in sorted(collect(), key=lambda item: (item['file'], item['line'])):

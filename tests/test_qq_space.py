@@ -10,8 +10,8 @@ from unittest.mock import patch
 
 import httpx
 from aiohttp import web
+from tests.chat_fixture import _tool_message
 from tests.qq_fixture import PNG, QQFixture
-from tests.test_free_reply import _tool_message
 from veil.autonomy.autonomy import AutonomyController
 from veil.chat.tool_dispatch import invoke_mcp
 from veil.chat.attachment_utils import MAX_PHOTO_BYTES

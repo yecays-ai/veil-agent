@@ -1,50 +1,20 @@
-import copy
 import json
-import tempfile
 import unittest
 from dataclasses import replace
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests.chat_fixture import ChatTestCase, _model_script, _text_message, _tool_message
 from veil.core.agent_types import SavedBubble
-from veil.core.veil_agent import Budget, Chat, Store, load_character
+from veil.core.veil_agent import ActivityState, Budget, Chat
 from veil.core.agent_types import RequestFailed
 from veil.chat import delivery as chat_delivery, reply_cadence as chat_cadence
 from veil.tools import user_notices
 from veil.server.chat_timeline import restore_chat_timeline
 from veil.server.web_agent import ChatInput, Hub
-from veil.core.veil_agent import ActivityState
-
-TOML = '''name = "Test"
-user_name = "Lan"
-provider = "fake"
-persona = "persona/test.md"
-history_rounds = 20
-max_output_tokens = 50
-[providers.fake]
-model = "fake"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE"
-max_input_tokens = 6000
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-'''
 
 
-class FreeReplyTests(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        (self.root / 'characters/test').mkdir(parents=True)
-        (self.root / 'persona').mkdir()
-        (self.root / 'persona/test.md').write_text('test persona', encoding='utf-8')
-        (self.root / 'characters/test/character.toml').write_text(TOML, encoding='utf-8')
-        self.cfg = replace(load_character(self.root, 'test'), tools={'enabled': True, 'max_steps': 20})
-        self.store = Store(self.root / 'data')
-
+class FreeReplyTests(ChatTestCase):
     def test_accepted_rows_are_durable_immediately_and_not_saved_twice(self):
         model = Mock(return_value=(SimpleNamespace(content='answer', tool_calls=[]), 10, 2, 0))
         hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'),
@@ -494,48 +464,11 @@ class FreeReplyTests(unittest.TestCase):
         path.write_bytes(intact)
         self.assertEqual(user_notices.claim_due_scheduled_work(chat)[0], 'reply_later_due')
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class _Said(str):
     """A steered Lan message as the hub hands it over."""
 
 
-def _model_script(*replies, usage=(10, 2, 0)):
-    sent = []
-    remaining = iter(replies)
-
-    def respond(messages, **kwargs):
-        # The real tool loop mutates earlier message lists; keep each model request as it was sent.
-        sent.append((copy.deepcopy(messages), copy.deepcopy(kwargs.get('tools'))))
-        reply = next(remaining)
-        if isinstance(reply, Exception):
-            raise reply
-        return reply, *usage
-
-    return respond, sent
-
-
-def _tool_message(*calls):
-    rows = [{'id': call_id, 'type': 'function', 'function': {'name': name, 'arguments': json.dumps(args)}}
-            for call_id, name, args in calls]
-    tool_calls = [SimpleNamespace(id=row['id'], function=SimpleNamespace(
-        name=row['function']['name'], arguments=row['function']['arguments'])) for row in rows]
-    return SimpleNamespace(content='', tool_calls=tool_calls,
-                           model_dump=lambda exclude_none=True: {'role': 'assistant', 'tool_calls': rows})
-
-
-def _text_message(text):
-    return SimpleNamespace(content=text, tool_calls=None,
-                           model_dump=lambda exclude_none=True: {'role': 'assistant', 'content': text})
-
-
-class LanWroteMeanwhileTests(unittest.TestCase):
-    """Ticket 150: words Lan sends while a step is generating reach Peter in the same turn."""
-
-    setUp = FreeReplyTests.setUp
-
+class LanWroteMeanwhileTests(ChatTestCase):
     def chat_with(self, replies, waiting):
         prompts = []
 
@@ -580,11 +513,7 @@ class LanWroteMeanwhileTests(unittest.TestCase):
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'replied')
 
 
-class WaitWhileLanTypesTests(unittest.TestCase):
-    """Ticket 150: Peter starts only once Lan is not typing her next line."""
-
-    setUp = FreeReplyTests.setUp
-
+class WaitWhileLanTypesTests(ChatTestCase):
     def hub(self):
         return Hub('Test', ActivityState(self.store.root / 'test/state.json'),
                    media_root=self.store.root / 'test/media')
@@ -813,3 +742,7 @@ class WaitWhileLanTypesTests(unittest.TestCase):
                 hub.input_coordinator.set_composing(False, 'phone')
             batch = waiting.result(timeout=2)
         self.assertEqual(len(batch.user_events), 2)
+
+
+if __name__ == '__main__':
+    unittest.main()

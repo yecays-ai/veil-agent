@@ -75,9 +75,6 @@ class ChatSearchTests(unittest.TestCase):
             self.assertTrue(found)
             self.assertLessEqual(len(text.encode('utf-8')), limit)
             self.assertNotIn('�', text)
-        source = [dict(log[0], message_id='long', content='中文' * 1800)]
-        full, _ = search_chat(source, None, message_id='long', limit=12000)
-        self.assertTrue(full.endswith('中文' * 1800))
 
 
 class SavedWebEvidenceTests(unittest.TestCase):

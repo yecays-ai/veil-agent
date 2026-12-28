@@ -37,14 +37,14 @@ class Character:
     screen_pop: dict = None
     glance: dict = None
     background: str = None
-    voice_style: str = None  # ticket 355: local file next to the persona
+    voice_style: str = None
     # None reuses the chat model.
     background_provider: dict = None
     models: object = None
     context: dict = None
     persona_path: str = None
     user_persona: dict = None
-    # P2-B: the config/secret root of this instance; None means the repository root (normal launch).
+    # An isolated instance reads configuration and secrets from its own root.
     root: str = None
     user_name: str = '用户'
     model_revision: int = None
@@ -290,7 +290,7 @@ def load_character(root, character_id):
             raise UserError('读不到人设：请按 README 在 persona 文件夹放好本机人设后重开。') from exc
         if not persona:
             raise UserError('人设文件为空，请填写后重开。')
-        persona_versions.snapshot(persona_path)  # ticket 214: never raises
+        persona_versions.snapshot(persona_path)
         (models, provider_name, provider, background_provider,
          chat_output_limit, tools_output_limit) = _startup_models(root, character_id, cfg)
         (tools, windows_observation, windows_interaction,
