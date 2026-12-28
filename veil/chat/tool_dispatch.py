@@ -269,6 +269,9 @@ def _dispatch_builtin(chat, name, arguments, request_id, tool_call_id, autonomy,
                 and (autonomy or not chat.host_turn.owner_job_controls())):
             return 'Only an explicit owner request can change sleep care.', '被拒绝', '睡眠约定'
         return chat.life_records.invoke(args)
+    if name == 'decorate_chat':
+        from veil.chat.chat_appearance import invoke
+        return invoke(chat, jargs())
     if name == 'check_phone':
         from veil.phone_activity import query_history
         return query_history(chat.store.root / chat.cfg.id, jargs())

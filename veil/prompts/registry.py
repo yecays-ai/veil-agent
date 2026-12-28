@@ -93,7 +93,7 @@ ENTRIES = (
           '工具定义里；每轮都带', max_bytes=3000,
           note='这是「一句一条」等说话习惯的来源。'),
     _text('chat.bubble_translation', 'runtime', '聊天气泡翻译',
-          '开启自动翻译后，只用于硅基流动的独立翻译请求', editable=False, max_bytes=600,
+          '开启自动翻译后，只用于所选翻译模型的独立请求', editable=False, max_bytes=600,
           note='只翻译当前气泡，不参与聊天生成或记忆。'),
     _text('chat.stay_silent', 'tools', '沉默工具的说明',
           '工具定义里；每轮都带', max_bytes=1500),

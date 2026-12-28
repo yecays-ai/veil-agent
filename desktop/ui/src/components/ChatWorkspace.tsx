@@ -27,6 +27,8 @@ interface ChatWorkspaceProps {
   onBackMobile?: () => void;
   isEditingMobileDraft?: () => boolean;
   timeline: ReturnType<typeof useLiveTimeline>;
+  characterStyle: boolean;
+  onCharacterStyle: (enabled: boolean) => void;
   stickerCatalog: StickerCatalog;
   signals: { current: TimelineSignals };
   pendingApprovals: ReturnType<typeof usePendingApprovals>;
@@ -275,6 +277,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
         onLocateArchive={locateMessage}
         together={together}
         showTranslation={translation}
+        translationRevision={snapshot?.models?.revision}
         autonomousMode={!!snapshot?.activity_enabled}
         onToggleAutonomous={() => void api("/api/activity", { enabled: !snapshot?.activity_enabled }).catch(fail)}
         allowanceBalance={balance}
@@ -373,6 +376,9 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
         onChangeChatWallpaper={props.onChangeChatWallpaper}
         showTranslation={translation}
         onToggleTranslation={toggleTranslation}
+        characterStyle={props.characterStyle}
+        temporaryCss={snapshot?.chat_appearance}
+        onCharacterStyle={props.onCharacterStyle}
         phonePush={props.phonePush}
         onPhonePush={props.onPhonePush}
       />

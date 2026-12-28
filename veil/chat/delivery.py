@@ -142,6 +142,7 @@ class TurnState:
     actual_model: Any = None
     next_reservation: str | None = None
     transient_image_rejected: bool = False
+    omit_chat_decoration: bool = False
     tool_summaries: list = field(default_factory=list)
     queued_message_ids: list = field(default_factory=list)
     tool_stop_reason: str = ''

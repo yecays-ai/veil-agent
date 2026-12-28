@@ -29,6 +29,7 @@ from veil.core.facts import (
 )
 from veil.life.life_state import MAX_FINISHED, _time, local_time_label, state_brief, time_separator
 from veil.persona.background import background_context, context_chars
+from veil.persona.persona_versions import read_response_directive
 from veil.tools.tool_activity import PRIVATE_PRINT_TOOLS, interrupted_tool_action_context, recent_tool_facts_context
 
 PRINT_PROOF_OMITTED = 'The printer proof image was not delivered. Request a new preview before printing.'
@@ -385,6 +386,25 @@ class TurnContext:
                 target.append(msg)
                 self.labels[id(msg)] = label
 
+    def sync_response_directive(self, chat, incoming=None):
+        if self.role not in ('peter', 'autonomy'):
+            return
+        if incoming is not None:
+            self.directive_input = incoming
+        # Anchor to the actual input, never between an assistant tool call and its results.
+        messages = self.messages or self.runtime_required
+        label = 'identity.response_directive'
+        previous = next((m for m in messages if self.labels.get(id(m)) == label), None)
+        directive = read_response_directive(chat)
+        if previous:
+            messages.remove(previous)
+            self.labels.pop(id(previous))
+        if directive:
+            block = {'role': 'system', 'content': 'Response Directive (style and initiative; existing permissions still apply):\n' + directive}
+            index = next((i for i, m in enumerate(messages) if m is self.directive_input), len(messages))
+            messages.insert(index, block)
+            self.labels[id(block)] = label
+
     @property
     def mids(self):
         return tuple(r['message_id'] for r in self.rows if r.get('message_id'))
@@ -422,7 +442,15 @@ class TurnContext:
         if self.time_ledger['content'] != self.time_ledger_base and over_limit():
             self.time_ledger['content'] = self.time_ledger_base
 
+    def fit_decoration(self, offered):
+        # Expanding the self group can add this optional tool partway through a turn.
+        decoration = next((s for s in offered or () if s['function']['name'] == 'decorate_chat'), None)
+        if decoration and (self.request_size(offered) if self.messages else self.bound(required=True)) > self.limit:
+            offered.remove(decoration)
+            self.turn.omit_chat_decoration = True
+
     def fit(self, history, model_events, history_events, *, search_evidence, wider_route, trim_noted):
+        self.fit_decoration(self.tool_schema)
         self._fit_private_context(self.runtime_required, lambda: self.bound(required=True) > self.limit)
         while self.relationship.get('items') and self.bound(required=True) > self.limit:
             self.relationship['dropped'].append({'id': self.relationship['items'].pop().get('id'), 'reason': 'budget'})
@@ -826,6 +854,7 @@ def prepare_request(chat, request, text, *, dropped, stamp, persist_user, system
         ucontent = [*content_parts(ucontent or ''), *images]
     prev_time = events[-1].get('time') if events else None
     request.user = {'role': 'system' if system_event else 'user', 'content': with_timeline(ucontent, prev_time, event_time or stamp)}
+    request.sync_response_directive(chat, request.user)
     if system_event:
         notice, wake = request.user, {'role': 'user', 'content': f'[VEIL runtime wake at {local_time_label(event_time or stamp)}; not a user message.]'}
         chat.model_router.turn.system_notice_boundary = (notice, wake)

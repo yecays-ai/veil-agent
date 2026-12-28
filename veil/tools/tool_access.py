@@ -86,7 +86,7 @@ TOOL_ACCESS = {
                      'mcp__printer__preview_image', 'mcp__printer__preview_note', 'mcp__printer__read_print'), 'r'),
     'file_hash': 'rd',
     **dict.fromkeys(('mcp__galatea_garden__list_notifications', 'mcp__qq__browse'), 'o'),
-    'dig_back': 'p', 'check_phone': 'p',
+    'dig_back': 'p', 'check_phone': 'p', 'decorate_chat': 'p',
     **dict.fromkeys(('skim_page', 'dig_deep', 'rabbit_hole'), 'fp'),
     **dict.fromkeys(('my_log', 'scout_icons', 'expand_capability',
                      'quest_check', 'mcp_status', 'memory_timeline',

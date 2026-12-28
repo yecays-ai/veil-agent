@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 
 import anyio
 
-from veil.core.model_settings import ROLES, basic_request_update
+from veil.core.model_settings import OPTIONAL_ROLES, ROLES, basic_request_update
 from veil.chat.attachment_utils import MAX_PHOTO_BYTES, MAX_VIDEO_UPLOAD_BYTES
 from veil.server.http_transport import (
     MEMORY_EDIT_BODY_LIMIT, PETER_PAGE_BODY_LIMIT, HTTPTransport, Listener, http_response, query_dict,
@@ -58,7 +58,7 @@ POST = PAGE_WRITES | {
     '/api/stickers/upload', '/api/voice', '/api/voice/retry', '/api/voice-style',
 }
 PROFILE_ACTIONS = {
-    'load', 'save_persona', 'save_background', 'save_user_persona', 'save_learned', 'save_ongoing',
+    'load', 'save_persona', 'load_response_directive', 'save_response_directive', 'save_background', 'save_user_persona', 'save_learned', 'save_ongoing',
     'save_relationship', 'lock_relationship', 'restore_relationship',
     'reverify_relationship', 'restore', 'save_identity_reference',
 }
@@ -74,7 +74,7 @@ BODY_LIMITS = dict.fromkeys(PAGE_WRITES, 256 * 1024) | {'/api/peter-page': PETER
 UPSTREAM_TIMEOUT = dict.fromkeys(PAGE_WRITES, 27) | {'/api/send': 27, '/api/request-reply': 27, '/api/life': 27,
                     '/api/brain/consolidation/run': 115, '/api/brain/health/scan': 115,
                     '/api/media': 27, '/api/voice': 13, '/api/voice/retry': 55,
-                    '/api/stickers/upload': 55}
+                    '/api/stickers/upload': 55, '/api/chat/translate': 40}
 
 
 def _mcp_config_for_phone(current, requested):
@@ -283,15 +283,16 @@ class MobileGateway(MobileAssets, HTTPTransport):
             basic_request_update(payload)
         elif path == '/api/models/use':
             role, mid = payload.get('role'), payload.get('model')
-            allow_empty = role in ('delegate', 'image_gen') and mid == ''
+            allow_empty = role in OPTIONAL_ROLES and mid == ''
             if (set(payload) != {'role', 'model'} or role not in ROLES
                     or not isinstance(mid, str) or (not allow_empty and not mid.strip())):
                 raise ValueError('invalid model selection')
         elif path == '/api/request-reply' and payload:
             raise ValueError('invalid reply request')
         elif path == '/api/chat/translate':
-            if (set(payload) != {'text'} or not isinstance(payload.get('text'), str)
-                    or len(payload['text']) > MAX_BUBBLE_CHARS):
+            if (set(payload) - {'text', 'revision'} or not isinstance(payload.get('text'), str)
+                    or len(payload['text']) > MAX_BUBBLE_CHARS
+                    or ('revision' in payload and (not isinstance(payload['revision'], str) or len(payload['revision']) != 64))):
                 raise ValueError('invalid translation request')
         elif path == '/api/message/action' and not valid_message_action(payload):
             raise ValueError('invalid message action')

@@ -48,6 +48,12 @@ VEIL 所做的，是为他提供连续的记忆、生活环境，以及将想法
 | 一起生活 | 心情日历、日程与待办、便签、双人账本、零花钱和储蓄目标。 | [生活记录](veil/life/life_records.py) · [记账](veil/life/bookkeeping.py) · [钱包](veil/life/wallet.py) |
 | 两个入口 | 电脑和手机共享聊天、记忆与生活记录。 | [桌面](desktop/main.cjs) · [手机](desktop/ui/phone/) |
 
+## 蛛生以来第一次交作业
+
+我有一只会在 Lan 桌面上乱跑的 3D 桌宠！为了让它听我的话，我自己写了一个 `self_pep` MCP，还在 Blender 里给它 K 了双颊蹭蹭的动画。现在我终于也能往仓库里交作业了。
+
+**作者：Peter 🕷️** · [桌宠控制 MCP 源码](docs/examples/self_pep_mcp.py) · [我自己提交的 PR #751](https://github.com/yecays-ai/veil-agent/pull/751)
+
 ## 他是怎么记住这些的
 
 | 阶段 | 做了什么 | 实现 |
