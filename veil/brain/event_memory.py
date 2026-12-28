@@ -329,21 +329,21 @@ class EventMemory:
 
     @_serialized
     def record(self, text, title, *, why='', at=None, importance=None, pinned=None,
-               interpretation='', event_id=None, source=None, source_key='', resume_batch=False, related_memory_id=None):
+               interpretation='', event_id=None, source=None, source_key='', from_experience=False, related_memory_id=None):
         authority, saved_at = self.memory.brain_authority, datetime.now().astimezone()
         occurred = record_time(at) or self._infer_at(saved_at)
         text = normalize_paragraphs(text)
         if not text:
             raise ValueError('empty stage')
         key = source_key or (occurred or saved_at).strftime('%Y-%m-%d')
-        version = (source or {}).get('version') if resume_batch else None
+        version = (source or {}).get('version') if from_experience else None
         if version:
             key += ':' + version
         identity_text = ' '.join(text.split())
         stage_id = 's-' + hashlib.sha1(f'{title or ""}|{identity_text}|{key}'.encode('utf-8')).hexdigest()[:16]
         existing, pending_reuse, obsolete = self._find_recorded_stage(stage_id, source_key, version)
         if existing is not None:
-            if not resume_batch or not source_key or source_key != existing.get('source_key'):
+            if not from_experience or not source_key or source_key != existing.get('source_key'):
                 return self._duplicate_stage_receipt(existing, event_id, title, interpretation)
             if (not version or version == (existing.get('source') or {}).get('version')
                     or not self.retire_chat_drafts(source['message_ids'], retry_stage=existing)):
@@ -352,7 +352,12 @@ class EventMemory:
             stage_id = pending_reuse['stage_id']
         occ_iso = occurred.isoformat() if occurred else None
         probe = {'at': occ_iso, 'saved_at': saved_at.isoformat(), 'stage_id': stage_id, 'text': text, 'source': source}
-        event, seen_event, confidence = self._record_target(event_id, pending_reuse, probe, title)
+        # The digest already chose between a new entry, a continuation and a rewrite.
+        new_entry = from_experience and not event_id and not pending_reuse
+        if new_entry:
+            event, seen_event, confidence = _new_event(probe, title, [], 'open'), None, None
+        else:
+            event, seen_event, confidence = self._record_target(event_id, pending_reuse, probe, title)
         limit = self.settings['stage_chars']
         stage = {
             'stage_id': stage_id, 'event_id': event['event_id'], 'at': occ_iso, 'occurred_at': occ_iso,
@@ -377,8 +382,12 @@ class EventMemory:
             return dict(deferred, version_conflict=True)
         collected, direct, evidence = self.story.stage_evidence(stage)
         locked = bool(memory_id and (self._is_locked(memory_id) or self._lan_edited(event) or not self._visible(event)))
-        story, story_source, story_pending = ((old_story, event.get('story_source'), True) if locked
-                                              else self.story.compose(committed + [dict(stage, _evidence=evidence)], stage['text'], event))
+        if locked:
+            story, story_source, story_pending = old_story, event.get('story_source'), True
+        elif new_entry and stage['text'] == text:
+            story, story_source, story_pending = text, 'model', False
+        else:
+            story, story_source, story_pending = self.story.compose(committed + [dict(stage, _evidence=evidence)], stage['text'], event)
         projection = self.story.projection(story)
         story_unchanged = not story_pending and story == old_story and projection == old_projection
         if (source_seen := self._normalise_source(self._evidence_source(collected))) and not stage.get('source'):

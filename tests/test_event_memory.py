@@ -422,6 +422,19 @@ class EventMemoryTests(EventFixture):
             migrate_role(self.store, self.cfg.id)
             self.assertEqual(bool(self.native.sidecar.get(mid).get('lan_edited')), edited)
 
+    def test_failed_rebuilds_share_the_pass_limit_and_leave_room_next_time(self):
+        for text in ('Lantern', 'Guitar'):
+            eid = self.events.record(text, text)['event_id']
+            fixture_event_append(self.memory, 'events', dict(self.events.story.event(eid), story_pending=True, dirty=True))
+        retries, errors = {}, []
+        with patch.object(self.events.story, 'model', Mock()), patch.object(self.events.story, 'compose',
+                return_value=('', 'composed', True)) as compose:
+            for count in (1, 2, 2):
+                self.events.recovery.retry_dirty(errors=errors, retries=retries, limit=1)
+                self.assertEqual(compose.call_count, count)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(retries), 2)
+
     def test_same_pending_story_backs_off_but_a_new_revision_can_run(self):
         eid = self.events.record('The lantern first glowed.', 'Lantern')['event_id']
         dirty = {**self.events.story.event(eid), 'story_pending': True, 'dirty': True}
@@ -936,7 +949,7 @@ class EventMemoryTests(EventFixture):
         other = self.events.record('A recipe for seven oranges.', 'Recipe', source_key='chat:two')
         self.assertNotEqual(first['event_id'], other['event_id'])
         replay = self.events.record('The model reworded the scene.', 'Somewhere else', source_key='chat:one',
-                               event_id=other['event_id'], interpretation='A second interpretation.', resume_batch=True)
+                               event_id=other['event_id'], interpretation='A second interpretation.', from_experience=True)
         self.assertEqual((replay['event_id'], replay['stage_id']), (first['event_id'], first['stage_id']))
         self.assertTrue(replay['duplicate'])
         self.assertEqual(self.events.stages(first['event_id'])[0]['text'], 'The blackout began at the pier.')

@@ -679,13 +679,12 @@ def read_dream_memories(db, memory_id=None, *, select=None):
             card['title'] = card['title'] or mid
             memories.append(card)
 
-        def load(items, *, preview=False):
+        def load(items):
             if not (lookup := {m['id']: m for m in items}):
                 return
-            pairs = {mid: (it['event_id'] or None) if not preview else None for mid, it in lookup.items()}
-            field = 'substr(m.body,1,200)' if preview else 'm.body'
+            pairs = {mid: it['event_id'] or None for mid, it in lookup.items()}
             for mid, body, story in conn.execute(
-                f'SELECT m.id,{field},e.story FROM json_each(?) picked JOIN memories m ON m.id=picked.key LEFT JOIN events e ON e.event_id=picked.value',
+                'SELECT m.id,m.body,e.story FROM json_each(?) picked JOIN memories m ON m.id=picked.key LEFT JOIN events e ON e.event_id=picked.value',
                 (json.dumps(pairs),)):
                 lookup[mid].update(body=body or '', event_story=story or '')
 

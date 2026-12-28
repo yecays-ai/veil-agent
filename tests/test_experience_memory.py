@@ -42,8 +42,7 @@ class FakeMemory:
     def visible_records(self, ids, *, visibility_only=False):
         return {k: {'body': self.content_for(k), 'title': self.items[k]['title']} for k in ids if self.refresh_visibility(k)}
 
-    def context_visible(self, hits):
-        return [(key, text) for key, text in hits if self.refresh_visibility(key)]
+    replacing_ids = frozenset()
 
     def experience_candidates(self, keys, *, events):
         from veil.brain.storage.brain_read import BrainRead
@@ -475,6 +474,15 @@ class WritingTests(Fixture):
         self.assertEqual(self.feature._recover_pending()['written'], 0)
         self.assertEqual(self.memory.items['m1']['content'], lan_text)
         self.assertEqual(self.feature.recovery_items()[0]['last_error'], 'target changed since the draft')
+
+    def test_library_fills_from_visible_hits_before_requesting_more_searches(self):
+        self.memory.items = {str(i): {'title': str(i), 'content': 'Old note'} for i in range(8)}
+        self.memory.replacing_ids = {'0'}
+        self.feature.sidecar.set_locked('1', True)
+        self.memory.found = list(self.memory.items)
+        offers = self.feature._candidates([], [{'text': 'lamp ' * 900}])
+        self.assertEqual({m['id'] for m in offers}, set('234567'))
+        self.assertEqual(len(self.memory.searches), 2)
 
     def test_locked_memories_are_not_offered_and_overlong_ones_only_to_continue(self):
         # a memory too long to be read whole may be continued but never rewritten from a clipped view.

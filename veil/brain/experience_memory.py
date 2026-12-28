@@ -1,6 +1,7 @@
 """Role-local experience memory from visible chat, with versioned rewrites and durable recovery."""
 import hashlib
 import logging
+import math
 import sqlite3
 import threading
 from datetime import datetime, timedelta
@@ -21,7 +22,7 @@ from veil.brain.storage.brain_authority import ProjectionLocked, Sidecar
 from veil.brain.storage.brain_lock import event_write_lock, write_lock
 from veil.brain.storage.brain_read import BrainRead, aware_record_time
 from veil.brain.storage.brain_writer import WriteConflict
-from veil.brain.storage.primitives import is_finished, load_json_dict, parse_json_object
+from veil.brain.storage.primitives import load_json_dict, parse_json_object
 from veil.core.agent_types import BudgetExceeded, RequestFailed, UserError, format_cny, message_id_for
 from veil.core.facts import native_token_limits
 from veil.core.model_settings import request_config
@@ -235,21 +236,21 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         with BrainRead(self.sidecar.db) as reader:
             return reader.experience_own_saves(stamp - BACKFILL, events=self.events is not None)
 
-    def _search_ids(self, query):
-        try:
-            hits = self.memory.search(query, limit=3 + SEARCH_SPARE_HITS, rows=True)
-            return [key for key, _ in self.memory.context_visible([(h['id'], '') for h in hits])[:3]]
-        except Exception:
-            return []
-
-    def _library(self, batch, skip):
+    def _library(self, batch, taken):
         text = '\n'.join(it['text'] for it in batch)
-        step, found = max(LIBRARY_QUERY_CHARS, -(-len(text) // LIBRARY_QUERIES)), []
+        step = max(LIBRARY_QUERY_CHARS, math.ceil(len(text) / LIBRARY_QUERIES))
+        out = []
         for start in range(0, len(text), step):
-            if query := text[start:start + LIBRARY_QUERY_CHARS].strip():
-                found.extend(mid for mid in self._search_ids(query) if mid not in skip and mid not in found)
-        taken = set(skip)
-        out = self._ordered_offers(found, taken, LIBRARY_HITS)
+            query = text[start:start + LIBRARY_QUERY_CHARS].strip()
+            if not query:
+                continue
+            try:
+                hits = self.memory.search(query, limit=3 + SEARCH_SPARE_HITS, rows=True)
+            except Exception:
+                continue
+            out.extend(self._ordered_offers((h['id'] for h in hits), taken, min(3, LIBRARY_HITS - len(out))))
+            if len(out) == LIBRARY_HITS:
+                break
         out.extend(self._ordered_offers([s['id'] for it in out for s in it['stages']], taken, STAGE_HITS))
         out.extend(self._ordered_offers(self._own_saves(), taken, OWN_SAVES))
         return out
@@ -272,11 +273,12 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         for event in reversed(events):
             if event.get('kind') == 'entry' and isinstance(key := event.get('memory_id'), str):
                 receipts.setdefault(key, event)
-        out = self._ordered_offers(receipts, set(), CANDIDATES)
+        taken = set(self.memory.replacing_ids)
+        out = self._ordered_offers(receipts, taken, CANDIDATES)
         for item in out:
             item['written'] = item['written'] or str(receipts[item['id']].get('time', ''))[:10]
         if self._daily_cap() > self.spent_today():
-            out.extend(self._library(batch, {c['id'] for c in out}))
+            out.extend(self._library(batch, taken))
         return sorted(out, key=lambda c: c.get('written') or '', reverse=True)
 
     def _request_cfg(self):
@@ -433,11 +435,6 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             return 'missing' if recovery else False
         if self.sidecar.locked(memory_id):
             return 'locked'
-        event = self.events.event_row_for_memory(memory_id) if self.events else None
-        if event and event.get('status') == 'closed' and not is_finished(event):
-            if not recovery:
-                self._preserve_rejected_update(update, seen, source_key, 'event closed')
-            return 'closed'
         if reported:
             return 'covered' if recovery or (source or {}).get('version') else True
         if recovery and (not isinstance(seen, str) or not seen.strip()):
@@ -445,11 +442,13 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         previous = self.memory.content_for(memory_id)
         if previous is None:
             return 'missing' if recovery else False
-        if recovery and previous.strip() != seen.strip():
-            return 'covered' if previous.strip() == update['text'].strip() else 'changed'
-        if not previous or (seen is not None and previous.strip() != seen.strip()):
-            return False
         text = update['text'].strip()
+        if seen is not None and previous.strip() != seen.strip():
+            if not recovery:
+                return False
+            return 'covered' if previous.strip() == text else 'changed'
+        if not previous:
+            return False
         try:
             result, event_id, _ = revise_memory(self.memory, memory_id, text, previous, events=self.events,
                                                 via='experience-rewrite', reason='经历整理：按后来的变化重写',

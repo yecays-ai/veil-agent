@@ -148,11 +148,9 @@ def created_key(created):
     return (0, stamp.timestamp(), '') if stamp else (1, 0.0, str(created))
 
 
-# ---------- Source ref & lightweight lexical tokenization ----------
+# ---------- Source references and text ----------
 
 SOURCE_REF = re.compile(r'^(chat|memory|event|long_task):[A-Za-z0-9_-]{1,100}$')
-_CJK_RE = re.compile(r'[\u4e00-\u9fff]')
-_WORD_RE = re.compile(r'[a-z0-9]{2,}', re.IGNORECASE)
 
 
 def short_text(value, limit):
@@ -162,19 +160,6 @@ def short_text(value, limit):
 
 def norm_text(value):
     return ' '.join(str(value or '').split()).strip().lower()
-
-
-def lexical_tokens(text):
-    """Extract ASCII words and CJK bigrams/chars for lightweight programmatic checks."""
-    cleaned = norm_text(text)
-    tokens = set(_WORD_RE.findall(cleaned))
-    cjk = ''.join(_CJK_RE.findall(cleaned))
-    if len(cjk) == 1:
-        tokens.add(cjk)
-    elif len(cjk) >= 2:
-        for idx in range(len(cjk) - 1):
-            tokens.add(cjk[idx:idx + 2])
-    return tokens
 
 
 # ---------- Shared visibility & event lifecycle predicates ----------

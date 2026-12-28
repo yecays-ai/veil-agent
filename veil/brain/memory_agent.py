@@ -41,16 +41,19 @@ def record_memory(memory, fields, *, events, via, source=None, source_key=''):
     """Choose one write path. An explicit link to a standalone note is not an event."""
     link, settings = fields.get('link_to'), (memory.cfg.memory or {}).get('events')
     target = events.event_for_memory(link) if events and link else None
-    from_chat = via == 'experience'
-    if events and (from_chat or (isinstance(settings, dict) and (not link or (target and settings.get('enabled', True))))):
-        return events.record(fields['content'], fields['title'], why='经历整理' if from_chat else fields.get('why_remembered', ''),
-                             importance=fields.get('importance'), pinned=fields.get('pinned'),
-                             interpretation=fields.get('meaning', ''), event_id=target,
-                             at=(source or {}).get('to'), source=source, source_key=source_key, resume_batch=from_chat,
-                             related_memory_id=link if from_chat and not target else None)
-    if from_chat:
-        raise UserError('经历整理需要事件写入；这批消息尚未保存。')
-    return {'memory_id': memory.created_id(memory.call('hold', fields, via=via))}
+    from_experience = via == 'experience'
+    if from_experience:
+        if not events:
+            raise UserError('经历整理需要事件写入；这批消息尚未保存。')
+    elif not events or not isinstance(settings, dict) or (link and not (target and settings.get('enabled', True))):
+        return {'memory_id': memory.created_id(memory.call('hold', fields, via=via))}
+
+    return events.record(fields['content'], fields['title'], event_id=target,
+                         why='经历整理' if from_experience else fields.get('why_remembered', ''),
+                         importance=fields.get('importance'), pinned=fields.get('pinned'),
+                         interpretation=fields.get('meaning', ''), at=(source or {}).get('to'),
+                         source=source, source_key=source_key, from_experience=from_experience,
+                         related_memory_id=link if not target else None)
 
 
 def revise_memory(memory, memory_id, text, seen, *, events, via, reason, title='', why='',
@@ -271,10 +274,6 @@ class Memory(RecallLifecycle):
         rows = self._brain_read(lambda r: r.memories(ids, visibility_only=visibility_only))
         visible = self._visible_rows(ids, rows)
         return {k: rows[k] for k in ids if k in visible and (visibility_only or rows[k]['body'] is not None)}
-
-    def context_visible(self, candidates):
-        visible = self.visible_records((k for k, _ in candidates), visibility_only=True)
-        return [(k, body) for k, body in candidates if k in visible]
 
     @staticmethod
     def _visibility_reason(row):

@@ -572,40 +572,39 @@ class EventRecovery:
         except Exception as exc:
             errors.append(type(exc).__name__)
         fixed = self.retry_pending(limit, errors=errors)
-        if fixed >= limit:
-            return fixed
+        failed_rebuilds = 0
         dirty = self.story.read_events('events', event_scope='dirty')
         for key in retries.keys() - {e['event_id'] for e in dirty}:
             del retries[key]
         for event in dirty:
-            mid = event.get('memory_id')
-            if self.locked(mid):
-                continue
-            try:
-                if mid and (self.edited(event) or not self.memory.refresh_visibility(mid)):
+            if fixed + failed_rebuilds >= limit:
+                break
+            eid, mid = event['event_id'], event.get('memory_id')
+            rebuild = event.get('story_pending')
+            if rebuild:
+                retry = retries.get(eid, {})
+                if retry.get('version') != (version := json_fingerprint(event)):
+                    retry = {'version': version}
+                elif (until := record_time(retry.get('cooldown_until'))) and datetime.now().astimezone() < until:
                     continue
-                seen_event, event = event, dict(event)
+            try:
+                if self.locked(mid) or (mid and (self.edited(event) or not self.memory.refresh_visibility(mid))):
+                    continue
+                seen_event, event = event, dict(event, dirty=False)
                 before, old_story = self.memory.content_for(mid) if mid else None, event.get('story') or ''
-                eid = event['event_id']
-                if event.get('story_pending'):
-                    retry = retries.get(eid, {})
-                    if retry.get('version') != (version := json_fingerprint(event)):
-                        retry = {'version': version}
-                    elif (until := record_time(retry.get('cooldown_until'))) and datetime.now().astimezone() < until:
-                        continue
-                stages_now = (brain_events.ordered_stages(self.story.read_events('event-stages', eid, stage_scope='committed'))
-                              if not old_story or event.get('story_pending') else ())
-                story = old_story or render_stages(stages_now)
-                if event.get('story_pending'):
-                    rebuilt, source_name, pending = self.story.compose(stages_now, story, event)
+                story = old_story
+                if rebuild or not story:
+                    stages = brain_events.ordered_stages(self.story.read_events('event-stages', eid, stage_scope='committed'))
+                    story = story or render_stages(stages)
+                if rebuild:
+                    story, source_name, pending = self.story.compose(stages, story, event)
                     if pending:
-                        if self.story.model and stages_now:
-                            record_failure(retry, 'failures', datetime.now().astimezone().isoformat())
+                        if self.story.model and stages:
+                            failed_rebuilds += 1
+                            record_failure(retry, 'failures', datetime.now().astimezone().isoformat(), max_doublings=6)
                             retries[eid] = retry
                         continue
-                    story = rebuilt
-                    event.update(narrative_fields(story, source_name, False, stages_now), belief_history=None)
-                event['dirty'] = bool(event.get('story_pending'))
+                    event.update(narrative_fields(story, source_name, False, stages), belief_history=None)
                 event.pop('pending_review', None)
                 authority.commit_event_bundle(
                     event=event, projection=self.story.projection(story), embedder=self.embedder(),
@@ -618,8 +617,6 @@ class EventRecovery:
                 continue
             retries.pop(eid, None)
             fixed += 1
-            if fixed >= limit:
-                break
         return fixed
 
     def dream_pass(self, why='tick'):

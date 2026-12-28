@@ -795,6 +795,8 @@ class BackgroundFlowTests(Fixture):
         self.assertEqual(revisions[-1]['source']['message_ids'], ['m0'])
         self.assertNotIn('story', revisions[-1])
         self.assertEqual(len(self.rows()), 3)
+        self.assertEqual(self.model.group_decisions, [])
+        self.assertEqual(self.model.story_calls, 0)
         for word, other in [('garden', 'ocean'), ('ocean', 'garden')]:
             found, status, _ = self.native.invoke('recall', {'query': word})
             self.assertEqual(status, '成功', found)
@@ -849,6 +851,10 @@ class BackgroundFlowTests(Fixture):
         stages = self.events.stages(event['event_id'])
         self.assertEqual(len(stages), 1)
         stage = stages[0]
+        self.assertEqual(self.model.story_calls, 0)
+        self.assertEqual(event['story'], self.model.entries[0]['text'])
+        self.assertEqual(event['story_coverage'], [stage['stage_id']])
+        self.assertFalse(event['story_pending'])
         self.assertTrue(stage['at_known'])
         self.assertTrue(stage['at'].startswith('2026-11-20T10:07'))
         self.assertEqual(stage['source']['kind'], 'chat')
