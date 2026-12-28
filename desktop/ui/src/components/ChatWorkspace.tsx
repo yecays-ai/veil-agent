@@ -377,6 +377,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
         showTranslation={translation}
         onToggleTranslation={toggleTranslation}
         characterStyle={props.characterStyle}
+        temporaryCss={snapshot?.chat_appearance}
         onCharacterStyle={props.onCharacterStyle}
         phonePush={props.phonePush}
         onPhonePush={props.onPhonePush}

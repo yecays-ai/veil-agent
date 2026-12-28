@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Check } from "lucide-react";
 import type { Relationship } from "../types/veil";
-import { api, patWording } from "../liveChat";
+import { api, patWording, type Snapshot } from "../liveChat";
 import type { DesktopAppearance } from "./VeilWallpaperLayer";
 import type { MobilePushState } from "../mobileTransport";
 import { DrawerShell } from "./OverlayShells";
@@ -29,6 +29,7 @@ interface ChatSettingsDrawerProps {
   showTranslation: boolean;
   onToggleTranslation: () => void;
   characterStyle: boolean;
+  temporaryCss: Snapshot["chat_appearance"];
   onCharacterStyle: (enabled: boolean) => void;
   phonePush?: MobilePushState | null;
   onPhonePush?: (enabled: boolean) => void;
@@ -53,6 +54,7 @@ export function ChatSettingsDrawer({
   showTranslation,
   onToggleTranslation,
   characterStyle,
+  temporaryCss,
   onCharacterStyle,
   phonePush,
   onPhonePush,
@@ -210,9 +212,29 @@ export function ChatSettingsDrawer({
           </div>
         </section>
 
-        <section className="rounded-[20px] p-4 flex items-center justify-between gap-3 veil-card">
-          <span className="text-[13px] font-medium">{peterName} 的临时聊天装饰</span>
-          <HairlineSwitch ariaLabel="临时聊天装饰" checked={characterStyle} onChange={() => onCharacterStyle(!characterStyle)} />
+        <section className="rounded-[20px] p-4 space-y-3 veil-card">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h3 className="text-[13.5px] font-semibold">{peterName} 的临时 CSS</h3>
+              <p className="text-[12px] text-ink-muted mt-1">在本机显示</p>
+            </div>
+            <HairlineSwitch ariaLabel="临时聊天装饰" checked={characterStyle} onChange={() => onCharacterStyle(!characterStyle)} />
+          </div>
+          {temporaryCss && <div className="pt-3 border-t border-hairline space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[12px] text-ink-secondary">清除两端样式并通知 {peterName}</span>
+              <button type="button" disabled={busy} className="shrink-0 px-3 py-1.5 rounded-full text-[12px] font-medium bg-accent text-accent-ink cursor-pointer disabled:opacity-40"
+                onClick={() => void run(async () => {
+                  setNotice("");
+                  await api("/api/message/action", { action: "clear_chat_css", expires_at: temporaryCss.expires_at });
+                  setNotice("已恢复你的聊天样式");
+                })}>一键恢复</button>
+            </div>
+            <details className="text-[12px]">
+              <summary className="cursor-pointer text-ink-secondary">查看 CSS</summary>
+              <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] select-text">{temporaryCss.css}</pre>
+            </details>
+          </div>}
         </section>
         <AppearanceControls
           chat

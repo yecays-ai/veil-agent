@@ -219,29 +219,43 @@ class ChatSendUITests(unittest.TestCase):
             phone = browser.new_page(viewport={'width': 430, 'height': 932}, is_mobile=True, has_touch=True)
             open_phone_chat(phone, port, token)
             for page in (desktop, phone):
-                expect(page.locator('[data-character-tint]')).to_have_count(0)
+                expect(page.locator('#veil-character-css')).to_have_count(0)
 
             def turn(call_id, args):
-                def answer(_messages, **kwargs):
+                def answer(messages, **kwargs):
                     offered = [s['function']['name'] for s in kwargs['tools']]
                     if 'decorate_chat' not in offered:
                         return _tool_message((call_id + '-expand', 'expand_capability', {'groups': ['self']})), 100, 20, 0
-                    return (_tool_message((call_id, 'decorate_chat', args),
-                        (call_id + '-reply', 'bubble_up', {'text': 'Look at our chat!', 'done': True})), 100, 20, 0)
+                    if not any(m.get('tool_call_id') == call_id for m in messages):
+                        return _tool_message((call_id, 'decorate_chat', args)), 100, 20, 0
+                    return _tool_message((call_id + '-reply', 'bubble_up', {'text': 'Look at our chat!', 'done': True})), 100, 20, 0
 
                 fixture.model.side_effect = answer
                 self.assertTrue(request('/api/send', {'text': call_id, 'request_id': call_id})['ok'])
                 fixture._run_one_chat_input(chat)
                 self.assertIn('decorate_chat', [s['function']['name'] for s in fixture.model.call_args.kwargs['tools']])
+                messages = fixture.model.call_args.args[0]
+                return next(m['content'] for m in messages if m.get('tool_call_id') == call_id)
 
-            turn('color', {'background': '#d34855', 'bubble': '#a43fed', 'outline': '#bb6342', 'radius': 24, 'minutes': 5})
+            guide = turn('inspect', {})
+            for selector in ('[data-chat-backdrop]', '.veil-bubble-ai', '.veil-bubble-user', '--veil-ink'):
+                self.assertIn(selector, guide)
+            css = """[data-chat-backdrop] { background: linear-gradient(120deg, #d3485533, transparent); }
+                .veil-bubble-ai { border-radius: 24px; outline: 1px solid #bb6342; }
+                .veil-bubble-user::after { content: "♥"; animation: chat-pulse 3s infinite; }
+                @keyframes chat-pulse { from { transform: scale(.9) } to { transform: scale(1.1) } }"""
+            self.assertIn('5 minutes', turn('style', {'css': css, 'minutes': 5}))
             for page in (desktop, phone):
-                expect(page.locator('[data-character-tint]')).to_have_css('background-color', 'rgb(211, 72, 85)')
+                expect(page.locator('[data-chat-backdrop]')).to_have_css('background-image', re.compile('linear-gradient'))
                 expect(page.locator('.veil-bubble-ai').first).to_have_css('border-top-left-radius', '24px')
                 expect(page.locator('.veil-bubble-ai').first).to_have_css('outline-color', 'rgb(187, 99, 66)')
+                self.assertEqual(page.locator('.veil-bubble-user').first.evaluate(
+                    "el => getComputedStyle(el, '::after').animationName"), 'chat-pulse')
                 expect(page.locator('[data-chat-draft]').first).to_be_visible()
             original = request('/api/events?after=0&compact=1')['data']['chat_appearance']
-            turn('rejected', {'background': 'url(https://example.invalid/pixel)'})
+            self.assertIn('chat-pulse', turn('read', {}))
+            self.assertNotIn('chat-pulse', str(chat.store.read(f'{chat.cfg.id}/tools.jsonl')))
+            self.assertIn('Unknown chat selector', turn('rejected', {'css': 'body {display: none}'}))
             self.assertEqual(request('/api/events?after=0&compact=1')['data']['chat_appearance'], original)
             desktop.get_by_role('button', name='聊天设置').click()
             user_css = '.veil-bubble-ai { border-radius: 18px !important; }'
@@ -249,22 +263,40 @@ class ChatSendUITests(unittest.TestCase):
             expect(desktop.locator('.veil-bubble-ai').first).to_have_css('border-top-left-radius', '18px')
             toggle = desktop.get_by_role('switch', name='临时聊天装饰')
             toggle.click()
-            expect(desktop.locator('[data-character-tint]')).to_have_count(0)
-            expect(phone.locator('[data-character-tint]')).to_be_visible()
+            expect(desktop.locator('#veil-character-css')).to_have_count(0)
+            expect(phone.locator('[data-chat-backdrop]')).to_be_visible()
             toggle.click()
-            expect(desktop.locator('[data-character-tint]')).to_be_visible()
+            expect(desktop.locator('[data-chat-backdrop]')).to_be_visible()
+            desktop.get_by_text('查看 CSS', exact=True).click()
+            expect(desktop.locator('details pre')).to_contain_text('chat-pulse')
             turn('reset', {'reset': True})
-            expect(phone.locator('[data-character-tint]')).to_have_count(0)
+            expect(phone.locator('[data-chat-backdrop]')).to_have_count(0)
             self.assertIsNone(request('/api/events?after=0&compact=1')['data']['chat_appearance'])
             expect(desktop.get_by_role('textbox', name='聊天专属 CSS')).to_have_value(user_css)
-            turn('color-again', {'background': '#d34855', 'bubble': '#a43fed', 'outline': '#bb6342', 'radius': 24, 'minutes': 5})
-            expect(phone.locator('[data-character-tint]')).to_have_css('background-color', 'rgb(211, 72, 85)')
-            turn('short', {'background': '#994455', 'minutes': 1})
-            expect(phone.locator('[data-character-tint]')).to_be_visible()
+            turn('short', {'css': css, 'minutes': 1})
+            expect(phone.locator('[data-chat-backdrop]')).to_be_visible()
             from types import SimpleNamespace
             with patch('veil.chat.chat_appearance.time', SimpleNamespace(time=lambda: chat.chat_appearance['expires_at'] + 1)):
-                expect(phone.locator('[data-character-tint]')).to_have_count(0)
+                expect(phone.locator('[data-chat-backdrop]')).to_have_count(0)
                 self.assertIsNone(request('/api/events?after=0&compact=1')['data']['chat_appearance'])
+            turn('again', {'css': css})
+            self.assertNotIn('清空了你的临时 CSS', str(fixture.model.call_args.args[0]))
+            self.assertEqual(request('/api/message/action', {
+                'action': 'clear_chat_css', 'expires_at': original['expires_at']})['status'], 409)
+            phone.get_by_role('button', name='聊天设置').click()
+            phone.get_by_role('button', name='一键恢复', exact=True).click()
+            for page in (phone, desktop):
+                expect(page.locator('#veil-character-css')).to_have_count(0)
+                expect(page.get_by_role('button', name='一键恢复', exact=True)).to_have_count(0)
+            expect(desktop.get_by_role('textbox', name='聊天专属 CSS')).to_have_value(user_css)
+            self.assertIn('(none)', turn('after-clear', {}))
+            self.assertEqual(str(fixture.model.call_args.args[0]).count('Lan 清空了你的临时 CSS'), 1)
+            events = request('/api/events?after=0')['data']['events']
+            notices = [e['text'] for e in events if e['kind'] == 'interaction_activity' and '临时 CSS' in e['text']]
+            self.assertEqual(notices, [f'Lan 清空了 {chat.cfg.name} 的临时 CSS'])
+            expect(desktop.get_by_text(notices[0], exact=True)).to_have_count(0)
+            desktop.get_by_role('switch', name='互动通知').click()
+            expect(desktop.get_by_text(notices[0], exact=True)).to_have_count(1)
 
     def test_response_directive_saves_through_mobile_and_desktop_chat_settings(self):
         fixture, token, request = self.paired_chat()

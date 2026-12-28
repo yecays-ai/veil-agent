@@ -482,6 +482,35 @@ class InteractionAwarenessTests(unittest.TestCase):
                       chat_interactions.interaction_activity(chat, chat_interactions.read_interactions(chat)[-3])['text'])
         self.assertNotIn('[voice message]', updates[0]['activity']['text'])
 
+    def test_temporary_css_is_scoped_and_only_a_real_user_clear_notifies(self):
+        from veil.chat.chat_appearance import current, invoke
+
+        chat, _ = _make_chat(self.root)
+        css = """@media (max-width: 600px) {
+            [data-message-id="a1"] .chat-bubble-content, .veil-typing-dots i:nth-child(2) {
+              color: var(--veil-accent); text-shadow: 0 0 4px #ddd;
+            }
+        }"""
+        self.assertEqual(invoke(chat, {'css': css})[1], '成功')
+        saved = current(chat)
+        for bad in ('body, .veil-bubble-ai {display:none}', '.veil-bubble-ai { & + button {opacity:0} }',
+                    '@import "theme.css";', '@media all { .veil-bubble-ai { background: url(image.png) } }',
+                    r'.veil-bubble-user { background: \75rl("image.png") }',
+                    '.veil-bubble-ai { background: image-set("image.png" 1x) }',
+                    '@keyframes veil-stage-in { to {opacity:0} } .veil-typing { color:red }'):
+            with self.subTest(css=bad):
+                self.assertEqual(invoke(chat, {'css': bad})[1], '被拒绝')
+                self.assertEqual(current(chat), saved)
+        self.assertFalse(valid_message_action({'action': 'clear_chat_css', 'expires_at': True}))
+        self.assertTrue(chat_interactions.clear_chat_css(chat, saved['expires_at']))
+        self.assertFalse(chat_interactions.clear_chat_css(chat, saved['expires_at']))
+        self.assertIsNone(current(chat))
+        invoke(chat, {'css': css})
+        self.assertEqual(invoke(chat, {'css': ''})[1], '成功')
+        self.assertIsNone(current(chat))
+        self.assertEqual(str(private_interaction_notices(chat)).count('Lan 清空了你的临时 CSS'), 1)
+        self.assertNotIn('text-shadow', str(chat_interactions.read_interactions(chat)))
+
     def test_user_reaction_toggle_favorite_typing_cancel_and_mobile_gateway_validation(self):
         chat, _ = _make_chat(self.root)
         chat.store.append(chat.path, {

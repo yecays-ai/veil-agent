@@ -365,7 +365,7 @@ html.mobile .font-editorial {
   color: var(--veil-bubble-user-ink);
 }
 .veil-bubble-ai {
-  background-color: color-mix(in srgb, var(--veil-bubble-ai) 72%, var(--veil-character-bubble-tint, var(--veil-bubble-ai)));
+  background-color: var(--veil-bubble-ai);
   color: var(--veil-ink);
 }
 .veil-bubble-user,
@@ -379,12 +379,9 @@ html.mobile .font-editorial {
 .veil-bubble-ai {
   opacity: var(--veil-bubble-opacity, 1);
 }
-:where([data-character-outline]) .veil-bubble-ai {
-  outline: 1px solid var(--veil-character-bubble-outline);
-  outline-offset: -1px;
-}
-:where([data-character-radius]) .veil-bubble-ai {
-  border-radius: var(--veil-character-bubble-radius);
+/* Keep positioned decorations inside the message pane, clear of the header and composer. */
+[data-character-css] [data-chat-scroll] {
+  contain: paint;
 }
 .chat-bubble-content,
 .veil-bubble-user p,

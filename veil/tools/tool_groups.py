@@ -66,7 +66,7 @@ GROUP_SUMMARIES = {
     'nowhere': 'Nowhere travel',
     'other': 'newer abilities that are not sorted into a group yet',
     'lab': 'Lab files and delegated work',
-    'self': 'wake rhythm, virtual cards, virtual wallet, shared bookkeeping, image generation, chat decoration and ability history',
+    'self': 'wake rhythm, virtual cards, virtual wallet, shared bookkeeping, image generation, temporary chat CSS and selectors, ability history',
     'social': 'the Galatea garden forum and drift bottle, Nowhere travel',
 }
 # A role may still choose the combined social group instead of its parts.

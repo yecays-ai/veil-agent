@@ -535,8 +535,9 @@ export default function App() {
   );
 
   const chatAppearance = activeNav === "chat" || (activeNav === "favorites" && !phone);
-  const temporary = activeNav === "chat" && characterStyle !== "off" && timeline.snapshot?.chat_appearance;
-  const tint = temporary && temporary.expires_at * 1000 > Date.now() ? temporary : null;
+  const temporary = timeline.snapshot?.chat_appearance;
+  const chatCss = activeNav === "chat" && characterStyle !== "off" && !timeline.snapshot?.pending &&
+    temporary && temporary.expires_at * 1000 > Date.now() && temporary.css;
   const activeWallpaper = chatAppearance ? chatWallpaperUrl || wallpaperUrl : wallpaperUrl;
   const globalCss = appearance.globalCustomCss && <style id="veil-global-custom-css">{appearance.globalCustomCss}</style>;
   if (phone && activeNav === "home") {
@@ -584,20 +585,17 @@ export default function App() {
   const safeTop = phone && ["chat", "activity", "footprints"].includes(activeNav);
   const workspace = (
     <main data-phone-app={phone ? activeNav : undefined} data-has-wallpaper={activeWallpaper ? "true" : undefined}
-      data-character-radius={tint?.radius !== undefined ? "true" : undefined}
-      data-character-outline={tint?.outline ? "true" : undefined}
+      data-character-css={chatCss ? "true" : undefined}
       className={"veil-chat-atmosphere relative isolate flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden " +
         (phone ? "veil-backdrop w-full h-full" : desktop ? "sm:my-[6px] sm:mr-[6px] sm:rounded-[24px] border border-hairline" : "")}
-      style={{
-        ...(safeTop ? {paddingTop: "var(--phone-nav-top, env(safe-area-inset-top, 0px))"} : {}),
-        ...(tint?.bubble ? {"--veil-character-bubble-tint": tint.bubble} : {}),
-        ...(tint?.outline ? {"--veil-character-bubble-outline": tint.outline} : {}),
-        ...(tint?.radius !== undefined ? {"--veil-character-bubble-radius": `${tint.radius}px`} : {}),
-      } as CSSProperties}>
+      style={safeTop ? {paddingTop: "var(--phone-nav-top, env(safe-area-inset-top, 0px))"} : undefined}>
       {globalCss}
+      {chatCss && <style id="veil-character-css">{chatCss}</style>}
       {chatAppearance && appearance.chatCustomCss && <style id="veil-chat-custom-css">{appearance.chatCustomCss}</style>}
       <VeilWallpaperLayer imageUrl={activeWallpaper} opacity={appearance.wallpaperOpacity} blur={appearance.wallpaperBlur} readingPage={!chatAppearance} />
-      {tint?.background && <div data-character-tint aria-hidden="true" className="pointer-events-none absolute inset-0 z-0" style={{ backgroundColor: tint.background, opacity: 0.18 }} />}
+      {chatCss && <div inert aria-hidden="true" className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
+        <div data-chat-backdrop className="absolute inset-0" />
+      </div>}
       <div className={"relative z-10 flex-1 flex flex-col min-w-0 min-h-0" + (desktop && !models.length ? " pt-9" : "")}>
         {phone && <PhoneHeader activeNav={activeNav} home={home} />}
         {desktop && <>
