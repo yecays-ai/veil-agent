@@ -358,7 +358,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         _record_user_evidence(cons, old_eid, 'garden-progress', 'The garden plan remains in progress.')
         memories = cons.evidence.memories()
         old = next(m for m in memories if m['event_id'] == old_eid)
-        from veil.brain.recall.brain_retrieval import dream_anchors
+        from veil.brain.dream_batch import dream_anchors
         def rank_without_reader(db, *args):
             with closing(sqlite3.connect(db, timeout=0.1)) as connection:
                 connection.execute('BEGIN EXCLUSIVE')
@@ -1521,7 +1521,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             'stage_id': 's-dream-pending', 'event_id': eid, 'state': 'pending',
             'at': '2026-12-04T00:00:00+08:00', 'text': 'The router DNS blinked again.', 'event_row': ev,
         })
-        self.assertEqual(native.events.recovery.retry_pending(), 1)
+        self.assertEqual(native.events.retry_pending(), 1)
         self.assertEqual(len(native.events.stages(eid)), 2)
         reopened = native.events.events()[eid]
         self.assertEqual(reopened['status'], 'open')

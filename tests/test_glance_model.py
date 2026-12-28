@@ -1,4 +1,4 @@
-from veil.chat.delivery import BackgroundContext
+from veil.chat.turn import BackgroundContext
 import tempfile
 import unittest
 from datetime import datetime, timedelta

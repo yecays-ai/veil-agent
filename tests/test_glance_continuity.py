@@ -1,4 +1,4 @@
-from veil.chat.delivery import BackgroundContext
+from veil.chat.turn import BackgroundContext
 """Exercise shell-confirmed text -> persisted glance -> repeated/reopened chat requests."""
 import json
 import time

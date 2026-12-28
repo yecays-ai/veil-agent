@@ -1,12 +1,11 @@
 """Rotate comparable recall candidates without collapsing linked stages of an experience."""
 import re
 
-from veil.brain.recall.brain_retrieval import cosine, format_hit
-from veil.brain.storage.primitives import created_key
+from veil.brain.recall.brain_retrieval import format_hit
+from veil.brain.storage.primitives import card_revision, created_key
 
 DEFAULTS = {
     'dedup': True,
-    'dedup_similarity': 0.88,
     'excerpt_chars': 0,
     'rotation_candidates': 8,
     'directory': True,
@@ -31,21 +30,9 @@ def settings(memory_cfg):
     for key in ('dedup', 'directory', 'association_enabled'):
         if type(raw.get(key)) is bool:
             result[key] = raw[key]
-    similarity = raw.get('dedup_similarity')
-    if type(similarity) in (int, float) and 0 <= similarity <= 1:
-        result['dedup_similarity'] = float(similarity)
     if result['excerpt_chars'] and result['excerpt_chars'] < 120:
         result['excerpt_chars'] = 120  # shorter than this cannot carry a recognisable opening
     return result
-
-
-def same_event(a, b, vectors, threshold, similarity_fn=cosine):
-    if a in vectors and b in vectors:
-        try:
-            return similarity_fn(vectors[a], vectors[b]) >= threshold
-        except ValueError:
-            return False
-    return False
 
 
 def directory_line(key, entries, size):
@@ -75,7 +62,7 @@ def rotate(candidates, metas, history):
     def importance(key):
         value = metas.get(key, {}).get('importance')
         return value if type(value) is int else 0
-    return sorted(candidates, key=lambda item: (-importance(item[0]), history.get(item[0], -1)))
+    return sorted(candidates, key=lambda key: (-importance(key), history.get(key, -1)))
 
 
 _SENTENCE_END = re.compile(r'''[.!?](?:["’”'»）)\]}」』】〕］〉》]+|(?=\s|$))|[。！？]["’”'»）)\]}」』】〕］〉》]*''')
@@ -159,83 +146,62 @@ class Cooldown:
         return {'turn': self.turn, 'last': dict(self.last)}
 
 
-def select_blocks(normal, opening_visible, metas, vectors, ledger, recall_cfg, *,
-                  rotation, judge_status, widen, wake, chains, paused=False):
-    """Choose visible stories and their order without mutating recall or delivery state."""
-    candidates = list(dict(normal).items())
+def select_blocks(normal, opening, cards, recall_cfg, *, rotation, judge, widen, wake):
+    """Rank IDs, then render the current text from the post-judge snapshot just once."""
+    candidates = list(dict.fromkeys(normal))
     if widen and not wake:
-        candidates = rotate(candidates, metas, rotation)
-    threshold = recall_cfg['dedup_similarity']
-    event_of, owners = ledger.get('unique', {}), ledger.get('owners', {})
+        candidates = rotate(candidates, cards, rotation)
+    vector_hits = set(candidates).intersection(judge.get('vector', ()))
+    pinned_keys = {key for key in set(candidates).union(opening)
+                   if cards[key]['pinned'] or '核心准则' in (opening.get(key) or '')
+                   or (key not in vector_hits and '核心准则' in (cards[key]['title'] or ''))}
+    ordered = [k for k in opening if k in pinned_keys]
+    if wake or judge['status'] not in ('chosen', 'empty'):
+        ordered.extend(rotate([k for k in opening if k not in pinned_keys], cards, rotation))
 
-    def duplicate(key, kept):
-        # Two events claiming the same fragment don't own its meaning unless a reviewed story covers it.
-        if not recall_cfg['dedup']:
-            return None
-        mine = owners.get(key) or frozenset()
-        for other, _ in kept:
-            shared = mine & (owners.get(other) or frozenset())
-            if shared and shared.intersection(ledger.get('reviewed', ())):
-                return 'same_event'
-        if any(same_event(key, other, vectors, threshold, cosine) for other, _ in kept):
-            return 'same_event'
-        return None
-
-    kept, dropped = [], []
-    for key, body in candidates:
-        if reason := duplicate(key, kept):
-            dropped.append({'id': key, 'reason': reason})
-        else:
-            kept.append((key, body))
-    pinned_keys = {key for key, body in kept + opening_visible if '核心准则' in body.split('\n', 1)[0]
-                   or metas[key]['pinned']}
-    # Limit only the unfiltered search fallback, after removing duplicate events.
-    if not wake and (paused or judge_status == 'failed'):
-        dropped.extend({'id': k, 'reason': 'judge_unavailable'} for k, _ in kept[3:] if k not in pinned_keys)
-        kept = kept[:3] + [item for item in kept[3:] if item[0] in pinned_keys]
-    if opening_visible:
-        pinned = [item for item in opening_visible if item[0] in pinned_keys]
-        # Ordinary opening memories already had their chance in the relevance pool.
-        judged_chat = not wake and judge_status in ('chosen', 'empty')
-        rest = [] if judged_chat else [item for item in opening_visible if item not in pinned]
-        recalled_keys = {other for other, _ in kept}
-        opening_shown = []
-        for key, body in pinned + rotate(rest, metas, rotation):
-            # A memory also recalled this turn is shown once, as the (fresher) recall.
-            if key not in recalled_keys and not duplicate(key, kept + opening_shown):
-                opening_shown.append((key, body))
-    else:
-        opening_shown = []
+    # Reserve a reviewed story for its pinned representative, preserving the judge's order.
+    dropped, duplicates, seen = [], set(), set()
+    if recall_cfg['dedup']:
+        for key in sorted(dict.fromkeys(candidates + ordered), key=lambda k: k not in pinned_keys):
+            event = cards[key].get('reviewed')
+            if not event:
+                continue
+            if event in seen:
+                duplicates.add(key)
+                dropped.append({'id': key, 'reason': 'same_event'})
+            seen.add(event)
+    kept = [k for k in candidates if k not in duplicates]
+    if not wake and (judge.get('reason') == 'breaker_open' or judge['status'] == 'failed'):
+        dropped.extend({'id': k, 'reason': 'judge_unavailable'} for k in kept[3:] if k not in pinned_keys)
+        kept = kept[:3] + [k for k in kept[3:] if k in pinned_keys]
+    opening_shown = [k for k in ordered if k not in kept and k not in duplicates]
     limit = recall_cfg['excerpt_chars']
 
-    def resolved(key, body):
-        event_id = event_of.get(key) or ''
-        meta = metas[key]
-        current = meta['body'] or ''
-        if body.startswith(f'[bucket_id:{key}]\n'):
-            text = f'[bucket_id:{key}]\n{current.strip()}'
-        else:
-            text = format_hit({'id': key, 'title': meta['title'] or meta['name'] or '', 'body': current})
-        story = ledger.get('stories', {}).get(event_id)
-        if story and key in ledger.get('own', ()):
-            # The owning projection's current narrative; panel rewrites update it atomically.
+    def resolved(key):
+        meta = cards[key]
+        event_id, story = meta.get('event_id', ''), meta.get('story')
+        if story and meta.get('primary'):
             return f'[bucket_id:{key}]\n{story}', event_id
-        if story and event_id in ledger.get('reviewed', ()):
-            # An imported source is still its own memory. Never hide its edits behind another ID.
+        body = meta['body'] or ''
+        if key in vector_hits:
+            text = f'[bucket_id:{key}]\n{body.strip()}'
+        else:
+            text = format_hit({'id': key, 'title': meta['title'] or meta['name'] or '', 'body': body})
+        if story:
             text += f'\n\nRelated reviewed event [{event_id}]:\n{story}'
         return text, event_id
 
     search_kind = 'relevant' if wake else ('rotation' if widen else 'search')
     blocks = []
     for group, entries in (('recall', kept), ('opening', opening_shown)):
-        for index, (key, body) in enumerate(entries):
-            text, event_id = resolved(key, body)
+        for index, key in enumerate(entries):
+            text, event_id = resolved(key)
             kind = search_kind if group == 'recall' else 'opening'
             pinned = key in pinned_keys
-            priority = 10 + index if group == 'recall' else (0 if pinned else 500 + index)
+            priority = 0 if pinned else (10 if group == 'recall' else 500) + index
             directory = [(mid, str(row['created'] or ''), str(row['title'] or row['name'] or ''))
-                         for mid in chains.get(key, ()) if (row := metas.get(mid))]
-            blocks.append({'id': key, 'group': group, 'text': text, 'priority': priority,
+                         for mid in cards[key].get('chain', ()) if (row := cards.get(mid))]
+            blocks.append({'id': key, 'revision': card_revision(cards[key]), 'group': group, 'text': text, 'priority': priority,
                            'source': kind, 'event_id': event_id, 'limit': limit,
                            'directory': directory_line(key, directory, recall_cfg['directory_members'])
                                         if group == 'recall' else '', 'pinned': pinned,

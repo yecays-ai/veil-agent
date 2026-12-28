@@ -1,5 +1,6 @@
 from tests.chat_fixture import write_character
-from veil.chat.delivery import BackgroundContext
+from veil.chat import processing
+from veil.chat.turn import BackgroundContext
 """A setting change reaches Peter once, as a system turn with a durable receipt."""
 from veil.chat import delivery as chat_delivery
 from veil.chat import tool_schemas as chat_tools
@@ -565,7 +566,7 @@ class UserNoticeTests(NoticeFixture):
                                                   request_id='r1', time='2099-01-01T00:00:00Z'))
         self.chat.history, self.chat.rounds = self.chat.recent()
         self.assertTrue(self.chat.history_events[0]['notice_pending'])
-        self.chat.send(**chat_delivery.prepare_regeneration(self.chat, 'a1'))
+        self.chat.send(**processing.prepare_regeneration(self.chat, 'a1'))
         self.assertEqual(str(self.model.call_args.args[0]).count('original question'), 1)
         self.assertNotIn('old reply', str(self.model.call_args.args[0]))
 

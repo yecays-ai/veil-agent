@@ -51,10 +51,8 @@ class BrainOnlyTests(BrainFixture):
         text = self.memory.call('hold', {'content': 'pineapple pizza evening', 'title': 'Pizza'})
         self.assertRegex(text, r'^新建→[0-9a-f]{12}$')
         memory_id = text.split('→')[1]
-        from veil.brain.recall.brain_retrieval import render
         hits = self.memory.search('pineapple', limit=5)
         self.assertEqual((hits[0]['id'], hits[0]['body']), (memory_id, 'pineapple pizza evening'))
-        self.assertEqual(self.memory.search('pineapple', limit=5, rows=False), render(hits))
         self.memory.refresh_opening()
         self.assertIn(f'[bucket_id:{memory_id}]', str(self.memory.context('')))
         with BrainRead(self.db) as reader:
@@ -84,11 +82,11 @@ class BrainOnlyTests(BrainFixture):
     def test_metadata_trace_keeps_the_existing_vector(self):
         memory_id = self.memory.call('hold', {'content': 'metadata only body', 'title': 'Old'}).split('→')[1]
         with BrainRead(self.db) as reader:
-            before = reader.all_vectors().get(memory_id)
+            before = dict(reader.vector_rows([memory_id])).get(memory_id)
         self.memory.call('trace_mem', {'bucket_id': memory_id, 'title': 'New', 'importance': 7,
                                    'edit_reason': 'rename only'})
         with BrainRead(self.db) as reader:
-            after = reader.all_vectors().get(memory_id)
+            after = dict(reader.vector_rows([memory_id])).get(memory_id)
             row = reader.memory(memory_id)
         self.assertIsNotNone(before)
         self.assertEqual(before, after)
@@ -134,10 +132,10 @@ class BrainOnlyTests(BrainFixture):
         judge = self.memory.attach_recall_judge(self.cfg, Mock())
 
         def delete_during_judge(_query, pool, *_args, **_kwargs):
-            self.assertIn(memory_id, dict(pool))
+            self.assertIn(memory_id, pool)
             NativeMemoryTools(self.memory)._save_delete_request({
                 'request_id': 'r-late', 'memory_id': memory_id, 'status': 'pending'})
-            return pool
+            return list(pool)
 
         judge.choose = Mock(side_effect=delete_during_judge)
         with patch.object(self.memory, 'search_candidates', return_value=[
@@ -147,7 +145,7 @@ class BrainOnlyTests(BrainFixture):
             self.assertTrue(self.memory.is_hidden(memory_id))
             with closing(sqlite3.connect(self.db)) as db, db:
                 db.execute("UPDATE delete_requests SET status='rejected' WHERE request_id='r-late'")
-            judge.choose.side_effect = lambda _query, pool, *_args, **_kwargs: pool
+            judge.choose.side_effect = lambda _query, pool, *_args, **_kwargs: list(pool)
             messages = self.memory.context('lantern')
             self.assertIn(marker, str(messages))
             self.assertFalse(self.memory.is_hidden(memory_id))
@@ -162,11 +160,12 @@ class BrainOnlyTests(BrainFixture):
         judge = self.memory.attach_recall_judge(self.cfg, Mock())
 
         def edit_during_judge(_query, pool, *_args, **_kwargs):
-            self.assertIn(old, dict(pool)[memory_id])
+            self.assertIn(memory_id, pool)
+            self.assertEqual(self.memory.visible_records(pool)[memory_id]['body'], old)
             ok, message = NativeMemoryTools(self.memory).panel_edit(
                 memory_id, {'content': new, 'title': 'New title'})
             self.assertTrue(ok, message)
-            return pool
+            return list(pool)
 
         judge.choose = Mock(side_effect=edit_during_judge)
         with patch.object(self.memory, 'search_candidates', return_value=hits):
@@ -223,12 +222,12 @@ class BrainOnlyTests(BrainFixture):
             'status': 'open', 'first_at': '2026-01-01', 'last_at': '2026-01-01',
             'source_memory_ids': ['m-source']})
         claims = lambda: self.memory._brain_read(lambda reader: reader.recall_ownership({'m-source', 'm-source-2'}))
-        self.assertEqual({'m-source': {'e-test'}}, claims()['owners'])
+        self.assertEqual({'m-source': 'e-test'}, {k: v['event_id'] for k, v in claims().items()})
         fixture_event_append(events.memory, 'events', {
             'event_id': 'e-test', 'memory_id': owner, 'title': 'New', 'story': 'new story',
             'status': 'open', 'first_at': '2026-01-01', 'last_at': '2026-01-02',
             'source_memory_ids': ['m-source', 'm-source-2']})
-        self.assertEqual({'m-source': {'e-test'}, 'm-source-2': {'e-test'}}, claims()['owners'])
+        self.assertEqual({'m-source': 'e-test', 'm-source-2': 'e-test'}, {k: v['event_id'] for k, v in claims().items()})
 
 class BrainInitializationTests(RoleFixture):
     """P3-1: a fresh role initializes Brain; a lost existing database stops loudly."""

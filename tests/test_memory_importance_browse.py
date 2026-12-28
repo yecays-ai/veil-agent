@@ -42,7 +42,6 @@ class HoldImportanceTests(Base):
         self.assertEqual(self._count(), 0)
 
     def test_importance_and_pinned_are_refused_when_updating_an_existing_memory(self):
-        self.memory.mark_surfaced(['mem001'])
         for extra in ({'importance': 9}, {'pinned': True}):
             result, state, _ = self.tools.invoke('hold', {'target_id': 'mem001', 'content': 'more', **extra})
             self.assertEqual(state, '被拒绝')

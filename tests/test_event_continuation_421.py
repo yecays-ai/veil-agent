@@ -228,9 +228,8 @@ class ContinuationTests(Fixture):
         first = self.events.record('OLD-STAGE-MARK.', 'The lamp', at='2026-11-20T10:00:00+08:00')
         before = self.events.events()[first['event_id']]['story_through_id']
         guarded = EventMemory(self.memory, {'enabled': True}, model=RouterModel(),
-                              sidecar=self.native.sidecar, budget=self.budget,
+                              budget=self.budget,
                               cost_category='experience_memory', daily_cap=Decimal('0'))
-        guarded.locked = self.native.sidecar.locked
         guarded.record('NEW-STAGE-MARK.', 'The lamp', event_id=first['event_id'],
                        at='2026-11-21T10:00:00+08:00')
         pending = guarded.events()[first['event_id']]
@@ -321,10 +320,10 @@ class ContinuationTests(Fixture):
         self.assertEqual(state, '成功', result)
         event_id = next(iter(self.events.events()))
         key = self.events.events()[event_id]['memory_id']
+        self.assertEqual(self.native.invoke('read_memory', {'memory_id': key})[1], '成功')
         # Archived target: an explicit link_to must not silently write into something Lan cannot see.
         self.memory.call('trace_mem', {'bucket_id': key, 'archive': True})
         self.assertFalse(self.memory.refresh_visibility(key))
-        self.native.search_results[key] = self.rows()[key]['content']
         result, state, _ = self.save('A hidden continuation.', 'The blue lamp', link_to=key)
         self.assertEqual(state, '被拒绝', result)
         self.assertEqual(len(self.events.stages(event_id)), 1)
@@ -391,7 +390,7 @@ class ContinuationTests(Fixture):
         self.assertEqual(event.get('story'), 'A newer story from another save.')
         self.assertEqual(len(self.events.pending_stages()), 1)
         # Recovery folds the journaled stage into the newer version without losing it.
-        self.events.recovery.retry_pending()
+        self.events.retry_pending()
         self.assertEqual(self.events.events()[event_id]['story'], 'A newer story from another save.')
         self.events.dream_pass('tidy')
         self.assertEqual(json.loads(self.events.model.requests[-1][-1]['content'])['existing_story'],
@@ -411,7 +410,7 @@ class ContinuationTests(Fixture):
                           {**base, 'stage_id': 's-older', 'text': 'The older wording.', 'saved_at': '2026-11-20T10:00:00+08:00'})
         fixture_event_append(self.memory, 'event-stages',
                           {**base, 'stage_id': 's-newer', 'text': 'The newer wording.', 'saved_at': '2026-11-20T11:00:00+08:00'})
-        self.assertEqual(self.events.recovery.retry_pending(), 1)
+        self.assertEqual(self.events.retry_pending(), 1)
         stages = self.events.stages('e-20261120-test')
         self.assertEqual(len(stages), 1)
         self.assertEqual(stages[0]['text'], 'The newer wording.')
@@ -573,7 +572,7 @@ class ContinuationTests(Fixture):
         before = self.model.story_calls
         self.events.dream_pass('tidy')
         self.assertEqual(self.model.story_calls, before)
-        with patch('veil.brain.event_story.datetime', wraps=datetime) as clock:
+        with patch('veil.brain.event_memory.datetime', wraps=datetime) as clock:
             clock.now.return_value = datetime.now().astimezone() + timedelta(minutes=16)
             self.events.dream_pass('tidy')
         rebuilt = self.events.events()[event['event_id']]
@@ -724,8 +723,8 @@ class RepairTests(Fixture):
         self.assertEqual(len(self.events.pending_stages()), 1)
         event_id = self.events.pending_stages()[0]['event_id']
         self.assertEqual(len(self.rows()), 0)
-        self.assertEqual(self.events.recovery.retry_pending(), 1)
-        self.assertEqual(self.events.recovery.retry_pending(), 0)
+        self.assertEqual(self.events.retry_pending(), 1)
+        self.assertEqual(self.events.retry_pending(), 0)
         result, state, _ = self.save('Later the charcoal note was still on the desk.', 'The charcoal note')
         self.assertEqual(state, '成功', result)
         event = self.events.events()[event_id]
@@ -795,6 +794,14 @@ class BackgroundFlowTests(Fixture):
         self.assertEqual(revisions[-1]['source']['message_ids'], ['m0'])
         self.assertNotIn('story', revisions[-1])
         self.assertEqual(len(self.rows()), 3)
+        self.assertEqual(self.model.group_decisions, [])
+        self.assertEqual(self.model.story_calls, 0)
+        from veil.brain.storage.brain_read import query_library
+        library = query_library(self.memory.brain_authority.db_path, source='experience')
+        self.assertEqual(library['filtered'], 3)
+        sources = {r['memory_id']: r['sources'][-1]['via'] for r in library['items']}
+        self.assertEqual(sources.pop(shown['id']), 'experience-rewrite')
+        self.assertEqual(set(sources.values()), {'experience'})
         for word, other in [('garden', 'ocean'), ('ocean', 'garden')]:
             found, status, _ = self.native.invoke('recall', {'query': word})
             self.assertEqual(status, '成功', found)
@@ -849,6 +856,10 @@ class BackgroundFlowTests(Fixture):
         stages = self.events.stages(event['event_id'])
         self.assertEqual(len(stages), 1)
         stage = stages[0]
+        self.assertEqual(self.model.story_calls, 0)
+        self.assertEqual(event['story'], self.model.entries[0]['text'])
+        self.assertEqual(event['story_coverage'], [stage['stage_id']])
+        self.assertFalse(event['story_pending'])
         self.assertTrue(stage['at_known'])
         self.assertTrue(stage['at'].startswith('2026-11-20T10:07'))
         self.assertEqual(stage['source']['kind'], 'chat')
@@ -942,6 +953,30 @@ class BackgroundFlowTests(Fixture):
         self.assertEqual(stage['stage_id'], identity)
         self.assertEqual(self.events.pending_stages(), [])
 
+    def test_failed_erase_rolls_back_the_pending_draft_with_its_card(self):
+        feature = self.make_feature(['2026-11-20T23:43:00+08:00'])
+        mid = self.events.record('The lamp was repaired.', 'Lamp')['memory_id']
+        saved = {'decisions': [{'kind': 'update', 'id': mid, 'text': 'A pending change.'}]}
+        feature._save_digest(saved)
+        with patch.object(brain_writer, '_purge_library_postings', side_effect=OSError('interrupted')):
+            self.assertFalse(self.native.panel_delete(mid)[0])
+        self.assertEqual(feature._pending_digest(), saved)
+        self.assertTrue(self.native.panel_delete(mid)[0])
+        self.assertEqual(feature._pending_digest()['decisions'], [])
+
+    def test_interrupted_upgrade_preserves_the_pending_batch_once(self):
+        feature = self.make_feature(['2026-11-20T23:43:00+08:00'])
+        path = self.store.root / self.cfg.id / 'experience-pending.json'
+        saved = {'key': 'chat:trip', 'decisions': [{'kind': 'update', 'id': 'lamp', 'text': 'new draft'}]}
+        path.write_text(json.dumps(saved), encoding='utf-8')
+        brain_migrate.migrate_role(self.store, self.cfg.id)
+        self.assertFalse(path.exists())
+        self.assertEqual(feature._pending_digest(), saved)
+        path.write_text(json.dumps(saved), encoding='utf-8')
+        brain_migrate.migrate_role(self.store, self.cfg.id)
+        self.assertEqual(feature._pending_digest(), saved)
+        self.assertFalse(path.exists())
+
     def test_two_entries_resume_in_original_slots_without_rebuying_the_prefix(self):
         self.check_interrupted_entries(erase=False)
 
@@ -974,7 +1009,7 @@ class BackgroundFlowTests(Fixture):
         def erase_first():
             mid, = self.rows()
             self.assertTrue(self.native.panel_delete(mid)[0])
-            self.assertNotIn('Lamp', feature._unfinished.read_text(encoding='utf-8'))
+            self.assertNotIn('Lamp', str(feature._pending_digest()))
 
         if erase and not during_resume:
             erase_first()
@@ -996,7 +1031,7 @@ class BackgroundFlowTests(Fixture):
         self.assertEqual(resumed.model.call_count, 1)
         sent = json.loads(resumed.model.call_args.args[0][-1]['content'])['messages']
         self.assertEqual(sent[0]['text'], original.strip()[384:])
-        self.assertFalse(resumed._unfinished.exists())
+        self.assertFalse(resumed._pending_digest())
         if erase:
             self.assertNotIn('Lamp', str(resumed.context()))
             stage, = self.events.stages()
@@ -1113,7 +1148,7 @@ class BackgroundFlowTests(Fixture):
         self.assertFalse(feature.pending())
 
     def test_regeneration_hides_the_old_draft_and_retires_it_only_on_success(self):
-        from veil.chat.delivery import prepare_regeneration
+        from veil.chat.processing import prepare_regeneration
 
         feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
         for i, (role, text) in enumerate([('user', 'Friday?'), ('assistant', 'OldPort at noon.')]):

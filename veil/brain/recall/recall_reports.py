@@ -19,22 +19,21 @@ def _card_id(card):
 
 def _hub_root_cfg(hub):
     chat = getattr(hub, 'chat', None)
-    cfg, store = getattr(chat, 'cfg', None), getattr(chat, 'store', None)
-    return getattr(hub, 'data_root', None) or (getattr(store, 'root', None) if store is not None else None), cfg
+    root = getattr(hub, 'data_root', None) or getattr(getattr(chat, 'store', None), 'root', None)
+    return root, getattr(chat, 'cfg', None)
 
 
-def _stage_info(r_dict, has_evidence, key, label):
-    if not has_evidence:
-        return {'key': key, 'label': label, 'count': None, 'state': 'missing', 'detail': None}
-    val = r_dict.get(key)
+def _stage_info(record, key, label):
+    val = record.get(key)
+    stage = {'key': key, 'label': label, 'detail': val}
     if val is None:
-        return {'key': key, 'label': label, 'count': None, 'state': 'not_run', 'detail': None}
+        return dict(stage, count=None, state='not_run' if record else 'missing')
     if isinstance(val, dict) and str(val.get('reason') or '').startswith('skipped'):
-        return {'key': key, 'label': label, 'count': 0, 'state': 'not_run', 'detail': val}
+        return dict(stage, count=0, state='not_run')
     if isinstance(val, dict):
         val = next((val[k] for k in ('injected_items', 'items', 'picked', 'count') if k in val), 0)
     cnt = len(val) if isinstance(val, list) else int(val) if isinstance(val, (int, float)) else int(bool(val))
-    return {'key': key, 'label': label, 'count': cnt, 'state': 'hit' if cnt > 0 else 'not_hit', 'detail': r_dict[key]}
+    return dict(stage, count=cnt, state='hit' if cnt > 0 else 'not_hit')
 
 
 def _build_turn_record(row, ctx_by_rid, recall_by_rid, costs_by_rid):
@@ -42,14 +41,14 @@ def _build_turn_record(row, ctx_by_rid, recall_by_rid, costs_by_rid):
     purp = str(row.get('purpose') or row.get('kind') or 'chat')
     prov = ctx_by_rid.get(rid, {})
     usage = row.get('usage') if isinstance(row.get('usage'), dict) else {}
-    settled_sum, has_cost = 0.0, False
-    for c in costs_by_rid.get(rid) or ():
-        if str(c.get('type') or '').lower() == 'settle' and c.get('amount') is not None:
-            settled_sum, has_cost = settled_sum + float(c['amount']), True
-        elif c.get('cost_cny') is not None:
-            settled_sum, has_cost = settled_sum + float(c['cost_cny']), True
-    if not has_cost and row.get('cost_cny') is not None:
-        settled_sum, has_cost = float(row['cost_cny']), True
+    amounts = []
+    for cost in costs_by_rid.get(rid, ()):
+        amount = cost.get('amount') if str(cost.get('type')).lower() == 'settle' else None
+        if amount is None:
+            amount = cost.get('cost_cny')
+        if amount is not None:
+            amounts.append(float(amount))
+    settled_sum = sum(amounts) if amounts else row.get('cost_cny')
 
     first = lambda *vals: next((v for v in vals if v is not None), None)
     est = first(row.get('estimated_tokens'), prov.get('estimated_input_tokens'), usage.get('estimated_input_tokens'))
@@ -60,23 +59,23 @@ def _build_turn_record(row, ctx_by_rid, recall_by_rid, costs_by_rid):
     cache_hit = reportable_cache_tokens(cache_raw, act_in, prov.get('usage_status') or usage.get('usage_status'))
 
     r_dict = (row['recall'] if isinstance(row.get('recall'), dict) else None) or recall_by_rid.get(rid) or {}
-    has_ev = bool(r_dict)
-    recall_chain = [_stage_info(r_dict, has_ev, k, lbl) for k, lbl in _CHAIN_STAGES]
+    recall_chain = [_stage_info(r_dict, k, lbl) for k, lbl in _CHAIN_STAGES]
     lifecycle = r_dict.get('lifecycle') or {}
     received = lifecycle.get('received')
     cands = _cards(r_dict.get('candidates') or row.get('recall_candidates') or [])
+    pool = cands or _cards(r_dict.get('ombre') or []) + _cards(r_dict.get('vector') or [])
+    candidates = {_card_id(c): c for c in pool}
     if not cands:
-        pool = _cards(r_dict.get('ombre') or []) + _cards(r_dict.get('vector') or [])
-        cands = list({_card_id(c): c for c in pool}.values())
+        cands = list(candidates.values())
     selected = received if isinstance(received, list) else r_dict.get('injected', r_dict.get('items') or r_dict.get('memories'))
     injected = _cards(selected or [])
     inj_ids = {_card_id(it) for it in injected}
-    candidates = {_card_id(c): c for c in cands}
     candidates.update({_card_id(c): c for c in _cards(r_dict.get('dropped') or [])})
     dropped = [c for k, c in candidates.items() if k not in inj_ids]
-    hit = bool(injected) or any(st['state'] == 'hit' for st in recall_chain)
     if lifecycle:
         hit = bool(injected) or (lifecycle.get('delivered') and recall_chain[0]['state'] == 'hit')
+    else:
+        hit = bool(injected) or any(st['state'] == 'hit' for st in recall_chain)
     p_secs = row.get('prompt_sections') or row.get('sections') or []
     return {
         'request_id': rid, 'time': str(row.get('time') or row.get('created_at') or ''),
@@ -88,8 +87,8 @@ def _build_turn_record(row, ctx_by_rid, recall_by_rid, costs_by_rid):
             'cache_hit_rate': round(cache_hit * 100 / act_in, 1) if cache_hit is not None and act_in else None,
             'memory_tokens': r_dict.get('memory_tokens', (r_dict.get('budget') or {}).get('memory_used')), 'is_estimated_only': act_in is None,
         },
-        'cost_cny': round(settled_sum, 6) if has_cost else None, 'recall': r_dict,
-        'recall_evidence_state': 'present' if has_ev else 'missing',
+        'cost_cny': round(float(settled_sum), 6) if settled_sum is not None else None, 'recall': r_dict,
+        'recall_evidence_state': 'present' if r_dict else 'missing',
         'has_actual_hit': bool(hit),
         'recall_chain': recall_chain, 'candidates': cands,
         'passed_candidates': r_dict.get('passed_candidates') or r_dict.get('picked') or (r_dict.get('judge') or {}).get('picked') or [],
@@ -150,7 +149,7 @@ def recall_turns(hub, page=1, limit=20, date='', purpose='', model='', status=''
         if dk := (turn['time'] or '')[:10]:
             td = trend_days.setdefault(dk, {'date': dk, 'turns': 0, 'base_hits': 0, 'mem_tokens_sum': 0})
             td['turns'] += 1
-            td['base_hits'] += sum(1 for st in turn['recall_chain'] if st['key'] == 'relationship_base' and (st['count'] or 0) > 0)
+            td['base_hits'] += int(turn['recall_chain'][0]['state'] == 'hit')
             if isinstance(mt := turn['tokens'].get('memory_tokens'), (int, float)):
                 td['mem_tokens_sum'] += mt
     turns.sort(key=lambda x: x.get('time', ''), reverse=True)

@@ -56,6 +56,10 @@ def memory_edit_revision(body, title, why_remembered):
                                          ensure_ascii=False))
 
 
+def card_revision(row):
+    return memory_edit_revision(row.get('body'), row.get('title'), row.get('why_remembered'))
+
+
 def _unquote(value):
     value = value.strip()
     if len(value) >= 2 and value[0] == value[-1] == "'":
@@ -148,11 +152,9 @@ def created_key(created):
     return (0, stamp.timestamp(), '') if stamp else (1, 0.0, str(created))
 
 
-# ---------- Source ref & lightweight lexical tokenization ----------
+# ---------- Source references and text ----------
 
 SOURCE_REF = re.compile(r'^(chat|memory|event|long_task):[A-Za-z0-9_-]{1,100}$')
-_CJK_RE = re.compile(r'[\u4e00-\u9fff]')
-_WORD_RE = re.compile(r'[a-z0-9]{2,}', re.IGNORECASE)
 
 
 def short_text(value, limit):
@@ -164,26 +166,11 @@ def norm_text(value):
     return ' '.join(str(value or '').split()).strip().lower()
 
 
-def lexical_tokens(text):
-    """Extract ASCII words and CJK bigrams/chars for lightweight programmatic checks."""
-    cleaned = norm_text(text)
-    tokens = set(_WORD_RE.findall(cleaned))
-    cjk = ''.join(_CJK_RE.findall(cleaned))
-    if len(cjk) == 1:
-        tokens.add(cjk)
-    elif len(cjk) >= 2:
-        for idx in range(len(cjk) - 1):
-            tokens.add(cjk[idx:idx + 2])
-    return tokens
-
-
 # ---------- Shared visibility & event lifecycle predicates ----------
 
 ACTIVE_BUCKETS = ('dynamic', 'permanent')
-ACTIVE_MEMORY_SQL = (
-    "m.bucket IN ('dynamic','permanent') AND m.type IS NOT 'archived' AND NOT m.is_deleted AND NOT m.is_tombstone "
-    "AND NOT EXISTS (SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending')"
-)
+LIVE_CARD_SQL = f"m.bucket IN {ACTIVE_BUCKETS} AND m.type IS NOT 'archived' AND NOT m.is_deleted AND NOT m.is_tombstone"
+ACTIVE_MEMORY_SQL = LIVE_CARD_SQL + " AND NOT EXISTS (SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending')"
 LOOKUP_TYPES = (*ACTIVE_BUCKETS, 'note', 'feel')
 
 CLOSED_FINISHED = 'finished'
@@ -196,6 +183,11 @@ def recall_visible(row):
     return bool(row and not row.get('is_deleted') and not row.get('is_tombstone')
                 and not row.get('delete_pending') and row.get('bucket') in ACTIVE_BUCKETS
                 and row.get('type') != 'archived')
+
+
+def archived_card(row):
+    return bool(row and row.get('bucket') == 'archive' and not row.get('is_deleted')
+                and not row.get('is_tombstone') and not row.get('delete_pending'))
 
 
 def public_memory_visible(row):
@@ -225,9 +217,16 @@ def reopened(event, **fields):
     return row
 
 
-def story_edited_after_save(edited_at, event):
-    edited, saved = record_time(edited_at), record_time(event.get('last_story_at'))
-    return bool(edited and (not saved or edited.astimezone() > saved.astimezone()))
+def event_edit_state(row, event, *, all_panel_edits=False):
+    if not recall_visible(row):
+        return 'unknown'
+    if row['locked']:
+        return 'locked'
+    if event is not None and row['lan_edited']:
+        edited, saved = record_time(row['lan_edited']), record_time(event.get('last_story_at'))
+        if all_panel_edits or not edited or not saved or edited.astimezone() > saved.astimezone():
+            return 'edited'
+    return None
 
 
 def normalize_paragraphs(text):
@@ -268,6 +267,19 @@ def story_projection(story, limit):
 REVIEW_LEDGER = 'experience-memory.jsonl'
 FAILURE_LEDGER = 'experience-memory-failures.jsonl'
 REVIEW_ARCHIVE_PREFIX = 'experience-reviews-'
+
+
+def review_slots(row):
+    for index, item in enumerate(row.get('items') or ()):
+        if not isinstance(item, dict):
+            yield index, item
+            continue
+        kind = item.get('kind') or ('update' if row.get('memory_id') else 'entry')
+        ref = item.get('ref') or f"{row.get('time') or ''}:{index}"
+        item = dict(item, ref=str(ref))
+        if kind == 'entry':
+            item.setdefault('entry_index', index)
+        yield index, item
 
 
 def legacy_failure_ref(row):

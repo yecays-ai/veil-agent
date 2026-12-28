@@ -1,5 +1,7 @@
 from tests.chat_fixture import _call, _text_message, _tool_message, tool_response, write_character
 from tests.file_tool_fixture import file_tool_options
+from veil.chat import bubbles
+from veil.chat import processing
 from veil.chat import delivery as chat_delivery
 from veil.chat import tool_schemas as chat_tools
 from veil.chat import interactions as chat_interactions
@@ -215,7 +217,7 @@ class WebTests(unittest.TestCase):
         self.model.assert_not_called()
         self.assertEqual(self.call('/api/message/action', {'action': 'block', 'blocked': True})[0], 200)
         with patch.object(phone_push, 'notify') as notify:
-            result, state, _ = chat_delivery.send_message(chat, {'text': 'A blocked character message'}, 'blocked-turn')
+            result, state, _ = bubbles.send_message(chat, {'text': 'A blocked character message'}, 'blocked-turn')
         self.assertEqual(state, '被拒绝', result)
         notify.assert_not_called()
         chat.history, chat.rounds = chat.recent()
@@ -233,7 +235,7 @@ class WebTests(unittest.TestCase):
         self.assertTrue(any(r['content'] == 'Direct reply while blocked' and r.get('delivery_rejected') == 'blocked'
                             for r in chat.store.read_incremental(chat.path)))
         self.assertEqual(self.call('/api/message/action', {'action': 'block', 'blocked': False})[0], 200)
-        self.assertEqual(chat_delivery.send_message(chat, {'text': 'After unblock'}, 'unblocked-turn')[1], '成功')
+        self.assertEqual(bubbles.send_message(chat, {'text': 'After unblock'}, 'unblocked-turn')[1], '成功')
         self.assertTrue(self.call('/api/chat/together')[1]['lit_today'])
         chat.history, chat.rounds = chat.recent()
         self.hub.events.clear()
@@ -997,6 +999,51 @@ class WebTests(unittest.TestCase):
                 self.assertIn('sandbox allow-scripts', preview.headers['Content-Security-Policy'])
                 self.assertEqual(preview.read(), raw)
 
+    def test_quoted_multiline_reply_only_appends_new_text(self):
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 6})
+        cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 24000}}})
+        early = 'First fact.\nSecond fact.'
+        seen = []
+
+        def model(messages, **kwargs):
+            seen.append([m.get('content') for m in messages if m['role'] == 'assistant'])
+            if len(seen) == 1:
+                ids = next(m['content'] for m in messages if str(m.get('content')).startswith('Current user message IDs'))
+                target = ids.split('): ', 1)[1]
+                return _tool_message(('q', 'bubble_up', {'text': early, 'reply_to': target, 'done': False})), 100, 20, 0
+            return _text_message(early + '\nLast fact.' if len(seen) == 2 else 'OK'), 100, 20, 0
+
+        chat = Chat(cfg, self.store, Budget(self.store), model, output=self.hub.output)
+        self._attach_chat(chat)
+        self.assertEqual(self.call('/api/send', {'text': 'Quote this.'})[0], 200)
+        self._run_one_chat_input(chat)
+        rows = [e for e in self.call('/api/events?after=0')[1]['events'] if e['kind'] == 'assistant']
+        self.assertEqual([e['text'] for e in rows], [early, 'Last fact.'])
+        self.assertEqual(rows[0]['quote_text'], 'Quote this.')
+        reopened = Chat(cfg, self.store, Budget(self.store), model)
+        self.assertEqual([r['message_id'] for r in reopened.history_events if r['role'] == 'assistant'],
+                         [r['message_id'] for r in rows])
+        reopened.send('Continue.')
+        self.assertEqual(str(seen[-1]).count('First fact.'), 1)
+
+    def test_legacy_print_is_not_an_answer_to_the_user(self):
+        from veil.core.agent_types import now
+
+        stamp = now()
+        self.store.append('test/chat.jsonl', dict(role='user', content='Print', time=stamp,
+                                                 request_id='r', message_id='question'))
+        self.store.append('test/chat.jsonl', dict(role='assistant', content='Printed', time=stamp, request_id='r',
+                                                 message_id='receipt', input_message_ids=['question'], print_receipt=True))
+        path = self.store.root / 'test/chat.jsonl'
+        before = path.read_bytes()
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        self._attach_chat(chat)
+        self.hub.ready, self.hub.busy = True, False
+        self.assertEqual([e['kind'] for e in self.hub.events if e.get('message_id') == 'receipt'], ['system'])
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(chat.rounds, 0)
+        self.assertEqual(self.call('/api/message/action', {'action': 'recall', 'message_id': 'question'})[0], 200)
+
     def test_quote_file_and_regeneration_round_trip(self):
         from veil.chat.attachment_utils import inspect_attachment
 
@@ -1336,24 +1383,15 @@ class WebTests(unittest.TestCase):
         self.assertTrue(fresh.input_coordinator.is_empty())
 
     def test_memory_read_endpoint_is_authenticated_and_read_only(self):
-        calls = []
-
-        class FixtureMemoryTools:
-            def invoke(self, name, args):
-                calls.append((name, args))
-                if name == 'read_memory':
-                    return json.dumps({'memory_id': args['memory_id'], 'offset': args['offset'],
-                                       'text': 'Fictional exact memory text', 'next_offset': None,
-                                       'version': 'a' * 64}), '成功', 'Fictional memory'
-                raise AssertionError('unexpected memory tool')
-
         self.assertEqual(self.call('/api/memory/read')[0], 404)
-        self.hub.memory_tools = FixtureMemoryTools()
+        tools = self.hub.memory_tools = Mock(max_result_bytes=8192)
+        tools.lookup.read.return_value = ('{"text":"Fictional exact memory text"}', '成功', '')
         status, memory = self.call('/api/memory/read?id=fixture-id&offset=0&version=' + ('a' * 64))
         self.assertEqual(status, 200)
         self.assertEqual(memory['text'], 'Fictional exact memory text')
-        self.assertEqual(calls, [('read_memory', {'memory_id': 'fixture-id', 'offset': 0,
-                                                  'version': 'a' * 64})])
+        tools.lookup.read.assert_called_once_with(
+            {'memory_id': 'fixture-id', 'offset': 0, 'version': 'a' * 64}, 8192, panel=True)
+        tools.invoke.assert_not_called()
 
     def test_event_timeline_endpoints_are_routed_and_authenticated(self):
         class FixtureEvents:
@@ -1387,19 +1425,19 @@ class WebTests(unittest.TestCase):
         self.hub.memory_tools = tools
         path = '/api/memory/read'
         for state, status in (('被拒绝', 404), ('失败', 503)):
-            tools.invoke.return_value = ('fixture error', state, '')
+            tools.lookup.read.return_value = ('fixture error', state, '')
             self.assertEqual(self.call(path), (status, {'error': 'fixture error'}))
         for rendered in ('not json', None):
-            tools.invoke.return_value = (rendered, '成功', '')
+            tools.lookup.read.return_value = (rendered, '成功', '')
             self.assertEqual(self.call(path),
                              (503, {'error': 'Brain memory could not be read right now.'}))
-        tools.invoke.reset_mock()
+        tools.lookup.read.reset_mock()
         self.assertEqual(self.call('/api/memory/read?offset=bad'),
                          (400, {'error': 'Invalid memory offset.'}))
-        tools.invoke.assert_not_called()
-        tools.invoke.return_value = ('{}', '成功', '')
+        tools.lookup.read.assert_not_called()
+        tools.lookup.read.return_value = ('{}', '成功', '')
         self.assertEqual(self.call(path), (200, {}))
-        tools.invoke.assert_called_with('read_memory', {'memory_id': '', 'offset': 0})
+        tools.lookup.read.assert_called_with({'memory_id': '', 'offset': 0}, tools.max_result_bytes, panel=True)
 
     def test_memory_page_list_edit_and_delete_endpoints(self):
         calls = []
@@ -2707,7 +2745,7 @@ class WebTests(unittest.TestCase):
         self.assertEqual([e['text'] for e in self.hub.events if e['kind'] == 'assistant'], ['answer to both'])
 
     def test_provider_failure_next_message_and_immediate_reply_are_distinct_http_actions(self):
-        from veil.chat.delivery import record_processing
+        from veil.chat.processing import record_processing
 
         self.model.side_effect = [
             RuntimeError('private provider detail'), ('Reply to new text', 100, 20, 10),
@@ -3470,7 +3508,7 @@ class WebTests(unittest.TestCase):
         incoming, events = accept_steer(reopened, steer, 'current-autonomy')
         self.assertEqual(self.hub.input_coordinator.queued_message_ids(), ['phone-steer'])
         self.assertFalse(any(r.get('message_id') == 'phone-steer' for r in self.store.read(chat.path)))
-        chat_delivery.commit_steer(reopened, events, 'current-autonomy', steer.complete, read_ids=('phone-steer',))
+        processing.commit_steer(reopened, events, 'current-autonomy', steer.complete, read_ids=('phone-steer',))
         self.assertTrue(self.hub.input_coordinator.is_empty())
         parts = incoming['content']
         self.assertEqual([part['text'] for part in parts if part['type'] == 'text'],

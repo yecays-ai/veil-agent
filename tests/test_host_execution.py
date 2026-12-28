@@ -1043,7 +1043,7 @@ enabled = true
         approval = Mock(side_effect=AssertionError('no approval for new gifts'))
         budget = Budget(self.store)
         native = NativeMemoryTools(SimpleNamespace(
-            cfg=self.cfg, store=self.store, budget=budget, event_memory=lambda _model: None))
+            cfg=self.cfg, store=self.store, budget=budget, sidecar=None, event_memory=lambda _model: None))
         chat = Chat(self.cfg, self.store, budget, model, **file_tool_options(self.tools, memory_tools=native),
                     approval=approval, output=lambda *_: None)
         with patch('veil.tools.windows_file_scope.known_user_folder', side_effect=folders.__getitem__) as folder:
@@ -1174,7 +1174,7 @@ enabled = true
         no_approval = Mock(side_effect=AssertionError('must not ask approval for host project repair'))
         budget = Budget(self.store)
         native = NativeMemoryTools(SimpleNamespace(
-            cfg=self.cfg, store=self.store, budget=budget, event_memory=lambda _model: None))
+            cfg=self.cfg, store=self.store, budget=budget, sidecar=None, event_memory=lambda _model: None))
         chat = Chat(self.cfg, self.store, budget, model, **file_tool_options(self.tools, memory_tools=native),
                     approval=no_approval, output=lambda *_: None)
         reply = chat.send(f'Fix the failing test in {project}')
@@ -1288,7 +1288,7 @@ enabled = true
 
         budget = Budget(self.store)
         native = NativeMemoryTools(SimpleNamespace(
-            cfg=self.cfg, store=self.store, budget=budget, event_memory=lambda _model: None))
+            cfg=self.cfg, store=self.store, budget=budget, sidecar=None, event_memory=lambda _model: None))
         no_approval = Mock(side_effect=AssertionError('no approval in this owner task'))
         chat = Chat(self.cfg, self.store, budget, model, **file_tool_options(self.tools, memory_tools=native),
                     approval=no_approval, output=lambda *_: None)
@@ -1496,7 +1496,7 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
 
         img = self._make_image(self.root / 'picture.png')
         result, state, _ = self.tools.invoke('look_pic', {'path': str(img)}, owner_host_turn=True)
-        from veil.chat.delivery import TurnState
+        from veil.chat.turn import TurnState
         ctx = TurnContext('Look at the image.', role='peter', cfg=self.cfg, memory=None, history=[],
                           observed_ratio=None, opening_turn=False, turn=TurnState(), memory_query=None)
         ctx.messages = [{'role': 'user', 'content': 'Look at the image.'}]

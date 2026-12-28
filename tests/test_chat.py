@@ -1,6 +1,9 @@
 from tests.chat_fixture import _model_script, _text_message, _tool_message, write_character
 from tests.file_tool_fixture import file_tool_options
-from veil.chat.delivery import BackgroundContext
+from veil.chat import bubbles
+from veil.chat import processing
+from veil.chat.turn import TurnState
+from veil.chat.turn import BackgroundContext
 from veil.chat import delivery as chat_delivery
 from veil.chat import tool_dispatch as chat_dispatch, tool_schemas as chat_tools
 from veil.chat import interactions as chat_interactions
@@ -376,7 +379,7 @@ class ChatTests(unittest.TestCase):
         from veil.server.chat_timeline import post_message_action
         from veil.server.mobile_gateway import valid_message_action
         hub = SimpleNamespace(chat=self.chat)
-        body = {'action': 'heart', 'message_id': chat_delivery.latest_reply_message_id(self.chat)}
+        body = {'action': 'heart', 'message_id': processing.latest_reply_message_id(self.chat)}
         self.assertTrue(valid_message_action(body))
         result = post_message_action(hub, body)
         self.assertEqual(result[1]['note'], note)
@@ -640,7 +643,7 @@ class ChatTests(unittest.TestCase):
                                      'message_id': 'kept-receipt', 'request_id': row['request_id'],
                                      'print_receipt': True, 'heart_note': 'A heart on the receipt.'})
         chat.history, chat.rounds = chat.recent()
-        chat.send(**chat_delivery.prepare_regeneration(chat, row['message_id']))
+        chat.send(**processing.prepare_regeneration(chat, row['message_id']))
 
         def assert_prior_heart():
             request = str(self.model.call_args)
@@ -734,7 +737,7 @@ class ChatTests(unittest.TestCase):
         self.assertTrue(any(block['label'] == 'tool_result' for block in last['blocks']))
         self.assertTrue(last['tools'])
         reply = next(row for row in self.store.read(chat.path)
-                     if row.get('message_id') == chat_delivery.latest_reply_message_id(chat))
+                     if row.get('message_id') == processing.latest_reply_message_id(chat))
         self.assertEqual(reply['request_id'], rows[0]['request_id'])
 
     def test_tools_enabled_without_runtime_manager_is_explained(self):
@@ -761,28 +764,28 @@ class ChatTests(unittest.TestCase):
         self.assertIn('sticker', send_message_schema(stickers=True)['function']['parameters']['properties'])
         outputs = []
         chat = Chat(self.cfg, self.store, self.budget, self.model, output=outputs.append)
-        rejected, state, _ = chat_delivery.send_message(chat, json.dumps({'sticker': '丑猫/打人'}), 'request-sticker-off')
+        rejected, state, _ = bubbles.send_message(chat, json.dumps({'sticker': '丑猫/打人'}), 'request-sticker-off')
         self.assertEqual(state, '被拒绝')
         chat.sticker_library = library
-        missing, state, _ = chat_delivery.send_message(chat, json.dumps({'sticker': '丑猫/没有'}), 'request-sticker-missing')
+        missing, state, _ = bubbles.send_message(chat, json.dumps({'sticker': '丑猫/没有'}), 'request-sticker-missing')
         self.assertEqual(state, '被拒绝')
         self.assertIn('stickers tool', missing)
         self.assertIn('丑猫/打人', missing)
-        missing, state, _ = chat_delivery.send_message(chat, json.dumps({'sticker': '丑猫/'}), 'request-sticker-no-name')
+        missing, state, _ = bubbles.send_message(chat, json.dumps({'sticker': '丑猫/'}), 'request-sticker-no-name')
         self.assertEqual(state, '被拒绝')
         self.assertIn('丑猫/打人', missing)
-        voice, state, _ = chat_delivery.send_message(chat, json.dumps({'sticker': '丑猫/打人', 'voice': True}), 'request-sticker-voice')
+        voice, state, _ = bubbles.send_message(chat, json.dumps({'sticker': '丑猫/打人', 'voice': True}), 'request-sticker-voice')
         self.assertEqual(state, '被拒绝')
-        result, state, _ = chat_delivery.send_message(chat, json.dumps({'sticker': '丑猫/打人'}), 'request-sticker')
+        result, state, _ = bubbles.send_message(chat, json.dumps({'sticker': '丑猫/打人'}), 'request-sticker')
         self.assertEqual((result, state), ('Sent.', '成功'))
-        words, state, _ = chat_delivery.send_message(chat, json.dumps({'sticker': '丑猫/打人', 'text': 'take that'}),
+        words, state, _ = bubbles.send_message(chat, json.dumps({'sticker': '丑猫/打人', 'text': 'take that'}),
                                             'request-sticker-caption')
         self.assertEqual(state, '成功')
         rows = self.store.read('test/chat.jsonl')
         self.assertEqual([row['content'] for row in rows],
                          ['[表情包：丑猫/打人]', '[表情包：丑猫/打人]', 'take that'])
         before = len(rows)
-        bad, state, _ = chat_delivery.send_message(chat, json.dumps({'sticker': '丑猫/打人', 'text': 'x', 'done': 'yes'}), 'request-bad')
+        bad, state, _ = bubbles.send_message(chat, json.dumps({'sticker': '丑猫/打人', 'text': 'x', 'done': 'yes'}), 'request-bad')
         self.assertEqual(state, '被拒绝')
         self.assertEqual(len(self.store.read('test/chat.jsonl')), before)  # nothing half-sent
 
@@ -867,7 +870,7 @@ class ChatTests(unittest.TestCase):
     def test_send_message_file_is_available_only_with_lab_attachment_hooks(self):
         self.assertNotIn('file', send_message_schema()['function']['parameters']['properties'])
         self.assertIn('file', send_message_schema(files=True)['function']['parameters']['properties'])
-        rejected, state, _ = chat_delivery.send_message(self.chat, json.dumps({'text': 'hello', 'file': 'lab/story.md'}),
+        rejected, state, _ = bubbles.send_message(self.chat, json.dumps({'text': 'hello', 'file': 'lab/story.md'}),
                                                     'request-no-files')
         self.assertEqual(state, '被拒绝')
         self.assertIn('bubble_up', rejected)
@@ -881,7 +884,7 @@ class ChatTests(unittest.TestCase):
         chat.attachment_reader = Mock(return_value={'name': 'story.md', 'suffix': '.md',
             'mime': 'text/plain', 'view': 'text', 'size': 12, 'data': b'first version'})
         chat.attachment_saver = Mock(return_value=saved)
-        result, state, _ = chat_delivery.send_message(chat, json.dumps({'text': 'Here is the poem.',
+        result, state, _ = bubbles.send_message(chat, json.dumps({'text': 'Here is the poem.',
                                                          'file': 'lab/story.md'}),
                                              'request-with-file')
 
@@ -898,7 +901,7 @@ class ChatTests(unittest.TestCase):
             'mime': 'text/plain', 'view': 'text', 'size': 12, 'data': b'first version'})
         chat.attachment_saver = Mock(return_value=None)
 
-        result, state, _ = chat_delivery.send_message(chat, json.dumps({'text': 'Here is the poem.',
+        result, state, _ = bubbles.send_message(chat, json.dumps({'text': 'Here is the poem.',
                                                          'file': 'lab/story.md', 'voice': True}),
                                              'request-save-failed')
 
@@ -920,7 +923,7 @@ class ChatTests(unittest.TestCase):
         chat.attachment_discarder = Mock()
 
         with self.assertRaisesRegex(RuntimeError, 'fictional local failure'):
-            chat_delivery.send_message(chat, json.dumps({'text': 'Here is the poem.',
+            bubbles.send_message(chat, json.dumps({'text': 'Here is the poem.',
                                           'file': 'lab/story.md', 'voice': True}),
                               'request-voice-failed')
 
@@ -1120,7 +1123,6 @@ class ChatTests(unittest.TestCase):
         from veil.core.agent_types import BudgetExceeded
         outputs = []
         self.chat.send = Mock(side_effect=[BudgetExceeded('本次费用上限会超过 ¥10/天，未发送。'), 'ok again'])
-        self.chat.turn.reply_displayed = True
         run_chat(self.chat, Mock(side_effect=['first request', 'second request', '/quit']), outputs.append)
         self.assertEqual(self.chat.send.call_count, 2)
         self.assertTrue(any('未发送' in str(item) for item in outputs))
@@ -1193,7 +1195,7 @@ class ChatTests(unittest.TestCase):
                            else model_tool_result(tool, body, '成功'))
                 message = {'role': 'tool', 'tool_call_id': 'fixture', 'content': content}
                 context = TurnContext('', role='peter', cfg=SimpleNamespace(provider={'max_input_tokens': 700}),
-                                      memory=None, history=[], observed_ratio=1.0, opening_turn=False, turn=chat_delivery.TurnState(), memory_query=None)
+                                      memory=None, history=[], observed_ratio=1.0, opening_turn=False, turn=TurnState(), memory_query=None)
                 context.messages = [message]
                 context.bind_tool_loop(Mock())
                 context.request_size = lambda _tools: len(context.messages[0]['content'])
@@ -1302,18 +1304,25 @@ class ChatTests(unittest.TestCase):
     def test_media_completion_runs_once_on_storage_failures(self):
         from veil.server.web_agent import ChatInput
         append = self.store.append
-        for role, persisted in (('user', False), ('assistant', True)):
-            with self.subTest(role=role):
+        for role, error in (('user', UserError), ('assistant', UserError), ('assistant', OSError)):
+            with self.subTest(role=role, error=error):
                 complete = Mock()
                 def fail_row(path, row):
                     if path == self.chat.path and row.get('role') == role:
-                        raise UserError('fictional disk failure')
+                        raise error('fictional disk failure')
                     return append(path, row)
+                events = []
+                read = Mock(side_effect=[ChatInput('hello', None, complete), '/quit'])
                 with patch.object(self.store, 'append', side_effect=fail_row):
-                    with self.assertRaises(UserError):
-                        run_chat(self.chat, Mock(side_effect=[ChatInput('hello', None, complete), '/quit']),
-                                 lambda _: None)
-                complete.assert_called_once_with(persisted)
+                    if role == 'user':
+                        with self.assertRaises(UserError):
+                            run_chat(self.chat, read, events.append)
+                    else:
+                        run_chat(self.chat, read, events.append)
+                        self.assertEqual(read.call_count, 2)
+                        self.assertTrue(any(getattr(e, 'is_error', False) and '回复未能保存' in str(e) for e in events))
+                        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
+                complete.assert_called_once_with(role == 'assistant')
 
     def test_invalid_photo_history_falls_back_without_blocking_text_chat(self):
         for mime in ([], {}, None, 42, 'unsupported/type'):
@@ -1789,8 +1798,8 @@ class ChatTests(unittest.TestCase):
 
 
     def test_delivery_runs_without_chat(self):
-        turn = chat_delivery.TurnState()
-        turn.silent_chosen = True
+        turn = TurnState()
+        turn.ending = 'silent'
         turn.input_message_ids = ('m1',)
         self.assertEqual(turn.resolve_outcome(stopped=False), ('silent', 'm1', ''))
         self.assertEqual(turn.resolve_outcome(stopped=True), ('silent', None, ''))
@@ -1799,8 +1808,8 @@ class ChatTests(unittest.TestCase):
             cfg=SimpleNamespace(id='standalone'), store=self.store,
             message_receipt_output=receipts.append,
         )
-        chat_delivery.record_processing(minimal, 'b1', 'pending', message_ids=['m1'], receipt_message_id='m1')
-        chat_delivery.record_processing(minimal, 'b1', 'replied', read_message_id='m1')
+        processing.record_processing(minimal, 'b1', 'pending', message_ids=['m1'], receipt_message_id='m1')
+        processing.record_processing(minimal, 'b1', 'replied', read_message_id='m1')
         log = self.store.read('standalone/message-processing.jsonl')
         self.assertEqual([row['state'] for row in log], ['pending', 'replied'])
         self.assertEqual([r.receipt for r in receipts], ['message_processing', 'message_read'])

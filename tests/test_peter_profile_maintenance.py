@@ -129,6 +129,23 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.assertEqual(1, len(matches), rows)
         return matches[0]
 
+    def test_rejected_relationship_replacement_preserves_the_batch_and_returns_a_reason(self):
+        self.seed(relationship=[item('pin', 'Wednesday is our movie night.', source='user', locked=True),
+                                item('a', 'We went to the park last week.')])
+        chat = self.chat()
+        before = self.manifest(chat, 'relationship')['relationship']
+        pinned, old = (self.entry(chat, 'relationship', part) for part in ('movie night', 'park'))
+        for fields, reason in (({'text': pinned['text']}, 'locked'),
+                               ({'text': 'A different afternoon.', 'sources': [42]}, 'sources')):
+            with self.subTest(reason=reason):
+                result = self.run_tool(chat, 'jot_about_lan', {'section': 'relationship', 'ops': [
+                    {'op': 'add', 'text': 'This addition must not be committed.'},
+                    {'op': 'replace', 'id': old['id'], **fields},
+                ]})
+                self.assertEqual('被拒绝', result.state, result.result)
+                self.assertIn(reason, result.result)
+                self.assertEqual(before, self.manifest(chat, 'relationship')['relationship'])
+
     def test_merge_from_a_full_relationship_preserves_sources_preview_and_restore(self):
         locked_text = '每周三晚上一起看一部电影。'
         first = '她忙的时候不要连发消息，等她先回。'

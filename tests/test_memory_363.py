@@ -1,6 +1,7 @@
 """Ticket 363: every explicit save remains distinct, updates rewrite the whole memory,
 merged copies are archived (not deleted), and Lan can lock, restore and see what changed."""
 import sqlite3
+from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,7 +9,6 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from veil.core.agent_types import UserError
 from veil.brain.brain_p4_api import library
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
@@ -59,6 +59,17 @@ class Fixture(unittest.TestCase):
 
 
 class NewSaveTests(Fixture):
+    def test_panel_can_correct_a_long_standalone_memory_without_losing_the_ending(self):
+        body = ('Blue lamp. ' * 145).strip()
+        key = self.saved('Lamp', body)
+        hub = SimpleNamespace(chat=SimpleNamespace(cfg=self.memory.cfg, store=self.store, memory=self.memory))
+        entry = library(hub, {'id': [key]})['items'][0]
+        corrected = body.replace('Blue', 'Gray', 1)
+        ok, message = self.native.panel_edit(key, {'content': corrected}, expected_sha256=entry['edit_revision'])
+        self.assertTrue(ok, message)
+        self.assertEqual(self.memory.content_for(key), corrected)
+        self.assertEqual(self.native.panel_versions(key)[0]['body'].strip(), body)
+
     def test_related_memories_do_not_block_a_new_explicit_save(self):
         key = self.saved('Lamp', 'she showed me the blue lamp on 11-02.')
         self.assertEqual(self.native.sidecar.get(key)['sources'][0]['via'], 'hold')
@@ -195,13 +206,26 @@ class RewriteTests(Fixture):
         ok, message = self.native.panel_edit(self.a, {'content': 'Lan fixed this: 11-06, fog tide.'})
         self.assertTrue(ok, message)
         self.native.panel_lock(self.a, False)
-        self.assertEqual(self.native._trace({'bucket_id': self.a, 'content': 'on 11-06 mine'}, None)[1], '成功')
+        args = {'bucket_id': self.a, 'content': 'on 11-06 mine'}
+        self.assertEqual(self.tools.invoke('trace_mem', args, None)[1], '被拒绝')
+        self.assertIn('Lan fixed this', self.tools.invoke('read_memory', {'memory_id': self.a}, None)[0])
+        self.assertEqual(self.tools.invoke('trace_mem', args, None)[1], '成功')
+
+    def test_title_and_reason_edits_are_part_of_the_seen_revision(self):
+        for field in ('title', 'why_remembered'):
+            with self.subTest(field=field):
+                self.tools.invoke('recall', {'query': 'fog'}, None)
+                self.assertTrue(self.native.panel_edit(self.a, {field: 'Corrected by the user'})[0])
+                stale = {'content': 'Old draft', field: 'Earlier metadata'}
+                self.assertEqual(self.hold(target_id=self.a, **stale)[1], '被拒绝')
+                self.assertEqual(self.tools.invoke('trace_mem', dict(stale, bucket_id=self.a), None)[1], '被拒绝')
+                self.assertEqual(self.memory.visible_records([self.a])[self.a][field], 'Corrected by the user')
 
     def test_a_damaged_sidecar_does_not_read_as_unlocked(self):
         self.native.panel_lock(self.a, True)
-        with patch.object(self.native.sidecar, 'locked', side_effect=UserError('damaged sidecar')):
-            with self.assertRaises(UserError):
-                self.native._trace({'bucket_id': self.a, 'content': 'changed'}, None)
+        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
+            db.execute('ALTER TABLE sidecar_state RENAME TO unavailable_sidecar')
+        self.assertEqual(self.native._trace({'bucket_id': self.a, 'content': 'changed'}, None)[1], '被拒绝')
         self.assertNotEqual(self.memory.content_for(self.a), 'changed')
 
     def test_patch_and_whole_body_may_grow_but_failed_patch_keeps_original(self):

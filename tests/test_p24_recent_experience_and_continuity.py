@@ -1,5 +1,5 @@
 from tests.chat_fixture import _model_script, _text_message, _tool_message
-from veil.chat.delivery import BackgroundContext
+from veil.chat.turn import BackgroundContext
 """P2-4: unified recent experience projection, visual glance, cross-day time, travel pack,
 budget-constrained multi-batch historical photos, and autonomy cleanup."""
 import base64

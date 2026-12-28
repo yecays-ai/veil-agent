@@ -132,14 +132,14 @@ class EmbeddingDimensionTests(BrainFixture):
             matching = seed_memory(
                 connection, {'body': '别的记忆', 'title': '1024'},
                 embedder=CountingEmbedder([0.4] * 1024, 'tiny-3d').embed)['memory_id']
-        text, meta = brain_retrieval.search_text(
+        rows, meta = brain_retrieval.search_rows(
             self.db, '别的东西', embedder=CountingEmbedder([0.4] * 1024, 'tiny-3d'))
         self.assertEqual(meta['skipped_dim'], 1)
-        self.assertIn('[bucket_id:', text)
+        self.assertIn(matching, {row['id'] for row in rows})
         index = brain_retrieval.BrainIndex(self.db)
-        self.assertEqual([mid for mid, _ in index.vector_candidates([0.4] * 1024)], [matching])
+        self.assertEqual(index.vector_candidates([0.4] * 1024), [matching])
         diag = {}
-        self.assertEqual([mid for mid, _ in index.vector_candidates([0.4] * 1024, diagnostics=diag)], [matching])
+        self.assertEqual(index.vector_candidates([0.4] * 1024, diagnostics=diag), [matching])
         self.assertEqual(diag['skipped_dim'], 1)
 
     def test_a_different_embedding_model_is_never_mixed(self):
@@ -147,15 +147,15 @@ class EmbeddingDimensionTests(BrainFixture):
             seed_memory(
                 connection, {'body': '蓝色风筝', 'title': '风筝'},
                 embedder=CountingEmbedder([1.0, 0.0, 0.0], 'model-a').embed)
-        text, meta = brain_retrieval.search_text(
+        rows, meta = brain_retrieval.search_rows(
             self.db, '风筝', embedder=CountingEmbedder([1.0, 0.0, 0.0], 'model-b'), model='model-b')
         self.assertTrue(meta['model_mismatch'])
         self.assertTrue(meta['keyword_only'])
-        self.assertIn('[bucket_id:', text)   # the keyword channel still answers
-        same, same_meta = brain_retrieval.search_text(
+        self.assertIn('风筝', rows[0]['body'])
+        same, same_meta = brain_retrieval.search_rows(
             self.db, '风筝', embedder=CountingEmbedder([1.0, 0.0, 0.0], 'model-a'), model='model-a')
         self.assertFalse(same_meta['model_mismatch'])
-        self.assertIn('风筝', same)
+        self.assertIn('风筝', same[0]['body'])
 
     def test_writer_refuses_a_vector_from_another_embedding_model(self):
         with self.db_conn() as connection:
@@ -175,17 +175,10 @@ class EmbeddingDimensionTests(BrainFixture):
 
 class ConfigAndDateTests(BrainFixture):
     def test_breath_search_uses_the_configured_weights_and_dates(self):
-        authority = self.memory.brain_authority
-        captured = {}
-
-        def fake_search_text(db_path, query, limit=8, embedder=None, settings=None, **kwargs):
-            captured.update({'query': query, 'limit': limit, 'settings': settings, **kwargs})
-            return 'ok', {'ids': []}
-        with patch('veil.brain.recall.brain_retrieval.search_text', fake_search_text):
-            self.assertEqual(brain_retrieval.active_search(
-                authority.db_path, 'q', 5, CountingEmbedder([1.0], 'model-a'),
-                memory_cfg=self.cfg.memory, date_from='2026-11-01',
-                date_to='2026-11-30', rows=False), 'ok')
+        with patch.object(brain_retrieval, 'search_rows', return_value=([], {})) as search:
+            self.memory.search('q', limit=5, date_from='2026-11-01', date_to='2026-11-30')
+        captured = search.call_args.kwargs
+        self.assertEqual(captured['settings'], self.memory.retrieval_settings)
         self.assertEqual(captured['date_from'], '2026-11-01')
         self.assertEqual(captured['date_to'], '2026-11-30')
         self.assertEqual(captured['model'], 'fake-embedding')
@@ -200,15 +193,10 @@ class ConfigAndDateTests(BrainFixture):
                 seed_memory(
                     connection, {'body': body, 'title': body, 'created': created},
                     embedder=CountingEmbedder([0.4] * 1024, 'fake-embedding').embed)
-        authority = self.memory.brain_authority
-        text = brain_retrieval.active_search(authority.db_path, '十一月', 10, self.memory._embedder,
-                                             memory_cfg=self.cfg.memory,
-                                             date_from='2026-11-10', date_to='2026-11-30', rows=False)
-        self.assertIn('十一月二十号的事', text)
-        self.assertNotIn('十一月一号的事', text)
+        hits = self.memory.search('十一月', limit=10, date_from='2026-11-10', date_to='2026-11-30')
+        self.assertEqual([r['body'] for r in hits], ['十一月二十号的事'])
         with self.assertRaises(ValueError):
-            brain_retrieval.active_search(authority.db_path, '十一月', 10, self.memory._embedder,
-                                          memory_cfg=self.cfg.memory, date_from='2026-13-40', rows=False)
+            self.memory.search('十一月', limit=10, date_from='2026-13-40')
 
 
 class SharedEmbeddingTests(BrainFixture):
@@ -229,15 +217,15 @@ class SharedEmbeddingTests(BrainFixture):
     def test_scored_vector_does_not_cross_visibility_or_index_reload(self):
         index = brain_retrieval.BrainIndex(self.db)
         query = brain_retrieval.RecallVector([1.0, 0.0])
-        embed = CountingEmbedder(query, 'tiny')
+        embed = CountingEmbedder(query.values, 'tiny')
         a = self.create('first bird', created='2026-11-01', embedder=embed)
         b = self.create('later bird', created='2026-12-01', embedder=embed)
         index.search('bird', query_vector=query, date_to='2026-11-02')
-        self.assertEqual({k for k, _ in index.vector_candidates(query)}, {a, b})
+        self.assertEqual(set(index.vector_candidates(query)), {a, b})
         with self.db_conn() as db:
             db.execute('UPDATE memories SET is_deleted=1 WHERE id=?', (a,))
             db.commit()
-        self.assertEqual([k for k, _ in index.vector_candidates(query)], [b])
+        self.assertEqual(index.vector_candidates(query), [b])
         self.assertEqual(index.vector_candidates(query, model='different'), [])
 
 class JudgeTimerTests(unittest.TestCase):
@@ -251,13 +239,10 @@ class JudgeTimerTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         store = Store(Path(tmp.name))
-        memory = SimpleNamespace(
-            cfg=SimpleNamespace(id='fake', memory={'model': 'fake-embedding'}),
-            budget=Budget(store),
-            visible_records=lambda ids: {k: {'body': 'body ' + k} for k in ids},
-            store=store)
-        judge = RecallJudge(memory, cfg, model, {'timeout_seconds': timeout, 'ombre_candidates': 8,
-                            'vector_candidates': 8, 'enabled': True, 'breaker_failures': 3, 'breaker_seconds': 60})
+        cfg.id = 'fake'
+        judge = RecallJudge(cfg, model, {'timeout_seconds': timeout, 'ombre_candidates': 8,
+                            'vector_candidates': 8, 'enabled': True, 'breaker_failures': 3, 'breaker_seconds': 60},
+                            store=store, budget=Budget(store), embedder=None)
         self.addCleanup(judge.close)
 
         def fake_ask(_messages):
@@ -274,18 +259,19 @@ class JudgeTimerTests(unittest.TestCase):
             return [0.0]
 
         judge.embed_query = slow_embedding
-        self.assertEqual(judge.choose('q', [('a', 'body a')], judge.prepare('q')), [])
+        _, report = judge.prepare('q')
+        self.assertEqual(judge.choose('q', {'a': {'body': 'body a'}}, report), [])
         elapsed = time.monotonic() - started
         self.assertLess(elapsed, 1.6)
-        self.assertEqual(judge.last_choice['status'], 'empty')
-        self.assertGreater(judge.last_choice['embedding_seconds'], 0.6)
-        self.assertGreater(judge.last_choice['model_seconds'], 0.2)
+        self.assertEqual(report['status'], 'empty')
+        self.assertGreater(report['embedding_seconds'], 0.6)
+        self.assertGreater(report['model_seconds'], 0.2)
 
     def test_a_slow_model_fails_as_a_model_timeout(self):
         judge = self._judge(SimpleNamespace(delay=0.9), timeout=0.2)
         with self.assertRaises(JudgeFailed) as caught:
-            judge.choose('q', [('a', 'body a')], [0.0])
+            judge.choose('q', {'a': {'body': 'body a'}}, {'embedding_seconds': 0.0})
         self.assertEqual(caught.exception.reason, 'timeout')
         self.assertEqual(caught.exception.detail, 'model')
-        self.assertEqual(judge.last_choice['status'], 'failed')
-        self.assertEqual(judge.last_choice['reason'], 'timeout')
+        self.assertEqual(judge.last['kind'], 'failed')
+        self.assertEqual(judge.last['reason'], 'timeout')

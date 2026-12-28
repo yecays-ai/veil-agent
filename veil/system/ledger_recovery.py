@@ -8,6 +8,7 @@ import base64
 import json
 import os
 import re
+import signal
 import threading
 import time
 from contextlib import contextmanager
@@ -19,6 +20,22 @@ from pathlib import Path
 from veil.core.agent_types import UserError, now
 from veil.core.runtime_env import lock_file
 from veil.paths import atomic_write_bytes
+
+
+@contextmanager
+def saving():
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    interrupted = []
+    prev = signal.signal(signal.SIGINT, lambda *_: interrupted.append(True))
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, prev)
+    if interrupted:
+        raise KeyboardInterrupt
+
 
 RECOVERY_MARKER_NAME = '.veil-restore-incomplete.json'
 UNVERIFIED_MARKER = 'costs-unverified.json'

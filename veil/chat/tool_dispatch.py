@@ -6,12 +6,15 @@ import json
 from pathlib import Path
 import sys
 
-from veil.chat import delivery as chat_delivery, reply_cadence as chat_cadence, tool_schemas as chat_tools
+from veil.chat import bubbles, interactions, reply_text
+from veil.chat import reply_cadence as chat_cadence, tool_schemas as chat_tools
 from veil.chat.interactions import RecallRejected, execute_message_interact
+from veil.chat.turn import turn_approval
 from veil.core.agent_types import ToolRejected, UserError, _ToolExecution, now
 from veil.core.facts import decode_tool_arguments, wrap_untrusted_tool_data
 from veil.core.model_settings import request_output_capacity
 from veil.integrations.mcp_local import change_local
+from veil.life import virtual_cards
 from veil.tools import approvals, pending_approvals as approval_requests, tool_failures
 from veil.tools.tool_activity import private_browser_tool
 
@@ -63,7 +66,7 @@ def invoke_mcp(chat, name, args, request_id, tool_call_id, autonomy):
             args = preview_args(args, chat.attachment_reader)
         except ValueError as exc:
             return str(exc), '被拒绝', name
-    approval, should_stop = chat_delivery.turn_approval(chat, autonomy), _stop_check(chat, autonomy)
+    approval, should_stop = turn_approval(chat, autonomy), _stop_check(chat, autonomy)
     bg = chat.bg if autonomy else None
     if (bg and (runner := getattr(chat, 'autonomy_controller', None)) and not bg.is_glance
             and chat.mcp_services.managed_provider(name) in ('github', 'chrome_bridge')):
@@ -81,25 +84,13 @@ def invoke_mcp(chat, name, args, request_id, tool_call_id, autonomy):
             return runner.hub.approval(prompt, should_stop=stop_waiting)
     ctx = getattr(type(chat.mcp_services), 'tool_context', None)
     with (ctx(chat.mcp_services, name, request_id, tool_call_id, bg.run_id if bg else None) if callable(ctx) else nullcontext()):
-        result, state, summary = chat.mcp_services.invoke(
+        return chat.mcp_services.invoke(
             name, args, approval, should_stop=should_stop,
             host_task=not autonomy and chat.host_turn.host_access())
-    if name == 'mcp__printer__submit_print' and state == '成功':
-        try:
-            status = chat_delivery._deliver_message(
-                chat, {'text': '🖨️ 已提交一次打印。'}, request_id, tool_call_id, None,
-                print_receipt=args.get('proof'),
-            )[1]
-            recorded = status in ('成功', '已存在')
-        except (OSError, ValueError, UserError):
-            recorded = False
-        if not recorded:
-            result = str(result) + '\n打印已提交，但聊天通知未写入；不要重打。'
-    return result, state, summary
 
 
 def _approve_profile(chat, autonomy, op, section, preview, denied_text):
-    approval = chat_delivery.turn_approval(chat, autonomy)
+    approval = turn_approval(chat, autonomy)
     if autonomy or approval is None:
         return preview.get('approval_message') or "Nothing changed; night maintenance does not rewrite the user's text.", '被拒绝'
     prompt = '\n'.join(p for p in (preview.get('approval_prompt') or '', preview.get('diff') or '', 'Allow this one change? y/N') if p)
@@ -223,14 +214,12 @@ def _invoke_subagent_tool(chat, args, autonomy):
 
 def _dispatch_builtin(chat, name, arguments, request_id, tool_call_id, autonomy, offered, messages):
     jargs = lambda: decode_tool_arguments(arguments)
-    if name == 'bubble_up':
-        return chat_delivery.send_message(chat, arguments, request_id, tool_call_id)
     if name == 'unsend':
         if not isinstance(mid := (a.get('message_id') if isinstance(a := jargs(), dict) else None), str):
             return 'This recall request is not available.', '被拒绝', name
         try:
             from veil.chat.interactions import recall_message
-            chat_delivery.publish_own_recall(chat, recall_message(chat, mid, 'assistant'))
+            interactions.publish_own_recall(chat, recall_message(chat, mid, 'assistant'))
             return 'Message withdrawn.', '成功', name
         except RecallRejected as exc:
             return f'Not withdrawn: {exc} The message stays as it is.', '被拒绝', name
@@ -287,7 +276,7 @@ def _dispatch_builtin(chat, name, arguments, request_id, tool_call_id, autonomy,
     simple = {
         'reply_later': lambda: chat_cadence.reply_later(chat, arguments),
         'stay_silent': lambda: chat_cadence.stay_silent(chat),
-        'card_action': lambda: chat_delivery.card_action(chat, arguments),
+        'card_action': lambda: virtual_cards.card_action(chat, arguments),
         'nudge': lambda: execute_message_interact(chat, arguments),
         'expand_capability': lambda: chat_tools.expand_capability(chat, arguments),
         'mcp_status': lambda: chat.mcp_services.status_tool(arguments, can_request=not autonomy and any(
@@ -301,7 +290,7 @@ def _dispatch_builtin(chat, name, arguments, request_id, tool_call_id, autonomy,
         'patch_notes': lambda: (chat_tools.capability_history_record(chat) or 'No capability changes are recorded yet.', '成功', name),
         'my_log': lambda: approval_requests.read_activity(chat, chat_tools.tool_arguments(arguments)),
         'beg_lan': lambda: approval_requests.request(chat, jargs()),
-        'thought': lambda: chat_delivery.manage_thought(chat, jargs()),
+        'thought': lambda: reply_text.manage_thought(chat, jargs()),
         'minime': lambda: _invoke_subagent_tool(chat, jargs(), autonomy),
         'generate_image': lambda: _invoke_generate_image(chat, jargs(), autonomy),
     }
@@ -321,10 +310,14 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
     if not isinstance(arguments, dict):
         arguments = call.function.arguments
     activity_detail = failure_detail = None
+    queued = ()
     if private_browser is None:
         private_browser = private_browser_tool(getattr(chat, 'mcp_services', None), name)
     try:
-        if (dispatched := _dispatch_builtin(chat, name, arguments, request_id, tool_call_id, autonomy, offered, messages)) is not None:
+        if name == 'bubble_up':
+            queued = []
+            result, state, summary = bubbles.send_message(chat, arguments, request_id, tool_call_id, queued=queued)
+        elif (dispatched := _dispatch_builtin(chat, name, arguments, request_id, tool_call_id, autonomy, offered, messages)) is not None:
             result, state, summary = dispatched
         else:
             args = decode_tool_arguments(arguments)
@@ -346,7 +339,7 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
                 if (name in ('poke_control', 'herd_window', 'open_app')
                         or (not visual and getattr(chat.files, 'host_execution_enabled', False) is True)):
                     kw['owner_host_turn'] = not autonomy and chat.host_turn.host_access()
-                result, state, summary = chat.tools.invoke(name, args, chat_delivery.turn_approval(chat, autonomy), **kw)
+                result, state, summary = chat.tools.invoke(name, args, turn_approval(chat, autonomy), **kw)
                 if visual:
                     activity_detail = getattr(result, 'activity_detail', None)
             else:
@@ -370,7 +363,7 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
     structured = getattr(result, 'fix', None) is not None or getattr(result, 'received', None) is not None
     return _ToolExecution(
         text, state, summary, activity_detail,
-        failure_detail or (ledger if structured else None), outcome_unknown=failure_detail is not None,
+        failure_detail or (ledger if structured else None), outcome_unknown=failure_detail is not None, queued_ids=tuple(queued),
     )
 
 

@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from veil.brain.recall import recall_judge
-from veil.brain.recall.recall_judge import DEFAULTS, JudgeFailed, RecallJudge
+from veil.brain.recall.recall_judge import DEFAULTS, RecallJudge
 from veil.brain.recall.brain_retrieval import QueryEmbedder
 from veil.core.veil_agent import Budget, Store, make_model
 
@@ -109,11 +109,10 @@ class KeeperTests(unittest.TestCase):
         self.addCleanup(root.cleanup)
         cfg = SimpleNamespace(id='fake', provider={'model': 'judge-model'})
         store = Store(Path(root.name))
-        memory = SimpleNamespace(cfg=cfg, store=store, budget=Budget(store))
-        judge = RecallJudge(memory, cfg, _CountingModel(), dict(DEFAULTS))
+        self.client = _CountingEmbedder()
+        judge = RecallJudge(cfg, _CountingModel(), dict(DEFAULTS), store=store, budget=Budget(store),
+                            embedder=lambda: self.client)
         self.addCleanup(judge.close)
-        memory._embedder = _CountingEmbedder()
-        memory.embedder = lambda: memory._embedder
         return judge
 
     def test_a_burst_of_turns_shares_one_model_warmup(self):
@@ -127,7 +126,7 @@ class KeeperTests(unittest.TestCase):
 
     def test_the_keeper_pings_both_sockets_only_while_the_conversation_is_active(self):
         judge = self.make_judge()
-        embedder, model = judge.memory._embedder, judge.model
+        embedder, model = self.client, judge.model
         with mock.patch.object(recall_judge, 'KEEPALIVE_PING_SECONDS', 0.02), \
                 mock.patch.object(recall_judge, 'KEEPALIVE_WINDOW_SECONDS', 0.12):
             judge.prepare('a message')
@@ -155,15 +154,15 @@ class KeeperTests(unittest.TestCase):
                 provider = LoopbackProvider(get_status=get_status)
                 self.addCleanup(provider.close)
                 judge = self.make_judge()
-                judge.memory.cfg.memory = {'base_url': provider.base_url, 'model': 'loopback-embedding',
+                judge.cfg.memory = {'base_url': provider.base_url, 'model': 'loopback-embedding',
                                            'input_cny_per_million': '1'}
                 keys = mock.patch.object(QueryEmbedder, '_key', return_value='test-key')
                 keys.start()
                 self.addCleanup(keys.stop)
-                judge.memory._embedder = QueryEmbedder(judge.memory.cfg, judge.memory.budget)
-                self.addCleanup(judge.memory._embedder.close)
+                self.client = QueryEmbedder(judge.cfg, judge.budget)
+                self.addCleanup(self.client.close)
                 ping_finished = threading.Event()
-                ping = judge.memory._embedder.ping
+                ping = self.client.ping
 
                 def tracked_ping():
                     try:
@@ -171,21 +170,21 @@ class KeeperTests(unittest.TestCase):
                     finally:
                         ping_finished.set()
 
-                with mock.patch.object(judge.memory._embedder, 'ping', side_effect=tracked_ping):
+                with mock.patch.object(self.client, 'ping', side_effect=tracked_ping):
                     judge.warm()
                     self.assertTrue(ping_finished.wait(2))
                 self.assertEqual(provider.requests, [('GET', '/v1/models')])
-                costs = judge.memory.store.root / 'costs.jsonl'
+                costs = judge.store.root / 'costs.jsonl'
                 self.assertFalse(costs.exists())
-                self.assertEqual(tuple(judge.prepare('real query')), (0.25, 0.75))
+                self.assertEqual(judge.prepare('real query')[0].values, (0.25, 0.75))
                 self.assertEqual(provider.requests, [('GET', '/v1/models'), ('POST', '/v1/embeddings')])
                 events = [json.loads(line) for line in costs.read_text(encoding='utf-8').splitlines()]
                 self.assertEqual(sum(event['type'] == 'reserve' for event in events), 1)
                 judge._ping_connections()
-                self.assertEqual(tuple(judge.prepare('next query')), (0.25, 0.75))
+                self.assertEqual(judge.prepare('next query')[0].values, (0.25, 0.75))
                 self.assertEqual([method for method, _ in provider.requests], ['GET', 'POST', 'GET', 'POST'])
                 self.assertEqual(len(provider.connections), 1)
-                self.assertGreaterEqual(judge.memory._embedder.keepalive_seconds, 60)
+                self.assertGreaterEqual(self.client.keepalive_seconds, 60)
                 deadline = time.monotonic() + 2
                 while judge.model.last_timeout is None and time.monotonic() < deadline:
                     time.sleep(0.01)
@@ -194,10 +193,10 @@ class KeeperTests(unittest.TestCase):
     def test_prepare_after_close_reports_closed(self):
         judge = self.make_judge()
         judge.close()
-        with self.assertRaises(JudgeFailed) as error:
-            judge.prepare('after close')
-        self.assertEqual(error.exception.reason, 'closed')
-        self.assertEqual(judge.last_choice['status'], 'failed')
+        vector, report = judge.prepare('after close')
+        self.assertEqual(vector, ())
+        self.assertEqual(report['reason'], 'closed')
+        self.assertEqual(judge.last['kind'], 'failed')
 
 
 class MakeModelWarmTests(unittest.TestCase):

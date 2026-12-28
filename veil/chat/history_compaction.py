@@ -7,7 +7,7 @@ import threading
 import time
 
 from veil import prompts
-from veil.chat.interactions import is_replaced_reply, message_id_for
+from veil.chat.interactions import chat_event, is_replaced_reply, message_id_for
 from veil.core.agent_types import BudgetExceeded, RequestNotSent, character_can_read_chat, character_chat_text, identity_text, now, user_name
 from veil.core.model_settings import SettingsError, request_config
 from veil.life.life_state import local_time_label
@@ -17,7 +17,7 @@ _CHAT_REF = re.compile(r'\[chat:([^\]\s]+)\]')
 _IN_FLIGHT, _LOCK = set(), threading.Lock()
 
 
-def conversation_groups(events, start):
+def conversation_groups(events, start, *, notices=None):
     groups = []
     for row in events[start:]:
         if row.get('deleted'):
@@ -25,6 +25,10 @@ def conversation_groups(events, start):
         role = row['role']
         if role not in ('user', 'assistant') or not isinstance(row['content'], str):
             raise ValueError('invalid chat record')
+        if row.get('print_receipt'):
+            if notices is not None:
+                notices.append(chat_event(row))
+            continue
         if (role == 'user' and not row.get('delivery_rejected')) or not groups:
             groups.append([])
         groups[-1].append(row)
