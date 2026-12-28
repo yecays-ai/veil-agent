@@ -9,7 +9,7 @@ from test_recall_rotation import RecallMemoryFixture, seed_brain_rows
 from tests.chat_fixture import _text_message, _tool_message
 from veil.brain.brain_p4_api import library
 from veil.brain.memory_agent import Memory
-from veil.chat.delivery import BackgroundContext
+from veil.chat.turn import BackgroundContext
 from veil.core.veil_agent import ActivityState, Budget, Chat, RequestFailed, Store
 from veil.server.web_agent import Hub
 
@@ -56,7 +56,8 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         self.memory.save_recall_debug('r2')
         persisted = self.store.read('fake/recall-diagnostics.jsonl')[-1]
         self.assertEqual(persisted['budget_dropped'], ['train', 'rose'])
-        self.assertEqual(persisted['injected'], ['rose'])  # caller records the actual cut
+        self.assertEqual(persisted['injected'], [])
+        self.assertEqual(persisted['opening'], [])
 
     def test_association_reports_the_judgment_not_search_fallback(self):
         memory = self.memory
@@ -67,7 +68,7 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
 
         model = FakeJudgeModel(pick=['garden roses'])
         memory.embedder = lambda: FakeEmbedder()
-        judge = memory.attach_recall_judge(memory.cfg, model)
+        memory.attach_recall_judge(memory.cfg, model)
         memory.context('garden roses')
         self.assertEqual(memory.last_recall_debug['association']['picked'], ['rose'])
         model.pick = []
@@ -271,6 +272,8 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
             chat.send('garden roses')
         self.assertNotIn('rose', self.memory.last_context_refs)
         self.assertTrue(self.memory.last_recall_debug['final_trim'])
+        self.assertNotIn('rose', self.memory.last_recall_debug['injected'])
+        self.assertNotIn('rose', self.memory.last_recall_debug['relevant_recall'])
         self.assertIn('rose', self.memory.last_recall_debug['budget_dropped'])
         self.assertNotIn('rose', self.memory.last_recall_debug['lifecycle']['received'])
         self.assertEqual(self.memory.without_recalled_notes('Notes\nRose', [dict(id='rose', body='garden roses', line='Rose')]), 'Notes\nRose')

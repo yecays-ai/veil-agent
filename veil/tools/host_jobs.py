@@ -126,13 +126,16 @@ class HostJobs(JobRecords):
         atomic_write_bytes(self._path(data['job_id']),
                            json.dumps(data, ensure_ascii=False).encode('utf-8'), sync_parent=False)
 
+    def _managed(self):
+        return {key: job for key, job in self.active.items() if job.status != 'detached'}
+
     def active_count(self):
         with self.lock:
-            return sum(job.status != 'detached' for job in self.active.values())
+            return len(self._managed())
 
     def active_context(self):
         with self.lock:
-            ids = ', '.join(self.active)
+            ids = ', '.join(self._managed())
         return f'Active host jobs: {ids}. Use quest_check; completion will arrive automatically.' if ids else ''
 
     def start(self, command, cwd, timeout, should_stop, *, detach=False):
@@ -265,7 +268,7 @@ class HostJobs(JobRecords):
                 work.cancelled.set()
             for work in self.claimed_resumes.values():
                 work.cancelled.set()
-            managed = [job for job in self.active.values() if job.status != 'detached']
+            managed = self._managed().values()
             stopped = bool(managed or self.resumable or self.claimed_resumes)
             self.resumable.clear()
             for job in managed:

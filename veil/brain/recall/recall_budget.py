@@ -153,7 +153,7 @@ def fit(blocks, allowance, calibration, *, framing=None):
         content = block['text'].removesuffix(tail)
         header, _, original = content.partition('\n')
         body, pieces = partial_text(content, lambda t, b=block: fits(b, t), pointer)
-        match = matched_excerpt(original, block, body or '',
+        match = matched_excerpt(original, block, body.partition('\n')[2] if body else '',
                                 lambda s, b=block, h=header, t=tail: fits(b, h + '\n' + s + t))
         if match:
             body, pieces = header + '\n' + match, 1

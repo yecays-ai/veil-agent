@@ -4,11 +4,11 @@ from datetime import date, datetime, timedelta
 import json
 import re
 
-from veil.chat import delivery as chat_delivery, interactions as chat_interactions
+from veil.chat import interactions as chat_interactions, processing
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN
-from veil.chat.delivery import latest_read_message_id, latest_reply_message_id, unresolved_chat_notice
 from veil.chat.reply_cadence import reconcile_reply_later
-from veil.core.agent_types import ChatOutput, MESSAGE_ID_RE, UserError, identity_text, timeline_time
+from veil.core.agent_types import ChatOutput, MESSAGE_ID_RE, UserError, identity_text, is_shared_chat_message, timeline_time
+from veil.life import virtual_cards
 from veil.life.wallet import transfer_message_id
 from veil.tools.tool_activity import display_call
 from veil.tools.tool_facts import tool_fact_rows
@@ -117,7 +117,7 @@ def post_message_action(hub, body):
             if hub.chat is None:
                 raise UserError('当前消息不可用。')
             _, row = chat_interactions.message_record(hub.chat, mid, archive=True)
-            if row.get('role') != 'assistant' or row.get('recalled') or chat_interactions.is_replaced_reply(hub.chat, row):
+            if not chat_interactions.current_assistant_reply(hub.chat, row):
                 raise UserError('这条消息没有可查看的心情。')
             res = {'ok': True, 'note': row.get('heart_note'), 'time': row.get('heart_note_time') or row.get('time'),
                    **({'idea': row['heart_idea']} if row.get('heart_idea') else {})}
@@ -150,7 +150,7 @@ def queue_request_reply(hub):
             return False
         if hub.input_coordinator.has_action('request_reply'):
             return True
-        queued = {'last_reply': latest_reply_message_id(hub.chat)} if hub.busy and not hub.autonomy_busy and hub.chat else {}
+        queued = {'last_reply': processing.latest_reply_message_id(hub.chat)} if hub.busy and not hub.autonomy_busy and hub.chat else {}
         hub.input_coordinator.enqueue(ChatAction('request_reply', queued))
         if hub.autonomy_busy:
             hub.background_state.request_interrupt()
@@ -168,19 +168,30 @@ def _voice_status(media, lookup):
     return media
 
 
-def bubble_fields(hub, row):
+def _message_fields(row, state, heart_ids):
+    fields = {k: row[k] for k in ('virtual_card', 'virtual_card_event') if isinstance(row.get(k), dict)}
+    if row.get('delivery_rejected'):
+        fields['delivery_rejected'] = row['delivery_rejected']
+    if row.get('reply_to') and not row.get('recalled'):
+        fields['reply_to'] = row['reply_to']
+    if row.get('message_id') in heart_ids:
+        fields['has_heart'] = True
+    if state.get('reactions'):
+        fields['reactions'] = state['reactions']
+    if state.get('character_favorite'):
+        fields.update(character_favorite=True, character_favorite_note=state.get('character_favorite_note', ''))
+    return fields
+
+
+def bubble_fields(hub, row, *, state=None, heart_ids=()):
     fields = {k: row[k] for k in ('message_id', 'request_id') if isinstance(row.get(k), str)}
-    fields.update({k: row[k] for k in ('virtual_card', 'virtual_card_event') if isinstance(row.get(k), dict)})
+    fields.update(_message_fields(row, state or {}, heart_ids))
     if row.get('input_message_ids'):
         fields['input_message_ids'] = row['input_message_ids']
     elif parent := row.get('regeneration_parent_message_id'):
         fields['input_message_ids'] = [parent]
     if row.get('autonomy_run_id'):
         fields['autonomous'] = True
-    if row.get('delivery_rejected'):
-        fields['delivery_rejected'] = row['delivery_rejected']
-    if row.get('reply_to') and not row.get('recalled'):
-        fields['reply_to'] = row['reply_to']
     if isinstance(row.get('memory_refs'), list) and row['memory_refs']:
         fields['memory_refs'] = row['memory_refs']
     if attachments := timeline_attachments(hub, row.get('attachments')):
@@ -253,7 +264,7 @@ def _heart_ids(chat, rows):
     for row in rows:
         fu = row.get('heart_followup') or {}
         direct, delayed = row.get('heart_note') or row.get('heart_idea'), fu.get('heart_note') or fu.get('heart_idea')
-        if not (direct or delayed) or row.get('role') != 'assistant' or row.get('recalled') or chat_interactions.is_replaced_reply(chat, row):
+        if not (direct or delayed) or not chat_interactions.current_assistant_reply(chat, row):
             continue
         mid = row['message_id']
         if delayed:
@@ -278,7 +289,7 @@ def restore_chat_timeline(hub, chat, *, unsent=()):
         card = row.get('virtual_card') or {}
         if card.get('wallet_linked') and card.get('status') == 'pending':
             try:
-                chat_delivery.act_on_virtual_card(chat, card['recipient'], mid, 'receive')
+                virtual_cards.act_on_virtual_card(chat, card['recipient'], mid, 'receive')
             except (UserError, ValueError, OSError):
                 hub.push('notice', '转账已入账，卡片回执未能保存。请检查存储后重启重试。')
     states, cutoff = chat_interactions.project_message_states(chat, interaction_events), getattr(chat, 'history_window', {}).get('cutoff', '')
@@ -286,7 +297,7 @@ def restore_chat_timeline(hub, chat, *, unsent=()):
                   for i in chat_interactions.recent_interaction_activity(chat, after=cutoff, include_character=True,
                                                                         interaction_events=interaction_events)]
     heart_ids = _heart_ids(chat, chat.history_events)
-    visible = [row for row in chat.history_events if not row.get('recalled') and not row.get('delivery_rejected')]
+    visible = [row for row in chat.history_events if is_shared_chat_message(row)]
     user_ids = {row['message_id'] for row in visible if row['role'] == 'user'}
     request_ids = {row['request_id'] for row in visible if row['role'] in ('user', 'assistant') and row.get('request_id')}
     traces = []
@@ -314,16 +325,14 @@ def restore_chat_timeline(hub, chat, *, unsent=()):
             continue
         state = states.get(msg['message_id']) or {}
         hub.push(msg['role'], msg['content'], time=msg['time'], history=True, source=msg.get('source'), favorite=msg.get('favorite') is True,
-                 **({'has_heart': True} if msg['message_id'] in heart_ids else {}),
-                 **({'reactions': state['reactions']} if state.get('reactions') else {}),
-                 **({'character_favorite': True, 'character_favorite_note': state.get('character_favorite_note', '')} if state.get('character_favorite') else {}),
                  **({'recalled': True} if msg.get('recalled') else {}),
-                 **bubble_fields(hub, msg))
-    if read_id := latest_read_message_id(chat, records):
+                 **bubble_fields(hub, msg, state=state, heart_ids=heart_ids))
+    batches = processing.processing_batches(chat, records)
+    if read_id := processing.latest_read_message_id(chat, batches):
         hub.push('message_read', '', message_id=read_id)
-    if unresolved := unresolved_chat_notice(chat, records):
+    if unresolved := processing.unresolved_chat_notice(chat, batches):
         hub.output(ChatOutput(unresolved[1], request_id=unresolved[0], is_error=True))
-    reconcile_reply_later(chat, records)
+    reconcile_reply_later(chat, batches)
 
 
 def _apply_message_action(hub, body):
@@ -339,26 +348,26 @@ def _apply_message_action(hub, body):
         hub.message_action_busy = True
     try:
         if is_card:
-            from veil.life.virtual_cards import VirtualCardError, client_action_id
+            from veil.life.virtual_cards import VirtualCardError
             try:
                 if action in ('create_transfer', 'create_gift'):
                     card = body['card']
                     fields = {k: card[k] for k in ('amount', 'note', 'icon', 'content') if k in card}
-                    row, created = chat_delivery.create_virtual_card(
+                    row, created = virtual_cards.create_virtual_card(
                         hub.chat, 'user', CARD_ACTIONS[action], fields,
-                        client_action_id=client_action_id(card.get('client_id')),
+                        client_action_id=card.get('client_id'),
                     )
                     if created:
                         hub.push('user', row['content'], **bubble_fields(hub, row))
                     return '虚拟卡片已发送。'
-                updated, event, text = chat_delivery.act_on_virtual_card(hub.chat, 'user', message_id, CARD_ACTIONS[action])
+                updated, event, text = virtual_cards.act_on_virtual_card(hub.chat, 'user', message_id, CARD_ACTIONS[action])
                 hub.publish_virtual_card(message_id, updated, text)
                 hub.push(event['role'], event['content'], message_id=event['message_id'], virtual_card_event=event['virtual_card_event'])
                 return '虚拟卡片状态已更新。'
             except VirtualCardError as exc:
                 raise UserError(exc.zh) from exc
         if action == 'regenerate':
-            request = chat_delivery.prepare_regeneration(hub.chat, message_id)
+            request = processing.prepare_regeneration(hub.chat, message_id)
             with hub.cond:
                 hub.input_coordinator.enqueue(ChatAction('regenerate', request))
                 hub.busy = True
@@ -413,7 +422,8 @@ def message_memory(hub, message_id):
 # ── Archive search & together summary ──
 
 def _archive_rows(chat):
-    rows = [r for r in chat_interactions.chat_rows(chat) if r.get('role') in ('user', 'assistant') and not r.get('recalled')]
+    rows = [r for r in chat_interactions.chat_rows(chat)
+            if r.get('role') in ('user', 'assistant') and not r.get('recalled')]
     if lookup := getattr(chat, 'voice_info', None):
         for row in rows:
             if row['role'] == 'user' and row.get('media'):
@@ -431,24 +441,14 @@ def _row_day(row):
 def _row_view(row, stars=None, attachment_info=None, heart_ids=()):
     result = {'id': row['message_id'], 'sender': row['role'], 'time': row.get('time'),
               'text': row.get('content') or '', 'favorite': bool(row.get('favorite')),
-              'character_favorite': bool((stars or {}).get(row['message_id'], {}).get('character_favorite'))}
-    state = (stars or {}).get(row['message_id'], {})
-    if row['message_id'] in heart_ids:
-        result['has_heart'] = True
-    if state.get('reactions'):
-        result['reactions'] = state['reactions']
-    if state.get('character_favorite'):
-        result['character_favorite_note'] = state.get('character_favorite_note', '')
-    if row.get('delivery_rejected'):
-        result['delivery_rejected'] = row['delivery_rejected']
-    if row.get('reply_to'):
-        result['reply_to'] = row['reply_to']
+              'character_favorite': False}
+    result.update(_message_fields(row, (stars or {}).get(row['message_id'], {}), heart_ids))
     if isinstance(media := row.get('media'), dict):
         # Public chat attachment metadata, never the local filesystem path.
-        result['media'] = {k: media[k] for k in ('id', 'filename', 'kind', 'mime', 'name', 'duration', 'transcript') if k in media}
+        keys = ('id', 'filename', 'kind', 'mime', 'name', 'duration', 'transcript')
+        result['media'] = {k: media[k] for k in keys if k in media}
         if isinstance(media.get('album'), list):
-            result['media']['album'] = [{k: item[k] for k in ('id', 'filename', 'kind', 'mime', 'name', 'duration', 'transcript') if k in item} for item in media['album'] if isinstance(item, dict)]
-    result.update({k: row[k] for k in ('virtual_card', 'virtual_card_event') if isinstance(row.get(k), dict)})
+            result['media']['album'] = [{k: item[k] for k in keys if k in item} for item in media['album'] if isinstance(item, dict)]
     if attachment_info and isinstance(row.get('attachments'), list):
         result['attachments'] = [{k: info[k] for k in ('id','filename','mime','view','name','size','kind') if k in info}
                                  for item in row['attachments'] if isinstance(item, dict) and (info := attachment_info(item.get('id')))]
@@ -523,8 +523,9 @@ def archive_together(chat, body=None):
                 raise ValueError
         except (TypeError, ValueError):
             return 400, {'error': '请选择今天或更早的日期。'}
-        chat.store.replace(name, {'since': start.isoformat() if start else ''})
-        return 200, {'ok': True}
+        since = start.isoformat() if start else ''
+        chat.store.replace(name, {'since': since})
+        return 200, {'ok': True, 'since': since, 'days': (today - start).days + 1 if start else None}
     try:
         saved = json.loads((chat.store.root / name).read_text(encoding='utf-8'))
     except FileNotFoundError:

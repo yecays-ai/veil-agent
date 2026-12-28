@@ -1,5 +1,5 @@
 from tests.file_tool_fixture import file_tool_options
-from veil.chat.delivery import BackgroundContext, flush_autonomy_messages
+from veil.chat.turn import BackgroundContext
 from veil.chat import tool_schemas as chat_tools
 from veil.server.chat_timeline import post_message_action
 from contextlib import nullcontext
@@ -1024,7 +1024,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(budget.totals()[2], Decimal(0))
 
     def test_user_can_regenerate_during_cooldown_but_chat_never_auto_retries(self):
-        from veil.chat import delivery
+        from veil.chat import processing
 
         harness = FakeProviderHarness({
             'fake-primary': lambda _: _fixture_reply('fake-primary', 'First answer.'),
@@ -1036,7 +1036,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         harness.handlers['fake-primary'] = lambda _: httpx.Response(
             524, json={'error': {'message': 'upstream timeout'}})
         def regenerate():
-            return chat.send(**delivery.prepare_regeneration(chat, original['message_id']))
+            return chat.send(**processing.prepare_regeneration(chat, original['message_id']))
 
         with self.assertRaises(RequestFailed):
             regenerate()
@@ -1425,8 +1425,8 @@ class G202ModelRoutingTests(unittest.TestCase):
                 self.assertEqual(states, [expected, '成功', expected if retry else replay, '已存在'])
 
     def test_failover_reuses_the_delivered_virtual_cards_and_caption(self):
-        from veil.chat.delivery import act_on_virtual_card
         from veil.life import wallet
+        from veil.life.virtual_cards import act_on_virtual_card
 
         def endpoint(req):
             step = len(harness.calls)
@@ -1472,7 +1472,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         runner.hub.input_coordinator.set_composing(False)
         self.assertEqual(harness.calls[-1]['model'], 'fake-backup')
         self.assertFalse(any(r.get('role') == 'assistant' for r in store.read(chat.path)))
-        flush_autonomy_messages(chat)
+        chat.outbox.flush()
         sent = [r['content'] for r in store.read(chat.path) if r.get('role') == 'assistant']
         self.assertEqual(sent, ['First', 'Second'])
         self.assertEqual(runner.status()['last_activity']['result'], '完成')
@@ -2149,7 +2149,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         _, _, budget, chat, _ = self._make_chat(harness, authorized=[], daily=Decimal('0.05'))
         chat.send('Work alone.')
         for slot in ('subagents', 'host_jobs'):
-            setattr(chat.user_notices, slot, SimpleNamespace(active_context=lambda: 'Active job.'))
+            setattr(chat.user_notices, slot, SimpleNamespace(active_count=lambda: 1, active_context=lambda: 'Active job.'))
             try:
                 chat.send('How is the work going?')
             finally:
@@ -2175,7 +2175,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                     200, json=_completion_json('deepseek-flash', 'Done.'))})
                 cfg, _, _, chat, _ = self._make_chat(harness, authorized=[])
                 cfg.models.save({'request_options': {'peter': {'max_tokens': 8192}} if source == 'role' else {}})
-                chat.user_notices.subagents = SimpleNamespace(active_context=lambda: 'Active job.')
+                chat.user_notices.subagents = SimpleNamespace(active_count=lambda: 1, active_context=lambda: 'Active job.')
                 self.assertEqual(chat.send('Check progress.'), 'Done.')
                 self.assertEqual(harness.calls[0]['max_tokens'], 8192)
 

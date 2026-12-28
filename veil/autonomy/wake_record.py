@@ -21,11 +21,11 @@ def finish_turn(record, turn, answer, cfg, activity, *, interrupted, budget_exha
         elif turn and turn.autonomy_budget_reason is not None:
             budget_exhausted = True
             record.update(result='搁置', result_reason=turn.autonomy_budget_reason or '后台预算池或程序总预算已到上限。')
-        elif turn and turn.autonomy_cost_limited and not turn.autonomy_step_limited:
+        elif turn and turn.autonomy_limit == 'cost':
             cap = record.get('allocated_cny')
             amount = f'约 ¥{Decimal(cap):.6f} ' if cap is not None else ''
             record.update(result='搁置', result_reason=f'达到本次动态分配{amount}的停止开工具阈值；可能另有收尾调用。')
-        elif turn and turn.autonomy_step_limited:
+        elif turn and turn.autonomy_limit == 'steps':
             limit = activity.autonomy_settings(cfg).get('max_tool_steps', (cfg.tools or {}).get('max_steps', 1))
             record.update(result='搁置', result_reason=f'达到每次 {limit} 个工具步骤的硬上限。')
         elif not activity.enabled():

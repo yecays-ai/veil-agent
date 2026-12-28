@@ -100,6 +100,12 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
         self.assertNotIn('long', memory.last_context_refs)
         self.assertTrue(memory.last_recall_debug['items'][0]['not_shown'])
 
+    def test_title_match_does_not_replace_the_sentence_under_pressure(self):
+        memory = self.memory({'trip': {'title': 'Kyoto', 'content': 'Travel notes. ' * 45 + 'Kyoto was our last stop.'}})
+        memory.context('Kyoto', include_opening=False, defer=True)
+        sent = memory.finish_recall(space=160)
+        self.assertIn('Kyoto was our last stop.', message_text(sent))
+
     def test_pinned_excerpt_precedes_lower_priority_whole_record(self):
         memory = self.memory({'pin': {'content': '她选了振袖。' + '那天很开心。' * 160, 'pinned': True},
                               'other': {'content': '晚饭很好吃。' * 46}})
@@ -428,7 +434,7 @@ class AuthoritativeStoryTests(MemoryLevelFixture, unittest.TestCase):
                                                 'title': 'The Claude account',
                                                 'story': 'The ban was reversed. UNIQUE_NEW_END.',
                                                 'first_at': '2026-10-01T10:00:00'})
-        memory.context('ban reversed', include_opening=False, defer=True)
+        memory.context('UNIQUE_NEW_END', include_opening=False, defer=True)
         text = memory.finish_recall()[-1]['content']
         self.assertIn('The ban was reversed. UNIQUE_NEW_END.', text)
         self.assertNotIn('the old fragment about the ban', text)

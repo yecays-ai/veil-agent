@@ -1,5 +1,5 @@
 from tests.chat_fixture import _call, _text_message, tool_response, write_character
-from veil.chat.delivery import BackgroundContext
+from veil.chat.turn import BackgroundContext
 from veil.chat import tool_dispatch as chat_dispatch
 import contextlib
 import json

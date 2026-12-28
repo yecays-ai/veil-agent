@@ -418,7 +418,7 @@ budget = Budget(store)
 
 def crash_before_client_ack(item):
     if isinstance(item, SavedBubble):
-        # Bubble is ALREADY durably saved in chat.jsonl by _save_prepared_message;
+        # Bubble is ALREADY durably saved in chat.jsonl by save_message;
         # hard-exit before UI client receives/acknowledges it (no finally runs!).
         os._exit(98)
 

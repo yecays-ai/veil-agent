@@ -488,6 +488,8 @@ class RecallLifecycle:
             del self._shown[name]
             debug['budget_dropped'].extend(it['id'] for it in removed if it['id'] not in debug['budget_dropped'])
             debug['final_trim'] = 'final_trim'
+            for field in ('opening', 'injected', 'relevant_recall'):
+                debug[field] = [key for key in debug[field] if key not in debug['budget_dropped']]
         return kept
 
     def mark_surfaced(self, revisions):

@@ -444,6 +444,8 @@ class HostCommandExecutionTests(unittest.TestCase):
         active.cancel.clear()
         self.assertEqual(jobs._detach_handoff(data, active, release), 'released')
         self.assertEqual(stop()['stop_outcome'], 'app_already_detached')
+        self.assertEqual(jobs.active_count(), 0)
+        self.assertEqual(jobs.active_context(), '')
         self.assertFalse(active.cancel.is_set())
         self.assertFalse(jobs.stop_all())
         restarted = HostJobs(notices)
@@ -1496,7 +1498,7 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
 
         img = self._make_image(self.root / 'picture.png')
         result, state, _ = self.tools.invoke('look_pic', {'path': str(img)}, owner_host_turn=True)
-        from veil.chat.delivery import TurnState
+        from veil.chat.turn import TurnState
         ctx = TurnContext('Look at the image.', role='peter', cfg=self.cfg, memory=None, history=[],
                           observed_ratio=None, opening_turn=False, turn=TurnState(), memory_query=None)
         ctx.messages = [{'role': 'user', 'content': 'Look at the image.'}]

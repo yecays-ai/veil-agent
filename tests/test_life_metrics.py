@@ -1053,7 +1053,7 @@ class CareFlowTests(unittest.TestCase):
     def queue_reminder(self):
         import re
 
-        from veil.chat.delivery import send_message
+        from veil.chat.bubbles import send_message
         from veil.life import life_care
 
         life_care.manage(self.root, dict(action='create', nights=1, goal_minutes=420, time='00:00'), self.now)
@@ -1180,7 +1180,7 @@ class CareFlowTests(unittest.TestCase):
         self.assertNotIn('pending', rule)
 
     def test_unrelated_bubble_and_stopped_queue_do_not_count_as_delivery(self):
-        from veil.chat.delivery import cancel_autonomy_messages, send_message
+        from veil.chat.bubbles import send_message
         from veil.life import life_care
 
         life_care.manage(self.root, dict(action='create', nights=1, goal_minutes=420, time='00:00'), self.now)
@@ -1192,7 +1192,7 @@ class CareFlowTests(unittest.TestCase):
             self.assertEqual(send_message(self.chat, dict(text='Unrelated'), 'req', 'other')[1], '成功')
             self.hub.input_coordinator.set_composing(True)
             self.assertEqual(send_message(self.chat, dict(text='Due', care_ref=ref), 'req', 'due')[1], '已暂缓')
-            self.assertTrue(cancel_autonomy_messages(self.chat))
+            self.assertTrue(self.chat.outbox.cancel())
             return 'Not sent.'
 
         self.chat.send = compose

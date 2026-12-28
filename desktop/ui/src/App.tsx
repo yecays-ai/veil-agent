@@ -439,9 +439,10 @@ export default function App() {
         userName={userName}
         peterName={displayName}
         onBackMobile={phone ? home : undefined}
-        revision={timeline.lifeRevision}
+        revision={timeline.snapshot?.life_revision}
+        epoch={timeline.viewEpoch}
         together={timeline.together.today ? timeline.together : null}
-        onTogetherChange={timeline.setTogether}
+        onTogetherChange={timeline.updateSince}
         targetRecord={navTarget.life}
         favoriteQuoteMessages={favoriteMessages}
         onJumpToChatMessage={chatScope ? jumpToChatMessage : undefined}
@@ -491,7 +492,8 @@ export default function App() {
         characterName={characterName}
         phoneShell={!!phone}
         view={navTarget.ledger}
-        revision={timeline.ledgerRevision}
+        revision={timeline.snapshot?.ledger_revision}
+        epoch={timeline.viewEpoch}
         onExit={() => (phone ? home() : detached ? void window.veilDesktop.windowControl?.("close") : nav("chat"))}
       />
     ),

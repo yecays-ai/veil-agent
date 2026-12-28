@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from functools import lru_cache
-import hashlib
 import math
 from operator import mul
 from pathlib import Path
@@ -15,6 +14,7 @@ import threading
 import time
 
 from veil.brain.storage.brain_read import BrainRead
+from veil.brain.storage.primitives import sha256_hex
 from veil.core.agent_types import RequestNotSent
 
 SEARCH_SPARE_HITS = 5
@@ -100,19 +100,24 @@ class BrainIndex:
         with BrainRead(self.db_path) as reader:
             reader.connection.execute('BEGIN')
             embedding_model = reader.embedding_model()
-            rows = [(key, created, imp, title or '', rev) for key, created, imp, title, rev in
-                    reader.recall_index_rows()]
-            missing = [row[0] for row in rows if not row[4] or (row[0], *row[3:]) not in previous]
+            metadata = list(reader.recall_index_rows())
+            stories = reader.recall_stories([row[0] for row in metadata])
+            rows = [(key, created, imp, title or '', (rev, sha256_hex(stories[key]) if key in stories else None))
+                    for key, created, imp, title, rev in metadata]
+            missing = [key for key, _, _, title, rev in rows if not rev[0] or (key, title, rev) not in previous]
             bodies = dict(reader.recall_content(missing)) if missing else {}
 
         words = []
         for i, (key, created, imp, title, rev) in enumerate(rows):
-            if key in bodies:
-                body = bodies[key]
-                rows[i] = key, created, imp, title, self._body_revision(body, rev)
-                words.append(tokenize(f"{title}\n{body or ''}", stopwords_enabled=self.stopwords_enabled))
-            else:
+            if key not in bodies:
                 words.append(previous[key, title, rev])
+                continue
+            body = bodies[key] or ''
+            rows[i] = key, created, imp, title, (self._body_revision(body, rev[0]), rev[1])
+            # Both the original clue and a later correction can lead to the current story.
+            story = stories.get(key, '')
+            text = body if not story or story in body else body + '\n' + story
+            words.append(tokenize(f"{title}\n{text}", stopwords_enabled=self.stopwords_enabled))
         self.rows, self.words, self.bm25, self.embedding_model = (
             rows, words, BM25Okapi(words) if any(words) else None, embedding_model)
 
@@ -127,13 +132,20 @@ class BrainIndex:
 
     @staticmethod
     def _body_revision(body, stored):
-        return stored or hashlib.sha256((body or '').encode('utf-8')).hexdigest()
+        return stored or sha256_hex(body or '')
 
     def _winner_content(self, ranked_rows):
         expected = {r[0]: r[3:] for r in ranked_rows}
         with BrainRead(self.db_path) as reader:
-            rows = reader.recall_content(list(expected), verify_revision=True)
-            return {k: (t or '', b or '') for k, t, b, rev in rows if expected[k] == (t or '', self._body_revision(b, rev))}
+            reader.connection.execute('BEGIN')
+            stories = reader.recall_stories(list(expected))
+            content = {}
+            for key, title, body, rev in reader.recall_content(list(expected), verify_revision=True):
+                story = stories.get(key)
+                revision = (self._body_revision(body, rev), sha256_hex(story) if story else None)
+                if expected[key] == (title or '', revision):
+                    content[key] = (title or '', story or body or '')
+            return content
 
     def _vector_scores(self, query_vector, rows, embedding_model, diag):
         if not query_vector or not rows:
@@ -162,16 +174,17 @@ class BrainIndex:
             shared.rows, shared.scores, shared.skipped_dim = rows, scores, diag['skipped_dim']
         return scores
 
-    def _keyword_scores(self, bm25, rows, query):
+    def _keyword_scores(self, bm25, rows, query, allowed):
         if bm25 is None or not (tokens := tokenize(query, stopwords_enabled=self.stopwords_enabled)):
             return {}
-        scores = {rows[i][0]: float(s) for i, s in enumerate(bm25.get_scores(tokens))}
-        if not any(s > 0 for s in scores.values()):
-            qset = set(tokens)
-            for row, freqs in zip(rows, bm25.doc_freqs):
-                if overlap := len(qset.intersection(freqs)):
-                    scores[row[0]] = float(overlap)
-        return scores
+        # A common term can have negative BM25 weight. It must not erase a semantic hit.
+        scores = {row[0]: float(score) for row, score in zip(rows, bm25.get_scores(tokens))
+                  if score > 0 and (allowed is None or row[0] in allowed)}
+        if scores:
+            return scores
+        terms = set(tokens)
+        return {row[0]: len(terms.intersection(freqs)) for row, freqs in zip(rows, bm25.doc_freqs)
+                if allowed is None or row[0] in allowed}
 
     def can_embed(self, model):
         return bool(self.rows and (not model or not self.embedding_model or str(model).strip() == self.embedding_model))
@@ -195,7 +208,7 @@ class BrainIndex:
         diag = diagnostics if isinstance(diagnostics, dict) else {}
         diag.update(model_mismatch=mismatch, skipped_dim=0, skipped_created=0, date_filtered=0,
                     embedding_model=embedding_model, keyword_only=False)
-        keyword_scores, rows = self._keyword_scores(bm25, all_rows, query), all_rows
+        rows = all_rows
         if start_date or end_date:
             kept = []
             for row in rows:
@@ -206,6 +219,8 @@ class BrainIndex:
                 else:
                     kept.append(row)
             rows = kept
+        allowed = {r[0] for r in rows} if rows is not all_rows else None
+        keyword_scores = self._keyword_scores(bm25, all_rows, query, allowed)
         original_vector = query_vector
         if mismatch or not vw:
             query_vector = None

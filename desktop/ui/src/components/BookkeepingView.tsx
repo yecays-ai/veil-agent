@@ -41,13 +41,15 @@ export function BookkeepingView(props: {
   theme: ThemeId;
   userName: string;
   characterName: string;
-  revision: number;
+  revision?: number;
+  epoch: number;
   view?: "home" | "wallet" | "api_budget";
   onExit?: () => void;
   phoneShell?: boolean;
 }) {
   const { theme, phoneShell, userName, characterName, revision, view = "home" } = props;
   const frame = useRef<HTMLIFrameElement>(null);
+  const lastEpoch = useRef(props.epoch);
   const latest = useRef(props);
   latest.current = props;
 
@@ -114,8 +116,10 @@ export function BookkeepingView(props: {
   }, [theme, phoneShell, userName, characterName]);
 
   useEffect(() => {
-    if (revision) frame.current?.contentWindow?.postMessage({ type: "bookkeepingRefresh" }, TARGET_ORIGIN);
-  }, [revision]);
+    const force = lastEpoch.current !== props.epoch;
+    frame.current?.contentWindow?.postMessage({ type: "bookkeepingRefresh", revision, force }, TARGET_ORIGIN);
+    lastEpoch.current = props.epoch;
+  }, [revision, props.epoch]);
 
   const params = new URLSearchParams({ view, member: "lan", ...(phoneShell ? { phone: "1" } : {}) });
   return (
