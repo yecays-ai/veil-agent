@@ -102,7 +102,7 @@ os._exit(17)
         release = threading.Event()
         second_entered = threading.Event()
         second_loaded = threading.Event()
-        first_load, second_load = self.lc._load, other._load
+        first_load, second_load = self.lc.read, other.read
 
         def pause_after_load():
             data = first_load()
@@ -120,8 +120,8 @@ os._exit(17)
             second_entered.set()
             return other.save_section('growth', 'second update')
 
-        with patch.object(self.lc, '_load', side_effect=pause_after_load), \
-                patch.object(other, '_load', side_effect=observe_second_load), ThreadPoolExecutor(2) as pool:
+        with patch.object(self.lc, 'read', side_effect=pause_after_load), \
+                patch.object(other, 'read', side_effect=observe_second_load), ThreadPoolExecutor(2) as pool:
             first = pool.submit(self.lc.save_section, 'facts', 'first update')
             try:
                 self.assertTrue(loaded.wait(4))

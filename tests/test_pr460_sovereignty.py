@@ -59,8 +59,7 @@ class SovereigntyTests(unittest.TestCase):
             self.profile.save_relationship([{'id': 'r', 'text': updated, 'status': 'confirmed'}])
 
         with patch('veil.chat.tool_dispatch.approvals.authorize_now', side_effect=concurrent_save) as ask:
-            call = SimpleNamespace(function=SimpleNamespace(name='jot_about_lan', arguments=json.dumps(args)))
-            text, state, _ = execute_profile_tool(chat, call, autonomy=False, request_id='r1', tool_call_id='c1')
+            text, state, _ = execute_profile_tool(chat, 'jot_about_lan', args, autonomy=False, request_id='r1', tool_call_id='c1')
         ask.assert_called_once()
         self.assertEqual('被拒绝', state)
         self.assertIn('changed after you read it', text)

@@ -9,15 +9,17 @@ from collections import Counter
 from pathlib import Path
 
 from veil.brain.brain_growth import (
-    compute_line_diff, growth_report_data, growth_statistics, growth_window, memory_changes,
+    compute_line_diff,
+    growth_report_data,
+    growth_window,
+    memory_changes,
+    overview_data,
 )
 from veil.brain.brain_health import health_period_lines, load_latest_report
 from veil.brain.profile_maintenance import cognition_budget_for
-from veil.brain.recent_experiences import experience_health
 from veil.brain.recall.recall_rotation import settings as load_rot_settings
-from veil.brain.storage.brain_read import (
-    BrainRead, memory_revision, query_library, query_overview_snapshot,
-)
+from veil.brain.recent_experiences import experience_health
+from veil.brain.storage.brain_read import memory_revision, query_library
 from veil.brain.storage.primitives import json_load as _json_load
 from veil.core.agent_types import UserError
 
@@ -173,32 +175,24 @@ def _format_activities(journal, mem_bodies, ver_history, event_ledger):
     return activities[:15]
 
 
-def _overview_database(db):
-    counts = {**dict.fromkeys(('active', 'pinned', 'archived', 'tombstones', 'pending_vector',
-                               'events_total', 'events_pending_story', 'events_pending_review',
-                               'week_added', 'week_updated'), 0), 'by_bucket': {}, 'by_type': {}}
-    if db is None or not db.is_file():
-        return counts, [], growth_statistics(db, '30d')
-    with BrainRead(db) as reader:
-        reader.connection.execute('BEGIN')
-        growth = growth_statistics(db, '30d', connection=reader.connection)
-        db_counts, journal, mem_bodies, ver_history, event_ledger = query_overview_snapshot(reader.connection)
-    summary = growth['summary']
-    counts.update(active=summary['total_active'], archived=summary['total_archived'],
-                  by_bucket=summary['by_bucket'], by_type=summary['by_type'], **db_counts)
-    return counts, _format_activities(journal, mem_bodies, ver_history, event_ledger), growth
-
-
 def overview(hub):
     """Aggregate read-only P4 overview: counts, initial growth, memory-layer status, activities, and health summary."""
     chat, cfg, _, data_root = _hub_ctx(hub)
     db = _brain_db_path(hub)
-    counts, activities, growth = _overview_database(db)
-    g_days = growth['days']
-    last7, last28 = g_days[-7:], g_days[-28:]
-    trend_7d = [{'label': d['label'], 'date': d['date'], 'added': d['added'], 'updated': d['updated']} for d in last7]
+    totals, activity, growth = overview_data(db)
     week = growth_window(growth, 7)
-    counts.update(week_added=week['summary']['actual_added'], week_updated=week['summary']['actual_updated'])
+    trend_7d = [{'label': d['label'], 'date': d['date'], 'added': d['added'], 'updated': d['updated']}
+                for d in week['days']]
+    last28 = growth['days'][-28:]
+    summary = week['summary']
+    counts = dict(
+        active=totals['active'], pinned=totals['pinned'], archived=totals['archived'],
+        tombstones=totals['tombstones'], pending_vector=totals['pending_vector'],
+        events_total=totals['events'], events_pending_story=totals['events_pending_story'],
+        events_pending_review=totals['events_pending_review'],
+        week_added=summary['actual_added'], week_updated=summary['actual_updated'],
+        by_bucket=summary['by_bucket'], by_type=summary['by_type'],
+    )
     trend_30d = [{'label': f'第{w + 1}周', 'added': sum(d['added'] for d in last28[w * 7:(w + 1) * 7]),
                   'updated': sum(d['updated'] for d in last28[w * 7:(w + 1) * 7])} for w in range(4)]
 
@@ -262,7 +256,8 @@ def overview(hub):
                                        'effective', 'budget', 'totals', 'policy_version') if k in cs}
     return {
         'schema_version': 1, 'source': 'brain.db', 'counts': counts,
-        'trends': {'7d': trend_7d, '30d': trend_30d}, 'growth': week, 'layers': layers, 'activities': activities,
+        'trends': {'7d': trend_7d, '30d': trend_30d}, 'growth': week, 'layers': layers,
+        'activities': _format_activities(*activity),
         'experience': exp_s, 'recall_judge': judge_s, 'recall_association': assoc,
         'recall_config': recall_config, 'consolidation': cons_summary,
         'health_summary': latest_health.get('summary') if latest_health else None,
@@ -343,7 +338,8 @@ def toggle_layer(hub, layer_id, enabled):
 
 
 def growth_analysis(hub, range_key='7d', from_date='', to_date=''):
-    return growth_statistics(_brain_db_path(hub), range_key, from_date, to_date)
+    history, _ = growth_report_data(_brain_db_path(hub), range_key, from_date, to_date)
+    return history
 
 
 def day_changes(hub, date_str):

@@ -278,6 +278,14 @@ asyncio.run(run())
         self.assertEqual(result.result_state, '已截断')
         self.assertLessEqual(len(result), len(text))
 
+        from veil.tools.tool_activity import tool_activity_facts
+        body = json.dumps({'hint': text, 'data': {'status': 'write_confirmation_required'}})
+        result, state, _ = self.manager.invoke('mcp__echo__echo', {'text': body}, None)
+        self.assertEqual(result.result_state, '已截断')
+        self.assertNotIn('write_confirmation_required', result)
+        status, _ = tool_activity_facts('mcp__echo__echo', {}, result, state)
+        self.assertEqual(status, '待确认')
+
     def test_disconnect_after_dispatch_is_not_a_confirmed_failure(self):
         config = self.config(permission='direct')
         config['services'][0]['args'][1] = '--write-and-exit'
@@ -1473,11 +1481,11 @@ class NativeMCPPolicyTests(unittest.TestCase):
         png = ('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/'
                'ScLttAAAAABJRU5ErkJggg==')
         blocks = [SimpleNamespace(type='image', mimeType='image/png', data=png)]
-        chat = SimpleNamespace(turn=SimpleNamespace(captures={}))
+        captures = {}
         screenshot = _mcp_result_value('shot', blocks, browser_capture=True)
-        result = register_tool_captures(chat, screenshot)
+        result = register_tool_captures(captures, screenshot)
         self.assertIn('bubble_up', result)
-        self.assertEqual([p.data for p in chat.turn.captures.values()], [base64.b64decode(png)])
+        self.assertEqual([p.data for p in captures.values()], [base64.b64decode(png)])
         self.assertEqual(_mcp_result_value('generic image', blocks).capture_payload, ())
         self.assertEqual(printer_image_result('private proof', blocks).capture_payload, ())
 

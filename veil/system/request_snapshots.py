@@ -289,7 +289,7 @@ def save(root, role, record):
 
 
 def record_turn_step(chat, messages, tools, *, labels_for, request_id, step, kind, message_ids,
-                     calibration, image_tokens, cache_prefix, sent, cfg=None):
+                     calibration, image_tokens, cache_prefix, trim_note, sent, cfg=None):
     """Save diagnostics for this request without changing its outcome."""
     try:
         attempt = getattr(getattr(chat, 'memory', None), 'recall_attempt', None)
@@ -307,7 +307,7 @@ def record_turn_step(chat, messages, tools, *, labels_for, request_id, step, kin
             autonomy_run_id=chat.bg.run_id if getattr(chat, 'bg', None) else None,
             estimated_tokens=estimate_request_tokens(messages, tools, calibration,
                                                      image_tokens=image_tokens),
-            cache_prefix=cache_prefix, trim_note=chat.trim_note or '',
+            cache_prefix=cache_prefix, trim_note=trim_note or '',
             memory_ids=refs if isinstance(refs, list) else (chat.turn.memory_refs if hasattr(chat, 'turn') else []), tools=tools,
             created_at=now(), sources=sources, cfg=chat.cfg,
             private_browser=private_browser))
@@ -521,7 +521,7 @@ class TurnSnapshots:
         record_turn_step(
             self.chat, messages, tools, labels_for=self.labels_for, request_id=self.request_id,
             step=step, kind=self.kind, message_ids=context.mids if message_ids is None else message_ids, calibration=context.calibration,
-            image_tokens=context.image_tokens, cache_prefix=len(context.head), sent=sent, cfg=cfg or context.cfg)
+            image_tokens=context.image_tokens, cache_prefix=len(context.head), trim_note=context.trim_note, sent=sent, cfg=cfg or context.cfg)
 
     def save_relationship(self, messages=()):
         if self.saved_relationship:

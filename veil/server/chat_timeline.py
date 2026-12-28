@@ -4,14 +4,14 @@ from datetime import date, datetime, timedelta
 import json
 import re
 
-from veil.brain.content_safety import safe_tool_activity_detail
 from veil.chat import delivery as chat_delivery, interactions as chat_interactions
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN
 from veil.chat.delivery import latest_read_message_id, latest_reply_message_id, unresolved_chat_notice
 from veil.chat.reply_cadence import reconcile_reply_later
 from veil.core.agent_types import ChatOutput, MESSAGE_ID_RE, UserError, identity_text, timeline_time
 from veil.life.wallet import transfer_message_id
-from veil.tools.recorded_tools import recorded_tool_name, recorded_target
+from veil.tools.tool_activity import display_call
+from veil.tools.tool_facts import tool_fact_rows
 
 REACTION_REPLY_WINDOW_SECONDS = 300
 CARD_ACTIONS = {'create_transfer': 'transfer', 'create_gift': 'gift', 'card_receive': 'receive', 'card_accept': 'accept', 'card_decline': 'decline'}
@@ -254,8 +254,6 @@ def _heart_ids(chat, rows):
 
 
 def restore_chat_timeline(hub, chat, *, unsent=()):
-    from veil.tools.tools_agent import display_call
-
     chat.interaction_updated = lambda payload: publish_interaction_update(hub, chat, payload)
     records = chat_interactions.processing_records(chat)
     interaction_events = chat_interactions.read_interactions(chat, records)
@@ -280,21 +278,17 @@ def restore_chat_timeline(hub, chat, *, unsent=()):
     visible = [row for row in chat.history_events if not row.get('recalled') and not row.get('delivery_rejected')]
     user_ids = {row['message_id'] for row in visible if row['role'] == 'user'}
     request_ids = {row['request_id'] for row in visible if row['role'] in ('user', 'assistant') and row.get('request_id')}
-    traces = {}
-    for row in chat.store.read_incremental(f'{chat.cfg.id}/tools.jsonl'):
-        linked = user_ids.intersection(row.get('chat_message_ids') or ()) or (
-            not row.get('autonomy_run_id') and row.get('source') != '自主活动' and row.get('request_id') in request_ids)
-        if not linked or not row.get('call_id') or row.get('state') == '进行中':
+    traces = []
+    linked = (row for row in chat.store.read_incremental(f'{chat.cfg.id}/tools.jsonl')
+              if row.get('call_id') and (user_ids.intersection(row.get('chat_message_ids') or ()) or (
+                  not row.get('autonomy_run_id') and row.get('source') != '自主活动' and row.get('request_id') in request_ids)))
+    for row, orphaned in tool_fact_rows(linked):
+        if orphaned or not (text := display_call(chat.cfg, row, history=True)):
             continue
-        state, name = row['state'], recorded_tool_name(row)
-        if state == '成功' and name in ('bubble_up', 'stay_silent', 'reply_later', 'nudge'):
-            continue
-        summary = recorded_target(row, row.get('path')) or name
-        text = display_call(chat.cfg, name, safe_tool_activity_detail(summary), state, result_state=row.get('result_state'))
-        traces[row['call_id']] = {'role': 'trace', 'content': text, 'time': row['time'],
-                                  'request_id': row['request_id'], 'elapsed': row.get('chat_elapsed')}
+        traces.append({'role': 'trace', 'content': text, 'time': row['time'],
+                       'request_id': row['request_id'], 'elapsed': row.get('chat_elapsed')})
     timeline = [*chat.history_events, *activities, *unsent]
-    for trace in traces.values():
+    for trace in traces:
         # Preserve existing ordering even when a tool result and its reply share one timestamp.
         before = next((i for i, row in enumerate(timeline) if row['role'] == 'assistant'
                        and row.get('request_id') == trace['request_id'] and timeline_time(row['time']) >= timeline_time(trace['time'])), len(timeline))

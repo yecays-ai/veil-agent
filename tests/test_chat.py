@@ -156,7 +156,7 @@ class UsageAndProtocolTests(unittest.TestCase):
 
 class ToolArgumentTests(unittest.TestCase):
     def test_literal_newlines_inside_a_string_are_repaired(self):
-        # Ticket 408: models send a passage verbatim, with real newlines instead of \n.
+        # models send a passage verbatim, with real newlines instead of \n.
         self.assertEqual(chat_tools.tool_arguments('{"text": "first line\nsecond line"}'),
                          {'text': 'first line\nsecond line'})
         raw = json.dumps({'text': 'first "quoted" line\nsecond line', 'path': 'C:\\notes.txt'})
@@ -376,7 +376,7 @@ class ChatTests(unittest.TestCase):
         from veil.server.chat_timeline import post_message_action
         from veil.server.mobile_gateway import valid_message_action
         hub = SimpleNamespace(chat=self.chat)
-        body = {'action': 'heart', 'message_id': self.chat.turn.reply_message_id}
+        body = {'action': 'heart', 'message_id': chat_delivery.latest_reply_message_id(self.chat)}
         self.assertTrue(valid_message_action(body))
         result = post_message_action(hub, body)
         self.assertEqual(result[1]['note'], note)
@@ -742,7 +742,7 @@ class ChatTests(unittest.TestCase):
         self.assertTrue(any(block['label'] == 'tool_result' for block in last['blocks']))
         self.assertTrue(last['tools'])
         reply = next(row for row in self.store.read(chat.path)
-                     if row.get('message_id') == chat.turn.reply_message_id)
+                     if row.get('message_id') == chat_delivery.latest_reply_message_id(chat))
         self.assertEqual(reply['request_id'], rows[0]['request_id'])
 
     def test_tools_enabled_without_runtime_manager_is_explained(self):
@@ -1201,9 +1201,9 @@ class ChatTests(unittest.TestCase):
                            else model_tool_result(tool, body, '成功'))
                 message = {'role': 'tool', 'tool_call_id': 'fixture', 'content': content}
                 context = TurnContext('', role='peter', cfg=SimpleNamespace(provider={'max_input_tokens': 700}),
-                                      memory=None, history=[], observed_ratio=1.0, opening_turn=False, autonomy=False, memory_query=None)
+                                      memory=None, history=[], observed_ratio=1.0, opening_turn=False, turn=chat_delivery.TurnState(), memory_query=None)
                 context.messages = [message]
-                context.bind_tool_loop(log_tool=Mock())
+                context.bind_tool_loop(Mock())
                 context.request_size = lambda _tools: len(context.messages[0]['content'])
                 self.assertTrue(context.fit_old_tool_results([]))
                 clipped = context.messages[0]['content']

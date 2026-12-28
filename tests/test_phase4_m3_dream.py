@@ -1340,7 +1340,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(out['results']['event_moves'][0]['outcome'], 'moved')
 
         # New understanding enters next-turn chat context; Lan-authored line is preserved.
-        ctx = profile.context() or ''
+        ctx = profile.build_prompt()['stable'] or ''
         self.assertIn('Lan prefers a short summary first', ctx)
         self.assertIn(lan_line, ctx)
         self.assertNotIn(peter_old, ctx)
@@ -1585,7 +1585,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(resumed['cost_cny'], 0.0)
         self.assertTrue(resumed['resumed_from_pending_commit'])
         self.assertEqual(len(model_calls), 1)
-        self.assertIn('pour-over coffee beans', profile.context() or '')
+        self.assertIn('pour-over coffee beans', profile.build_prompt()['stable'] or '')
 
     def test_pending_dream_cannot_restore_erased_facts_or_drop_unrelated_growth(self):
         _, _, budget, memory, profile, native = self.brain()

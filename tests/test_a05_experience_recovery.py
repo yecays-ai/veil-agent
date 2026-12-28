@@ -2,7 +2,7 @@
 import json
 import unittest
 
-from test_experience_memory import Fixture, row, long_talk, DAY1
+from test_experience_memory import DAY1, Fixture, long_talk, row
 
 NARRATIVE = 'she said that she wanted to change the whole memory system tonight'
 
@@ -26,7 +26,7 @@ class A05RecoveryTests(Fixture):
         self.feature = self.make()  # historical draft imported at startup
         self.assertEqual(self.feature.run_if_due(), 'written')
         self.assertEqual(self.feature.recovery_summary()['recovered'], 1)
-        self.assertEqual(len(self.ombre.items), 1)
+        self.assertEqual(len(self.memory.items), 1)
 
     def test_stale_or_recalled_sources_never_write_even_with_cached_ids(self):
         self.add([row(DAY1, '10:00', 'user', 'Visible evidence.', 'valid'),
@@ -39,7 +39,7 @@ class A05RecoveryTests(Fixture):
             self.recovery_state(source, ref, status)
         self.assertEqual(self.feature.run_if_due(), 'not_due')
         self.assertEqual(self.feature.recovery_summary()['archived'], 3)
-        self.assertFalse(self.ombre.items)
+        self.assertFalse(self.memory.items)
 
     def test_legacy_draft_uses_original_failure_time_even_if_imported_after_edit(self):
         from veil.brain.storage.primitives import legacy_failure_ref
@@ -52,11 +52,11 @@ class A05RecoveryTests(Fixture):
             self.review('chat:12-u0', item, message_ids=['12-u0'], legacy=True, time=f'{DAY1}T12:00:00+08:00')
         self.assertEqual(self.feature._recover_pending(force=True)['written'], 0)
         self.assertEqual(self.feature.recovery_summary()['archived'], 2)
-        self.assertFalse(self.ombre.items)
+        self.assertFalse(self.memory.items)
 
     def test_locked_drafts_do_not_starve_later_visible_legacy_source(self):
         self.add([row(DAY1, '10:00', 'user', 'Visible evidence.', 'valid')])
-        self.ombre.items['locked'] = {'title': 'Locked', 'content': 'Original'}
+        self.memory.items['locked'] = {'title': 'Locked', 'content': 'Original'}
         self.feature.sidecar.set_locked('locked', True)
         for number in range(3):
             source = 'chat:12-valid'
@@ -70,7 +70,7 @@ class A05RecoveryTests(Fixture):
         self.feature = self.make()  # historical draft imported at startup
         self.assertEqual(self.feature.run_if_due(), 'written')
         self.assertEqual(self.feature.recovery_summary()['recovered'], 1)
-        self.assertEqual(self.ombre.items['locked']['content'], 'Original')
+        self.assertEqual(self.memory.items['locked']['content'], 'Original')
 
     def test_already_imported_legacy_draft_recovers_without_duplicating_ledger_key(self):
         stamp = f'{DAY1}T10:00:00+08:00'
@@ -91,7 +91,7 @@ class A05RecoveryTests(Fixture):
         self.assertEqual(self.feature.recovery_summary()['recovered'], 1)
         self.assertEqual(self.feature.run_if_due(), 'not_due')
         self.assertEqual(self.feature.recovery_summary()['total'], 1)
-        self.assertEqual(len(self.ombre.items), 1)
+        self.assertEqual(len(self.memory.items), 1)
 
     def test_startup_normalizes_legacy_receipts_once_without_reopening_finished_drafts(self):
         path = self.feature.path
@@ -114,23 +114,23 @@ class A05RecoveryTests(Fixture):
 
     def test_verified_source_does_not_bypass_update_safety(self):
         self.add([row(DAY1, '10:00', 'user', 'Visible evidence.', 'valid')])
-        self.ombre.items['m1'] = {'title': 'Original', 'content': 'Original'}
+        self.memory.items['m1'] = {'title': 'Original', 'content': 'Original'}
         self.review('chat:12-valid', dict(ref='update1', kind='update', id='m1', seen='Original',
                                          draft='She pasted the header Bearer example'), message_ids=['12-valid'])
         self.assertEqual(self.feature.run_if_due(), 'not_due')
-        self.assertEqual(self.ombre.items['m1']['content'], 'Original')
+        self.assertEqual(self.memory.items['m1']['content'], 'Original')
         self.assertEqual(self.feature.recovery_summary()['archived'], 1)
 
     def test_legacy_fact_mismatch_cannot_rewrite_from_a_still_current_version(self):
         self.add([row(DAY1, '10:00', 'user', 'We fixed seven tests.', 'valid')])
-        self.ombre.items['m1'] = {'title': 'Original', 'content': 'We fixed seven tests.'}
+        self.memory.items['m1'] = {'title': 'Original', 'content': 'We fixed seven tests.'}
         self.store.append('fake/experience-memory.jsonl', {
             'kind': 'update-pending-review', 'source_key': 'chat:12-valid', 'message_ids': ['12-valid'],
             'memory_id': 'm1', 'seen': 'We fixed seven tests.', 'draft': 'We fixed seventy tests.',
         })
         self.feature = self.make()  # restart after importing this historical ledger
         self.assertEqual(self.feature.run_if_due(), 'not_due')
-        self.assertEqual(self.ombre.items['m1']['content'], 'We fixed seven tests.')
+        self.assertEqual(self.memory.items['m1']['content'], 'We fixed seven tests.')
         self.assertEqual(self.feature.recovery_summary()['archived'], 1)
 
     def test_fifteen_unverifiable_drafts_are_archived_only_in_isolated_ledger(self):
@@ -153,7 +153,7 @@ class A05RecoveryTests(Fixture):
         summary = self.feature.recovery_summary()
         self.assertEqual(summary['archived'], 15)
         self.assertEqual(summary['needs-review'] + summary['needs-source'], 0)
-        self.assertEqual(len(self.ombre.items), 0)
+        self.assertEqual(len(self.memory.items), 0)
         self.assertEqual(self.feature.run_if_due(), 'not_due')
         self.assertEqual(self.feature.recovery_summary()['archived'], 15)
 
@@ -173,7 +173,7 @@ class A05RecoveryTests(Fixture):
         self.assertIn('secret-like', self.feature.recovery_items()[0]['problem'])
         restarted = self.make()
         self.assertEqual(restarted.run_if_due(force=True), 'not_due')
-        self.assertEqual(len(self.ombre.items), 0)
+        self.assertEqual(len(self.memory.items), 0)
         self.assertGreaterEqual(restarted.recovery_summary()['archived'], 1)
         self.assertEqual(restarted.run_if_due(force=True), 'not_due')
 
@@ -212,7 +212,7 @@ class A05RecoveryTests(Fixture):
         # A pending review must not block a normal due tidy or be reported as an entry queue.
         self.add(long_talk(DAY1))
         self.tidy('written', [{'title': 'new', 'text': '一段新的记忆。'}], force=True)
-        self.assertEqual(len(self.ombre.items), 1)
+        self.assertEqual(len(self.memory.items), 1)
 
 
 if __name__ == '__main__':

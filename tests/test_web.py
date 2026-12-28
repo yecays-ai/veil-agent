@@ -1324,14 +1324,9 @@ class WebTests(unittest.TestCase):
                                                   'version': 'a' * 64})])
 
     def test_event_timeline_endpoints_are_routed_and_authenticated(self):
-        """Ticket 425: the memory page's 经历 tab calls these two GET routes; they must reach _get_memory."""
         class FixtureEvents:
             def visible_events(self):
-                return [{'event_id': 'V01', 'title': 'Fictional event', 'status': 'open',
-                         'first_at': '', 'last_at': '', 'stage_count': 1, 'confidence': 1.0,
-                         'story_pending': False, 'dirty': False, 'pending_review': False,
-                         'story_source': 'final-import', 'first_at_known': False,
-                         'last_at_known': False}]
+                return [{'event_id': 'V01', 'title': 'Fictional event', 'story': 'Detail only.'}]
 
             def detail(self, event_id):
                 if event_id != 'V01':
@@ -1345,6 +1340,7 @@ class WebTests(unittest.TestCase):
         status, listing = self.call('/api/memory/events')
         self.assertEqual(status, 200)
         self.assertEqual((listing['count'], listing['items'][0]['event_id']), (1, 'V01'))
+        self.assertNotIn('story', listing['items'][0])
         status, detail = self.call('/api/memory/event?id=V01')
         self.assertEqual(status, 200)
         self.assertEqual(detail['story'], 'Fictional story.')
@@ -1387,7 +1383,7 @@ class WebTests(unittest.TestCase):
 
         self.hub.memory_tools = FixtureMemoryTools()
         self.assertEqual(self.call('/api/memory/edit', {'id': 'fixture-id', 'changes': {'title': 'New'}}, token='wrong')[0], 403)
-        # Ticket 456 review: an edit without a concurrency token is refused, never written blindly.
+        # an edit without a concurrency token is refused, never written blindly.
         self.assertEqual(self.call('/api/memory/edit', {'id': 'fixture-id', 'changes': {'title': 'New'}})[0], 400)
         with patch('veil.brain.brain_p4_api.memory_sha256', return_value='a' * 64):
             self.assertEqual(self.call('/api/memory/edit', {'id': 'fixture-id', 'changes': {'title': 'New'},
@@ -2359,12 +2355,10 @@ class WebTests(unittest.TestCase):
 
         get_paths = set(LocalRequestHandler.GET_ROUTES)
         get_paths.update(('/api/brain/health', '/api/brain/health/export', '/media/missing', '/sticker/missing'))
-        post_paths = set(LocalRequestHandler.POST_ROUTES)
-        post_paths.update(('/api/brain/health/scan', '/api/brain/health/settings'))
         for path in sorted(get_paths):
             with self.subTest(method='GET', path=path):
                 self.assertEqual(self.call(path, token='wrong')[0], 403)
-        for path in sorted(post_paths):
+        for path in sorted(LocalRequestHandler.POST_ROUTES):
             with self.subTest(method='POST', path=path):
                 # Authorization is checked before the body; do not race an early close with a second write.
                 self.assertEqual(self.call(path, b'', token='wrong')[0], 403)
@@ -3440,7 +3434,13 @@ class WebTests(unittest.TestCase):
         steer = self.hub.claim_steer(wait=False)
         self.assertIsNotNone(steer)
         self.hub.chat = reopened
-        parts = chat_delivery.accept_steer(reopened, steer, 'current-autonomy')['content']
+        from veil.chat.request_context import accept_steer
+        incoming, events = accept_steer(reopened, steer, 'current-autonomy')
+        self.assertEqual(self.hub.input_coordinator.queued_message_ids(), ['phone-steer'])
+        self.assertFalse(any(r.get('message_id') == 'phone-steer' for r in self.store.read(chat.path)))
+        chat_delivery.commit_steer(reopened, events, 'current-autonomy', steer.complete, read_ids=('phone-steer',))
+        self.assertTrue(self.hub.input_coordinator.is_empty())
+        parts = incoming['content']
         self.assertEqual([part['text'] for part in parts if part['type'] == 'text'],
                          ['[from phone] What do you see in this photo?'])
         last = self.store.read('test/chat.jsonl')[-1]

@@ -862,7 +862,7 @@ def check_recallable(chat, message_id, role='user'):
     try:
         idx, row = message_record(chat, message_id, archive=role == "user")
     except MessageNotFound as exc:
-        rid = chat.turn.recall_request_id
+        rid = chat.turn.request_id
         current = next(
             ((i, r) for i, r in enumerate(chat_rows(chat))
              if r.get('message_id') == message_id and r.get('request_id') == rid),

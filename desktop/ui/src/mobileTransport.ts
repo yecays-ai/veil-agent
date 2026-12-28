@@ -60,8 +60,6 @@ export function installMobileTransport(): MobileTransport | null {
     if (!path.startsWith("/api/") || target.origin !== location.origin || !target.pathname.startsWith("/api/")) {
       return { ok: false, status: 0, data: { error: "无效的请求路径。" } };
     }
-    if (target.pathname === "/api/brain/consolidation/run" || target.pathname === "/api/brain/health/scan")
-      timeoutMs = 120000;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), Math.max(1000, Math.min(120000, timeoutMs)));
     const polling = target.pathname === "/api/events";

@@ -164,8 +164,10 @@ class Hub:
                 complete(False)
                 return None
             media = self.media.info(media['id']) or dict(media)
-            queued = ChatInput(('[voice message] ' + transcript).rstrip(), media, complete, queued.message_id,
-                               persisted=queued.persisted, source=queued.source, reply_to=queued.reply_to)
+            voice = ChatInput(('[voice message] ' + transcript).rstrip(), media, complete, queued.message_id,
+                              persisted=queued.persisted, source=queued.source, reply_to=queued.reply_to)
+            voice.received_at = queued.received_at
+            queued = voice
             if not preview:
                 self.push('voice_status', '', media={**media, 'transcription_pending': False})
         if media and not preview:
@@ -212,7 +214,7 @@ class Hub:
         if not converted:
             return None
         events = [{'content': str(r), 'message_id': r.message_id, 'media': r.media, 'persisted': r.persisted,
-                   'source': r.source, 'reply_to': r.reply_to} for r in converted]
+                   'source': r.source, 'reply_to': r.reply_to, 'received_at': r.received_at} for r in converted]
 
         def complete(committed):
             try:
@@ -449,6 +451,8 @@ class Hub:
         text, request_id, source = str(item), item.message_id, item.source
         item.media = media
         stamp = received or now()
+        if item.persisted:
+            item.received_at = stamp
         restored = item.stopped and media and media.get('kind') != 'voice'
         if not restored:
             item.complete = lambda committed: self.finish_media_submission(committed, text, media, request_id, source, stamp, item.reply_to)
@@ -475,6 +479,7 @@ class Hub:
             if rejected:
                 return SubmissionReceipt(rejected)
             chat, external = self.chat, external_chat_source(source)
+            received = received or now()
             if reply_to and (command or not chat or not chat_interactions.quote_sources(chat, [{'reply_to': reply_to}])):
                 return SubmissionReceipt('quote')
             media, blocked = None, False
@@ -487,7 +492,7 @@ class Hub:
                     blocked = local and not command and chat_interactions.relationship_state(chat)['character']['blocked']
                     if blocked:
                         row = {'role': 'user', 'content': text, 'message_id': request_id, 'request_id': request_id,
-                               'source': source, 'time': received or now(), 'delivery_rejected': 'blocked', 'submission_digest': digest.hex(),
+                               'source': source, 'time': received, 'delivery_rejected': 'blocked', 'submission_digest': digest.hex(),
                                **({'reply_to': reply_to} if reply_to else {}),
                                **({'media': compact_media(media)} if media else {})}
                         chat.store.append(chat.path, row)

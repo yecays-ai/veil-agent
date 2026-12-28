@@ -6,6 +6,7 @@ Depends only on storage/primitives, storage/brain_events, and content_safety.
 from __future__ import annotations
 
 from collections import Counter
+from heapq import nlargest
 import json
 from pathlib import Path
 import re
@@ -137,10 +138,9 @@ def _as_number(value, default=0.0):
         return default
 
 
-def _source_channel(edited, after, raw):
+def _source_channel(edited, after, sources):
     if edited and not after:
         return 'lan'
-    sources = _json(raw, [])
     return 'experience' if isinstance(sources, list) and any(isinstance(r, dict) and r.get('via') in ('experience', 'experience-rewrite') for r in sources) else 'chat'
 
 
@@ -224,8 +224,10 @@ class BrainRead:
 
     def recently_created(self, since, limit=8):
         floor = created_key(since.isoformat())
-        rows = [(created_key(created), key) for key, created in self.connection.execute('SELECT id,created FROM memories WHERE NOT is_deleted AND NOT is_tombstone')]
-        return [key for _, key in sorted(((s, k) for s, k in rows if s[0] == 0 and s >= floor), reverse=True)[:limit]]
+        rows = self.connection.execute('SELECT id,created FROM memories WHERE NOT is_deleted AND NOT is_tombstone')
+        dated = ((created_key(created), key) for key, created in rows)
+        recent = ((stamp, key) for stamp, key in dated if stamp[0] == 0 and stamp >= floor)
+        return [key for _, key in nlargest(limit, recent)]
 
     def experience_own_saves(self, since, *, events):
         self.connection.execute('BEGIN')
@@ -517,7 +519,8 @@ def query_library(db_path, *, exact_id='', q='', status='active', kind='all',
         confirmed = "EXISTS(SELECT 1 FROM delete_requests WHERE request_id='confirmed:'||m.id AND status='pending')" if 'delete_requests' in tables else '0'
         updated = (f"max(coalesce(m.created,''),coalesce({latest},''),"
                    "coalesce(CASE WHEN json_valid(s.sources_json) THEN CAST(json_extract(s.sources_json,'$[#-1].time') AS TEXT) END,''))")
-        conn.create_function('channel', 3, _source_channel, deterministic=True)
+        conn.create_function('channel', 3, lambda edited, after, raw: _source_channel(edited, after, _json(raw, [])),
+                             deterministic=True)
         conn.create_function('recalled', 1, lambda mid: recalled[mid], deterministic=True)
         conn.create_function('importance_value', 1, _as_number, deterministic=True)
         event_schema = dict(cols={r[1] for r in conn.execute('PRAGMA table_info(events)')} if 'events' in tables else set(), has_meta='meta' in tables)
@@ -564,7 +567,7 @@ def query_library(db_path, *, exact_id='', q='', status='active', kind='all',
                 delete_pending=bool(r['pending']), confirmed_delete=bool(r['confirmed_delete']),
                 lan_edited=r['lan_edited'], peter_after_lan=r['peter_after_lan'],
                 why=(r['why_remembered'] or '').strip() or reasons.get(eid, ''), recalled=recalled[mid], version_count=r['versions'],
-                source_channel=_source_channel(r['lan_edited'], r['peter_after_lan'], r['sources_json']),
+                source_channel=_source_channel(r['lan_edited'], r['peter_after_lan'], sources),
                 event={'event_id': eid, 'title': label or eid} if eid else None, links=links.get(mid, []), continued_by=back.get(mid, []),
                 sources=sources[-5:] if isinstance(sources, list) else [], body=body.strip(), body_exact=body,
                 sha256=r['body_sha256'] if r['body_sha256'] and not story else sha256_hex(body),
@@ -574,33 +577,28 @@ def query_library(db_path, *, exact_id='', q='', status='active', kind='all',
                     offset=0 if exact_id else offset, limit=1 if exact_id else limit, source='brain.db')
 
 
-def query_overview_snapshot(conn, *, journal_limit=12, event_limit=6):
-    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    counts = {'tombstones': conn.execute('SELECT COUNT(*) FROM tombstones').fetchone()[0] if 'tombstones' in tables else 0,
-              'pinned': 0, 'pending_vector': 0, 'events_total': 0, 'events_pending_story': 0, 'events_pending_review': 0}
-    if 'memories' in tables:
-        pinned, pending = conn.execute(
-            "SELECT count(*) FILTER (WHERE pinned), count(*) FILTER (WHERE coalesce(nullif(vector_state,''),'ready')!='ready') "
-            "FROM memories WHERE NOT coalesce(is_tombstone,0) AND NOT coalesce(is_deleted,0) AND bucket IS NOT 'archive'").fetchone()
-        counts.update(pinned=pinned, pending_vector=pending)
-    if 'events' in tables:
-        for er in conn.execute('SELECT payload_json FROM events'):
-            p = _json(er['payload_json'], {})
-            counts['events_total'] += 1
-            counts['events_pending_story'] += bool(p.get('story_pending'))
-            counts['events_pending_review'] += bool(p.get('pending_review'))
+def version_columns(conn):
+    cols = {row[1] for row in conn.execute('PRAGMA table_info(versions)')}
+    return ('version_id' if 'version_id' in cols else 'seq', 'content' if 'content' in cols else 'old_content')
+
+
+def query_recent_activity(conn, tables, *, journal_limit=12, event_limit=6):
     journal = [dict(r) for r in conn.execute('SELECT time, operation, memory_id, detail_json, status FROM write_journal ORDER BY seq DESC LIMIT ?', (int(journal_limit),))] if 'write_journal' in tables else []
     ids = tuple(dict.fromkeys(jr['memory_id'] for jr in journal if jr['memory_id']))
     mem_bodies = ({r['id']: dict(r) for r in conn.execute('SELECT id, title, body, why_remembered FROM memories WHERE id IN (SELECT value FROM json_each(?))', (json.dumps(ids),))}
                   if ids and 'memories' in tables else {})
     ver_history = {}
     if ids and 'versions' in tables:
-        col = 'content' if 'content' in {r[1] for r in conn.execute('PRAGMA table_info(versions)')} else 'old_content'
-        ver_history = {mid: [(r[0] or '').strip() for r in conn.execute(f'SELECT {col} FROM versions WHERE memory_id=? ORDER BY time DESC, rowid DESC LIMIT 2', (mid,))] for mid in ids}
+        _, col = version_columns(conn)
+        for mid, text in conn.execute(
+                f'SELECT v.memory_id,v.{col} FROM json_each(?) m JOIN versions v ON v.rowid IN ('
+                'SELECT rowid FROM versions WHERE memory_id=m.value ORDER BY time DESC,rowid DESC LIMIT 2) '
+                'ORDER BY v.time DESC,v.rowid DESC', (json.dumps(ids),)):
+            ver_history.setdefault(mid, []).append((text or '').strip())
     event_ledger = ([dict(r) for r in conn.execute(
         "SELECT at, kind, event_id, payload_json FROM event_ledger WHERE kind IN ('event-op','event-dream-report','event-update') ORDER BY id DESC LIMIT ?",
         (int(event_limit),))] if 'event_ledger' in tables else [])
-    return counts, journal, mem_bodies, ver_history, event_ledger
+    return journal, mem_bodies, ver_history, event_ledger
 
 
 # ---------- Dream read snapshot ----------

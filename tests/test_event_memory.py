@@ -1148,7 +1148,7 @@ class EventMemoryTests(EventFixture):
         self.assertIn(note, events.timeline(new)[0])
         self.assertEqual(events.timeline(new)[0].count('[chat:blue-ring]'), 1)
         handler = SimpleNamespace(hub=SimpleNamespace(memory_tools=self.native))
-        response = ApiRoutes._get_memory(handler, SimpleNamespace(path='/api/memory/event'), {'id': [new]})
+        response = ApiRoutes._get_memory_event(handler, {'id': [new]})
         code, detail = response.status_code, json.loads(response.body)
         self.assertEqual((code, detail['linked_memories'][0]['memory_id']), (200, moved['memory_id']))
         self.assertNotIn('chat:blue-ring', read_dream_memories(dbpath, old['memory_id'])[0]['chat_refs'])

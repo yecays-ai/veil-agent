@@ -1,5 +1,6 @@
 """Unified per-turn request context: assemble, calibrate, fit, and append tool results."""
 from bisect import bisect_left
+from dataclasses import replace
 import json
 import math
 import re
@@ -9,7 +10,7 @@ from veil.brain.recent_experiences import heart_context, recent_experience_conte
 from veil.brain.recall.recall_budget import protected_recent_tokens, reading_tools
 from veil.brain.relationship_base import build as build_relationship_base, message as relationship_message
 from veil.chat import delivery as chat_delivery
-from veil.chat.attachment_utils import MEDIA_ID_PATTERN, printer_original_parts
+from veil.chat.attachment_utils import MEDIA_ID_PATTERN, printer_original_parts, register_tool_captures
 from veil.chat.chat_search import project_search_history
 from veil.chat.history_compaction import compacted_history_context
 from veil.chat.interactions import (
@@ -34,7 +35,6 @@ PRINT_PROOF_OMITTED = 'The printer proof image was not delivered. Request a new 
 PRIVATE_HEART_PREFIX = 'Where I left off emotionally:'
 OMITTED_RESULT = 'Tool result exceeded this request input limit and was omitted.'
 IMAGE_OMITTED_RESULT = 'Image not sent; the model has not seen it.'
-OMITTED_DISPLAY = 'The tool result exceeded this request limit and was omitted from the model context.'
 _UNTRUSTED_END = re.compile(
     r'</(untrusted_(?:mcp|browser|xiaohongshu|desktop_file|windows_desktop|host_output|web_history|tool_history|subagent)'
     r'(?:_[1-9][0-9]*)?)>\s*$')
@@ -81,6 +81,10 @@ def with_message_source(content, row, sources):
     return prefix + content if content else prefix.rstrip()
 
 
+def content_parts(content):
+    return content if isinstance(content, list) else [{'type': 'text', 'text': content}]
+
+
 def user_message_content(chat, text, media, user_events=None):
     events = [row for row in (user_events or []) if isinstance(row, dict)]
     if not events:
@@ -93,10 +97,19 @@ def user_message_content(chat, text, media, user_events=None):
             content = chat.message_media.content(content or ('[图片]' if rm.get('kind') != 'voice' else ''), rm, voice_info=chat.voice_info)
         if content:
             marked = with_message_source(content, row, sources)
-            parts.extend(marked if isinstance(marked, list) else [{'type': 'text', 'text': marked}])
+            parts.extend(content_parts(marked))
     if len(parts) == 1 and parts[0]['type'] == 'text' and 'voice_id' not in parts[0]:
         return parts[0]['text']
     return parts or text
+
+
+def accept_steer(chat, item, request_id):
+    events = chat_delivery._incoming_rows(item.user_events)
+    chat.set_reply_route(chat.reply_route_for_user(events[-1]))
+    if not chat.turn.autonomy:
+        chat_delivery.commit_steer(chat, events, request_id, item.complete)
+    content = user_message_content(chat, str(item), item.media, events)
+    return {'role': 'user', 'content': content}, events
 
 
 def with_timeline(content, previous, current):
@@ -302,10 +315,13 @@ def model_tool_result(name, result, state, *, private_browser=False):
         return wrap_untrusted_tool_data('host_output', prompts.text('safety.untrusted_host_output'), result)
     if private_browser:
         return wrap_untrusted_tool_data('browser', prompts.text('safety.untrusted_browser'), result)
-    if state != '成功':
+    if state not in ('成功', '待确认'):
         return result
     if name.startswith('mcp__'):
-        return wrap_untrusted_tool_data('mcp', prompts.text('safety.untrusted_mcp'), result)
+        header = prompts.text('safety.untrusted_mcp')
+        if state == '待确认':
+            header = 'The tool requested confirmation. The action is not confirmed.\n' + header
+        return wrap_untrusted_tool_data('mcp', header, result)
     from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
     if name in WINDOWS_DESKTOP_TOOL_NAMES:
         return wrap_untrusted_tool_data('windows_desktop', prompts.text('safety.untrusted_windows'), result)
@@ -325,37 +341,37 @@ def raw_tool_call_text_format(content):
 class TurnContext:
     """Single owner of a turn's message payload, token calibration, fitting, and tool-result budget."""
 
-    def __init__(self, text, *, role, cfg, memory, history, observed_ratio, opening_turn, autonomy, memory_query):
-        self.memory, self.opening_turn, self.role, self.cfg = memory, opening_turn, role, cfg
+    def __init__(self, text, *, role, cfg, memory, history, observed_ratio, opening_turn, turn, memory_query):
+        self.turn = turn
+        self.memory, self.opening_turn, self.role = memory, opening_turn, role
         self.current_text, self.skip_recall = str(text), role == 'glance'
-        wake = autonomy and isinstance(memory_query, str)
-        self.recall_mode = {'wake': True} if wake else {'rotate': bool(autonomy)}
+        wake = turn.autonomy and isinstance(memory_query, str)
+        self.recall_mode = {'wake': True} if wake else {'rotate': turn.autonomy}
         self.defer_recall = bool(memory and not self.skip_recall and getattr(memory, 'budgets_recall', None) is True)
         if self.defer_recall:
             self.recall_mode['defer'] = True
         self.recalled_memories = self._recall(memory_query if wake else text, history)
         self.labels, self.head, self.history, self.auxiliary_context, self.runtime_required = {}, [], [], [], []
-        self.messages, self.pending_image_messages, self.results, self.history_start, self.history_count = [], [], {}, 0, 0
-        self.log_tool = self.interaction_note = self.trim_note = None
-        self.set_provider(cfg.provider, observed_ratio)
+        self.messages, self.pending_image_messages = [], []
+        self.history_start = self.history_count = 0
+        self.interaction_note = self.trim_note = None
+        self.set_provider(cfg, observed_ratio)
 
-    def bind_tool_loop(self, *, log_tool, trim_note=''):
+    def bind_tool_loop(self, journal):
+        self.journal = journal
         self.history_start, self.history_count = len(self.head), len(self.history)
         self.interaction_note = next((m for m in self.messages[self.history_start + self.history_count:-1] if is_interaction_states_note(m)), None)
-        self.log_tool, self.trim_note = log_tool, self.trim_note or trim_note
-        self.pending_image_messages, self.results = [], {}
-        return self
 
-    def set_provider(self, provider, ratio):
-        self.provider, self.limit, self.image_tokens = provider, provider['max_input_tokens'], image_tokens_for_provider(provider)
+    def set_provider(self, cfg, ratio):
+        self.cfg = cfg
+        self.limit = cfg.provider['max_input_tokens']
+        self.image_tokens = image_tokens_for_provider(cfg.provider)
         self.calibrated, self.calibration = ratio is not None, conservative_token_ratio(ratio)
         self.measured_tokens, self.measured_bytes, self.measured_estimate = None, 0, 0
 
-    def bind_recall_request(self, request_id):
-        request_id = str(request_id or '')
+    def bind_recall_request(self):
         if callable(bind := getattr(self.memory, 'bind_recall_request', None)) and not self.skip_recall:
-            bind(request_id)
-        return request_id
+            bind(self.turn.request_id)
 
     def _recall(self, query, history):
         if not self.memory or self.skip_recall:
@@ -397,11 +413,11 @@ class TurnContext:
     def _fit_private_context(self, messages, over_limit):
         heart = self.heart_message
         if heart in messages and self.thought_offer and self.heart_time and over_limit():
-            payload = json.dumps({'time': self.heart_time, 'text': self.projected_heart}, ensure_ascii=False)
+            payload = json.dumps({'time': self.heart_time, 'text': self.turn.projected_heart}, ensure_ascii=False)
             heart['content'], self.thought_offer = PRIVATE_HEART_PREFIX + ' ' + payload, None
         if heart in messages and over_limit():
             messages.remove(heart)
-            self.heart_message = self.projected_heart = self.thought_offer = None
+            self.heart_message = self.turn.projected_heart = self.thought_offer = None
             self.heart_projection = 'omitted_for_budget'
         if self.time_ledger['content'] != self.time_ledger_base and over_limit():
             self.time_ledger['content'] = self.time_ledger_base
@@ -500,7 +516,8 @@ class TurnContext:
             messages.insert(idx, repl)
             self.labels[id(repl)] = 'memory.experience'
 
-    def refit_plain_input(self, messages):
+    def refit_plain_input(self):
+        messages = self.messages
         history = [m for m in self.history if not is_private_heart(m)]
         optional = {id(m) for m in (*self.auxiliary_context, self.background_message)}
         aux = [m for m in messages if id(m) in optional]
@@ -519,25 +536,23 @@ class TurnContext:
         self._fit_private_context(messages, lambda: over_limit(messages))
         self.history, self.auxiliary_context = history, aux
 
-    def refresh_quote_targets(self, messages, rows):
+    def refresh_quote_targets(self, rows):
+        messages = self.messages
         messages[:] = [m for m in messages if m is not self.quote_targets]
         self.quote_targets = self.add_quote_targets(messages, rows, len(messages) - 1)
 
-    def refresh_input(self, sent_messages, item, *, history, background, recall_id, record_pending):
-        new_rows = chat_delivery._steer_events(item)
-        self.current_text += '\n' + character_chat_batch_text(str(item), new_rows)
-        known = set(self.mids)
-        added = [r for r in new_rows if r.get('message_id') and r['message_id'] not in known]
-        if added:
-            self.rows.extend(added)
-            record_pending(tuple(r['message_id'] for r in added))
+    def refresh_input(self, text, new_rows, history):
+        sent_messages = self.messages
+        self.current_text += '\n' + character_chat_batch_text(text, new_rows)
+        if new_rows:
+            self.rows.extend(new_rows)
             if self.tool_schema:
-                self.refresh_quote_targets(sent_messages, self.rows)
+                self.refresh_quote_targets(self.rows)
             if self.can_capture_relationship:
                 self._sync_capture(sent_messages, len(sent_messages) - 1)
         replaced = {id(m) for m in (*self.recalled_memories, self.background_message) if m is not None}
         sent_messages[:] = [m for m in sent_messages if id(m) not in replaced]
-        self.background_message, _ = background_context(background, self.current_text, history)
+        self.background_message, _ = background_context(self.cfg.background, self.current_text, history)
         if self.background_message:
             self.labels[id(self.background_message)] = 'background'
             sent_messages.insert(len(sent_messages) - 1, self.background_message)
@@ -550,9 +565,9 @@ class TurnContext:
                 )
                 space = max(0, self.limit - estimate_request_tokens(reserved, self.tool_schema, self.calibration, image_tokens=self.image_tokens))
                 self.recalled_memories = self.memory.finish_recall(space=space, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
-                                                                   calibration=self.calibration, request_id=recall_id, read_tools=self.read_tools)
+                                                                   calibration=self.calibration, request_id=self.turn.request_id, read_tools=self.read_tools)
                 self.dedup_experience(sent_messages, insert_at=len(sent_messages) - 1)
-            self.bind_recall_request(recall_id)
+            self.bind_recall_request()
             self.labels.update({id(m): 'memory.recalled' for m in self.recalled_memories})
             sent_messages[-1:-1] = self.recalled_memories
 
@@ -602,15 +617,21 @@ class TurnContext:
             if len(shortened) >= len(content):
                 continue
             msg['content'] = shortened
-            # Providers can reuse a call ID in each step. Track the exact result message.
-            if receipt := self.results.get(id(msg)):
-                summary, log_id = receipt
-                summary['result_state'] = '已截断'
-                self.log_tool(summary['tool'], summary['path'], summary['state'], call_id=log_id,
-                              detail='本轮较早的工具结果已缩短，模型可按需重新获取。', result_state='已截断', _observe_runtime=False)
+            self.journal.record_truncation(msg)
             if (size := self.request_size(offered)) <= self.limit:
                 return size
+        if protected is None:
+            self.fit_history(offered)
+            return self.request_size(offered)
         return None
+
+    def _fits_without_history(self, offered):
+        # Keep the history when dropping it would still leave the result too large.
+        history_tokens = estimate_message_tokens(self.history_slice(), self.calibration, self.image_tokens)
+        if self.request_size(offered) > self.limit + history_tokens:
+            return False
+        self.fit_history(offered)
+        return self.request_size(offered) <= self.limit
 
     def _without_tool_image(self, raw, name):
         if name in PRIVATE_PRINT_TOOLS:
@@ -620,10 +641,9 @@ class TurnContext:
         warn = 'Screenshot was not sent to the model'
         return identity_text(warn + ' (the current request input limit was reached); {character_name} has not seen it.\n', self.cfg) + raw
 
-    def truncate_tool_result(self, message, execution, name, offered, screenshot_omitted=False, *, private_browser=False):
-        if not isinstance(raw := execution.result, str) or (screenshot_omitted and name == 'look_pic'):
+    def truncate_tool_result(self, message, execution, name, offered, *, private_browser=False):
+        if not isinstance(raw := execution.result, str):
             return None
-        raw = self._without_tool_image(raw, name) if screenshot_omitted else raw
         marker, kind = '\n[结果已截断，完整内容未提供。]', SubagentResult if isinstance(execution.result, SubagentResult) else str
         render = lambda lim: model_tool_result(name, kind(_clip_tool_text(raw, lim, marker)), execution.state, private_browser=private_browser)
         low, high = 0, len(raw)
@@ -634,53 +654,45 @@ class TurnContext:
         if low == 0:
             return None
         message['content'] = render(low - 1)
-        return _clip_tool_text(raw, low - 1, marker)
+        return '已截断'
 
     def append_tool_result(self, call_id, execution, name, next_offered, *, reply_note='', private_browser=False):
         from veil.windows.windows_observer import observation_image_message
-        display = model_tool_result(name, execution.result, execution.state, private_browser=private_browser)
-        state = getattr(execution.result, 'result_state', execution.state)
-        msg = {'role': 'tool', 'tool_call_id': call_id, 'content': display + reply_note if isinstance(display, str) else display}
+        if execution.state == '成功' and getattr(execution.result, 'capture_payload', None):
+            execution = replace(execution, result=register_tool_captures(self.turn.captures, execution.result))
+        content = model_tool_result(name, execution.result, execution.state, private_browser=private_browser)
+        msg = {'role': 'tool', 'tool_call_id': call_id, 'content': content + reply_note if isinstance(content, str) else content}
         self.messages.append(msg)
-        if image := observation_image_message(execution.result, identity_names(self.cfg)):
+        image = observation_image_message(execution.result, identity_names(self.cfg))
+        if image:
             self.pending_image_messages.append(image)
-        pending = bool(image)
-        omitted_content, omitted_display = (IMAGE_OMITTED_RESULT, '图片未发送，模型没有看到画面。') if name == 'look_pic' else (OMITTED_RESULT, OMITTED_DISPLAY)
-
-        def omit_image():
-            nonlocal pending
+        if self.fit_old_tool_results(next_offered, protected=msg) is not None or self._fits_without_history(next_offered):
+            return getattr(execution.result, 'result_state', None)
+        if image:
             self.pending_image_messages.pop()
-            pending = False
             if name == 'look_pic':
-                msg['content'] = omitted_content
-                return omitted_display
-            msg['content'] = model_tool_result(name, self._without_tool_image(str(execution.result), name), state, private_browser=private_browser)
-            return '界面文字已读取；截图因输入长度上限未发送。'
-
-        if self.fit_old_tool_results(next_offered, protected=msg) is not None:
-            return display, state
-        hist_tokens = estimate_message_tokens(self.history_slice(), self.calibration, self.image_tokens)
-        if pending and self.request_size(next_offered) > self.limit + hist_tokens:
-            display, state = omit_image(), '已截断'
-        if self.request_size(next_offered) <= self.limit + hist_tokens:
-            self.fit_history(next_offered)
-        if self.request_size(next_offered) > self.limit and pending:
-            display, state = omit_image(), '结果过长'
-        if self.request_size(next_offered) <= self.limit:
-            return display, state
-        if (clipped := self.truncate_tool_result(msg, execution, name, next_offered, bool(image), private_browser=private_browser)) is not None:
-            return '工具结果已截断，以下为部分内容：\n' + clipped, '已截断'
-        if state == '成功' and omitted_display == OMITTED_DISPLAY:
-            omitted_content, omitted_display = 'The tool succeeded, but its result was omitted. ' + omitted_content, '工具已执行成功；' + omitted_display
-        msg['content'] = omitted_content
-        return omitted_display, '结果过长'
+                msg['content'] = IMAGE_OMITTED_RESULT
+                return '已截断' if self._fits_without_history(next_offered) else '结果过长'
+            execution = replace(execution, result=self._without_tool_image(str(execution.result), name))
+            msg['content'] = model_tool_result(name, execution.result, execution.state, private_browser=private_browser)
+            if self._fits_without_history(next_offered):
+                return '已截断'
+        if self.truncate_tool_result(msg, execution, name, next_offered, private_browser=private_browser):
+            return '已截断'
+        if execution.state == '待确认':
+            msg['content'] = 'The tool requested confirmation. Its response was omitted.'
+        elif execution.state == '成功':
+            msg['content'] = 'The tool succeeded, but its result was omitted. ' + OMITTED_RESULT
+        else:
+            msg['content'] = OMITTED_RESULT
+        return '结果过长'
 
 
-def start_request(chat, text, *, opening_turn, autonomy, memory_query):
-    role = 'glance' if chat.bg and chat.bg.is_glance else 'autonomy' if autonomy else 'peter'
+def start_request(chat, text, *, opening_turn, memory_query):
+    role = 'glance' if chat.bg and chat.bg.is_glance else 'autonomy' if chat.turn.autonomy else 'peter'
     cfg = chat.model_router.primary_config(chat, role)
     return TurnContext(text, role=role, cfg=cfg, memory=chat.memory, history=chat.history,
-                       observed_ratio=chat.budget.input_token_ratio(cfg), opening_turn=opening_turn, autonomy=autonomy, memory_query=memory_query)
+                       observed_ratio=chat.budget.input_token_ratio(cfg), opening_turn=opening_turn, turn=chat.turn, memory_query=memory_query)
 
 
 def _identity_context(request, stable, profile, user_persona, voice_style):
@@ -697,22 +709,22 @@ def _identity_context(request, stable, profile, user_persona, voice_style):
 
 
 def _private_context(chat, request, stamp):
-    autonomy = chat.turn.autonomy
+    turn = request.turn
     heart_prompt = prompts.text('memory.heart').strip()
-    request.heart_enabled = heart_prompt.lower() not in ('', 'off')
-    request.heart_message = request.heart_time = request.thought_offer = request.projected_heart = request.thought_sources = None
-    request.heart_projection = 'off' if not request.heart_enabled else 'no_recent_note'
-    if not request.heart_enabled:
+    turn.heart_enabled = heart_prompt.lower() not in ('', 'off')
+    request.heart_message = request.heart_time = request.thought_offer = None
+    request.heart_projection = 'no_recent_note' if turn.heart_enabled else 'off'
+    if not turn.heart_enabled:
         return ''
     replies = private_note_replies(chat)
-    note = heart_context(chat.store, request.cfg, replies, chat.history_window.get('cutoff'), now_stamp=stamp, autonomous=autonomy)
-    request.thought_sources = private_note_sources(chat, replies)
-    channel = 'glance_shown_at' if request.role == 'glance' else 'shown_at' if autonomy else 'chat_shown_at'
-    ideas = chat.thoughts.offer(channel, request.thought_sources)
+    note = heart_context(chat.store, request.cfg, replies, chat.history_window.get('cutoff'), now_stamp=stamp, autonomous=turn.autonomy)
+    turn.thought_sources = private_note_sources(chat, replies)
+    channel = 'glance_shown_at' if request.role == 'glance' else 'shown_at' if turn.autonomy else 'chat_shown_at'
+    ideas = chat.thoughts.offer(channel, turn.thought_sources)
     if note or ideas:
         payload = dict(note or {})
         if note:
-            request.heart_time, request.projected_heart = note['time'], note['text']
+            request.heart_time, turn.projected_heart = note['time'], note['text']
         if ideas:
             payload['ideas'] = {k: v[1] for k, v in ideas.items()}
         request.heart_projection = 'recent' if note else 'ideas'
@@ -805,13 +817,13 @@ def prepare_request(chat, request, text, *, dropped, stamp, persist_user, system
     if (cfg.tools or {}).get('enabled', True) and isinstance(prob := chat.mcp_services.problem_note(), str):
         request.add(req, ('mcp_problem', prob))
     request.time_ledger_base = changing
-    request.time_ledger = {'role': 'system', 'content': changing + ('\n\n' + heart_prompt if request.heart_enabled else '')}
+    request.time_ledger = {'role': 'system', 'content': changing + ('\n\n' + heart_prompt if heart_prompt else '')}
     request.add(req, ('memory.ongoing', ongoing), ('extra', extra_context if reply_later_batch else None), ('time_ledger', request.time_ledger))
     events = chat.model_history_events[:len(chat.history)]
     rows = request.rows if user_events or character_chat_text(text, message_id) != text else None
     ucontent = user_message_content(chat, text, media, rows)
     if images := [{'type': 'image_url', 'image_url': {'url': u}} for u in (transient_images or ()) if isinstance(u, str) and u.startswith('data:image/')]:
-        ucontent = [*(ucontent if isinstance(ucontent, list) else [{'type': 'text', 'text': str(ucontent or '')}]), *images]
+        ucontent = [*content_parts(ucontent or ''), *images]
     prev_time = events[-1].get('time') if events else None
     request.user = {'role': 'system' if system_event else 'user', 'content': with_timeline(ucontent, prev_time, event_time or stamp)}
     if system_event:
@@ -838,7 +850,4 @@ def prepare_request(chat, request, text, *, dropped, stamp, persist_user, system
         if not autonomy and persist_user and request.mids:
             chat.fail_incoming(request.mids, reason='too_long')
         raise
-    chat.trim_note = request.trim_note
-    if request.trim_note:
-        chat.trim_noted = True
     return stable + '\n' + changing

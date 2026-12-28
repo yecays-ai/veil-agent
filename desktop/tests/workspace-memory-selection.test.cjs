@@ -1,13 +1,7 @@
 "use strict";
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { fixture: baseFixture } = require("./model-fallback-settings.test.cjs");
-function fixture(name,api,props,globals={}) {
-  const target = new EventTarget();
-  const window = {confirm:()=>true,...globals.window, addEventListener:target.addEventListener.bind(target),removeEventListener:target.removeEventListener.bind(target),dispatchEvent:target.dispatchEvent.bind(target)};
-  const f=baseFixture(name,api,props,{...globals,Event,window});
-  return Object.assign(f,{navigate:()=>window.dispatchEvent(new Event("veil:before-navigate",{cancelable:true}))});
-}
+const { fixture } = require("./model-fallback-settings.test.cjs");
 const memory = (id) => ({
   memory_id: id,
   title: `fixture ${id}`,
@@ -202,8 +196,31 @@ test("raw paging rejects changed revisions and stops after selecting another rec
   await open(f,"B");first.resolve({text:"old",version:"one",next_offset:3});await f.settle();assert.equal(pages.length,1);
 });
 test("restricted scope suppresses cognition navigation and unauthorized reads",async()=>{const paths=[];const f=fixture("MemoryVaultView",async p=>{paths.push(p);return {items:[],filtered:0}},{mode:"desktop",scope:"memory",tab:"cognition"});await f.settle();assert.equal(paths.length,1);assert.match(paths[0],/memory\/library/);assert.doesNotMatch(f.text(f.tree),/习得认知/);});
-test("event list resolves formal events/id and filters title or summary",async()=>{const paths=[];const f=fixture("MemoryEventsPanel",async p=>{paths.push(p);return p==="/api/memory/events"?{events:[{id:"e1",title:"fixture event",summary:"travel"}]}:{event_id:"e1",title:"fixture event",story:"event story"}},{mode:"desktop",onOpenMemory:()=>{}});await f.settle();assert.match(f.text(f.tree),/fixture event/);await f.act(input(f,"搜索经历"),"onChange",{target:{value:"missing"}});assert.doesNotMatch(f.text(f.tree),/fixture event/);await f.act(input(f,"搜索经历"),"onChange",{target:{value:"travel"}});await f.act(f.find(n=>n.type==="button"&&f.text(n).includes("fixture event")));assert.ok(paths.some(p=>p==="/api/memory/event?id=e1"));assert.match(f.text(f.tree),/event story/);});
-
-test("event stage selection guard asks before navigation",async()=>{let approve=false;const f=fixture("MemoryEventsPanel",async p=>p==="/api/memory/events"?{events:[{id:"e",title:"story"}]}:{event_id:"e",title:"story",stages:[{stage_id:"stage",text:"fixture stage"}]},{mode:"desktop",onOpenMemory:()=>{}},{window:{confirm:()=>approve}});await f.settle();await f.act(f.find(n=>n.type==="button"&&f.text(n).includes("story")));assert.equal(f.navigate(),true);await f.act(f.find(n=>n.type==="input"&&n.props.type==="checkbox"),"onChange",{target:{checked:true}});assert.equal(f.navigate(),false);approve=true;assert.equal(f.navigate(),true);});
+test("event search opens the selected history and guards pending stage changes", async () => {
+  let approve = false;
+  const event = { event_id: "e1", title: "Fixture travel" };
+  const f = fixture("MemoryEventsPanel", async (path) => {
+    if (path === "/api/memory/events") return { items: [event], count: 1 };
+    assert.equal(path, "/api/memory/event?id=e1");
+    return {
+      ...event, story: "current story",
+      versions: [{ old_story: null, old_content: "previous text" }],
+      stages: [{ stage_id: "stage", text: "fixture stage", evidence: [{ text: "original evidence" }] }],
+    };
+  }, { mode: "desktop", onOpenMemory: () => {} }, { window: { confirm: () => approve } });
+  await f.settle();
+  await change(f, "搜索经历", "missing");
+  assert.doesNotMatch(f.text(f.tree), /Fixture travel/);
+  await change(f, "搜索经历", "TRAVEL");
+  await f.act(f.button("Fixture travel"));
+  assert.match(f.text(f.tree), /current story/);
+  assert.match(f.text(f.tree), /previous text/);
+  assert.match(f.text(f.tree), /original evidence/);
+  assert.equal(f.navigate(), true);
+  await f.act(f.find(n => n.type === "input" && n.props.type === "checkbox"), "onChange", { target: { checked: true } });
+  assert.equal(f.navigate(), false);
+  approve = true;
+  assert.equal(f.navigate(), true);
+});
 
 test("rejected health settings write retains chosen draft for retry",async()=>{const f=fixture("MemoryEngineView",async(p)=>{if(p==="/api/brain/health/settings")throw Error("fixture save rejected");return {settings:{enabled:true,schedule:"daily_night"},report:{checks:[]}};},{mode:"desktop",tab:"health"});await f.settle();await change(f,"检查频率","every_6h");await f.act(f.button("保存"));assert.match(f.text(f.tree),/fixture save rejected/);assert.equal(input(f,"检查频率").props.value,"every_6h");assert.equal(input(f,"检查频率").props.disabled,false);});

@@ -63,7 +63,7 @@ class RegenerationTests(unittest.TestCase):
         chat = self.chat([])
         chat.model.side_effect = [('original', 100, 10, 0), ('lost', 100, 10, 0), ('new', 100, 10, 0)]
         chat.send('question', message_id='parent')
-        old = chat.turn.reply_message_id
+        old = chat_delivery.latest_reply_message_id(chat)
         with patch.object(self.store, 'remove_records', side_effect=OSError('disk full')), self.assertRaises(UserError):
             chat.send(**chat_delivery.prepare_regeneration(chat, old))
         self.assertFalse(chat.turn.regeneration_replaced_ids)

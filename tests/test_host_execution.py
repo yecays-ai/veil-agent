@@ -800,8 +800,9 @@ enabled = true
         from veil.server.web_agent import Hub
 
         (self.tools.workspace / 'big.txt').write_text('input-marker' + 'x' * 9300)
-        call = _call('read_notes', {'paths': ['big.txt', 'unknown.txt']})
-        model = Mock(side_effect=[(tool_response([call]), 10, 5, 0), (_text_message('done'), 10, 5, 0)])
+        (self.tools.workspace / 'small.txt').write_text('input-marker fictional note')
+        calls = [_call('read_notes', {'paths': [name, 'unknown.txt']}, name) for name in ('big.txt', 'small.txt')]
+        model = Mock(side_effect=[(tool_response(calls), 10, 5, 0), (_text_message('done'), 10, 5, 0)])
         for restoring in (False, True):
             hub = Hub(self.cfg.name, ActivityState(self.root / 'activity.json'), media_root=self.root / 'media')
             hub.chat = Chat(self.cfg, self.store, Budget(self.store), model, **file_tool_options(self.tools), output=hub.output)
@@ -810,9 +811,14 @@ enabled = true
                 restore_chat_timeline(hub, hub.chat)
             else:
                 hub.chat.send('Read both files.')
-            trace, = [e['text'] for e in hub.events if e['kind'] == 'trace']
-            self.assertIn('部分完成 · 已截断', trace)
-            self.assertNotIn('input-marker', trace)
+                self.assertIn('input-marker fictional note', str(model.call_args.args[0]))
+            long, short = [e['text'] for e in hub.events if e['kind'] == 'trace']
+            self.assertIn('部分完成 · 已截断', long)
+            self.assertIn('部分完成）', short)
+            for trace in (long, short):
+                self.assertIn('unknown.txt', trace)
+                self.assertNotIn('input-marker', trace)
+                self.assertNotIn(str(self.tools.workspace), trace)
 
     @unittest.skipUnless(os.name == 'nt', 'uses Windows folders')
     def test_desktop_page_keeps_its_delivery_status_and_fits_the_result_limit(self):
@@ -1490,10 +1496,11 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
 
         img = self._make_image(self.root / 'picture.png')
         result, state, _ = self.tools.invoke('look_pic', {'path': str(img)}, owner_host_turn=True)
+        from veil.chat.delivery import TurnState
         ctx = TurnContext('Look at the image.', role='peter', cfg=self.cfg, memory=None, history=[],
-                          observed_ratio=None, opening_turn=False, autonomy=False, memory_query=None)
+                          observed_ratio=None, opening_turn=False, turn=TurnState(), memory_query=None)
         ctx.messages = [{'role': 'user', 'content': 'Look at the image.'}]
-        ctx.bind_tool_loop(log_tool=Mock())
+        ctx.bind_tool_loop(Mock())
         receipt = 'Image not sent; the model has not seen it.'
         ctx.messages.append({'role': 'tool', 'tool_call_id': 'image-1', 'content': receipt})
         ctx.limit = ctx.request_size([])
