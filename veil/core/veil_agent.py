@@ -489,6 +489,7 @@ class Chat:
             if retry_batch['state'] != 'replied':
                 self.turn.processing_batch = retry_batch['batch_id']
             self.turn.input_message_ids = tuple(retry_batch['message_ids'])
+            self.turn.read_message_id = retry_batch.get('read_message_id')
         if autonomy or regeneration_parent_message_id:
             reply_route = [None]
         elif user_events:

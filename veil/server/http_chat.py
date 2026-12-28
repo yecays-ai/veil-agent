@@ -409,6 +409,9 @@ class ChatRoutes:
             if action == 'add_pack':
                 pack = library.add_pack(body.get('name'))
                 result = {'pack': {'id': pack['id'], 'name': pack['name']}}
+            elif action == 'move_pack':
+                library.move_pack(body.get('id'), body.get('target_id'))
+                result = {}
             elif action == 'rename_pack':
                 library.rename_pack(body.get('id'), body.get('name'))
                 result = {}

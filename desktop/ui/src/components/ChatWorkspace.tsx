@@ -243,7 +243,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
     !snapshot?.stopped &&
     !snapshot?.transcribing_voice &&
     !sending &&
-    (!latestUser || !!(latestUser.read || latestUser.processing || latestUser.recalled)) &&
+    (!latestUser || !!(latestUser.read || latestUser.recalled)) &&
     !latestUser?.pendingVoice &&
     !latestUser?.pending &&
     !latestUser?.deliveryRejected;
@@ -330,7 +330,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
           showTranslation={translation}
           onToggleTranslation={toggleTranslation}
           disabled={!snapshot?.ready || sending}
-          isBusy={replying}
+          isBusy={replying && typing}
           peterName={displayName}
         />
       )}

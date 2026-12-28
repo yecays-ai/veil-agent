@@ -399,7 +399,7 @@ class ConversationConsistencyTests(ChatTestCase):
         reopened, _, _ = self.make_chat(model)
         batches = processing.processing_batches(reopened)
         self.assertEqual((batches['first']['state'], batches['extra']['state']), ('replied', 'failed'))
-        self.assertEqual(processing.latest_read_message_id(reopened), 'first')
+        self.assertEqual(processing.latest_read_message_id(reopened), 'extra')
 
     def test_multiline_tool_reply_is_not_published_again_as_final_text(self):
         text = 'first bubble\nsecond bubble'
@@ -482,7 +482,7 @@ class ConversationConsistencyTests(ChatTestCase):
         batches = processing.processing_batches(reopened)
         for key in ('question', 'reply_later:' + due['id']):
             self.assertEqual(batches[key]['state'], 'failed')
-        self.assertEqual(processing.latest_read_message_id(reopened), 'first')
+        self.assertEqual(processing.latest_read_message_id(reopened), 'question')
         self.assertIn('定时回复没有生成消息', processing.unresolved_chat_notice(reopened, batches)[1])
 
     def test_stop_after_earlier_bubble_leaves_only_the_supplement_unanswered(self):
@@ -501,7 +501,7 @@ class ConversationConsistencyTests(ChatTestCase):
             chat.send('first', message_id='first')
         reopened, _, _ = self.make_chat(model)
         reply = next(r for r in reopened.history_events if r['role'] == 'assistant')
-        self.assertEqual(processing.latest_read_message_id(reopened), 'first')
+        self.assertEqual(processing.latest_read_message_id(reopened), 'extra')
         self.assertEqual(processing.reply_input_batch(reopened, reply['request_id'])['message_ids'], ['extra'])
         with self.assertRaises(UserError):
             processing.prepare_regeneration(reopened, reply['message_id'])

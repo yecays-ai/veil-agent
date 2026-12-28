@@ -88,6 +88,7 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
         hub = Hub('Peter', ActivityState(self.store.root / 'test/state.json'))
         hub.chat = chat
         chat.output = hub.output
+        chat.message_receipt_output = hub.output
         connect_approval_timeline(hub, chat)
         chat.mcp_services = Mock()
         chat.mcp_services.schemas.return_value = [{'type': 'function', 'function': {
@@ -107,10 +108,10 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
             self.assertEqual([e['kind'] for e in notices], ['system'])
             self.assertNotIn(proof, str(notices))
             ids.append(notices[0]['message_id'])
-            self.assertFalse(any(e['kind'] == 'message_read' for e in view.events))
+            self.assertEqual([e['message_id'] for e in view.events if e['kind'] == 'message_read'], ['question'])
         self.assertEqual(ids[0], ids[1])
         self.assertEqual(processing.processing_batches(reopened)['question']['state'], 'failed')
-        self.assertIsNone(processing.latest_read_message_id(reopened))
+        self.assertEqual(processing.latest_read_message_id(reopened), 'question')
         self.assertFalse(any(r['role'] == 'assistant' for r in self.store.read(chat.path)))
 
         def submitted(*_args, **_kwargs):

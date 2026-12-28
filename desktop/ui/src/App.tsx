@@ -600,7 +600,7 @@ export default function App() {
       <div className={"relative z-10 flex-1 flex flex-col min-w-0 min-h-0" + (desktop && !models.length ? " pt-9" : "")}>
         {phone && <PhoneHeader activeNav={activeNav} home={home} />}
         {desktop && <>
-          <div data-window-drag aria-hidden="true" className="veil-window-drag absolute top-0 left-0 right-[110px] h-9 z-20" />
+          <div data-window-drag aria-hidden="true" className="veil-window-drag absolute top-0 right-[110px] h-9 z-20" style={{ left: sidebarExpanded ? 0 : 160 }} />
           {models.length > 0 && <TopModelIsland {...modelIsland} />}
         </>}
         {errorBanner}
