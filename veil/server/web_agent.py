@@ -17,6 +17,7 @@ from veil.autonomy.autonomy import AutonomyController, BackgroundRunState
 from veil.autonomy.glance import GlanceController
 from veil.chat import interactions as chat_interactions, tool_schemas as chat_tools
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN, MediaFiles, media_ids as _media_ids
+from veil.chat.message_media import compact_media
 from veil.chat.delivery import flush_autonomy_messages, latest_read_message_id
 from veil.chat.session import is_chat_command, run_chat
 from veil.core.agent_types import RequestNotSent, SavedBubble, UserError, external_chat_source, identity_names, now
@@ -488,7 +489,7 @@ class Hub:
                         row = {'role': 'user', 'content': text, 'message_id': request_id, 'request_id': request_id,
                                'source': source, 'time': received or now(), 'delivery_rejected': 'blocked', 'submission_digest': digest.hex(),
                                **({'reply_to': reply_to} if reply_to else {}),
-                               **({'media': chat._compact_media(media)} if media else {})}
+                               **({'media': compact_media(media)} if media else {})}
                         chat.store.append(chat.path, row)
                     elif item.persisted:
                         chat.persist_incoming(text, request_id, media, source, received=received,

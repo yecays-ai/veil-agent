@@ -441,7 +441,7 @@ class Subagents(JobRecords):
                     if isinstance(row, dict) and row.get('request_id') == sub_id)
             # Later steps can retest a command or restore a previous version of a file.
             repeatable = name == 'shell' or is_file_overwrite(name, args)
-            if replay_receipt(tool_fact_rows(rows), (name,), recovering=not repeatable, **hashes):
+            if replay_receipt(tool_fact_rows(rows), name, recovering=not repeatable, **hashes):
                 result = 'The earlier side effect completed or is unconfirmed; check its receipt and do not replay.'
                 record('被拒绝', name, result)
                 return result, '被拒绝', name, [], False

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ChevronLeft, FileCode2, Layers, RefreshCw, Terminal } from "lucide-react";
+import { FileCode2, Layers, RefreshCw, Terminal } from "lucide-react";
 import type { LiveContext } from "./ContextOverview";
 import { WorkbenchDiagnosticsPane } from "./WorkbenchDiagnosticsPane";
 import { WorkbenchInstructionsPane, type WorkbenchPaneStatus } from "./WorkbenchInstructionsPane";
@@ -13,7 +13,6 @@ interface Props {
   scope?: "context" | "instructions" | "diagnostics";
   targetInstructionId?: string;
   readContext?: () => Promise<LiveContext | undefined>;
-  onBackMobile?: () => void;
 }
 
 export function SystemWorkbenchView({
@@ -21,7 +20,6 @@ export function SystemWorkbenchView({
   scope,
   targetInstructionId,
   readContext,
-  onBackMobile,
 }: Props) {
   const initialTab: TabId = scope === "context" ? "snapshots" : scope || "instructions";
   const [selectedTab, setTab] = useState<TabId>(initialTab);
@@ -65,12 +63,11 @@ export function SystemWorkbenchView({
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden relative z-10">
       <div className={isMobile ? "px-4 pt-3 shrink-0" : "px-8 pt-5 shrink-0"} style={{ borderBottom: "1px solid var(--veil-hairline)" }}>
-        {(!isMobile || onBackMobile) && (
+        {!isMobile && (
           <div className="flex items-center justify-between gap-4 mb-4">
             <div className="flex items-baseline gap-3">
-              {isMobile && <button type="button" onClick={onBackMobile} aria-label="返回"><ChevronLeft size={20} /></button>}
               <h1 className="font-editorial text-[26px] font-medium leading-none text-ink">指令与诊断</h1>
-              {!isMobile && activeStatus.updatedAt && (
+              {activeStatus.updatedAt && (
                 <span className="font-mono-num text-[12px] text-ink-muted">
                   {tab === "snapshots" ? "最近请求于" : "更新于"} {formatShortTime(activeStatus.updatedAt)}
                 </span>
@@ -113,7 +110,7 @@ export function SystemWorkbenchView({
               )}
             </button>
           ))}
-          {isMobile && !onBackMobile && (
+          {isMobile && (
             <button type="button" onClick={() => setRefreshTick((n) => n + 1)} disabled={activeStatus.busy} aria-label="刷新" className="ml-auto pb-3">
               <RefreshCw size={14} />
             </button>

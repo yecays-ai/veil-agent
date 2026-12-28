@@ -1,24 +1,38 @@
-import {newId, INITIAL_WALLETS, CARD_BACKGROUND_PRESETS, periodKey, configurePeriod} from './ledger';
-import type {CardBackgroundPreset, CategoryMeta, MemberId, PeterWalletState, RealAccount, TransactionItem} from '../types/ledger';
-// file: iframes have an opaque origin; the window reference is still required.
-const parentOrigin=location.protocol==='file:'?'null':location.origin;
-export const fromParent=(event:MessageEvent)=>window.parent!==window&&event.source===window.parent&&event.origin===parentOrigin;
-export const postParent=(message:unknown)=>window.parent.postMessage(message,parentOrigin==='null'?'*':parentOrigin);
-async function bridge(path:string,data?:unknown):Promise<any>{
-  return new Promise((resolve,reject)=>{
-    const id=newId();
-    const cleanup=()=>{clearTimeout(timer);window.removeEventListener('message',receive)};
-    const receive=(e:MessageEvent)=>{if(!fromParent(e)||e.data?.type!=='bookkeepingResponse'||e.data.id!==id)return;cleanup();resolve(e.data.result)};
-    const timer=window.setTimeout(()=>{cleanup();reject(new Error('账本连接超时'))},15000);
-    window.addEventListener('message',receive);
-    postParent({type:'bookkeepingRequest',id,path,body:data});
+import {newId, DEFAULT_BACKGROUNDS, CARD_BACKGROUND_PRESETS, periodKey, configurePeriod} from './ledger';
+import type {
+  CardBackgroundPreset, CategoryMeta, MemberId, PeterReceiptItem, PeterWalletState, RealAccount, TransactionItem,
+} from '../types/ledger';
+
+// Electron file: frames report an opaque origin, so also check the sending window.
+const parentOrigin = location.protocol === 'file:' ? 'null' : location.origin;
+
+export function fromParent(event: MessageEvent) {
+  return window.parent !== window && event.source === window.parent && event.origin === parentOrigin;
+}
+
+export function postParent(message: unknown) {
+  window.parent.postMessage(message, parentOrigin === 'null' ? '*' : parentOrigin);
+}
+
+export function request<T = unknown>(path: string, body?: unknown) {
+  const id = newId();
+  const listener = new AbortController();
+  let timer: number;
+  return new Promise<T>((resolve, reject) => {
+    timer = window.setTimeout(() => reject(new Error('账本连接超时')), 15_000);
+    window.addEventListener('message', event => {
+      if (!fromParent(event) || event.data?.type !== 'bookkeepingResponse' || event.data.id !== id) return;
+      const {result} = event.data;
+      if (result?.ok) resolve(result.data);
+      else reject(new Error(result?.data?.error || result?.data?.message || '账本请求失败'));
+    }, {signal: listener.signal});
+    postParent({type: 'bookkeepingRequest', id, path, body});
+  }).finally(() => {
+    clearTimeout(timer);
+    listener.abort();
   });
 }
-export async function request(path:string,data?:unknown):Promise<any>{
-  const result=await bridge(path,data);
-  if(!result?.ok)throw new Error(result?.data?.error||result?.data?.message||'账本请求失败');
-  return result.data;
-}
+
 type LedgerSnapshot = {
   accounts: RealAccount[];
   transactions: TransactionItem[];
@@ -26,35 +40,65 @@ type LedgerSnapshot = {
   prefs: {bookName: string; homeHeadline: string; monthStartDay: number;
     walletPrefs: Record<MemberId, {monthlyBudget: number; background: CardBackgroundPreset}>};
 };
-export function snapshotToView(raw: any): LedgerSnapshot {
+
+export type WalletData = {
+  revision: number;
+  pocket_cents: number;
+  savings_cents: number;
+  goal: {name: string; amount_cents: number} | null;
+  goal_remaining_cents: number | null;
+  transactions: Array<Pick<PeterReceiptItem, 'id' | 'revision' | 'actor'> & {
+    action: PeterReceiptItem['actionType']; is_transfer?: boolean; reason: string; amount_cents: number; at: string;
+  }>;
+  warning?: string;
+};
+
+export type LedgerData = {
+  accounts: Array<Omit<RealAccount, 'balance' | 'original'> & {balance_cents: number; opening_cents: number}>;
+  transactions: Array<Omit<TransactionItem, 'amount' | 'monthKey' | 'dateLabel' | 'dateGroupLabel' | 'original' | 'accountId'>
+    & TransactionItem['original'] & {accountId?: string | null}>;
+  categories: CategoryMeta[];
+  prefs: Omit<LedgerSnapshot['prefs'], 'walletPrefs'> & {
+    walletPrefs?: Partial<Record<MemberId, {
+      monthlyBudget_cents: number;
+      background?: Pick<CardBackgroundPreset, 'id'> | CardBackgroundPreset;
+    }>>;
+  };
+  wallet: WalletData;
+  warning?: string;
+};
+
+export function snapshotToView(raw: LedgerData): LedgerSnapshot {
   configurePeriod(raw.prefs.monthStartDay);
-  const accounts = raw.accounts.map((a: any) => ({...a, original: a, balance: a.balance_cents / 100}));
-  const transactions = raw.transactions.map((t: any) => {
+  const accounts = raw.accounts.map(a => ({...a, original: a, balance: a.balance_cents / 100}));
+  const transactions = raw.transactions.map(t => {
     const date = new Date(t.dateKey + 'T12:00:00');
     const day = date.toLocaleDateString('zh-CN', {month: 'long', day: 'numeric'});
     return {
-      ...t, original: t, amount: t.amount_cents / 100, monthKey: periodKey(t.dateKey),
+      ...t, original: t, accountId: t.accountId ?? undefined, amount: t.amount_cents / 100, monthKey: periodKey(t.dateKey),
       dateLabel: day, dateGroupLabel: day + ' · ' + date.toLocaleDateString('zh-CN', {weekday: 'short'}),
-      accountName: t.accountName || accounts.find((a: RealAccount) => a.id === t.accountId)?.name || '未指定账户',
+      accountName: t.accountName || accounts.find(a => a.id === t.accountId)?.name || '未指定账户',
     };
   });
-  const walletPrefs = Object.fromEntries((['lan', 'peter'] as const).map(id => {
-    const pref = raw.prefs.walletPrefs?.[id] ?? {};
-    const background = CARD_BACKGROUND_PRESETS.find(b => b.id === pref.background?.id)
-      ?? pref.background ?? INITIAL_WALLETS[id].background;
-    return [id, {monthlyBudget: (pref.monthlyBudget_cents ?? 0) / 100, background}];
-  }));
+  const prefsFor = (id: MemberId) => {
+    const pref = raw.prefs.walletPrefs?.[id];
+    const saved = pref?.background;
+    const background = CARD_BACKGROUND_PRESETS.find(b => b.id === saved?.id)
+      ?? (saved && 'imageUrl' in saved ? saved : DEFAULT_BACKGROUNDS[id]);
+    return {monthlyBudget: (pref?.monthlyBudget_cents ?? 0) / 100, background};
+  };
+  const walletPrefs = {lan: prefsFor('lan'), peter: prefsFor('peter')};
   return {accounts, transactions, categories: raw.categories, prefs: {...raw.prefs, walletPrefs}};
 }
 
-export function walletToView(wallet: any): PeterWalletState {
+export function walletToView(wallet: WalletData): PeterWalletState {
   return {
     pocketBalance: wallet.pocket_cents / 100,
     piggyBalance: wallet.savings_cents / 100,
     goalTitle: wallet.goal?.name || '',
     goalAmount: (wallet.goal?.amount_cents ?? 0) / 100,
     goalRemaining: (wallet.goal_remaining_cents ?? 0) / 100,
-    receipts: wallet.transactions.slice().reverse().map((r: any) => ({
+    receipts: wallet.transactions.slice().reverse().map(r => ({
       id: r.id, revision: r.revision, actionType: r.action, isTransfer: !!r.is_transfer,
       title: r.reason, actor: r.actor, amount: r.amount_cents / 100,
       timestamp: new Date(r.at).toLocaleString('zh-CN', {

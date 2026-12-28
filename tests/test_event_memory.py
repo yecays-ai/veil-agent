@@ -475,12 +475,11 @@ class EventMemoryTests(EventFixture):
 
         with patch.object(authority, 'commit_event_bundle', wraps=authority.commit_event_bundle) as commit:
             self.assertEqual(self.events.dream_pass('tidy'), 0)
-            self.assertEqual(self.events.retry_pending(), 0)
             commit.assert_not_called()
         self.assertEqual(len(self.events.story.read_ledger('event-dream-report')), before)
         self.assertEqual([row['stage_id'] for row in self.events.pending_stages()], [pending_id])
         self.assertTrue(self.native.panel_unarchive(mid)[0])
-        self.assertEqual(self.events.retry_pending(), 1)
+        self.assertEqual(self.events.recovery.retry_pending(), 1)
         self.assertIn(pending_id, [row['stage_id'] for row in self.events.stages(eid)])
 
     def test_committed_split_receipt_survives_story_rebuild_failure(self):
@@ -536,7 +535,7 @@ class EventMemoryTests(EventFixture):
             'story': 'An old draft that was never committed.', 'at': '2026-01-01T00:00:00+00:00',
         })
         self.assertEqual(self.events.revise(event_id, 'The newer story that was actually saved.'), 'revised')
-        self.events.retry_dirty()
+        self.events.dream_pass('tidy')
         self.assertEqual(self.events.events()[event_id]['story'], 'The newer story that was actually saved.')
         self.assertEqual(self.rows()[event['memory_id']]['content'], 'The newer story that was actually saved.')
 
@@ -809,7 +808,7 @@ class EventMemoryTests(EventFixture):
                           side_effect=OSError('fictional second save interruption')):
             self.save(second, 'The charcoal note')
         self.assertEqual(len(self.rows()), 1)
-        self.events.retry_dirty()
+        self.events.dream_pass('tidy')
         self.assertEqual(self.events.events()[event_id]['memory_id'], old_key)
         self.assertEqual(len(self.rows()), 1)
         self.assertIn(before_story, [row.get('old_story') for row in self.events.detail(event_id)['versions']])
@@ -912,9 +911,9 @@ class EventMemoryTests(EventFixture):
         second = self.events.record('Evening: the charcoal note was still on the desk.',
                                            'The charcoal note', event_id=event_id)
         self.assertEqual(second['event_id'], event_id)
-        self.events.retry_pending()
+        self.events.recovery.retry_pending()
         self.assertTrue(self.events.events()[event_id]['story_pending'])
-        self.events.retry_dirty()
+        self.events.dream_pass('tidy')
         event = self.events.events()[event_id]
         self.assertNotEqual(event.get('memory_id'), 'stale-id')
         self.assertIn('Evening', event.get('story') or '')

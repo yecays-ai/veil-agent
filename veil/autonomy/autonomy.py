@@ -624,7 +624,8 @@ class AutonomyController:
             life_store = getattr(self.chat, 'life_records', None)
             if life_store is not None:
                 from veil.life.life_state import due_life_clues
-                clues = due_life_clues(life_store.read(), today, checks=life_store.daily_checks(),
+                rows = life_store.read()
+                clues = due_life_clues(rows, today, checks=life_store.daily_checks(rows),
                                        reference=stamp.isoformat())
                 if clues:
                     life_line = '\nDue life items: ' + '; '.join(_short_context_value(clue, 80) for clue in clues[:3])

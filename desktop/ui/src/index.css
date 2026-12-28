@@ -21,7 +21,6 @@
 @layer base {
   :root,
   [data-theme="parchment"] {
-    /* Warm Parchment & Antique Bronze — Frosted Glass Architecture */
     --veil-outer-bg: #e7dfd1;
     --veil-outer-glow-1: rgba(226, 198, 158, 0.62);
     --veil-outer-glow-2: rgba(188, 156, 114, 0.34);
@@ -69,7 +68,6 @@
   }
 
   [data-theme="rose"] {
-    /* Nocturne Rose Dusk — Frosted Glass Architecture */
     --veil-outer-bg: #ecdbe0;
     --veil-outer-glow-1: rgba(226, 162, 182, 0.54);
     --veil-outer-glow-2: rgba(196, 132, 154, 0.30);
@@ -117,7 +115,6 @@
   }
 
   [data-theme="mist"] {
-    /* Cool Morning Mist Stone — Frosted Glass Architecture */
     --veil-outer-bg: #dce3eb;
     --veil-outer-glow-1: rgba(164, 190, 218, 0.56);
     --veil-outer-glow-2: rgba(132, 158, 186, 0.28);
@@ -165,7 +162,6 @@
   }
 
   [data-theme="midnight"] {
-    /* Midnight Espresso Ink — Smoked Frosted Glass Architecture */
     --veil-outer-bg: #100e0c;
     --veil-outer-glow-1: rgba(176, 142, 92, 0.22);
     --veil-outer-glow-2: rgba(112, 88, 60, 0.18);
@@ -576,10 +572,10 @@ html.mobile .font-editorial {
 .veil-window-button, [data-desktop-rail], .veil-top-island { -webkit-app-region: no-drag; }
 .veil-window-button { display:grid; place-items:center; width:28px; height:28px; border-radius:50%; color:var(--veil-ink-muted); cursor:pointer; transition:background-color 160ms,color 160ms; }
 .veil-window-button:hover { background:var(--veil-surface-hover); color:var(--veil-ink); }
-.veil-window-close:hover { color:var(--veil-danger); background:var(--veil-surface-hover); }
+.veil-window-close:hover { color:var(--veil-danger); }
 
 @media (max-width: 700px) {
-  /* 严格沿用 VEIL 15cece4e 经过 iPhone 真机验证的手机视口与软键盘规则 */
+  /* iPhone 主屏幕模式与软键盘视口 */
   html.mobile:root {
     --phone-safe-top: env(safe-area-inset-top, 0px);
     --phone-nav-top: max(8px, calc(env(safe-area-inset-top, 0px) - 5px));

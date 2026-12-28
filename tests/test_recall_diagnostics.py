@@ -3,10 +3,10 @@ import unittest
 from dataclasses import replace
 from unittest.mock import Mock, patch
 
-from test_free_reply import _text_message, _tool_message
 from test_recall_judge import FakeEmbedder, FakeJudgeModel
 from test_recall_rotation import RecallMemoryFixture, seed_brain_rows
 
+from tests.chat_fixture import _text_message, _tool_message
 from veil.brain.brain_p4_api import library
 from veil.brain.memory_agent import Memory
 from veil.chat.delivery import BackgroundContext

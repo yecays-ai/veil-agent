@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from scripts.p6_s2_recover_history import audit_failures, audit_recovery, recover_slice
+from scripts.p6_s2_recover_history import audit_failures, recover_slice
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from veil.brain.storage import brain_authority
@@ -307,8 +307,7 @@ class TestRecoverHistory(RecoveryHistoryFixture):
                        "VALUES('mem-recover-001',1,'[]','[]')")
         self.assertEqual(self.recover()['status'], 'target_locked')
 
-    def test_audit_recovery_reads_the_runtime_pending_state(self):
-        """Ticket 478: the existing audit tool consumes the same durable recovery ledger as the runtime."""
+    def test_audit_reports_the_runtime_pending_state(self):
         rows = [
             {'kind': 'manual-review', 'source_key': 'chat:a', 'message_ids': ['m1'],
              'covers': ['2026-11-28T10:00+08:00', '2026-11-28T11:00+08:00'],
@@ -322,7 +321,7 @@ class TestRecoverHistory(RecoveryHistoryFixture):
         ]
         (self.role_dir / 'experience-memory.jsonl').write_text(
             ''.join(json.dumps(row, ensure_ascii=False) + '\n' for row in rows), encoding='utf-8')
-        result = audit_recovery(self.role_dir)
+        result = audit_failures(self.role_dir)['recovery']
         self.assertEqual(result['total'], 2)
         self.assertEqual(result['needs-review'], 1)
         self.assertEqual(result['needs-source'], 1)

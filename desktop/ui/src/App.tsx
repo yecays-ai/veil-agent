@@ -41,7 +41,15 @@ const chatScope = !detached || detachedView === "chat";
 const profileScope = chatScope || detachedView === "peter" || detachedView === "my-profile";
 
 const MEMORY_VIEWS = { memories: "memory", cognition: "brain-cognition", events: "workspace-events" } as const;
+const ENGINE_VIEWS = { overview: "brain-home", recall: "brain-recall", health: "brain-health" } as const;
 type MemoryTab = keyof typeof MEMORY_VIEWS;
+type EngineTab = keyof typeof ENGINE_VIEWS;
+
+function engineTab(view: string | null): EngineTab {
+  if (view === ENGINE_VIEWS.health) return "health";
+  if (view === ENGINE_VIEWS.recall) return "recall";
+  return "overview";
+}
 
 function memoryTab(view: string | null): MemoryTab {
   if (view === MEMORY_VIEWS.events) return "events";
@@ -58,7 +66,7 @@ const NATIVE_VIEW: Partial<Record<NavId, string>> = {
   "my-profile": "my-profile",
   ledger: "bookkeeping",
   "memory-vault": MEMORY_VIEWS.memories,
-  recall: "brain-home",
+  recall: ENGINE_VIEWS.overview,
   diagnostics: "diagnostics",
   settings: "more",
   mcp: "mcp",
@@ -69,7 +77,7 @@ function mapView(view: string | null): NavId {
   if (view === "favorites") return "favorites";
   if (view === "me") return detached ? "ledger" : "my-profile";
   if (memoryTab(view) !== "memories") return "memory-vault";
-  if (view === "brain-health" || view === "brain-recall") return "recall";
+  if (engineTab(view) !== "overview") return "recall";
   if (view === "context" || view === "instructions") return "diagnostics";
   return (Object.keys(NATIVE_VIEW) as NavId[]).find((id) => NATIVE_VIEW[id] === view) ?? "chat";
 }
@@ -122,16 +130,22 @@ function useNavigation() {
     life?: {id: string};
     ledger: "home" | "wallet" | "api_budget";
     cognition: MemoryTab;
-  }>({ ledger: detachedView === "me" ? "wallet" : "home", cognition: memoryTab(params.get("view")) });
+    engine: EngineTab;
+  }>(() => ({
+    ledger: detachedView === "me" ? "wallet" : "home",
+    cognition: memoryTab(params.get("view")),
+    engine: engineTab(params.get("view")),
+  }));
   useEffect(() => {
     if (!phone) return;
     let view = NATIVE_VIEW[activeNav];
     if (activeNav === "home" && initialPhoneAppearance) view = "appearance";
     if (activeNav === "favorites") view = "favorites";
     if (activeNav === "memory-vault") view = MEMORY_VIEWS[navTarget.cognition];
+    if (activeNav === "recall") view = ENGINE_VIEWS[navTarget.engine];
     const url = phoneUrl(view);
     if (url !== location.pathname + location.search) history.replaceState(history.state, "", url);
-  }, [activeNav, initialPhoneAppearance, navTarget.cognition]);
+  }, [activeNav, initialPhoneAppearance, navTarget.cognition, navTarget.engine]);
   const [chatIntent, setChatIntent] = useState<ChatIntent>(null);
   const intentSeq = useRef(0);
   const pushIntent = (next: ChatIntentPayload) =>
@@ -145,6 +159,7 @@ function useNavigation() {
       startTransition(() => setActiveNav(section));
       if (view === "chat" && target?.startsWith("date:")) pushIntent({ type: "date", day: target.slice(5) });
       if (section === "memory-vault") setNavTarget((t) => ({ ...t, cognition: memoryTab(view) }));
+      if (section === "recall") setNavTarget((t) => ({ ...t, engine: engineTab(view) }));
       if (view === "instructions") setNavTarget((t) => ({ ...t, instruction: target }));
       if (view === "bookkeeping") setNavTarget((t) => ({ ...t, ledger: target === "api_budget" ? "api_budget" : "home" }));
       return true;
@@ -370,6 +385,7 @@ export default function App() {
   const providerId = providers.some((p) => p.id === selectedProvider)
     ? selectedProvider : models.find((m) => m.id === activeModelId)?.providerId || providers[0]?.id;
   const modelIsland = { models, providers, activeModelId, selectedProvider: providerId,
+    reasoningEffort, effortOptions, onChangeEffort: changeEffort,
     providerModels: models.filter((m) => m.providerId === providerId),
     onSelectProvider: setSelectedProvider, onSelectModel: changeModel };
 
@@ -384,10 +400,7 @@ export default function App() {
       stickerCatalog={stickerCatalog}
       signals={signals}
       pendingApprovals={pendingApprovals}
-      modelIsland={modelIsland}
-      reasoningEffort={reasoningEffort}
-      effortOptions={effortOptions}
-      onChangeEffort={changeEffort}
+      modelPicker={modelIsland}
       userName={userName}
       characterName={characterName}
       displayName={displayName}
@@ -452,8 +465,8 @@ export default function App() {
       <MemoryVaultView
         mode={mode}
         scope={detachedView === "memory" || detachedView === "workspace-events" ? "memory" : detached ? "brain" : undefined}
-        key={navTarget.cognition}
-        initialTab={navTarget.cognition}
+        tab={navTarget.cognition}
+        setTab={(cognition) => setNavTarget((t) => ({ ...t, cognition }))}
         onOpenEngine={() => nav("recall")}
       />
     ),
@@ -461,7 +474,8 @@ export default function App() {
       <MemoryEngineView
         mode={mode}
         reviewAllowed={!detached || detachedView === "brain-health"}
-        initialTab={detachedView === "brain-health" ? "health" : detachedView === "brain-recall" ? "recall" : detached ? "overview" : undefined}
+        tab={navTarget.engine}
+        setTab={(engine) => setNavTarget((t) => ({ ...t, engine }))}
         onOpenVault={() => nav("memory-vault")}
       />
     ),

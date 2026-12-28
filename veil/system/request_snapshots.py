@@ -1,22 +1,11 @@
-"""Ticket 403: one file per model call with the exact blocks that went to the model.
-
-A turn with tools makes several model requests. Every one is stored as <request_id>.<step>.json, so a
-reply can be traced to the request that produced it and the earlier request plus tool results can be
-inspected too. Snapshots are written before dispatch and never feed back into a request; a failure
-here must not stop Peter from answering.
-
-Text is capped per block, tool definitions are stored with the request, obvious secrets are replaced
-before writing, and each record says whether anything was cut. The page shows that range instead of
-claiming a byte-for-byte copy.
-"""
+"""Save the actual request blocks for each model step, including tool continuations."""
 import hashlib
 import json
-import os
 import re
-import uuid
 from datetime import datetime
 from pathlib import Path
 
+from veil.paths import atomic_write_bytes
 from veil.chat.request_context import estimate_message_tokens, estimate_request_tokens, is_private_heart
 from veil.core.agent_types import identity_text, UserError, now
 from veil.system.diagnostics import redact_text
@@ -290,15 +279,9 @@ def save(root, role, record):
     """Write one step; never raises into the request path."""
     try:
         directory = folder(root, role)
-        directory.mkdir(parents=True, exist_ok=True)
         path = directory / _name(record['request_id'], record['step'])
-        temporary = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
         data = json.dumps(record, ensure_ascii=False, separators=(',', ':'))
-        with temporary.open('w', encoding='utf-8', newline='\n') as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        atomic_write_bytes(path, data.encode('utf-8'), mode=None, sync_parent=False)
         _prune(directory)
         return str(path)
     except Exception:
@@ -468,9 +451,7 @@ def recent(root, role, limit=12, *, include_unsent=False, raw=False):
 
 
 def _mtime_ns(path):
-    # Review P2-2: save() prunes old snapshots while a page may be listing them, so a file
-    # seen by glob() can already be gone by the time we ask for its mtime. Skip it instead
-    # of failing the whole snapshot request.
+    # A concurrent save may prune a snapshot between glob and stat.
     try:
         return path.stat().st_mtime_ns
     except OSError:
@@ -523,8 +504,8 @@ def _block_keys(blocks):
 class TurnSnapshots:
     """Write model requests and the relationship decision for one conversation turn."""
 
-    def __init__(self, context, request_id, kind, *, write_step, write_relationship):
-        self.write_step, self.write_relationship = write_step, write_relationship
+    def __init__(self, chat, context, request_id, kind):
+        self.chat = chat
         self.context = context
         self.request_id = request_id
         self.kind = kind
@@ -537,8 +518,8 @@ class TurnSnapshots:
 
     def step(self, step, messages, tools, sent=True, cfg=None, message_ids=None):
         context = self.context
-        self.write_step(
-            messages, tools, labels_for=self.labels_for, request_id=self.request_id,
+        record_turn_step(
+            self.chat, messages, tools, labels_for=self.labels_for, request_id=self.request_id,
             step=step, kind=self.kind, message_ids=context.mids if message_ids is None else message_ids, calibration=context.calibration,
             image_tokens=context.image_tokens, cache_prefix=len(context.head), sent=sent, cfg=cfg or context.cfg)
 
@@ -547,8 +528,8 @@ class TurnSnapshots:
             return
         self.saved_relationship = True
         context = self.context
-        self.write_relationship(
-            self.request_id, messages, self.labels_for(messages), context.relationship,
+        record_relationship_selection(
+            self.chat, self.request_id, messages, self.labels_for(messages), context.relationship,
             context.relationship_preselected_ids, context.memory_space, context.calibration, context.skip_recall)
 
     def tool_step(self, step, messages, tools, cfg, *, message_ids=None):

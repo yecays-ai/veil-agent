@@ -1,11 +1,10 @@
-
-"""Ticket 394: Lan's own persona, separate from Peter's notes about her."""
-import os
-import uuid
+"""Owner-provided persona text stored separately from learned memories."""
 from pathlib import Path
 
 from veil import prompts
-from veil.core.agent_types import identity_text, UserError
+from veil.core.agent_types import UserError, identity_text
+from veil.persona import persona_versions
+
 
 class UserPersona:
     def __init__(self, persona_dir, settings, cfg=None):
@@ -30,22 +29,7 @@ class UserPersona:
             raise UserError('内容必须是文字。')
         if len(text.encode('utf-8')) > self.max_bytes:
             raise UserError(identity_text(f'关于你（{{user_name}} 的人设）超出上限：{len(text.encode("utf-8"))} / {self.max_bytes} 字节。', self.cfg))
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        from veil.persona import persona_versions
-        persona_versions.snapshot(self.path)
-        temporary = self.path.with_name(self.path.name + f'.{uuid.uuid4().hex}.tmp')
-        try:
-            with temporary.open('w', encoding='utf-8', newline='\n') as handle:
-                handle.write(text.rstrip() + ('\n' if text.strip() else ''))
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, self.path)
-        except OSError as exc:
-            try:
-                temporary.unlink()
-            except OSError:
-                pass
-            raise UserError(f'写 {self.path.name} 失败：{exc}。') from exc
+        persona_versions.write_page_file(self.path, text)
         return self.status()
 
     def status(self):

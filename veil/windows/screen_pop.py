@@ -4,12 +4,11 @@ import re
 import secrets
 import threading
 import time
-from types import SimpleNamespace
 
+from veil.tools.tool_access import local_tool
 from veil.tools.recorded_tools import recorded_tool_name
 
 
-SCREEN_POP_TOOL_NAMES = frozenset({'ambush_screen'})
 _COLOR = re.compile(r'^#[0-9a-fA-F]{6}$')
 _ANIMATIONS = frozenset({'scroll', 'fade', 'bounce'})
 _POSITIONS = frozenset({'top', 'center', 'bottom'})
@@ -17,32 +16,26 @@ MAX_DANMAKU_DURATION = 20
 DEFAULT_DANMAKU_DURATION = 12
 MAX_TEXT_CHARS = 500
 
-SCREEN_POP_TOOL = SimpleNamespace(
-    name='ambush_screen',
-    description=(
-        'Show screen text as an OK popup or animated danmaku. The result confirms display; '
-        'activity records dismissal or completion.'
-    ),
-    inputSchema={
-        'type': 'object',
-        'properties': {
-            'text': {'type': 'string', 'minLength': 1, 'maxLength': MAX_TEXT_CHARS},
-            'style': {'type': 'string', 'enum': ['popup', 'danmaku']},
-            'count': {'type': 'integer', 'minimum': 1, 'maximum': 10,
-                      'description': 'Popup only, number of layered windows.'},
-            'color': {'type': 'string', 'pattern': '^#[0-9a-fA-F]{6}$',
-                      'description': 'Danmaku only; white by default.'},
-            'animation': {'type': 'string', 'enum': ['scroll', 'fade', 'bounce'],
-                          'description': 'Danmaku only; default scroll.'},
-            'position': {'type': 'string', 'enum': ['top', 'center', 'bottom'],
-                         'description': 'Danmaku only; default top.'},
-            'duration': {'type': 'integer', 'minimum': 1, 'maximum': MAX_DANMAKU_DURATION,
-                         'description': 'Danmaku seconds; default 12.'},
-        },
-        'required': ['text', 'style'],
-        'additionalProperties': False,
-    },
+SCREEN_POP_TOOL = local_tool(
+    'ambush_screen',
+    'Show screen text as an OK popup or animated danmaku. The result confirms display; '
+    'activity records dismissal or completion.',
+    {
+        'text': {'type': 'string', 'minLength': 1, 'maxLength': MAX_TEXT_CHARS},
+        'style': {'type': 'string', 'enum': ['popup', 'danmaku']},
+        'count': {'type': 'integer', 'minimum': 1, 'maximum': 10,
+                  'description': 'Popup only, number of layered windows.'},
+        'color': {'type': 'string', 'pattern': '^#[0-9a-fA-F]{6}$',
+                  'description': 'Danmaku only; white by default.'},
+        'animation': {'type': 'string', 'enum': ['scroll', 'fade', 'bounce'],
+                      'description': 'Danmaku only; default scroll.'},
+        'position': {'type': 'string', 'enum': ['top', 'center', 'bottom'],
+                     'description': 'Danmaku only; default top.'},
+        'duration': {'type': 'integer', 'minimum': 1, 'maximum': MAX_DANMAKU_DURATION,
+                     'description': 'Danmaku seconds; default 12.'},
+    }, ['text', 'style'],
 )
+SCREEN_POP_TOOL_NAMES = frozenset({SCREEN_POP_TOOL.name})
 
 
 def normalize_screen_pop_args(args):

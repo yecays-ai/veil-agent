@@ -1,10 +1,7 @@
 """Assemble a chat session and route its turns."""
-import base64
-from collections import OrderedDict
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 import json
-import math
 from pathlib import Path
 import threading
 import uuid
@@ -15,15 +12,15 @@ from veil.chat import (
     delivery as chat_delivery, interactions as chat_interactions,
     reply_cadence as chat_cadence, tool_schemas as chat_tools,
 )
-from veil.chat.attachment_utils import MAX_PHOTO_BYTES, MEDIA_ID_PATTERN, MEDIA_TYPES, project_media, voice_recording
-from veil.chat.delivery import TurnState, record_processing, saving
+from veil.chat.delivery import TurnState
 from veil.chat.history_compaction import conversation_groups
-from veil.chat.interactions import memory_mode, private_interaction_notices, self_facts as self_facts
+from veil.chat.interactions import private_interaction_notices, self_facts as self_facts
+from veil.chat.message_media import MessageMedia, compact_media
 from veil.chat.request_context import (
     autonomy_message_facts, model_history_messages, prepare_request, start_request, user_message_content,
 )
 from veil.chat.session import pending_deletion_context as pending_deletion_context, run_chat as run_chat
-from veil.chat.tool_turn import start_tool_turn
+from veil.chat.tool_turn import ToolTurn
 from veil.core.agent_types import (
     AUTONOMY_WAKE as AUTONOMY_WAKE, BudgetExceeded, ChatOutput as ChatOutput, EmptyReplyError,
     LifeNotice, RequestFailed, RequestNotSent, TooLong, UserError, external_chat_source,
@@ -37,7 +34,6 @@ from veil.core.facts import (
     request_byte_size as request_byte_size,
 )
 from veil.core.model_client import make_model as make_model
-from veil.core.model_request import messages_have_images
 from veil.core.model_routing import ModelRouter
 from veil.core.model_settings import SettingsError
 from veil.paths import atomic_write_bytes
@@ -45,10 +41,8 @@ from veil.persona import persona_versions
 from veil.persona.background import append_context_log, context_chars, request_kind
 from veil.persona.voice_style import VoiceStyle
 from veil.system.ledger_recovery import Store as Store
-from veil.tools import pending_approvals as approval_requests
-from veil.tools.tool_activity import interrupted_tool_action_context, visible_tool_timeline
+from veil.tools.tool_activity import interrupted_tool_action_context as interrupted_tool_action_context, visible_tool_timeline
 
-PHOTO_MIME_TYPES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
 _CHANNEL_HOOKS = frozenset({
     'message_receipt_output', 'sticker_library', 'claim_steer', 'steer_pending', 'screen_pop_handler',
     'virtual_card_changed', 'wait_for_composer', 'message_recalled', 'message_removed', 'activity_enabled',
@@ -79,7 +73,7 @@ class Chat:
         self.cfg, self.store, self.budget, self.model, self.background_model = cfg, store, budget, model, background_model
         self.turn, self.bg, self.model_router = TurnState(), None, ModelRouter(store, cfg.id, models=cfg.models)
         self.path, self.session_path = f'{cfg.id}/chat.jsonl', store.root / cfg.id / 'chat-session.json'
-        self._photo_cache = OrderedDict()
+        self.message_media = MessageMedia(store.root / cfg.id / 'media')
         self.files, self.memory_tools = files, memory_tools
         self.windows, self.windows_interaction, self.display_tool = windows, windows_interaction, display_tool
         self.user_notices = notices or UserNotices(store.root, cfg.id, cfg=cfg)
@@ -92,16 +86,7 @@ class Chat:
         self.opening_refresh_needed = self.trim_noted = False
         self.last_self = self.trim_note = None
         self.memory, self.tools, self.approval, self.output, self.voice = memory, tools, approval, output, voice
-        from veil.integrations.mcp_local import default_services
-        initial_services, managed_env = default_services(cfg)
-        from veil.life.nowhere_integration import service_config, service_environment
-        initial_services.append(service_config())
-        managed_env['nowhere'] = service_environment(store.root / cfg.id / 'nowhere')
-        self.mcp_services = MCPServices(store.root / cfg.id / 'mcp-services.json',
-                                        initial_services=initial_services, managed_env=managed_env, cfg=cfg,
-                                        host_execution_allowed=lambda: getattr(files, 'host_execution_enabled', False) is True)
-        if (cfg.tools or {}).get('enabled', True):
-            self.mcp_services.start_healing()
+        self.mcp_services = MCPServices.for_character(cfg, store.root / cfg.id, files)
         self.host_turn, self.paused_tasks = HostTurn(cfg.id), PausedTasks(self.model_router, budget, cfg.id)
         self.long_tasks = LongTaskStore(store, cfg.id)
         self.investigation = InvestigationCheckpoint(store, cfg.id, self.long_tasks)
@@ -117,14 +102,18 @@ class Chat:
         self.tool_groups, self.expanded_groups = tuple((cfg.tools or {}).get('tool_groups', ())), {}
         self._saved_chat_expanded_groups = None
         self.voice_style = VoiceStyle(store, cfg.id, cfg.voice_style, cfg.name, cfg.user_name) if getattr(cfg, 'voice_style', None) else None
+        self.activity_enabled, self._active_capability_schemas = (lambda: False), None
+        for hook in (*_CHANNEL_HOOKS - {'activity_enabled', 'glance_enabled'}, 'publish_timeline', 'interaction_updated'):
+            setattr(self, hook, None)
+        self.user_stop, self.runtime_monitor = threading.Event(), runtime_monitor
+        self._attach_memory()
+
+    def _attach_memory(self):
+        cfg, store, memory = self.cfg, self.store, self.memory
         self.profile = self.user_persona = self.experience = self.consolidation = None
         if getattr(cfg, 'profile', None):
             from veil.brain.learned_context import LearnedContext
-            ps = dict(cfg.profile)
-            if not ps.get('learned') and str(ps.get('file') or '').endswith('.md'):
-                ps.update(file=Path(ps['file']).with_suffix('.json').name, legacy_file=ps.get('legacy_file', ps['file']),
-                          facts_max_bytes=ps.get('facts_max_bytes') or ps.get('max_bytes', 3000))
-            self.profile = LearnedContext(store.root, cfg.id, ps, cfg=cfg)
+            self.profile = LearnedContext(store.root, cfg.id, cfg.profile, cfg=cfg)
             if self.memory is not None:
                 self.memory.reverify_relationship_evidence = self.profile.reverify_relationship_evidence
                 if getattr(self.memory, 'recovered_chat_changes', False):
@@ -138,19 +127,15 @@ class Chat:
                                              for mid in row.get('replaced_message_ids', ()))
         if self.pending_replacements:
             chat_interactions.retire_changed_sources(self, replaced=self.pending_replacements)
-        self.activity_enabled, self._active_capability_schemas = (lambda: False), None
-        for hook in (*_CHANNEL_HOOKS - {'activity_enabled', 'glance_enabled'}, 'publish_timeline', 'interaction_updated'):
-            setattr(self, hook, None)
-        self.user_stop, self.runtime_monitor = threading.Event(), runtime_monitor
         exp_cfg = (getattr(cfg, 'memory', None) or {}).get('experience')
         if exp_cfg is not None and self.memory is not None and hasattr(self.memory, 'event_memory'):
             from veil.brain.experience_memory import ExperienceMemory, load_settings
-            self.experience = ExperienceMemory(cfg, store, budget, model, self.path, self.memory, load_settings(exp_cfg))
-        if store is not None and budget is not None:
+            self.experience = ExperienceMemory(cfg, store, self.budget, self.model, self.path, memory, load_settings(exp_cfg))
+        if store is not None and self.budget is not None:
             from veil.brain.cognitive_consolidation import CognitiveConsolidator
-            src = background_model if background_model is not None else model
+            src = self.background_model if self.background_model is not None else self.model
             self.consolidation = CognitiveConsolidator(
-                background_cfg(cfg) if background_model is not None else cfg, store, budget,
+                background_cfg(cfg) if self.background_model is not None else cfg, store, self.budget,
                 getattr(src, '__dict__', {}).get('raw') or src, memory=self.memory, profile=self.profile)
 
     def start_memory_background_tasks(self):
@@ -214,15 +199,14 @@ class Chat:
         persona_versions.snapshot(Path(path))
         self.cfg.persona = text
 
-    def _capture_work_checkpoint(self, autonomy=False):
-        if not autonomy and not (self.bg and self.bg.is_glance) and (self.cfg.context or {}).get('work_checkpoint', True):
-            try:
-                self.investigation.capture_work()
-            except UserError:
-                pass
-
-    def _conversation_key(self):
-        return f'conversation:{self.session_start}'
+    def _capture_work_checkpoint(self):
+        if self.turn.autonomy or (self.bg and self.bg.is_glance) or not (self.cfg.context or {}).get('work_checkpoint', True):
+            return False
+        try:
+            self.investigation.capture_work()
+            return True
+        except UserError:
+            return False
 
     def recent(self, *, reaction_notice=None, dropped_groups=None):
         events = self.store.read_incremental(self.path)
@@ -271,33 +255,6 @@ class Chat:
             autonomy_facts=autonomy_message_facts(events[start:], id_for=chat_interactions.message_id_for))
         return model_history, sum(any(m['role'] == 'assistant' for m in g) for g in groups)
 
-    def _degrade_oldest_history_photo(self, history):
-        placeholder = identity_text('[{user_name} sent a photo]', self.cfg)
-        for msg in history:
-            parts = msg.get('content')
-            if isinstance(parts, list) and any(isinstance(x, dict) and x.get('type') == 'media_reference' for x in parts):
-                msg['content'] = project_media([msg], audio=False, files=False, video=False)[0]['content']
-                return True
-            if not messages_have_images((msg,)):
-                continue
-            parts = [p for p in (placeholder if isinstance(p, dict) and p.get('type') == 'image_url' else str(p.get('text') or '').strip()
-                                 for p in msg['content'] if isinstance(p, dict) and p.get('type') in ('image_url', 'text'))
-                     if p and p != 'What do you see in this photo?']
-            msg['content'] = '\n'.join(parts) if parts else placeholder
-            return True
-        return False
-
-    @staticmethod
-    def _compact_media(media):
-        compact = {k: media[k] for k in ('id', 'filename', 'mime', 'name', 'kind', 'transcript') if isinstance(media.get(k), str)}
-        if media.get('kind') in ('file', 'video') and type(media.get('tokens')) is int:
-            compact['tokens'] = media['tokens']
-        if media.get('album'):
-            compact['album'] = [Chat._compact_media(pic) for pic in media['album']]
-        if isinstance(d := media.get('duration'), (int, float)) and not isinstance(d, bool) and math.isfinite(float(d)) and 0 < float(d) <= 1200:
-            compact['duration'] = int(d) if float(d).is_integer() else round(float(d), 1)
-        return compact
-
     def reply_route_for_user(self, event):
         source = event.get('source')
         channel = self.mcp_services.channel(source) if external_chat_source(source) else None
@@ -332,7 +289,7 @@ class Chat:
     def persist_incoming(self, text, message_id, media=None, source=None, *, received=None, stopped=False, after_media=None, reply_to=None):
         event = {'role': 'user', 'content': text, 'request_id': message_id, 'message_id': message_id or uuid.uuid4().hex,
                  'time': received or now(), 'state': 'received', 'source': source,
-                 **({'media': self._compact_media(media)} if isinstance(media, dict) else {})}
+                 **({'media': compact_media(media)} if isinstance(media, dict) else {})}
         if after_media:
             event['after_media'] = after_media
         if reply_to:
@@ -413,73 +370,6 @@ class Chat:
         if uncertain:
             self.record_incoming_state(uncertain, 'uncertain', reason='interrupted_during_processing')
         return pending, settled
-
-    def _photo_content(self, text, media, *, historical=False):
-        if not isinstance(media, dict):
-            return text
-        if media.get('album'):
-            first = {k: v for k, v in media.items() if k != 'album'}
-            return self._photo_content(text, first, historical=historical) + [
-                p for pic in media['album'] for p in self._photo_content('', pic, historical=historical)
-                if isinstance(p, dict) and p.get('type') in ('image_url', 'media_reference')
-            ]
-        if media.get('kind') == 'voice':
-            body, secs = str(text or '').removeprefix('[voice message]').lstrip(), self._compact_media(media).get('duration')
-            prefix = f'[voice message, {secs:g}s]' if secs is not None else '[voice message]'
-            if lookup := getattr(self, 'voice_info', None):
-                body = body or lookup(media.get('id')).get('transcript') or ''
-            body = body or media.get('transcript') or ''
-            label = f'{prefix} {body}' if body else prefix
-            if media.get('mime') == 'audio/wav':
-                try:
-                    recording = voice_recording(self.store.root / self.cfg.id / 'media', media)
-                except UserError:
-                    if not body:
-                        raise
-                else:
-                    return [{'type': 'text', 'text': label}, {**recording, 'transcribed': bool(body), 'historical': historical}]
-            if body and not historical:
-                return [{'type': 'text', 'text': label, 'voice_id': media['id']}]
-            return label
-        if media.get('kind') in ('file', 'video'):
-            mid, mime = media.get('id'), media.get('mime')
-            suffix = MEDIA_TYPES.get(mime, (None, None))[0]
-            if not isinstance(mid, str) or not MEDIA_ID_PATTERN.fullmatch(mid) or not suffix or media.get('filename') != mid + suffix:
-                raise UserError('附件记录无效，已停止；请保留 data 文件夹。')
-            tokens = media.get('tokens')
-            if type(tokens) is not int or tokens <= 0:
-                tokens = 4096
-            label = '[视频]' if media['kind'] == 'video' else '[PDF]'
-            return [{'type': 'text', 'text': text or label},
-                    {'type': 'media_reference', 'id': mid, 'mime': mime, 'name': media.get('name') or ('video' + suffix),
-                     'tokens': tokens, 'historical': historical}]
-        filename, mime = media.get('filename'), media.get('mime')
-        if not (isinstance(filename, str) and Path(filename).name == filename and isinstance(mime, str) and mime in PHOTO_MIME_TYPES):
-            raise UserError('图片记录无效，已停止；请保留 data 文件夹。')
-        path = self.store.root / self.cfg.id / 'media' / filename
-        try:
-            st = path.stat()
-            if st.st_size > MAX_PHOTO_BYTES:
-                raise UserError('图片文件超过 5 MB，未发送。')
-            if st.st_size == 0:
-                raise UserError('图片文件为空，已停止；请保留 data 文件夹。')
-            mtime = getattr(st, 'st_mtime_ns', None)
-            key = (filename, mime, st.st_size, mtime) if mtime is not None else None
-            if key is None or (url := self._photo_cache.get(key)) is None:
-                with path.open('rb') as handle:
-                    raw = handle.read(MAX_PHOTO_BYTES + 1)
-                if not 1 <= len(raw) <= MAX_PHOTO_BYTES:
-                    raise UserError('图片文件超过 5 MB，未发送。' if len(raw) > MAX_PHOTO_BYTES else '图片文件为空，已停止；请保留 data 文件夹。')
-                url = f'data:{mime};base64,{base64.b64encode(raw).decode("ascii")}'
-                if key is not None:
-                    self._photo_cache[key] = url
-                    if len(self._photo_cache) > 32:
-                        self._photo_cache.popitem(last=False)
-            else:
-                self._photo_cache.move_to_end(key)
-        except OSError as exc:
-            raise UserError('图片文件无法读取，已停止；请保留 data 文件夹。') from exc
-        return [{'type': 'text', 'text': 'What do you see in this photo?' if text == '[图片]' else text}, {'type': 'image_url', 'image_url': {'url': url}, **({'historical': True} if historical else {})}]
 
     _user_content = user_message_content
 
@@ -597,9 +487,13 @@ class Chat:
             if retry_batch['state'] != 'replied':
                 self.turn.processing_batch = retry_batch['batch_id']
             self.turn.input_message_ids = tuple(retry_batch['message_ids'])
-        self.set_reply_route([None] if autonomy or regeneration_parent_message_id else self.reply_route_for_user(user_events[-1]) if user_events
-                             else reply_route if reply_route is not None
-                             else self.reply_route_for_request(retry_of_request_id) if retry_of_request_id else [None])
+        if autonomy or regeneration_parent_message_id:
+            reply_route = [None]
+        elif user_events:
+            reply_route = self.reply_route_for_user(user_events[-1])
+        elif reply_route is None:
+            reply_route = self.reply_route_for_request(retry_of_request_id)
+        self.set_reply_route(reply_route)
         if not persist_user:
             self.reply_channel()
         if paused_task_id and self.paused_tasks.is_paused_task_cancelled(paused_task_id):
@@ -612,61 +506,21 @@ class Chat:
         if self.memory and replaced_replies:
             self.memory.release_recall([ref for r in replaced_replies for ref in r.get('memory_refs') or [] if isinstance(ref, str)])
         context = start_request(self, visible_text, opening_turn=opening_turn, autonomy=autonomy, memory_query=memory_query)
-        incoming_times, stamp = {}, self.budget.clock()
-        if not autonomy:
-            from veil.life.life_state import MAX_FINISHED, _time, state_brief
-            regen_parent = self.turn.regeneration_parent_message_id
-            cids = (
-                {i for i in (message_id, regen_parent) if i}
-                | {r.get('message_id') for r in (user_events or []) if isinstance(r, dict) and r.get('message_id')}
-            )
-            incoming_times = {r['message_id']: r['time'] for r in self.history_events if r.get('message_id') in cids and _time(r.get('time'))}
-            incoming_times.update({r['message_id']: r['time'] for r in self.store.read_incremental(f'{self.cfg.id}/incoming-submissions.jsonl')
-                                   if isinstance(r, dict) and r.get('state') == 'received' and r.get('message_id') in cids and _time(r.get('time'))})
-            parent = next((r for r in self.history_events if r.get('message_id') == regen_parent), None) if regen_parent else None
-            if parent and _time(parent.get('time')):
-                stamp = parent['time']
-            elif incoming_times:
-                stamp = min(incoming_times.values(), key=_time)
-        stable, changing = self_facts(context.cfg, self.budget, memory_mode(self.memory), self.tools, self.voice is not None and self.tools is not None)
-        tool_rows = self.store.read_tail(f'{self.cfg.id}/tools.jsonl', 2000)
-        if interrupted := interrupted_tool_action_context(self.store, self.cfg.id, tool_rows[-500:], autonomy=autonomy):
-            changing += '\n' + interrupted
-        if not autonomy and (wake_fact := approval_requests.wake_quota_fact(self)):
-            changing += '\n' + wake_fact
-        if not autonomy and not context.skip_recall:
-            try:
-                life_note = state_brief(
-                    self.long_tasks.read(), self.long_tasks.history(MAX_FINISHED), self.life_records.read(),
-                    stamp[:10], moods=self.life_records.moods(), reference=stamp, cfg=self.cfg,
-                    checks=self.life_records.daily_checks(),
-                )
-                if life_note:
-                    changing += '\n' + life_note
-            except (OSError, ValueError, UnicodeError, UserError, KeyError, TypeError):
-                pass
-            for label, reader in ((identity_text('{user_name}的设置通知', self.cfg), lambda: self.user_notices.chat_context(self)),
-                                  *(() if system_event else (('待审批记录', self.pending_approvals.context),))):
-                try:
-                    block = reader()
-                except UserError as exc:
-                    chat_delivery.note_context_read_failure(self, label, exc)
-                else:
-                    chat_delivery.note_context_read_failure(self, label, None)
-                    if block:
-                        changing += '\n' + block
+        received, stamp = chat_delivery.incoming_times(self, message_id, user_events)
         previous_groups = self.expanded_groups, self._saved_chat_expanded_groups
         try:
             if self.tool_mode:
                 chat_tools._tick_expanded_groups(self, autonomy)
-            tool_schema = chat_tools.current_request_tool_schemas(self)
-            cap_snap = chat_tools.current_capability_snapshot(self, tool_schema, include_names=False) if (
-                tool_schema or self.tools is not None or (isinstance(context.cfg.tools, dict) and context.cfg.tools.get('enabled', True))) else None
-            prepare_request(self, context, text, dropped=dropped, stable=stable, changing=changing, stamp=stamp, autonomy=autonomy,
-                            extra_context=extra_context, media=media, message_id=message_id, persist_user=persist_user,
-                            reply_later_batch=reply_later_batch, user_events=user_events, transient_images=transient_images,
-                            system_event=system_event, event_time=event_time, tool_schema=tool_schema, capability_snapshot=cap_snap,
-                            tool_rows=tool_rows, reaction_notice=reaction_notice)
+            context.tool_schema = chat_tools.current_request_tool_schemas(self)
+            capabilities = None
+            if context.tool_schema or self.tools is not None or (isinstance(context.cfg.tools, dict) and context.cfg.tools.get('enabled', True)):
+                capabilities = chat_tools.current_capability_snapshot(self, context.tool_schema, include_names=False)
+            facts = prepare_request(
+                self, context, text, dropped=dropped, stamp=stamp, persist_user=persist_user, system_event=system_event,
+                reaction_notice=reaction_notice, extra_context=extra_context, media=media, message_id=message_id,
+                user_events=user_events, transient_images=transient_images, event_time=event_time,
+                capability_snapshot=capabilities,
+            )
             self.turn.heart_enabled = context.heart_enabled
             self.turn.projected_heart = context.projected_heart
             self.turn.thought_sources = context.thought_sources
@@ -675,32 +529,19 @@ class Chat:
         except BaseException:
             self.expanded_groups, self._saved_chat_expanded_groups = previous_groups
             raise
-        self.turn.reply_origin = self.turn.reply_origin or request_id
-        self.turn.input_message_ids = context.mids
         turn = None
         try:
-            with saving():
-                if not autonomy and persist_user:
-                    rows = context.rows
-                    ids = self.turn.input_message_ids
-                    self.turn.processing_batch = ids[0] if ids else uuid.uuid4().hex
-                    chat_delivery._save_incoming_chat_rows(self, rows, request_id, incoming_times, self.history_events, stamp)
-                    record_processing(self, self.turn.processing_batch, 'pending', message_ids=ids, request_id=request_id)
-                    self.turn.persisted = True
-            self.turn.recall_request_id = context.bind_recall_request(request_id)
-            if self.turn.persisted and callable(on_input_committed):
-                on_input_committed(True)
-            if self.turn.persisted and self.turn.input_message_ids:
-                chat_delivery.publish_message_receipt(self, 'message_processing', self.turn.input_message_ids[-1])
+            chat_delivery.commit_input(self, context, request_id, received, stamp, persist_user, on_input_committed)
             if not hasattr(self, 'tool_inventory_snapshot'):
                 self.refresh_tool_inventory()
             kind = request_kind(self, autonomy)
             self._log_context(kind, request_id, context)
-            self.last_self = stable + '\n' + changing
-            turn = start_tool_turn(self, context, request_id, visible_text, retry_of_request_id, kind)
+            self.last_self = facts
+            turn = ToolTurn(self, context, request_id, checkpoint_goal=visible_text,
+                            retry_of_request_id=retry_of_request_id, kind=kind)
             reply = turn.run()
             if self.tool_mode:
-                self._capture_work_checkpoint(autonomy)
+                self._capture_work_checkpoint()
         except BaseException as exc:
             if turn is None:
                 self.budget.release_not_sent(request_id)
@@ -710,7 +551,7 @@ class Chat:
                 reason = ('user_stop' if self.user_stop.is_set() else 'context_limit' if isinstance(exc, TooLong) else
                           'model_unavailable' if getattr(exc, 'all_candidates_unavailable', False) else 'tool_failure')
                 if turn is not None:
-                    turn.interrupt(reason)
+                    turn.journal.interrupt(reason)
                 else:
                     resuming = bool(retry_of_request_id) and self.investigation.resumes(retry_of_request_id)
                     self.investigation.interrupt(reason, request_id, resuming)
@@ -728,7 +569,7 @@ class Chat:
         if self.wait_for_composer and not self.wait_for_composer():
             self.turn.autonomy_interrupted |= autonomy
             if not autonomy:
-                turn.interrupt('user_stop')
+                turn.journal.interrupt('user_stop')
                 self.history, self.rounds = self.recent()
                 chat_delivery.finish_processing(self, failure='已停止，未发送新回复。', request_id=request_id)
             return ''

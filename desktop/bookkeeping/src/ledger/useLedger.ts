@@ -1,8 +1,8 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
-import {currentMonthKey, INITIAL_WALLETS, newId, totals} from './ledger';
-import {fromParent, request, snapshotToView, walletToView} from './backend';
+import {currentMonthKey, newId, totals} from './ledger';
+import {fromParent, request, snapshotToView, walletToView, type LedgerData, type WalletData} from './backend';
 import {defaultMemberNames} from './memberNames';
-import type {MemberId, PeterWalletState, TransactionItem, WalletProfile} from '../types/ledger';
+import type {MemberId, PeterWalletState, WalletProfile} from '../types/ledger';
 import type {BudgetSummary} from '../components/ApiBudgetPage';
 
 function useLedgerHost(refresh: () => void) {
@@ -66,13 +66,13 @@ export function useLedger() {
   const requestVersion = useRef(0);
   const walletRevision = useRef(-1);
   const pendingWallet = useRef(new Map<string, string>());
-  function applyWallet(raw: any) {
+  function applyWallet(raw: WalletData) {
     if (raw.revision >= walletRevision.current) {
       walletRevision.current = raw.revision;
       setPeterWalletState(walletToView(raw));
     }
   }
-  const applySnapshot = (raw: any) => {
+  const applySnapshot = (raw: LedgerData) => {
     setSnapshot(snapshotToView(raw));
     applyWallet(raw.wallet);
   };
@@ -80,7 +80,7 @@ export function useLedger() {
   const refreshBudget = async () => {
     const version = ++budgetVersion.current;
     try {
-      const data = await request('/api/budget/summary');
+      const data = await request<BudgetSummary>('/api/budget/summary');
       if (data?.schema_version !== 1 || !data.daily || !data.monthly || !Array.isArray(data.categories))
         throw Error('预算账本不可用');
       if (version === budgetVersion.current) setApiBudget(data);
@@ -93,7 +93,7 @@ export function useLedger() {
     void refreshBudget().catch(() => {});
     const version = ++requestVersion.current;
     try {
-      const raw = await request('/api/bookkeeping');
+      const raw = await request<LedgerData>('/api/bookkeeping');
       if (version !== requestVersion.current) return;
       applySnapshot(raw);
       setLoadError("");
@@ -107,10 +107,11 @@ export function useLedger() {
     {success, ...options}: {id?: string; token?: string; expected?: object | null; success?: string} = {}) => {
     const version = ++requestVersion.current;
     try {
-      const raw = await request('/api/bookkeeping', {action, data, ...options});
+      const raw = await request<LedgerData>('/api/bookkeeping', {action, data, ...options});
       if (version === requestVersion.current) applySnapshot(raw);
       else void refresh();
-      if (raw.warning || success) showToast(raw.warning || success);
+      const notice = raw.warning || success;
+      if (notice) showToast(notice);
       return true;
     } catch (e) {
       showError(e);
@@ -123,7 +124,7 @@ export function useLedger() {
     const id = pendingWallet.current.get(key) || newId();
     pendingWallet.current.set(key, id);
     try {
-      const raw = await request('/api/wallet', {...data, id});
+      const raw = await request<WalletData>('/api/wallet', {...data, id});
       applyWallet(raw);
       pendingWallet.current.delete(key);
       if (raw.warning) showToast(raw.warning);
@@ -139,25 +140,22 @@ export function useLedger() {
   const todayApiCost = Number(daily?.spent_cny ?? NaN);
   const dailyApiLimit = Number(daily?.limit_cny ?? NaN);
   const month = currentMonthKey();
-  const wallets = useMemo<Record<MemberId, WalletProfile>>(() => {
-    if (!snapshot) return INITIAL_WALLETS;
+  const wallets = useMemo(() => {
+    if (!snapshot) return null;
     const {transactions, accounts, prefs: {walletPrefs}} = snapshot;
     const current = transactions.filter(tx => tx.monthKey === month);
     const lanTotalBalance = accounts.reduce((sum, a) => sum + Math.round(a.balance * 100), 0) / 100;
 
     const buildWallet = (id: MemberId): WalletProfile => {
-      const base = INITIAL_WALLETS[id];
-      const pref = walletPrefs[id];
       const {income, expense} = totals(current.filter(tx => tx.memberId === id));
 
       return {
-        ...base,
+        id,
+        ...walletPrefs[id],
         displayName: memberNames[id],
         balance: id === 'lan' ? lanTotalBalance : peterWalletState.pocketBalance,
         monthlyIncome: income,
         monthlyExpense: expense,
-        monthlyBudget: pref.monthlyBudget,
-        background: pref.background,
       };
     };
 
@@ -169,11 +167,11 @@ export function useLedger() {
 
   const handleExportData = async () => {
     try {
-      const {wallet, transactions, ...ledger} = await request('/api/bookkeeping');
+      const {wallet, transactions, ...ledger} = await request<LedgerData>('/api/bookkeeping');
       const backup = {
         ...ledger,
-        transactions: transactions.filter((tx: TransactionItem) => !tx.linkedReceiptId),
-        linkedAllowance: transactions.filter((tx: TransactionItem) => tx.linkedReceiptId),
+        transactions: transactions.filter(tx => !tx.linkedReceiptId),
+        linkedAllowance: transactions.filter(tx => tx.linkedReceiptId),
       };
       const file = new Blob([JSON.stringify(backup, null, 2)], {type: 'application/json'});
       const link = document.createElement('a');
@@ -194,7 +192,9 @@ export function useLedger() {
         const file = input.files?.[0];
         if (!file) return;
         const data = JSON.parse(await file.text());
-        const {counts, restore, token} = await request('/api/bookkeeping', {action: 'import_preview', data});
+        const {counts, restore, token} = await request<{
+          counts: Record<'transactions' | 'accounts' | 'categories', number>; restore: boolean; token: string;
+        }>('/api/bookkeeping', {action: 'import_preview', data});
         const mode = restore ? '空白账本将按备份恢复设置、默认账户和预置分类。' : '合并时保留当前账本设置与已有记录。';
         const summary = `新增账单 ${counts.transactions} 笔、账户 ${counts.accounts} 个、分类 ${counts.categories} 个。`;
         if (window.confirm(`导入账本备份？\n${summary}\n${mode}\n聊天转账小票由 ${memberNames.peter} 钱包保留，不重复导入。`))

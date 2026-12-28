@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { existsSync, readFileSync } = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const { transformSync } = require("../bookkeeping/node_modules/esbuild");
+const { transformSync } = require("esbuild");
 const liveChatCode = transformSync(readFileSync(path.join(__dirname, "../ui/src/liveChat.ts"), "utf8"), {
   loader: "ts", format: "cjs", target: "es2022",
 }).code;
@@ -54,6 +54,7 @@ function fixture(name, api, props = {}, globals = {}) {
       }
     },
   };
+  hooks.useLayoutEffect = hooks.useEffect;
   const jsx = (type, props) =>
     typeof type === "function" ? type(props || {}) : { type, props: props || {} };
   const liveModule = { exports: {} };
@@ -117,6 +118,10 @@ function fixture(name, api, props = {}, globals = {}) {
     return module.exports;
   }
   const component = load(name)[name];
+  if ("tab" in props) props.setTab = (tab) => {
+    props.tab = tab;
+    dirty = true;
+  };
   async function settle() {
     for (let i = 0; i < 30; i++) {
       if (dirty) {

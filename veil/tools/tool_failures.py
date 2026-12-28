@@ -66,13 +66,7 @@ def _redact_text(text):
 
 
 def redact(value, *, limit=1000):
-    """Strip credentials before arguments leave the program (ticket 415).
-
-    Truncation is not redaction: a token, password or secret in the arguments must
-    never reach the model or the activity ledger.  The structured pass runs first,
-    so a secret-named key loses its whole value even when that value contains
-    spaces, commas or quotes; the text pass covers raw/malformed payloads.
-    """
+    """Remove sensitive fields before truncation, including values embedded in malformed text."""
     if value is None:
         return ''
     try:

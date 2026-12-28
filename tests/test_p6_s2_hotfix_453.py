@@ -159,7 +159,7 @@ class TestLockedRetryPending(LockRecheckFixture):
         event_before = self.events.events()[self.event_id]
         self._journal_pending_stage(event_before)
         self.sidecar.set_locked(self.memory_id, True)
-        self.assertEqual(self.events.retry_pending(), 0)
+        self.assertEqual(self.events.recovery.retry_pending(), 0)
         self.assertEqual(len(self.events.pending_stages()), 1,
                          'a locked target must leave the stage retryable, not drop or commit it')
         self.assertEqual(self.memory.content_for(self.memory_id), body_before)
@@ -168,13 +168,13 @@ class TestLockedRetryPending(LockRecheckFixture):
                          'a locked retry must not replace the reviewed event story')
         # D1: after the unlock the same journal row must still be committable.
         self.sidecar.set_locked(self.memory_id, False)
-        self.assertEqual(self.events.retry_pending(), 1)
+        self.assertEqual(self.events.recovery.retry_pending(), 1)
         self.assertEqual(len(self.events.pending_stages()), 0)
         self.assertEqual(self.events.stages(self.event_id)[-1]['text'],
                          'then we talked about the ferry timetable')
         self.assertTrue(self.events.events()[self.event_id]['story_pending'])
         self.events.model = ComposingModel()
-        self.events.retry_dirty()
+        self.events.dream_pass('tidy')
         self.assertIn('ferry timetable', self.memory.content_for(self.memory_id),
                       'the unlocked retry must be able to project the recovered stage')
 
@@ -215,7 +215,7 @@ class TestLockedRetryDirty(LockRecheckFixture):
         self.assertTrue(reviewed.get('dirty'))
         # Ticket 453 review: the locked retry pass must not replace the reviewed story or clear the
         # pending flags; if it does, the new stage can never be projected after the unlock.
-        self.events.retry_dirty()
+        self.events.dream_pass('tidy')
         still_locked = self.events.events()[self.event_id]
         self.assertEqual(still_locked.get('story'), event_before.get('story'),
                          'a locked retry_dirty pass must keep the reviewed story')
@@ -225,7 +225,7 @@ class TestLockedRetryDirty(LockRecheckFixture):
         self.assertTrue(still_locked.get('pending_review'))
         # After the unlock the reviewed pending story is rebuilt and projected once.
         self.sidecar.set_locked(self.memory_id, False)
-        self.events.retry_dirty()
+        self.events.dream_pass('tidy')
         unlocked = self.events.events()[self.event_id]
         self.assertIn('ferry timetable', unlocked.get('story') or '')
         self.assertFalse(unlocked.get('pending_review'))
@@ -256,7 +256,7 @@ class TestLockedRetryPendingBatch(LockRecheckFixture):
                               '2026-11-25T11:30:00+08:00', 'unlocked pending stage')
         # 10 older pending stages all point at a locked memory; they must not consume the batch
         # slots, or the 11th (unlocked) stage can never be recovered.
-        self.assertEqual(self.events.retry_pending(), 1)
+        self.assertEqual(self.events.recovery.retry_pending(), 1)
         pending_ids = {row.get('stage_id') for row in self.events.pending_stages()}
         self.assertIn('st-locked-0', pending_ids, 'a locked stage stays retryable')
         self.assertEqual(len(pending_ids), 10)

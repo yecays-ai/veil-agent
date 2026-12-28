@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Archive, ArrowLeft, BookOpen, Lock, Pencil, Search, Trash2, Unlock } from "lucide-react";
 import { api, readMemoryRaw } from "../liveChat";
 import {
@@ -52,15 +52,16 @@ const EDIT_FIELDS = [
 export function MemoryVaultView({
   mode,
   onOpenEngine,
-  initialTab = "memories",
+  tab,
+  setTab,
   scope,
 }: {
-  initialTab?: VaultTab;
+  tab: VaultTab;
+  setTab: (tab: VaultTab) => void;
   scope?: "memory" | "brain";
   mode: "desktop" | "mobile";
   onOpenEngine?: () => void;
 }) {
-  const [tab, setTab] = useState<VaultTab>(initialTab);
   const actualTab = scope === "memory" && tab === "cognition" ? "memories" : tab;
   const [items, setItems] = useState<Memory[]>([]);
   const [total, setTotal] = useState(0);
@@ -102,7 +103,7 @@ export function MemoryVaultView({
   const changes = Object.fromEntries(
     Object.entries(draft).filter(([k, v]) => v !== originalDraft.current[k as keyof typeof draft]),
   );
-  const dirty = editing && Object.keys(changes).length > 0;
+  const dirty = actualTab === "memories" && editing && Object.keys(changes).length > 0;
   useMemoryDraftGuard(pendingAction !== null && pendingAction !== "versions", dirty, DRAFT_PROMPT);
 
   const checkDraft = () => !dirty || window.confirm(DRAFT_PROMPT);
@@ -206,15 +207,18 @@ export function MemoryVaultView({
     }
   }
 
-  const nav = (nextTab: VaultTab) => {
-    if (nextTab === actualTab || (scope === "memory" && nextTab === "cognition")) return;
-    if (window.dispatchEvent(new Event("veil:before-navigate", { cancelable: true }))) {
+  useLayoutEffect(() => {
+    if (actualTab !== "events") setInitialStoryId("");
+    if (actualTab !== "memories") {
       clearDetail();
-      setTab(nextTab);
-      setInitialStoryId("");
       setMessage("");
       setError("");
     }
+  }, [actualTab]);
+
+  const nav = (nextTab: VaultTab) => {
+    if (nextTab === actualTab || (scope === "memory" && nextTab === "cognition")) return;
+    if (window.dispatchEvent(new Event("veil:before-navigate", { cancelable: true }))) setTab(nextTab);
   };
 
   const tabs = ([

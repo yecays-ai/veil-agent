@@ -1,42 +1,50 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, ArrowLeftRight, ChevronRight, Image as ImageIcon } from 'lucide-react';
-import { daysLeftInMonth, formatCurrency } from '../ledger/ledger';
+import { daysLeftInMonth, DEFAULT_BACKGROUNDS, formatCurrency } from '../ledger/ledger';
 import { MemberId, WalletProfile } from '../types/ledger';
 import { CornerWebFiligree, MinimalSpiderMark, SilkHeartMark } from './SpiderMotifs';
 
 interface DualWalletCardProps {
-  lanWallet: WalletProfile;
-  peterWallet: WalletProfile;
+  wallets: Record<MemberId, WalletProfile>;
   activeSide: MemberId;
-  onFlip: () => void;
   onSelectSide: (side: MemberId) => void;
   onOpenBgPicker: (side: MemberId) => void;
   onOpenBudgetEditor: (side: MemberId) => void;
   onOpenWalletDetail: (side: MemberId) => void;
 }
 
-interface SingleCardFaceProps {
-  wallet: WalletProfile;
-  otherName: string;
-  onFlip: () => void;
-  onOpenBgPicker: () => void;
-  onOpenBudgetEditor: () => void;
-  onOpenWalletDetail: () => void;
-}
-
-const SingleCardFace: React.FC<SingleCardFaceProps> = ({
-  wallet,
-  otherName,
-  onFlip,
+export const DualWalletCard: React.FC<DualWalletCardProps> = ({
+  wallets,
+  activeSide,
+  onSelectSide,
   onOpenBgPicker,
   onOpenBudgetEditor,
   onOpenWalletDetail,
 }) => {
+  const wallet = wallets[activeSide];
+  const otherSide = activeSide === 'lan' ? 'peter' : 'lan';
+  const otherName = wallets[otherSide].displayName;
+  const onFlip = () => onSelectSide(otherSide);
   const [imgFailed, setImgFailed] = useState(false);
 
   useEffect(() => {
     setImgFailed(false);
   }, [wallet.background.imageUrl]);
+
+  const touchStartX = useRef<number | null>(null);
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    touchStartX.current = e.touches[0].clientX;
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (touchStartX.current === null) return;
+    const deltaX = e.changedTouches[0].clientX - touchStartX.current;
+    touchStartX.current = null;
+    if (Math.abs(deltaX) > 48) {
+      onFlip();
+    }
+  };
 
   const remaining = wallet.monthlyBudget - wallet.monthlyExpense;
   const isOverBudget = wallet.monthlyBudget > 0 && remaining < 0;
@@ -51,13 +59,8 @@ const SingleCardFace: React.FC<SingleCardFaceProps> = ({
     Boolean(wallet.background.imageUrl) &&
     !imgFailed;
 
-  const fallbackGradient =
-    wallet.background.gradientClass ||
-    (wallet.id === 'peter'
-      ? 'from-[#22344D] via-[#2B3D57] to-[#1A2434]'
-      : 'from-[#364954] via-[#405561] to-[#26343D]');
-
-  return (
+  const fallbackGradient = wallet.background.gradientClass || DEFAULT_BACKGROUNDS[activeSide].gradientClass;
+  const face = (
     <div
       data-side={wallet.id}
       className="wallet-card-face relative w-full min-h-[224px] rounded-[26px] overflow-hidden shadow-[0_16px_34px_-14px_rgba(58,45,35,0.28)] select-none"
@@ -104,7 +107,7 @@ const SingleCardFace: React.FC<SingleCardFaceProps> = ({
 
           <button
             type="button"
-            onClick={onOpenBgPicker}
+            onClick={() => onOpenBgPicker(activeSide)}
             aria-label={`更换 ${wallet.displayName} 卡面背景`}
             className="min-h-[44px] min-w-[44px] px-1.5 flex items-center justify-end focus-visible:outline-none group"
           >
@@ -139,7 +142,7 @@ const SingleCardFace: React.FC<SingleCardFaceProps> = ({
 
             <button
               type="button"
-              onClick={onOpenWalletDetail}
+              onClick={() => onOpenWalletDetail(activeSide)}
               aria-label={wallet.id === 'peter' ? '进入 ' + wallet.displayName + ' 的小钱包' : '进入 ' + wallet.displayName + ' 账户详情'}
               className="shrink-0 inline-flex items-center gap-0.5 h-7 pl-2.5 pr-1.5 rounded-full bg-[#FFFDF9]/14 backdrop-blur-md border border-[#FFFDF9]/20 text-[11px] font-medium text-[#FFFDF9]/92 hover:bg-[#FFFDF9]/24 active:scale-95 transition-all whitespace-nowrap"
             >
@@ -167,7 +170,7 @@ const SingleCardFace: React.FC<SingleCardFaceProps> = ({
 
         <button
           type="button"
-          onClick={onOpenBudgetEditor}
+          onClick={() => onOpenBudgetEditor(activeSide)}
           className="mt-4 w-full text-left pt-2.5 border-t border-[#FFF8F0]/14 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70 rounded-lg"
           aria-label="调整本月预算"
         >
@@ -215,34 +218,22 @@ const SingleCardFace: React.FC<SingleCardFaceProps> = ({
       </div>
     </div>
   );
-};
 
-export const DualWalletCard: React.FC<DualWalletCardProps> = ({
-  lanWallet,
-  peterWallet,
-  activeSide,
-  onFlip,
-  onSelectSide,
-  onOpenBgPicker,
-  onOpenBudgetEditor,
-  onOpenWalletDetail,
-}) => {
-  const wallet = activeSide === 'lan' ? lanWallet : peterWallet;
-  const otherWallet = activeSide === 'lan' ? peterWallet : lanWallet;
-  const touchStartX = useRef<number | null>(null);
-
-  const handleTouchStart = (e: React.TouchEvent) => {
-    touchStartX.current = e.touches[0].clientX;
-  };
-
-  const handleTouchEnd = (e: React.TouchEvent) => {
-    if (touchStartX.current === null) return;
-    const deltaX = e.changedTouches[0].clientX - touchStartX.current;
-    touchStartX.current = null;
-    if (Math.abs(deltaX) > 48) {
-      onFlip();
-    }
-  };
+  function sideButton(side: MemberId) {
+    const selected = activeSide === side;
+    const focus = side === 'lan' ? 'focus-visible:ring-[#C8645E]/30' : 'focus-visible:ring-[#537391]/30';
+    const dot = side === 'lan' ? 'w-4 bg-[#C8645E]' : 'w-4 bg-[#537391]';
+    return (
+      <button type="button" onClick={() => onSelectSide(side)} aria-label={'切换到 ' + wallets[side].displayName}
+        className={'py-1 px-2 flex items-center gap-1.5 text-[11.5px] transition-colors rounded-md ' +
+          'focus-visible:outline-none focus-visible:ring-2 ' + focus}>
+        <span className={'h-[4px] rounded-full transition-all duration-300 ' + (selected ? dot : 'w-1.5 bg-[#D8CFC3]')} />
+        <span className={'transition-colors ' + (selected ? 'text-[#332B25] font-medium' : 'text-[#9B9085]')}>
+          {wallets[side].displayName}
+        </span>
+      </button>
+    );
+  }
 
   return (
     <section aria-label="双人共享钱包卡">
@@ -251,60 +242,13 @@ export const DualWalletCard: React.FC<DualWalletCardProps> = ({
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
       >
-        <SingleCardFace
-          wallet={wallet}
-          otherName={otherWallet.displayName}
-          onFlip={onFlip}
-          onOpenBgPicker={() => onOpenBgPicker(activeSide)}
-          onOpenBudgetEditor={() => onOpenBudgetEditor(activeSide)}
-          onOpenWalletDetail={() => onOpenWalletDetail(activeSide)}
-        />
+        {face}
       </div>
 
       <div className="mt-2.5 flex items-center justify-center gap-3">
-        <button
-          type="button"
-          onClick={() => onSelectSide('lan')}
-          aria-label={"切换到 " + lanWallet.displayName}
-          className="py-1 px-2 flex items-center gap-1.5 text-[11.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C8645E]/30 rounded-md"
-        >
-          <span
-            className={`h-[4px] rounded-full transition-all duration-300 ${
-              activeSide === 'lan' ? 'w-4 bg-[#C8645E]' : 'w-1.5 bg-[#D8CFC3]'
-            }`}
-          />
-          <span
-            className={`transition-colors ${
-              activeSide === 'lan' ? 'text-[#332B25] font-medium' : 'text-[#9B9085]'
-            }`}
-          >
-            {lanWallet.displayName}
-          </span>
-        </button>
-
-        <span className="text-[10px] text-[#D8CFC3]" aria-hidden="true">
-          ·
-        </span>
-
-        <button
-          type="button"
-          onClick={() => onSelectSide('peter')}
-          aria-label={"切换到 " + peterWallet.displayName}
-          className="py-1 px-2 flex items-center gap-1.5 text-[11.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#537391]/30 rounded-md"
-        >
-          <span
-            className={`h-[4px] rounded-full transition-all duration-300 ${
-              activeSide === 'peter' ? 'w-4 bg-[#537391]' : 'w-1.5 bg-[#D8CFC3]'
-            }`}
-          />
-          <span
-            className={`transition-colors ${
-              activeSide === 'peter' ? 'text-[#332B25] font-medium' : 'text-[#9B9085]'
-            }`}
-          >
-            {peterWallet.displayName}
-          </span>
-        </button>
+        {sideButton('lan')}
+        <span className="text-[10px] text-[#D8CFC3]" aria-hidden="true">·</span>
+        {sideButton('peter')}
       </div>
     </section>
   );

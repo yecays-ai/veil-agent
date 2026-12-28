@@ -1,14 +1,13 @@
-import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { api, copyText } from "../liveChat";
-import { errorMessage, useDismiss, VEIL_ACCENT_STYLE, VEIL_MUTED, VEIL_PANEL_STYLE } from "./uiPrimitives";
+import { errorMessage, UnderlineTabs, useDismiss, VEIL_ACCENT_STYLE, VEIL_MUTED, VEIL_PANEL_STYLE } from "./uiPrimitives";
 
 export const pill = "rounded-full px-3 py-1.5 text-[12px] cursor-pointer";
 export const surface = { ...VEIL_PANEL_STYLE, color: "var(--veil-ink)" };
 export const muted = VEIL_MUTED;
 export const field = "rounded-2xl px-3 py-2 text-sm outline-none";
 export const fieldFull = "w-full rounded-2xl px-3 py-2.5 text-sm outline-none";
-export const hairlineBottom = { borderBottom: "1px solid var(--veil-hairline)" };
 export const normalizeLF = (s?: string) => (s || "").replace(/\r\n?/g, "\n");
 export const tonePill = (tone: string) => ({ backgroundColor: `color-mix(in srgb, ${tone} 14%, transparent)`, color: tone });
 
@@ -80,7 +79,7 @@ export function VeilSelect({
 }
 
 export function useMemoryDraftGuard(busy: boolean, dirty: boolean, prompt: string) {
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!dirty && !busy) return;
     const guard = (e: Event) => {
       if (busy || (dirty && !window.confirm(prompt))) e.preventDefault();
@@ -152,29 +151,17 @@ export function MemoryViewHeader<T extends string>({
 }) {
   return (
     <>
-      <header className={`flex flex-wrap items-end justify-between gap-4 pb-4 ${mb} shrink-0`} style={hairlineBottom}>
+      <header className={`flex flex-wrap items-end justify-between gap-4 pb-4 ${mb} shrink-0 border-b border-hairline`}>
         <div className="flex flex-wrap items-baseline gap-4 sm:gap-8">
           <h1 className={titleClassName}>{title}</h1>
-          <nav className="flex items-center gap-4 sm:gap-6" role="tablist">
-            {tabs.map(([key, label]) => {
-              const active = activeTab === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  disabled={tabDisabled}
-                  className="relative pb-1 text-[14px] transition-colors cursor-pointer whitespace-nowrap"
-                  style={{ color: active ? "var(--veil-ink)" : "var(--veil-ink-muted)", fontWeight: active ? 600 : 400 }}
-                  onClick={() => onSelectTab(key)}
-                >
-                  {label}
-                  {active && <span className="absolute left-0 right-0 -bottom-[17px] h-[2px] rounded-full bg-accent" />}
-                </button>
-              );
-            })}
-          </nav>
+          <UnderlineTabs
+            tabs={tabs}
+            active={activeTab}
+            onSelect={onSelectTab}
+            disabled={tabDisabled}
+            className="flex items-center gap-4 sm:gap-6"
+            paddedHeader
+          />
         </div>
         {rightAction}
       </header>

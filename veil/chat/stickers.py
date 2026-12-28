@@ -16,7 +16,9 @@ import urllib.parse
 import urllib.request
 
 from veil.chat.attachment_utils import sniff_image as sniff
+from veil.core.url_requests import NoRedirect
 from veil.paths import atomic_write_bytes
+from veil.tools.tool_access import STICKER_MANAGEMENT_ACTIONS, sticker_write_requested
 
 NAME_MAX, PACK_NAME_MAX, MAX_PACKS, MAX_PER_PACK = 10, 30, 60, 500
 MAX_IMAGE_BYTES, MAX_SVG_BYTES = 2 * 1024 * 1024, 40 * 1024
@@ -30,7 +32,7 @@ _UNSAFE_SVG = re.compile(r'<\s*(?:script|foreignobject|iframe|object|embed)|\son
 _HAS_URL = re.compile(r'https?://', re.I)
 _IMAGE_END = re.compile(r'\.(?:png|jpe?g|gif|webp|avif|bmp|svg)(?:[?#]\S*)?$', re.I)
 _TRAILING = re.compile(r'[，。；;、,)）】》"\'”’]+$')
-_MANAGE, TOOL_NAME = ('rename', 'delete', 'rename_pack', 'delete_pack'), 'stickers'
+TOOL_NAME = 'stickers'
 
 
 class StickerError(ValueError):
@@ -143,11 +145,6 @@ class _PinnedHTTPS(http.client.HTTPSConnection):
         self.sock = self._context.wrap_socket(_connect_pinned(self.host, self.port, self.timeout), server_hostname=self.host)
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
 def _pinned_handler(base, conn_cls, use_ctx=False):
     def _open(self, req):
         return self.do_open(conn_cls, req, context=self._context) if use_ctx else self.do_open(conn_cls, req)
@@ -190,8 +187,8 @@ def _read_image(response, max_bytes, deadline):
 def download_image(url, *, max_bytes=MAX_IMAGE_BYTES):
     """Fetch one public http(s) image with DNS-pinned SSRF protection and a wall-clock deadline."""
     proxied = bool(urllib.request.getproxies())
-    opener = (urllib.request.build_opener(_NoRedirect) if proxied else urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), _NoRedirect,
+    opener = (urllib.request.build_opener(NoRedirect) if proxied else urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), NoRedirect,
         _pinned_handler(urllib.request.HTTPHandler, _PinnedHTTP),
         _pinned_handler(urllib.request.HTTPSHandler, _PinnedHTTPS, use_ctx=True)))
     deadline, current = time.monotonic() + DOWNLOAD_DEADLINE, url
@@ -524,10 +521,6 @@ class StickerImageResult(str):
         return value
 
 
-def sticker_write_requested(args):
-    return isinstance(args, dict) and (args.get('add') is not None or any(k in args for k in _MANAGE))
-
-
 def _manage(library, pack_ref, args, action, author):
     if set(args) - ({'pack', action, 'name'} if action == 'rename' else {'pack', action}):
         raise StickerError('Choose one sticker action without other options.')
@@ -553,12 +546,13 @@ def _manage(library, pack_ref, args, action, author):
 def run_tool(library, args, lab_reader=None, *, send_tool='bubble_up', author='character'):
     if library is None:
         return 'The sticker library is not available.', '被拒绝'
-    if not isinstance(args, dict) or not set(args) <= {'pack', 'look', 'add', 'svg', 'file', 'offset', 'name', *_MANAGE}:
+    allowed = {'pack', 'look', 'add', 'svg', 'file', 'offset', 'name', *STICKER_MANAGEMENT_ACTIONS}
+    if not isinstance(args, dict) or not set(args) <= allowed:
         return 'Give a pack and one sticker action.', '被拒绝'
     if not isinstance(pack_ref := args.get('pack'), str) or not pack_ref.strip():
         return 'Give the pack name.', '被拒绝'
     try:
-        if action := next((k for k in _MANAGE if k in args), None):
+        if action := next((k for k in STICKER_MANAGEMENT_ACTIONS if k in args), None):
             return _manage(library, pack_ref, args, action, author), '成功'
         if 'name' in args:
             return 'Use name together with rename.', '被拒绝'

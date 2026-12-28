@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import type { ChatMessage, NavId, ReasoningEffort, StickerCatalog } from "../types/veil";
+import type { ChatMessage, NavId, StickerCatalog } from "../types/veil";
 import type { MobilePushState } from "../mobileTransport";
 import type { DesktopAppearance } from "./VeilWallpaperLayer";
 import type { TimelineSignals, useLiveTimeline } from "../useLiveTimeline";
-import { api, createRecord, changesQuote, isConversationMessage, projectEvents, decorateChatMessage, previewChatText, fetchArchive } from "../liveChat";
-import { fetchStickerCatalog } from "../stickerCatalog";
-import { encodeFile, useChatDelivery, type useChatDraft } from "../useChatDelivery";
+import { api, changesQuote, isConversationMessage, projectEvents, decorateChatMessage, previewChatText, fetchArchive } from "../liveChat";
+import { useChatDelivery, type useChatDraft } from "../useChatDelivery";
 import type { ModelPickerProps } from "./TopModelIsland";
 import { ChatStage } from "./ChatStage";
 import { ChatComposer } from "./ChatComposer";
@@ -31,10 +30,7 @@ interface ChatWorkspaceProps {
   stickerCatalog: StickerCatalog;
   signals: { current: TimelineSignals };
   pendingApprovals: ReturnType<typeof usePendingApprovals>;
-  modelIsland: ModelPickerProps;
-  reasoningEffort: ReasoningEffort;
-  effortOptions: ReasoningEffort[];
-  onChangeEffort: (next: ReasoningEffort) => void;
+  modelPicker: ModelPickerProps;
   userName: string;
   characterName: string;
   displayName: string;
@@ -53,37 +49,9 @@ interface ChatWorkspaceProps {
   setError: Dispatch<SetStateAction<string>>;
 }
 
-export function ChatWorkspace({
-  draft,
-  chatScope,
-  mobile,
-  onBackMobile,
-  isEditingMobileDraft,
-  timeline,
-  stickerCatalog,
-  signals,
-  pendingApprovals,
-  modelIsland,
-  reasoningEffort,
-  effortOptions,
-  onChangeEffort,
-  userName,
-  characterName,
-  displayName,
-  avatar,
-  appearance,
-  onChangeAppearance,
-  chatWallpaperUrl,
-  onChangeChatWallpaper,
-  intent,
-  onNavigate,
-  onOpenLifeRecord,
-  onToggleFavorite,
-  phonePush,
-  onPhonePush,
-  fail,
-  setError,
-}: ChatWorkspaceProps) {
+export function ChatWorkspace(props: ChatWorkspaceProps) {
+  const { draft, chatScope, mobile, timeline, stickerCatalog, signals, pendingApprovals,
+    intent, onNavigate, setError, fail, displayName, userName, isEditingMobileDraft } = props;
   const { messages, setMessages, snapshot, setSnapshot, together, balance, queuedReplies,
     flushReplies, relationship, setRelationship } = timeline;
   const { approvals, approvalError, decideApproval } = pendingApprovals;
@@ -92,7 +60,7 @@ export function ChatWorkspace({
   const [archiveContext, setArchiveContext] = useState<ChatMessage[] | null>(null);
   const [jumpTo, setJumpTo] = useState<string | null>(null);
   const [approvalTarget, setApprovalTarget] = useState<string | null>(null);
-  const { quote, setQuote, lock, sending, setSending } = draft;
+  const { setQuote, lock, sending, setSending } = draft;
   const [translationRaw, setTranslationRaw] = useStoredString("veil.chat.translation");
   const translation = translationRaw === "1";
   const toggleTranslation = () => setTranslationRaw(translation ? "0" : "1");
@@ -292,10 +260,10 @@ export function ChatWorkspace({
         </button>
       )}
       <ChatStage
-        onBackMobile={onBackMobile}
+        onBackMobile={props.onBackMobile}
         messages={visibleMessages}
         arrivalReady={!!snapshot && !archiveContext}
-        onOpenLifeRecord={onOpenLifeRecord}
+        onOpenLifeRecord={props.onOpenLifeRecord}
         onUndoCalendar={(id) => void api("/api/life", { undo_auto: id }).catch(fail)}
         approvalSlot={
           !archiveContext ? (
@@ -305,7 +273,7 @@ export function ChatWorkspace({
         jumpToMessageId={jumpTo}
         onClearJumpToMessage={() => setJumpTo(null)}
         onLocateArchive={locateMessage}
-        chatActivity={together.activity}
+        together={together}
         showTranslation={translation}
         autonomousMode={!!snapshot?.activity_enabled}
         onToggleAutonomous={() => void api("/api/activity", { enabled: !snapshot?.activity_enabled }).catch(fail)}
@@ -315,7 +283,7 @@ export function ChatWorkspace({
         searchOpen={searchDate !== null}
         searchInitialDateKey={searchDate || null}
         onToggleSearch={() => setSearchDate((v) => (v === null ? "" : null))}
-        onToggleBookmark={onToggleFavorite}
+        onToggleBookmark={props.onToggleFavorite}
         archiveRevision={timeline.archiveRevision}
         pendingApprovalId={snapshot?.pending}
         onAnswerApproval={async (id, answer) => {
@@ -336,13 +304,9 @@ export function ChatWorkspace({
         onOpenLedger={() => onNavigate("ledger")}
         onOpenFavorites={() => onNavigate("favorites")}
         onOpenJournal={() => onNavigate("journal")}
-        daysTogether={together.days || 0}
-        streakDays={together.streak}
-        streakLitToday={together.lit_today}
-        todayMessageCount={together.activity?.[together.today] || 0}
         userName={userName}
         peterName={displayName}
-        peterAvatarUrl={avatar}
+        peterAvatarUrl={props.avatar}
         patEnabled={!!relationship}
         isBlocked={!!relationship?.user.blocked}
         onOpenPeterProfile={() => onNavigate("profile")}
@@ -351,35 +315,17 @@ export function ChatWorkspace({
       {!archiveContext && (
         <ChatComposer
           draft={draft}
-          onSend={delivery.sendText}
-          onDraftChange={delivery.editDraft}
-          onSendSticker={delivery.sendSticker}
-          stickerPacks={stickerCatalog.packs}
-          onStickerCatalog={fetchStickerCatalog}
-          onStickerUpload={async (file, pack) =>
-            fetchStickerCatalog({ pack, name: file.name.replace(/\.[^.]+$/, "").slice(0, 10) || "表情", data: await encodeFile(file) }, true)
-          }
-          onSendVoice={delivery.sendVoice}
-          onSendTransfer={(amount, note) => createRecord("create_transfer", {amount: amount.toFixed(2), note}).catch(failed)}
-          onSendGift={(icon, content) => createRecord("create_gift", {icon, content}).catch(failed)}
-          onSendWhisper={delivery.sendWhisper}
-          onSendDecision={delivery.sendDecision}
-          onAddStickyNote={(content) => createRecord("life", {kind: "sticky", content}).catch(failed)}
+          delivery={delivery}
           onReplyAction={reply}
           onTrayOpenChange={(open) => {
             tray.current = open;
             syncComposing(composerPresence(), true);
           }}
           compactMobile={mobile}
-          modelPicker={mobile ? modelIsland : undefined}
+          modelPicker={props.modelPicker}
           onOpenChatSettings={mobile ? () => setChatSettingsOpen(true) : undefined}
           showTranslation={translation}
           onToggleTranslation={toggleTranslation}
-          reasoningEffort={reasoningEffort}
-          reasoningEffortOptions={effortOptions}
-          onChangeReasoningEffort={onChangeEffort}
-          quotedMessage={quote}
-          onClearQuote={() => setQuote(null)}
           disabled={!snapshot?.ready || sending}
           isBusy={replying}
           peterName={displayName}
@@ -417,18 +363,18 @@ export function ChatWorkspace({
         open={chatSettingsOpen}
         mobile={mobile}
         onClose={() => setChatSettingsOpen(false)}
-        peterName={characterName}
+        peterName={props.characterName}
         userName={userName}
         relationship={relationship}
         onRelationshipChange={setRelationship}
-        appearance={appearance}
-        onChangeAppearance={onChangeAppearance}
-        chatWallpaperUrl={chatWallpaperUrl}
-        onChangeChatWallpaper={onChangeChatWallpaper}
+        appearance={props.appearance}
+        onChangeAppearance={props.onChangeAppearance}
+        chatWallpaperUrl={props.chatWallpaperUrl}
+        onChangeChatWallpaper={props.onChangeChatWallpaper}
         showTranslation={translation}
         onToggleTranslation={toggleTranslation}
-        phonePush={phonePush}
-        onPhonePush={onPhonePush}
+        phonePush={props.phonePush}
+        onPhonePush={props.onPhonePush}
       />
     </div>
   );

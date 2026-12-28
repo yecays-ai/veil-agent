@@ -1,3 +1,4 @@
+from tests.chat_fixture import ChatTestCase, _model_script, _text_message, _tool_message
 from veil.chat import delivery as chat_delivery, tool_dispatch as chat_dispatch
 import copy
 import json
@@ -7,9 +8,7 @@ from threading import Event, Thread
 from unittest.mock import Mock, patch
 
 from veil.chat import request_context
-from tests import test_free_reply as helpers
 from tests.timeline_support import timeline_texts, without_time
-from tests.test_free_reply import _model_script, _text_message, _tool_message
 from veil.core.veil_agent import ActivityState, Budget, Chat, RequestFailed, run_chat
 from veil.server.web_agent import ChatInput, ChatAction, Hub
 
@@ -18,9 +17,7 @@ def _fact_edit(text):
     return {'section': 'facts', 'ops': [{'op': 'add', 'text': text}]}
 
 
-class ConversationConsistencyTests(unittest.TestCase):
-    setUp = helpers.FreeReplyTests.setUp
-
+class ConversationConsistencyTests(ChatTestCase):
     def make_chat(self, model, **tool_options):
         shown = []
         chat = Chat(self.cfg, self.store, Budget(self.store), model, output=shown.append, **tool_options)

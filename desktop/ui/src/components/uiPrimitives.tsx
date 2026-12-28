@@ -1,13 +1,11 @@
 import { useEffect, useRef, useState, type ComponentProps, type FormEvent, type ReactNode, type RefObject } from "react";
-import { RotateCcw, X } from "lucide-react";
-import { ImageFilePicker, useImageCrop } from "./ImagePicker";
+import { X } from "lucide-react";
 
 export const errorMessage = (e: unknown, fallback = "") =>
   e instanceof Error ? e.message : fallback || String(e);
 
 export const VEIL_PANEL = "rounded-[22px] p-4";
 export const VEIL_PANEL_STYLE = { backgroundColor: "var(--veil-surface-strong)", border: "1px solid var(--veil-border)" };
-export const VEIL_CARD_STYLE = { backgroundColor: "var(--veil-surface)", border: "1px solid var(--veil-border)" };
 export const VEIL_INPUT = "w-full rounded-xl px-3 py-2 text-sm bg-transparent outline-none";
 export const VEIL_INPUT_STYLE = { backgroundColor: "var(--veil-shell-solid)", border: "1px solid var(--veil-border)", color: "var(--veil-ink)" };
 export const VEIL_BUTTON = "rounded-full px-3 py-1.5 text-xs cursor-pointer disabled:opacity-40";
@@ -117,7 +115,6 @@ export function HairlineSwitch({
   ariaLabel,
   danger = false,
   disabled = false,
-  size = "sm",
   stopPropagation = false,
 }: {
   checked: boolean;
@@ -125,10 +122,8 @@ export function HairlineSwitch({
   ariaLabel: string;
   danger?: boolean;
   disabled?: boolean;
-  size?: "sm" | "md";
   stopPropagation?: boolean;
 }) {
-  const isMd = size === "md";
   return (
     <button
       type="button"
@@ -140,15 +135,15 @@ export function HairlineSwitch({
         if (stopPropagation) e.stopPropagation();
         onChange();
       }}
-      className={`relative ${isMd ? "w-11 h-6" : "w-10 h-[22px]"} rounded-full transition-colors duration-200 cursor-pointer shrink-0 disabled:opacity-40 focus-visible:outline-none`}
+      className="relative w-10 h-[22px] rounded-full transition-colors duration-200 cursor-pointer shrink-0 disabled:opacity-40 veil-focus-ring focus-visible:ring-2 focus-visible:outline-none"
       style={{
         backgroundColor: checked ? (danger ? "var(--veil-danger)" : "var(--veil-accent)") : "var(--veil-border-strong)",
       }}
     >
       <span
-        className={`veil-switch-thumb absolute ${isMd ? "top-0.5 left-0.5 w-5 h-5" : "top-[2px] left-[2px] w-[18px] h-[18px]"} rounded-full bg-white`}
+        className="veil-switch-thumb absolute top-[2px] left-[2px] w-[18px] h-[18px] rounded-full bg-white"
         style={{
-          transform: checked ? `translateX(${isMd ? 20 : 18}px)` : "translateX(0px)",
+          transform: checked ? "translateX(18px)" : "translateX(0px)",
           boxShadow: "0 1px 3px rgba(0,0,0,0.18)",
         }}
       />
@@ -254,14 +249,18 @@ export function UnderlineTabs<T extends string>({
   active,
   onSelect,
   disabled,
-  className = "flex gap-5 overflow-x-auto veil-no-scrollbar",
+  className,
+  paddedHeader = false,
 }: {
   tabs: readonly (readonly [T, string])[];
   active: T;
   onSelect: (id: T) => void;
   disabled?: boolean;
-  className?: string;
+  className: string;
+  paddedHeader?: boolean;
 }) {
+  const size = paddedHeader ? "pb-1 text-[14px]" : "pb-2.5 text-[13.5px] disabled:opacity-40";
+  const underline = paddedHeader ? "-bottom-[17px]" : "bottom-0";
   return (
     <nav className={className} role="tablist">
       {tabs.map(([id, label]) => {
@@ -274,94 +273,18 @@ export function UnderlineTabs<T extends string>({
             aria-selected={selected}
             disabled={disabled}
             onClick={() => onSelect(id)}
-            className="relative pb-2.5 text-[13.5px] whitespace-nowrap cursor-pointer disabled:opacity-40 transition-colors"
+            className={`relative whitespace-nowrap cursor-pointer transition-colors ${size}`}
             style={{
               color: selected ? "var(--veil-ink)" : "var(--veil-ink-muted)",
               fontWeight: selected ? 600 : 400,
             }}
           >
             {label}
-            {selected && (
-              <span
-                className="absolute left-0 right-0 bottom-0 h-[2px] rounded-full bg-accent"
-              />
-            )}
+            {selected && <span className={`absolute left-0 right-0 h-[2px] rounded-full bg-accent ${underline}`} />}
           </button>
         );
       })}
     </nav>
-  );
-}
-
-export function WallpaperPickerCard({
-  title,
-  imageUrl,
-  onChange,
-  uploadLabel = "上传图片",
-  replaceLabel = "更换图片",
-  clearLabel = "移除",
-  previewHeight = "h-[112px]",
-  className = "rounded-[20px] p-4 space-y-3",
-  strong = false,
-  children,
-  blur,
-  onBlur,
-}: {
-  title: string;
-  imageUrl: string | null;
-  onChange: (dataUrl: string | null) => void;
-  uploadLabel?: string;
-  replaceLabel?: string;
-  clearLabel?: string;
-  previewHeight?: string;
-  className?: string;
-  strong?: boolean;
-  children?: ReactNode;
-  blur?: number;
-  onBlur?: (value: number) => void;
-}) {
-  const crop = useImageCrop();
-  return (
-    <section className={className} style={strong ? VEIL_PANEL_STYLE : VEIL_CARD_STYLE}>
-      {crop.dialog}
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        <h3 className={strong ? "text-[14.5px] font-semibold" : "text-[13.5px] font-semibold"}>{title}</h3>
-        <div className="flex items-center gap-1.5 shrink-0">
-          <ImageFilePicker
-            className="px-3 py-1.5 rounded-full text-[12px] font-medium cursor-pointer bg-accent text-accent-ink"
-            label={imageUrl ? replaceLabel : uploadLabel}
-            accept="image/*"
-            onChoose={(file) => void crop.choose(file, {
-              shape: window.innerWidth < 600 ? "portrait" : "wide",
-              title: "调整背景图片",
-              maxMB: 10,
-              blur,
-              onBlur,
-              useOriginal: true,
-              onSave: onChange,
-            })}
-          />
-          {imageUrl && (
-            <button
-              type="button"
-              onClick={() => onChange(null)}
-              className="px-2.5 py-1.5 rounded-full text-[12px] cursor-pointer veil-card-strong"
-            >
-              {clearLabel}
-            </button>
-          )}
-        </div>
-      </div>
-      {imageUrl && (
-        <div className="space-y-4">
-          <div
-            className={`${previewHeight} w-full rounded-[14px] bg-cover bg-center overflow-hidden`}
-            style={{ backgroundImage: `url("${imageUrl}")`, border: "1px solid var(--veil-border)" }}
-          />
-          {children}
-        </div>
-      )}
-    </section>
   );
 }
 
@@ -405,61 +328,5 @@ export function RangeSliders({
         </label>
       ))}
     </div>
-  );
-}
-
-export function CustomCssSection({
-  title,
-  value,
-  onChange,
-  presets,
-  placeholder,
-  className = "rounded-[20px] p-4 space-y-3",
-}: {
-  title: string;
-  value: string;
-  onChange: (next: string) => void;
-  presets: readonly (readonly [string, string])[];
-  placeholder: string;
-  className?: string;
-}) {
-  return (
-    <section className={className} style={VEIL_CARD_STYLE}>
-      <div className="flex items-start justify-between gap-2 flex-wrap">
-        <h3 className="text-[14px] font-semibold">{title}</h3>
-        {value && (
-          <button
-            type="button"
-            onClick={() => onChange("")}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11.5px] cursor-pointer shrink-0"
-            style={{ ...VEIL_PANEL_STYLE, color: "var(--veil-ink-secondary)" }}
-          >
-            <RotateCcw className="w-3 h-3" />
-            <span>清空</span>
-          </button>
-        )}
-      </div>
-      <div className="flex flex-wrap gap-1.5">
-        {presets.map(([label, snippet]) => (
-          <button
-            key={label}
-            type="button"
-            onClick={() => onChange(value ? `${value.trimEnd()}\n\n${snippet}` : snippet)}
-            className="px-2.5 py-1 rounded-full text-[11.5px] cursor-pointer transition-colors hover:brightness-95 bg-surface-muted text-ink-secondary"
-          >
-            + {label}
-          </button>
-        ))}
-      </div>
-      <textarea
-        rows={5}
-        spellCheck={false}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={placeholder}
-        className="w-full rounded-[14px] px-3 py-2.5 font-mono-num text-[12px] leading-relaxed focus:outline-none resize-y"
-        style={{ ...VEIL_PANEL_STYLE, color: "var(--veil-ink)" }}
-      />
-    </section>
   );
 }

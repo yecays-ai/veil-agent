@@ -36,8 +36,8 @@ class InvestigationCheckpointTests(unittest.TestCase):
         self.assertIn('Find the fictional answer.', context)
         self.assertIn('confirmed fictional fact', context)
         self.assertIn('unconfirmed outcomes', context)
-        self.assertIsNone(checkpoint.resume_guard('read_notes', {'path': 'notes.txt'}))
-        self.assertIn('unknown outcome', checkpoint.resume_guard('scribble', {'path': 'answer.txt'}))
+        self.assertIsNone(reopened.resume_guard('read_notes', {'path': 'notes.txt'}))
+        self.assertIn('unknown outcome', reopened.resume_guard('scribble', {'path': 'answer.txt'}))
 
     def test_resumed_execution_records_unknown_outcome_and_latest_stop_reason(self):
         checkpoint = InvestigationCheckpoint(self.store, 'test')
@@ -129,10 +129,10 @@ class InvestigationCheckpointTests(unittest.TestCase):
         self.assertIsNone(checkpoint.resume_guard('shell', args))
         self.assertIsNone(checkpoint.resume_guard('scribble', {'path': 'other.txt'}))
 
-    def test_rejected_stopped_and_unknown_side_effects_are_blocked(self):
+    def test_side_effect_receipts_block_replay(self):
         checkpoint = InvestigationCheckpoint(self.store, 'test')
-        for state, path in (('被拒绝', 'rejected.txt'), ('已停止', 'stopped.txt'),
-                            ('结果未知', 'unknown.txt')):
+        for state, path in (('成功', 'done.txt'), ('被拒绝', 'rejected.txt'),
+                            ('已停止', 'stopped.txt'), ('结果未知', 'unknown.txt')):
             checkpoint.record('Investigate A.', 'request-1', 'scribble', {'path': path},
                               state, path, 'synthetic outcome')
             self.assertIn('do not replay', checkpoint.resume_guard('scribble', {'path': path}))
@@ -149,23 +149,6 @@ class InvestigationCheckpointTests(unittest.TestCase):
         self.assertEqual((saved['status'], saved['reason'], saved['goal']), ('interrupted', 'step_limit', 'Investigate A.'))
         checkpoint.complete('request-2', resuming=True)
         self.assertEqual(checkpoint.read()['status'], 'completed')
-
-    def test_production_alias_is_classified_by_canonical_name(self):
-        checkpoint = InvestigationCheckpoint(self.store, 'test')
-        for alias, canonical, path in (('read_the_notes', 'read_notes', 'notes.txt'),
-                                       ('scribble', 'scribble', 'answer.txt')):
-            checkpoint.record('Answer from the notes.', 'request-1', alias, {'path': path},
-                              '成功', path, 'confirmed', canonical_name=canonical)
-        checkpoint.interrupt('step_limit', 'request-1')
-
-        saved = checkpoint.read()
-        self.assertEqual([row['read_only'] for row in saved['evidence']], [True, False])
-        self.assertIn('already completed', checkpoint.resume_guard('scribble', {'path': 'answer.txt'}))
-        notes = {'path': 'notes.txt'}
-        self.assertIsNone(checkpoint.resume_guard('read_the_notes', notes))
-        saved['evidence'][0]['time'] = (datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat()
-        checkpoint._save(saved)
-        self.assertIsNone(checkpoint.resume_guard('read_the_notes', notes))
 
     def record_wake_receipt(self, tool, args, state, *, minute, reason='', outcome='部分完成'):
         wake = f'2026-12-09T19:{minute:02d}:00+08:00'
@@ -191,25 +174,25 @@ class InvestigationCheckpointTests(unittest.TestCase):
             with self.subTest(reason=reason):
                 self.record_wake_receipt(walk, {}, '成功', minute=minute, reason=reason)
                 guard = self.wake_guard()
-                self.assertEqual(guard(walk, {}, walk, True).state, '已存在')
-                self.assertIsNone(guard(read, {}, read, False))
+                self.assertEqual(guard(walk, {}, True).state, '已存在')
+                self.assertIsNone(guard(read, {}, False))
 
     def test_sticker_edits_with_unknown_results_are_not_replayed(self):
         args = {'pack': 'own', 'delete': 'dot'}
         self.record_wake_receipt('stickers', args, '结果未确认', minute=30, outcome='未完成')
         guard = self.wake_guard()
-        self.assertIn('do not replay', guard('stickers', args, 'stickers', True))
-        self.assertIsNone(guard('stickers', {'pack': 'own'}, 'stickers', False))
+        self.assertIn('do not replay', guard('stickers', args, True))
+        self.assertIsNone(guard('stickers', {'pack': 'own'}, False))
 
     def test_can_poll_next_wake_after_a_confirmed_poll_not_an_unknown_one(self):
         for tool, args in (('mcp__galatea_garden__list_notifications', {}), ('mcp__qq__browse', {'view': 'unread'})):
             with self.subTest(tool=tool):
                 row = self.record_wake_receipt(tool, args, '成功', minute=30)
-                self.assertIsNone(self.wake_guard()(tool, args, tool, True))
+                self.assertIsNone(self.wake_guard()(tool, args, True))
                 current = [dict(row, request_id='current', call_id='current-c1')]
-                self.assertEqual(self.wake_guard(current)(tool, args, tool, True).state, '已存在')
+                self.assertEqual(self.wake_guard(current)(tool, args, True).state, '已存在')
                 self.record_wake_receipt(tool, args, '结果未确认', minute=40)
-                self.assertIn('do not replay', self.wake_guard()(tool, args, tool, True))
+                self.assertIn('do not replay', self.wake_guard()(tool, args, True))
 
     def test_existing_workspace_move_uses_destination_for_legacy_receipt_guard(self):
         from veil.autonomy.long_tasks import LongTaskStore
@@ -226,7 +209,7 @@ class InvestigationCheckpointTests(unittest.TestCase):
         for destination, should_block in [('lab/old.txt', True), ('lab/new.txt', False)]:
             args = {'source': 'lab/from.txt', 'destination': destination}
             target = tasks.checkpoint_target('shove_it', args, 'shove_it')
-            self.assertEqual(bool(guard('shove_it', args, 'shove_it', True, target)), should_block)
+            self.assertEqual(bool(guard('shove_it', args, True, target)), should_block)
 
     def test_retry_can_reobserve_window_but_cannot_repeat_write(self):
         for name in ('peek_screen', 'snooping_around', 'eye_window', 'scribble'):
@@ -241,8 +224,8 @@ class InvestigationCheckpointTests(unittest.TestCase):
             regeneration_parent_message_id=None, retry_of_request_id='original')
         for name in ('peek_screen', 'snooping_around', 'eye_window'):
             args = {'window_id': 'w-1'} if name == 'eye_window' else {}
-            self.assertIsNone(guard(name, args, name, None))
-        self.assertIn('earlier attempt', guard('scribble', {}, 'scribble', None))
+            self.assertIsNone(guard(name, args, None))
+        self.assertIn('earlier attempt', guard('scribble', {}, None))
 
     def test_wake_presence_text_reports_idle_lock_and_phone_source(self):
         from types import SimpleNamespace
@@ -295,10 +278,9 @@ class InvestigationCheckpointTests(unittest.TestCase):
         last_input[0] = 14_000
         self.assertEqual(clock.observed_idle_seconds(), 1)
 
-    def test_production_alias_exclusion_uses_canonical_name(self):
+    def test_staying_silent_leaves_no_checkpoint(self):
         checkpoint = InvestigationCheckpoint(self.store, 'test')
-        checkpoint.record('Stay quiet.', 'request-1', 'ghost_mode', {},
-                          '成功', 'silence', '', canonical_name='stay_silent')
+        checkpoint.record('Stay quiet.', 'request-1', 'stay_silent', {}, '成功', 'silence', '')
         self.assertIsNone(checkpoint.read())
 
 

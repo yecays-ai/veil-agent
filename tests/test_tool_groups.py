@@ -1,4 +1,4 @@
-from tests.test_wake_control import write_wake_character
+from tests.chat_fixture import _text_message, write_character
 from tests.file_tool_fixture import file_tool_options
 from veil.chat import tool_dispatch as chat_dispatch, tool_schemas as chat_tools
 import json
@@ -23,7 +23,7 @@ class ToolGroupTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
-        self.cfg = write_wake_character(root, config='''[tools]
+        self.cfg = write_character(root, config='''[tools]
 enabled = true
 max_steps = 4
 tool_groups = ["web", "github"]
@@ -180,24 +180,18 @@ tool_groups = ["web", "github"]
 
 
     def test_background_wakes_preserve_hot_groups_before_context_budgeting(self):
-        from veil.core import veil_agent
+
         self.chat.cfg.provider['max_input_tokens'] = 32768
         self.tools.tools.append(tool('dig_deep'))
         chat_tools.expand_capability(self.chat, '{"groups":["web"]}')
-        schemas = []
-        prepare = veil_agent.prepare_request
-        def capture(*args, **kwargs):
-            schemas.append({s['function']['name'] for s in kwargs['tool_schema']})
-            return prepare(*args, **kwargs)
-        from tests.test_subagents import _text_msg
-        self.chat.model.return_value = (_text_msg('Done'), 50, 5, 0, 'stop')
-        with patch.object(veil_agent, 'prepare_request', side_effect=capture):
-            self.chat.send('Wake fixture', autonomy=True)
-            self.chat.send('Second wake fixture', autonomy=True)
-            with patch.object(self.chat.model_router, 'reserve_for_turn', side_effect=RuntimeError('no budget')):
-                with self.assertRaisesRegex(RuntimeError, 'no budget'):
-                    self.chat.send('Rejected')
-            self.chat.send('Continue')
+        self.chat.model.return_value = (_text_message('Done'), 50, 5, 0, 'stop')
+        self.chat.send('Wake fixture', autonomy=True)
+        self.chat.send('Second wake fixture', autonomy=True)
+        with patch.object(self.chat.model_router, 'reserve_for_turn', side_effect=RuntimeError('no budget')):
+            with self.assertRaisesRegex(RuntimeError, 'no budget'):
+                self.chat.send('Rejected')
+        self.chat.send('Continue')
+        schemas = [{s['function']['name'] for s in call.kwargs['tools']} for call in self.chat.model.call_args_list]
         self.assertEqual(['dig_deep' in group for group in schemas[:2]], [False, False])
         self.assertIn('rabbit_hole', schemas[-1])
         self.assertEqual(self.chat.expanded_groups['web'], CHAT_WARM_REQUESTS)

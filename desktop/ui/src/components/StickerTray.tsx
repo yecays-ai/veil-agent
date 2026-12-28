@@ -1,29 +1,19 @@
 import { useEffect, useState } from "react";
-import type { StickerPack, StickerPayload } from "../types/veil";
+import type { StickerPayload } from "../types/veil";
+import { fetchStickerCatalog, useStickerCatalog } from "../stickerCatalog";
+import { encodeFile } from "../useChatDelivery";
 import { errorMessage, useAsyncTask } from "./uiPrimitives";
 
-type Result = {
-  pack?: { id: string };
-  rows?: { name: string; url: string }[];
-  failed?: { name: string; url: string }[];
-  added?: number;
-  skipped?: unknown[];
-};
+async function upload(file: File, pack: string) {
+  const name = file.name.replace(/\.[^.]+$/, "").slice(0, 10) || "表情";
+  return fetchStickerCatalog({ pack, name, data: await encodeFile(file) }, true);
+}
 
 const BTN = "px-2.5 py-1.5 rounded-xl text-xs cursor-pointer disabled:opacity-40";
 const INPUT = "veil-card-strong min-w-0 rounded-xl p-2 text-xs";
 
-export function StickerTray({
-  packs,
-  send,
-  change,
-  upload,
-}: {
-  packs: StickerPack[];
-  send: (s: StickerPayload) => void;
-  change?: (body?: Record<string, unknown>) => Promise<Result>;
-  upload?: (file: File, pack: string) => Promise<unknown>;
-}) {
+export function StickerTray({ send }: { send: (sticker: StickerPayload) => void }) {
+  const { packs } = useStickerCatalog();
   const [packId, setPackId] = useState("");
   const [manage, setManage] = useState(false);
   const [newName, setNewName] = useState("");
@@ -34,7 +24,7 @@ export function StickerTray({
   const pack = packs.find((p) => p.id === packId) || packs[0];
 
   useEffect(() => {
-    void change?.().catch((e) => setStatus(errorMessage(e)));
+    void fetchStickerCatalog().catch((e) => setStatus(errorMessage(e)));
   }, []);
 
   const exec = async (fn: () => Promise<void>) => {
@@ -43,7 +33,7 @@ export function StickerTray({
   };
   const write = (body: Record<string, unknown>) =>
     exec(async () => {
-      const r = await change!(body);
+      const r = await fetchStickerCatalog(body);
       if (r.pack) { setPackId(r.pack.id); setNewName(""); }
       setPendingDelete("");
     });
@@ -60,7 +50,7 @@ export function StickerTray({
   const importLinks = () =>
     exec(async () => {
       if (!pack || !links.trim()) return;
-      const parsed = await change!({ action: "parse", text: links });
+      const parsed = await fetchStickerCatalog({ action: "parse", text: links });
       const rows = parsed.rows || [], skipped = parsed.skipped?.length || 0;
       if (!rows.length) return setStatus(skipped ? `${skipped} 行无法识别` : "没有可导入的链接");
       let done = 0, added = 0, err = "";
@@ -68,7 +58,7 @@ export function StickerTray({
       try {
         for (; done < rows.length; done += 10) {
           setStatus(`下载 ${Math.min(done + 10, rows.length)}/${rows.length}`);
-          const result = await change!({ action: "add_links", pack: pack.id, rows: rows.slice(done, done + 10) });
+          const result = await fetchStickerCatalog({ action: "add_links", pack: pack.id, rows: rows.slice(done, done + 10) });
           added += result.added || 0;
           failed.push(...(result.failed || []));
         }
@@ -101,15 +91,13 @@ export function StickerTray({
             </button>
           ))}
         </div>
-        {change && (
-          <button type="button" className={`veil-card-strong ${BTN}`} disabled={busy} onClick={() => { setManage((v) => !v); setPendingDelete(""); }}>
-            {manage ? "完成" : "管理"}
-          </button>
-        )}
+        <button type="button" className={`veil-card-strong ${BTN}`} disabled={busy} onClick={() => { setManage((v) => !v); setPendingDelete(""); }}>
+          {manage ? "完成" : "管理"}
+        </button>
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto veil-scroll space-y-2">
-        {manage && change && (
+        {manage && (
           <div className="space-y-1.5">
             <div className="flex gap-2">
               <input value={newName} onChange={(e) => setNewName(e.target.value)} maxLength={10} placeholder="新图集" className={`${INPUT} flex-1`} />
@@ -136,36 +124,34 @@ export function StickerTray({
                   <textarea value={links} onChange={(e) => setLinks(e.target.value)} placeholder="表情名：图片链接" rows={2} className={`${INPUT} flex-1`} />
                   <button className={BTN} disabled={busy || !links.trim()} onClick={() => void importLinks()}>导入链接</button>
                 </div>
-                {upload && (
-                  <label className={`veil-card-strong ${BTN} inline-block`}>
-                    导入图片
-                    <input
-                      type="file"
-                      multiple
-                      accept="image/*"
-                      className="sr-only"
-                      disabled={busy}
-                      onChange={(e) => {
-                        const files = Array.from(e.target.files || []);
-                        e.target.value = "";
-                        void exec(async () => {
-                          let ok = 0;
-                          const failed: string[] = [];
-                          for (const file of files) {
-                            try {
-                              if (file.size > 2 * 1024 * 1024) throw Error("超过 2MB");
-                              await upload(file, pack.id);
-                              ok++;
-                            } catch {
-                              failed.push(file.name);
-                            }
+                <label className={`veil-card-strong ${BTN} inline-block`}>
+                  导入图片
+                  <input
+                    type="file"
+                    multiple
+                    accept="image/*"
+                    className="sr-only"
+                    disabled={busy}
+                    onChange={(e) => {
+                      const files = Array.from(e.target.files || []);
+                      e.target.value = "";
+                      void exec(async () => {
+                        let ok = 0;
+                        const failed: string[] = [];
+                        for (const file of files) {
+                          try {
+                            if (file.size > 2 * 1024 * 1024) throw Error("超过 2MB");
+                            await upload(file, pack.id);
+                            ok++;
+                          } catch {
+                            failed.push(file.name);
                           }
-                          setStatus(`导入 ${ok} 张${failed.length ? "，失败：" + failed.join("、") : ""}`);
-                        });
-                      }}
-                    />
-                  </label>
-                )}
+                        }
+                        setStatus(`导入 ${ok} 张${failed.length ? "，失败：" + failed.join("、") : ""}`);
+                      });
+                    }}
+                  />
+                </label>
               </>
             )}
           </div>

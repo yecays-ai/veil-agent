@@ -1,8 +1,4 @@
-"""Ticket P2-A: full event-story storage in Brain.
-
-The P0-A schema only kept the event -> memory mapping. This module extends it to hold the story,
-stages, sources and provenance for every event, losslessly. It is additive and idempotent.
-"""
+"""Store event stories, stages, sources and provenance in Brain."""
 from __future__ import annotations
 
 import json
@@ -18,8 +14,7 @@ from veil.brain.storage.primitives import (
 
 SCHEMA_VERSION = 5
 
-# P3-2: every remaining event-lifecycle ledger is a virtual JSONL path backed by brain.db.
-# Rows keep their source line position; identical legal rows are never collapsed.
+# Ledger paths map to SQLite. Preserve row order and intentional duplicates.
 EVENT_LEDGER_FILES = {
     'stage-evidence.jsonl': 'stage-evidence',
     'event-versions.jsonl': 'event-version',
@@ -112,7 +107,7 @@ def _columns(connection, table):
 
 
 def ensure_schema(connection, *, commit=True):
-    """Add the P2-A columns once; safe to run on every open."""
+    """Upgrade existing event tables on open."""
     for table, columns in (('events', EVENT_COLUMNS), ('event_stages', STAGE_COLUMNS)):
         existing = _columns(connection, table)
         for name, kind in columns.items():
@@ -545,7 +540,7 @@ def journal_stage(connection, stage, event, obsolete):
 
 
 def read_event(connection, event_id):
-    """Full story plus stages, used by the export and by P2-B's read adapter."""
+    """Read the full story and its ordered stages."""
     item = next(iter(read_rows(connection, 'events', event_id, event_scope='export')), None)
     if item is None:
         return None

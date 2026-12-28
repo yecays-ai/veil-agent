@@ -36,9 +36,11 @@ class CareRecallAndWeeklyTests(unittest.TestCase):
                 {'role': 'assistant', 'content': 'checking vpn status 3'},
             ],
             long_tasks=SimpleNamespace(read=lambda: {'title': 'Fix CI', 'status': 'active'}),
-            life_records=SimpleNamespace(read=lambda: life_rows, daily_checks=lambda: {'days': {}}),
+            life_records=SimpleNamespace(read=Mock(return_value=life_rows), daily_checks=Mock(return_value={'days': {}})),
         )
         q = ctrl._recall_query(wake_reason='9:00 PM bedtime check')
+        ctrl.chat.life_records.read.assert_called_once_with()
+        ctrl.chat.life_records.daily_checks.assert_called_once_with(life_rows)
         self.assertIn('Last user message: 我昨晚胃有点不舒服还没吃饭', q)
         self.assertIn('Wake reason: 9:00 PM bedtime check', q)
         self.assertIn('Due life items:', q)

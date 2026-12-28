@@ -112,7 +112,7 @@ def _emoji_category(ch):
 
 
 def valid_emoji(value):
-    """Any emoji (ticket 385: no fixed list), including skin tones, ZWJ families, flags and keycaps; no words."""
+    """Accept emoji sequences, including skin tones, ZWJ families, flags and keycaps."""
     if not isinstance(value,str) or not value or len(value)>MAX_MOOD_CHARS:
         return False
     keycap='\u20e3' in value
@@ -139,15 +139,16 @@ def _ok_date(value):
 
 
 class LifeRecords:
-    """Ticket 385: one shared calendar. Lan and Peter see every record; who wrote it is `created_by`.
-    Peter may edit Lan's records (on_lan_record_changed tells her) but never delete them."""
+    """Shared calendar. Characters can edit owner records but cannot delete them."""
+
     def __init__(self, store, character_id, cfg=None):
-        self.store,self.cfg=store,cfg
+        self.store, self.cfg = store, cfg
         self.revision = 0
         self.path=Path(store.root)/character_id/'life-records.json'
         self.checks_path=self.path.with_name('life-daily-checks.jsonl')
         self.reminders_path=self.path.with_name('calendar-reminders.jsonl')
-        self.daily_reminder_path=self.path.with_name('calendar-daily-reminders.jsonl')
+        self.daily_reminder_path = self.path.with_name('calendar-daily-reminders.jsonl')
+        self.daily_hint_path = self.path.with_name('calendar-daily-hints.jsonl')
         self.calendar_settings_path=self.path.with_name('calendar-settings.json')
         self.moods_path=self.path.with_name('life-moods.json')
         self.on_lan_record_changed=None   # set by Chat: (before, after) -> None
@@ -277,9 +278,10 @@ class LifeRecords:
             and body.get('state') == 'completed' and set(body) <= {'id', 'state', 'date'}
             and current.hour < 6 and (
                 target_day == yesterday
-                or target_day in (None, today) and (
-                    self._daily_reminder_contains(yesterday, prior['id'])
-                    or self._daily_hint_contains(yesterday, prior['id'])
+                or target_day in (None, today) and any(
+                    prior['id'] in row.get('ids', ())
+                    for path in (self.daily_reminder_path, self.daily_hint_path)
+                    for row in self._daily_claims(path, yesterday)
                 )
             )
         )
@@ -345,28 +347,25 @@ class LifeRecords:
         return result
 
     def _build_validated_row(self, body, prior, original, actor, auto, today):
-        """Validate sticky/calendar fields and construct the next record version."""
-        kind = body.get('kind', prior.get('kind') if prior else None)
-        title = body.get('title', prior.get('title') if prior else None)
-        content = body.get('content', prior.get('content', '') if prior else '')
-        owner = prior.get('owner', actor) if prior else actor  # kept for old data; who wrote it is created_by
-        date = body.get('date', prior.get('date') if prior else now()[:10])
-        time = body.get('time', prior.get('time', '') if prior else '')
-        remind = body.get('remind', prior.get('remind', False) if prior else False)
-        remind_before = body.get('remind_before', prior.get('remind_before', 0) if prior else 0)
-        state = body.get('state', prior.get('state') if prior else 'active')
-        mood = prior.get('mood', '') if prior else ''  # old per-record mood text: kept, no longer written
-        repeat = body.get('repeat', prior.get('repeat', 'none') if prior else 'none')
+        previous = prior or {'date': today, 'state': 'active'}
+        fields = {**previous, **body}
+        kind = fields.get('kind')
+        title = fields.get('title')
+        content = fields.get('content', '')
+        date = fields.get('date')
+        time = fields.get('time', '')
+        remind = fields.get('remind', False)
+        remind_before = fields.get('remind_before', 0)
+        state = fields.get('state')
+        repeat = fields.get('repeat', 'none')
 
-        if kind == 'sticky' or (prior and prior.get('kind') == 'sticky'):
+        if kind == 'sticky' or previous.get('kind') == 'sticky':
             if actor != 'user' or kind != 'sticky' or (prior and prior.get('kind') != 'sticky'):
                 raise ValueError('Use reply to respond to a sticky note.')
             if not isinstance(content, str) or not content.strip():
                 raise ValueError('请先写下便签内容')
             title = '便签'
 
-        # Ticket 427: Peter may create plan records now; Ombre's plan tool is gone and the calendar
-        # is the single place plans are written, read and closed.
         if kind not in ('event', 'note', 'plan', 'sticky', 'deadline'):
             raise ValueError('invalid record')
         if repeat not in ('none', 'daily', 'weekly') or (repeat != 'none' and kind != 'note'):
@@ -406,38 +405,32 @@ class LifeRecords:
                 'date': original.get('date'),
                 'time': original.get('time', ''),
             }]
-        if state == 'completed' and (not prior or prior.get('state') != 'completed'):
-            completed_at = stamp
-        elif prior and state == 'completed':
-            completed_at = prior.get('completed_at')
-        else:
-            completed_at = None
+        completed_at = None
+        if state == 'completed':
+            completed_at = previous.get('completed_at') if previous.get('state') == 'completed' else stamp
 
         row = {
             'id': body.get('id') or body.get('create_id') or secrets.token_hex(12),
-            'revision': (prior.get('revision', 0) if prior else 0) + 1,
+            'revision': previous.get('revision', 0) + 1,
             'kind': kind,
             'title': title.strip(),
             'content': content,
-            'owner': owner,
-            'date': date,
-            'time': time,
+            'owner': previous.get('owner', actor),
+            **schedule_fields,
             'state': state,
-            'mood': mood,
+            'mood': previous.get('mood', ''),
             'repeat': repeat,
-            'remind': remind,
-            'remind_before': remind_before,
             'reminder_revision': stamp if schedule_changed else prior.get('reminder_revision', prior.get('updated_at')),
             'auto_recorded': prior.get('auto_recorded', False) if prior else bool(auto),
-            'created_at': prior.get('created_at', stamp) if prior else stamp,
-            'created_by': prior.get('created_by', actor) if prior else actor,
+            'created_at': previous.get('created_at', stamp),
+            'created_by': previous.get('created_by', actor),
             'updated_at': stamp,
             'updated_by': actor,
             'history': history[-50:],
             'completed_at': completed_at,
         }
-        if prior and kind == 'sticky' and 'replies' in prior:
-            row['replies'] = prior['replies']
+        if kind == 'sticky' and 'replies' in previous:
+            row['replies'] = previous['replies']
         return row
 
     def _persist_record_write(self, rows, document, original, prior, row, body, actor, undo_id, checks):
@@ -571,7 +564,7 @@ class LifeRecords:
         return self._claim_daily(self.daily_reminder_path, at or datetime.fromisoformat(now()), 30)
 
     def claim_daily_hint(self):
-        event=self._claim_daily(self.path.with_name('calendar-daily-hints.jsonl'), datetime.fromisoformat(now()), 50)
+        event = self._claim_daily(self.daily_hint_path, datetime.fromisoformat(now()), 50)
         if event:
             from veil import prompts
             return f"{event['day']} 的每日待办还有 "+', '.join(event['pending'])+'。'+prompts.text('life.daily_hint.delivery')
@@ -604,13 +597,6 @@ class LifeRecords:
             except (ValueError,UnicodeError): continue
             if isinstance(row,dict) and row.get('day')==day: yield row
 
-    def _daily_reminder_contains(self, day, key):
-        return any(key in row.get('ids',[]) for row in self._daily_claims(self.daily_reminder_path,day))
-
-    def _daily_hint_contains(self, day, key):
-        path=self.path.with_name('calendar-daily-hints.jsonl')
-        return any(key in row.get('ids',[]) for row in self._daily_claims(path,day))
-
     def undo_auto(self, undo_id):
         if not isinstance(undo_id,str) or not re.fullmatch(r'[0-9a-f]{24}',undo_id):
             raise ValueError('invalid undo request')
@@ -638,7 +624,7 @@ class LifeRecords:
                 handle.flush(); os.fsync(handle.fileno())
             return before
 
-    # --- daily to-do log (ticket 385): one line per tick or untick, so a past day can be shown as it was ---
+    # Keep each change so past days can be reconstructed.
     def _log_check(self, row, state, actor, stamp, day=None, *, followup=None, snoozed_until=None):
         self.checks_path.parent.mkdir(parents=True,exist_ok=True)
         # A line cut short by an earlier failed write (disk full, say) is closed off first, so this line stays
@@ -709,7 +695,6 @@ class LifeRecords:
                                                               'title':row.get('title'),'reconstructed':True})
         return {'started':started,'days':days}
 
-    # --- moods (ticket 385): two emoji per day, Lan's and Peter's, each set only by its own person ---
     def moods(self):
         with self.store.mutex:
             if not self.moods_path.exists(): return {}
@@ -796,7 +781,7 @@ class LifeRecords:
                 raise ValueError('followup requires a weekly occurrence due today or yesterday')
             if status in ('completed', 'active'):
                 result = self.write({'id': key, 'state': status, 'occurrence_day': day}, 'character')
-                return json.dumps(result, ensure_ascii=False), '成功', row['title']
+                return result, row['title']
             if status not in ('reminded', 'snoozed', 'cancelled'):
                 raise ValueError('invalid weekly followup status')
             checked = self.daily_checks([row])['days'].get(day, {}).get(key, {})
@@ -813,82 +798,100 @@ class LifeRecords:
                 until = until.isoformat()
             self._log_check(row, 'active', 'character', current.isoformat(), day=day,
                             followup=status, snoozed_until=until)
-            return json.dumps({'id': key, 'day': day, 'status': status, 'snoozed_until': until},
-                              ensure_ascii=False), '成功', row['title']
+            return {'id': key, 'day': day, 'status': status, 'snoozed_until': until}, row['title']
 
-    def invoke(self,args):
+    def _list_records(self, args):
+        kind = args.get('kind')
+        if kind == 'period':
+            return self.periods(), 'period records'
+
+        saved = self.read()
+        if kind == 'sticky':
+            notes = [
+                {key: row[key] for key in ('id', 'date', 'content')} | {'replies': self.visible_sticky_replies(row)}
+                for row in saved if row.get('kind') == 'sticky'
+            ]
+            return notes, 'sticky notes'
+
+        current = datetime.fromisoformat(now())
+        today = current.date().isoformat()
+        rows = [effective(row, today) for row in saved
+                if row.get('kind') not in ('diary', 'sticky') and (not kind or row.get('kind') == kind)]
+        if kind == 'deadline':
+            active = sorted((row for row in rows if row.get('state') == 'active'), key=lambda row: row['date'])
+            return [
+                {**{key: row[key] for key in ('id', 'title', 'content', 'date')},
+                 'days_left': (calendar_date.fromisoformat(row['date']) - current.date()).days}
+                for row in active
+            ], 'deadlines'
+
+        start, end = args.get('date_from'), args.get('date_to')
+        if start is not None or end is not None:
+            if kind not in (None, 'event'):
+                raise ValueError('date_from and date_to only apply to events')
+            if any(day is not None and not _ok_date(day) for day in (start, end)):
+                raise ValueError('date_from and date_to must be YYYY-MM-DD')
+            events = [row for row in rows if row.get('kind') == 'event'
+                      and (start is None or row.get('date', '') >= start)
+                      and (end is None or row.get('date', '') <= end)]
+            events.sort(key=lambda row: (row.get('date', ''), row.get('time') or '99:99'))
+            return events[:200], 'life records'
+
+        weekly = [row for row in rows if row.get('repeat') == 'weekly']
+        if weekly:
+            checks = self.daily_checks(saved)['days']
+            for row in weekly:
+                day = weekly_occurrence(row['date'], today)
+                if day and (entry := checks.get(day, {}).get(row['id'])):
+                    row['occurrence'] = {'day': day, **current_weekly_check(entry, current)}
+        visible, _ = fold_completed(rows)
+        return visible[-100:], 'life records'
+
+    def invoke(self, args):
         try:
-            if not isinstance(args,dict): raise ValueError('invalid arguments')
-            action=args.get('action')
-            if action=='list':
-                kind = args.get('kind')
-                if kind == 'period':
-                    return json.dumps(self.periods()), '成功', 'period records'
-                if kind == 'sticky':
-                    notes = [{key: r[key] for key in ('id', 'date', 'content')} | {'replies': self.visible_sticky_replies(r)}
-                             for r in self.read() if r.get('kind') == 'sticky']
-                    return json.dumps(notes, ensure_ascii=False), '成功', 'sticky notes'
-                rows=[effective(r) for r in self.read() if r.get('kind') not in ('diary', 'sticky')]
-                if kind == 'deadline':
-                    today = calendar_date.fromisoformat(now()[:10])
-                    deadlines = sorted((r for r in rows if r.get('kind') == 'deadline' and r.get('state') == 'active'),
-                                       key=lambda r: r['date'])
-                    return json.dumps([
-                        {**{key: row[key] for key in ('id', 'title', 'content', 'date')},
-                         'days_left': (calendar_date.fromisoformat(row['date']) - today).days}
-                        for row in deadlines
-                    ], ensure_ascii=False), '成功', 'deadlines'
-                if kind:
-                    rows = [row for row in rows if row.get('kind') == kind]
-                start,end=args.get('date_from'),args.get('date_to')
-                if start is not None or end is not None:
-                    if kind not in (None, 'event'):
-                        raise ValueError('date_from and date_to only apply to events')
-                    if start is not None and not _ok_date(start) or end is not None and not _ok_date(end):
-                        raise ValueError('date_from and date_to must be YYYY-MM-DD')
-                    rows=[r for r in rows if r.get('kind')=='event' and (start is None or r.get('date','')>=start)
-                          and (end is None or r.get('date','')<=end)]
-                    rows.sort(key=lambda r:(r.get('date',''),r.get('time') or '99:99'))
-                    return json.dumps(rows[:200],ensure_ascii=False),'成功','life records'
-                checks = self.daily_checks()['days'] if any(row.get('repeat') == 'weekly' for row in rows) else {}
-                current = datetime.fromisoformat(now())
-                today = current.date().isoformat()
-                for row in rows:
-                    if row.get('repeat') == 'weekly':
-                        if day := weekly_occurrence(row['date'], today):
-                            entry = checks.get(day, {}).get(row['id'])
-                            if entry:
-                                row['occurrence'] = {'day': day, **current_weekly_check(entry, current)}
-                rows=fold_completed(rows)[0]
-                return json.dumps(rows[-100:],ensure_ascii=False),'成功','life records'
-            if action == 'reply':
-                result = self.reply_to_sticky(args.get('id'), args.get('content'))
-                return json.dumps(result, ensure_ascii=False), '成功', 'sticky note reply'
-            if action == 'delete_reply':
-                self.delete_sticky_reply(args.get('id'), args.get('reply_id'))
+            if not isinstance(args, dict):
+                raise ValueError('invalid arguments')
+            action = args.get('action')
+            key = args.get('id')
+            if action == 'list':
+                result, summary = self._list_records(args)
+            elif action == 'followup':
+                result, summary = self._followup(args)
+            elif action == 'reply':
+                result = self.reply_to_sticky(key, args.get('content'))
+                summary = 'sticky note reply'
+            elif action == 'delete_reply':
+                self.delete_sticky_reply(key, args.get('reply_id'))
                 return 'Withdrawn.', '成功', 'sticky note reply'
-            if action == 'followup':
-                return self._followup(args)
-            if action=='mood':
-                day=args.get('date') or now()[:10]
-                emoji=args.get('emoji','')
-                if not isinstance(emoji,str): raise ValueError('emoji must be text')
-                slot=self.set_mood(day,'character',emoji.strip())
-                return json.dumps({'date':day,'moods':{k:v['emoji'] for k,v in slot.items()}},ensure_ascii=False),'成功','mood'
-            if action=='delete':
-                if not isinstance(args.get('id'),str): raise ValueError('delete requires id')
-                self.delete(args['id'],'character')
-                return 'Deleted.','成功','life record'
-            if action=='create' and args.get('id'): raise ValueError('create cannot set id')
-            if action=='update' and not args.get('id'): raise ValueError('update requires id')
-            if action not in ('create','update'): raise ValueError('invalid action')
-            body={k:v for k,v in args.items() if k not in ('action','emoji','date_from','date_to','followup_status','snoozed_until')}
-            row=self.write(body,'character')
-            return json.dumps(row,ensure_ascii=False),'成功',row['title']
+            elif action == 'mood':
+                day = args.get('date') or now()[:10]
+                emoji = args.get('emoji', '')
+                if not isinstance(emoji, str):
+                    raise ValueError('emoji must be text')
+                slot = self.set_mood(day, 'character', emoji.strip())
+                result = {'date': day, 'moods': {who: mood['emoji'] for who, mood in slot.items()}}
+                summary = 'mood'
+            elif action == 'delete':
+                if not isinstance(key, str):
+                    raise ValueError('delete requires id')
+                self.delete(key, 'character')
+                return 'Deleted.', '成功', 'life record'
+            elif action in ('create', 'update'):
+                if action == 'create' and key:
+                    raise ValueError('create cannot set id')
+                if action == 'update' and not key:
+                    raise ValueError('update requires id')
+                excluded = ('action', 'emoji', 'date_from', 'date_to', 'followup_status', 'snoozed_until')
+                body = {k: v for k, v in args.items() if k not in excluded}
+                result = self.write(body, 'character')
+                summary = result['title']
+            else:
+                raise ValueError('invalid action')
+            return json.dumps(result, ensure_ascii=False), '成功', summary
         except OSError:
             return 'The life record operation did not confirm a result. Read the record before trying again.', '出错', 'life record'
         except (ValueError, UnicodeError) as exc:
-            return str(exc),'被拒绝','life record'
+            return str(exc), '被拒绝', 'life record'
 
 
 def desktop_records(chat):
@@ -918,8 +921,8 @@ def desktop_records(chat):
             'moods': moods, 'daily_checks': checks, 'periods': periods}
 
 
-def _desktop_active_task(task, *, read_only, record_id=None):
-    return {'id': record_id or 'long-task:' + task['task_id'], 'kind': 'plan',
+def _desktop_active_task(task, *, read_only):
+    return {'id': 'long-task:' + task['task_id'], 'kind': 'plan',
             'title': task.get('title', ''), 'content': task.get('goal', ''), 'owner': 'character',
             'date': task.get('created_at', '')[:10], 'state': task.get('status', 'completed'), 'created_by': 'character',
             'created_at': task.get('created_at', ''), 'updated_by': semantic_role(task.get('updated_by', 'character')),
@@ -928,97 +931,61 @@ def _desktop_active_task(task, *, read_only, record_id=None):
 
 
 def edit_desktop_record(chat, body):
-    """Apply one desktop calendar action and report its response status and payload."""
-    if 'auto_record' in body:
+    if 'auto_record' in body or 'undo_auto' in body:
+        setting = 'auto_record' in body
         try:
-            if set(body)!={'auto_record'}:
-                raise ValueError('invalid calendar setting')
-            chat.life_records.set_auto_record_enabled(body['auto_record'])
-            return (200,{'auto_record_enabled':body['auto_record']})
-        except (OSError,ValueError,UnicodeError) as exc:
-            return (400,{'error':str(exc)})
-    if 'undo_auto' in body:
-        try:
-            if set(body)!={'undo_auto'}:
-                raise ValueError('invalid undo request')
-            restored=chat.life_records.undo_auto(body['undo_auto'])
-            return (200,{'ok':True,'record':restored})
-        except (ValueError,OSError,UnicodeError) as exc:
-            return (409,{'error':str(exc)})
-    if 'period' in body:
-        try:
-            if set(body) != {'period'}:
-                raise ValueError('一次只修改一条经期记录')
-            return (200, {'periods': chat.life_records.edit_period(body['period'])})
-        except (OSError, UnicodeError):
-            return (500, {'error': '经期记录没能保存'})
-        except ValueError as exc:
-            return (400, {'error': str(exc)})
-    source_id=body.get('id')
+            if len(body) != 1:
+                raise ValueError('invalid calendar setting' if setting else 'invalid undo request')
+            if setting:
+                chat.life_records.set_auto_record_enabled(body['auto_record'])
+                return 200, {'auto_record_enabled': body['auto_record']}
+            return 200, {'ok': True, 'record': chat.life_records.undo_auto(body['undo_auto'])}
+        except (OSError, ValueError) as exc:
+            return (400 if setting else 409), {'error': str(exc)}
+
     if 'find' in body:
-        # Ticket 385: a notice names one record; it may be an old completed note folded out of the list.
-        key=body.get('find')
-        if set(body)!={'find'} or not isinstance(key,str) or not key:
-            return (400, {'error':'invalid lookup'})
+        key = body['find']
+        if len(body) != 1 or not isinstance(key, str) or not key:
+            return 400, {'error': 'invalid lookup'}
         try:
-            row=next((r for r in chat.life_records.read() if isinstance(r,dict) and r.get('id')==key and r.get('kind')!='diary'),None)
-        except (OSError,ValueError,UnicodeError):
-            return (500, {'error':'生活记录无法安全读取。'})
-        return (200, {'found':row is not None,'record':effective(row) if row else None})
-    if 'mood' in body:
-        # Ticket 385: Lan sets only her own slot; Peter sets his through his tool.
-        try:
-            mood=body['mood']
-            if set(body)!={'mood'} or not isinstance(mood,dict) or set(mood)-{'date','emoji'}:
-                raise ValueError('invalid mood')
-            emoji=mood.get('emoji') or ''
-            if not isinstance(emoji,str):
-                raise ValueError('invalid mood')
-            slot=chat.life_records.set_mood(mood.get('date'),'user',emoji.strip())
-            return (200, {'ok':True,'date':mood.get('date'),'moods':slot})
-        except (OSError,UnicodeError):
-            return (500, {'error':'心情没能安全保存。'})
-        except ValueError as exc:
-            return (400, {'error':str(exc)})
-    if isinstance(source_id,str) and source_id.startswith('long-task:'):
-        task_id=source_id.split(':',1)[1]
-        try:
-            if set(body)-{'id','title','content','state','progress_update','expected_revision'}:
-                raise ValueError('invalid long task edit')
-            if 'title' in body or 'content' in body:
-                current=chat.long_tasks.read()
-                if not current or current['task_id']!=task_id:
-                    raise ValueError('long task is no longer editable')
-                chat.long_tasks.edit_from_desktop(
-                    task_id, body.get('title', current['title']), body.get('content', current['goal']),
-                    expected_revision=body.get('expected_revision', current.get('edit_revision', 0)))
-            if 'state' in body:
-                update={'action':'update','task_id':task_id,'status':body['state']}
-                if 'progress_update' in body: update['progress_update']=body['progress_update']
-                result,state,_=chat.long_tasks._update(update,actor='user')
-                if state!='成功':
-                    raise ValueError(result)
-            current=chat.long_tasks.read()
-            return (200, {'ok': True, 'record': _desktop_active_task(
-                current, record_id=source_id, read_only=current['status'] == 'completed')})
-        except (ValueError,UserError) as exc:
-            return (400,{'error':str(exc)})
-    body = dict(body)
-    expected_revision = body.pop('expected_revision', None)
-    if body.get('delete') is True:
-        try:
-            if set(body)!={'id','delete'} or not isinstance(source_id,str):
-                raise ValueError('invalid delete')
-            chat.life_records.delete(source_id, expected_revision=expected_revision)
-            return (200, {'ok':True,'deleted':source_id})
-        except (OSError,UnicodeError):
-            return (500, {'error':'生活记录未能安全删除。'})
-        except ValueError as exc:
-            return (400, {'error':str(exc)})
+            row = next((r for r in chat.life_records.read() if isinstance(r, dict)
+                        and r.get('id') == key and r.get('kind') != 'diary'), None)
+        except (OSError, ValueError):
+            return 500, {'error': '生活记录无法安全读取。'}
+        return 200, {'found': row is not None, 'record': effective(row) if row else None}
+
+    source_id = body.get('id')
+    storage_error = '生活记录未能安全保存。'
     try:
-        row = chat.life_records.write(body, 'user', expected_revision=expected_revision)
-        return (200, {'ok':True,'record':effective(row) if row.get('kind') == 'sticky' else row})
-    except (OSError,UnicodeError):
-        return (500, {'error':'生活记录未能安全保存。'})
-    except ValueError as exc:
-        return (400, {'error':str(exc)})
+        if 'period' in body:
+            storage_error = '经期记录没能保存'
+            if len(body) != 1:
+                raise ValueError('一次只修改一条经期记录')
+            return 200, {'periods': chat.life_records.edit_period(body['period'])}
+        if 'mood' in body:
+            storage_error = '心情没能安全保存。'
+            mood = body['mood']
+            if len(body) != 1 or not isinstance(mood, dict) or mood.keys() - {'date', 'emoji'}:
+                raise ValueError('invalid mood')
+            emoji = mood.get('emoji') or ''
+            if not isinstance(emoji, str):
+                raise ValueError('invalid mood')
+            slot = chat.life_records.set_mood(mood.get('date'), 'user', emoji.strip())
+            return 200, {'ok': True, 'date': mood.get('date'), 'moods': slot}
+        if isinstance(source_id, str) and source_id.startswith('long-task:'):
+            task = chat.long_tasks.edit_from_desktop(source_id.removeprefix('long-task:'), body)
+            return 200, {'ok': True, 'record': _desktop_active_task(task, read_only=task['status'] == 'completed')}
+        changes = dict(body)
+        revision = changes.pop('expected_revision', None)
+        if changes.get('delete') is True:
+            if changes.keys() != {'id', 'delete'} or not isinstance(source_id, str):
+                raise ValueError('invalid delete')
+            storage_error = '生活记录未能安全删除。'
+            chat.life_records.delete(source_id, expected_revision=revision)
+            return 200, {'ok': True, 'deleted': source_id}
+        row = chat.life_records.write(changes, 'user', expected_revision=revision)
+        return 200, {'ok': True, 'record': effective(row) if row.get('kind') == 'sticky' else row}
+    except (OSError, UnicodeError):
+        return 500, {'error': storage_error}
+    except (ValueError, UserError) as exc:
+        return 400, {'error': str(exc)}

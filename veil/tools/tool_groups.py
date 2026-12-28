@@ -1,13 +1,4 @@
-"""Tickets 216 and 357: one table says, for every tool, whether each request carries its text or Peter opens it.
-
-Opening a group only adds its tools to the list offered to the model; tool permissions, approvals and budgets are
-unchanged. Groups come from the role's `[tools] tool_groups`; a role without that setting offers everything as before.
-
-Adding a tool (ticket 357): put its name in ALWAYS_ON or in one group below. New tools belong in a group unless
-about a tenth of recent requests use them. A tool this table does not know lands in `other`, and a new MCP service
-becomes its own group, so nothing new is carried on every request by accident. `tests/test_tool_budget.py` fails when
-a tool the program defines is missing here or the text carried on every request outgrows BUDGET.
-"""
+"""Group tool descriptions by visibility. Permissions and spending limits remain independent."""
 
 import json
 
@@ -23,8 +14,7 @@ ALWAYS_ON = frozenset({
     # memory he uses in most conversations
     'hold', 'recall', 'read_memory', 'dig_back', 'thought', 'life_record',
     'profile_sheet', 'jot_about_lan', 'my_log',
-    # ticket 413: the user wants him to maintain "things not finished yet" himself, so it cannot sit in a
-    # group he has to open first (it had never been called once while hidden there).
+    # Keep ongoing work visible before group expansion.
     'ongoing',
     # Host execution, real-path file tools, subagents, and window observation. Web search/fetch follow the role's web setting.
     'shell', 'case_the_lab', 'read_notes', 'scribble',
@@ -41,9 +31,7 @@ GROUP_TOOL_NAMES = {
     'desktop_control': frozenset({'look_pic', 'open_app', 'herd_window', 'poke_control',
                                   'poke_canvas', 'scout_apps'}),
     'memory_admin': frozenset({'trace_mem', 'memory_history', 'mem_shelf', 'memory_timeline'}),
-    # Phase 2b: rarer workspace/lab tools; files are opened from here when the work needs them.
     'lab': frozenset({'shove_it', 'minime', 'mcp_local'}),
-    # Phase 2b: his own rhythm and records, asked about now and then rather than every turn.
     'self': frozenset({'adjust_my_clock', 'card_action', 'patch_notes', 'swap_brain', 'generate_image', 'pocket', 'ledger'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
         'get_thread', 'list_threads', 'create_thread', 'create_reply', 'delete_reply', 'list_notifications',
@@ -177,6 +165,8 @@ def grouped_schemas(schemas, configured, services, *, autonomy=False):
 def expand_schema(hidden, *, local_mcp, directories):
     def label(group):
         suffix = ', local MCP setup' if group == 'lab' and local_mcp else ''
+        if 'swap_brain' in hidden[group]:
+            suffix += ', swap_brain (inspect or temporarily switch model and route)'
         summary = GROUP_SUMMARIES.get(group) or f'tools from the {group.removeprefix(SERVICE_GROUP_PREFIX)} service'
         return f'{group} ({summary}{suffix})'
     listing = '; '.join(map(label, hidden))
@@ -214,9 +204,7 @@ def inventory(schemas, configured, *, services=None, selected=()):
             'over': over}
 
 
-# Ticket 360: a one-line, program-written note kept on a message Peter sends during an autonomous wake,
-# so the chat model later knows where the message came from. It names only the kind of place he
-# visited, never what he read or wrote there; autonomy_history has the rest.
+# Expose the source category without copying private activity into chat.
 ORIGIN_LABELS = (
     ('garden_forum', 'the garden forum'), ('garden_play', 'the garden island game'),
     ('garden_games', 'garden board games'), ('garden_more', 'the garden'), ('nowhere', 'a Nowhere trip'),

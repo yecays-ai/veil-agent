@@ -9,8 +9,9 @@ import {
   type FolderId,
   type ThemeId,
   type TileId,
-  type WidgetKind,
-  type WidgetSize,
+  type GridItemPosition,
+  type WidgetInstance,
+  type DesktopAddition,
 } from "./types";
 import { isFolderId } from "./apps";
 import { createPreset, importLegacyLayout, validateLayout } from "./presets";
@@ -31,46 +32,28 @@ export function saveDesktopState(state: DesktopState): void {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
 }
 
-function buildOccupancy(
-  state: DesktopState,
-  page: number,
-  exclude?: { type: "icon"; id: TileId } | { type: "widget"; id: string },
-): (string | null)[][] {
-  const grid: (string | null)[][] = Array.from({ length: GRID_ROWS }, () =>
-    Array.from({ length: GRID_COLS }, () => null),
-  );
+type Tile = GridItemPosition | WidgetInstance;
 
-  for (const w of state.widgets) {
-    if (w.page !== page) continue;
-    if (exclude?.type === "widget" && exclude.id === w.id) continue;
-    const [rSpan, cSpan] = WIDGET_SPAN[w.size];
-    for (let dr = 0; dr < rSpan; dr++) {
-      for (let dc = 0; dc < cSpan; dc++) {
-        const r = w.row - 1 + dr;
-        const c = w.col - 1 + dc;
-        if (r >= 0 && r < GRID_ROWS && c >= 0 && c < GRID_COLS) {
-          grid[r][c] = `w:${w.id}`;
-        }
-      }
+function buildOccupancy(state: DesktopState, page: number, exclude?: Tile) {
+  const grid = Array.from({ length: GRID_ROWS }, () => Array<Tile | undefined>(GRID_COLS));
+  for (const widget of state.widgets) {
+    if (widget.page !== page || widget === exclude) continue;
+    const [height, width] = WIDGET_SPAN[widget.size];
+    const start = Math.max(0, widget.col - 1);
+    const end = Math.max(0, widget.col - 1 + width);
+    for (let row = widget.row - 1; row < widget.row - 1 + height; row++) {
+      grid[row]?.fill(widget, start, end);
     }
   }
-
   for (const icon of state.icons) {
-    if (icon.page !== page) continue;
-    if (exclude?.type === "icon" && exclude.id === icon.id) continue;
-    const r = icon.row - 1;
-    const c = icon.col - 1;
-    if (r >= 0 && r < GRID_ROWS && c >= 0 && c < GRID_COLS) {
-      grid[r][c] = `i:${icon.id}`;
-    }
+    if (icon.page !== page || icon === exclude) continue;
+    const row = grid[icon.row - 1];
+    if (row && icon.col >= 1 && icon.col <= GRID_COLS) row[icon.col - 1] = icon;
   }
-
   return grid;
 }
 
-type Occupancy = ReturnType<typeof buildOccupancy>;
-
-function fits(grid: Occupancy, row: number, col: number, height: number, width: number) {
+function fits(grid: ReturnType<typeof buildOccupancy>, row: number, col: number, height: number, width: number) {
   for (let y = row - 1; y < row - 1 + height; y++) {
     for (let x = col - 1; x < col - 1 + width; x++) {
       if (grid[y][x]) return false;
@@ -95,13 +78,20 @@ function firstSpace(state: DesktopState, firstPage: number, height = 1, width = 
   return state.pageCount < PAGE_MAX ? { page: state.pageCount, row: 1, col: 1 } : null;
 }
 
-export function restoreShortcut(state: DesktopState, id: BuiltinAppId, currentPage: number) {
-  const cell = firstSpace(state, currentPage);
+export function addToDesktop(state: DesktopState, item: DesktopAddition, currentPage: number) {
+  const cell = typeof item === "string"
+    ? firstSpace(state, currentPage)
+    : firstSpace(state, currentPage, ...WIDGET_SPAN[item.size]);
   if (!cell) return null;
-  return {
-    state: moveIconToCell(state, id, false, cell.page, cell.row, cell.col),
-    addedPage: cell.page,
-  };
+  const next = { ...state, pageCount: Math.max(state.pageCount, cell.page + 1) };
+  if (typeof item === "string") {
+    next.icons = [...state.icons, { id: item, ...cell }];
+  } else {
+    const { kind, size } = item;
+    const id = `w-${kind}-${Date.now().toString(36)}`;
+    next.widgets = [...state.widgets, { id, kind, size, ...cell }];
+  }
+  return { state: next, addedPage: cell.page };
 }
 
 export function moveIconToCell(
@@ -114,22 +104,20 @@ export function moveIconToCell(
 ): DesktopState {
   const clampedRow = Math.max(1, Math.min(GRID_ROWS, targetRow));
   const clampedCol = Math.max(1, Math.min(GRID_COLS, targetCol));
-  const grid = buildOccupancy(state, targetPage, fromDock ? undefined : { type: "icon", id: sourceId });
-  const occupant = grid[clampedRow - 1][clampedCol - 1];
-
-  if (occupant?.startsWith("w:")) return state;
-
   const sourceIcon = state.icons.find((i) => i.id === sourceId);
-  let nextIcons = state.icons.filter((i) => i.id !== sourceId);
-  let nextDock = fromDock ? state.dock.filter((id) => id !== sourceId) : [...state.dock];
+  const grid = buildOccupancy(state, targetPage, fromDock ? undefined : sourceIcon);
+  const occupant = grid[clampedRow - 1][clampedCol - 1];
+  if (occupant && "kind" in occupant) return state;
 
-  if (occupant?.startsWith("i:")) {
-    const otherId = occupant.slice(2) as TileId;
+  let nextIcons = state.icons.filter((i) => i.id !== sourceId);
+  let nextDock = state.dock;
+
+  if (fromDock && !occupant) nextDock = state.dock.filter((id) => id !== sourceId);
+  if (occupant) {
+    const otherId = occupant.id;
     if (fromDock) {
       if (isFolderId(otherId)) return state;
-      const idx = state.dock.indexOf(sourceId as BuiltinAppId);
-      nextDock = [...state.dock];
-      if (idx >= 0) nextDock[idx] = otherId;
+      nextDock = state.dock.map(id => id === sourceId ? otherId : id);
       nextIcons = nextIcons.filter((i) => i.id !== otherId);
     } else if (sourceIcon) {
       nextIcons = nextIcons.map((i) =>
@@ -156,11 +144,10 @@ export function mergeIconsIntoFolder(
   targetId: TileId,
 ): DesktopState {
   if (sourceId === targetId) return state;
-  const targetIcon = state.icons.find((i) => i.id === targetId);
-  if (!targetIcon) return state;
+  if (!state.icons.some((i) => i.id === targetId)) return state;
 
   const nextIcons = state.icons.filter((i) => i.id !== sourceId);
-  const nextDock = fromDock ? state.dock.filter((id) => id !== sourceId) : [...state.dock];
+  const nextDock = fromDock ? state.dock.filter((id) => id !== sourceId) : state.dock;
   const nextFolders = { ...state.folders };
 
   if (isFolderId(targetId)) {
@@ -219,7 +206,7 @@ export function removeAppFromFolder(
   if (!folder) return state;
   const remaining = folder.apps.filter((a) => a !== appId);
   const nextFolders = { ...state.folders };
-  let nextIcons = [...state.icons];
+  let nextIcons = state.icons;
 
   if (remaining.length <= 1) {
     delete nextFolders[folderId];
@@ -232,16 +219,8 @@ export function removeAppFromFolder(
     nextFolders[folderId] = { ...folder, apps: remaining };
   }
 
-  const cell = firstSpace({ ...state, icons: nextIcons }, activePage);
-  if (!cell) return state;
-  nextIcons.push({ id: appId, ...cell });
-
-  return {
-    ...state,
-    pageCount: Math.max(state.pageCount, cell.page + 1),
-    icons: nextIcons,
-    folders: nextFolders,
-  };
+  const next = { ...state, icons: nextIcons, folders: nextFolders };
+  return addToDesktop(next, appId, activePage)?.state ?? state;
 }
 
 export function moveWidgetToCell(
@@ -257,7 +236,7 @@ export function moveWidgetToCell(
   const clampedRow = Math.max(1, Math.min(GRID_ROWS - rSpan + 1, targetRow));
   const clampedCol = Math.max(1, Math.min(GRID_COLS - cSpan + 1, targetCol));
 
-  const grid = buildOccupancy(state, targetPage, { type: "widget", id: widgetId });
+  const grid = buildOccupancy(state, targetPage, widget);
   if (!fits(grid, clampedRow, clampedCol, rSpan, cSpan)) {
     return state;
   }
@@ -268,25 +247,5 @@ export function moveWidgetToCell(
     widgets: state.widgets.map((w) =>
       w.id === widgetId ? { ...w, page: targetPage, row: clampedRow, col: clampedCol } : w,
     ),
-  };
-}
-
-export function addWidgetToDesktop(
-  state: DesktopState,
-  kind: WidgetKind,
-  size: WidgetSize,
-  preferredPage: number,
-): { state: DesktopState; addedPage: number } | null {
-  const [rSpan, cSpan] = WIDGET_SPAN[size];
-  const cell = firstSpace(state, preferredPage, rSpan, cSpan);
-  if (!cell) return null;
-  const widget = { id: `w-${kind}-${Date.now().toString(36)}`, kind, size, ...cell };
-  return {
-    state: {
-      ...state,
-      pageCount: Math.max(state.pageCount, cell.page + 1),
-      widgets: [...state.widgets, widget],
-    },
-    addedPage: cell.page,
   };
 }

@@ -14,11 +14,16 @@
   box-shadow: var(--veil-shadow-card), var(--veil-glass-rim);
 }
 
-.w-clock-minimal {
+.w-clock-minimal,
+.w-couple,
+.wf-vinyl {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
+}
+
+.w-clock-minimal {
   line-height: 0.92;
   color: var(--veil-ink);
   text-shadow: 0 2px 12px rgba(255, 255, 255, 0.35);
@@ -68,13 +73,13 @@
   font-style: italic;
 }
 
+.w-couple,
+.wf-vinyl {
+  gap: 8px;
+}
+
 .w-couple {
   padding: 14px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
 }
 
 .w-couple-avatars {
@@ -259,8 +264,6 @@
 .wf-eq.playing span:nth-child(4) { animation: eq-bounce 0.62s ease-in-out infinite 0.24s; }
 
 .wf-receipt-shell {
-  width: 100%;
-  height: 100%;
   padding: 2px 3px 6px;
   display: flex;
 }
@@ -269,7 +272,8 @@
   position: relative;
   width: 100%;
   height: 100%;
-  background: #fffefb;
+  --receipt-paper: #fffefb;
+  background: var(--receipt-paper);
   color: #25221e;
   border-radius: 10px 10px 0 0;
   padding: 10px 11px 12px;
@@ -281,7 +285,7 @@
 }
 
 [data-theme="midnight"] .wf-receipt-paper {
-  background: #ece7de;
+  --receipt-paper: #ece7de;
   color: #1f1b18;
 }
 
@@ -293,14 +297,8 @@
   bottom: -6px;
   height: 6px;
   background:
-    linear-gradient(135deg, #fffefb 33.33%, transparent 33.33%) 0 0 / 10px 100%,
-    linear-gradient(225deg, #fffefb 33.33%, transparent 33.33%) 0 0 / 10px 100%;
-}
-
-[data-theme="midnight"] .wf-receipt-paper::after {
-  background:
-    linear-gradient(135deg, #ece7de 33.33%, transparent 33.33%) 0 0 / 10px 100%,
-    linear-gradient(225deg, #ece7de 33.33%, transparent 33.33%) 0 0 / 10px 100%;
+    linear-gradient(135deg, var(--receipt-paper) 33.33%, transparent 33.33%) 0 0 / 10px 100%,
+    linear-gradient(225deg, var(--receipt-paper) 33.33%, transparent 33.33%) 0 0 / 10px 100%;
 }
 
 .wf-receipt-dash {
@@ -396,11 +394,6 @@
 
 .wf-vinyl {
   padding: 12px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
 }
 
 .wf-vinyl-disc {

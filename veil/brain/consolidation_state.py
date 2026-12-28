@@ -50,7 +50,6 @@ def experience_cap(store, path, fallback):
 
 
 DEFAULTS = {
-    # Default off for gray-scale rollout per PR #455 AB-E1 decision table.
     'enabled': False, 'interval_hours': 24, 'max_runs_per_day': 2, 'daily_budget_cny': 1.0,
     'timeout_seconds': 25, 'max_new_memories': 10, 'max_anchor_memories': 6,
     'max_autonomy_items': 6, 'min_new_items': 2,

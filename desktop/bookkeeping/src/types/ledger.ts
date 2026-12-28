@@ -68,7 +68,7 @@ export interface RealAccount {
 }
 
 export interface TransactionItem {
-  original: object;
+  original: {amount_cents: number};
   id: string;
   title: string;
   category: TransactionCategory;
@@ -93,16 +93,7 @@ export interface ChartPoint {
   id: string;
   shortLabel: string;
   fullLabel: string;
-  lanAmount: number;
-  peterAmount: number;
-}
-
-export interface PeriodSummaryItem {
-  id: 'today' | 'week' | 'year';
-  label: string;
-  subLabel: string;
-  income: number;
-  expense: number;
+  cents: Record<MemberId, number>;
 }
 
 export interface RecordsFilterState {

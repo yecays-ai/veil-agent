@@ -2,44 +2,20 @@ import {BottomSheet,sheetPanelClass,SheetClose} from './BottomSheet';
 import React, { useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import { formatCurrency } from '../ledger/ledger';
-import { MemberId, PeterReceiptActionType, PeterReceiptItem } from '../types/ledger';
+import { MemberId, PeterReceiptActionType, PeterReceiptItem, PeterWalletState } from '../types/ledger';
 import { useMemberNames } from '../ledger/memberNames';
 
-export type PeterSheetActionMode =
-  | 'reward'
-  | 'expense'
-  | 'fine'
-  | 'save'
-  | 'withdraw'
-  | 'goal';
+export type PeterSheetActionMode = keyof ReturnType<typeof modeMeta>;
+export type PeterAction = {mode: PeterSheetActionMode; amount: number; title: string};
 
 interface PeterActionSheetProps {
-  mode: PeterSheetActionMode | null;
-  currentGoalTitle: string;
-  currentGoalAmount: number;
-  pocketBalance: number;
-  piggyBalance: number;
+  mode: PeterSheetActionMode;
+  wallet: PeterWalletState;
   onClose: () => void;
-  onConfirm: (payload: {
-    mode: PeterSheetActionMode;
-    amount: number;
-    title: string;
-  }) => Promise<boolean>;
+  onConfirm: (payload: PeterAction) => Promise<boolean>;
 }
 
-const modeMeta = (names: Record<MemberId, string>): Record<
-  PeterSheetActionMode,
-  {
-    heading: string;
-    subtitle: string;
-    amountLabel: string;
-    placeholder: string;
-    defaultTitle: string;
-    presets: number[];
-    buttonLabel: string;
-    accentClass: string;
-  }
-> => ({
+const modeMeta = (names: Record<MemberId, string>) => ({
   reward: {
     heading: '给 '+names.peter+' 发奖励',
     subtitle: '将计入 '+names.peter+' 口袋零花钱与小票，不直接付款',
@@ -103,7 +79,7 @@ const modeMeta = (names: Record<MemberId, string>): Record<
 });
 
 interface PeterReceiptEditSheetProps {
-  receipt: PeterReceiptItem | null;
+  receipt: PeterReceiptItem;
   onClose: () => void;
   onSave: (updated: PeterReceiptItem) => Promise<boolean>;
   onDelete: (receipt: PeterReceiptItem) => Promise<boolean>;
@@ -121,27 +97,32 @@ const RECEIPT_TYPE_LABEL: Record<PeterReceiptActionType, string> = {
   withdraw: '取出储蓄罐',
 };
 
-export function receiptLabel(receipt: PeterReceiptItem) {
-  return receipt.isTransfer ? '转账卡 · 已接收' : RECEIPT_TYPE_LABEL[receipt.actionType];
+export function receiptCaption(receipt: PeterReceiptItem, names: Record<MemberId, string>) {
+  const author = names[receipt.actor === 'user' ? 'lan' : 'peter'];
+  const label = receipt.isTransfer ? '转账卡 · 已接收' : RECEIPT_TYPE_LABEL[receipt.actionType];
+  return [author, label, receipt.timestamp].join(' · ');
 }
 
-export function PeterActionSheet({mode,currentGoalTitle,currentGoalAmount,pocketBalance,piggyBalance,onClose,onConfirm}:PeterActionSheetProps){
- const names = useMemberNames();
- if(!mode)return null;
- const meta=modeMeta(names)[mode];
- return <ReceiptForm key={mode} heading={meta.heading} subtitle={meta.subtitle} amountLabel={meta.amountLabel} placeholder={meta.placeholder}
-   defaultTitle={meta.defaultTitle} initialTitle={mode==='goal'?currentGoalTitle:''} initialAmount={mode==='goal'?currentGoalAmount:0}
-   presets={meta.presets} accentClass={meta.accentClass} buttonLabel={meta.buttonLabel}
-   available={mode==='withdraw'?piggyBalance:undefined} balanceHint={mode==='withdraw'?'储蓄罐当前 ¥'+formatCurrency(piggyBalance):mode==='save'?'口袋当前 ¥'+formatCurrency(pocketBalance):undefined}
-   onClose={onClose} onSubmit={(amount,title)=>onConfirm({mode,amount,title})}/>;
+export function PeterActionSheet({mode, wallet, onClose, onConfirm}: PeterActionSheetProps) {
+  const names = useMemberNames();
+  const {goalTitle, goalAmount, piggyBalance, pocketBalance} = wallet;
+  const balanceHint = mode === 'withdraw' ? '储蓄罐当前 ¥' + formatCurrency(piggyBalance)
+    : mode === 'save' ? '口袋当前 ¥' + formatCurrency(pocketBalance) : undefined;
+  return <ReceiptForm key={mode} {...modeMeta(names)[mode]}
+    initialTitle={mode === 'goal' ? goalTitle : ''} initialAmount={mode === 'goal' ? goalAmount : 0}
+    available={mode === 'withdraw' ? piggyBalance : undefined} balanceHint={balanceHint}
+    onClose={onClose} onSubmit={(amount, title) => onConfirm({mode, amount, title})} />;
 }
-export function PeterReceiptEditSheet({receipt,onClose,onSave,onDelete}:PeterReceiptEditSheetProps){
- const names = useMemberNames();
- if(!receipt)return null;
- return <ReceiptForm key={receipt.id} heading="编辑小票记录" subtitle={names[receipt.actor === 'user' ? 'lan' : 'peter']+' · '+receiptLabel(receipt)+' · '+receipt.timestamp}
-   amountLabel="金额" initialTitle={receipt.title} initialAmount={receipt.amount} buttonLabel="保存修改" accentClass="bg-ledger-ink hover:bg-ledger-ink-secondary"
-   requireTitle={receipt.actionType==='goal'} onClose={onClose} onSubmit={(amount,title)=>onSave({...receipt,amount,title})} onDelete={()=>onDelete(receipt)}/>;
+
+export function PeterReceiptEditSheet({receipt, onClose, onSave, onDelete}: PeterReceiptEditSheetProps) {
+  const names = useMemberNames();
+  return <ReceiptForm key={receipt.id} heading="编辑小票记录" subtitle={receiptCaption(receipt, names)}
+    amountLabel="金额" initialTitle={receipt.title} initialAmount={receipt.amount}
+    buttonLabel="保存修改" accentClass="bg-ledger-ink hover:bg-ledger-ink-secondary"
+    requireTitle={receipt.actionType === 'goal'} onClose={onClose}
+    onSubmit={(amount, title) => onSave({...receipt, amount, title})} onDelete={() => onDelete(receipt)} />;
 }
+
 interface ReceiptFormProps{
  heading:string;
  subtitle:string;

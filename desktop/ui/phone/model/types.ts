@@ -4,22 +4,8 @@ export type { ThemeId } from "../../src/types/veil";
 
 export type LayoutPresetId = "minimal" | "rich";
 
-export type BuiltinAppId =
-  | "messages"
-  | "life"
-  | "activity"
-  | "footprints"
-  | "memory"
-  | "brain"
-  | "bookkeeping"
-  | "profile"
-  | "characters"
-  | "mcp"
-  | "diagnostics"
-  | "favorites"
-  | "settings"
-  | "appearance";
-
+export type BuiltinAppId = keyof typeof import("./apps").APP_REGISTRY;
+export type DesktopAddition = BuiltinAppId | Pick<WidgetInstance, "kind" | "size">;
 export type FolderId = `folder:${string}`;
 export type TileId = BuiltinAppId | FolderId;
 

@@ -5,6 +5,7 @@ G1 S2: a local save that never calls the vector service books no vector cost, an
         limit must not block the local body save.
 G1 S3: the real image rejection closes only the dispatched reservation.
 """
+from tests.chat_fixture import write_character
 from test_brain_writer import seed_memory
 from contextlib import closing
 import base64
@@ -22,8 +23,7 @@ from embedding_fixture import embedding_client
 from veil.brain.memory_agent import Memory
 from veil.brain.storage import brain_authority, brain_writer
 from veil.core.agent_types import RequestFailed, RequestNotSent
-from veil.core.veil_agent import (ActivityState, Budget, Chat, Character, Store,
-                                  load_character)
+from veil.core.veil_agent import (ActivityState, Budget, Chat, Character, Store)
 from veil.life.lab_preview import LabPreviewResult
 from veil.system.runtime_monitor import RuntimeMonitor
 
@@ -311,24 +311,13 @@ class ImageRejectionBudgetIdentityTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        (self.root / 'characters' / 'test').mkdir(parents=True)
-        (self.root / 'persona').mkdir()
-        (self.root / 'persona' / 'test.md').write_text('Fictional persona', encoding='utf-8')
-        (self.root / 'characters' / 'test' / 'character.toml').write_text('''name = "Test"
-provider = "fake"
-persona = "persona/test.md"
-history_rounds = 20
-max_output_tokens = 80
-[providers.fake]
-model = "fake-vision-model"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-''', encoding='utf-8')
-        self.cfg = load_character(self.root, 'test')
+        self.cfg = write_character(
+            self.root,
+            persona='Fictional persona',
+            model='fake-vision-model',
+            output_tokens=80,
+            character='history_rounds = 20',
+        )
         self.store = Store(self.root / 'data')
         self.image_uri = ('data:image/jpeg;base64,'
                           + base64.b64encode(b'transient preview').decode('ascii'))

@@ -217,7 +217,7 @@ class TestRetryPendingRecovery(BrainMemoryFixture):
         }
         fixture_event_append(self.events.memory, 'event-stages',
                                  {**stage, 'state': 'pending', 'event_row': event})
-        fixed = self.events.retry_pending()
+        fixed = self.events.recovery.retry_pending()
         self.assertEqual(fixed, 1)
         with closing(sqlite3.connect(str(self.memory.brain_authority.db_path))) as connection:
             connection.row_factory = sqlite3.Row
@@ -446,7 +446,7 @@ class P6S2SecondReviewFixesTests(BrainMemoryFixture):
                             source={'kind': 'chat', 'message_ids': ['m-q1']})
         self.assertTrue(res.get('pending'))
         self.assertIsNone(res.get('memory_id'))
-        fixed = em.retry_pending()
+        fixed = em.recovery.retry_pending()
         self.assertEqual(fixed, 1)
         ev = next(iter(em.events().values()))
         self.assertTrue(ev.get('memory_id'))

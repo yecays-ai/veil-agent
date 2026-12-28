@@ -148,6 +148,37 @@ class Sidecar:
 _claimed_writes, _claims_guard = WeakValueDictionary(), Lock()
 
 
+def _sync_story_edit(conn, event_id, title, story, stamp, panel_edit):
+    if not (title or story):
+        return False
+    changed = conn.execute(
+        'UPDATE events SET title=coalesce(?,title),story=coalesce(?,story),updated_at=? '
+        'WHERE event_id=? AND (title IS NOT coalesce(?,title) OR ? IS NOT NULL)',
+        (title, story, stamp, event_id, title, story)).rowcount
+    if changed and panel_edit:
+        if story:
+            conn.execute("UPDATE events SET story_source='panel' WHERE event_id=?", (event_id,))
+        if title:
+            conn.execute("UPDATE events SET payload_json=json_set(payload_json,'$.title_source','panel') WHERE event_id=?",
+                         (event_id,))
+    return bool(changed)
+
+
+def _memory_changes(args):
+    changes = {}
+    for key in ('title', 'why_remembered', 'content'):
+        value = args.get(key)
+        if isinstance(value, str) and (value or key == 'title'):
+            changes['body' if key == 'content' else key] = value
+    if type(args.get('importance')) is int:
+        changes['importance'] = args['importance']
+    if isinstance(args.get('pinned'), bool):
+        changes['pinned'] = args['pinned']
+        if args['pinned']:
+            changes['importance'] = 10
+    return changes
+
+
 def _locked_memory(db, ids):
     return bool(ids and db.execute("SELECT 1 FROM sidecar_state WHERE locked=1 AND memory_id IN (SELECT value FROM json_each(?)) LIMIT 1",
                                    (json.dumps(list(ids)),)).fetchone())
@@ -200,28 +231,38 @@ class BrainAuthority:
                             raise UnconfirmedWrite(detail['operation_id'])
                         reply = detail['reply']
                         return (EditedMemoryBody(reply) if detail.get('edited') else reply), pending[0], detail['operation_id']
-                current = db.execute('SELECT body,title,why_remembered,importance,pinned,bucket,type,is_deleted,is_tombstone FROM memories WHERE id=?', (key,)).fetchone() if key else None
+                current = None
+                if key:
+                    cursor = db.cursor()
+                    cursor.row_factory = sqlite3.Row
+                    current = cursor.execute(
+                        'SELECT body,title,why_remembered,importance,pinned,bucket,type,is_deleted,is_tombstone '
+                        'FROM memories WHERE id=?', (key,)).fetchone()
                 if (vector is not None and current != snapshot) or (if_current and not if_current()):
                     conflict = brain_writer.WriteConflict(key)
                     conflict.not_sent = True
                     raise conflict
                 if vector is None:
+                    if name == 'trace_mem' and args.get('importance') not in (None, 10):
+                        pinned = args.get('pinned')
+                        if pinned is True or (pinned is None and current and current['pinned']):
+                            raise ProjectionLocked('A pinned memory has importance 10. Set pinned=false to lower it.')
                     body, snapshot = args.get('content'), current
                     if replace:
                         if current is None:
                             raise LocalWriteNotSent(f'missing memory: {key}')
-                        if old_s not in current[0]:
+                        if old_s not in current['body']:
                             raise AmbiguousMemoryPassage('The passage no longer exists. Read the memory again; nothing was changed.')
-                        if current[0].find(old_s) != current[0].rfind(old_s):
+                        if current['body'].find(old_s) != current['body'].rfind(old_s):
                             raise AmbiguousMemoryPassage('The passage is not unique. Choose a longer exact passage; nothing was changed.')
-                        body = current[0].replace(old_s, new_s, 1)
+                        body = current['body'].replace(old_s, new_s, 1)
                         args = {**args, 'content': body}
                     if (name == 'hold' or replace or (isinstance(body, str) and body)) and (not isinstance(body, str) or not body.strip()):
                         raise LocalWriteNotSent('empty memory content')
                     if name == 'trace_mem' and args.get('_panel_edit') and body and (event := memory_story(db, key)):
                         args = {**args, '_panel_event': event[0], '_panel_story': body}
                         body = args['content'] = story_projection(body, args.get('_panel_summary_chars', 0))
-                    if not isinstance(body, str) or not body or (current and current[0] == body) or args.get('merge_into'):
+                    if not isinstance(body, str) or not body or (current and current['body'] == body) or args.get('merge_into'):
                         vector = (None, None)
                 if vector is not None:
                     with brain_writer._write_tx(db):
@@ -287,15 +328,11 @@ class BrainAuthority:
         if not isinstance(memory_id, str) or not memory_id:
             raise LocalWriteNotSent('missing bucket_id')
         status, merge_into, body = 'saved', args.get('merge_into'), args.get('content')
-        changes = {
-            **({'body': body} if isinstance(body, str) and body else {}),
-            **({'title': args['title']} if isinstance(args.get('title'), str) else {}),
-            **({'why_remembered': args['why_remembered']} if isinstance(args.get('why_remembered'), str) and args['why_remembered'] else {}),
-            **({'importance': args['importance']} if isinstance(args.get('importance'), int) else {}),
-            **({'pinned': args['pinned'], **({'importance': 10} if args['pinned'] else {})} if 'pinned' in args and isinstance(args['pinned'], bool) else {}),
-        }
+        changes = _memory_changes(args)
         panel_edit = bool(args.get('_panel_edit'))
-        archive, restore, body_changed, seen_bodies = args.get('archive') in (1, True), args.get('restore') in (1, True), False, args.get('_seen_bodies') or {}
+        archive, restore = args.get('archive') in (1, True), args.get('restore') in (1, True)
+        seen_bodies = args.get('_seen_bodies') or {}
+        body_changed = False
         if (not panel_edit and (changes or archive or restore or merge_into or seen_bodies)
                 and _locked_memory(conn, (memory_id, *seen_bodies, merge_into if isinstance(merge_into, str) else None))):
             raise ProjectionLocked('This memory was locked on the memory page; nothing was changed.')
@@ -341,17 +378,7 @@ class BrainAuthority:
                     raise ProjectionLocked('原消息已变更，这份自动整理的旧稿已失效，不能恢复为活跃记忆。')
                 brain_writer.apply_set_state(conn, memory_id, archived=False)
             stamp = datetime.now().astimezone().isoformat()
-            title_edit = changes.get('title')
-            event_changed = bool(event and (story_edit or title_edit) and conn.execute(
-                'UPDATE events SET title=coalesce(?,title),story=coalesce(?,story),updated_at=? '
-                'WHERE event_id=? AND (title IS NOT coalesce(?,title) OR ? IS NOT NULL)',
-                (title_edit, story_edit, stamp, event[0], title_edit, story_edit)).rowcount)
-            if panel_edit and event_changed:
-                if story_edit:
-                    conn.execute("UPDATE events SET story_source='panel' WHERE event_id=?", (event[0],))
-                if title_edit:
-                    conn.execute("UPDATE events SET payload_json=json_set(payload_json,'$.title_source','panel') WHERE event_id=?",
-                                 (event[0],))
+            event_changed = event and _sync_story_edit(conn, event[0], changes.get('title'), story_edit, stamp, panel_edit)
             body_changed = body_changed or bool(story_edit)
             if panel_edit and (body_changed or event_changed or 'why_remembered' in changes or (not event and changes)):
                 brain_writer.apply_sidecar(conn, {'memory_id': memory_id, 'kind': 'lan_edit', 'time': stamp})

@@ -1,3 +1,4 @@
+from tests.chat_fixture import _call, _text_message, _tool_message, tool_response, write_character
 from tests.file_tool_fixture import file_tool_options
 from veil.chat import delivery as chat_delivery
 from veil.chat import tool_schemas as chat_tools
@@ -26,7 +27,7 @@ from decimal import Decimal
 from unittest.mock import Mock, patch
 
 from veil.core.veil_agent import (ActivityState, Budget, Chat, Store, UserError,
-                        estimate_request_tokens, load_character, run_chat)
+                        estimate_request_tokens, run_chat)
 from veil.server.web_agent import Hub, serve_chat, start_server
 from veil.chat.voice_output import clean_voice_transcript, transcribe_voice, voice_transport_category
 from veil.tools.tools_agent import FilesystemTools
@@ -65,24 +66,7 @@ class WebTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
-        (root / 'characters' / 'test').mkdir(parents=True)
-        (root / 'persona').mkdir()
-        (root / 'persona' / 'test.md').write_text('Fictional test persona', encoding='utf-8')
-        (root / 'characters' / 'test' / 'character.toml').write_text('''name = "Test"
-user_name = "Lan"
-provider = "fake"
-persona = "persona/test.md"
-max_output_tokens = 50
-[providers.fake]
-model = "fake-model"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-''', encoding='utf-8')
-        self.cfg = load_character(root, 'test')
+        self.cfg = write_character(root, character='user_name = "Lan"')
         self.store = Store(root / 'data')
         self.model = Mock(return_value=('A fictional reply', 100, 20, 10))
         self.hub = Hub('Test', ActivityState(self.store.root / 'test' / 'resident-state.json'),
@@ -166,7 +150,6 @@ output_cny_per_million = "8"
         self.model.assert_not_called()
 
     def test_blocked_request_keeps_deferred_reply_for_both_delivery_paths(self):
-        from tests.test_free_reply import _text_message, _tool_message
         from veil.chat import reply_cadence
 
         self.cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 32000}}})
@@ -463,8 +446,8 @@ output_cny_per_million = "8"
             interact('older', 'react', emoji='🙂')
             interact('older', 'react', emoji='🙂')
             interact('latest', 'react', emoji='🙂')
-            record_character_chat_review(chat, since='2026-12-01', found=True)
-            record_character_chat_review(chat, since='2026-12-01', found=True)
+            record_character_chat_review(chat, since='2026-12-01')
+            record_character_chat_review(chat, since='2026-12-01')
             self.assertEqual(2, push.call_count)
         events = self.call('/api/events')[1]['events']
         self.assertFalse(any(e['kind'] == 'interaction_notice' for e in events))
@@ -935,7 +918,6 @@ output_cny_per_million = "8"
         self.hub.busy = False  # serve_chat's loop normally owns this flag
 
     def test_host_ready_bootstrap_delivers_html_to_the_mobile_preview(self):
-        from tests.test_free_reply import _text_message, _tool_message
         from tests.test_mobile_lan import KEY, serve
         from veil.autonomy.autonomy import AutonomyController
         from veil.server.mobile_gateway import create_server
@@ -985,7 +967,6 @@ output_cny_per_million = "8"
 
     def test_quote_file_and_regeneration_round_trip(self):
         from veil.chat.attachment_utils import inspect_attachment
-        from tests.test_free_reply import _text_message, _tool_message
 
         # This tests quote/file and regeneration semantics, not a deliberately tight model budget.
         cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 12000},
@@ -1097,7 +1078,6 @@ output_cny_per_million = "8"
         self.assertEqual(self.call('/api/send', {**send, 'text': 'different'})[0], 409)
 
     def test_seven_withdrawals_report_success_only_when_they_land(self):
-        from tests.test_free_reply import _text_message, _tool_message
 
         cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 12000}, tools={'enabled': True,'max_steps': 8})
         seen = []
@@ -1133,7 +1113,6 @@ output_cny_per_million = "8"
         self.assertEqual(sum(e.get('recalled') is True for e in replay.events), 7)
 
     def test_tool_can_withdraw_its_own_new_messages_before_the_turn_ends(self):
-        from tests.test_free_reply import _text_message, _tool_message
 
         cfg = replace(self.cfg, tools={'enabled': True,'max_steps': 8})
         cfg.models.save({"builtin_overrides": {"fake": {"max_input_tokens": 12000}}})
@@ -2924,10 +2903,8 @@ output_cny_per_million = "8"
 
     def test_native_wake_uses_exact_live_card_and_yields_to_the_owner(self):
         from veil.autonomy.autonomy import AutonomyController
-        from tests.test_subagents import _tool_msg, _text_msg, _call
-        from tests.test_wake_control import write_wake_character
 
-        cfg = write_wake_character(self.store.root.parent, input_tokens=32000, output_tokens=1000,
+        cfg = write_character(self.store.root.parent, input_tokens=32000, output_tokens=1000,
                                    config='[autonomy]\ndaily_max_runs=10\n[tools]\nenabled=true\nmax_steps=4\n[web]\nenabled=true')
         hub = self.hub
         hub.chat = chat = Chat(cfg, self.store, Budget(self.store), self.model, approval=hub.approval)
@@ -2967,8 +2944,8 @@ output_cny_per_million = "8"
                     tool = 'get_me' if action == 'read' else 'browser_click' if source == 'chrome_bridge' else 'issue_write'
                     name = 'mcp__' + source + '__' + tool
                     args = {'ref': 'e-e1'} if source == 'chrome_bridge' else {'owner': 'fixture', 'repo': 'fixture'}
-                    msg = _tool_msg([_call(name, args)])
-                    self.model.side_effect = [(msg, 80, 20, 0), (_text_msg('Done.'), 80, 20, 0)]
+                    msg = tool_response([_call(name, args)])
+                    self.model.side_effect = [(msg, 80, 20, 0), (_text_message('Done.'), 80, 20, 0)]
                     cards = sum(e['kind'] == 'approval' for e in hub.events)
                     with patch('veil.server.web_agent.APPROVAL_WAIT_SECONDS', 0 if action == 'timeout' else 3):
                         thread = threading.Thread(target=runner.run)

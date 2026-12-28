@@ -16,7 +16,7 @@ import time
 from veil.core.agent_types import RequestNotSent, identity_text
 from veil.integrations.mcp_local import (
     BUILTIN_ADAPTERS, CHROME_BRIDGE_PORT, CHROME_BRIDGE_SERVICE, GITHUB_SERVICE,
-    MCPConfigError, TOOL_PREFIX, editable_config, local_failure, local_script, local_source,
+    MCPConfigError, TOOL_PREFIX, default_services, editable_config, local_failure, local_script, local_source,
     registry_config, split_tool_name, validate_config,
 )
 from veil.integrations import mcp_policy
@@ -58,6 +58,18 @@ class _Link:
 
 
 class MCPServices:
+    @classmethod
+    def for_character(cls, cfg, role_dir, files):
+        from veil.life.nowhere_integration import service_config, service_environment
+        services, env = default_services(cfg)
+        services.append(service_config())
+        env['nowhere'] = service_environment(role_dir / 'nowhere')
+        manager = cls(role_dir / 'mcp-services.json', services, env, cfg,
+                      host_execution_allowed=lambda: getattr(files, 'host_execution_enabled', False) is True)
+        if (cfg.tools or {}).get('enabled', True):
+            manager.start_healing()
+        return manager
+
     def __init__(self, path, initial_services=None, managed_env=None, cfg=None,
                  *, host_execution_allowed=None):
         self.cfg, self.path = cfg, Path(path)

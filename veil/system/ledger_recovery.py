@@ -9,6 +9,7 @@ import json
 import os
 import re
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -19,6 +20,7 @@ from veil.core.agent_types import UserError, now
 from veil.core.runtime_env import lock_file
 from veil.paths import atomic_write_bytes
 
+RECOVERY_MARKER_NAME = '.veil-restore-incomplete.json'
 UNVERIFIED_MARKER = 'costs-unverified.json'
 UNVERIFIED_EVIDENCE = 'costs-unverified.jsonl'
 COST_EVENT_TYPES = ('reserve', 'dispatch', 'settle')
@@ -53,11 +55,42 @@ def _ps_literal(value):
     return "'" + str(value).replace("'", "''") + "'"
 
 
+def read_recovery_marker(path):
+    try:
+        value = json.loads(path.read_text(encoding='utf-8'))
+        return value if isinstance(value, dict) else {'status': 'restore-incomplete'}
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return {'status': 'restore-incomplete'}
+
+
+def reverse_lines(handle, *, tail_bytes=None, deadline=None):
+    """Read complete lines backwards without decoding a partial line at the byte limit."""
+    pos = handle.seek(0, os.SEEK_END)
+    floor = max(0, pos - tail_bytes) if tail_bytes is not None else 0
+    remainder = []
+    while pos > floor:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError
+        size = min(pos - floor, 64 * 1024)
+        pos -= size
+        handle.seek(pos)
+        head, *lines = handle.read(size).split(b'\n')
+        if lines:
+            yield lines.pop() + b''.join(reversed(remainder))
+            yield from reversed(lines)
+            remainder.clear()
+        remainder.append(head)
+    if not floor:
+        yield b''.join(reversed(remainder))
+
+
 class Store:
     def __init__(self, root):
         self.mutex = threading.RLock()
         self.root = Path(root)
-        marker = self.root.parent / '.veil-restore-incomplete.json'
+        marker = self.root.parent / RECOVERY_MARKER_NAME
         if marker.exists():
             raise UserError(self._incomplete_restore_message(marker))
         self.root.mkdir(parents=True, exist_ok=True)
@@ -72,12 +105,7 @@ class Store:
 
     @staticmethod
     def _incomplete_restore_message(marker):
-        """Say exactly what state the folder is in and what to run next."""
-        try:
-            info = json.loads(marker.read_text(encoding='utf-8'))
-            info = info if isinstance(info, dict) else {}
-        except (OSError, ValueError, UnicodeError):
-            info = {}
+        info = read_recovery_marker(marker) or {}
         original = info.get('original_safety_copy') or info.get('safety_copy')
         backup = info.get('backup')
         lines = ['检测到未完成的备份恢复，已停止使用此数据目录（里面可能是半恢复的数据）。']
@@ -171,23 +199,16 @@ class Store:
         path = self.root / name
         if not path.exists():
             return []
-        records, carry = [], b''
+        records = []
         try:
             with path.open('rb') as handle:
-                remaining = handle.seek(0, os.SEEK_END)
-                while remaining:
-                    start = max(0, remaining - 64 * 1024)
-                    handle.seek(start)
-                    pieces = (handle.read(remaining - start) + carry).split(b'\n')
-                    carry = pieces[0]
-                    records = [line for line in pieces[1:] if line.strip()] + records
-                    remaining = start
-                    if len(records) >= limit:
+                for line in reverse_lines(handle):
+                    if line.strip():
+                        records.append(json.loads(line.decode('utf-8')))
+                    if len(records) == limit:
                         break
-            if remaining == 0 and carry.strip():
-                records.insert(0, carry)
-            records = records[-limit:]
-            return [json.loads(line.decode('utf-8')) for line in records]
+            records.reverse()
+            return records
         except (ValueError, UnicodeError) as exc:
             raise UserError(self._damaged_message(path)) from exc
 
@@ -246,31 +267,14 @@ class Store:
             lines[pos] = encode(updated) if updated is not None else b''
         if append is not None:
             lines.append(encode({'time': now(), **append}))
-        replacement = path.with_suffix('.tmp')
-        try:
-            with replacement.open('wb', buffering=0) as handle:
-                data = b''.join(lines)
-                if handle.write(data) != len(data):
-                    raise OSError('short chat rewrite')
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(replacement, path)
-        finally:
-            replacement.unlink(missing_ok=True)
+        atomic_write_bytes(path, b''.join(lines), mode=None, sync_parent=False)
         return previous
 
     @synchronized
     def replace(self, name, event):
         """Atomically keep only this one record (for state snapshots, not ledgers)."""
-        path = self.root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
         data = (json.dumps({'time': now(), **event}, ensure_ascii=False) + '\n').encode('utf-8')
-        temporary = path.with_suffix(path.suffix + '.tmp')
-        with temporary.open('wb', buffering=0) as handle:
-            if handle.write(data) != len(data):
-                raise UserError('记录未完整保存，已停止。')
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        atomic_write_bytes(self.root / name, data, mode=None, sync_parent=False)
 
     @contextmanager
     def lock(self):
@@ -383,29 +387,32 @@ class Line:
     def preview(self):
         return self.raw[:100].decode('utf-8', errors='backslashreplace').rstrip('\r\n')
 
+    @property
+    def cost_problem(self):
+        # A complete row without a trailing newline still counts towards spending.
+        return self.problem if self.row is None else check_cost_row(self.row)
+
 
 def read_lines(raw):
     """Split bytes into Lines. Blank lines are skipped (the app ignores them too)."""
-    lines, offset, number = [], 0, 0
+    lines, offset = [], 0
     chunks = raw.splitlines(keepends=True)
-    for index, chunk in enumerate(chunks):
-        number += 1
+    for number, chunk in enumerate(chunks, start=1):
         start, offset = offset, offset + len(chunk)
         if not chunk.strip():
             continue
-        is_last = index == len(chunks) - 1
-        unterminated = not chunk.endswith((b'\n', b'\r'))
+        unterminated = number == len(chunks) and not chunk.endswith((b'\n', b'\r'))
         row, problem = None, None
         try:
             row = json.loads(chunk.decode('utf-8'))
         except UnicodeDecodeError:
             problem = 'bad-utf8'
         except ValueError:
-            problem = 'torn-tail' if is_last and unterminated else 'invalid-json'
+            problem = 'torn-tail' if unterminated else 'invalid-json'
         else:
             if not isinstance(row, dict):
                 row, problem = None, 'not-an-object'
-            elif is_last and unterminated:
+            elif unterminated:
                 problem = 'no-newline'
         lines.append(Line(number, start, chunk, row, problem))
     return lines
@@ -450,27 +457,18 @@ def find_problems(lines, *, cost_ledger=False):
     """Every line that needs attention, as (Line, problem). 'no-newline' is a fix, not a loss."""
     found = []
     for line in lines:
-        problem = line.problem if line.problem != 'no-newline' else None
-        if problem is None and cost_ledger and line.row is not None:
-            problem = check_cost_row(line.row)
-        if problem is None:
-            problem = line.problem  # a clean row that only lacks its newline
+        problem = (line.cost_problem or line.problem) if cost_ledger else line.problem
         if problem:
             found.append((line, problem))
     return found
 
 
-def _stamp():
+def utc_stamp():
     return datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
 
 
 def terminated_line(raw):
     return raw if raw.endswith((b'\n', b'\r')) or not raw else raw + b'\n'
-
-
-def _same(left, right):
-    """A ledger row is append-only, so the same step must be identical in every field."""
-    return left == right
 
 
 def _evidence_row(kind, line=None, **fields):
@@ -503,10 +501,10 @@ def merge_cost_ledgers(backup_raw, current_raw):
     backup_lines = read_lines(backup_raw)
     known, evidence = {}, []
     for line in backup_lines:
-        if line.row is None or check_cost_row(line.row) is not None:
+        if line.cost_problem:
             continue
         key = (line.row['id'], line.row['type'])
-        if key in known and not _same(known[key], line.row):
+        if key in known and known[key] != line.row:
             evidence.append(_evidence_row('backup-duplicate-conflict', line, id=key[0], type=key[1],
                                           detail='the backup ledger repeats this step with different content'))
         known[key] = line.row
@@ -514,22 +512,19 @@ def merge_cost_ledgers(backup_raw, current_raw):
     merged = [terminated_line(backup_raw)]
     new_ids, completed, seen = set(), 0, {}
     for line in read_lines(current_raw):
-        problem = line.problem if line.problem != 'no-newline' else None
-        if problem is None and line.row is not None:
-            problem = check_cost_row(line.row)
-        if problem:
+        if problem := line.cost_problem:
             evidence.append(_evidence_row('unreadable-current-line', line, problem=problem))
             continue
         row = line.row
         key = (row['id'], row['type'])
         if key in seen:
-            if not _same(seen[key], row):
+            if seen[key] != row:
                 evidence.append(_evidence_row('conflict', line, id=row['id'], type=row['type'],
                                               detail='current ledger repeats this step with different content'))
             continue
         seen[key] = row
         if key in known:
-            if not _same(known[key], row):
+            if known[key] != row:
                 evidence.append(_evidence_row('conflict', line, id=row['id'], type=row['type'],
                                               kept=known[key], detail='backup and current ledger disagree'))
             continue
@@ -544,10 +539,7 @@ def merge_cost_ledgers(backup_raw, current_raw):
 def validate_cost_ledger(raw):
     """Raise ValueError unless the ledger is fully readable the way Budget reads it."""
     for line in read_lines(raw):
-        problem = line.problem if line.problem != 'no-newline' else None
-        if problem is None and line.row is not None:
-            problem = check_cost_row(line.row)
-        if problem:
+        if problem := line.cost_problem:
             raise ValueError(f'line {line.number}: {problem}')
 
 
@@ -685,6 +677,6 @@ def carry_unverified(source_data, target_data):
 def archive_marker(data_dir):
     """Called once a person confirmed the costs. Keeps the marker file as a record."""
     source = marker_path(data_dir)
-    target = os.path.join(str(data_dir), f'costs-unverified.verified-{_stamp()}.json')
+    target = os.path.join(str(data_dir), f'costs-unverified.verified-{utc_stamp()}.json')
     os.replace(source, target)
     return target

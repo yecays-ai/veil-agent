@@ -5,6 +5,7 @@ import json
 import os
 import socket
 import threading
+from urllib.parse import parse_qs
 
 import h11
 import uvicorn
@@ -45,13 +46,7 @@ def http_response(code, body, ctype='application/json; charset=utf-8', extra_hea
 
 
 def query_dict(request: Request, *, keep_blank_values=False):
-    if not request.scope['query_string']:
-        return {}
-    out = {}
-    for key, value in request.query_params.multi_items():
-        if keep_blank_values or value:
-            out.setdefault(key, []).append(value)
-    return out
+    return parse_qs(request.scope['query_string'].decode('latin-1'), keep_blank_values=keep_blank_values)
 
 
 class _TimedH11Protocol(H11Protocol):

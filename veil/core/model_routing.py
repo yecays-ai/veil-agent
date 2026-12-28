@@ -14,7 +14,9 @@ from veil.core.agent_types import BudgetExceeded, ModelStopped, RequestFailed, R
 from veil.core.budget import token_calibration_key
 from veil.core.facts import is_deepseek_official, requires_user_wake_after_system
 from veil.core.model_client import SubscriptionLimit, complete_reserved_request, invalid_payload
-from veil.core.model_request import fit_attempt_output, is_image_input_rejection, messages_have_images, planning_output, prepare_request
+from veil.core.model_request import (
+    fit_attempt_output, is_image_input_rejection, messages_have_images, planning_output, prepare_request, remaining_wake_budget,
+)
 from veil.core.model_settings import BUILTIN_PREFIX, PLAN_LOGIN, PLAN_PROTOCOL, TOKEN_PRICES, SettingsError, billing_route_key
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
@@ -456,7 +458,13 @@ class ModelRouter:
                     continue
             raise
 
-    def wake_tool_route_fits(self, chat, messages, tools, room):
+    def wake_tool_route_fits(self, chat, active_cfg, messages, tools):
+        room = remaining_wake_budget(chat)
+        if room is None:
+            return True
+        minimum = chat.budget.estimate_reserve_amount(replace(active_cfg, max_output_tokens=1), messages=messages, tools=tools)
+        if minimum <= 0 or room >= minimum:
+            return True
         for c in self._candidates_for_role(chat.cfg, 'autonomy'):
             _, prep = self._prepare_candidate(chat.cfg, chat.budget, chat.model, c, 'autonomy', messages, tools, autonomy=chat.turn.autonomy)
             if not prep:
@@ -467,6 +475,15 @@ class ModelRouter:
             if output:
                 return True
         return False
+
+    def _check_dispatch(self, chat, autonomy, *, retry):
+        paused_id = getattr(self.turn, 'paused_task_id', None)
+        if ((not autonomy or paused_id) and chat.user_stop.is_set()) or (paused_id and chat.paused_tasks.is_paused_task_cancelled(paused_id)):
+            raise ModelStopped(f'已停止：{chat.cfg.name} 这一轮还没有发出消息。')
+        if chat.wait_for_composer and not chat.wait_for_composer():
+            raise ModelStopped('已停止，未发送下一次模型请求。')
+        if retry and autonomy and chat.bg and chat.bg.should_yield and chat.bg.should_yield():
+            raise ModelStopped('Autonomous activity yielded before retry.')
 
     def dispatch_step(self, chat, *, role, messages, tools, request_id, autonomy, tool_turn, precomputed_tokens=None,
                       reservation=None, previous_usage=(None, None), short_receipt=False, prepare_step=None,
@@ -479,7 +496,7 @@ class ModelRouter:
             ordered = self._ordered_candidates(chat.cfg, role)
             if short_receipt:
                 ordered = [c for c in ordered if c['id'] == getattr(self.turn, 'candidate_id', None)]
-            has_real, paused_id = self._should_check_key(chat.cfg, chat.model), getattr(self.turn, 'paused_task_id', None)
+            has_real = self._should_check_key(chat.cfg, chat.model)
             run_id = str((chat.bg.run_id if chat.bg else '') or '') if autonomy else ''
             source = 'glance' if run_id.startswith('glance:') else 'autonomy' if run_id else 'chat'
             for cand in ordered:
@@ -506,12 +523,7 @@ class ModelRouter:
                 route = (route_key, p.get('_request_options'), p.get('thinking'))
                 if route in attempted:
                     continue
-                if ((not autonomy or paused_id) and chat.user_stop.is_set()) or (paused_id and chat.paused_tasks.is_paused_task_cancelled(paused_id)):
-                    raise ModelStopped(f'已停止：{chat.cfg.name} 这一轮还没有发出消息。')
-                if chat.wait_for_composer and not chat.wait_for_composer():
-                    raise ModelStopped('已停止，未发送下一次模型请求。')
-                if attempted and autonomy and chat.bg and chat.bg.should_yield and chat.bg.should_yield():
-                    raise ModelStopped('Autonomous activity yielded before retry.')
+                self._check_dispatch(chat, autonomy, retry=bool(attempted))
                 try:
                     reserved = chat.budget.matching_hold(hold, cand_cfg)
                     if hold and reserved is None:
@@ -573,36 +585,42 @@ class ModelRouter:
         finally:
             if hold:
                 chat.budget.release_not_sent(hold)
-        failed_reasons, reasons = [{'id': c, 'reason': r} for c, r in failed], {r for _, r in failed}
-        if budget_err and reasons == {'budget_insufficient'}:
+        if budget_err and all(reason == 'budget_insufficient' for _, reason in failed):
             raise budget_err
-        if not_sent_err and reasons == {'not_sent'}:
+        if not_sent_err and all(reason == 'not_sent' for _, reason in failed):
             raise not_sent_err
-        if prov_fail and prov_fail[0] == 'image_unsupported':
-            if role == 'glance':
-                chat.turn.transient_image_rejected = True
-            err = RequestFailed('当前模型接口不接收这张图。已保留图片，没有改成纯文字重试。')
+        raise _dispatch_failure(chat, role, failed, prov_fail, attempts=len(attempted),
+                                resumable=autonomy and not short_receipt)
+
+
+def _dispatch_failure(chat, role, failed, prov_fail, *, attempts, resumable):
+    failed_reasons = [{'id': cid, 'reason': reason} for cid, reason in failed]
+    if prov_fail and prov_fail[0] == 'image_unsupported':
+        if role == 'glance':
+            chat.turn.transient_image_rejected = True
+        err = RequestFailed('当前模型接口不接收这张图。已保留图片，没有改成纯文字重试。')
+        err.chat_message = str(err)
+    elif prov_fail:
+        err = prov_fail[1]
+    else:
+        reasons = {reason for _, reason in failed}
+        rtxt = ', '.join(f'{c}:{r}' for c, r in failed) or 'no_candidates'
+        if 'plan_login' in reasons and reasons <= {'plan_login', 'missing_key'}:
+            raise RequestNotSent(PLAN_LOGIN)
+        if reasons == {'missing_key'}:
+            raise RequestNotSent('本机 .env 缺少所选接口的 API Key，请按 README 填写。')
+        if reasons == {'context_too_long'}:
+            raise TooLong(f'所有授权候选模型均无法容纳当前必要上下文，未发送。（{rtxt}）')
+        if reasons == {'video_unsupported'}:
+            err = RequestFailed('当前模型协议不支持原生视频输入；请在模型设置切换到支持 Gemini 原生协议的模型。')
             err.chat_message = str(err)
-        elif prov_fail:
-            err = prov_fail[1]
         else:
-            rtxt = ', '.join(f'{c}:{r}' for c, r in failed) or 'no_candidates'
-            if 'plan_login' in reasons and reasons <= {'plan_login', 'missing_key'}:
-                raise RequestNotSent(PLAN_LOGIN)
-            if reasons == {'missing_key'}:
-                raise RequestNotSent('本机 .env 缺少所选接口的 API Key，请按 README 填写。')
-            if reasons == {'context_too_long'}:
-                raise TooLong(f'所有授权候选模型均无法容纳当前必要上下文，未发送。（{rtxt}）')
-            if reasons == {'video_unsupported'}:
-                err = RequestFailed('当前模型协议不支持原生视频输入；请在模型设置切换到支持 Gemini 原生协议的模型。')
-                err.chat_message = str(err)
-            else:
-                err = RequestFailed(f'当前没有可用的授权候选模型，已停止本次派发。（{rtxt}）')
-                err.chat_message = ('当前没有可用的模型。请在模型设置检查授权和接口。' if failed_reasons and not _can_auto_resume(failed_reasons)
-                                    else '当前模型暂时不可用，可以稍后再点「请求回复」。')
-        err.failed_candidates = failed_reasons
-        if len(attempted) == MAX_TOTAL_ATTEMPTS:
-            err.chat_message = '已试过三条模型线路，本轮已停止。' + str(err)
-        err.all_candidates_unavailable = (autonomy and not short_receipt and len(attempted) < MAX_TOTAL_ATTEMPTS
-                                          and not (failed and all(r in TERMINAL_FAILURE_KINDS for _, r in failed)))
-        raise err
+            err = RequestFailed(f'当前没有可用的授权候选模型，已停止本次派发。（{rtxt}）')
+            err.chat_message = ('当前没有可用的模型。请在模型设置检查授权和接口。' if failed_reasons and not _can_auto_resume(failed_reasons)
+                                else '当前模型暂时不可用，可以稍后再点「请求回复」。')
+    err.failed_candidates = failed_reasons
+    if attempts == MAX_TOTAL_ATTEMPTS:
+        err.chat_message = '已试过三条模型线路，本轮已停止。' + str(err)
+    err.all_candidates_unavailable = (resumable and attempts < MAX_TOTAL_ATTEMPTS
+                                      and not (failed and all(r in TERMINAL_FAILURE_KINDS for _, r in failed)))
+    return err

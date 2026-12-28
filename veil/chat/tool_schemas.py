@@ -341,11 +341,6 @@ def _tick_expanded_groups(chat, autonomy):
     chat.expanded_groups = {g: n - 1 for g, n in source.items() if n > 1}
 
 
-def _resolve_tool_name(chat, name, schemas=None):
-    schemas = tool_schemas(chat) if schemas is None else schemas
-    return name if any(s.get('function', {}).get('name') == name for s in schemas) else None
-
-
 def current_request_tool_schemas(chat):
     return tool_schemas(chat) if chat.tool_mode and (chat.cfg.tools or {}).get('max_steps', 1) != 1 else []
 
@@ -426,11 +421,11 @@ def _tool_step_limits(chat, autonomy):
         owner.bind(chat)
     bg = chat.bg
     is_glance = bool(bg and bg.is_glance)
-    run_cap = bg.run_budget if (autonomy and not is_glance and bg and bg.run_id) else None
     if autonomy and not is_glance:
-        run_cap = owner.wake_budget(chat.cfg, chat.budget)['next_run_budget_cny'] if run_cap is None else run_cap
+        if bg and (not bg.run_id or bg.run_budget is None):
+            bg.run_budget = owner.wake_budget(chat.cfg, chat.budget)['next_run_budget_cny']
         steps = owner.autonomy_settings(chat.cfg).get('max_tool_steps', steps)
-    if bg is not None:
-        bg.run_budget = run_cap
+    elif bg:
+        bg.run_budget = None
     steps = steps or float('inf')
-    return run_cap, (min(steps, bg.glance_steps) if is_glance else steps), (steps + 1 if autonomy else steps)
+    return (min(steps, bg.glance_steps) if is_glance else steps), (steps + 1 if autonomy else steps)

@@ -6,13 +6,13 @@ import re
 
 from veil.brain.content_safety import resource_location, safe_tool_activity_detail
 from veil.core.agent_types import UserError, _ToolExecution, timeline_time
-from veil.autonomy.long_tasks import LongTaskStore
-from veil.chat.stickers import sticker_write_requested
 from veil.core.facts import UNCONFIRMED_STATES, autonomy_tool_refs, queued_delivery, stable_hash, tool_arguments_hash
 from veil.paths import path_key
 from veil.tools.host_files import host_file_operation, normalized_edits, resolve_host_path, workspace_relative_path
-from veil.tools.recorded_tools import recorded_tool_name, recorded_target
-from veil.tools.tool_access import POLLING_TOOLS, SIDE_EFFECT_TOOLS, WINDOWS_WRITES, replay_has_side_effect
+from veil.tools.recorded_tools import normalized_target, recorded_tool_name, recorded_target
+from veil.tools.tool_access import (
+    POLLING_TOOLS, SIDE_EFFECT_TOOLS, WINDOWS_WRITES, replay_has_side_effect, sticker_write_requested,
+)
 from veil.tools.windows_file_scope import windows_path
 
 DEFAULT_RESULT_BYTES = 8192
@@ -214,7 +214,7 @@ def side_effect_receipts(rows):
 
 
 def _target_hash(target):
-    return stable_hash(LongTaskStore.normalized_target(target)) if target else None
+    return stable_hash(normalized_target(target)) if target else None
 
 
 def autonomous_receipt_metadata(name, target, autonomy):
@@ -228,20 +228,16 @@ def _pending_receipts(store, character, active_run):
             yield row
 
 
-def _legacy_pending(store, character):
-    for row in LongTaskStore(store, character).legacy_unknown_actions():
-        yield {'request_id': row['request_id'], 'call_id': row['call_id'],
-               'time': row['time'], 'tool': row['tool'], 'path': row['target'], 'side_effect': True}
-
-
 def _verification_view(row):
     return {'request_id': row['request_id'], 'call_id': row['call_id'], 'time': row.get('time'),
             'tool': recorded_tool_name(row),
             'target': safe_tool_activity_detail(row.get('tool_target') or row.get('path') or '', limit=180)}
 
 
-def unresolved_autonomous_actions(store, character, active_run=None, *, recent_limit=None):
-    yield from map(_verification_view, _legacy_pending(store, character))
+def unresolved_autonomous_actions(store, character, active_run=None, *, recent_limit=None, long_tasks=None):
+    if long_tasks is not None:
+        for row in long_tasks.legacy_unknown_actions():
+            yield _verification_view({**row, 'path': row['target']})
     current = map(_verification_view, _pending_receipts(store, character, active_run))
     yield from current if recent_limit is None else deque(current, maxlen=recent_limit)
 
@@ -336,7 +332,7 @@ def receipt_hashes(name, args, *, workspace=None):
                 continue
             raw = body[key]
             if windows_path(raw):
-                body[key] = ('windows', LongTaskStore.normalized_target(raw))
+                body[key] = ('windows', normalized_target(raw))
                 continue
             try:
                 target = resolve_host_path(workspace, raw, follow_leaf=body.get('operation') != 'delete')
@@ -382,11 +378,10 @@ def _legacy_delivery_hashes(name, args):
     return map(stable_hash, variants)
 
 
-def replay_receipt(facts, names, arguments_hash, *, effect_hash=None, recovering=False, legacy_args=None):
+def replay_receipt(facts, name, arguments_hash, *, effect_hash=None, recovering=False, legacy_args=None):
     """Find durable evidence that blocks another dispatch of the same side effect."""
     for row, orphaned in facts:
-        name = recorded_tool_name(row)
-        if name not in names or not _blocks_replay(row, orphaned, recovering=recovering):
+        if recorded_tool_name(row) != name or not _blocks_replay(row, orphaned, recovering=recovering):
             continue
         if _same_action(row, arguments_hash, effect_hash):
             return row
@@ -424,26 +419,25 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
     previous_finished = timeline_time(recent.get('finished_at'))
     autonomous_receipts = None
 
-    def guard(name, arguments, canonical_name, target, *, hashes=None):
+    def guard(name, arguments, target, *, hashes=None):
         nonlocal autonomous_receipts
         if long_tasks and target:
             try:
-                legacy_name, _ = host_file_operation(canonical_name, arguments)
+                legacy_name, _ = host_file_operation(name, arguments)
             except ValueError:
-                legacy_name = canonical_name
+                legacy_name = name
             if refusal := long_tasks.legacy_replay_refusal(legacy_name, target):
                 return refusal
-        names = (canonical_name, name)
-        hashes = hashes or receipt_hashes(canonical_name, arguments)
+        hashes = hashes or receipt_hashes(name, arguments)
         target_hash = _target_hash(target)
-        overwrite = is_file_overwrite(canonical_name, arguments)
+        overwrite = is_file_overwrite(name, arguments)
         changed = overwrite and target_hash and _overwrite_superseded(target_hash, hashes, prior, current_rows)
-        current_hit = replay_receipt(before_switch, names, recovering=not changed, **hashes)
+        current_hit = replay_receipt(before_switch, name, recovering=not changed, **hashes)
         if not autonomy and not current_hit:
-            current_hit = replay_receipt(tool_fact_rows(current_rows), names, **hashes)
-        if row := current_hit or replay_receipt(prior, names, recovering=not changed, legacy_args=arguments, **hashes):
+            current_hit = replay_receipt(tool_fact_rows(current_rows), name, **hashes)
+        if row := current_hit or replay_receipt(prior, name, recovering=not changed, legacy_args=arguments, **hashes):
             if autonomy:
-                return _autonomous_replay(store, character, canonical_name, row)
+                return _autonomous_replay(store, character, name, row)
             if current_hit:
                 return ('This side effect already completed or has an unconfirmed outcome in this '
                         'turn; verify or reuse the recorded receipt instead of replaying it.')
@@ -459,7 +453,7 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
         current = list(side_effect_receipts(current_rows))
         active_requests = {row.get('request_id') for row, _ in current}
         for row, uncertain in reversed(autonomous_receipts + current):
-            if recorded_tool_name(row) not in names:
+            if recorded_tool_name(row) != name:
                 continue
             same_args = _same_action(row, **hashes)
             same_target = target_hash and row.get('target_hash') == target_hash
@@ -467,7 +461,7 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
             in_request = row.get('request_id') in active_requests
             # Confirmed notification polling is safe in a fresh wake.
             from_interruption = (not prior_request_id and interrupted and row.get('autonomy_run_id') == interrupted
-                                 and canonical_name not in POLLING_TOOLS)
+                                 and name not in POLLING_TOOLS)
             recently_verified = (row.get('verified_by') in ('user', 'readback')
                                  and timeline_time(row.get('time')) > previous_finished)
             if uncertain:
@@ -477,7 +471,7 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
             else:
                 blocked = same_args and (in_task or from_interruption or in_request or recently_verified)
             if blocked:
-                return _autonomous_replay(store, character, canonical_name, row)
+                return _autonomous_replay(store, character, name, row)
         return None
 
     return guard

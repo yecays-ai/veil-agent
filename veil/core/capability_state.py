@@ -3,6 +3,7 @@ import json
 import os
 import threading
 from datetime import datetime, timezone
+from veil.paths import atomic_write_bytes
 from veil.core.agent_types import UserError
 from functools import wraps
 from pathlib import Path
@@ -33,17 +34,11 @@ def capability_transaction(method):
 
 def save_capabilities(path, row):
     """Caller holds capability_lock across read, mutation, save and publication."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix('.json.tmp')
-    with temporary.open('w', encoding='utf-8', newline='\n') as handle:
-        handle.write(json.dumps(row, ensure_ascii=False, indent=2))
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temporary, path)
+    atomic_write_bytes(path, json.dumps(row, ensure_ascii=False, indent=2).encode('utf-8'),
+                       mode=None, sync_parent=False)
 
 
 def local_stamp(at):
-    """Ticket 129: records are stored in UTC; Peter reads them in local time so a new entry never looks old."""
     try:
         moment = datetime.fromisoformat(at)
     except (TypeError, ValueError):

@@ -30,7 +30,7 @@ GET = {
     '/api/health', '/api/events', '/api/stickers', '/api/config/overview',
     '/api/chat/search', '/api/chat/together',
     '/api/attachment-text', '/api/request-snapshot', '/api/request-snapshots',
-    '/api/life', '/api/wallet', '/api/bookkeeping', '/api/pending-approvals', '/api/peter-page', '/api/peter-page/versions',
+    '/api/life', '/api/wallet', '/api/bookkeeping', '/api/pending-approvals', '/api/peter-page',
     '/api/memory/library', '/api/memory/read', '/api/memory/events', '/api/memory/event',
     '/api/brain/overview', '/api/brain/growth', '/api/brain/day-changes', '/api/brain/growth-report',
     '/api/brain/recall-turns', '/api/brain/recall-report', '/api/brain/consolidation',

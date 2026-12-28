@@ -1,6 +1,5 @@
 'use strict';
 
-// Memory page actions the renderer may post (ticket 363 added versions, archive, lock and seen).
 const MEMORY_POSTS = [
   '/api/memory/edit', '/api/memory/delete', '/api/memory/versions', '/api/memory/restore-version',
   '/api/memory/archive', '/api/memory/unarchive', '/api/memory/lock', '/api/memory/seen',
@@ -42,7 +41,6 @@ const CHAT_GET = new Map([
     (params, keys) => noQuery(params, keys) || (keys.length === 1 && params.get('view') === 'cognition'),
     params => (params.has('view') ? BRAIN_VIEWS : ['peter', 'my-profile', ...BRAIN_VIEWS]),
   ]],
-  ['/api/peter-page/versions', [noQuery, ['peter', 'my-profile', ...BRAIN_VIEWS]]],
   ['/api/pending-approvals', [noQuery, ['activity', ...CONFIG_VIEWS]]],
   ['/api/chat/together', [noQuery, ['life', 'peter', 'my-profile']]],
   ['/api/chat/search', [

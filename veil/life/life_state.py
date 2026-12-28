@@ -1,20 +1,14 @@
-"""Ticket 352: time since Lan last wrote, and Peter's current task / life records, as program data.
-
-Pure functions over data VEIL already keeps (chat log timestamps, long task, life records, plans).
-No model call, no new storage. Ordinary chat puts the result in the per-turn tail (after history,
-so the cached prefix is untouched); the autonomous wake uses the same task/life text.
-"""
+"""Shared calendar and task facts for chat and autonomous wakes."""
 from datetime import date as calendar_date, datetime, timedelta
 
 from veil import prompts
 from veil.core.agent_types import identity_fields, identity_text, is_shared_chat_message, semantic_role
 from veil.life.life_records import current_weekly_check, effective, weekly_occurrence
 
-# Ticket 597: model history and the chat window share this timeline separator.
 TIME_SEPARATOR_MINUTES = 15
-MAX_OPEN_TODOS = 6
+MAX_OPEN_TODOS = 3
 MAX_EVENTS = 6
-EVENT_DAYS = 3          # ticket 385: today plus the next three days
+EVENT_DAYS = 3
 MAX_PLANS = 4
 MAX_FINISHED = 3
 
@@ -126,10 +120,6 @@ def _plus_days(day, count):
         return day
 
 
-def _item(title, status, date, **extra):
-    return {'title': _short(title), 'status': status, 'date': str(date or '')[:10], **extra}
-
-
 def _today_reference(today, reference=None):
     if reference is not None and _time(reference) is not None:
         return reference
@@ -194,193 +184,136 @@ def _weekly_open(rows, today, checks, reference):
                '_snoozed_until': entry.get('snoozed_until')}
 
 
-def _state_data_with_meta(task=None, task_history=(), life_rows=(), today='', moods=None, reference=None, checks=None):
-    """The current task / plans / life records as one dict, plus mood timestamps and reference."""
-    today_stamp = _today_reference(today, reference)
-    in_progress, not_in_progress, finished = [], [], []
-    if isinstance(task, dict) and isinstance(task.get('title'), str):
-        status = task.get('status')
-        entry = _item(task['title'], status, task.get('updated_at'), kind='long task')
-        if status == 'active':
-            entry['next_step'] = _short(task.get('next_step'), 160)
-            if task.get('waiting_for'):
-                entry['waiting_for'] = _short(task['waiting_for'], 120)
-            in_progress.append(entry)
-        elif status == 'completed':
-            finished.append(entry)
+def _task_lines(task, history, rows):
+    active, held, finished = [], [], []
+
+    def add(row, kind, status, date):
+        title = _short(row['title'])
+        day = str(date or '')[:10]
+        if status == 'completed':
+            finished.append((day, title))
+        elif status == 'active' and kind:
+            step = _short(row.get('next_step'), 160) if kind == 'long task' else ''
+            title += f' (next: {step})' if step else f' ({kind})'
+            if kind == 'long task' and (waiting := _short(row.get('waiting_for'), 120)):
+                title += f' (waiting for: {waiting})'
+            active.append(title)
         else:
-            not_in_progress.append(entry)
-    for old in reversed(list(task_history)):
+            details = ', '.join(str(value) for value in (status, day) if value)
+            held.append(title + (f' [{details}]' if details else ''))
+
+    if isinstance(task, dict) and isinstance(task.get('title'), str):
+        add(task, 'long task', task.get('status'), task.get('updated_at'))
+    for old in reversed(list(history)):
         if isinstance(old, dict) and isinstance(old.get('title'), str) and (
                 not isinstance(task, dict) or old.get('task_id') != task.get('task_id')):
-            status = old.get('status', 'completed')
-            group = finished if status == 'completed' else not_in_progress
-            group.append(_item(old['title'], status, old.get('updated_at'), kind='long task'))
-    # Ticket 385: the calendar is shared, so Lan's own records count too (who wrote it is only a label).
-    rows = [effective(identity_fields(r), today) for r in life_rows
-            if isinstance(r, dict) and isinstance(r.get('title'), str)
-            and r.get('kind') in ('event', 'note', 'plan')]
-    for plan in (row for row in rows if row['kind'] == 'plan'):
-        entry = _item(plan['title'], plan.get('state'), plan.get('updated_at') or plan.get('date'), kind='plan')
-        if plan.get('state') == 'active':
-            in_progress.append(entry)
-        elif plan.get('state') == 'completed':
-            finished.append(entry)
-        else:
-            not_in_progress.append(entry)
-    finished.sort(key=lambda item: item['date'], reverse=True)
-    # Ticket 385: today and the next EVENT_DAYS days, in time order; anything past MAX_EVENTS is counted, not dropped
-    # silently, so he knows to look the rest up.
-    last_day = _plus_days(today, EVENT_DAYS)
-    upcoming = sorted((r for r in rows if r['kind'] == 'event' and r.get('state', 'active') == 'active' and today <= str(r.get('date') or '') <= last_day),
+            add(old, None, old.get('status', 'completed'), old.get('updated_at'))
+    for row in rows:
+        if row['kind'] == 'plan':
+            add(row, 'plan', row.get('state'), row.get('updated_at') or row.get('date'))
+    lines = ['now: ' + ('; '.join(active[:1 + MAX_PLANS]) if active else 'nothing active')]
+    if held:
+        lines.append('hold: ' + '; '.join(held[:MAX_PLANS]))
+    finished.sort(key=lambda item: item[0], reverse=True)
+    return lines, [title for _, title in finished[:MAX_FINISHED]], bool(active)
+
+
+def _calendar_lines(rows, today, reference, cfg):
+    last = _plus_days(today, EVENT_DAYS)
+    upcoming = sorted((r for r in rows if r['kind'] == 'event' and r.get('state', 'active') == 'active'
+                       and today <= str(r.get('date') or '') <= last),
                       key=lambda r: (r.get('date', ''), r.get('time') or '99:99'))
-    events = []
-    for r in upcoming[:MAX_EVENTS]:
-        actor = r.get('updated_by') or r.get('created_by')
-        recent_lan_update = (actor == 'user' and _is_recent_day(r.get('updated_at'), today, today_stamp))
-        events.append(_item(
-            r['title'], r.get('state'), r.get('date'),
-            **({'time': r['time']} if r.get('time') else {}),
-            **({'written_by': r['created_by']} if r.get('created_by') in ('user', 'character') else {}),
-            **({'updated_at': r['updated_at'], 'updated_by': 'user'} if recent_lan_update else {})))
-    hidden_events = max(0, len(upcoming) - MAX_EVENTS)
-    mood_slots = {semantic_role(person):slot for person,slot in ((moods or {}).get(today) or {}).items()}
-    today_moods = {person: slot.get('emoji') for person, slot in mood_slots.items()
-                   if isinstance(slot, dict) and slot.get('emoji')}
-    today_mood_times = {person: slot.get('at') for person, slot in mood_slots.items()
-                        if isinstance(slot, dict) and slot.get('emoji') and _time(slot.get('at')) is not None}
-    todos = [r for r in rows if r['kind'] == 'note' and r.get('state') == 'active' and r.get('repeat') != 'weekly']
-    todos.extend(_weekly_open(rows, today, checks, today_stamp))
+    shown = []
+    for row in upcoming[:MAX_EVENTS]:
+        when = row['date'][5:10] + (' ' + row['time'] if row.get('time') else '')
+        text = (when + ' ' + _short(row['title'])).strip()
+        author = row.get('created_by')
+        if author in ('user', 'character'):
+            text += ' [' + identity_text('{' + author + '_name}', cfg) + ']'
+        if (row.get('updated_by') or author) == 'user' and _is_recent_day(row.get('updated_at'), today, reference):
+            text += f" (updated {local_time_label(row['updated_at'], reference=reference)})"
+        shown.append(text)
+    if shown:
+        yield 'next: ' + '; '.join(shown)
+    if len(upcoming) > MAX_EVENTS:
+        yield prompts.fill(prompts.text('life.state.more_events'), {'count': len(upcoming) - MAX_EVENTS})
+
+
+def _todo_text(row, today):
+    day = str(row.get('date') or '')[:10]
+    if row.get('repeat') == 'daily':
+        tag = ' [daily]'
+    elif row.get('_carryover'):
+        tag = f' [unconfirmed from yesterday {day}]'
+    elif day == today:
+        tag = ' [today]'
+    elif day:
+        tag = f' [overdue {day}]' if day < today else f' [upcoming {day}]'
+    else:
+        tag = ''
+    if row.get('_followup') == 'snoozed':
+        tag += f" [snoozed until {row.get('_snoozed_until') or 'later'}]"
+    elif row.get('_followup') == 'reminded':
+        tag += ' [reminded once]'
+    return _short(row['title']) + tag
+
+
+def _checked_today(rows, today, checks, reference):
+    yesterday = (checks or {}).get('days', {}).get(_plus_days(today, -1), {})
+    completed = [(r.get('completed_at'), r['title']) for r in rows
+                 if r['kind'] == 'note' and r.get('state') == 'completed' and r.get('updated_by') == 'user']
+    for row in rows:
+        if row['kind'] != 'note' or row.get('repeat') != 'weekly':
+            continue
+        entry = yesterday.get(row.get('id'), {})
+        if entry.get('state') == 'completed' and semantic_role(entry.get('by')) == 'user':
+            completed.append((entry.get('at'), row['title']))
+    completed = [(at, title) for at, title in completed if _is_same_local_day(at, today, reference)]
+    completed.sort(key=lambda pair: str(pair[0] or ''), reverse=True)
+    for at, title in completed[:MAX_FINISHED]:
+        when = f' ({local_time_label(at, reference=reference)})' if _time(at) else ''
+        yield _short(title) + when
+
+
+def state_brief(task=None, task_history=(), life_rows=(), today='', moods=None, reference=None, cfg=None, checks=None):
+    reference = _today_reference(today, reference)
+    rows = [effective(identity_fields(r), today) for r in life_rows
+            if isinstance(r, dict) and isinstance(r.get('title'), str) and r.get('kind') in ('event', 'note', 'plan')]
+    lines, finished, active = _task_lines(task, task_history, rows)
+    lines.extend(_calendar_lines(rows, today, reference, cfg))
+
     def todo_order(row):
         if row.get('repeat') == 'daily':
             return (2, '')
         day = str(row.get('date') or '')
         return (0 if day == today else 1 if day and day < today else 3, day)
 
-    todos.sort(key=todo_order)
-    open_todos = [_item(r['title'], 'unchecked', r.get('date'),
-                        **({'repeat': 'daily'} if r.get('repeat') == 'daily' else {}),
-                        **({'carryover': True} if r.get('_carryover') else {}),
-                        **({'followup': r['_followup']} if r.get('_followup') else {}),
-                        **({'snoozed_until': r['_snoozed_until']} if r.get('_snoozed_until') else {}))
-                  for r in todos[:MAX_OPEN_TODOS]]
-    completed_today_by_lan = [
-        _item(r['title'], 'completed', r.get('completed_at') or r.get('date'), completed_at=r.get('completed_at'))
-        for r in rows if r.get('kind') == 'note' and r.get('state') == 'completed'
-        and r.get('updated_by') == 'user' and _is_same_local_day(r.get('completed_at'), today, today_stamp)]
-    yesterday = _plus_days(today, -1)
-    yesterday_checks = (checks or {}).get('days', {}).get(yesterday, {})
-    for r in rows:
-        entry = yesterday_checks.get(r.get('id'), {})
-        if (r.get('kind') == 'note' and r.get('repeat') == 'weekly'
-                and entry.get('state') == 'completed' and semantic_role(entry.get('by')) == 'user'
-                and _is_same_local_day(entry.get('at'), today, today_stamp)):
-            completed_today_by_lan.append(_item(r['title'], 'completed', yesterday, completed_at=entry['at']))
-    completed_today_by_lan.sort(key=lambda item: str(item.get('completed_at') or ''), reverse=True)
-    completed_today_by_lan = completed_today_by_lan[:MAX_FINISHED]
-    in_progress = in_progress[:1 + MAX_PLANS]
-    if not (in_progress or not_in_progress or finished or events or todos or today_moods or completed_today_by_lan):
-        return None, 0, {}, today_stamp
-    data = {'in_progress': in_progress,
-            'not_in_progress_paused_or_blocked': not_in_progress[:MAX_PLANS],
-            'recently_finished_history': finished[:MAX_FINISHED],
-            'calendar_events_today_and_next_3_days': events,
-            **({'calendar_events_not_shown': hidden_events} if hidden_events else {}),
-            'todays_moods': today_moods,
-            'unchecked_todo_count': len(todos),
-            'unchecked_todos': open_todos,
-            'completed_today_by_lan': completed_today_by_lan}
-    data = {key: value for key, value in data.items() if value or key == 'unchecked_todo_count'}
-    return data, hidden_events, today_mood_times, today_stamp
-
-
-def state_brief(task=None, task_history=(), life_rows=(), today='', moods=None, reference=None, cfg=None, checks=None):
-    """The same stored state as a few compact lines for the request tail (no JSON field names)."""
-    data, hidden_events, mood_times, today_stamp = _state_data_with_meta(
-        task, task_history, life_rows, today, moods, reference=reference, checks=checks)
-    if data is None:
-        return ''
-    lines = []
-    now = data.get('in_progress') or []
-    if now:
-        parts = []
-        for item in now:
-            part = item.get('title') or ''
-            if item.get('next_step'):
-                part += f" (next: {item['next_step']})"
-            elif item.get('kind'):
-                part += f" ({item['kind']})"
-            if item.get('waiting_for'):
-                part += f" (waiting for: {item['waiting_for']})"
-            parts.append(part)
-        lines.append('now: ' + '; '.join(parts))
-    else:
-        lines.append('now: nothing active')
-    hold = data.get('not_in_progress_paused_or_blocked') or []
-    if hold:
-        held = []
-        for item in hold:
-            details = ', '.join(str(value) for value in (item.get('status'), item.get('date')) if value)
-            held.append((item.get('title') or '') + (f' [{details}]' if details else ''))
-        lines.append('hold: ' + '; '.join(held))
-    events = data.get('calendar_events_today_and_next_3_days') or []
-    if events:
-        shown = []
-        for item in events:
-            when = str(item.get('date') or '')[5:]
-            if item.get('time'):
-                when += ' ' + str(item['time'])
-            source = ' [' + identity_text('{' + item['written_by'] + '_name}', cfg) + ']' if item.get('written_by') else ''
-            updated = ''
-            if item.get('updated_by') == 'user' and item.get('updated_at'):
-                updated = f" (updated {local_time_label(item['updated_at'], reference=today_stamp)})"
-            shown.append((when + ' ' + (item.get('title') or '')).strip() + source + updated)
-        lines.append('next: ' + '; '.join(shown))
-    if hidden_events:
-        lines.append(prompts.fill(prompts.text('life.state.more_events'), {'count': hidden_events}))
-    todos = data.get('unchecked_todos') or []
+    todos = [r for r in rows if r['kind'] == 'note' and r.get('state') == 'active' and r.get('repeat') != 'weekly']
+    todos.extend(_weekly_open(rows, today, checks, reference))
     if todos:
-        def _todo_tag(item):
-            base = (' [daily]' if item.get('repeat') == 'daily'
-                    else f" [unconfirmed from yesterday {item['date']}]" if item.get('carryover')
-                    else ' [today]' if item.get('date') == today
-                    else f" [overdue {item['date']}]" if item.get('date') and item['date'] < today
-                    else f" [upcoming {item['date']}]" if item.get('date') else '')
-            if item.get('followup') == 'snoozed':
-                until = item.get('snoozed_until') or 'later'
-                return base + f' [snoozed until {until}]'
-            if item.get('followup') == 'reminded':
-                return base + ' [reminded once]'
-            return base
-        titles = ', '.join(item['title'] + _todo_tag(item) for item in todos[:3])
-        extra = ', …' if len(todos) > 3 else ''
-        lines.append(f"open to-dos ({data.get('unchecked_todo_count', len(todos))}): {titles}{extra}")
-    done = data.get('recently_finished_history') or []
-    if done:
-        titles = '; '.join(item.get('title') or '' for item in done[:3])
-        lines.append(f'done recently ({len(done)}): {titles}')
-    checked_today = data.get('completed_today_by_lan') or []
-    if checked_today:
-        checked_items = []
-        for item in checked_today:
-            when = (f" ({local_time_label(item['completed_at'], reference=today_stamp)})"
-                    if _time(item.get('completed_at')) is not None else '')
-            checked_items.append((item.get('title') or '') + when)
-        lines.append(identity_text('checked today by {user_name}: ', cfg) + '; '.join(checked_items))
-    moods = data.get('todays_moods') or {}
-    if moods:
-        mood_parts = []
-        for person, emoji in moods.items():
-            at = mood_times.get(person)
-            person = identity_text('{' + person + '_name}', cfg) if person in ('user', 'character') else person
-            if at:
-                mood_parts.append(f'{person}: {emoji} (updated {local_time_label(at, reference=today_stamp)})')
-            else:
-                mood_parts.append(f'{person} {emoji}')
+        todos.sort(key=todo_order)
+        titles = ', '.join(_todo_text(row, today) for row in todos[:MAX_OPEN_TODOS])
+        extra = ', …' if len(todos) > MAX_OPEN_TODOS else ''
+        lines.append(f'open to-dos ({len(todos)}): {titles}{extra}')
+    if finished:
+        lines.append(f"done recently ({len(finished)}): " + '; '.join(finished))
+    checked = list(_checked_today(rows, today, checks, reference))
+    if checked:
+        lines.append(identity_text('checked today by {user_name}: ', cfg) + '; '.join(checked))
+
+    mood_parts = []
+    slots = {semantic_role(person): slot for person, slot in ((moods or {}).get(today) or {}).items()}
+    for person, slot in slots.items():
+        if isinstance(slot, dict) and (emoji := slot.get('emoji')):
+            label = identity_text('{' + person + '_name}', cfg) if person in ('user', 'character') else person
+            at = slot.get('at')
+            mood_parts.append(f'{label}: {emoji} (updated {local_time_label(at, reference=reference)})' if _time(at) else f'{label} {emoji}')
+    if mood_parts:
         lines.append('today: ' + ', '.join(mood_parts))
+    if not active and len(lines) == 1:
+        return ''
     text = prompts.fill(prompts.text('life.state.brief'), {'lines': '\n'.join(lines)})
-    text += '\n' + prompts.text('life.state.brief.rules')
-    return text
+    return text + '\n' + prompts.text('life.state.brief.rules')
 
 
 def due_life_clues(life_rows, today, *, checks=None, reference=None):

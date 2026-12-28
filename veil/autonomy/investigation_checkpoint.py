@@ -119,10 +119,10 @@ class InvestigationCheckpoint:
             parent_message_id=regeneration_parent_message_id if parent else None,
             current_rows=current_rows, before_switch=before_switch, resumed_receipts=resumed_receipts)
 
-        def continuation(name, arguments, canonical_name, side_effect, target=None, *, hashes=None):
-            if not requires_replay_guard(canonical_name, arguments, side_effect):
+        def continuation(name, arguments, side_effect, target=None, *, hashes=None):
+            if not requires_replay_guard(name, arguments, side_effect):
                 return None
-            guarded = receipt_guard(name, arguments, canonical_name, target, hashes=hashes)
+            guarded = receipt_guard(name, arguments, target, hashes=hashes)
             if guarded or autonomy:
                 return guarded
             return self.resume_guard(name, arguments, recorded=recorded,
@@ -168,10 +168,9 @@ class InvestigationCheckpoint:
         return None
 
     def record(self, goal, request_id, name, arguments, state, summary, result, resuming=False,
-               side_effect=None, canonical_name=None, *, call_id=None):
-        canonical = canonical_name or name
-        if not goal or canonical in {'stay_silent', 'reply_later', 'card_action', 'unsend',
-                                     'quest_check', 'quest_update'}:
+               side_effect=None, *, call_id=None):
+        if not goal or name in {'stay_silent', 'reply_later', 'card_action', 'unsend',
+                                'quest_check', 'quest_update'}:
             return
         with self.store.mutex:
             task = self._read()
@@ -185,25 +184,23 @@ class InvestigationCheckpoint:
                     task['work'] = previous_work
             from veil.tools.tool_facts import safe_tool_activity_detail
             if side_effect is None:
-                side_effect = requires_replay_guard(canonical, arguments, None)
+                side_effect = requires_replay_guard(name, arguments, None)
             if state in UNCONFIRMED_STATES:
                 state = '结果未确认'
             item = {'time': now(), 'tool': name, 'call': _signature(name, arguments),
                     'state': state, 'read_only': not side_effect,
                     'source': str(summary)[:240], 'evidence': safe_tool_activity_detail(result, limit=600)}
-            if canonical != name:
-                item['canonical_name'] = canonical
             if call_id:
                 item.update(request_id=request_id, call_id=call_id)
             # A user-confirmed nonexecution can legitimately precede a new call. Retire
             # that stale unknown evidence without touching its original receipt.
             task['evidence'] = [old for old in task['evidence']
                                 if not (old['state'] == '结果未确认' and not old['read_only']
-                                        and (matched := self._matching_call(old, task, canonical, arguments))
+                                        and (matched := self._matching_call(old, task, name, arguments))
                                         and verified_not_executed(self.store, self.character_id, task['request_id'], matched, arguments))]
             if (state != '结果未确认' and task['evidence'] and task['evidence'][-1].get('state') == '结果未确认'
                     and (not task['evidence'][-1].get('call_id') or task['evidence'][-1].get('call_id') == call_id)
-                    and self._matching_call(task['evidence'][-1], task, canonical, arguments)):
+                    and self._matching_call(task['evidence'][-1], task, name, arguments)):
                 task['evidence'][-1] = item
             else:
                 task['evidence'].append(item)

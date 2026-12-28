@@ -6,10 +6,10 @@ import logging
 import re
 import time
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from threading import Thread
 from urllib.parse import urlsplit
 
+from veil.paths import atomic_write_bytes
 from veil.core.agent_types import UserError, now
 from veil.core.runtime_env import exclusive_file_lock
 
@@ -32,19 +32,6 @@ def _record_failure(store, character_id, kind, reason, status=None):
             })
         except (OSError, UserError):
             logging.warning('Could not record web push notification failure')
-
-
-def failure_issues(rows, cutoff, parse_time, issue):
-    for row in rows:
-        when = parse_time(row.get('time'))
-        reason, kind = row.get('reason'), row.get('kind')
-        if when is None or when < cutoff or not isinstance(reason, str) or reason not in FAILURES:
-            continue
-        label = KINDS.get(kind, ('通知', ''))[0] if isinstance(kind, str) else '通知'
-        yield issue(when, 'notification', 'web_push_failed',
-                    'error', f'网页 {label}推送异常',
-                    detail=FAILURES[reason],
-                    extra={'module_label': '手机通知'})
 
 
 def _web_state_path(root, character):
@@ -75,14 +62,7 @@ def has_subscription(root, character):
 
 
 def _write_web_state(path, state):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=path.parent, delete=False) as out:
-        temp = Path(out.name)
-        out.write(json.dumps(state).encode('utf-8'))
-    try:
-        temp.replace(path)
-    finally:
-        temp.unlink(missing_ok=True)
+    atomic_write_bytes(path, json.dumps(state).encode('utf-8'), sync_parent=False)
 
 
 def _subscription(body):

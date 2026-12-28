@@ -104,6 +104,28 @@ class PinnedTests(Base):
         self.assertIn('autonomous', result)
         self.assertEqual(self._row('plain')['pinned'], 0)
 
+    def test_trace_priority_receipt_matches_the_saved_value(self):
+        self.write('plain')
+        edit = {'bucket_id': 'plain', 'edit_reason': 'fixture'}
+        for pin in (1, 0, True, 'false'):
+            result, state, _ = self.tools.invoke('trace_mem', {**edit, 'pinned': pin})
+            self.assertEqual(state, '成功', result)
+            self.assertEqual(self._row('plain')['pinned'], int(pin in (1, True)))
+        for change in ({'pinned': 'unknown'}, {'importance': True}, {'importance': 0}, {'importance': 11}):
+            self.assertEqual(self.tools.invoke('trace_mem', {**edit, **change})[1], '被拒绝')
+        self.assertEqual(self._row('plain')['importance'], 10)
+
+    def test_lowering_importance_requires_unpinning_in_the_same_edit(self):
+        self.write('plain')
+        edit = {'bucket_id': 'plain', 'edit_reason': 'fixture'}
+        self.assertEqual(self.tools.invoke('trace_mem', {**edit, 'pinned': True})[1], '成功')
+        for change in ({'importance': 2}, {'pinned': True, 'importance': 2}):
+            self.assertEqual(self.tools.invoke('trace_mem', {**edit, **change})[1], '被拒绝')
+        self.assertEqual(self._row('plain')['importance'], 10)
+        self.assertEqual(self.tools.invoke('trace_mem', {**edit, 'pinned': False, 'importance': 2})[1], '成功')
+        row = self._row('plain')
+        self.assertEqual((row['pinned'], row['importance']), (0, 2))
+
     def test_trace_pin_needs_a_reason(self):
         self.write('plain')
         result, state, _ = self.tools.invoke('trace_mem', {'bucket_id': 'plain', 'pinned': 1})

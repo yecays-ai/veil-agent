@@ -1,7 +1,7 @@
 import silkDusk from '../assets/images/card_bg_silk_dusk_1798053950226.jpg';
 import midtownNight from '../assets/images/card_bg_midtown_night_1798053950185.jpg';
 import crimsonSilk from '../assets/images/card_bg_crimson_silk_1798053951428.jpg';
-import { CardBackgroundPreset, CategoryMeta, MemberId, TransactionCategory, TransactionItem, WalletProfile } from '../types/ledger';
+import { CardBackgroundPreset, CategoryMeta, TransactionCategory, TransactionItem } from '../types/ledger';
 
 export const localDate = (date = new Date()) => [String(date.getFullYear()).padStart(4,'0'), String(date.getMonth()+1).padStart(2,'0'), String(date.getDate()).padStart(2,'0')].join('-');
 let cycleStart=1;
@@ -11,18 +11,24 @@ export function periodKey(dateKey:string){
   return localDate(d).slice(0,7);
 }
 export const currentMonthKey=()=>periodKey(localDate());
-export function daysLeftInMonth(){
-  const now=new Date(),key=currentMonthKey();
-  const end=new Date(Number(key.slice(0,4)),Number(key.slice(5,7)),cycleStart);
-  return Math.max(1,Math.round((end.getTime()-new Date(now.getFullYear(),now.getMonth(),now.getDate()).getTime())/86400000));
+export function daysLeftInMonth() {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const [, end] = monthBounds();
+  return Math.max(1, Math.round((end.getTime() - today.getTime()) / 86400000));
 }
 export function configurePeriod(day:number){cycleStart=day||1}
 export function weekStart(){const d=new Date();d.setDate(d.getDate()-((d.getDay()+6)%7));return localDate(d);}
-export function periodMatches(tx:{dateKey:string,monthKey:string},key:string){
-  if(key==='today')return tx.dateKey===localDate();
-  if(key==='week')return tx.dateKey>=weekStart()&&tx.dateKey<=localDate();
-  if(key==='year')key=currentMonthKey().slice(0,4);
-  return key.length===4?tx.monthKey.startsWith(key+'-'):tx.monthKey===key;
+export function periodFilter(key: string) {
+  if (key === 'today' || key === 'week') {
+    const end = localDate();
+    const start = key === 'week' ? weekStart() : end;
+    return (tx: TransactionItem) => tx.dateKey >= start && tx.dateKey <= end;
+  }
+  const period = key === 'year' ? currentMonthKey().slice(0, 4) : key;
+  return (tx: TransactionItem) => period.length === 4
+    ? tx.monthKey.startsWith(period + '-')
+    : tx.monthKey === period;
 }
 export function monthBounds(key=currentMonthKey()){
  const [y,m]=key.split('-').map(Number);return [new Date(y,m-1,cycleStart),new Date(y,m,cycleStart)];
@@ -106,25 +112,9 @@ export const CARD_BACKGROUND_PRESETS: CardBackgroundPreset[] = [
   },
 ];
 
-export const INITIAL_WALLETS: Record<MemberId, WalletProfile> = {
-  lan: {
-    id: 'lan',
-    displayName: '用户',
-    balance: 0,
-    monthlyIncome: 0,
-    monthlyExpense: 0,
-    monthlyBudget: 0,
-    background: CARD_BACKGROUND_PRESETS[0],
-  },
-  peter: {
-    id: 'peter',
-    displayName: '角色',
-    balance: 0,
-    monthlyIncome: 0,
-    monthlyExpense: 0,
-    monthlyBudget: 0,
-    background: CARD_BACKGROUND_PRESETS[1],
-  },
+export const DEFAULT_BACKGROUNDS = {
+  lan: CARD_BACKGROUND_PRESETS[0],
+  peter: CARD_BACKGROUND_PRESETS[1],
 };
 
 export function formatCurrency(value: number): string {
@@ -140,25 +130,45 @@ export function formatSignedCurrency(value: number): string {
   return `¥${abs}`;
 }
 
-
-export function categoryTotals(categories:CategoryMeta[],rows:TransactionItem[]){
-  const counts=new Map<string,{count:number,lan:number,peter:number}>();
-  for(const row of rows){
-    const c=counts.get(row.category)||{count:0,lan:0,peter:0};
-    c.count++;c[row.memberId]+=Math.round(row.amount*100);counts.set(row.category,c);
+export function categoryTotals(categories: CategoryMeta[], rows: TransactionItem[]) {
+  const counts = new Map<string, {count: number; lan: number; peter: number}>();
+  const cents = {lan: 0, peter: 0, shared: 0};
+  for (const row of rows) {
+    const amount = row.original.amount_cents;
+    const group = counts.get(row.category) ?? {count: 0, lan: 0, peter: 0};
+    group.count++;
+    group[row.memberId] += amount;
+    counts.set(row.category, group);
+    cents[row.memberId] += amount;
+    if (row.isShared) cents.shared += amount;
   }
-  const total=Array.from(counts.values()).reduce((sum,c)=>sum+c.lan+c.peter,0);
-  return Array.from(counts,([category,c])=>{
-    const meta=getCategoryMeta(categories,category),amount=c.lan+c.peter;
-    return {...meta,count:c.count,amount:amount/100,lanAmount:c.lan/100,peterAmount:c.peter/100,percent:total?amount/total*100:0};
-  }).sort((a,b)=>b.amount-a.amount);
+
+  const total = cents.lan + cents.peter;
+  const slices = Array.from(counts, ([category, {count, lan, peter}]) => ({
+    ...getCategoryMeta(categories, category),
+    count,
+    amount: (lan + peter) / 100,
+    lanAmount: lan / 100,
+    peterAmount: peter / 100,
+    percent: total ? (lan + peter) / total * 100 : 0,
+  })).sort((a, b) => b.amount - a.amount);
+
+  return {
+    slices,
+    txCount: rows.length,
+    totalAmount: total / 100,
+    lanTotal: cents.lan / 100,
+    peterTotal: cents.peter / 100,
+    sharedTotal: cents.shared / 100,
+  };
 }
 
-export function totals(rows:TransactionItem[]){
- const result={income:0,expense:0};
- for(const row of rows)result[row.type]+=Math.round(row.amount*100);
- return {income:result.income/100,expense:result.expense/100};
+export function totals(rows: TransactionItem[]) {
+  const cents = {income: 0, expense: 0};
+  for (const row of rows) cents[row.type] += row.original.amount_cents;
+  return {income: cents.income / 100, expense: cents.expense / 100};
 }
+
 export function groupRecords(rows:TransactionItem[]){
  const groups=new Map<string,TransactionItem[]>();
  for(const row of rows){const list=groups.get(row.dateKey)||[];list.push(row);groups.set(row.dateKey,list)}
