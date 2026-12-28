@@ -5,12 +5,12 @@ import time
 TOOL = {
     'type': 'function', 'function': {
         'name': 'decorate_chat',
-        'description': 'Temporarily style the chat on phone and desktop. Choose your own colors, bubble outline, corner radius and duration. No arguments reads the current style; reset=true restores the normal look.',
+        'description': 'Style the chat temporarily: background, own bubble and outline are #RRGGBB colors; radius is in pixels. Empty reads current style; reset=true clears it.',
         'parameters': {'type': 'object', 'properties': {
-            'background': {'type': 'string', 'description': 'Chat background tint, #RRGGBB.'},
-            'bubble': {'type': 'string', 'description': 'Your message bubble tint, #RRGGBB.'},
-            'outline': {'type': 'string', 'description': 'Your message bubble border color, #RRGGBB.'},
-            'radius': {'type': 'integer', 'minimum': 4, 'maximum': 32, 'description': 'Your message bubble corner radius in pixels.'},
+            'background': {'type': 'string'},
+            'bubble': {'type': 'string'},
+            'outline': {'type': 'string'},
+            'radius': {'type': 'integer', 'minimum': 4, 'maximum': 32},
             'minutes': {'type': 'integer', 'minimum': 1, 'maximum': 60},
             'reset': {'type': 'boolean'},
         }, 'additionalProperties': False},

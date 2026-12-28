@@ -210,7 +210,7 @@ class ChatSendUITests(unittest.TestCase):
             expect(phone.get_by_text('我主动分享的图片', exact=False)).to_have_count(0)
 
     def test_character_decorates_live_chat_on_both_devices(self):
-        fixture, token, request = self.paired_chat(tools={'enabled': True, 'max_steps': 8})
+        fixture, token, request = self.paired_chat(tools={'enabled': True, 'max_steps': 8, 'tool_groups': ['self']})
         chat = fixture.hub.chat
         chat.cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 32000}}})
         fixture._attach_chat(chat)
@@ -222,9 +222,14 @@ class ChatSendUITests(unittest.TestCase):
                 expect(page.locator('[data-character-tint]')).to_have_count(0)
 
             def turn(call_id, args):
-                fixture.model.return_value = (_tool_message(
-                    (call_id, 'decorate_chat', args),
-                    (call_id + '-reply', 'bubble_up', {'text': 'Look at our chat!', 'done': True})), 100, 20, 0)
+                def answer(_messages, **kwargs):
+                    offered = [s['function']['name'] for s in kwargs['tools']]
+                    if 'decorate_chat' not in offered:
+                        return _tool_message((call_id + '-expand', 'expand_capability', {'groups': ['self']})), 100, 20, 0
+                    return (_tool_message((call_id, 'decorate_chat', args),
+                        (call_id + '-reply', 'bubble_up', {'text': 'Look at our chat!', 'done': True})), 100, 20, 0)
+
+                fixture.model.side_effect = answer
                 self.assertTrue(request('/api/send', {'text': call_id, 'request_id': call_id})['ok'])
                 fixture._run_one_chat_input(chat)
                 self.assertIn('decorate_chat', [s['function']['name'] for s in fixture.model.call_args.kwargs['tools']])

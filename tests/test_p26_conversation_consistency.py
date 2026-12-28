@@ -197,7 +197,7 @@ class ConversationConsistencyTests(ChatTestCase):
         def model(messages, **kwargs):
             prompts.append(copy.deepcopy(messages))
             if len(prompts) == 1:
-                return _tool_message(('decorate', 'decorate_chat', {'background': '#334455'})), 100, 20, 0
+                return _tool_message(('lookup', 'patch_notes', {})), 100, 20, 0
             if len(prompts) == 2:
                 hub.submit('A new detail', 'new-detail')
                 return _text_message('obsolete answer'), 100, 20, 0
