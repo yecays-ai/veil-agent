@@ -1,9 +1,15 @@
 """Optional Wi-Fi lock sampling for the paired iPhone, owned by the mobile gateway."""
 import asyncio
-from datetime import date
 from contextlib import asynccontextmanager, suppress
+from datetime import date
 
-from veil.phone_activity import PairingError, activity, maintain, record_wifi_lock, wifi_target
+from veil.phone_activity import (
+    PairingError,
+    activity,
+    maintain,
+    record_wifi_lock,
+    wifi_target,
+)
 
 POLL_SECONDS = 2
 RETRY_SECONDS = 15
@@ -32,21 +38,21 @@ class IPhoneLock:
         self.control = asyncio.Lock()
 
     async def _expire(self):
-        checked=None
+        checked = None
         while True:
-            if checked!=date.today():
+            if checked != date.today():
                 try:
-                    await asyncio.to_thread(maintain,self.directory)
-                    checked=date.today()
-                except (ValueError,OSError):
-                    self.status='足迹日结失败，已保留原记录'
+                    await asyncio.to_thread(maintain, self.directory)
+                    checked = date.today()
+                except (ValueError, OSError):
+                    self.status = '足迹日结失败，已保留原记录'
             await asyncio.sleep(60)
 
     @asynccontextmanager
     async def lifespan(self, _app):
         if target := await asyncio.to_thread(wifi_target, self.directory):
             self.start(target)
-        expiry=asyncio.create_task(self._expire())
+        expiry = asyncio.create_task(self._expire())
         try:
             yield
         finally:

@@ -123,26 +123,33 @@ def evaluate(db, now):
     today = now.date()
     if rule.get('nights'):
         last, count = _window(db, s, rule, today)
-        # A hole in the feed leaves the previous episode unresolved, never a new alert.
+        # Check intervening recovery before evaluating the end of a backfill batch.
+        if rule.get('episode'):
+            anchor = m.day_of(rule['episode'])
+            recent = m.records(db, 'sleep', anchor - (rule['nights'] - 1) * m.DAY, today, s)
+            invalid = any(not recent.get(str(anchor - i * m.DAY), {}).get('complete') for i in range(rule['nights']))
+            recovered = any(r['complete'] and r['seconds'] >= rule['goal_minutes'] * 60 for r in recent.values())
+            if invalid or recovered:
+                if rule.get('last', {}).get('reason') == 'short_sleep' and (
+                    invalid
+                    or any(
+                        d <= str(anchor) and r['complete'] and r['seconds'] >= rule['goal_minutes'] * 60
+                        for d, r in recent.items()
+                    )
+                ):
+                    rule['last'] = {**rule['last'], 'revised': True}
+                rule.pop('episode')
+                rule.pop('acknowledged', None)
+                if rule.get('pending', {}).get('reason') == 'short_sleep':
+                    rule.pop('pending')
         if count == rule['nights']:
             opening = datetime.combine(today, datetime.strptime(rule['time'], '%H:%M').time(), now.tzinfo)
             if not rule.get('episode') and not rule.get('review'):
+                rule.pop('acknowledged', None)
                 rule['pending'] = dict(
                     ref=secrets.token_hex(10), day=str(last), reason='short_sleep', due=max(opening, now).isoformat()
                 )
             rule['episode'] = str(last)
-        else:
-            if rule.get('episode'):
-                anchor = m.day_of(rule['episode'])
-                recent = m.records(db, 'sleep', anchor - (rule['nights'] - 1) * m.DAY, today, s)
-                invalid = any(
-                    not recent.get(str(anchor - i * m.DAY), {}).get('complete') for i in range(rule['nights'])
-                )
-                recovered = any(r['complete'] and r['seconds'] >= rule['goal_minutes'] * 60 for r in recent.values())
-                if invalid or recovered:
-                    rule.pop('episode', None)
-                    if rule.get('pending', {}).get('reason') == 'short_sleep':
-                        rule.pop('pending')
     if rule.get('review') and m.instant(rule['review']) <= now and not rule.get('pending'):
         rule['pending'] = dict(ref=secrets.token_hex(10), day=str(today), reason='review', due=rule['review'])
     if before != rule:
@@ -179,12 +186,19 @@ def wake_hint(root, now):
             return ''
         delta = mean(r['seconds'] for r in recent) - mean(r['seconds'] for r in prior)
         trend = 'shorter' if delta <= -1800 else 'longer' if delta >= 1800 else 'stable'
-        previous = m.get(db, 'trend')
-        if previous == trend:
-            return ''
-        m.save(db, 'trend', trend)
-        if trend == 'shorter' or previous == 'shorter':
-            return f'Sleep trend: {trend} in the seven days through {last} vs the previous week. Details available via check_phone.'
+        a, b = ([r['awakenings'] for r in period if 'awakenings' in r] for period in (recent, prior))
+        previous = m.get(db, 'trend') or {}
+        frequent = mean(a) - mean(b) >= 1 if min(len(a), len(b)) >= 5 else previous.get('frequent', False)
+        changes = []
+        if previous.get('duration') != trend and (trend == 'shorter' or previous.get('duration') == 'shorter'):
+            changes.append(trend + ' sleep duration')
+        if frequent != previous.get('frequent', False):
+            changes.append('more recorded awakenings' if frequent else 'recorded awakenings easing')
+        current = dict(duration=trend, frequent=frequent)
+        if current != previous:
+            m.save(db, 'trend', current)
+        if changes:
+            return f'Sleep trend: {", ".join(changes)} in the seven days through {last} vs the previous week. Details available via check_phone.'
         return ''
 
 

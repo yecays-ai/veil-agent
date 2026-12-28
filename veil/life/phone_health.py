@@ -51,7 +51,7 @@ def sleep_totals(intervals, samples=()):
             edges.extend(((start, stage, 1), (end, stage, -1)))
     active, seconds = Counter(), Counter()
     previous = None
-    asleep = []
+    asleep, waking = [], []
     for at, stage, change in sorted(edges):
         if previous is not None and at > previous and active:
             labels = set(active) - {'Asleep'} or {'Asleep'}
@@ -61,6 +61,10 @@ def sleep_totals(intervals, samples=()):
             seconds[label] += (at - previous).total_seconds()
             if label != 'Awake':
                 asleep.append((previous, at))
+            elif waking and waking[-1][1] == previous:
+                waking[-1] = (waking[-1][0], at)
+            else:
+                waking.append((previous, at))
         active[stage] += change
         if not active[stage]:
             del active[stage]
@@ -77,6 +81,10 @@ def sleep_totals(intervals, samples=()):
         seconds=sum(seconds.values()) - seconds['Awake'],
         awake=seconds['Awake'],
     )
+    # Only awake runs bracketed by recorded sleep count as night awakenings.
+    middle = [(end - start).total_seconds() for start, end in waking if first < start and end < last]
+    if middle or seconds.keys() & {'Core', 'Deep', 'REM'}:
+        info.update(awakenings=len(middle), night_awake=sum(middle), longest_awake=max(middle, default=0))
     values = [v for at, v in samples if any(left <= at < right for left, right in asleep)]
     if values:
         info['sleep_hr'] = dict(min=min(values), max=max(values), count=len(values))
@@ -95,6 +103,63 @@ def text_sleep(content, samples=()):
         return sleep_totals(intervals, samples) if matches else {}
     except ValueError:
         return {'incomplete': '睡眠阶段时间无效'}
+
+
+def legacy_sleep(content):
+    """Only adjacent stages belong to one sleep. In-bed spans must not join separate sleeps."""
+    matches = SLEEP_LINE.findall(content)
+    if not matches or len(matches) != content.count('→'):
+        return None
+    try:
+        intervals = sorted(
+            (datetime.strptime(a, DATE).astimezone(), datetime.strptime(b, DATE).astimezone(), ALIASES.get(k, k))
+            for a, b, k in matches
+        )
+        groups = []
+        right = None
+        for start, end, stage in intervals:
+            if stage == 'In Bed':
+                continue
+            if right is None or start > right:
+                groups.append([])
+            groups[-1].append((start, end, stage))
+            right = max(end, right) if right else end
+        options = [sleep_totals(group) for group in groups if any(r[2] != 'Awake' for r in group)]
+        if not options or any('incomplete' in item for item in options):
+            return None
+    except (ValueError, OverflowError, OSError):
+        return None
+    day = options[-1]['end'][:10]
+    if len(options) == 1:
+        info = options[0]
+        match = re.search(r'睡眠心率：(\d+(?:\.\d+)?)–(\d+(?:\.\d+)?) 次/分（(\d+) 个睡着时样本）', content)
+        if match:
+            info['sleep_hr'] = dict(min=float(match[1]), max=float(match[2]), count=int(match[3]))
+    else:
+        info = dict(incomplete='多段睡眠，请确认主睡眠', choices=options)
+    info['segments'] = [[a.isoformat(), b.isoformat(), k] for a, b, k in intervals]
+    return day, info
+
+
+def legacy_activity(content):
+    """In the combined Shortcut the step day and the heart measurement may differ."""
+    steps = re.search(rf'步数日期：\s*({STAMP})；步数：\s*(\d+)(?:\s*步)?(?:；|$)', content)
+    heart = re.search(rf'心率时间：\s*({STAMP})；心率：\s*(\d+(?:\.\d+)?)(?:\s*(?:次/分|bpm))?(?:；|$)', content)
+    for kind, match in [('steps', steps), ('heart', heart)]:
+        if not match:
+            continue
+        try:
+            measured = datetime.strptime(match[1], DATE).astimezone()
+            if kind == 'steps':
+                body = {'count': number(int(match[2]), ceiling=10000000)}
+            else:
+                body = {
+                    'latest': number(float(match[2]), ceiling=1000, allow_zero=False),
+                    'measured_at': measured.isoformat(),
+                }
+            yield kind, str(measured.date()), body
+        except (ValueError, OSError, OverflowError):
+            continue
 
 
 def snapshot_lines(lines, event_names):

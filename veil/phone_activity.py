@@ -118,7 +118,7 @@ def _read(directory, now, *, settle=False):
                 and isinstance(row[1], str) and isinstance(row[2], str)):
             raise ValueError
         if row[1]=='快照' and ('睡眠心率样本' in row[2] or re.search(r'\d{1,2}:\d\d\s*\|',row[2])):
-            row[2]=row[2].split('睡眠心率样本')[0].split('；20')[0].strip()
+            row[2]=re.split(r'睡眠心率样本|；[^；]*\d{1,2}:\d\d\s*\|',row[2],maxsplit=1)[0].strip(' ；')
             if '|' in row[2]:
                 row[2]=row[2].partition(' ')[0]+' 原始样本已清除'
             if settle:
@@ -127,9 +127,14 @@ def _read(directory, now, *, settle=False):
         if earliest <= row[0] <= now + 60:
             rows.append(tuple(row))
     kept=[row for row in pwa if yesterday <= row[0] <= now + 60]
-    if settle and (len(rows)!=len(data['events']) or len(kept)!=len(pwa)):
-        _settle_usage(directory,data,[tuple(row) for row in data['events']],now)
-        data['_pruned']=True
+    if len(rows)!=len(data['events']) or len(kept)!=len(pwa):
+        original = [tuple(row) for row in data['events']]
+        if settle:
+            _settle_usage(directory,data,original,now)
+            data['_pruned']=True
+        else:
+            data['_unsettled']=True
+        _retain_boundary(data,original,yesterday,kept)
     if 'pwa' in data:
         data['pwa']=kept
     return data, rows, midnight.timestamp(), yesterday
@@ -261,8 +266,24 @@ def _union_seconds(intervals):
     return round(total)
 
 
+def _retain_boundary(data,events,cutoff,kept):
+    # Keep only the part of a completed interval inside the retained two days.
+    if data.get('boundary',{}).get('at')==cutoff:
+        return
+    raw=list(_observations(events))
+    _,exits=_sessions(raw)
+    apps=[[raw[i][2],raw[j][0]] for j,i in exits.items() if raw[i][0]<cutoff<raw[j][0]]
+    sessions={r[2] for r in kept}
+    previous={sid:mode for at,mode,sid in data.get('pwa',[]) if at<cutoff and sid in sessions}
+    if apps or previous:
+        data['boundary']={'at':cutoff,'apps':apps,'previous':previous}
+    else:
+        data.pop('boundary',None)
+
+
 def _pwa_intervals(data, start, end):
-    previous = {}
+    boundary=data.get('boundary',{})
+    previous = {sid:(boundary['at'],mode) for sid,mode in boundary.get('previous',{}).items()}
     app, chat = [], []
     opens = 0
     for stamp, view, session in data.get('pwa', []):
@@ -284,6 +305,10 @@ def daily_phone_stats(data, events, start, end, *, with_total=False):
     opens = Counter(value for stamp, kind, value in events if kind == '打开' and start <= stamp < end)
     _, exits = _sessions(events)
     intervals = defaultdict(list)
+    boundary=data.get('boundary',{})
+    for name,right in boundary.get('apps',[]):
+        if max(start,boundary['at'])<min(end,right):
+            intervals[name].append((max(start,boundary['at']),min(end,right)))
     for close, opened in exits.items():
         left, right = max(start, events[opened][0]), min(end, events[close][0])
         if left < right:
@@ -305,23 +330,35 @@ def daily_phone_stats(data, events, start, end, *, with_total=False):
     return result
 
 
-PHONE_TOOL = {'type': 'function', 'function': {
-    'name': 'check_phone',
-    'description': ('查看 {user_name} 手机上报，非实时。默认最近3条 App、电量等，stats 查使用排名。'
-                    'topic 查记录或7天快照（睡眠、心率步数、位置天气），day 展开一天。'
-                    'summary 查长期睡眠、心率、步数、使用情况和前期对比，period 或日期范围，limit 翻日值。'),
-    'parameters': {'type': 'object', 'properties': {
-        'view': {'type': 'string', 'enum': ['recent', 'stats', 'summary']},
-        'day': {'type': 'string', 'description': 'today、yesterday；快照可用 recent 或 YYYY-MM-DD'},
-        'app': {'type': 'string'},
-        'topic': {'type': 'string', 'description': '睡眠/步数/心率/使用情况或记录名'},
-        'period': {'type':'string','enum':['7d','30d','this_week','last_week','this_month','last_month']},
-        'date_from': {'type':'string'}, 'date_to': {'type':'string'},
-        'compare': {'type':'string','enum':['steps','usage'],'description':'对照睡眠与前一天数据'},
-        'offset': {'type': 'integer'},
-        'limit': {'type': 'integer'},
-    }},
-}}
+PHONE_TOOL = {
+    'type': 'function',
+    'function': {
+        'name': 'check_phone',
+        'description': (
+            '查看 {user_name} 手机上报，非实时。默认最近3条 App、电量等，stats 查使用排名。'
+            'topic 查记录或7天快照（睡眠、心率步数、位置天气），day 展开一天。'
+            'summary 查长期睡眠（含夜醒次数和时长）、心率、步数、使用情况和前期对比，period 或日期范围，limit 翻日值。'
+        ),
+        'parameters': {
+            'type': 'object',
+            'properties': {
+                'view': {'type': 'string', 'enum': ['recent', 'stats', 'summary']},
+                'day': {'type': 'string', 'description': 'today、yesterday；快照可用 recent 或 YYYY-MM-DD'},
+                'app': {'type': 'string'},
+                'topic': {'type': 'string', 'description': '睡眠/步数/心率/使用情况或记录名'},
+                'period': {
+                    'type': 'string',
+                    'enum': ['7d', '30d', 'this_week', 'last_week', 'this_month', 'last_month'],
+                },
+                'date_from': {'type': 'string'},
+                'date_to': {'type': 'string'},
+                'compare': {'type': 'string', 'enum': ['steps', 'usage'], 'description': '对照睡眠与前一天数据'},
+                'offset': {'type': 'integer'},
+                'limit': {'type': 'integer'},
+            },
+        },
+    },
+}
 
 
 def _snapshot_summary(topic, content):
@@ -329,11 +366,20 @@ def _snapshot_summary(topic, content):
         return content
     if topic not in ('健康', '睡眠'):
         return '已更新'
-    fields = [part.strip() for part in content.split('；')
-              if part.strip().startswith(('今日步数', '最近心率', '睡眠心率')) and len(part.strip()) <= 80]
-    info = phone_health.text_sleep(content)
+    fields = [
+        part.strip()
+        for part in content.split('；')
+        if part.strip().startswith(('今日步数', '最近心率', '睡眠心率')) and len(part.strip()) <= 80
+    ]
+    parsed = phone_health.legacy_sleep(content)
+    info = parsed[1] if parsed else phone_health.text_sleep(content)
     if 'seconds' in info:
-        fields.insert(0, f"已记录睡眠 {_duration(info['seconds'])}，清醒 {_duration(info['awake'])}")
+        awake = (
+            f'夜间清醒 {info["awakenings"]} 次，共 {_duration(info["night_awake"])}'
+            if 'awakenings' in info
+            else '清醒次数未知'
+        )
+        fields.insert(0, f'已记录睡眠 {_duration(info["seconds"])}，{awake}')
     elif 'incomplete' in info:
         fields.insert(0, info['incomplete'])
     return '；'.join(fields) or '已更新，详见单日'
@@ -342,40 +388,43 @@ def _snapshot_summary(topic, content):
 def _snapshot_history(events, topic, day, now, offset, limit):
     if day in ('today', 'yesterday'):
         day = (datetime.fromtimestamp(now) - timedelta(days=day == 'yesterday')).date().isoformat()
-    index = day in ('','recent')
+    index = day in ('', 'recent')
     record_day = datetime.fromtimestamp(now).date().isoformat() if index else day
     lines = []
-    for stamp,kind,value in reversed(events):
-        if kind not in ('记录','快照'):
+    for stamp, kind, value in reversed(events):
+        if kind not in ('记录', '快照'):
             continue
         label, _, content = value.partition(' ')
         moment = datetime.fromtimestamp(stamp)
         if label != topic:
             continue
-        if kind=='记录' and moment.date().isoformat()==record_day:
+        if kind == '记录' and moment.date().isoformat() == record_day:
             lines.append(f'{moment:%Y-%m-%d %H:%M:%S} 记录 {label}（{content}）')
-        elif kind=='快照' and (index or moment.date().isoformat()==day):
-            detail = _snapshot_summary(topic,content) if index else content
+        elif kind == '快照' and (index or moment.date().isoformat() == day):
+            detail = _snapshot_summary(topic, content) if index else content
             lines.append(f'{moment:%Y-%m-%d %H:%M:%S} 快照 {detail}')
     header = f'{topic} · 最近7个自然日，按日期展开详情（day=YYYY-MM-DD）' if index else f'{topic} · {day} 的上报记录'
-    if offset+limit<len(lines):
-        header += f' · 下一页 offset={offset+limit}'
-    return header, '\n'.join(lines[offset:offset+limit]) or '没有符合条件的上报记录。'
+    if offset + limit < len(lines):
+        header += f' · 下一页 offset={offset + limit}'
+    return header, '\n'.join(lines[offset : offset + limit]) or '没有符合条件的上报记录。'
 
 
 def phone_query_summary(args):
     if not isinstance(args, dict):
         return 'check_phone'
     topic = args.get('topic')
-    labels = {'睡眠': '睡眠', '心率步数': '心率与步数', '位置天气': '位置与天气',
-              '屏幕使用时间': '屏幕使用时间', '心率': '心率', '步数': '步数'}
-    if isinstance(topic, str) and topic.strip() in labels:
-        return labels[topic.strip()]
+    labels = {'心率步数': '心率与步数', '位置天气': '位置与天气'}
+    if isinstance(topic, str):
+        if topic.strip() in metrics.TOPICS:
+            return metrics.NAMES[metrics.TOPICS[topic.strip()]]
+        if topic.strip() in labels:
+            return labels[topic.strip()]
     return '使用统计' if args.get('view') == 'stats' else 'check_phone'
 
 
 def query_history(directory, args):
     from veil.core.facts import wrap_untrusted_tool_data
+
     name = phone_query_summary(args)
     if not isinstance(args, dict) or not args.keys() <= PHONE_TOOL['function']['parameters']['properties'].keys():
         return '查询参数不支持。', '被拒绝', name
@@ -383,32 +432,47 @@ def query_history(directory, args):
     topic = args.get('topic', '')
     offset, limit = args.get('offset', 0), args.get('limit', 3)
     if view == 'summary':
-        if 'day' in args or not isinstance(app,str):
-            return '统计请使用 period 或 date_from 和 date_to。','被拒绝',name
+        if 'day' in args or not isinstance(app, str):
+            return '统计请使用 period 或 date_from 和 date_to。', '被拒绝', name
         if not (directory / ACTIVITY_FILE).is_file():
-            return '手机活动感知未配对或已停用。','被拒绝',name
+            return '手机活动感知未配对或已停用。', '被拒绝', name
         try:
-            summary = metrics.summary(directory,args,datetime.fromtimestamp(time.time()).date())
-        except (ValueError,OverflowError) as exc:
-            return str(exc),'被拒绝',name
+            summary = metrics.summary(directory, args, datetime.fromtimestamp(time.time()).date())
+        except (ValueError, OverflowError) as exc:
+            return str(exc), '被拒绝', name
         except OSError:
-            return '生活统计读取失败。','出错',name
-        return wrap_untrusted_tool_data('phone_activity','生活统计，缺测不计为零',
-                                        json.dumps(summary,ensure_ascii=False)),'成功',name
-    if (args.keys() & {'date_from','date_to','period','compare'} or view not in ('recent', 'stats') or not isinstance(day, str)
-            or not isinstance(app, str) or not isinstance(topic, str)
-            or topic and (app or view == 'stats') or type(offset) is not int
-            or offset < 0 or type(limit) is not int or not 1 <= limit <= 20):
+            return '生活统计读取失败。', '出错', name
+        return (
+            wrap_untrusted_tool_data(
+                'phone_activity', '生活统计，缺测不计为零', json.dumps(summary, ensure_ascii=False)
+            ),
+            '成功',
+            name,
+        )
+    if (
+        args.keys() & {'date_from', 'date_to', 'period', 'compare'}
+        or view not in ('recent', 'stats')
+        or not isinstance(day, str)
+        or not isinstance(app, str)
+        or not isinstance(topic, str)
+        or topic
+        and (app or view == 'stats')
+        or type(offset) is not int
+        or offset < 0
+        or type(limit) is not int
+        or not 1 <= limit <= 20
+    ):
         return '请选择今天或昨天、应用名或自定义记录名称、非负偏移量和 1–20 条记录。', '被拒绝', name
     topic = topic.strip()
-    if day not in ('', 'today', 'yesterday') and (not topic or view == 'stats'
-            or day != 'recent' and not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day)):
+    if day not in ('', 'today', 'yesterday') and (
+        not topic or view == 'stats' or day != 'recent' and not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day)
+    ):
         return '请选择今天、昨天，或指定快照名称及日期。', '被拒绝', name
-    if day not in ('','recent','today','yesterday'):
+    if day not in ('', 'recent', 'today', 'yesterday'):
         try:
             metrics.day_of(day)
         except ValueError:
-            return '日期无效。','被拒绝',name
+            return '日期无效。', '被拒绝', name
     try:
         now = time.time()
         data, events, midnight, yesterday = _read(directory, now)
@@ -418,25 +482,33 @@ def query_history(directory, args):
         return '手机活动感知未配对或已停用。', '被拒绝', name
     if topic:
         header, body = _snapshot_history(events, topic, day, now, offset, args.get('limit', 7))
-        if topic in metrics.TOPICS and (directory/metrics.DB_NAME).is_file():
-            today=datetime.fromtimestamp(now).date()
-            if day in ('today','yesterday'):
-                day=str(today-timedelta(days=day=='yesterday'))
-            dates={'period':'7d'} if day in ('','recent') else {'date_from':day,'date_to':day}
+        if topic in metrics.TOPICS and (directory / metrics.DB_NAME).is_file():
+            today = datetime.fromtimestamp(now).date()
+            if day in ('today', 'yesterday'):
+                day = str(today - timedelta(days=day == 'yesterday'))
+            dates = {'period': '7d'} if day in ('', 'recent') else {'date_from': day, 'date_to': day}
             try:
-                daily=metrics.summary(directory,dict(topic=topic,offset=offset,limit=args.get('limit',7),**dates),today)
-            except (ValueError,OSError) as exc:
-                return str(exc),'出错' if isinstance(exc,OSError) else '被拒绝',name
+                daily = metrics.summary(
+                    directory, dict(topic=topic, offset=offset, limit=args.get('limit', 7), **dates), today
+                )
+            except (ValueError, OSError) as exc:
+                return str(exc), '出错' if isinstance(exc, OSError) else '被拒绝', name
             if daily['rows']:
-                short_days=[{k:v for k,v in row.items() if k not in ('segments','apps')} for row in daily['rows']]
-                entries=daily['rows'] if 'date_from' in dates else short_days
-                body=('' if body=='没有符合条件的上报记录。' else body+'\n')+'日记录 '+json.dumps(entries,ensure_ascii=False)
+                short_days = [{k: v for k, v in row.items() if k not in ('segments', 'apps')} for row in daily['rows']]
+                entries = daily['rows'] if 'date_from' in dates else short_days
+                body = (
+                    ('' if body == '没有符合条件的上报记录。' else body + '\n')
+                    + '日记录 '
+                    + json.dumps(entries, ensure_ascii=False)
+                )
         return wrap_untrusted_tool_data('phone_activity', header, body), '成功', name
     day = day or 'today'
     if view == 'stats':
         start, end = (midnight, now) if day == 'today' else (yesterday, midnight)
         stats = daily_phone_stats(data, events, start, end)
-        stats['apps'] = [row for row in stats['apps'] if not app.strip() or row['name'] == app.strip()][offset:offset + limit]
+        stats['apps'] = [row for row in stats['apps'] if not app.strip() or row['name'] == app.strip()][
+            offset : offset + limit
+        ]
         header = f'{day} · recorded completed intervals only, not system Screen Time; seconds'
         return wrap_untrusted_tool_data('phone_activity', header, json.dumps(stats, ensure_ascii=False)), '成功', name
     rows = _timeline(events, midnight, app.strip())[day]
@@ -448,12 +520,16 @@ def query_history(directory, args):
     if offset + limit < len(rows):
         header += f' · 下一页 offset={offset + limit}'
     lines = []
-    for row in rows[offset:offset + limit]:
+    for row in rows[offset : offset + limit]:
         label = row['title']
         if label != row['kind'] and row['kind'] != '打开 → 离开':
-            label = f"{row['kind']} {label}"
-        lines.append(f"{row['time']} {label}" + (f"（{row['detail']}）" if row['detail'] else ''))
-    return wrap_untrusted_tool_data('phone_activity', header, '\n'.join(lines) or '没有符合条件的上报记录。'), '成功', name
+            label = f'{row["kind"]} {label}'
+        lines.append(f'{row["time"]} {label}' + (f'（{row["detail"]}）' if row['detail'] else ''))
+    return (
+        wrap_untrusted_tool_data('phone_activity', header, '\n'.join(lines) or '没有符合条件的上报记录。'),
+        '成功',
+        name,
+    )
 
 
 def activity_revision(directory):
@@ -484,6 +560,48 @@ def verify_report_key(token, key):
         raise PairingError('配对码与当前设备不匹配或已停用。')
 
 
+def _retained_events(directory, events):
+    # Apply the same deletion choices to late legacy snapshots and daily measurements.
+    with metrics.database(directory) as db:
+        if db is None:
+            return events
+        settings = metrics.prefs(db)
+        kept = []
+        for stamp, kind, value in events:
+            if kind == '快照':
+                topic, _, content = value.partition(' ')
+                names = {
+                    '睡眠': ['sleep'],
+                    '健康': ['sleep', 'steps', 'heart'],
+                    '心率步数': ['heart', 'steps'],
+                    '步数': ['steps'],
+                    '心率': ['heart'],
+                }.get(topic, [])
+                day = str(datetime.fromtimestamp(stamp).date())
+                days = {k: day for k in names}
+                if 'sleep' in names:
+                    parsed = phone_health.legacy_sleep(content)
+                    if parsed:
+                        day, info = parsed
+                        days['sleep'] = day
+                        if any(
+                            metrics.excluded(db, settings, 'sleep', opt['end'][:10]) for opt in info.get('choices', [])
+                        ):
+                            continue
+                if 'steps' in names or 'heart' in names:
+                    days.update({k: d for k, d, _ in phone_health.legacy_activity(content)})
+                if any(metrics.excluded(db, settings, k, d) for k, d in days.items()):
+                    continue
+                if topic == '睡眠' and metrics.excluded(db, settings, 'heart', day):
+                    value = (
+                        topic + ' ' + '；'.join(v for v in content.split('；') if not v.strip().startswith('睡眠心率'))
+                    )
+                    if not value.partition(' ')[2]:
+                        continue
+            kept.append((stamp, kind, value))
+        return kept
+
+
 def _merge_report(events, report, locked, now, midnight, yesterday):
     if isinstance(report, (bool, int)):
         report = _lock_state(report)
@@ -491,7 +609,7 @@ def _merge_report(events, report, locked, now, midnight, yesterday):
     if not lines or len(lines) > 2048:
         raise ValueError
     if any(line.strip().startswith('快照 ') for line in lines):
-        lines = list(phone_health.snapshot_lines(lines, _NAMES | _FLAGS | {'锁屏','电量','位置','记录'}))
+        lines = list(phone_health.snapshot_lines(lines, _NAMES | _FLAGS | {'锁屏', '电量', '位置', '记录'}))
     if locked is not None:
         lines.append(_lock_state(locked))
     if not 1 <= len(lines) <= 128:
@@ -502,8 +620,11 @@ def _merge_report(events, report, locked, now, midnight, yesterday):
         row = _parse(line, now, yesterday)
         if row[1] == '快照':
             label = row[2].partition(' ')[0]
-            events[:] = [old for old in events if not (old[0] >= midnight and old[1] == '快照'
-                        and old[2].partition(' ')[0] == label)]
+            events[:] = [
+                old
+                for old in events
+                if not (old[0] >= midnight and old[1] == '快照' and old[2].partition(' ')[0] == label)
+            ]
             events.append(row)
         elif existing[row]:
             existing[row] -= 1
@@ -516,79 +637,126 @@ def _settle_usage(directory, data, events, now):
         return
     with metrics.database(directory) as db:
         prefs = metrics.prefs(db)
-    if prefs['paused'] or 'usage' not in prefs['enabled']:
+    if 'usage' not in prefs['enabled']:
         return
-    stamps = [at for at,kind,_ in events if kind in ('打开','离开')]
-    stamps.extend(at for at,_,_ in data.get('pwa',[]))
+    stamps = [at for at, kind, _ in events if kind in ('打开', '离开')]
+    stamps.extend(at for at, _, _ in data.get('pwa', []))
     for day in sorted({datetime.fromtimestamp(at).date() for at in stamps}):
-        start=datetime.combine(day,datetime.min.time())
-        right=(start+timedelta(days=1)).timestamp()
-        stats=daily_phone_stats(data,events,start.timestamp(),min(right,now),with_total=True)
-        metrics.record_usage(directory,str(day),stats,now,right<=now)
+        start = datetime.combine(day, datetime.min.time())
+        right = (start + timedelta(days=1)).timestamp()
+        stats = daily_phone_stats(data, events, start.timestamp(), min(right, now), with_total=True)
+        metrics.record_usage(directory, str(day), stats, now, right <= now)
 
 
-def _migrate_sleep(root, events, now):
-    # Only an explicit, single sleep interval has an unambiguous legacy wake date.
-    with metrics.database(root) as db:
-        s=metrics.prefs(db)
-    if s['paused'] or 'sleep' not in s['enabled']:
+def _migrate_metrics(root, events, now):
+    if not (root / metrics.DB_NAME).is_file():
         return
-    for at,kind,value in events:
-        if kind!='快照' or not value.startswith('睡眠 '):
-            continue
-        info=phone_health.text_sleep(value)
-        if 'seconds' not in info:
-            continue
-        end=datetime.fromisoformat(info['end'])
-        if end.timestamp()>at or str(end.date()) < s.get('from',{}).get('sleep',''):
-            continue
-        # The old text protocol has no primary-sleep marker. Keep it separate from confirmed days.
-        with metrics.database(root,write=True) as db:
-            if not db.execute("SELECT 1 FROM daily WHERE metric='sleep' AND day=? AND source!='legacy'",(str(end.date()),)).fetchone():
-                metrics.upsert(db,'sleep',str(end.date()),'legacy',datetime.fromtimestamp(at).astimezone(),
-                               False,{**info,'incomplete':'旧快照，待核对主睡眠'},now)
+    with metrics.database(root, write=True) as db:
+        s = metrics.prefs(db)
+        if s['paused']:
+            return
+        updated = False
+        for at, kind, value in events:
+            if kind != '快照':
+                continue
+            topic, _, content = value.partition(' ')
+            observed = datetime.fromtimestamp(at).astimezone()
+            if topic == '睡眠':
+                parsed = phone_health.legacy_sleep(content)
+                if not parsed:
+                    continue
+                day, info = parsed
+                if any(metrics.excluded(db, s, 'sleep', opt['end'][:10]) for opt in info.get('choices', [])):
+                    continue
+                if (
+                    info.get('choices')
+                    and db.execute(
+                        """SELECT 1 FROM daily WHERE metric='sleep' AND source='legacy'
+                           AND version=? AND json_extract(body,'$.batch_day')=?""",
+                        (observed.timestamp(), day),
+                    ).fetchone()
+                ):
+                    continue
+                if any(phone_health.instant(item[1]).timestamp() > at + 60 for item in info['segments']):
+                    continue
+                if 'heart' not in s['enabled'] or metrics.excluded(db, s, 'heart', day):
+                    info.pop('sleep_hr', None)
+                rows = [('sleep', day, info)]
+            elif topic in ('心率步数', '步数', '心率'):
+                rows = phone_health.legacy_activity(content)
+            else:
+                continue
+            for metric, day, body in rows:
+                if metric not in s['enabled'] or day > str(observed.date()) or metrics.excluded(db, s, metric, day):
+                    continue
+                existing = db.execute('SELECT source,version,body FROM daily WHERE metric=? AND day=?', (metric, day))
+                if any(
+                    r['source'] != 'legacy'
+                    or r['version'] >= observed.timestamp()
+                    or json.loads(r['body'] or '{}').get('confirmed')
+                    for r in existing
+                ):
+                    continue
+                complete = (
+                    metric == 'sleep' and 'choices' not in body or metric == 'steps' and day < str(observed.date())
+                )
+                if metrics.upsert(db, metric, day, 'legacy', observed, complete, body, now) in ('added', 'updated'):
+                    updated = True
+        if updated:
+            metrics.save(db, 'last_sync', now)
+            metrics.save(db, 'last_error', None)
+            from veil.life.life_care import evaluate
+
+            evaluate(db, datetime.fromtimestamp(now).astimezone())
 
 
-def _manage(directory,body,now,events):
+def _manage(directory, body, now, events):
     from veil.life import life_care
-    today=datetime.fromtimestamp(now).date()
-    action=body['action']
-    if action=='metrics_query':
-        return metrics.summary(directory,body,today,mobile=True)
-    if action=='snapshots':
-        rows=[{'day':str(datetime.fromtimestamp(stamp).date()),'topic':value.partition(' ')[0]}
-              for stamp,kind,value in reversed(events) if kind=='快照']
-        return {'rows':rows}
-    if action=='snapshot':
-        topic,day=body.get('topic'),body.get('day')
-        if day in ('today','yesterday'):
-            day=str(today-timedelta(days=day=='yesterday'))
-        if not isinstance(topic,str) or metrics.day_of(day)>today:
+
+    today = datetime.fromtimestamp(now).date()
+    action = body['action']
+    if action == 'metrics_main':
+        return metrics.confirm_sleep(directory, body, today)
+    if action == 'metrics_query':
+        return metrics.summary(directory, body, today, mobile=True)
+    if action == 'snapshots':
+        rows = [
+            {'day': str(datetime.fromtimestamp(stamp).date()), 'topic': value.partition(' ')[0]}
+            for stamp, kind, value in reversed(events)
+            if kind == '快照'
+        ]
+        return {'rows': rows}
+    if action == 'snapshot':
+        topic, day = body.get('topic'), body.get('day')
+        if day in ('today', 'yesterday'):
+            day = str(today - timedelta(days=day == 'yesterday'))
+        if not isinstance(topic, str) or metrics.day_of(day) > today:
             raise ValueError('快照名称或日期不正确')
-        return {'detail':_snapshot_history(events,topic,day,now,0,20)[1]}
-    if action=='care':
-        return life_care.manage(directory,body,datetime.fromtimestamp(now).astimezone())
-    if action!='metrics_info':
-        with metrics.database(directory,write=True) as db:
-            metrics.configure(db,body,today)
-        if action=='metrics_settings':
-            _migrate_sleep(directory,events,now)
-    return life_care.info(directory,datetime.fromtimestamp(now).astimezone())
+        return {'detail': _snapshot_history(events, topic, day, now, 0, 20)[1]}
+    if action == 'care':
+        return life_care.manage(directory, body, datetime.fromtimestamp(now).astimezone())
+    if action != 'metrics_info':
+        with metrics.database(directory, write=True) as db:
+            metrics.configure(db, body, today)
+        if action == 'metrics_settings':
+            _migrate_metrics(directory, events, now)
+    return life_care.info(directory, datetime.fromtimestamp(now).astimezone())
 
 
 def maintain(directory):
     with _lock:
-        now=time.time()
-        data,events,*_=_read(directory,now,settle=True)
+        now = time.time()
+        data, events, *_ = _read(directory, now, settle=True)
         if data:
-            metrics.prune(directory,datetime.fromtimestamp(now).date())
-            _settle_usage(directory,data,events,now)
-        if data and data.pop('_pruned',False):
-            _save(directory,data,events)
+            metrics.prune(directory, datetime.fromtimestamp(now).date())
+            _settle_usage(directory, data, events, now)
+            _migrate_metrics(directory, events, now)
+        if data and data.pop('_pruned', False):
+            _save(directory, data, events)
 
 
 def _save(directory, data, events):
-    data.pop('_pruned',None)
+    data.pop('_pruned', None)
     data['events'] = sorted(events, key=lambda row: row[0])
     atomic_write_bytes(directory / ACTIVITY_FILE, json.dumps(data, ensure_ascii=False).encode())
 
@@ -608,43 +776,78 @@ def record_wifi_lock(directory, target, locked, *, baseline=False):
         _save(directory, data, events)
 
 
-def activity(directory, action, *, device, key='', report='', locked=None, target=None, view=None, session=None, observed_at=None, body=None):
+def activity(
+    directory,
+    action,
+    *,
+    device,
+    key='',
+    report='',
+    locked=None,
+    target=None,
+    view=None,
+    session=None,
+    observed_at=None,
+    body=None,
+):
     with _lock:
         path = directory / ACTIVITY_FILE
         if action == 'disable':
-            metrics.clear(directory,time.time())
+            metrics.clear(directory, time.time())
             path.unlink(missing_ok=True)
             return {'rows': []}
         now = time.time()
         try:
-            data, events, midnight, yesterday = _read(directory, now,settle=action not in ('clear','report'))
+            data, events, midnight, yesterday = _read(directory, now, settle=action not in ('clear', 'report'))
         except ValueError:
             if action in ('list', 'stats'):
                 return {'damaged': True, 'rows': []}
             if action not in ('clear', 'pair'):
                 raise
             data, events, midnight = {}, [], now
-        if action in ('metrics_settings','metrics_delete','metrics_restore','metrics_query','metrics_info','snapshot','snapshots','care'):
+        if action in (
+            'metrics_main',
+            'metrics_settings',
+            'metrics_delete',
+            'metrics_restore',
+            'metrics_query',
+            'metrics_info',
+            'snapshot',
+            'snapshots',
+            'care',
+        ):
             if not data:
                 raise PairingError('请先配对手机')
-            if action=='metrics_delete':
-                kind,day=body.get('metric'),body.get('day')
-                if not isinstance(kind,str) or ('day' in body and not isinstance(day,str)):
+            if action == 'metrics_delete':
+                kind, day = body.get('metric'), body.get('day')
+                if not isinstance(kind, str) or ('day' in body and not isinstance(day, str)):
                     raise ValueError('请选择有效的删除范围')
-                labels={'sleep':('睡眠','健康'),'heart':('心率','心率步数','健康'),'steps':('步数','心率步数','健康')}
-                events=[row for row in events if not (row[1]=='快照' and row[2].partition(' ')[0] in labels.get(kind,())
-                        and (not day or str(datetime.fromtimestamp(row[0]).date())==day))]
-            result=_manage(directory,body,now,events)
-            if action=='metrics_delete' or data.get('_pruned'):
-                _save(directory,data,events)
+            result = _manage(directory, body, now, events)
+            if action == 'metrics_delete':
+                events = _retained_events(directory, events)
+                if kind == 'usage':
+
+                    def selected(stamp):
+                        return not day or str(datetime.fromtimestamp(stamp).date()) == day
+
+                    events = [row for row in events if row[1] not in _APPS or not selected(row[0])]
+                    data['pwa'] = [row for row in data.get('pwa', []) if not selected(row[0])]
+                    if 'boundary' in data and selected(data['boundary']['at']):
+                        data.pop('boundary')
+            if action == 'metrics_delete' or data.get('_pruned'):
+                _save(directory, data, events)
             return result
         if action == 'stats':
             return {'paired': bool(data), 'stats': daily_phone_stats(data, events, midnight, now) if data else None}
         if action == 'pwa_view':
             if metrics.paused(directory):
-                return {'ok':False}
-            if (view not in ('app', 'chat', 'hidden') or not _valid_target(session)
-                    or type(observed_at) not in (int, float) or not yesterday <= observed_at <= now + 60):
+                return {'ok': False}
+            if (
+                view not in ('app', 'chat', 'hidden')
+                or not _valid_target(session)
+                or type(observed_at) not in (int, float)
+                or not yesterday <= observed_at <= now + 60
+            ):
                 raise ValueError
             if not data:
                 return {'ok': False}
@@ -653,10 +856,10 @@ def activity(directory, action, *, device, key='', report='', locked=None, targe
             if sample not in samples:
                 data['pwa'] = sorted([*samples, sample], key=lambda row: row[0])
                 _save(directory, data, events)
-                _settle_usage(directory,data,events,now)
+                _settle_usage(directory, data, events, now)
             return {'ok': True}
         if action == 'pair':
-            data = {'nonce': secrets.token_hex(16), 'pwa': data.get('pwa', [])}
+            data = {**{k: data[k] for k in ('boundary', 'pwa') if k in data}, 'nonce': secrets.token_hex(16)}
         elif action == 'wifi_on':
             if not data or not _valid_target(target):
                 raise PairingError('请先配对这台 iPhone。')
@@ -664,43 +867,49 @@ def activity(directory, action, *, device, key='', report='', locked=None, targe
         elif action == 'wifi_off':
             data.pop('wifi', None)
         elif action == 'clear':
-            metrics.clear(directory,now)
+            metrics.clear(directory, now)
             if not data:
                 path.unlink(missing_ok=True)
             events = []
             data.pop('pwa', None)
+            data.pop('boundary', None)
         elif action not in ('list', 'report'):
             raise ValueError
 
         token = None
         if data:
             # Derive on demand. Only the authenticated phone sees the reporting key.
-            scope = f"phone-report:{directory.name}:{data['nonce']}".encode()
+            scope = f'phone-report:{directory.name}:{data["nonce"]}'.encode()
             token = base64.urlsafe_b64encode(hmac.digest(device.encode(), scope, 'sha256')).decode().rstrip('=')
         if action == 'report':
-            verify_report_key(token,key)
+            verify_report_key(token, key)
             if body and 'metrics' in body:
-                if set(body)!={'metrics'}:
+                if set(body) != {'metrics'}:
                     raise ValueError('指标和普通活动请分批上报')
                 try:
-                    return metrics.ingest(directory,body['metrics'],now)
+                    return metrics.ingest(directory, body['metrics'], now)
                 except ValueError:
-                    with metrics.database(directory,write=True) as db:
-                        metrics.save(db,'last_error','上报未保存，请检查日期、来源和单位')
+                    with metrics.database(directory, write=True) as db:
+                        metrics.save(db, 'last_error', '上报未保存，请检查日期、来源和单位')
                     raise
             if body and 'sync' in body:
-                if set(body)!={'sync'}:
+                if set(body) != {'sync'}:
                     raise ValueError('同步进度需单独请求')
-                return metrics.sync_plan(directory,body['sync'],datetime.fromtimestamp(now).date())
+                return metrics.sync_plan(directory, body['sync'], datetime.fromtimestamp(now).date())
             if metrics.paused(directory):
                 raise ValueError('手机采集已暂停')
-            if data.get('events'):
-                data,events,midnight,yesterday=_read(directory,now,settle=True)
+            if data.pop('_unsettled', False):
+                data, events, midnight, yesterday = _read(directory, now, settle=True)
             _merge_report(events, report, locked, now, midnight, yesterday)
-            _save(directory,data,events)
-            _settle_usage(directory,data,events,now)
-            if isinstance(report,str) and '快照 睡眠' in report:
-                _migrate_sleep(directory,events,now)
+            if isinstance(report, str) and '快照 ' in report:
+                filtered = _retained_events(directory, events)
+                if len(filtered) != len(events):
+                    raise ValueError('该日期已删除，需先允许重新导入')
+                events = filtered
+            _save(directory, data, events)
+            _settle_usage(directory, data, events, now)
+            if isinstance(report, str) and '快照 ' in report:
+                _migrate_metrics(directory, events, now)
             return {'ok': True}
         if (action != 'list' or data.get('_pruned')) and data:
             _save(directory, data, events)

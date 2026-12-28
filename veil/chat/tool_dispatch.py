@@ -269,11 +269,11 @@ def _dispatch_builtin(chat, name, call, request_id, tool_call_id, autonomy, offe
         return (*query_chat_history(chat, jargs(), wrap_untrusted_tool_data, tool_call_id=tool_call_id), name)
     if chat.profile and name in ('profile_sheet', 'jot_about_lan', 'ongoing'):
         return execute_profile_tool(chat, call, autonomy=autonomy, request_id=request_id, tool_call_id=tool_call_id)
-    if name=='life_record':
-        args=jargs()
-        if isinstance(args,dict) and args.get('kind')=='care' and args.get('action')!='list' and (
-                autonomy or not chat.host_turn.owner_host_turn or chat.host_turn.host_work_followup):
-            return 'Only an explicit owner request can change sleep care.','被拒绝','睡眠约定'
+    if name == 'life_record':
+        args = jargs()
+        if (isinstance(args, dict) and args.get('kind') == 'care' and args.get('action') != 'list'
+                and (autonomy or not chat.host_turn.owner_job_controls())):
+            return 'Only an explicit owner request can change sleep care.', '被拒绝', '睡眠约定'
         return chat.life_records.invoke(args)
     if name == 'check_phone':
         from veil.phone_activity import query_history

@@ -383,9 +383,8 @@ class Hub:
                     from veil.life import life_care
                     try:
                         life_care.poll(self)
-                    except (ValueError,OSError,UserError):
-                        if notice:=user_notices.calendar_read_error(self.chat):
-                            self.output(notice)
+                    except (ValueError, OSError, UserError) as exc:
+                        logging.warning('生活约定暂时无法核对，将在下一轮重试 (%s)', type(exc).__name__)
                     calendar = user_notices.claim_calendar_work(self.chat, time.monotonic() - self.last_interaction >= 1200)
                     with self.cond:
                         if (scheduled := calendar or user_notices.claim_due_scheduled_work(self.chat)) is not None:

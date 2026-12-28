@@ -7,14 +7,14 @@ type Metric = keyof typeof labels;
 const periods = { "7d": "近 7 天", "30d": "近 30 天", this_week: "本周", last_week: "上周", this_month: "本月", last_month: "上月", custom: "自选日期" };
 const endpoint = "/api/mobile/activity";
 type Info = {
-  settings: { enabled: Metric[]; paused: boolean; apps: boolean; care: boolean; sources: Partial<Record<Metric,string>>; from?: Partial<Record<Metric,string>> };
+  settings: { enabled: Metric[]; paused: boolean; apps: boolean; care: boolean; sources: Partial<Record<Metric,Record<string,string>>>; from?: Partial<Record<Metric,string>> };
   rule: { cancelled?: boolean; paused?: boolean; enabled: boolean; nights?: number; goal_minutes?: number; time?: string; streak?: number;
-    pending?: {due:string}; review?: string; last?: {via:string; at:string}; acknowledged?: string };
+    pending?: {due:string}; review?: string; last?: {via:string; at:string; revised?:boolean}; acknowledged?: string };
   last_sync?: number; last_error?: string;
 };
 type Values = { mean_seconds?:number; mean?:number; seconds?:number; count?:number; min?:number; max?:number; latest?:number|string; recorded_seconds?:number };
-type Summary = Values & { start:string; end:string; valid:number; days:number; missing:string[]; missing_count:number; mean_bedtime?:string; goal_nights?:number; below?:number; sources:string[] };
-type Day = Values & { day:string; sources:string[]; complete:boolean; incomplete?:string; observed_at?:string; start?:string; end?:string;
+type Summary = Values & { awakening_nights?:number; mean_awakenings?:number; mean_awake_seconds?:number; start:string; end:string; valid:number; days:number; missing:string[]; missing_count:number; mean_bedtime?:string; goal_nights?:number; below?:number; sources:string[] };
+type Day = Values & { awakenings?:number; night_awake?:number; longest_awake?:number; day:string; choices?:{start:string;end:string;seconds:number}[]; available_sources?:string[]; sources:string[]; complete:boolean; incomplete?:string; observed_at?:string; measured_at?:string; start?:string; end?:string;
   segments?:[string,string,string][]; stages?:Record<string,number>; nap_seconds?:number; sleep_hr?:Values; veil_seconds?:number; chat_seconds?:number;
   apps?:{name:string; opens:number; seconds?:number}[] };
 type Report = {current:Summary; previous:Summary; rows:Day[]; next_offset?:number};
@@ -114,8 +114,11 @@ export default function LifeMetrics({ revision }: { revision?: string }) {
       <p className="font-editorial text-[28px] leading-tight tabular-nums">{value(metric,current)}</p>
       <p>有效 {current.valid} / {current.days} {metric==="sleep"?"晚":"天"} · 缺测与未结算均不计入</p>
       {!!current.goal_nights && <p>有目标的 {current.goal_nights} 晚中，{current.below} 晚低于目标</p>}
+      {metric==="sleep" && current.valid>0 && <p>{current.mean_awakenings==null?"暂无可核对的夜醒记录":
+        "平均每晚清醒 "+current.mean_awakenings+" 次，合计 "+duration(current.mean_awake_seconds)+" · "+current.awakening_nights+" 晚有分期"}</p>}
       {current.mean_bedtime && <p>平均入睡 {current.mean_bedtime}</p>}
       <div className="border-t border-hairline pt-2" style={VEIL_MUTED}>对照 {result.previous.start} 至 {result.previous.end}
+        {result.previous.mean_awakenings!=null && <div>平均每晚清醒 {result.previous.mean_awakenings} 次 · {result.previous.awakening_nights} 晚有分期</div>}
         <div>{value(metric,result.previous)} · 有效 {result.previous.valid}/{result.previous.days}</div>
       </div>
       {metric==="usage" && <p>只计算收到的完整区间，和系统屏幕时间可能有差异。</p>}
@@ -128,6 +131,7 @@ export default function LifeMetrics({ revision }: { revision?: string }) {
         <span className="font-semibold">长期保存{labels[metric]}</span>
         {toggle(metric,"长期保存"+labels[metric],!!on,{enabled:on?settings.enabled.filter(k=>k!==metric):[...settings.enabled,metric]})}
       </div>
+      {metric==="sleep" && <p style={VEIL_MUTED}>旧快捷指令上报的连续睡眠自动计入。多段睡眠请在每天的记录里选主睡眠。心率也开启长期保存后才保留睡眠心率范围。</p>}
       <p style={VEIL_MUTED}>按日保存在这台电脑。角色主动查询时会把所需结果交给当前模型。关闭后保留已有历史。</p>
       {metric==="usage" && <div className="flex items-center justify-between">保存各 App 明细{toggle("apps","保存各 App 明细",settings.apps,{apps:!settings.apps})}</div>}
       <div className="flex items-center justify-between">暂停手机采集{toggle("paused","暂停手机采集",settings.paused,{paused:!settings.paused})}</div>
@@ -155,7 +159,7 @@ export default function LifeMetrics({ revision }: { revision?: string }) {
         <button disabled={busy || !rule.enabled} style={VEIL_ACCENT_STYLE} className={button}>保存睡眠约定</button>
       </form>
       {rule.nights && <p>连续未达标 {rule.streak} / {rule.nights} 晚 · {!rule.enabled || rule.paused?"约定已暂停":rule.pending?"待提醒":rule.acknowledged?"本次已确认":"约定生效中"}</p>}
-      {rule.last && <p>{short(rule.last.at)} · {rule.last.via==="chat"?"已写入聊天":"已发系统提醒"}</p>}
+      {rule.last && <p>{short(rule.last.at)} · {rule.last.via==="chat"?"已写入聊天":"已发系统提醒"}{rule.last.revised && " · 提醒后的数据已有修订"}</p>}
       {rule.review && <p>约好在 {short(rule.review)} 复查</p>}
       {rule.cancelled && <p>已停止提醒</p>}
       {(rule.nights || rule.review) && <div className="flex flex-wrap gap-2">
@@ -177,7 +181,13 @@ export default function LifeMetrics({ revision }: { revision?: string }) {
         <summary>{r.day}　{r.incomplete || value(metric,r)}{!r.complete && " · 未结算"}</summary>
         <div className="space-y-2 pt-2 break-words">
           <p>{r.sources.join("、")}{r.observed_at && " · 采集于 "+short(r.observed_at)}</p>
+          {r.measured_at && <p>最近测量 {short(r.measured_at)}，不代表全天平均。</p>}
+          {r.choices?.map(c=><button type="button" key={c.start} className={button+" block text-left"} style={VEIL_PANEL_STYLE}
+            disabled={busy} onClick={()=>change("metrics_main",{day:r.day,observed_at:r.observed_at,start:c.start},"已确认主睡眠，统计已更新")}>
+            {short(c.start)} – {short(c.end)} · {duration(c.seconds)}　设为主睡眠
+          </button>)}
           {r.start && r.end && <p>{short(r.start)} 至 {short(r.end)} · 按醒来日</p>}
+          {r.awakenings!=null && <p>睡着后清醒 {r.awakenings} 次 · 共 {duration(r.night_awake)}{!!r.awakenings && " · 最长 "+duration(r.longest_awake)}</p>}
           {r.stages && <p>{Object.entries(r.stages).map(([k,v])=>(units[k]||k)+" "+duration(v)).join(" · ")}</p>}
           {r.stages && <button type="button" disabled={busy} className="underline" onClick={()=>void run(async()=>{
             const data=await api<Report>(endpoint,{action:"metrics_query",topic:"sleep",date_from:r.day,date_to:r.day});
@@ -189,7 +199,7 @@ export default function LifeMetrics({ revision }: { revision?: string }) {
           {r.sleep_hr && <p>睡眠心率 {value("heart",r.sleep_hr)} · {r.sleep_hr.count} 次采样</p>}
           {metric==="usage" && <p>VEIL {duration(r.veil_seconds)} · 聊天 {duration(r.chat_seconds)}</p>}
           {r.apps?.map(a=><p key={a.name}>{a.name} · {a.opens} 次 · {duration(a.seconds)}</p>)}
-          {r.sources.length>1 && r.sources.map(source=><button className={button} key={source} disabled={busy}
+          {r.available_sources?.map(source=><button className={button} key={source} disabled={busy}
             style={VEIL_PANEL_STYLE} onClick={()=>change("metrics_settings",{metric,source,day:r.day})}>从这天起采用 {source}</button>)}
           <button type="button" className="underline" disabled={busy} onClick={()=>remove(r.day)}>删除这一天</button>
         </div>
