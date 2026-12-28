@@ -436,3 +436,11 @@ def recovery_items(rows):
                     memory_id=str(state.get('memory_id') or item.get('id') or ''),
                     event_id=str(state.get('event_id') or ''))
     return sorted(reviews.values(), key=lambda it: it['time'])
+
+
+def recovery_counts(items):
+    counts = dict.fromkeys(('pending', 'needs-review', 'needs-source', 'recovered', 'covered', 'historical', 'archived'), 0)
+    for it in items:
+        if it['status'] in counts:
+            counts[it['status']] += 1
+    return {'total': len(items), **counts}

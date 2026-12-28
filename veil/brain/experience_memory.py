@@ -545,11 +545,7 @@ class ExperienceMemory:
                   'memory_id': it['memory_id'], 'time': str(it.get('time') or '')[:19],
                   'attempts': it['attempts'], 'chars': len(str(it.get('draft') or '')),
                   'last_error': it['last_error'][:120]} for it in items[:12]]
-        counts = dict.fromkeys(('pending', 'needs-review', 'needs-source', 'recovered', 'covered', 'historical', 'archived'), 0)
-        for item in items:
-            if item['status'] in counts:
-                counts[item['status']] += 1
-        return {'total': len(items), **counts, 'items': clean}
+        return {**experience_batch.recovery_counts(items), 'items': clean}
 
     def _recover_item(self, item, visible):
         draft = str(item.get('draft') or '').strip()
