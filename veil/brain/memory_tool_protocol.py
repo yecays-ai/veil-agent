@@ -50,7 +50,7 @@ TRACE = SimpleNamespace(name='trace_mem', inputSchema={
     'type': 'object', 'required': ['bucket_id'], 'additionalProperties': False,
     'properties': {
         'bucket_id': {'type': 'string', 'description':
-            'ID of a memory shown in this conversation (automatic recall or recall).'},
+            'ID of a shown memory. For edits to text or title/reason, read_memory again if its version is missing or changed.'},
         'content': {'type': 'string', 'description':
             'Replace the whole body with this text. Leave it empty with old_str/new_str.'},
         'old_str': {'type': 'string', 'description':

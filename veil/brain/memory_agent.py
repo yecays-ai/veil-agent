@@ -55,7 +55,7 @@ def record_memory(memory, fields, *, events, via, source=None, source_key=''):
 
 
 def revise_memory(memory, memory_id, text, seen, *, events, via, reason, title='', why='',
-                  sources=None, source=None, source_key='', archive_raw=False, expected_sha=''):
+                  sources=None, source=None, source_key='', archive_raw=False, expected_revisions=None):
     """Revise event or standalone text without writing a second copy of the current body."""
     event_id = None
     if events and via != 'experience-rewrite':
@@ -64,7 +64,7 @@ def revise_memory(memory, memory_id, text, seen, *, events, via, reason, title='
         event_id = event['event_id']
     if event_id:
         status = events.revise(event_id, text, title, seen=seen, why=reason, why_remembered=why, merge_sources=sources,
-                               source=source, source_key=source_key)
+                               source=source, source_key=source_key, expected_revisions=expected_revisions)
         return status, event_id, None
     if not sources and seen.strip() == text:
         if title or why:
@@ -73,8 +73,8 @@ def revise_memory(memory, memory_id, text, seen, *, events, via, reason, title='
             return 'unchanged', None, None
     fields = {'bucket_id': memory_id, 'content': text, 'edit_reason': reason,
               '_seen_bodies': {memory_id: seen, **(sources or {})}, 'archive_raw': archive_raw}
-    if expected_sha:
-        fields['expected_sha256'] = expected_sha
+    if expected_revisions:
+        fields['_seen_revisions'] = expected_revisions
     if source and source.get('versions'):
         fields['_source_versions'] = source['versions']
         if source_key:
@@ -164,13 +164,16 @@ class Memory(RecallLifecycle):
         try:
             if not op_id:
                 return authority.call(name, args, embedder=embedder)
+            # A read revision is a write precondition, not part of an interrupted operation's identity.
+            fingerprint_args = ({k: v for k, v in args.items() if k != 'expected_sha256'}
+                                if name == 'trace_mem' and args.get('_panel_edit') is False else args)
             legacy = (self.write_fingerprint({k: v for k, v in args.items() if k not in ('link_to', 'meaning')})
                       if name == 'hold' and ('link_to' in args or 'meaning' in args)
-                      else self.write_fingerprint({k: v for k, v in args.items() if k != '_panel_edit'})
+                      else self.write_fingerprint({k: v for k, v in fingerprint_args.items() if k != '_panel_edit'})
                       if name == 'trace_mem' and args.get('_panel_edit') is False else None)
             receipt = authority.call(name, args, embedder=embedder, via=via,
                                      if_current=chat_source_guard(self, args.get('_source_versions')),
-                                     claim=(op_id, self.write_fingerprint(args), legacy))
+                                     claim=(op_id, self.write_fingerprint(fingerprint_args), legacy))
             op_id = receipt.operation_id
             authority.acknowledge(receipt.seq, op_id)
         except Exception as exc:

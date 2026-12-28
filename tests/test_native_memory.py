@@ -337,9 +337,77 @@ class MemoryToolGuardTests(Fixture):
     def call(self, name, args, approval=None):
         return self.tools.invoke(name, args, approval)
 
+    def test_evicted_read_version_cannot_overwrite_the_users_correction(self):
+        key = 'mem001'
+        self.assertEqual(self.call('read_memory', {'memory_id': key})[1], '成功')
+        self.assertTrue(self.native.panel_edit(key, {'content': 'Lan corrected the note'})[0])
+        stale = {'bucket_id': key, 'content': 'Stale draft', 'title': 'Stale title', 'why_remembered': 'Stale reason'}
+        self.assertEqual(self.call('trace_mem', stale)[1], '被拒绝')
+        for i in range(self.memory.SURFACED_LIMIT):
+            other = f'other{i}'
+            _seed_brain_md(self.memory, other, '---\nid: ' + other + '\ntitle: Other\n---\nOther note')
+            self.assertEqual(self.call('read_memory', {'memory_id': other})[1], '成功')
+        self.assertNotIn(key, self.memory.surfaced_versions)
+        for fields in ({'content': 'Stale draft'}, {'title': 'Stale title'}, {'why_remembered': 'Stale reason'}):
+            self.assertEqual(self.call('trace_mem', {'bucket_id': key, **fields})[1], '被拒绝')
+        self.assertEqual(self.memory.content_for(key), 'Lan corrected the note')
+        self.assertEqual(self.call('read_memory', {'memory_id': key})[1], '成功')
+        self.assertEqual(self.call('trace_mem', {'bucket_id': key, 'content': 'New understanding'})[1], '成功')
+        self.assertEqual(self.memory.content_for(key), 'New understanding')
+
+    def test_unchanged_text_is_still_version_checked_before_writing(self):
+        key = 'mem001'
+        self.assertEqual(self.call('read_memory', {'memory_id': key})[1], '成功')
+        old = self.memory.content_for(key)
+        original_call = self.memory.call
+
+        def edit_before_write(name, args, **kwargs):
+            if name == 'trace_mem' and not args.get('_panel_edit'):
+                self.assertTrue(self.native.panel_edit(key, {'content': 'Lan wrote a correction'})[0])
+            return original_call(name, args, **kwargs)
+
+        with patch.object(self.memory, 'call', side_effect=edit_before_write):
+            self.assertNotEqual(self.call('trace_mem', {'bucket_id': key, 'content': old})[1], '成功')
+        self.assertEqual(self.memory.content_for(key), 'Lan wrote a correction')
+
+    def test_interrupted_trace_receipt_survives_reading_the_committed_version(self):
+        key = 'mem001'
+        self.assertEqual(self.call('read_memory', {'memory_id': key})[1], '成功')
+        args = {'bucket_id': key, 'old_str': 'old memory', 'new_str': 'old memory updated'}
+        with patch.object(self.memory.brain_authority, 'acknowledge', side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                self.call('trace_mem', args)
+        reopened = Memory(self.cfg, self.store, self.memory.budget, Mock())
+        self.addCleanup(reopened.__exit__, None, None, None)
+        reopened.embedder = lambda: None
+        native = NativeMemoryTools(reopened, 8192)
+        self.assertEqual(native.invoke('read_memory', {'memory_id': key})[1], '成功')
+        self.assertEqual(native.invoke('trace_mem', args)[1], '成功')
+        self.assertEqual(reopened.content_for(key).strip(), 'old memory updated body')
+        self.assertEqual(len(reopened._brain_read(lambda reader: reader.versions(key))), 1)
+
+    def test_merge_checks_the_source_version_not_only_its_body(self):
+        target, source = 'mem001', 'source'
+        _seed_brain_md(self.memory, source, '---\nid: source\ntitle: Source\n---\nAnother note')
+        for key in (target, source):
+            self.assertEqual(self.call('read_memory', {'memory_id': key})[1], '成功')
+        original_call = self.memory.call
+
+        def edit_before_write(name, args, **kwargs):
+            if name == 'trace_mem' and not args.get('_panel_edit'):
+                self.assertTrue(self.native.panel_edit(source, {'why_remembered': 'User clarified the note'})[0])
+            return original_call(name, args, **kwargs)
+
+        with patch.object(self.memory, 'call', side_effect=edit_before_write):
+            result, state, _ = self.call('hold', {'target_id': target, 'content': 'Merged draft', 'merge_ids': [source]})
+        self.assertNotEqual(state, '成功', result)
+        self.assertFalse(self.memory.is_archived(source))
+        self.assertEqual(self.memory.content_for(target).strip(), 'old memory body')
+
     def test_trace_preserves_exact_snapshot_reasons_and_read_only_history(self):
         original = self.raw.replace('tags: [keep]', 'tags: [keep]\nmeaning: old meaning metadata')
         _seed_brain_md(self.memory, 'mem001', original)
+        self.assertEqual(self.call('read_memory', {'memory_id': 'mem001'})[1], '成功')
         reason, why = 'corrected the interpretation', 'why this memory matters'
         result, state, _ = self.call('trace_mem', {'bucket_id': 'mem001', 'content': 'updated body',
                                                'why_remembered': why, 'edit_reason': reason})
@@ -360,6 +428,7 @@ class MemoryToolGuardTests(Fixture):
         self.assertEqual(self.memory.content_for('mem001'), 'updated body')
 
     def test_history_can_read_every_version_and_rejects_a_stale_cursor(self):
+        self.assertEqual(self.call('read_memory', {'memory_id': 'mem001'})[1], '成功')
         for i in range(12):
             body = f'past-{i:02d} ' + '河' * 300
             self.assertEqual(self.call('trace_mem', {'bucket_id': 'mem001', 'content': body})[1], '成功')
@@ -388,6 +457,7 @@ class MemoryToolGuardTests(Fixture):
                 self.assertIn('无法读取', self.memory.command(command))
 
     def test_archive_restore_and_pending_delete_control_history_and_previously_seen_cards(self):
+        self.assertEqual(self.call('read_memory', {'memory_id': 'mem001'})[1], '成功')
         self.assertEqual(self.call('trace_mem', {'bucket_id': 'mem001', 'content': 'Current body'})[1], '成功')
         self.assertEqual(self.call('read_memory', {'memory_id': 'mem001'})[1], '成功')
         self.assertEqual(self.call('trace_mem', {'bucket_id': 'mem001', 'archive': True})[1], '成功')
@@ -506,6 +576,7 @@ class MemoryToolGuardTests(Fixture):
                     self.assertEqual(self.memory._brain_read(lambda r: [__import__("json").loads(row[0]) for row in r.connection.execute("SELECT raw_json FROM delete_requests ORDER BY created_at")]), [])
 
     def test_trace_edit_forwards_only_canonical_non_delete_flag(self):
+        self.assertEqual(self.call('read_memory', {'memory_id': 'mem001'})[1], '成功')
         approval = Mock(side_effect=AssertionError('edits need no deletion approval'))
         calls = []
         orig = self.memory.brain_authority.call
@@ -591,6 +662,7 @@ class MemoryToolGuardTests(Fixture):
         native = NativeMemoryTools(reopened, 500)
         for key, expected in (('committed', '成功'), ('unconfirmed', '出错')):
             with self.subTest(key=key):
+                self.assertEqual(native.invoke('read_memory', {'memory_id': key})[1], '成功')
                 reply, state, _ = native.invoke('trace_mem', {'bucket_id': key, 'old_str': 'A', 'new_str': 'AA'})
                 self.assertEqual(state, expected, reply)
                 self.assertEqual(reopened.content_for(key).strip(), 'AA')
@@ -605,6 +677,7 @@ class MemoryToolGuardTests(Fixture):
         for changes in cases:
             with self.subTest(changes=changes):
                 self.assertTrue(native.panel_lock('mem001', False)[0])
+                self.assertEqual(self.call('read_memory', {'memory_id': 'mem001'})[1], '成功')
                 raced = []
                 def lock_after_precheck(name, args, **kwargs):
                     if name == 'trace_mem':
@@ -675,6 +748,7 @@ class MemoryToolGuardTests(Fixture):
 
     def test_noop_patch_never_reembeds_and_cannot_empty_a_memory(self):
         self.memory.call('trace_mem', {'bucket_id': 'mem001', 'content': 'Whole body'})
+        self.assertEqual(self.call('read_memory', {'memory_id': 'mem001'})[1], '成功')
         embed = Mock(side_effect=AssertionError('no provider request for an unchanged/rejected body'))
         self.memory.embedder = lambda: embed
         for old, new, status in [('not present', 'unused', '被拒绝'),

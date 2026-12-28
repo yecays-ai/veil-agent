@@ -282,13 +282,13 @@ class NativeMemoryTools:
             args = {**args, 'pinned': pin}
         if error := self._priority_error(pin, args.get('importance'), edit_reason, memory_id):
             return error, '被拒绝', summary
-        body_edit = old_str != new_str if patch else isinstance(replacement, str) and replacement.strip() not in ('', old.strip())
-        editing = body_edit or 'title' in args or 'why_remembered' in args
+        body_edit = old_str != new_str if patch else isinstance(replacement, str) and replacement not in ('', old)
+        editing = patch or bool(args.get('content')) or 'title' in args or 'why_remembered' in args
         revision = self.memory.surfaced_versions.get(memory_id) if editing else None
-        if revision and revision != card_revision(card):
-            return 'This memory changed after you read it. Read it again before editing.', '被拒绝', summary
+        if editing and revision != card_revision(card):
+            return 'This memory changed or has not been read. Read it again before editing.', '被拒绝', summary
         if self.events is not None and body_edit and (event_id := self.events.event_for_memory(memory_id)):
-            result = self._trace_event_story(card, event_id, args, summary, patch, should_stop)
+            result = self._trace_event_story(card, event_id, args, summary, patch, should_stop, revision)
         else:
             result = self._apply_trace({**args, 'expected_sha256': revision} if revision else args, summary, by_lan=False)
             card.update(trace_changes(args))
@@ -339,7 +339,7 @@ class NativeMemoryTools:
             return 'Deletion was not confirmed. Check the memory state before retrying.', '出错', summary
         return identity_text('{user_name} approved; the memory and its saved old versions were erased.', self.memory.cfg), '成功', f'{summary}（已彻底删除）'
 
-    def _trace_event_story(self, card, event_id, args, summary, patch, should_stop):
+    def _trace_event_story(self, card, event_id, args, summary, patch, should_stop, revision):
         memory_id, seen_body = args['bucket_id'], card['body']
         event = self.events.story.event(event_id) or {}
         story = event.get('story') or ''
@@ -365,7 +365,8 @@ class NativeMemoryTools:
             return 'Stopped before revision; nothing was changed.', '被拒绝', summary
         title = args['title'].strip()[:TITLE_LIMIT] if isinstance(args.get('title'), str) else ''
         if self.events.revise(event_id, text, title, seen=seen_body,
-                              why=args.get('edit_reason') or 'trace', seen_story=story, archive_raw=True) != 'revised':
+                              why=args.get('edit_reason') or 'trace', seen_story=story, archive_raw=True,
+                              expected_revisions={memory_id: revision}) != 'revised':
             return 'The story could not be revised (changed, locked, or invalid); nothing was changed.', '被拒绝', summary
         card.update(body=self.events.story.projection(text), title=title or card['title'])
         return MemoryToolResult('Experience story and its memory view revised together; old version saved.', memory_id, edited=True), '成功', summary
@@ -524,7 +525,8 @@ class NativeMemoryTools:
             reason, event_id, receipt = revise_memory(
                 self.memory, target_id, content, cards[target_id]['body'], events=self.events, via='rewrite',
                 reason='hold(target_id) 重写', title=title.strip()[:TITLE_LIMIT] if isinstance(title, str) else '',
-                why=why.strip(), sources=sources, archive_raw=True, expected_sha=seen[target_id])
+                why=why.strip(), sources=sources, archive_raw=True,
+                expected_revisions={key: seen[key] for key in ids})
         except WriteConflict as exc:
             return f"{'The target' if exc.args == (target_id,) else 'A source memory'} changed after search. Nothing was updated; search again before retrying.", '出错', summary
         if reason == 'unchanged':

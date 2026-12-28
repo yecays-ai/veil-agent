@@ -21,6 +21,7 @@ from veil.brain.storage import brain_events, brain_read
 from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
 from veil.brain.storage.brain_lock import event_write_lock
 from veil.brain.storage.brain_read import BrainRead, linked_events
+from veil.brain.storage.brain_writer import WriteConflict
 from veil.brain.storage.primitives import (
     event_clock_time, event_edit_state, is_finished, is_retired, normalize_paragraphs, parse_json_object,
     json_fingerprint, record_time, reopened,
@@ -445,7 +446,7 @@ class EventMemory:
 
     @_serialized
     def revise(self, event_id, text, title='', seen=None, why='整理', *, why_remembered='', merge_sources=None,
-               source=None, seen_story=None, archive_raw=False, source_key='', if_current=None):
+               source=None, seen_story=None, archive_raw=False, source_key='', if_current=None, expected_revisions=None):
         if self.revision_recorded(source_key):
             return 'revised'
         event = self.story.event(event_id)
@@ -483,7 +484,7 @@ class EventMemory:
                 if_current=if_current or chat_source_guard(self.memory, (source or {}).get('versions')),
                 embedder=self._embedder(), merge_sources=merge_sources,
                 archive_raw=archive_raw or bool(explicit_title), operation_reason='事件故事修订',
-                seen_projection=old_projection if memory_id else None, seen_event=event,
+                seen_projection=old_projection if memory_id else None, seen_event=event, expected_revisions=expected_revisions,
                 ledger_rows=(
                     ('event-revision', {'state': 'done', 'event_id': event_id, 'revision_id': revision_id, 'at': stamp,
                                         **({'merged': True} if merge_sources else {}),
@@ -493,7 +494,7 @@ class EventMemory:
                 ))
         except ProjectionLocked:
             return 'locked'
-        except ProjectionConflict:
+        except (ProjectionConflict, WriteConflict):
             return 'conflict'
         except Exception:
             return 'write_failed'

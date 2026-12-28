@@ -330,6 +330,7 @@ class BrainAuthority:
         panel_edit = bool(args.get('_panel_edit'))
         archive, restore = args.get('archive') in (1, True), args.get('restore') in (1, True)
         seen_bodies = args.get('_seen_bodies') or {}
+        seen_revisions = args.get('_seen_revisions') or {}
         body_changed = False
         ids = {memory_id, *seen_bodies}
         if isinstance(merge_into, str) and merge_into:
@@ -343,7 +344,11 @@ class BrainAuthority:
             brain_writer.apply_merge_into(conn, memory_id, merge_into, 'tool merge')
             return f'已归档→{memory_id}', False, memory_id
         for src, seen in seen_bodies.items():
-            if not recall_visible(current.get(src)) or current[src]['body'] != seen:
+            if not recall_visible(current.get(src)):
+                raise brain_writer.WriteConflict(src)
+            if src in seen_revisions:
+                brain_writer._check_expected_sha(conn, src, seen_revisions[src])
+            elif current[src]['body'] != seen:
                 raise brain_writer.WriteConflict(src)
         if changes or archive or restore:
             event = memory_story(conn, memory_id) if panel_edit or changes.keys() & {'title', 'why_remembered'} else None
@@ -394,7 +399,7 @@ class BrainAuthority:
     def commit_event_bundle(self, *, event, stage=None, projection=None, title='', why_remembered='', importance=None, pinned=None,
                             embedder=None, operation_reason='事件故事更新', ledger_rows=(),
                             seen_projection=None, defer_story=False, allow_locked_stage=False,
-                            merge_sources=None, seen_event=..., archive_raw=False, if_current=None):
+                            merge_sources=None, seen_event=..., archive_raw=False, if_current=None, expected_revisions=None):
         embed = method if callable(method := getattr(embedder, 'embed', None)) else embedder
         memory_id, result = event.get('memory_id'), None
         needs_vector = projection and projection != seen_projection
@@ -411,6 +416,8 @@ class BrainAuthority:
                 raise ProjectionConflict('event changed concurrently')
             if stage is not None and conn.execute("SELECT 1 FROM event_stages WHERE stage_id=? AND state IN ('committed','superseded')", (stage['stage_id'],)).fetchone():
                 raise ProjectionConflict('stage already resolved')
+            for key, revision in (expected_revisions or {}).items():
+                brain_writer._check_expected_sha(conn, key, revision)
             target = memory_edit_guards(conn, (memory_id,)).get(memory_id) if memory_id else None
             reviewed = seen_event if isinstance(seen_event, dict) else {}
             old_story = reviewed.get('story') if projection is not None or stage is not None else None

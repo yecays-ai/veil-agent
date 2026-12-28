@@ -273,6 +273,33 @@ class EventMemoryTests(EventFixture):
         row = self.memory._brain_read(lambda r: r.memory(mid))
         self.assertEqual((row['title'], row['why_remembered']), ('Sunrise', 'New reason'))
 
+    def test_event_rewrite_rechecks_the_revision_after_the_tool_read(self):
+        for tool in ('trace_mem', 'hold'):
+            with self.subTest(tool=tool):
+                body, title = f'A lantern at dawn for {tool}.', f'Lantern {tool}'
+                saved = self.events.record(body, title, why='Old reason')
+                mid = saved['memory_id']
+                self.assertEqual(self.native.invoke('read_memory', {'memory_id': mid})[1], '成功')
+                before = self.memory._brain_read(lambda reader: reader.memory(mid))
+                revise = self.events.revise
+
+                def competing_edit(*args, **kwargs):
+                    reply, state, _ = self.native.invoke('trace_mem', {
+                        'bucket_id': mid, 'why_remembered': f'Newer reason {tool}'})
+                    self.assertEqual(state, '成功', reply)
+                    return revise(*args, **kwargs)
+
+                args = {('bucket_id' if tool == 'trace_mem' else 'target_id'): mid,
+                        'content': 'Stale body', 'title': 'Stale title'}
+                if tool == 'hold':
+                    args['why_remembered'] = 'Stale reason'
+                with patch.object(self.events, 'revise', side_effect=competing_edit):
+                    result, state, _ = self.native.invoke(tool, args)
+                self.assertNotEqual(state, '成功', result)
+                row = self.memory._brain_read(lambda reader: reader.memory(mid))
+                self.assertEqual((row['body'], row['title'], row['why_remembered']),
+                                 (before['body'], before['title'], f'Newer reason {tool}'))
+
     def test_reason_only_panel_edit_wins_even_during_embedding(self):
         saved = self.events.record('Lantern at dawn.', 'Lantern', why='Old reason')
         mid = saved['memory_id']
@@ -360,6 +387,7 @@ class EventMemoryTests(EventFixture):
         _, state, _ = self.save('The charcoal note arrived before dawn.', 'The charcoal note')
         self.assertEqual(state, '成功')
         memory_id, row = next(iter(self.rows().items()))
+        self.assertEqual(self.native.invoke('read_memory', {'memory_id': memory_id})[1], '成功')
         for extra in ({}, {'title': 'A renamed note'}):
             with self.subTest(extra=extra):
                 result, state, _ = self.native.invoke('trace_mem', {
