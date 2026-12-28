@@ -142,6 +142,24 @@ class ChatSendUITests(unittest.TestCase):
 
         return fixture, token, request
 
+    def test_phone_recovers_after_a_lazy_module_has_been_replaced(self):
+        fixture, token, _ = self.paired_chat()
+        with chat_browser(fixture, token) as (browser, port, expect):
+            phone = browser.new_page(viewport={'width': 430, 'height': 932}, is_mobile=True, has_touch=True)
+            phone.goto(f'http://127.0.0.1:{port}/mobile/?t={token}')
+            brain = phone.locator('[data-app-id="brain"]').first
+            expect(brain).to_be_visible()
+            pattern = '**/mobile/ui/dist/assets/MemoryEngineView-*.js'
+            phone.route(pattern, lambda route: route.fulfill(status=404, body='old chunk removed'))
+            brain.click()
+            recover = phone.get_by_role('button', name='恢复页面')
+            expect(recover).to_be_visible()
+            phone.unroute(pattern)
+            with phone.expect_response(lambda response: 'MemoryEngineView-' in response.url and response.status == 200, timeout=5000):
+                recover.click()
+            expect(phone.get_by_role('heading', name='记忆引擎', exact=True)).to_be_visible()
+            expect(recover).to_have_count(0)
+
     def test_phone_screen_request_is_notification_only_and_chat_gets_one_photo(self):
         from PIL import Image
 
