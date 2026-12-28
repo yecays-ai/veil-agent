@@ -15,7 +15,7 @@ from veil.brain.recall.recall_judge import load_settings as judge_settings
 from veil.brain.recall.recall_rotation import Cooldown, select_blocks
 from veil.brain.recall.recall_rotation import settings as recall_settings
 from veil.brain.storage import brain_events
-from veil.brain.storage.brain_read import BrainRead
+from veil.brain.storage.brain_read import BrainRead, linked_events
 from veil.brain.storage.primitives import load_json_dict, recall_visible
 from veil.core.agent_types import UserError
 from veil.paths import atomic_write_bytes
@@ -99,11 +99,24 @@ class RecallLifecycle:
         omitted = self.replacing_ids
         return {k: row for k, row in rows.items() if k not in omitted and recall_visible(row)}
 
-    def visible_records(self, ids, *, visibility_only=False):
+    def visible_records(self, ids, *, visibility_only=False, with_story=False):
         ids = tuple(dict.fromkeys(ids))
         if not ids:
             return {}
-        rows = self._visible_rows(self._brain_read(lambda r: r.memories(ids, visibility_only=visibility_only), default={}))
+
+        def load(reader):
+            if not with_story:
+                return reader.memories(ids, visibility_only=visibility_only)
+            reader.connection.execute('BEGIN')
+            rows = reader.memories(ids)
+            try:
+                for key, (event_id, story) in linked_events(reader.connection, rows, 'story').items():
+                    rows[key].update(story=story, event_id=event_id)
+            except (OSError, sqlite3.Error, UserError) as exc:
+                self.retrieval_failure('event_ownership', exc)
+            return rows
+
+        rows = self._visible_rows(self._brain_read(load, default={}))
         return {k: rows[k] for k in ids if k in rows and (visibility_only or rows[k]['body'] is not None)}
 
     @staticmethod
@@ -278,8 +291,7 @@ class RecallLifecycle:
         ids = set(normal).union(opening)
         if options:
             ids.update(options['association'], options['extra'])
-        terms = sorted(dict.fromkeys(t for t in brain_retrieval.tokenize(query, stopwords_enabled=True)
-                                     if len(t) > 1), key=len, reverse=True)
+        terms = brain_retrieval.match_terms(query)
         db = reader.connection
         db.execute('BEGIN')
         version = db.execute('PRAGMA data_version').fetchone()[0] if options else None
@@ -382,7 +394,8 @@ class RecallLifecycle:
             budget_dropped=[it['id'] for it in dropped if it.get('reason') == 'budget'],
             items=[{'id': it['id'], 'source': it.get('source'), 'tokens': it.get('tokens'), 'complete': it.get('complete'),
                     'paragraphs': it.get('paragraphs'), 'not_shown': bool(it.get('not_shown')), 'read_id': it['id'],
-                    'event': it.get('event_id') or '', 'story': bool(it.get('event_id'))} for it in items],
+                    'event': it.get('event_id') or '', 'story': not it.get('not_shown') and bool(
+                        it.get('primary_story') or it.get('related'))} for it in items],
             relevant_recall=[it['id'] for it in recall_items if it.get('kind') in ('search', 'context', 'relevant', 'rotation')],
             lifecycle={'delivered': False, 'rolled_back': False, 'received': list(receipt['seen'])}, budget=plan,
         )

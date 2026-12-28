@@ -263,8 +263,9 @@ def _dispatch_builtin(chat, name, arguments, request_id, tool_call_id, autonomy,
         return invoke(chat, jargs())
     if name == 'check_phone':
         from veil.phone_activity import query_history
-        return query_history(chat.store.root / chat.cfg.id, jargs(), autonomy=autonomy)
-    if name == 'ask_phone_screen':
+        return query_history(chat.store.root / chat.cfg.id, jargs(), autonomy=autonomy,
+                             should_stop=_stop_check(chat, autonomy))
+    if name == 'peek_phone_screen':
         return approval_requests.request_screen_share(chat, jargs())
     if name == 'ledger':
         from veil.life.bookkeeping import invoke

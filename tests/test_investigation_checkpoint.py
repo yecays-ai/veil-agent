@@ -212,7 +212,7 @@ class InvestigationCheckpointTests(unittest.TestCase):
             self.assertEqual(bool(guard('shove_it', args, True, target)), should_block)
 
     def test_retry_can_reobserve_window_but_cannot_repeat_write(self):
-        for name in ('peek_screen', 'snooping_around', 'eye_window', 'scribble'):
+        for name in ('peek_pc_screen', 'snooping_around', 'eye_window', 'scribble'):
             args = {'window_id': 'w-1'} if name == 'eye_window' else {}
             self.store.append('test/tools.jsonl', {
                 'request_id': 'original', 'call_id': name, 'tool': name,
@@ -222,7 +222,7 @@ class InvestigationCheckpointTests(unittest.TestCase):
         guard = InvestigationCheckpoint(self.store, 'test').tool_replay_guard(
             autonomy=False, checkpoint_resuming=False, history_events=[],
             regeneration_parent_message_id=None, retry_of_request_id='original')
-        for name in ('peek_screen', 'snooping_around', 'eye_window'):
+        for name in ('peek_pc_screen', 'snooping_around', 'eye_window'):
             args = {'window_id': 'w-1'} if name == 'eye_window' else {}
             self.assertIsNone(guard(name, args, None))
         self.assertIn('earlier attempt', guard('scribble', {}, None))

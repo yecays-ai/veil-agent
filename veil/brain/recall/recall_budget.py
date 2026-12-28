@@ -81,9 +81,9 @@ def read_pointer(key, event_id, tools):
     return '(Use ' + ' or '.join(where) + ' to read the complete record.)' if where else ''
 
 
-def matched_excerpt(body, block, shown, fits):
+def matched_excerpt(body, terms, shown, fits):
     visible = shown.lower()
-    missing = [term for term in block.get('matches', ()) if term not in visible]
+    missing = [term for term in terms if term not in visible]
     if not missing:
         return ''
     for sentence in sentence_parts(body):
@@ -91,6 +91,31 @@ def matched_excerpt(body, block, shown, fits):
         if any(term in plain for term in missing) and fits(sentence):
             return sentence
     return ''
+
+
+def source_and_story(body, preview, block, fits):
+    # A source can describe a situation that its reviewed story later corrected.
+    terms = block.get('matches', ())
+    related = block.get('related', '')
+    match = matched_excerpt(body, terms, '' if related else preview, fits)
+    if not related:
+        if not match:
+            return preview, ''
+        first, sep, last = preview.partition('\n\n[…]\n\n')
+        combined = sep.join((first, match, last))
+        return (combined if sep and fits(combined) else match), ''
+    if preview and (not match or match in preview) and fits(preview + '\n\n' + related):
+        return preview, related
+    source = match or next(sentence_parts(body), '')
+    if not source or not fits(source):
+        source = preview
+    if not source:
+        return '', ''
+    if not fits(source + '\n\n' + related):
+        label, _, story = related.partition('\n')
+        end = bookends(story, lambda part: fits(source + '\n\n' + label + '\n' + part))
+        related = label + '\n' + end if end else ''
+    return source, related
 
 
 def project_blocks(blocks, space, tools):
@@ -102,17 +127,18 @@ def project_blocks(blocks, space, tools):
             block = {**block, 'pointer': ' '.join(filter(None, (pointer, directory)))}
             limit = min(block['limit'] or MEMORY_READ_PAGE_CHARS, MEMORY_READ_PAGE_CHARS)
             header, _, body = block['text'].partition('\n')
-            if pointer and (block['limit'] or space is not None) and not block.get('pinned') and len(body) > limit:
-                preview = bookends(body, lambda part, n=limit: len(part) <= n)
-                match = matched_excerpt(body, block, preview, lambda s, n=limit: len(s) <= n)
-                if match:
-                    first, sep, last = preview.partition('\n\n[…]\n\n')
-                    combined = sep.join((first, match, last))
-                    preview = combined if sep and len(combined) <= limit else match
-                text = '\n'.join(filter(None, (header, preview, block['pointer'])))
-                block.update(text=text, partial=True, not_shown=not preview, preview_body=preview)
-            elif directory:
-                block['text'] += '\n' + block['pointer']
+            related = block.get('related', '')
+            size = len(body) + (len(related) + 2 if related else 0)
+            if pointer and (block['limit'] or space is not None) and not block.get('pinned') and size > limit:
+                def within_limit(text, n=limit):
+                    return len(text) <= n
+                preview = bookends(body, within_limit) if len(body) > limit else body
+                body, related = source_and_story(body, preview, block, within_limit)
+                block.update(partial=True, not_shown=not body, preview_body=body, related=related)
+            if related:
+                body += '\n\n' + related
+            suffix = block['pointer'] if directory or block.get('partial') else ''
+            block['text'] = '\n'.join(filter(None, (header, body, suffix)))
         projected.append(block)
     return projected
 
@@ -151,14 +177,17 @@ def fit(blocks, allowance, calibration, *, framing=None):
         pointer = block.get('pointer') or ''
         tail = '\n' + pointer if pointer else ''
         content = block['text'].removesuffix(tail)
+        related = block.get('related', '')
+        if related:
+            content = content.removesuffix('\n\n' + related)
         header, _, original = content.partition('\n')
         body, pieces = partial_text(content, lambda t, b=block: fits(b, t), pointer)
-        match = matched_excerpt(original, block, body.partition('\n')[2] if body else '',
-                                lambda s, b=block, h=header, t=tail: fits(b, h + '\n' + s + t))
-        if match:
-            body, pieces = header + '\n' + match, 1
-        if body:
-            keep(idx, block, body + tail, complete=False, paragraphs=pieces)
+        preview = body.partition('\n')[2] if body else ''
+        excerpt, related = source_and_story(original, preview, block,
+            lambda part, b=block, h=header, t=tail: fits(b, h + '\n' + part + t))
+        if excerpt:
+            text = header + '\n' + excerpt + ('\n\n' + related if related else '') + tail
+            keep(idx, block, text, complete=False, paragraphs=pieces if excerpt == preview else 1, related=related)
             continue
         text = not_shown_text(block)
         if fits(block, text):

@@ -130,7 +130,7 @@ tool_groups = [{groups}]
         from veil.phone_activity import activity
         directory = self.chat.store.root / self.cfg.id
         self.assertNotIn('check_phone', self.names())
-        self.assertNotIn('ask_phone_screen', self.names())
+        self.assertNotIn('peek_phone_screen', self.names())
         key = activity(directory, 'pair', device='demo')['key']
         activity(directory, 'report', device='demo', key=key, report='打开 相册\n电量 50\n已锁定\n开始充电')
 
@@ -140,12 +140,13 @@ tool_groups = [{groups}]
             return _execute_tool_call(self.chat, request, 'probe', name, False, offered=offered)
 
         self.assertIn('check_phone', self.names())
-        self.assertIn('ask_phone_screen', self.names())
+        self.assertIn('peek_phone_screen', self.names())
+        self.assertNotIn('ask_phone_screen', self.names())
         self.assertNotIn('check_phone', str(next(t for t in chat_tools.tool_schemas(self.chat) if t['function']['name']=='expand_capability')))
-        self.assertEqual(call('ask_phone_screen', reason='May I see your screen?').state, '被拒绝')
+        self.assertEqual(call('peek_phone_screen', reason='May I see your screen?').state, '被拒绝')
         self.assertFalse(self.chat.pending_approvals.screen_share_request())
         with patch('veil.autonomy.phone_push.has_subscription', return_value=True):
-            self.assertEqual(call('ask_phone_screen', reason='May I see your screen?').state, '成功')
+            self.assertEqual(call('peek_phone_screen', reason='May I see your screen?').state, '成功')
         self.assertTrue(self.chat.pending_approvals.screen_share_request())
         result = call('check_phone', app='相册')
         self.assertEqual(result.state, '成功')
@@ -153,13 +154,29 @@ tool_groups = [{groups}]
         self.assertNotIn('开始充电', result.result)
         self.assertNotIn(key, result.result)
         self.assertEqual(call('check_phone', limit=0).state, '被拒绝')
+        self.assertEqual(call('check_phone', view='live').state, '被拒绝')
+        with patch('veil.life.watch_pulse.read', return_value=dict(target='test-band', name='HUAWEI Band')) as read:
+            found = activity(directory, 'pulse_scan', device='demo')
+            activity(directory, 'pulse_on', device='demo', body=found)
+            read.return_value = {'bpm': 79, 'received_at': '12:05'}
+            self.assertIn('"bpm": 79', call('check_phone', view='live').result)
+            self.assertEqual(read.call_args.args[0], 'test-band')
+
+            def stop_during_scan(_, check):
+                self.chat.user_stop.set()
+                check()
+                self.fail('Connected after stop')
+
+            read.side_effect = stop_during_scan
+            self.assertIn('已停止', call('check_phone', view='live').result)
+            self.chat.user_stop.clear()
         activity(directory, 'report', device='demo', key=key, report='离开 相册')
         closed = call('check_phone', limit=1).result
         self.assertIn('打开到离开间隔', closed)
         self.assertIn('🔋 50%', closed)
         activity(directory, 'disable', device='demo')
         self.assertNotIn('check_phone', self.names())
-        self.assertNotIn('ask_phone_screen', self.names())
+        self.assertNotIn('peek_phone_screen', self.names())
         self.assertEqual(call('check_phone').state, '被拒绝')
 
     def test_my_log_daily_tool_rankings(self):
@@ -169,7 +186,7 @@ tool_groups = [{groups}]
         now = datetime.now().astimezone()
         for when, names in ((now, ['footprints', 'check_phone', 'peek_screen']),
                             (now, ['check_phone', 'scout_icons']),
-                            (now-timedelta(days=1), ['peek_screen'] * 20)):
+                            (now-timedelta(days=1), ['peek_pc_screen'] * 20)):
             self.chat.store.append(f'{self.cfg.id}/autonomy.jsonl', {
                 'started_at': when.isoformat(), 'tools': [{'tool':name} for name in names]})
         offered = chat_tools.tool_schemas(self.chat)
@@ -179,7 +196,7 @@ tool_groups = [{groups}]
         stats = json.loads(result.result)
         self.assertEqual((stats['runs'], stats['calls']), (2, 5))
         self.assertEqual(stats['most'], {'name':'check_phone', 'count':3})
-        self.assertEqual(stats['least'], {'name':'peek_screen', 'count':1})
+        self.assertEqual(stats['least'], {'name':'peek_pc_screen', 'count':1})
 
     def test_phone_tool_reaches_model_without_logging_activity(self):
         from veil.phone_activity import activity
@@ -195,7 +212,7 @@ tool_groups = [{groups}]
                 self.assertNotIn('样例相册', str(messages))
                 self.assertNotIn('31.222200', str(messages))
                 self.assertIn('check_phone', tools)
-                self.assertIn('ask_phone_screen', tools)
+                self.assertIn('peek_phone_screen', tools)
                 reply = tool_response([_call('check_phone', {}, 'read'),
                                    _call('check_phone', {'topic': '睡眠', 'day': 'today'}, 'sleep')])
             else:
@@ -293,7 +310,7 @@ tool_groups = [{groups}]
         self.cfg.tools['host_execution'] = True
         self.cfg.provider['max_input_tokens'] = 65536
         direct = {'shell', 'case_the_lab', 'read_notes', 'scribble',
-                  'eye_window', 'peek_screen', 'snooping_around', 'scout_icons',
+                  'eye_window', 'peek_pc_screen', 'snooping_around', 'scout_icons',
                   'tidy_icons', 'restore_icons', 'test_drive', 'launch_game',
                   'file_hash', 'ambush_screen'}
         extra = {'rabbit_hole', 'skim_page', 'dig_deep', 'look_pic', 'poke_control'}

@@ -426,6 +426,20 @@ class ChatAssemblyBudgetTests(ChatAssemblyFixture, unittest.TestCase):
         self.assertLessEqual(budget['memory_used'], budget['memory_allowance'])
 
 class AuthoritativeStoryTests(MemoryLevelFixture, unittest.TestCase):
+    def test_active_search_shows_the_current_match_even_when_it_is_past_the_byte_limit(self):
+        memory = self.memory({'account': {'content': 'The account was banned.'}})
+        native = NativeMemoryTools(memory, max_result_bytes=230)
+        self.assertIn('banned', native.invoke('recall', {'query': 'banned'})[0])
+        fixture_event_append(memory, 'events', {
+            'event_id': 'account', 'memory_id': 'account', 'title': 'Appeal',
+            'story': 'We waited. ' * 60 + 'The account was restored.' + ' Then we talked.' * 60,
+            'first_at': '2026-10-01T10:00:00'})
+        text, state, _ = native.invoke('recall', {'query': 'restored'})
+        self.assertEqual(state, '成功')
+        self.assertIn('The account was restored.', text)
+        self.assertNotIn('banned', text)
+        self.assertLessEqual(len(text.encode()), 230)
+
     def test_a_shorter_authoritative_story_replaces_the_longer_old_fragment(self):
         rows = {'claude': {'content': 'the old fragment about the ban that was later reversed',
                            'title': 'The Claude account'}}

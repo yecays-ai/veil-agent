@@ -517,11 +517,14 @@ class MobileLanTest(TestCase):
             path.write_text('{', encoding='utf8')
             self.assertTrue(manage('list')['damaged'])
             self.assertFalse(manage('list')['rows'])
+            self.assertEqual(manage('clear')['rows'], [])
+            self.assertFalse(path.exists())
             key = manage('pair')['key']
             send('打开 邮件', '离开 邮件', '打开 邮件')
             self.assertIn('未收到离开记录', query_history(root, {})[0])
             path.write_text('{', encoding='utf8')
             manage('disable')
+            self.assertEqual(manage('clear')['rows'], [])
             self.assertFalse(path.exists())
 
     @skipUnless(os.environ.get('VEIL_REQUIRE_CHAT_UI') == '1', 'requires a local browser')

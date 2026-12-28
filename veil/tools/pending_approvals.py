@@ -17,7 +17,7 @@ MAX_ITEMS = 200
 _MODEL_GRANT_PROCESS = f"model:{uuid.uuid4().hex}:"
 _TERMINAL_DECISIONS = (approvals.STATUS_APPROVED, approvals.STATUS_DENIED, approvals.STATUS_REVOKED)
 SCREEN_SHARE_TOOL = {'type': 'function', 'function': {
-    'name': 'ask_phone_screen',
+    'name': 'peek_phone_screen',
     'description': 'Ask the user to share one phone screenshot voluntarily. Only the user can initiate capture and confirm sending the image.',
     'parameters': {'type': 'object', 'properties': {'reason': {'type': 'string', 'maxLength': 200}}, 'required': ['reason']},
 }}
@@ -480,7 +480,7 @@ def read_activity(chat, args):
 def request_screen_share(chat, args):
     from veil.autonomy import phone_push
     from veil.phone_activity import ACTIVITY_FILE
-    name = 'ask_phone_screen'
+    name = 'peek_phone_screen'
     if not (chat.store.root / chat.cfg.id / ACTIVITY_FILE).is_file():
         return 'The phone is not paired.', '被拒绝', name
     reason = args.get('reason') if isinstance(args, dict) else None

@@ -65,6 +65,32 @@ class EventSourceRecallTests(RecallMemoryFixture, unittest.TestCase):
         for marker in ('FRAGMARK', 'V1STORYMARK', 'V2STORYMARK'):
             self.assertEqual(text.count(marker), 1)
 
+    def test_long_source_keeps_its_match_and_the_reviewed_outcome(self):
+        rows = {'frag': {'title': 'Banned Wednesday', 'vector': [1, 0],
+                         'content': 'First note. ' * 76 + '\n\nThe account was banned on Wednesday.\n\n' + 'Noise. ' * 148},
+                'V1': {'content': 'The account was suspended.', 'vector': [0, 1]}}
+        memory = self.memory(rows, [self.event('V1', 'frag', story='The account was restored.')])
+        memory.embedder = lambda: lambda _: [1, 0]
+        for query in ('banned restored', 'banned'):
+            memory.context(query, include_opening=False, defer=True)
+            for space in (3000, 180):
+                with self.subTest(query=query, space=space):
+                    sent = str(memory.finish_recall(space=space))
+                    self.assertIn('The account was banned on Wednesday.', sent)
+                    self.assertEqual(sent.count('The account was restored.'), 1)
+                    self.assertIn('Related reviewed event [V1]', sent)
+
+    def test_outage_counts_distinct_hits_before_limiting_the_pool(self):
+        from test_recall_judge import FakeJudgeModel
+        rows = {'A': {'content': 'First firing. Special kiln.'}, 'frag': {'content': 'Special kiln.'},
+                'B': {'content': 'Special kiln. Repair.'}, 'C': {'content': 'Special kiln. Later visit.'}}
+        memory = self.memory(rows, [self.event('A', 'frag', story=rows['A']['content'])])
+        memory.attach_recall_judge(memory.cfg, FakeJudgeModel(error=TimeoutError()))
+        with patch.object(memory, 'search_candidates', return_value=[{'id': key} for key in rows]):
+            refs, text = self.recalled(memory, 'special kiln')
+        self.assertEqual(refs, ['A', 'B', 'C'])
+        self.assertIn('Later visit.', text)
+
     def test_matching_source_keeps_its_text_without_repeating_the_event(self):
         memory = self.memory()
         refs, text = self.recalled(memory, 'kiln glaze spanish examination')
