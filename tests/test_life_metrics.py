@@ -872,6 +872,111 @@ class MetricsGatewayTests(unittest.TestCase):
         self.admin('metrics_settings', paused=True)
         self.report(400, sync=request)
 
+    def test_live_heart_subscribes_only_to_the_confirmed_band_and_disconnects(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from veil.life import watch_pulse
+
+        calls = []
+        packet = bytes([6, 87])
+
+        class Client:
+            def __init__(self, device, *, pair, services, disconnected_callback):
+                calls.append((device.address, pair, services))
+                self.disconnect = disconnected_callback
+
+            async def __aenter__(self):
+                return self
+
+            async def start_notify(self, characteristic, notify):
+                calls.append(characteristic)
+                notify(None, bytes([4, 91]))
+                notify(None, bytes([7, 255, 255]))
+                if packet:
+                    notify(None, packet)
+                else:
+                    self.disconnect(self)
+
+            async def __aexit__(self, *_):
+                calls.append('closed')
+                self.disconnect(self)
+
+        def found(address):
+            return (SimpleNamespace(address=address, name='HUAWEI Band'), SimpleNamespace(local_name=None))
+
+        scan = AsyncMock(return_value={'one': found('one')})
+        ble = SimpleNamespace(BleakScanner=SimpleNamespace(discover=scan), BleakClient=Client)
+        live = dict(view='live')
+        with patch.dict('sys.modules', {'bleak': ble, 'bleak.exc': SimpleNamespace(BleakError=ConnectionError)}):
+            self.assertEqual(
+                self.client.request(self.port, '/api/mobile/activity', {'action': 'pulse_scan'}, key=self.key)[0], 403
+            )
+            self.report(400, action='pulse_scan')
+            query_history(self.root, {})
+            scan.assert_not_awaited()
+            candidate = self.admin('pulse_scan')
+            self.assertFalse(calls)
+            self.admin('pulse_on', **candidate)
+            scan.return_value = {'other': found('other')}
+            self.assertIn('广播', query_history(self.root, live)[0])
+            self.assertFalse(calls)
+            scan.return_value['one'] = found('one')
+            self.assertEqual(self.client.request(self.port, '/api/mobile/activity', {'action': 'pulse_scan'})[0], 400)
+            self.assertIn('"bpm": 87', query_history(self.root, live)[0])
+            self.assertEqual(calls, [('one', False, [watch_pulse.SERVICE]), watch_pulse.MEASUREMENT, 'closed'])
+            packet = None
+            result, state, _ = query_history(self.root, live)
+            self.assertEqual(state, '出错')
+            self.assertNotIn('87', result)
+            self.assertEqual(calls.count('closed'), 2)
+            self.admin('pair')
+            self.assertEqual(query_history(self.root, live)[1], '被拒绝')
+
+    def test_live_heart_uses_only_new_samples_and_honors_revocation(self):
+        from veil.life import watch_pulse
+
+        self.assertEqual(watch_pulse._bpm(bytes([6, 74])), 74)
+        self.assertEqual(watch_pulse._bpm(bytes([1, 1, 1])), 257)
+        self.assertIsNone(watch_pulse._bpm(bytes([4, 82])))
+        self.assertIsNone(watch_pulse._bpm(bytes([1, 82])))
+        self.admin('metrics_settings', enabled=['heart'])
+        self.report(event='快照 心率 心率时间：2026年11月30日 10:10；心率：62')
+        live = dict(view='live', topic='心率')
+        with patch.object(watch_pulse, 'read', return_value=dict(target='watch-id', name='HUAWEI Band 9')) as read:
+            self.assertEqual(query_history(self.root, live)[1], '被拒绝')
+            read.assert_not_called()
+            detected = self.admin('pulse_scan')
+            self.admin('pulse_off')
+            self.assertEqual(
+                self.client.request(self.port, '/api/mobile/activity', dict(action='pulse_on', **detected))[0], 400
+            )
+            self.assertTrue(self.admin('pulse_on', **self.admin('pulse_scan'))['pulse'])
+            read.return_value = dict(bpm=81, received_at=self.now.isoformat())
+            result, state, _ = query_history(self.root, live)
+            self.assertEqual(state, '成功')
+            self.assertIn('"bpm": 81', result)
+            self.assertEqual(read.call_args.args[0], 'watch-id')
+            self.assertNotIn('watch-id', str(self.admin('list')))
+            self.assertEqual(self.admin('metrics_query', topic='heart')['current']['last_sample']['bpm'], 62)
+            read.side_effect = ValueError('未收到广播')
+            result, state, _ = query_history(self.root, live)
+            self.assertEqual(state, '出错')
+            self.assertNotIn('62', result)
+            self.admin('metrics_settings', paused=True)
+            self.assertEqual(query_history(self.root, live)[1], '被拒绝')
+            self.admin('metrics_settings', paused=False)
+
+            def revoke(_, check):
+                self.admin('metrics_settings', paused=True)
+                self.admin('metrics_settings', paused=False)
+                return dict(bpm=82)
+
+            read.side_effect = revoke
+            result, state, _ = query_history(self.root, live)
+            self.assertEqual(state, '被拒绝')
+            self.assertNotIn('82', result)
+
     def test_failed_delete_keeps_both_views_consistent(self):
         self.admin('metrics_settings', enabled=['sleep'])
         self.report(event='快照 睡眠\n2026年11月29日 23:00→2026年11月30日 06:00 Core')

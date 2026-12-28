@@ -18,7 +18,7 @@ ALWAYS_ON = frozenset({
     'ongoing',
     # Host execution, real-path file tools, subagents, and window observation. Web search/fetch follow the role's web setting.
     'shell', 'case_the_lab', 'read_notes', 'scribble',
-    'peek_screen', 'snooping_around', 'eye_window', 'check_phone', 'ask_phone_screen',
+    'peek_pc_screen', 'snooping_around', 'eye_window', 'check_phone', 'peek_phone_screen',
     'scout_icons', 'tidy_icons', 'restore_icons',
     # wakes and long tasks: a running long task must always be able to report progress
     'set_my_alarm', 'quest_check', 'quest_update', 'beg_lan',

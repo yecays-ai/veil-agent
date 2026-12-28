@@ -6,7 +6,7 @@ import { HairlineSwitch, useAsyncTask, VEIL_ACCENT_STYLE, VEIL_PANEL_STYLE } fro
 import { api, copyText } from "../liveChat";
 
 type Row = { title: string; time: string; detail: string; kind: string };
-type Activity = { wifi?: boolean; wifi_status?: string; key?: string; rows: Row[]; yesterday?: Row[]; damaged?: boolean };
+type Activity = { pulse?: boolean; wifi?: boolean; wifi_status?: string; key?: string; rows: Row[]; yesterday?: Row[]; damaged?: boolean };
 const endpoint = "/api/mobile/activity";
 
 const views = { timeline: "时间线", stats: "统计", care: "关心", connect: "连接" } as const;
@@ -47,7 +47,14 @@ export default function PhoneActivity({ userName, characterName, onBack, revisio
         if (!response.ok) throw Error((await response.json()).error || "上报失败，请检查配对");
         setNote("连接成功，已收到这台手机的前台记录");
       }
-      const body = action === "list" || action === "test" ? undefined : { action };
+      let body: Record<string, unknown> | undefined = action === "list" || action === "test" ? undefined : { action };
+      if (action === "pulse_on") {
+        const { name, target, revision } = await api<{ name: string; target: string; revision: string }>(
+          endpoint, { action: "pulse_scan" }
+        );
+        if (!window.confirm(`确认「${name}」是你的手环，并允许${characterName}按需读取实时心率？`)) return;
+        body = { action, target, revision };
+      }
       const next = await api<Activity>(endpoint, body);
       ++version.current;
       setState(next);
@@ -195,6 +202,17 @@ export default function PhoneActivity({ userName, characterName, onBack, revisio
                 onChange={() => update(state.wifi ? "wifi_off" : "wifi_on")} />
             </div>
             {state.wifi && <p role="status">{state.wifi_status}</p>}
+          </section>}
+          {paired && <section className={panel}>
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="font-semibold text-[16px]">手环实时心率</h2>
+              <HairlineSwitch ariaLabel="手环实时心率" checked={!!state.pulse} disabled={busy}
+                onChange={()=>update(state.pulse ? "pulse_off" : "pulse_on")}/>
+            </div>
+            <p className="text-[13px] text-ink-secondary">{state.pulse
+              ? "已绑定，查询时才连接，读完断开。关闭此项即可解除绑定。"
+              : "开启华为手环的心率广播，靠近电脑后打开此项。"}</p>
+            <p className="text-[13px] text-ink-secondary">读数会发给当前模型，不计入日统计。暂停手机采集时停用。</p>
           </section>}
         </>}
         {paired && view !== "timeline" && <LifeMetrics section={view} characterName={characterName}

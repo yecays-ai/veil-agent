@@ -60,27 +60,27 @@ class ToolNameTests(unittest.TestCase):
             cfg = Character('fixture', 'Fixture', 'fictional persona', 2, 100,
                             {'model': 'fake', 'max_input_tokens': 8000}, 'fake',
                             tools={'enabled': True, 'max_steps': 4})
-            allowed = {'peek_screen'}
-            schema = SimpleNamespace(name='peek_screen', description='Read the foreground window.',
+            allowed = {'peek_pc_screen'}
+            schema = SimpleNamespace(name='peek_pc_screen', description='Read the foreground window.',
                                      inputSchema={'type': 'object', 'properties': {}, 'required': []})
-            execute = Mock(return_value=('Fictional window.', '成功', 'peek_screen'))
+            execute = Mock(return_value=('Fictional window.', '成功', 'peek_pc_screen'))
             manager = ToolDirectory([ToolBinding(lambda: [schema] if schema.name in allowed else [],
                                                         execute, lambda *_: 'window')])
             chat = Chat(cfg, store, Budget(store), Mock(), tools=manager, output=lambda *_: None)
             self.addCleanup(chat.mcp_services.close)
             offered = chat_tools.tool_schemas(chat)
-            self.assertIn('peek_screen', {row['function']['name'] for row in offered})
+            self.assertIn('peek_pc_screen', {row['function']['name'] for row in offered})
             self.assertNotIn('windows_foreground', {row['function']['name'] for row in offered})
-            for name, expected in (('peek_screen', '成功'), ('windows_foreground', '被拒绝')):
+            for name, expected in (('peek_pc_screen', '成功'), ('peek_screen', '被拒绝'), ('windows_foreground', '被拒绝')):
                 call = SimpleNamespace(id=name, function=SimpleNamespace(name=name, arguments='{}'))
                 result = chat_dispatch._execute_tool_call(chat, call, 'request', name, False, offered)
                 self.assertEqual(result.state, expected)
             self.assertEqual(execute.call_count, 1)
-            self.assertEqual(execute.call_args.args[:3], ('peek_screen', {}, chat.approval))
+            self.assertEqual(execute.call_args.args[:3], ('peek_pc_screen', {}, chat.approval))
             self.assertTrue(callable(execute.call_args.args[3]))
             allowed.clear()
             self.assertEqual(manager.tools, [])
-            stale = SimpleNamespace(id='stale', function=SimpleNamespace(name='peek_screen', arguments='{}'))
+            stale = SimpleNamespace(id='stale', function=SimpleNamespace(name='peek_pc_screen', arguments='{}'))
             result = chat_dispatch._execute_tool_call(chat, stale, 'request', 'stale', False, offered)
             self.assertEqual(result.state, '被拒绝')
             self.assertEqual(execute.call_count, 1)

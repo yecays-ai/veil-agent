@@ -117,6 +117,8 @@ def history(directory, events, topic, day, now, offset, limit, *, mobile=False):
 def phone_query_summary(args):
     if not isinstance(args, dict):
         return 'check_phone'
+    if args.get('view') == 'live':
+        return '实时心率'
     topic = args.get('topic')
     if isinstance(topic, str):
         topic = topic.strip()

@@ -467,7 +467,7 @@ class WindowsInteractionTools:
         if not self.get_app(app_id):
             raise ObservationError('The requested app_id is not in this character’s Windows allowlist or discovered applications.')
         if not self._valid_window_id(window_id):
-            raise ObservationError('Use an exact window_id returned by snooping_around or peek_screen.')
+            raise ObservationError('Use an exact window_id returned by snooping_around or peek_pc_screen.')
         selected = next((i for i in self.backend.list_windows(stopped) if i.get('id') == window_id), None)
         if selected is None:
             raise ObservationError('The selected window is closed or changed. List windows again; no title-based fallback is allowed.')

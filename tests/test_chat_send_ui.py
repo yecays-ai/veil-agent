@@ -143,6 +143,31 @@ class ChatSendUITests(unittest.TestCase):
 
         return fixture, token, request
 
+    def test_band_setup_scans_only_on_request_and_requires_confirmation(self):
+        fixture, token, _ = self.paired_chat()
+        band = dict(name='HUAWEI Band 9', target='fixture-band')
+        with patch('veil.life.watch_pulse.read', return_value=band) as scan, chat_browser(fixture, token) as (browser, port, expect):
+            page = browser.new_page(viewport={'width': 375, 'height': 812}, is_mobile=True, has_touch=True)
+            page.goto(f'http://127.0.0.1:{port}/mobile/?view=footprints&t={token}')
+            page.get_by_text('配对快捷指令', exact=True).click()
+            switch = page.get_by_role('switch', name='手环实时心率')
+            expect(switch).not_to_be_checked()
+            scan.assert_not_called()
+            page.once('dialog', lambda dialog: dialog.dismiss())
+            switch.click()
+            expect(switch).to_be_enabled()
+            expect(switch).not_to_be_checked()
+            page.once('dialog', lambda dialog: dialog.accept())
+            switch.click()
+            expect(switch).to_be_checked()
+            page.reload()
+            page.get_by_text('连接', exact=True).click()
+            expect(switch).to_be_checked()
+            switch.click()
+            expect(switch).not_to_be_checked()
+            self.assertEqual(scan.call_count, 2)
+            fixture.model.assert_not_called()
+
     def test_footprints_navigation_and_optional_sleep_forms_fit_a_narrow_phone(self):
         fixture, token, _ = self.paired_chat()
         with chat_browser(fixture, token) as (browser, port, expect):

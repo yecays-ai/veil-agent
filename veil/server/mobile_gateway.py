@@ -177,7 +177,9 @@ class MobileGateway(MobileAssets, HTTPTransport):
                         action == 'metrics_settings' and 'paused' in body
                     ):
                         result = await server.iphone.configure(action, handler.client_address[0], body)
-                    elif reporting or action in ('list', 'stats', 'pwa_view') or action in METRIC_ACTIONS:
+                    elif reporting or action in METRIC_ACTIONS or action in (
+                        'list', 'stats', 'pwa_view', 'pulse_scan', 'pulse_on', 'pulse_off'
+                    ):
                         result = await anyio.to_thread.run_sync(
                             lambda: activity(server.data_dir / server.character, action, device=server.phone_token,
                                              key=key, report=body.get('event'), locked=body.get('locked'),

@@ -67,7 +67,7 @@ class DenialTests(Base):
         result = overview(self.root, self.role)
         denial = {row['title']: row['detail'] for row in result['issues'] if row['kind'] == 'denial'}
         self.assertEqual(denial, {
-            'peek_screen 被拒绝': 'Permission denied at fixture path.',
+            'peek_pc_screen 被拒绝': 'Permission denied at fixture path.',
             'scribble 被拒绝': '这条记录没有保留拒绝原因。',
         })
         self.assertNotIn('recovery', result)
@@ -274,7 +274,7 @@ class ModuleTests(Base):
              'request_id': 'r'}])
         modules = {module['id']: module for module in overview(self.root, self.role)['modules']}
         self.assertEqual(modules['tools']['state'], 'error')
-        self.assertIn('peek_screen', modules['tools']['reason'])
+        self.assertIn('peek_pc_screen', modules['tools']['reason'])
         self.assertTrue(modules['tools']['last_ok_at'])
 
     def test_overview_never_raises_on_garbage(self):
