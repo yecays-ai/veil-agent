@@ -274,24 +274,28 @@ class RecallJudge:
             timings['model_seconds'] = round(self.clock() - model_started, 3)
         return parse_choice(text, letters), usage
 
-    def prepare(self, query, report):
-        """Share one embedding across search and judgment, with its own deadline."""
+    def prepare(self, query, *, wake=False):
+        """None lets search embed normally. An empty vector prevents a second request."""
+        report = dict(status='skipped', candidates=0, picked=[])
+        if not self.active():
+            if self.breaker_open():
+                report['reason'] = 'breaker_open'
+            return None, report
+        report.update(context_mode='wake' if wake else 'chat', model_seconds=0.0, vector=[])
         started = self.clock()
         try:
             self._touch_connections()
-            if self._refresh_index() is False:
-                return ()
-            return self._request(self.embed_query, query, 'embedding') or ()
+            vector = () if self._refresh_index() is False else self._request(self.embed_query, query, 'embedding')
         except Exception as exc:
             failure = exc if isinstance(exc, JudgeFailed) else JudgeFailed('embedding_error', type(exc).__name__)
-            report['embedding_seconds'] = round(self.clock() - started, 3)
+            vector = ()
+        else:
+            failure = None
+        elapsed = self.clock() - started
+        report.update(embedding_wait_ms=round(elapsed * 1000, 1), embedding_seconds=round(elapsed, 3))
+        if failure:
             self._record(started, report, failure)
-            if failure is exc:
-                raise
-            raise failure from exc
-        finally:
-            elapsed = self.clock() - started
-            report.update(embedding_wait_ms=round(elapsed * 1000, 1), embedding_seconds=round(elapsed, 3))
+        return vector or (), report
 
     def choose(self, query, rows, report, *, wake=False, recent=None, associate=False):
         started = self.clock()

@@ -385,20 +385,22 @@ class EventMemory:
 
     def _commit_stage(self, draft, *, seen_event=None, replay=False):
         # Keep recovery fields in the journal and out of the committed timeline.
-        current, committed = event_snapshot(self._db_path, draft['event_id'])
+        seed = draft['event_row']
+        current, committed = event_snapshot(self._db_path, draft['event_id'], recover_for=seed.get('memory_id') if replay else None)
         if not replay and current != seen_event:
             raise ProjectionConflict('event changed during grouping')
         stage = {k: v for k, v in draft.items() if k not in ('event_row', 'direct_entry', 'source_versions')}
-        seed = draft['event_row']
-        event = {k: v for k, v in seed.items() if k not in ('importance', 'pinned')}
         if replay and current:
-            # Older versions could archive the last stage's owner while a draft was waiting.
-            emptied = (current.get('status') == 'closed' and current.get('closed_reason') == CLOSED_EMPTIED
-                       and not committed and current.get('memory_id') and current['memory_id'] == seed.get('memory_id'))
-            if is_retired(current) and not emptied:
+            if is_retired(current) and not (
+                current.get('status') == 'closed' and current.get('closed_reason') == CLOSED_EMPTIED
+                and not committed and current.get('memory_id') and current['memory_id'] == seed.get('memory_id')
+            ):
                 raise ProjectionConflict('stage owner retired')
-            owner = current.get('memory_id') or seed.get('memory_id')
-            event = dict(reopened(current) if emptied or is_finished(current) else current, memory_id=owner)
+            stage['event_id'] = current['event_id']
+            event = reopened(current) if current.get('status') == 'closed' else dict(current)
+            event['memory_id'] = current.get('memory_id') or seed.get('memory_id')
+        else:
+            event = {k: v for k, v in seed.items() if k not in ('importance', 'pinned')}
         if replay and not event.get('memory_id'):
             rows = self.story.read_ledger('event-projection', stage_ids=(stage['stage_id'],))
             event['memory_id'] = next((r['memory_id'] for r in reversed(rows) if r.get('memory_id')), None)

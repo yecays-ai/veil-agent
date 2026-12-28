@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from veil.brain.recall import recall_judge
-from veil.brain.recall.recall_judge import DEFAULTS, JudgeFailed, RecallJudge
+from veil.brain.recall.recall_judge import DEFAULTS, RecallJudge
 from veil.brain.recall.brain_retrieval import QueryEmbedder
 from veil.core.veil_agent import Budget, Store, make_model
 
@@ -121,7 +121,7 @@ class KeeperTests(unittest.TestCase):
         warmed = threading.Event()
         with mock.patch.object(judge, '_warm_model', side_effect=warmed.set) as warm:
             for _ in range(5):
-                judge.prepare('message', {})
+                judge.prepare('message')
                 self.assertTrue(warmed.wait(2))
             warm.assert_called_once()
 
@@ -130,7 +130,7 @@ class KeeperTests(unittest.TestCase):
         embedder, model = judge.memory._embedder, judge.model
         with mock.patch.object(recall_judge, 'KEEPALIVE_PING_SECONDS', 0.02), \
                 mock.patch.object(recall_judge, 'KEEPALIVE_WINDOW_SECONDS', 0.12):
-            judge.prepare('a message', {})
+            judge.prepare('a message')
             time.sleep(0.08)
             self.assertGreaterEqual(embedder.pings, 2, 'the embedding socket must stay open')
             self.assertGreaterEqual(model.warms, 2, 'the judge socket must stay open')
@@ -177,12 +177,12 @@ class KeeperTests(unittest.TestCase):
                 self.assertEqual(provider.requests, [('GET', '/v1/models')])
                 costs = judge.memory.store.root / 'costs.jsonl'
                 self.assertFalse(costs.exists())
-                self.assertEqual(tuple(judge.prepare('real query', {})), (0.25, 0.75))
+                self.assertEqual(tuple(judge.prepare('real query')[0]), (0.25, 0.75))
                 self.assertEqual(provider.requests, [('GET', '/v1/models'), ('POST', '/v1/embeddings')])
                 events = [json.loads(line) for line in costs.read_text(encoding='utf-8').splitlines()]
                 self.assertEqual(sum(event['type'] == 'reserve' for event in events), 1)
                 judge._ping_connections()
-                self.assertEqual(tuple(judge.prepare('next query', {})), (0.25, 0.75))
+                self.assertEqual(tuple(judge.prepare('next query')[0]), (0.25, 0.75))
                 self.assertEqual([method for method, _ in provider.requests], ['GET', 'POST', 'GET', 'POST'])
                 self.assertEqual(len(provider.connections), 1)
                 self.assertGreaterEqual(judge.memory._embedder.keepalive_seconds, 60)
@@ -194,9 +194,9 @@ class KeeperTests(unittest.TestCase):
     def test_prepare_after_close_reports_closed(self):
         judge = self.make_judge()
         judge.close()
-        with self.assertRaises(JudgeFailed) as error:
-            judge.prepare('after close', {})
-        self.assertEqual(error.exception.reason, 'closed')
+        vector, report = judge.prepare('after close')
+        self.assertEqual(vector, ())
+        self.assertEqual(report['reason'], 'closed')
         self.assertEqual(judge.last['kind'], 'failed')
 
 

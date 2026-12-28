@@ -324,8 +324,11 @@ class MemoryTests(unittest.TestCase):
         self.assertNotIn('FICTIONAL_QUERY', self.diagnostics_text())
 
     def test_retrieval_failure_records_safe_stage_without_query_or_memory(self):
-        with patch.object(self.memory, 'search_candidates', side_effect=MemoryToolError('unknown')):
+        with patch.object(self.memory, '_search', side_effect=MemoryToolError('unknown')):
             self.memory.context('FICTIONAL_QUERY')
+        from veil.brain.brain_health import _runtime_failures
+        groups = _runtime_failures([self.memory.last_recall_debug], [], [])[1]
+        self.assertEqual(groups, {'retrieval:search_failed:MemoryToolError': 1})
         row = json.loads(self.diagnostics_text().splitlines()[-1])
         self.assertEqual(row, {
             'time': row['time'], 'code': 'retrieval_failed', 'stage': 'breath_search',

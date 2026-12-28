@@ -261,8 +261,7 @@ class JudgeTimerTests(unittest.TestCase):
             return [0.0]
 
         judge.embed_query = slow_embedding
-        report = {}
-        judge.prepare('q', report)
+        _, report = judge.prepare('q')
         self.assertEqual(judge.choose('q', {'a': {'body': 'body a'}}, report), [])
         elapsed = time.monotonic() - started
         self.assertLess(elapsed, 1.6)

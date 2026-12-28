@@ -118,9 +118,8 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
         vector = [0.4, 0.6]
         calls = []
 
-        def prepare(query, report):
-            report['embedding_wait_ms'] = 30
-            return vector
+        def prepare(query, *, wake):
+            return vector, {'status': 'skipped', 'embedding_wait_ms': 30}
 
         def choose(query, pool, report, **options):
             report.update(status='chosen', picked=['garden'])

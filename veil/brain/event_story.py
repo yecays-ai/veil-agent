@@ -100,13 +100,24 @@ def narrative_fields(story, source, pending, stages):
     return fields
 
 
-def event_snapshot(db_path, event_id):
+def event_snapshot(db_path, event_id, *, recover_for=None):
     with BrainRead(db_path) as reader:
         db = reader.connection
         db.execute('BEGIN')
-        events = brain_events.read_rows(db, 'events', event_id)
+        event = next(iter(brain_events.read_rows(db, 'events', event_id)), None)
+        # Old duplicate repairs moved committed stages only. Never follow a cross-card merge.
+        seen = set()
+        while recover_for and event and event.get('status') == 'merged' and event.get('memory_id') == recover_for:
+            seen.add(event_id)
+            target = event.get('merged_from')
+            if not target or target in seen:
+                break
+            owner = next(iter(brain_events.read_rows(db, 'events', target)), None)
+            if not owner or owner.get('memory_id') != recover_for:
+                break
+            event_id, event = target, owner
         stages = brain_events.read_rows(db, 'event-stages', event_id, stage_scope='committed')
-    return next(iter(events), None), brain_events.ordered_stages(stages)
+    return event, brain_events.ordered_stages(stages)
 
 
 class EventStory:

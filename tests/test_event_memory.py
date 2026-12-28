@@ -974,6 +974,28 @@ class EventMemoryTests(EventFixture):
         owner = self.events.event_for_memory(first['memory_id'])
         self.assertCountEqual([r['text'] for r in self.events.stages(owner)], ['A blue lantern.', 'It turned green.'])
 
+    def test_old_merged_draft_follows_only_a_same_card_owner_once(self):
+        first = self.events.record('A blue lantern.', 'Lantern', from_experience=True)
+        other = self.events.record('A harbour.', 'Harbour', from_experience=True)
+        owner = self.events.story.event(first['event_id'])
+        alias = dict(owner, event_id='old-alias', stage_count=0)
+        fixture_event_append(self.memory, 'events', alias)
+        with patch.object(self.memory.brain_authority, 'commit_event_bundle', side_effect=OSError('disk busy')):
+            self.events.record('It turned green.', 'Lantern', event_id=alias['event_id'])
+        for target in (other['event_id'], alias['event_id'], 'missing'):
+            fixture_event_append(self.memory, 'events', dict(alias, status='merged', merged_from=target))
+            self.assertEqual(self.events.retry_pending(), 0)
+        fixture_event_append(self.memory, 'events', dict(alias, status='merged', merged_from=first['event_id']))
+        self.native.sidecar.set_locked(first['memory_id'], True)
+        self.assertEqual(self.events.retry_pending(), 0)
+        self.native.sidecar.set_locked(first['memory_id'], False)
+        self.events.dream_pass('startup')
+        self.assertFalse(self.events.pending_stages())
+        self.assertEqual(self.events.dream_pass('startup'), 0)
+        self.assertEqual([r['text'] for r in self.events.stages(first['event_id'])], ['A blue lantern.', 'It turned green.'])
+        self.assertEqual(len(self.events.stages(other['event_id'])), 1)
+        self.assertFalse(self.events.stages(alias['event_id']))
+
     def test_retry_pending_never_overwrites_a_newer_index(self):
         first = self.events.record('She wrote meh on the charcoal note after the file list.',
                                           'The charcoal note')

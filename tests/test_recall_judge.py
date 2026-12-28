@@ -509,7 +509,7 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         memory.judge._index = lambda: broken_index
         try:
             with self.assertLogs('veil.brain.recall.recall_judge', level='WARNING') as captured:
-                self.assertEqual(memory.judge.prepare('my private diary query', {}), ())
+                self.assertEqual(memory.judge.prepare('my private diary query')[0], ())
         finally:
             memory.judge.close()
         joined = '\n'.join(captured.output)

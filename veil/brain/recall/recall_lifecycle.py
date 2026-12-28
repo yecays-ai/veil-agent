@@ -181,26 +181,16 @@ class RecallLifecycle:
     def _find_recall_candidates(self, query, recent, recall_cfg, opening, *, rotate, widen, wake):
         ret_cfg = self.retrieval_settings
         judge = self.judge if (wake or not rotate) and query.strip() else None
-        debug, choice = self.last_recall_debug, self.last_recall_debug['judge']
+        debug = self.last_recall_debug
         vector = None
-        if judge and judge.active():
-            choice.update(context_mode='wake' if wake else 'chat', model_seconds=0.0, vector=[])
-            try:
-                vector = judge.prepare(query, choice)
-            except JudgeFailed:
-                vector = ()
-        elif judge and judge.breaker_open():
-            choice['reason'] = 'breaker_open'
+        if judge:
+            vector, debug['judge'] = judge.prepare(query, wake=wake)
         candidate_k = int(ret_cfg.get('candidate_k', 8) or 8)
         asked = recall_cfg['rotation_candidates'] if widen else max(candidate_k, 3 + brain_retrieval.SEARCH_SPARE_HITS)
-        try:
-            normal = [r['id'] for r in self.search_candidates(query, asked, vector=vector)]
-        except Exception as exc:
-            debug.update(failure='breath_search', degraded={'stage': 'retrieval', 'error': type(exc).__name__})
-            self.retrieval_failure('breath_search', exc)
-            normal = []
+        normal = [r['id'] for r in self.search_candidates(query, asked, vector=vector)]
         if vector is None:
             return normal, False
+        choice = debug['judge']
         debug['retrieval']['embedding_wait_ms'] = choice['embedding_wait_ms']
         if choice['status'] == 'failed':
             error = choice['detail']
@@ -223,6 +213,7 @@ class RecallLifecycle:
             except (OSError, sqlite3.Error, ValueError, ImportError) as exc:
                 self.retrieval_failure('natural_association', exc)
         limit = max(3, recall_cfg['rotation_candidates']) if wake else max(candidate_k, judge.settings['ombre_candidates'])
+        origins = {}
         try:
             extra = judge.vector_candidates(vector, set(normal[:limit]).union(association, self.replacing_ids), choice)
             # All origins share one visibility check after vector I/O and before the model call.
@@ -232,14 +223,15 @@ class RecallLifecycle:
             associated = [k for k in association if k in cards and k not in normal]
             pool.update((k, cards[k]) for k in associated)
             vectors = [k for k in extra if k in cards and k not in pool]
-            choice.update(hybrid_limit=limit + len(associated), hybrid_candidates=len(pool), vector=vectors)
+            origins = dict(hybrid_limit=limit + len(associated), hybrid_candidates=len(pool), vector=vectors)
             pool.update((k, cards[k]) for k in vectors)
             normal = judge.choose(query, pool, choice, wake=wake, recent=recent, associate=association_enabled)
         except JudgeFailed:
             pass  # Keep direct hits when the judge cannot choose.
         except Exception as exc:
             self.retrieval_failure('recall_judge', exc)
-            choice.update(status='failed', reason='unexpected', detail=type(exc).__name__)
+            origins.update(status='failed', reason='unexpected', detail=type(exc).__name__)
+        debug['judge'] = {**choice, **origins}
         return normal, True
 
     def search_candidates(self, query, asked, *, vector=None):
@@ -251,7 +243,9 @@ class RecallLifecycle:
             rows, meta = self._search(query, asked, judge=self.judge, vector=vector)
         except Exception as exc:
             debug['failed'] = type(exc).__name__
-            self._log_failure('brain_retrieval_unavailable', exc)
+            self.last_recall_debug.update(
+                failure='breath_search', degraded={'stage': 'retrieval', 'reason': 'search_failed', 'detail': debug['failed']})
+            self.retrieval_failure('breath_search', exc)
             return []
         debug.update(meta)
         return rows
