@@ -523,8 +523,9 @@ def archive_together(chat, body=None):
                 raise ValueError
         except (TypeError, ValueError):
             return 400, {'error': '请选择今天或更早的日期。'}
-        chat.store.replace(name, {'since': start.isoformat() if start else ''})
-        return 200, {'ok': True}
+        since = start.isoformat() if start else ''
+        chat.store.replace(name, {'since': since})
+        return 200, {'ok': True, 'since': since, 'days': (today - start).days + 1 if start else None}
     try:
         saved = json.loads((chat.store.root / name).read_text(encoding='utf-8'))
     except FileNotFoundError:

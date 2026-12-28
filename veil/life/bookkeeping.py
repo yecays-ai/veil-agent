@@ -322,8 +322,11 @@ def execute(chat, body=None, *, actor='user', record_id=None):
                 if table == 'transactions':
                     notice = item
         result = get_state(db, wallet)
-    if result != state:
-        mark_ledger_changed(chat)
+        if result != state:
+            db.commit()
+            mark_ledger_changed(chat)
+        if body.get('with_revision'):
+            result['ledger_revision'] = getattr(chat, 'ledger_revision', 0)
     if notice:
         from veil.chat.interactions import _append_event
         try:

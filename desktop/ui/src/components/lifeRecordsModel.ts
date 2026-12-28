@@ -45,6 +45,7 @@ export type RecordDraft = {
 export type PeriodDraft = { previous: string | null; start: string; end: string };
 export type DayCheck = { state: string; at?: string; by?: string; followup?: string; snoozed_until?: string };
 export type Life = {
+  life_revision?: number;
   records: Row[];
   moods: Record<string, Record<string, { emoji: string; at: string }>>;
   periods: { start: string; end?: string }[];
@@ -70,8 +71,9 @@ export type Props = {
   onBackMobile?: () => void;
   onJumpToChatDate?: (date: string) => void;
   revision?: number;
+  epoch?: number;
   together?: Together | null;
-  onTogetherChange?: (next: Together) => void;
+  onTogetherChange?: (next: Pick<Together, "since" | "days">) => void;
   targetRecord?: {id: string};
   favoriteQuoteMessages?: ChatMessage[];
   onJumpToChatMessage?: (messageId: string) => void;

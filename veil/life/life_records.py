@@ -695,33 +695,37 @@ class LifeRecords:
                                                               'title':row.get('title'),'reconstructed':True})
         return {'started':started,'days':days}
 
+    def _mood_days(self):
+        if not self.moods_path.exists():
+            return {}
+        value = json.loads(self.moods_path.read_text(encoding='utf-8'))
+        if not isinstance(value, dict) or not isinstance(value.get('days'), dict):
+            raise ValueError('life moods are damaged')
+        return value['days']
+
     def moods(self):
         with self.store.mutex:
-            if not self.moods_path.exists(): return {}
-            value=json.loads(self.moods_path.read_text(encoding='utf-8'))
-            if not isinstance(value,dict) or not isinstance(value.get('days'),dict):
-                raise ValueError('life moods are damaged')
-            return {day:{semantic_role(person):slot for person,slot in people.items()}
-                    for day,people in value['days'].items()}
+            return {day: {semantic_role(person): slot for person, slot in people.items()}
+                    for day, people in self._mood_days().items()}
+
     def set_mood(self, day, person, emoji):
         person=semantic_role(person)
         if person not in MOOD_PEOPLE or not _ok_date(day): raise ValueError('invalid mood')
         if day>now()[:10]: raise ValueError('a mood cannot be set for a future day')
         if emoji and not valid_emoji(emoji): raise ValueError('mood must be one emoji')
         with self.store.mutex:
-            days=self.moods()
-            slot=days.setdefault(day,{})
-            if emoji: slot[person]={'emoji':emoji,'at':now()}
-            else: slot.pop(person,None)
-            if not slot: days.pop(day,None)
-            old=json.loads(self.moods_path.read_text(encoding='utf-8'))['days'] if self.moods_path.exists() else {}
-            saved={date:({key:value for key,value in old[date].items() if semantic_role(key)!=person}
-                         | ({person:days[date][person]} if person in days[date] else {}))
-                   if date==day and date in old else old.get(date,people) for date,people in days.items()}
+            days = self._mood_days()
+            slot = {key: value for key, value in days.get(day, {}).items() if semantic_role(key) != person}
+            if emoji:
+                slot[person] = {'emoji': emoji, 'at': now()}
+            if slot:
+                days[day] = slot
+            else:
+                days.pop(day, None)
             atomic_write_bytes(self.moods_path,
-                               (json.dumps({'days':saved},ensure_ascii=False,indent=2)+'\n').encode('utf-8'))
+                               (json.dumps({'days': days}, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
             self.revision += 1
-            return days.get(day,{})
+            return {semantic_role(key): value for key, value in slot.items()}
 
     @staticmethod
     def _sticky_replies(row):

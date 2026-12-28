@@ -249,7 +249,9 @@ class WorkspaceRoutes:
         if self.hub.chat is None:
             return http_response(503, {'error': '服务尚未就绪，请稍后重试。'})
         try:
-            return http_response(200, life_records.desktop_records(self.hub.chat))
+            chat = self.hub.chat
+            revision = chat.life_records.revision + chat.long_tasks.revision
+            return http_response(200, {**life_records.desktop_records(chat), 'life_revision': revision})
         except (OSError, ValueError, UnicodeError, UserError):
             return http_response(500, {'error': '生活记录无法安全读取。'})
 

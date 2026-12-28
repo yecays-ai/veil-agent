@@ -1,10 +1,4 @@
-"""Ticket 419: the whole-round memory budget.
-
-Covers the pure budget arithmetic (same estimator as the request builder), the protected recent
-exchange, whole-memory selection, paragraph-boundary partials with a pointer, and the request-level
-behaviour: several independent memories injected together, the recent conversation still present
-under pressure, and the final request never carrying half a sentence.
-"""
+"""Recall allocation, protected history, sentence previews and marked unbroken excerpts."""
 import json
 from test_native_memory import fixture_event_append
 from veil import prompts
@@ -20,7 +14,7 @@ from veil.brain.memory_native import NativeMemoryTools
 from veil.brain.event_memory import EventMemory
 from veil.brain.memory_agent import Memory
 from veil.brain.storage.brain_authority import Sidecar
-from veil.brain.recall.recall_budget import (assemble, partial_text, protected_recent_tokens, split,
+from veil.brain.recall.recall_budget import (assemble, bookends, protected_recent_tokens, split,
                            tokens_for)
 from veil.brain.recall.recall_judge import DEFAULTS as JUDGE_DEFAULTS
 from test_recall_judge import FakeEmbedder, FakeJudgeModel
@@ -87,6 +81,48 @@ class MemoryLevelFixture(RecallMemoryFixture):
 
 
 class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
+    def test_unbroken_middle_match_survives_both_budgets(self):
+        memory = self.memory({'long': {'content': '前' * 1100 + ' 她选了振袖 ' + '后' * 1100}})
+        memory.context('振袖', include_opening=False, defer=True)
+        for space in (3000, 180):
+            sent = memory.finish_recall(space=space, request_id='long')
+            text = message_text(sent)
+            self.assertIn('她选了振袖', text)
+            self.assertIn('read_memory', text)
+            self.assertEqual(2, text.count('[…]'))
+            self.assertLessEqual(estimate_message_tokens(sent, 0.4), space)
+            self.assertFalse(memory.last_recall_debug['items'][0]['complete'])
+        memory.stage_recall_attempt(sent, 'long')
+        memory.receive_recall('long')
+        self.assertIn('long', memory.surfaced_versions)
+
+    def test_pointer_without_body_does_not_count_as_read(self):
+        memory = self.memory({'long': {'content': 'observatory ' * 200}})
+        memory.context('observatory', include_opening=False, defer=True)
+        memory._blocks[0]['limit'] = 1
+        sent = memory.finish_recall(space=3000, request_id='pointer')
+        self.assertIn('read_memory', message_text(sent))
+        memory.stage_recall_attempt(sent, 'pointer')
+        memory.receive_recall('pointer')
+        self.assertNotIn('long', memory.surfaced_versions)
+        self.assertNotIn('long', memory.rotation.last)
+        self.assertNotIn('long', memory.last_context_refs)
+        self.assertTrue(memory.last_recall_debug['items'][0]['not_shown'])
+
+    def test_title_match_does_not_replace_the_sentence_under_pressure(self):
+        memory = self.memory({'trip': {'title': 'Kyoto', 'content': 'Travel notes. ' * 45 + 'Kyoto was our last stop.'}})
+        memory.context('Kyoto', include_opening=False, defer=True)
+        sent = memory.finish_recall(space=160)
+        self.assertIn('Kyoto was our last stop.', message_text(sent))
+
+    def test_pinned_excerpt_precedes_lower_priority_whole_record(self):
+        memory = self.memory({'pin': {'content': '她选了振袖。' + '那天很开心。' * 160, 'pinned': True},
+                              'other': {'content': '晚饭很好吃。' * 46}})
+        memory.context('振袖 晚饭', include_opening=False, defer=True)
+        sent = memory.finish_recall(space=430)
+        self.assertIn('她选了振袖。', message_text(sent))
+        self.assertLessEqual(estimate_message_tokens(sent, 0.4), 430)
+
     def test_a_tight_budget_keeps_whole_memories_and_drops_only_the_rest(self):
         memory = self.memory(five_events())
         memory.context('video night brass lamp', include_opening=False, defer=True)
@@ -399,6 +435,20 @@ class ChatAssemblyBudgetTests(ChatAssemblyFixture, unittest.TestCase):
         self.assertLessEqual(budget['memory_used'], budget['memory_allowance'])
 
 class AuthoritativeStoryTests(MemoryLevelFixture, unittest.TestCase):
+    def test_active_search_shows_the_current_match_even_when_it_is_past_the_byte_limit(self):
+        memory = self.memory({'account': {'content': 'The account was banned.'}})
+        native = NativeMemoryTools(memory, max_result_bytes=230)
+        self.assertIn('banned', native.invoke('recall', {'query': 'banned'})[0])
+        fixture_event_append(memory, 'events', {
+            'event_id': 'account', 'memory_id': 'account', 'title': 'Appeal',
+            'story': 'We waited. ' * 60 + 'The account was restored.' + ' Then we talked.' * 60,
+            'first_at': '2026-10-01T10:00:00'})
+        text, state, _ = native.invoke('recall', {'query': 'restored'})
+        self.assertEqual(state, '成功')
+        self.assertIn('The account was restored.', text)
+        self.assertNotIn('banned', text)
+        self.assertLessEqual(len(text.encode()), 230)
+
     def test_a_shorter_authoritative_story_replaces_the_longer_old_fragment(self):
         rows = {'claude': {'content': 'the old fragment about the ban that was later reversed',
                            'title': 'The Claude account'}}
@@ -407,7 +457,7 @@ class AuthoritativeStoryTests(MemoryLevelFixture, unittest.TestCase):
                                                 'title': 'The Claude account',
                                                 'story': 'The ban was reversed. UNIQUE_NEW_END.',
                                                 'first_at': '2026-10-01T10:00:00'})
-        memory.context('ban reversed', include_opening=False, defer=True)
+        memory.context('UNIQUE_NEW_END', include_opening=False, defer=True)
         text = memory.finish_recall()[-1]['content']
         self.assertIn('The ban was reversed. UNIQUE_NEW_END.', text)
         self.assertNotIn('the old fragment about the ban', text)
@@ -460,23 +510,22 @@ class BoundaryTests(unittest.TestCase):
     def test_partial_sentence_keeps_closing_quotes(self):
         for sentence in ('“我会回来。”', '「我会回来。」', '“I will return.”', '（我会回来。）', 'First sentence.】'):
             text = sentence + ' ' + '后续还有很多内容。' * 20
-            body, _ = partial_text(text, lambda t: tokens_for(t, 0.4) <= tokens_for(sentence, 0.4))
+            body = bookends(text, lambda t: tokens_for(t, 0.4) <= tokens_for(sentence, 0.4))
             self.assertEqual(sentence, body)
 
     def test_wrapped_line_is_not_a_sentence_boundary(self):
         text = '这句话写到这里\n才接着说完。'
-        self.assertEqual((None, 0), partial_text(text, lambda t: len(t) <= len('这句话写到这里')))
+        self.assertEqual('', bookends(text, lambda t: len(t) <= len('这句话写到这里')))
 
     def test_chinese_sentences_split_without_spaces(self):
         text = '第一句话。第二句话。第三句话。'
         allowance = tokens_for('第一句话。第二句话。\n(read more)', 0.4)
-        body, pieces = partial_text(text, lambda t: tokens_for(t, 0.4) <= allowance, '(read more)')
-        self.assertGreater(pieces, 0)
+        body = bookends(text, lambda t: tokens_for(t + '\n(read more)', 0.4) <= allowance)
         self.assertTrue(body.startswith('第一句话。'))
         self.assertTrue(body.endswith('。'))
         self.assertNotIn('第三句', body)
 
-    def test_no_complete_sentence_fits_so_only_the_pointer_is_sent(self):
+    def test_unbroken_text_without_a_literal_match_keeps_a_marked_preview(self):
         text = 'one very long sentence without punctuation that keeps going and going ' * 40
         messages, groups, dropped, plan = assemble(
             [{'id': 'x', 'group': 'recall', 'text': '[bucket_id:x]\n' + text,
@@ -485,10 +534,11 @@ class BoundaryTests(unittest.TestCase):
             calibration=0.4, read_tools={'read_memory': 'read_memory'})
         selected = groups['recall']
         self.assertEqual(1, len(selected))
-        self.assertTrue(selected[0]['not_shown'])
+        self.assertFalse(selected[0]['not_shown'])
         self.assertFalse(dropped)
         self.assertIn('read_memory', messages['recall']['content'])
-        self.assertNotIn('one very long sentence', messages['recall']['content'])
+        self.assertIn('[…]', messages['recall']['content'])
+        self.assertIn('one very long sentence', messages['recall']['content'])
         self.assertLessEqual(plan['memory_used'], 180)
 
 

@@ -15,7 +15,7 @@ from veil.brain.recall.recall_judge import load_settings as judge_settings
 from veil.brain.recall.recall_rotation import Cooldown, select_blocks
 from veil.brain.recall.recall_rotation import settings as recall_settings
 from veil.brain.storage import brain_events
-from veil.brain.storage.brain_read import BrainRead
+from veil.brain.storage.brain_read import BrainRead, linked_events
 from veil.brain.storage.primitives import load_json_dict, recall_visible
 from veil.core.agent_types import UserError
 from veil.paths import atomic_write_bytes
@@ -99,11 +99,24 @@ class RecallLifecycle:
         omitted = self.replacing_ids
         return {k: row for k, row in rows.items() if k not in omitted and recall_visible(row)}
 
-    def visible_records(self, ids, *, visibility_only=False):
+    def visible_records(self, ids, *, visibility_only=False, with_story=False):
         ids = tuple(dict.fromkeys(ids))
         if not ids:
             return {}
-        rows = self._visible_rows(self._brain_read(lambda r: r.memories(ids, visibility_only=visibility_only), default={}))
+
+        def load(reader):
+            if not with_story:
+                return reader.memories(ids, visibility_only=visibility_only)
+            reader.connection.execute('BEGIN')
+            rows = reader.memories(ids)
+            try:
+                for key, (event_id, story) in linked_events(reader.connection, rows, 'story').items():
+                    rows[key].update(story=story, event_id=event_id)
+            except (OSError, sqlite3.Error, UserError) as exc:
+                self.retrieval_failure('event_ownership', exc)
+            return rows
+
+        rows = self._visible_rows(self._brain_read(load, default={}))
         return {k: rows[k] for k in ids if k in rows and (visibility_only or rows[k]['body'] is not None)}
 
     @staticmethod
@@ -252,7 +265,7 @@ class RecallLifecycle:
         debug.update(meta)
         return rows
 
-    def _recall_cards(self, reader, ids, normal):
+    def _recall_cards(self, reader, ids, normal, terms):
         rows = reader.memories(ids)
         try:
             for key, fields in reader.recall_ownership(rows).items():
@@ -264,24 +277,31 @@ class RecallLifecycle:
         debug['ombre'] = [k for k in normal if not rows.get(k, {}).get('cold')]
         debug['hidden'] = [{'id': k, 'reason': self._visibility_reason(rows.get(k))}
                            for k in debug['ombre'] if k not in visible]
-        return {k: row for k, row in visible.items() if not row.get('cold')}
+        cards = {k: row for k, row in visible.items() if not row.get('cold')}
+        for row in cards.values():
+            # Keep body intact for revision checks even when the revised story supersedes it.
+            story = row.get('story') if row.get('primary') else None
+            row['display'] = story or row['body'] or ''
+            row['matches'] = terms
+        return cards
 
     def _select_cards(self, reader, query, recent, candidates, opening, config, wake):
         normal, options = candidates
         ids = set(normal).union(opening)
         if options:
             ids.update(options['association'], options['extra'])
+        terms = brain_retrieval.match_terms(query)
         db = reader.connection
         db.execute('BEGIN')
         version = db.execute('PRAGMA data_version').fetchone()[0] if options else None
-        cards = self._recall_cards(reader, ids, normal)
+        cards = self._recall_cards(reader, ids, normal, terms)
         if options:
             # Release the snapshot during model I/O. Only a concurrent commit invalidates the cards.
             db.commit()
             picked = self._choose(query, recent, normal, cards, wake, **options)
             db.execute('BEGIN')
             if db.execute('PRAGMA data_version').fetchone()[0] != version:
-                cards = self._recall_cards(reader, ids, normal)
+                cards = self._recall_cards(reader, ids, normal, terms)
             normal = picked
         normal = [k for k in normal if k in cards]
         if config['directory'] and normal:
@@ -356,6 +376,9 @@ class RecallLifecycle:
             self._blocks, self._include_opening, space=space, history_tokens=history_tokens,
             protected_tokens=protected_tokens, auxiliary_tokens=auxiliary_tokens, calibration=calibration, read_tools=read_tools)
         # Keep the exact excerpts and versions attached to each rendered message.
+        items = groups.get('opening', []) + groups['recall']
+        for name, group in groups.items():
+            groups[name] = [it for it in group if not it.get('not_shown')]
         self._shown = {name: (msg, groups[name]) for name, msg in messages.items()}
         opening_items, recall_items = groups.get('opening', []), groups['recall']
         request_id = str(request_id or '')
@@ -366,11 +389,12 @@ class RecallLifecycle:
             receipt.pop('attempt', None)
         debug.update(
             request_id=request_id, injected=[it['id'] for it in recall_items], opening=[it['id'] for it in opening_items],
-            dropped=list(debug.get('dropped') or []) + dropped,
+            dropped=[it for it in debug['dropped'] if it['reason'] != 'budget'] + dropped,
             budget_dropped=[it['id'] for it in dropped if it.get('reason') == 'budget'],
             items=[{'id': it['id'], 'source': it.get('source'), 'tokens': it.get('tokens'), 'complete': it.get('complete'),
                     'paragraphs': it.get('paragraphs'), 'not_shown': bool(it.get('not_shown')), 'read_id': it['id'],
-                    'event': it.get('event_id') or '', 'story': bool(it.get('event_id'))} for it in opening_items + recall_items],
+                    'event': it.get('event_id') or '', 'story': not it.get('not_shown') and bool(
+                        it.get('primary_story') or it.get('related'))} for it in items],
             relevant_recall=[it['id'] for it in recall_items if it.get('kind') in ('search', 'context', 'relevant', 'rotation')],
             lifecycle={'delivered': False, 'rolled_back': False, 'received': list(receipt['seen'])}, budget=plan,
         )
@@ -466,17 +490,10 @@ class RecallLifecycle:
         except Exception as exc:
             self.retrieval_failure('rotation_state', exc)
 
-    def retain_recall(self, messages):
-        debug = self.last_recall_debug
-        kept = {}
-        for name, (msg, removed) in list(self._shown.items()):
-            if any(msg is m for m in messages):
-                kept[id(msg)] = 'memory.opening' if name == 'opening' else 'memory.recalled'
-                continue
-            del self._shown[name]
-            debug['budget_dropped'].extend(it['id'] for it in removed if it['id'] not in debug['budget_dropped'])
-            debug['final_trim'] = 'final_trim'
-        return kept
+    @property
+    def recall_labels(self):
+        return {id(msg): 'memory.opening' if name == 'opening' else 'memory.recalled'
+                for name, (msg, _) in self._shown.items()}
 
     def mark_surfaced(self, revisions):
         """Keep the revision at delivery, even for an excerpt."""

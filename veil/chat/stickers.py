@@ -87,25 +87,23 @@ def parse_sticker_text(text):
             joined, p = line, i
             while p < len(lines) and p - i < 2 and lines[p] and not _HAS_URL.search(lines[p]) and not re.search(r'[:：]', lines[p]):
                 joined, p = joined + lines[p], p + 1
-                if _IMAGE_END.search(_TRAILING.sub('', _split_line(joined)[-1][1])):
-                    line, i = joined, p
+                combined = _split_line(joined)
+                if _IMAGE_END.search(_TRAILING.sub('', combined[-1][1])):
+                    parts, i = combined, p
                     break
-        for label, link in _split_line(line):
+        for label, link in parts:
             url = _TRAILING.sub('', link.strip())
             try:
-                scheme = urllib.parse.urlsplit(url).scheme
+                parsed = urllib.parse.urlsplit(url)
             except ValueError:
-                scheme = ''
-            if not url or len(url) > MAX_URL_CHARS or scheme not in ('http', 'https'):
+                parsed = None
+            if not parsed or len(url) > MAX_URL_CHARS or parsed.scheme not in ('http', 'https'):
                 skipped.append(line[:120])
             elif url not in seen:
                 seen.add(url)
                 name = clean_name(re.sub(r'[:：\s]+$', '', re.sub(r'^\s*(?:\d+\s*[.、)）]|[-*•·])\s*', '', label or '')))
                 if not name:
-                    try:
-                        last = urllib.parse.unquote(urllib.parse.urlsplit(url).path.rstrip('/').rsplit('/', 1)[-1])
-                    except ValueError:
-                        last = ''
+                    last = urllib.parse.unquote(parsed.path.rstrip('/').rsplit('/', 1)[-1])
                     name = clean_name(re.sub(r'\.[^.]+$', '', last)) or f'表情{len(rows) + 1}'
                 rows.append({'name': name, 'url': url})
     return rows, skipped
@@ -305,6 +303,14 @@ class StickerLibrary:
                  'by': s.get('by', 'user')} for s in p['stickers']]} for p in data['packs']]}
             return {**result, 'history': data['history']} if data.get('history') else result
 
+    @staticmethod
+    def _new_pack(data, name, by):
+        if len(data['packs']) >= MAX_PACKS:
+            raise StickerError(f'At most {MAX_PACKS} packs.')
+        pack = {'id': secrets.token_hex(8), 'name': name, 'stickers': [], 'by': by}
+        data['packs'].append(pack)
+        return pack
+
     def add_pack(self, name, *, by='user'):
         if not (name := clean_name(name, PACK_NAME_MAX)):
             raise StickerError('Give the pack a name.')
@@ -312,10 +318,7 @@ class StickerLibrary:
             data = self._load()
             if existing := self._pack(data, name):
                 return existing
-            if len(data['packs']) >= MAX_PACKS:
-                raise StickerError(f'At most {MAX_PACKS} packs.')
-            pack = {'id': secrets.token_hex(8), 'name': name, 'stickers': [], 'by': by}
-            data['packs'].append(pack)
+            pack = self._new_pack(data, name, by)
             self._save(data)
             return pack
 
@@ -364,9 +367,9 @@ class StickerLibrary:
             if pack is None:
                 if not create_pack:
                     raise StickerError('That pack does not exist.')
-                self.add_pack(pack_ref, by=by)
-                data = self._load()
-                pack = self._pack(data, pack_ref)
+                if not (label := clean_name(pack_ref, PACK_NAME_MAX)):
+                    raise StickerError('Give the pack a name.')
+                pack = self._pack(data, label) or self._new_pack(data, label, by)
             if len(pack['stickers']) >= MAX_PER_PACK:
                 raise StickerError(f'A pack holds at most {MAX_PER_PACK} stickers.')
             file_name = secrets.token_hex(16) + '.' + suffix

@@ -295,11 +295,22 @@ class NativeMemoryTests(Fixture):
         native.max_result_bytes = 330
         entries = {'a-001': '最近的长记忆' * 180, 'a-002': 'Earlier garden visit.'}
         native.events = Mock()
-        native.events.event_map.return_value = {'a-001': 'event-new-long', 'a-002': 'event-old-visit'}
-        self.memory.visible_records = Mock(return_value={k: {'title': '花园 ' + k, 'body': v} for k, v in entries.items()})
+        for key, event in [('a-001', 'event-new-long'), ('a-002', 'event-old-visit')]:
+            _seed_brain_md(self.memory, key, f'---\nid: {key}\ntitle: 花园 {key}\ntype: dynamic\n---\n{entries[key]}')
+            fixture_event_append(self.memory, 'events', {'event_id': event, 'memory_id': key,
+                                                        'first_at': '2026-10-01T10:00:00'})
         response = [{'id': key, 'title': 'garden', 'body': 'snippet'} for key in entries]
         self.memory.search = Mock(return_value=response)
         return native, entries
+
+    def test_search_header_without_text_cannot_unlock_a_revision(self):
+        native, _ = self._two_search_hits_with_timeline()
+        header = '[Memory ID: a-001 | Title: 花园 a-001 | memory_timeline event_id: event-new-long]'
+        native.max_result_bytes = len((header + '\n\n[已截断]').encode())
+        text, state, _ = native.invoke('recall', {'query': 'garden'})
+        self.assertEqual(state, '成功')
+        self.assertIn(header, text)
+        self.assertNotIn('a-001', self.memory.surfaced_versions)
 
     def test_search_does_not_cut_off_later_timeline_ids(self):
         native, entries = self._two_search_hits_with_timeline()
@@ -314,8 +325,8 @@ class NativeMemoryTests(Fixture):
 
     def test_search_keeps_hits_when_optional_timeline_mapping_cannot_be_read(self):
         native, entries = self._two_search_hits_with_timeline()
-        native.events.event_map.side_effect = OSError('events ledger temporarily unavailable')
-        text, state, _ = native.invoke('recall', {'query': 'garden'})
+        with patch('veil.brain.recall.recall_lifecycle.linked_events', side_effect=OSError('ledger unavailable')):
+            text, state, _ = native.invoke('recall', {'query': 'garden'})
         self.assertEqual(state, '成功')
         self.assertIn('Memory ID: a-002', text)
         self.assertIn(entries['a-002'], text)

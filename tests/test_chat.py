@@ -228,7 +228,7 @@ class ChatTests(unittest.TestCase):
 
         card = '[悄悄话]{"secret":"private body","hint":"paper"}'
         rows = [{'role': 'user', 'content': text, 'message_id': mid} for mid, text in [('task', 'do work'), ('note', card)]]
-        with (patch.object(self.chat.user_notices, 'host_jobs', Mock(active_context=lambda: ''), create=True),
+        with (patch.object(self.chat.user_notices, 'host_jobs', Mock(active_count=lambda: 0, active_context=lambda: ''), create=True),
               patch('veil.tools.host_turn.HostWork', wraps=HostWork) as work):
             self.chat.send('do work\n' + card, user_events=rows)
         request = work.call_args.args[1]
@@ -406,7 +406,7 @@ class ChatTests(unittest.TestCase):
         self.assertNotIn('Still private', str(self.chat.history_events))
 
     def test_unresolved_heart_survives_optional_context_trimming(self):
-        from veil.chat.request_context import fit_initial_context
+        from veil.chat.request_context import fit_messages
 
         feeling = 'I am still hurt about the disagreement; we have not talked it through.'
         self.model.side_effect = [
@@ -417,11 +417,12 @@ class ChatTests(unittest.TestCase):
         ]
         self.assertEqual(self.chat.send('I am upset about what happened.'), 'I heard you.')
 
-        def no_optional_context(*args):
+        def no_optional_context(*args, **kwargs):
             # Exercise the real fitter under the same budget pressure as a recalled request.
-            return fit_initial_context(*args[:5], 0, *args[6:])
+            kwargs['auxiliary_allowance'] = 0
+            return fit_messages(*args, **kwargs)
 
-        with patch('veil.chat.request_context.fit_initial_context', side_effect=no_optional_context):
+        with patch('veil.chat.request_context.fit_messages', side_effect=no_optional_context):
             self.assertEqual(self.chat.send('Where is the package?'), 'The package is by the door.')
             self.assertIn(feeling, str(self.model.call_args))
             self.assertEqual(self.chat.send('Can we clear the air now?'), 'We can talk about it.')
@@ -520,7 +521,7 @@ class ChatTests(unittest.TestCase):
         chat = Chat(cfg, self.store, self.budget, self.model, output=shown.append)
         updates = []
         chat.interaction_updated = updates.append
-        first, second, late = 'Try blue ink', 'Fold a moon', 'Try wax paper'
+        first, late = 'Try blue ink', 'Try wax paper'
         self.model.side_effect = [(response, 100, 20, 0) for response in (
             _tool_message(('a', 'bubble_up', {'text': f'First.<heart>{first}</heart>', 'done': False})),
             _tool_message(('b', 'bubble_up', {'text': 'Second.', 'done': False})),

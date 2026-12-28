@@ -50,11 +50,12 @@ class EventSourceRecallTests(RecallMemoryFixture, unittest.TestCase):
         return list(memory.last_context_refs), rows[-1]['content']
 
     # ---- a fragment owned by exactly one event ----
-    def test_pinned_owner_wins_even_when_only_its_fragment_matches_search(self):
+    def test_pinned_owner_keeps_matching_source_even_when_only_its_fragment_matches_search(self):
         memory = self.memory(rows={**ROWS, 'V1': {**ROWS['V1'], 'pinned': True}})
         sent = memory.context('fragment alpha beta', include_opening=True)
         self.assertIn('V1', memory.last_context_refs)
-        self.assertNotIn('frag', memory.last_context_refs)
+        self.assertIn('frag', memory.last_context_refs)
+        self.assertEqual(str(sent).count('FRAGMARK'), 1)
         self.assertEqual(str(sent).count('V1STORYMARK'), 1)
 
     def test_shared_source_cannot_collapse_two_distinct_reviewed_events(self):
@@ -64,11 +65,51 @@ class EventSourceRecallTests(RecallMemoryFixture, unittest.TestCase):
         for marker in ('FRAGMARK', 'V1STORYMARK', 'V2STORYMARK'):
             self.assertEqual(text.count(marker), 1)
 
-    def test_a_unique_source_is_not_injected_next_to_its_event(self):
+    def test_long_source_keeps_its_match_and_the_reviewed_outcome(self):
+        rows = {'frag': {'title': 'Banned Wednesday', 'vector': [1, 0],
+                         'content': 'First note. ' * 76 + '\n\nThe account was banned on Wednesday.\n\n' + 'Noise. ' * 148},
+                'V1': {'content': 'The account was suspended.', 'vector': [0, 1]}}
+        memory = self.memory(rows, [self.event('V1', 'frag', story='The account was restored.')])
+        memory.embedder = lambda: lambda _: [1, 0]
+        for query in ('banned restored', 'banned'):
+            memory.context(query, include_opening=False, defer=True)
+            for space in (3000, 180):
+                with self.subTest(query=query, space=space):
+                    sent = str(memory.finish_recall(space=space))
+                    self.assertIn('The account was banned on Wednesday.', sent)
+                    self.assertEqual(sent.count('The account was restored.'), 1)
+                    self.assertIn('Related reviewed event [V1]', sent)
+
+    def test_unbroken_source_and_story_both_keep_their_middle_match(self):
+        rows = {'frag': {'content': '前' * 1100 + ' banned ' + '后' * 1100, 'vector': [1, 0]},
+                'V1': {'content': 'Old account.', 'vector': [0, 1]}}
+        story = '前' * 1200 + ' restored ' + '后' * 1200
+        memory = self.memory(rows, [self.event('V1', 'frag', story=story)])
+        with patch.object(memory, 'search_candidates', return_value=[{'id': 'frag'}]):
+            memory.context('banned restored', include_opening=False, defer=True)
+        for space in (3000, 180):
+            sent = str(memory.finish_recall(space=space))
+            self.assertIn('banned', sent)
+            self.assertIn('restored', sent)
+            self.assertIn('Related reviewed event [V1]', sent)
+
+    def test_outage_counts_distinct_hits_before_limiting_the_pool(self):
+        from test_recall_judge import FakeJudgeModel
+        rows = {'A': {'content': 'First firing. Special kiln.'}, 'frag': {'content': 'Special kiln.'},
+                'B': {'content': 'Special kiln. Repair.'}, 'C': {'content': 'Special kiln. Later visit.'}}
+        memory = self.memory(rows, [self.event('A', 'frag', story=rows['A']['content'])])
+        memory.attach_recall_judge(memory.cfg, FakeJudgeModel(error=TimeoutError()))
+        with patch.object(memory, 'search_candidates', return_value=[{'id': key} for key in rows]):
+            refs, text = self.recalled(memory, 'special kiln')
+        self.assertEqual(refs, ['A', 'B', 'C'])
+        self.assertIn('Later visit.', text)
+
+    def test_matching_source_keeps_its_text_without_repeating_the_event(self):
         memory = self.memory()
         refs, text = self.recalled(memory, 'kiln glaze spanish examination')
-        self.assertEqual(1, len([key for key in refs if key in ('frag', 'V1')]), refs)
-        self.assertIn('V1STORYMARK', text)
+        self.assertIn('frag', refs)
+        self.assertEqual(text.count('FRAGMARK'), 1)
+        self.assertEqual(text.count('V1STORYMARK'), 1)
 
     def test_a_unique_source_shows_its_current_text_and_reviewed_event_as_distinct_records(self):
         memory = self.memory()
