@@ -454,7 +454,11 @@ class FinalStateTests(MemoryLevelFixture, unittest.TestCase):
                 messages = memory.finish_recall(space=5000, history_tokens=0, protected_tokens=0)
                 used = memory.last_memory_budget['memory_used']
                 self.assertEqual(used, tokens_for_messages(messages, 0.4))
-                self.assertGreater(used, 0)
+                if query == 'quantum spreadsheets':
+                    self.assertEqual([], messages)
+                    self.assertEqual(0, used)
+                else:
+                    self.assertGreater(used, 0)
 
 
 class BoundaryTests(unittest.TestCase):
@@ -480,7 +484,7 @@ class BoundaryTests(unittest.TestCase):
 
     def test_no_complete_sentence_fits_so_only_the_pointer_is_sent(self):
         text = 'one very long sentence without punctuation that keeps going and going ' * 40
-        messages, _, selected, dropped, plan, _ = assemble(
+        messages, _, selected, dropped, plan = assemble(
             [{'id': 'x', 'group': 'recall', 'text': '[bucket_id:x]\n' + text,
               'pointer': '(Use read_memory with memory_id "x" for the rest.)', 'priority': 1}],
             False, space=180, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,

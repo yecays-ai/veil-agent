@@ -23,9 +23,9 @@ def tokens_for(text, calibration):
     return estimate_message_tokens([{'role': 'system', 'content': text}], ratio(calibration))
 
 
-def label_context(messages, opening, recall, include_opening, emit_empty):
-    groups = [(opening, 'memory.opening')] if include_opening and (opening or emit_empty) else []
-    if recall or emit_empty:
+def label_context(messages, opening, recall):
+    groups = [(opening, 'memory.opening')] if opening else []
+    if recall:
         groups.append((recall, 'memory.recalled'))
     return {id(msg): (label, {it['id']: it.get('kind', 'search') for it in items}) for msg, (items, label) in zip(messages, groups)}
 
@@ -161,11 +161,11 @@ def fit(blocks, allowance, calibration, *, framing=None):
         return [dict(b, tokens=tokens_for(b['text'], calibration), complete=not b.get('partial')) for b in blocks], []
     ordered = sorted(enumerate(blocks), key=lambda p: p[1].get('priority', 0))
     chosen, oversize, grouped = {}, [], set()
-    used, calibration, blank = sum(before for before, _ in framing.values()), ratio(calibration), message_bytes('')
+    used, calibration, blank = 0, ratio(calibration), message_bytes('')
 
     def cost(block, text):
-        empty, start = framing[block['group']]
-        return message_bytes(text) - blank + (2 if block['group'] in grouped else start - empty)
+        group = block['group']
+        return message_bytes(text) - blank + (2 if group in grouped else framing[group])
 
     fits = lambda block, text: math.ceil((used + cost(block, text)) * calibration) <= allowance
 
@@ -199,36 +199,34 @@ def fit(blocks, allowance, calibration, *, framing=None):
 
 def assemble(blocks_out, include_opening, *, space, history_tokens, protected_tokens, auxiliary_tokens, calibration, read_tools):
     from veil import prompts
-    groups = {n: (prompts.text(f'memory.{n}.head') + '\n', prompts.text(f'memory.{n}.empty'))
+    groups = {n: prompts.text(f'memory.{n}.head') + '\n'
               for n in (('opening', 'recall') if include_opening else ('recall',))}
-    emit_empty = True
 
     def messages_for(selected):
         by_group = {n: [] for n in groups}
         for it in selected:
             by_group[it['group']].append(it['text'])
-        return [{'role': 'system', 'content': head + ('\n'.join(by_group[n]) or empty)}
-                for n, (head, empty) in groups.items() if by_group[n] or emit_empty]
+        return [{'role': 'system', 'content': head + '\n'.join(by_group[n])}
+                for n, head in groups.items() if by_group[n]]
 
-    overhead = tokens_for_messages(messages_for([]), calibration)
-    if space is not None and space < protected_tokens + overhead:
-        emit_empty, overhead = False, 0
     blocks_out, plan = project_blocks(blocks_out, space, read_tools), {'reason': 'unbudgeted'}
     memory_allowance = history_allowance = auxiliary_allowance = fitting = framing = None
     if space is not None:
-        full_need = tokens_for_messages(messages_for(blocks_out), calibration)
-        memory_need = max(0, full_need - overhead)
-        plan = split(max(0, space - overhead), history_tokens, memory_need, protected_tokens, auxiliary_tokens)
-        plan.update(space=space, memory_need=memory_need + overhead, memory=plan['memory'] + overhead, fixed_overhead=overhead)
-        floor = min(memory_need, max(0, space - overhead - protected_tokens), recall_preview_cost(blocks_out, calibration))
-        increase = max(0, overhead + floor - plan['memory'])
+        memory_need = tokens_for_messages(messages_for(blocks_out), calibration)
+        # Reserve headers only for groups with candidates, never for empty notices.
+        headers = sum(tokens_for(groups[n], calibration) for n in {b['group'] for b in blocks_out})
+        headers = min(headers, max(0, space - protected_tokens))
+        plan = split(space - headers, history_tokens, memory_need - headers, protected_tokens, auxiliary_tokens)
+        plan.update(space=space, memory_need=memory_need, memory=plan['memory'] + headers)
+        floor = min(memory_need, max(0, space - protected_tokens), headers + recall_preview_cost(blocks_out, calibration))
+        increase = max(0, floor - plan['memory'])
         from_history = min(increase, max(0, plan['history'] - protected_tokens))
         plan['history'] -= from_history
         plan['auxiliary'] -= increase - from_history
         memory_allowance = plan['memory'] = plan['memory'] + increase
-        if full_need > memory_allowance:
+        if memory_need > memory_allowance:
             fitting = memory_allowance
-            framing = {n: (message_bytes(head + empty) if emit_empty else 0, message_bytes(head)) for n, (head, empty) in groups.items()}
+            framing = {n: message_bytes(head) for n, head in groups.items()}
     selected, dropped = fit(blocks_out, fitting, calibration, framing=framing)
     messages = messages_for(selected)
     actual = tokens_for_messages(messages, calibration)
@@ -237,4 +235,4 @@ def assemble(blocks_out, include_opening, *, space, history_tokens, protected_to
         history_allowance = max(0, int(space) - actual - auxiliary_allowance)
     plan.update(memory_allowance=memory_allowance, memory_used=actual, history_allowance=history_allowance, auxiliary_allowance=auxiliary_allowance)
     return (messages, [it for it in selected if it.get('group') == 'opening'],
-            [it for it in selected if it.get('group') == 'recall'], dropped, plan, emit_empty)
+            [it for it in selected if it.get('group') == 'recall'], dropped, plan)

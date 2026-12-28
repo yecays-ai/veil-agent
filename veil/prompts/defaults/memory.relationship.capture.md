@@ -1,5 +1,2 @@
-Use profile_sheet with section "relationship" to see the current notes, ids, authors and evidence; use jot_about_lan with section "relationship" to add or revise one. For a lasting shared ritual, agreement, boundary, or recurring exception explicitly made or revised this turn, pass status "confirmed" and cite the matching original user message below. Keep the agreement’s conditions and exceptions. When you merge notes, replace the one you keep, put the other ids in inherit_from, and retire them in the same call.
-
-When the user states or corrects a preference or routine likely to matter in future conversations, use profile_sheet and jot_about_lan in section "facts". Save one short current note, with sources from the original user message below. Replace a stale note rather than adding a conflicting one; keep useful preferences and shorten only your own redundant notes when space is tight. Do not infer a routine from a single day's plans, save your own advice as their preference, or repeat a note that is already there.
-
+Use section "facts" for lasting preferences and routines, section "relationship" for confirmed agreements and boundaries. Cite the user's words.
 Current user message references, earliest first:

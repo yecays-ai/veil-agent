@@ -829,7 +829,7 @@ def card_action(chat, arguments):
     ((chat.bg.on_message if chat.turn.autonomy and chat.bg else None) or chat.output)(SavedBubble(chat.cfg.name, event))
     return (
         f'Updated the virtual card {args["message_id"]} with {args["action"]}. '
-        f'Result message_id={event["message_id"]}. No real money or property moved.'
+        f'Result message_id={event["message_id"]}.'
     ), '成功', 'card_action'
 
 
@@ -1044,8 +1044,9 @@ def _bubble_receipt(turn, event, cfg, *, done, fallback):
     if fallback:
         return fallback
     if card := event.get('virtual_card'):
-        result = identity_text(f'Sent a virtual {card["type"]} to {{user_name}}. '
-                               'It is an in-chat gesture, not real money or property.', cfg)
+        result = identity_text(f'Sent a virtual {card["type"]} to {{user_name}}.', cfg)
+        if card.get('wallet_linked'):
+            result += ' Your pocket balance changes on receipt.'
     else:
         result = 'Sent as a voice message.' if event.get('media') else 'Sent.'
     if done:

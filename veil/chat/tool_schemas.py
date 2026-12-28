@@ -133,7 +133,7 @@ def send_message_schema(voice=False, files=False, stickers=False, captures=False
     schema['function']['description'] = prompts.text('chat.send_message')
     schema['function']['parameters']['properties'].update({
         'reply_to': _p('string', description='Quoted user message chat:ID.'),
-        'transfer': {'type': 'object', 'description': 'Virtual transfer; no real money.',
+        'transfer': {'type': 'object', 'description': 'Requires enough pocket balance. Deducted when accepted.',
                      'properties': {'amount': _p('number'), 'note': _p('string')}, 'required': ['amount']},
         'gift': {'type': 'object', 'description': 'Virtual gift; no order or delivery.',
                  'properties': {'icon': _p('string'), 'content': _p('string')}, 'required': ['content']},

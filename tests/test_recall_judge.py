@@ -92,7 +92,7 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
 
     def recall(self, memory, query=QUERY, **kwargs):
         rows = memory.context(query, include_opening=False, **kwargs)
-        return list(memory.last_context_refs), rows[-1]['content']
+        return list(memory.last_context_refs), rows[-1]['content'] if rows else ''
 
     # --- what it chooses ---------------------------------------------------------------------------------------
     def test_unusable_vectors_do_not_send_the_query_to_the_embedding_service(self):
@@ -148,7 +148,7 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         memory = self.memory(model=FakeJudgeModel(pick=[]))
         refs, text = self.recall(memory)
         self.assertEqual([], refs)
-        self.assertIn('No memories were recalled for this turn', text)
+        self.assertEqual('', text.strip())
         self.assertEqual('empty', memory.judge.last['kind'])
         self.assertEqual('empty', memory.judge.last_choice['status'])
         self.assertEqual([], memory.judge.last_choice['picked'])

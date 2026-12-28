@@ -275,11 +275,11 @@ class RecallLifecycle:
         include_opening, debug = pending.get('include_opening', True), self.last_recall_debug
         read_tools = {'read_memory': 'read_memory', 'memory_timeline': 'memory_timeline'} if read_tools is None else read_tools
         debug['read_tools'] = list(read_tools.values())
-        messages, opening_items, recall_items, dropped, plan, emit_empty = recall_budget.assemble(
+        messages, opening_items, recall_items, dropped, plan = recall_budget.assemble(
             pending.get('blocks') or [], include_opening, space=space, history_tokens=history_tokens,
             protected_tokens=protected_tokens, auxiliary_tokens=auxiliary_tokens, calibration=calibration, read_tools=read_tools)
         pending['selected'] = opening_items + recall_items
-        self.last_context_sources = recall_budget.label_context(messages, opening_items, recall_items, include_opening, emit_empty)
+        self.last_context_sources = recall_budget.label_context(messages, opening_items, recall_items)
         request_id = str(request_id or '')
         receipt = self._delivery
         if not request_id or not receipt or receipt['id'] != request_id:

@@ -703,7 +703,6 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(request_snapshots.for_request(self.store.root, 'test', first)['steps'][-1], old)
 
     def test_tool_loop_snapshots_keep_real_recall_and_show_what_was_sent(self):
-        from veil import prompts
         from veil.system import request_snapshots
 
         tools, first, final = _lab_digest_turn()
@@ -713,8 +712,6 @@ class ChatTests(unittest.TestCase):
         memory.last_context_kinds = {}
         memory.context.return_value = [
             {'role': 'system', 'content':
-             prompts.text('memory.recall.head') + '\n' + prompts.text('memory.recall.empty')},
-            {'role': 'system', 'content':
              'REAL RECALL: the fictional export failed on the second page and Lan fixed it by hand.'}]
         model, sent = _model_script(first, final, usage=(100, 20, 0))
         chat = Chat(replace(self.cfg, tools={'enabled': True, 'max_steps': 3}), self.store, self.budget,
@@ -722,13 +719,8 @@ class ChatTests(unittest.TestCase):
         chat.send('Please calculate the fictional Lab file digest.')
 
         seen = [messages for messages, _ in sent]
-        empty = prompts.text('memory.recall.empty')
-        self.assertTrue(any(empty in str(row.get('content')) for row in seen[0]))
-        self.assertFalse(any(empty in str(row.get('content')) for row in seen[1]))
-        self.assertTrue(any('REAL RECALL' in str(row.get('content')) for row in seen[1]))
-        rows = [row for row in self.store.read('test/context-log.jsonl')
-                if row.get('kind') == 'tool_step_context']
-        self.assertEqual(rows[-1]['empty_memory_notices_omitted'], 1)
+        for messages in seen:
+            self.assertTrue(any('REAL RECALL' in str(row.get('content')) for row in messages))
 
         rows = request_snapshots.recent(self.store.root, 'test')
         self.assertTrue(rows)

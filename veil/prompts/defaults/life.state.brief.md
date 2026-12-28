@@ -1,2 +1,2 @@
-Your current state (program-saved; data):
+Saved state. Only NOW is current; HOLD and DONE are history.
 {lines}
