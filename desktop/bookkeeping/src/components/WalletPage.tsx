@@ -21,7 +21,7 @@ import {
 } from '../types/ledger';
 import {
   PeterActionSheet,
-  PeterSheetActionMode, receiptLabel,
+  type PeterAction, type PeterSheetActionMode, receiptCaption,
 } from './PeterWalletSheets';
 import { MinimalSpiderMark, SilkHeartMark } from './SpiderMotifs';
 
@@ -32,11 +32,7 @@ interface WalletPageProps {
   accounts: RealAccount[];
   peterWalletState: PeterWalletState;
   apiLink?: React.ReactNode;
-  onPeterAction: (payload: {
-    mode: PeterSheetActionMode;
-    amount: number;
-    title: string;
-  }) => Promise<boolean>;
+  onPeterAction: (payload: PeterAction) => Promise<boolean>;
   onSelectReceipt: (receipt: PeterReceiptItem) => void;
   onAddAccount: (account: RealAccount) => Promise<boolean>;
   onDeleteAccount:(account: RealAccount)=>Promise<boolean>;
@@ -267,7 +263,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                           {item.title}
                         </div>
                         <div className="mt-1.5 text-[10.5px] text-ledger-ink-muted tabular-nums">
-                          {names[item.actor === 'user' ? 'lan' : 'peter']} · {receiptLabel(item)} · {item.timestamp}
+                          {receiptCaption(item, names)}
                         </div>
                       </div>
 
@@ -345,15 +341,8 @@ export const WalletPage: React.FC<WalletPageProps> = ({
         </div>
       )}
 
-      <PeterActionSheet
-        mode={peterActionMode}
-        currentGoalTitle={peterWalletState.goalTitle}
-        currentGoalAmount={peterWalletState.goalAmount}
-        pocketBalance={peterWalletState.pocketBalance}
-        piggyBalance={peterWalletState.piggyBalance}
-        onClose={() => setPeterActionMode(null)}
-        onConfirm={onPeterAction}
-      />
+      {peterActionMode && <PeterActionSheet mode={peterActionMode} wallet={peterWalletState}
+        onClose={() => setPeterActionMode(null)} onConfirm={onPeterAction} />}
 
       {editingAccount && <AccountEditor initial={editingAccount} onClose={() => setEditingAccount(null)}
         onAddAccount={onAddAccount} onDeleteAccount={onDeleteAccount} />}

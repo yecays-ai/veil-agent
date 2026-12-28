@@ -8,19 +8,14 @@ import { captureTheme, exportThemeFile, importThemeFile, loadNamedPresets, saveP
 import { APP_REGISTRY } from "../model/apps";
 import { ImageFilePicker, useImageCrop } from "../../src/components/ImagePicker";
 import { RangeSliders, useAsyncTask } from "../../src/components/uiPrimitives";
-import { PhonePresetButtons, PhoneThemeButtons, PhoneWallpaperBackdrop } from "../shell/PhoneViewportShell";
+import { PhonePresetButtons, PhoneThemeButtons, PhoneWallpaperBackdrop, type PhoneWallpaper } from "../shell/PhoneViewportShell";
 
 interface AppearanceSheetProps {
   theme: ThemeId;
-  preset: LayoutPresetId;
   desktopState: DesktopState;
   onApplyTheme: (snapshot: ThemeSnapshot) => Promise<void>;
-  wallpaperUrl: string | null;
+  wallpaper: PhoneWallpaper;
   hasLocalWallpaper: boolean;
-  iconImages?: Partial<Record<BuiltinAppId, string>>;
-  wallpaperBlur: number;
-  wallpaperScrim: number;
-  wallpaperFit?: "cover" | "contain";
   phonePush?: MobilePushState | null;
   onPhonePush?: (enabled: boolean) => void;
   onClose: () => void;
@@ -35,15 +30,10 @@ interface AppearanceSheetProps {
 
 export function AppearanceSheet({
   theme,
-  preset,
   desktopState,
   onApplyTheme,
-  wallpaperUrl,
+  wallpaper,
   hasLocalWallpaper,
-  iconImages,
-  wallpaperBlur,
-  wallpaperScrim,
-  wallpaperFit,
   phonePush,
   onPhonePush,
   onClose,
@@ -55,9 +45,10 @@ export function AppearanceSheet({
   onOpenWidgetPicker,
   onOpenView,
 }: AppearanceSheetProps) {
+  const { wallpaperUrl, wallpaperBlur, wallpaperScrim } = wallpaper;
   const [polaroidPhoto, setPolaroidPhoto] = usePhonePhoto("polaroid");
   const [iconId, setIconId] = useState<BuiltinAppId>("messages");
-  const [iconPhoto, setIconPhoto] = usePhonePhoto(`icon:${iconId}`, iconImages?.[iconId]);
+  const [iconPhoto, setIconPhoto] = usePhonePhoto(`icon:${iconId}`, desktopState.iconImages?.[iconId]);
   const [clearError, setClearError] = useState("");
   const clearPhoto = async (save: (photo: null) => Promise<void>) => {
     setClearError("");
@@ -139,7 +130,7 @@ export function AppearanceSheet({
             className="relative h-[92px] rounded-2xl overflow-hidden flex items-center justify-center"
             style={{ border: "1px solid var(--veil-border)", background: "var(--veil-wallpaper)" }}
           >
-            <PhoneWallpaperBackdrop wallpaperUrl={wallpaperUrl} wallpaperBlur={wallpaperBlur} wallpaperScrim={wallpaperScrim} wallpaperFit={wallpaperFit} inset="-16px" />
+            <PhoneWallpaperBackdrop {...wallpaper} inset="-16px" />
             <span className="relative z-2 text-[12.5px] font-semibold px-2.5 py-1 rounded-full" style={{ background: "var(--veil-glass-strong)", color: "var(--veil-ink)" }}>
               文字清晰度预览 · 模糊 {wallpaperBlur}px / 柔光 {wallpaperScrim}%
             </span>
@@ -198,7 +189,7 @@ export function AppearanceSheet({
 
         <div className="widget-surface rounded-[22px] p-4">
           <div className="preview-section-label">桌面风格预设</div>
-          <PhonePresetButtons preset={preset} onSelect={onSelectPreset} />
+          <PhonePresetButtons preset={desktopState.preset} onSelect={onSelectPreset} />
           <NamedThemePresets state={desktopState} onApply={onApplyTheme} />
         </div>
 

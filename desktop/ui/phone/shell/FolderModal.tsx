@@ -44,9 +44,7 @@ export function FolderModal({
           return (
             <div key={appId} className="relative">
               <button type="button" className="app-tile" disabled={editMode} onClick={() => { onClose(); onOpenApp(appId); }}>
-                <div className={`app-icon-box ${app.tone === "alt" ? "tone-alt" : ""}`}>
-                  <AppIconGraphic id={appId} source={iconImages?.[appId]} />
-                </div>
+                <AppIconGraphic id={appId} source={iconImages?.[appId]} />
                 <span className="app-icon-label">{app.name}</span>
               </button>
               {editMode && (

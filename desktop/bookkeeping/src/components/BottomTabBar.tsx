@@ -5,6 +5,7 @@ import {
   Plus,
   ReceiptText,
   Wallet,
+  type LucideIcon,
 } from 'lucide-react';
 import { AppTab } from '../types/ledger';
 
@@ -17,28 +18,12 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
   activeTab,
   onChangeTab,
 }) => {
-  const leftTabs: { id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-    { id: 'home', label: '首页', icon: Home },
-    { id: 'records', label: '流水', icon: ReceiptText },
-  ];
-
-  const rightTabs: { id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-    { id: 'reports', label: '报表', icon: BarChart3 },
-    { id: 'wallet', label: '钱包', icon: Wallet },
-  ];
-
-  const renderTab = (tab: {
-    id: AppTab;
-    label: string;
-    icon: React.ComponentType<{ className?: string }>;
-  }) => {
-    const isActive = activeTab === tab.id;
-    const Icon = tab.icon;
+  const tab = (id: AppTab, label: string, Icon: LucideIcon) => {
+    const isActive = activeTab === id;
     return (
       <button
-        key={tab.id}
         type="button"
-        onClick={() => onChangeTab(tab.id)}
+        onClick={() => onChangeTab(id)}
         aria-current={isActive ? 'page' : undefined}
         className="flex flex-col items-center justify-center min-h-[48px] w-full gap-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C8645E]/25 rounded-lg"
       >
@@ -54,7 +39,7 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
             isActive ? 'text-ledger-ink font-semibold' : 'text-ledger-ink-muted font-medium'
           }`}
         >
-          {tab.label}
+          {label}
         </span>
       </button>
     );
@@ -66,7 +51,8 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
       className="shrink-0 z-30 bookkeeping-bottom border-t border-ledger-border px-2 pt-1 grid grid-cols-5 items-center"
       style={{ paddingBottom: 'calc(var(--bk-safe-bottom, 0px) + 6px)' }}
     >
-      {leftTabs.map(renderTab)}
+      {tab('home', '首页', Home)}
+      {tab('records', '流水', ReceiptText)}
 
       <div className="flex items-center justify-center">
         <button
@@ -83,7 +69,8 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
         </button>
       </div>
 
-      {rightTabs.map(renderTab)}
+      {tab('reports', '报表', BarChart3)}
+      {tab('wallet', '钱包', Wallet)}
     </nav>
   );
 };

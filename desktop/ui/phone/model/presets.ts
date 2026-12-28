@@ -1,4 +1,4 @@
-import { WIDGETS, WIDGET_SPAN, DOCK_MAX, type GridItemPosition, type WidgetInstance, type DesktopState, type LayoutPresetId, type ThemeId, type BuiltinAppId } from "./types";
+import { WIDGETS, WIDGET_SPAN, GRID_ROWS, GRID_COLS, DOCK_MAX, type GridItemPosition, type WidgetInstance, type DesktopState, type LayoutPresetId, type ThemeId, type BuiltinAppId } from "./types";
 import { APP_REGISTRY, isFolderId } from "./apps";
 import { imageSource, readLegacyTheme, readPhoto, readPresetList, resolvePhoto, savePresetList, type Slot } from "../lib/image-upload";
 
@@ -145,7 +145,7 @@ export function validateLayout(value: unknown): DesktopState {
   const { theme, preset, pageCount, icons, widgets, dock, folders } = layout;
   if (!validTheme(theme) || (preset !== "minimal" && preset !== "rich") ||
       typeof pageCount !== "number" || !Number.isInteger(pageCount) || pageCount < 1 || pageCount > 32 ||
-      !Array.isArray(icons) || !Array.isArray(widgets) || !Array.isArray(dock) || dock.length > 4 || !dock.every(knownApp) ||
+      !Array.isArray(icons) || !Array.isArray(widgets) || !Array.isArray(dock) || dock.length > DOCK_MAX || !dock.every(knownApp) ||
       new Set(dock).size !== dock.length || !folders || typeof folders !== "object" || Array.isArray(folders))
     throw Error("主题布局格式不正确。");
   const safeFolders: DesktopState["folders"] = {};
@@ -162,7 +162,7 @@ export function validateLayout(value: unknown): DesktopState {
     if (typeof id !== "string" || !id || id.length > 100 || ids.has(id) ||
         typeof page !== "number" || typeof row !== "number" || typeof col !== "number" ||
         ![page, row, col].every(Number.isInteger) || page < 0 || page >= (pageCount as number) ||
-        row < 1 || col < 1 || row + height - 1 > 6 || col + width - 1 > 4) throw Error("主题位置无效。");
+        row < 1 || col < 1 || row + height - 1 > GRID_ROWS || col + width - 1 > GRID_COLS) throw Error("主题位置无效。");
     ids.add(id);
     for (let r = row; r < row + height; r++) for (let c = col; c < col + width; c++) {
       const key = [page, r, c].join(":");
@@ -222,7 +222,6 @@ async function convertLegacy(value: unknown, theme: ThemeId) {
     throw Error("旧版主题文件格式不正确。");
   const layout = importLegacyLayout(theme, old, true), photos: Record<string, unknown> = { wallpaper: record(profile.wallpaper).source ?? null, polaroid: null };
   for (const id of Object.keys(APP_REGISTRY)) photos["icon:" + id] = record(profile.icons)[id] ?? null;
-  layout.legacyDecoration = legacyDecoration(profile);
   return validateSnapshot({ layout, photos });
 }
 
@@ -263,8 +262,9 @@ export async function importThemeFile(file: File, theme: ThemeId) {
 }
 export function exportThemeFile(snapshot: ThemeSnapshot) {
   const json = JSON.stringify({ schema: "companion-phone.theme", version: 2, snapshot }, null, 2);
-  if (new Blob([json]).size > maxPackage) throw Error("主题文件超过 20 MB，无法导出。");
-  const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+  const file = new Blob([json], { type: "application/json" });
+  if (file.size > maxPackage) throw Error("主题文件超过 20 MB，无法导出。");
+  const url = URL.createObjectURL(file);
   const anchor = Object.assign(document.createElement("a"), { href: url, download: "companion-phone-theme.json" });
   document.body.append(anchor);
   anchor.click();

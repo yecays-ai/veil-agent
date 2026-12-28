@@ -14,7 +14,7 @@ import {DualWalletCard} from './components/DualWalletCard';
 import {EditableHeadline} from './components/EditableHeadline';
 import {MonthlyCategorySection} from './components/MonthlyCategorySection';
 import {PeriodSummaryCard} from './components/PeriodSummaryCard';
-import { PeterReceiptEditSheet, PeterSheetActionMode } from './components/PeterWalletSheets';
+import { PeterReceiptEditSheet, type PeterAction } from './components/PeterWalletSheets';
 import { RecordsPage } from './components/RecordsPage';
 import { ReportsPage } from './components/ReportsPage';
 import { SettingsPage } from './components/SettingsPage';
@@ -92,7 +92,7 @@ export default function App() {
       <ChevronLeft className="w-4.5 h-4.5" />返回
     </button>
   );
-  if (!snapshot) return (
+  if (!snapshot || !wallets) return (
     <div className="p-5 text-sm" style={{ paddingTop: 'var(--bk-safe-top, 20px)' }}>
       {exitButton}
       {loadError ? <><p>{loadError}</p><button onClick={refresh}>重试</button></> : "正在加载账本…"}
@@ -126,7 +126,7 @@ export default function App() {
     mutate('save_category', cat, {expected});
   const handleDeleteCategory = (cat: CategoryMeta) =>
     mutate('delete_category', undefined, {id: cat.id, expected: cat});
-  const handlePeterAction = ({mode, amount, title}: {mode: PeterSheetActionMode; amount: number; title: string}) =>
+  const handlePeterAction = ({mode, amount, title}: PeterAction) =>
     walletAction({action: mode, amount_cents: Math.round(amount * 100), reason: title});
   const handleEditPeterReceipt = (r: PeterReceiptItem) => walletAction({
     action: 'edit', target_id: r.id, target_revision: r.revision,
@@ -182,7 +182,7 @@ export default function App() {
 
   const cost = {cost: todayApiCost, limit: dailyApiLimit, onOpen: () => navigate('api_budget')};
   const settingsProps = {
-    bookName, homeHeadline, monthStartDay, categories, lanWallet: wallets.lan, peterWallet: wallets.peter,
+    bookName, homeHeadline, monthStartDay, categories, wallets,
     accountCount: accounts.length, onOpenWallet: openWallet,
     onChangeBookName: (bookName: string) => savePrefs({bookName}),
     onChangeHomeHeadline: (homeHeadline: string) => savePrefs({homeHeadline}),
@@ -228,12 +228,12 @@ export default function App() {
         onSaveBudget={(amount)=>handleSaveBudget(budgetEditorTarget,amount)}
       />}
 
-      <PeterReceiptEditSheet
+      {editingReceipt && <PeterReceiptEditSheet
         receipt={editingReceipt}
         onClose={() => setEditingReceipt(null)}
         onSave={handleEditPeterReceipt}
         onDelete={handleDeletePeterReceipt}
-      />
+      />}
       {categoryManagerType && <CategoryManagerSheet
         initialType={categoryManagerType}
         categories={categories}
@@ -242,10 +242,10 @@ export default function App() {
         onDeleteCategory={handleDeleteCategory}
       />}
 
-      <TransactionDetailSheet
+      {selectedTransaction && <TransactionDetailSheet
         categories={categories}
         transaction={selectedTransaction}
-        key={selectedTransaction?.id}
+        key={selectedTransaction.id}
         accounts={accounts}
         onSave={handleEditTransaction}
         onDelete={handleDeleteTransaction}
@@ -259,14 +259,13 @@ export default function App() {
           }
         }}
         onClose={() => setSelectedTransaction(null)}
-      />
+      />}
     </>
   );
 
   const headline = <EditableHeadline compact={desktop} value={homeHeadline} onSave={settingsProps.onChangeHomeHeadline} />;
   const cards = <>
-    <DualWalletCard lanWallet={wallets.lan} peterWallet={wallets.peter} activeSide={activeCardSide}
-      onFlip={() => setActiveCardSide(side => side === 'lan' ? 'peter' : 'lan')} onSelectSide={setActiveCardSide}
+    <DualWalletCard wallets={wallets} activeSide={activeCardSide} onSelectSide={setActiveCardSide}
       onOpenBgPicker={setBgPickerTarget} onOpenBudgetEditor={setBudgetEditorTarget} onOpenWalletDetail={openWallet} />
     {!desktop && <ApiCostLink {...cost} placement="home" />}
     <PeriodSummaryCard transactions={transactions} onSelectPeriod={openRecords} />

@@ -3,15 +3,12 @@ import type { MobilePushState } from "../mobileTransport";
 import { api } from "../liveChat";
 import type { ThemeId } from "../types/veil";
 import { THEME_OPTIONS, type DesktopAppearance } from "./VeilWallpaperLayer";
+import { AppearanceControls } from "./AppearanceControls";
 import {
-  CustomCssSection,
   HairlineSwitch,
-  RangeSliders,
-  VEIL_ACCENT_STYLE,
   VEIL_BUTTON,
   VEIL_PANEL,
   VEIL_PANEL_STYLE,
-  WallpaperPickerCard,
   useAsyncTask,
 } from "./uiPrimitives";
 
@@ -129,10 +126,6 @@ export function SettingsAppearanceTab({
   onChangeWallpaper,
   configOverview,
 }: AppearanceProps & { configOverview: ConfigOverviewState }) {
-  const patchAppearance = (next: Partial<DesktopAppearance>) => {
-    if (appearance) onChangeAppearance?.({ ...appearance, ...next });
-  };
-
   return (
     <div className="space-y-5">
       {phonePush === undefined && <WindowsAppsCard />}
@@ -191,81 +184,12 @@ export function SettingsAppearanceTab({
       </section>
 
       {appearance && onChangeAppearance && (
-        <>
-          <WallpaperPickerCard
-            strong
-            className={`${VEIL_PANEL} space-y-4`}
-            title="背景图片"
-
-            imageUrl={wallpaperUrl || null}
-            onChange={(url) => onChangeWallpaper?.(url)}
-            blur={appearance.wallpaperBlur}
-            onBlur={(wallpaperBlur) => patchAppearance({ wallpaperBlur })}
-            uploadLabel="上传背景图"
-            replaceLabel="更换背景图"
-            clearLabel="清除背景"
-          >
-            <RangeSliders
-              className="grid grid-cols-1 sm:grid-cols-2 gap-4"
-              labelClassName="space-y-1.5 text-[12.5px]"
-              items={[
-                ["背景图可见度", `${Math.round(appearance.wallpaperOpacity * 100)}%`, 15, 100,
-                  Math.round(appearance.wallpaperOpacity * 100), (v) => patchAppearance({ wallpaperOpacity: v / 100 }),
-                ],
-                ["背景模糊度", `${appearance.wallpaperBlur}px`, 0, 24, appearance.wallpaperBlur, (wallpaperBlur) => patchAppearance({ wallpaperBlur })],
-              ]}
-            />
-          </WallpaperPickerCard>
-
-          <section className={`${VEIL_PANEL} space-y-5`} style={VEIL_PANEL_STYLE}>
-            <h2 className="text-[14.5px] font-semibold">通透度与阅读偏好</h2>
-            <RangeSliders
-              className="grid grid-cols-1 sm:grid-cols-2 gap-5"
-              labelClassName="space-y-1.5 text-[12.5px]"
-              items={[
-                ["整体界面不透明度", `${Math.round(appearance.surfaceOpacity * 100)}%`, 55, 98,
-                  Math.round(appearance.surfaceOpacity * 100), (v) => patchAppearance({ surfaceOpacity: v / 100 }),
-                ],
-                ["聊天气泡不透明度", `${Math.round(appearance.bubbleOpacity * 100)}%`, 60, 100,
-                  Math.round(appearance.bubbleOpacity * 100), (v) => patchAppearance({ bubbleOpacity: v / 100 }),
-                ],
-              ]}
-            />
-            <div
-              className="pt-4 flex items-center justify-between gap-3 flex-wrap border-t border-hairline">
-              <div>
-                <div className="text-[13px] font-medium">聊天气泡字号</div>
-              </div>
-              <div className="flex items-center gap-1.5 p-1 rounded-full bg-surface-muted">
-                {([["compact", "紧凑"], ["normal", "标准"], ["large", "舒适"]] as const).map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => patchAppearance({ fontSize: id })}
-                    className="px-3.5 py-1.5 rounded-full text-[12px] font-medium cursor-pointer transition-colors"
-                    style={appearance.fontSize === id ? VEIL_ACCENT_STYLE : { backgroundColor: "transparent", color: "var(--veil-ink-secondary)" }}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </section>
-
-          <CustomCssSection
-            className={`${VEIL_PANEL} space-y-3.5`}
-            title="全局自定义 CSS"
-
-            value={appearance.globalCustomCss}
-            onChange={(globalCustomCss) => patchAppearance({ globalCustomCss })}
-            presets={[
-              ["柔和圆角", ":root { --veil-accent: #b85d77; }\n.veil-glass, .veil-glass-strong { border-radius: 26px; }"],
-              ["极简无边框", ".veil-glass, .veil-glass-strong { border-color: transparent !important; }"],
-              ["暖纸高对比", ":root { --veil-ink-secondary: color-mix(in srgb, var(--veil-ink) 85%, transparent); }"],
-            ]}
-            placeholder={"/* 示例：覆盖全局强调色或圆角 */\n:root {\n  /* --veil-accent: #9a7d4f; */\n}"}
-          />
-        </>
+        <AppearanceControls
+          appearance={appearance}
+          onChangeAppearance={onChangeAppearance}
+          wallpaperUrl={wallpaperUrl ?? null}
+          onChangeWallpaper={onChangeWallpaper}
+        />
       )}
 
       <section className={`${VEIL_PANEL} space-y-3`} style={VEIL_PANEL_STYLE}>

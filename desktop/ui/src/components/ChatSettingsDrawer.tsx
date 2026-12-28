@@ -5,11 +5,12 @@ import { api, patWording } from "../liveChat";
 import type { DesktopAppearance } from "./VeilWallpaperLayer";
 import type { MobilePushState } from "../mobileTransport";
 import { DrawerShell } from "./OverlayShells";
-import { CustomCssSection, HairlineSwitch, RangeSliders, useAsyncTask, VEIL_PANEL_STYLE, WallpaperPickerCard } from "./uiPrimitives";
+import { AppearanceControls } from "./AppearanceControls";
+import { HairlineSwitch, useAsyncTask, VEIL_PANEL_STYLE } from "./uiPrimitives";
 
 interface ChatSettingsDrawerProps {
   open: boolean;
-  mobile?: boolean;
+  mobile: boolean;
   onClose: () => void;
   showInteraction: boolean;
   onToggleInteraction: (enabled: boolean) => void;
@@ -23,61 +24,15 @@ interface ChatSettingsDrawerProps {
   onChangeAppearance: (next: DesktopAppearance) => void;
   chatWallpaperUrl: string | null;
   onChangeChatWallpaper: (dataUrl: string | null) => void;
-  showTranslation?: boolean;
-  onToggleTranslation?: () => void;
+  showTranslation: boolean;
+  onToggleTranslation: () => void;
   phonePush?: MobilePushState | null;
   onPhonePush?: (enabled: boolean) => void;
 }
 
-const CHAT_CSS_PRESETS: readonly (readonly [string, string])[] = [
-  ["圆润大气泡", ".veil-bubble-user, .veil-bubble-ai {\n  border-radius: 26px !important;\n  padding: 12px 18px !important;\n}"],
-  ["柔和边框", ".veil-bubble-user, .veil-bubble-ai {\n  border: 1px solid var(--veil-border) !important;\n}"],
-  ["双语译文放大", ".veil-bubble-translation {\n  font-size: 14px !important;\n  opacity: 0.92;\n}"],
-];
-
-function SettingInputRow({
-  label,
-  value,
-  placeholder,
-  disabled,
-  onChange,
-  onSave,
-}: {
-  label: string;
-  value: string;
-  placeholder: string;
-  disabled: boolean;
-  onChange: (next: string) => void;
-  onSave: () => void;
-}) {
-  return (
-    <div className="space-y-1.5">
-      <label className="text-[12px] text-ink-muted">{label}</label>
-      <div className="flex gap-2">
-        <input
-          aria-label={label}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          placeholder={placeholder}
-          className="flex-1 min-w-0 rounded-[14px] px-3 py-2 text-[13px] outline-none"
-          style={{ ...VEIL_PANEL_STYLE, color: "var(--veil-ink)" }}
-        />
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={onSave}
-          className="px-3.5 py-2 rounded-full text-[12px] font-medium cursor-pointer shrink-0 disabled:opacity-40 bg-accent text-accent-ink"
-        >
-          保存
-        </button>
-      </div>
-    </div>
-  );
-}
-
 export function ChatSettingsDrawer({
   open,
-  mobile = false,
+  mobile,
   onClose,
   showInteraction,
   onToggleInteraction,
@@ -97,9 +52,7 @@ export function ChatSettingsDrawer({
   onPhonePush,
 }: ChatSettingsDrawerProps) {
   const [edits, setEdits] = useState<Partial<Record<"remark" | "signature" | "pat_text", string>>>({});
-  const remark = edits.remark ?? relationship?.user.remark ?? "";
-  const signature = edits.signature ?? relationship?.user.signature ?? "";
-  const patText = edits.pat_text ?? relationship?.user.pat_text ?? "";
+  const fieldValue = (field: keyof typeof edits) => edits[field] ?? relationship?.user[field] ?? "";
   const [notice, setNotice] = useState("");
   const { busy, error, setError, run } = useAsyncTask();
 
@@ -111,7 +64,6 @@ export function ChatSettingsDrawer({
   }, [open, setError]);
 
   const blocked = !!relationship?.user.blocked;
-  const patchAppearance = (next: Partial<DesktopAppearance>) => onChangeAppearance({ ...appearance, ...next });
   const updateRelation = (payload: { action: "block"; blocked: boolean } | { action: keyof typeof edits; value: string }, okText: string) =>
     void run(async () => {
       setNotice("");
@@ -124,13 +76,40 @@ export function ChatSettingsDrawer({
       setNotice(okText);
     });
 
+  function relationField(field: keyof typeof edits, label: string, placeholder: string, saved: string) {
+    const value = fieldValue(field);
+    return (
+      <div className="space-y-1.5">
+        <label htmlFor={`chat-${field}`} className="text-[12px] text-ink-muted">{label}</label>
+        <div className="flex gap-2">
+          <input
+            id={`chat-${field}`}
+            aria-label={label}
+            value={value}
+            onChange={(e) => setEdits({ ...edits, [field]: e.target.value })}
+            placeholder={placeholder}
+            className="flex-1 min-w-0 rounded-[14px] px-3 py-2 text-[13px] outline-none"
+            style={{ ...VEIL_PANEL_STYLE, color: "var(--veil-ink)" }}
+          />
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => updateRelation({ action: field, value: value.trim() }, saved)}
+            className="px-3.5 py-2 rounded-full text-[12px] font-medium cursor-pointer shrink-0 disabled:opacity-40 bg-accent text-accent-ink"
+          >
+            保存
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <DrawerShell
       open={open}
       mobileFullPage={mobile}
       onClose={onClose}
       title="聊天设置"
-      ariaLabel="聊天设置"
     >
       <div className="space-y-4">
         {error && <p role="alert" className="text-[12.5px] px-1 text-danger">{error}</p>}
@@ -141,35 +120,27 @@ export function ChatSettingsDrawer({
           </p>
         )}
 
-        {(onToggleTranslation || phonePush) && (
-          <section className="rounded-[20px] p-4 space-y-3.5 veil-card">
-            <h3 className="text-[13.5px] font-semibold">翻译与手机通知</h3>
-            {onToggleTranslation && (
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-[13px] font-medium">双语译文</span>
-                <HairlineSwitch
-                  checked={!!showTranslation}
-                  ariaLabel="双语译文"
-                  onChange={onToggleTranslation}
-                />
+        <section className="rounded-[20px] p-4 space-y-3.5 veil-card">
+          <h3 className="text-[13.5px] font-semibold">翻译与手机通知</h3>
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[13px] font-medium">双语译文</span>
+            <HairlineSwitch checked={showTranslation} ariaLabel="双语译文" onChange={onToggleTranslation} />
+          </div>
+          {phonePush && (
+            <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-hairline">
+              <div className="min-w-0">
+                <div className="text-[13px] font-medium">手机消息通知</div>
+                {phonePush.message && <p className="text-[11.5px] mt-0.5 text-ink-muted">{phonePush.message}</p>}
               </div>
-            )}
-            {phonePush && (
-              <div className="flex items-center justify-between gap-3 pt-2.5" style={{ borderTop: onToggleTranslation ? "1px solid var(--veil-hairline)" : undefined }}>
-                <div className="min-w-0">
-                  <div className="text-[13px] font-medium">手机消息通知</div>
-                  {phonePush.message && <p className="text-[11.5px] mt-0.5 text-ink-muted">{phonePush.message}</p>}
-                </div>
-                <HairlineSwitch
-                  checked={phonePush.enabled}
-                  disabled={phonePush.busy || !phonePush.available}
-                  ariaLabel="手机消息通知"
-                  onChange={() => onPhonePush?.(!phonePush.enabled)}
-                />
-              </div>
-            )}
-          </section>
-        )}
+              <HairlineSwitch
+                checked={phonePush.enabled}
+                disabled={phonePush.busy || !phonePush.available}
+                ariaLabel="手机消息通知"
+                onChange={() => onPhonePush?.(!phonePush.enabled)}
+              />
+            </div>
+          )}
+        </section>
 
         <section className="rounded-[20px] p-4 space-y-3.5 veil-card">
           <div className="flex items-center justify-between">
@@ -180,22 +151,8 @@ export function ChatSettingsDrawer({
         </section>
         <section className="rounded-[20px] p-4 space-y-3.5 veil-card">
           <h3 className="text-[13.5px] font-semibold">备注与称呼</h3>
-          <SettingInputRow
-            label={`我给 ${peterName} 的备注名`}
-            value={remark}
-            placeholder="留空则显示角色原名"
-            disabled={busy}
-            onChange={(remark) => setEdits({ ...edits, remark })}
-            onSave={() => updateRelation({ action: "remark", value: remark.trim() }, "备注名已保存")}
-          />
-          <SettingInputRow
-            label="我的个性签名"
-            value={signature}
-            placeholder="写一句签名…"
-            disabled={busy}
-            onChange={(signature) => setEdits({ ...edits, signature })}
-            onSave={() => updateRelation({ action: "signature", value: signature.trim() }, "签名已保存")}
-          />
+          {relationField("remark", `我给 ${peterName} 的备注名`, "留空则显示角色原名", "备注名已保存")}
+          {relationField("signature", "我的个性签名", "写一句签名…", "签名已保存")}
         </section>
 
         <section className="rounded-[20px] p-4 space-y-2.5 veil-card">
@@ -203,58 +160,16 @@ export function ChatSettingsDrawer({
           <p className="text-[12px] text-ink-muted">
             双击头像触发 · 发出：你{patWording(relationship?.character.pat_text || "", userName, peterName)}
           </p>
-          <p className="text-[12px] text-ink-muted">收到：{peterName}{patWording(patText, peterName, userName)}</p>
-          <SettingInputRow
-            label="我的拍一拍文案"
-            value={patText}
-            placeholder="例如：揉了揉{name}的脑袋"
-            disabled={busy}
-            onChange={(pat_text) => setEdits({ ...edits, pat_text })}
-            onSave={() => updateRelation({ action: "pat_text", value: patText.trim() }, "拍一拍文案已保存")}
-          />
+          <p className="text-[12px] text-ink-muted">收到：{peterName}{patWording(fieldValue("pat_text"), peterName, userName)}</p>
+          {relationField("pat_text", "我的拍一拍文案", "例如：揉了揉{name}的脑袋", "拍一拍文案已保存")}
         </section>
 
-        <WallpaperPickerCard
-          title="聊天专属背景"
-
-          imageUrl={chatWallpaperUrl}
-          onChange={onChangeChatWallpaper}
-          blur={appearance.wallpaperBlur}
-          onBlur={(wallpaperBlur) => patchAppearance({ wallpaperBlur })}
-          uploadLabel="上传"
-          replaceLabel="更换"
-          clearLabel="恢复全局"
-          previewHeight="h-[88px]"
-        />
-
-        <section className="rounded-[20px] p-4 space-y-3 veil-card">
-          <h3 className="text-[13.5px] font-semibold">背景模糊与透明度（全局共享）</h3>
-          <RangeSliders
-            mutedLabel
-            items={[
-              [
-                "背景模糊度", `${Math.round(appearance.wallpaperBlur)} px`, 0, 24,
-                appearance.wallpaperBlur, (wallpaperBlur) => patchAppearance({ wallpaperBlur }),
-              ],
-              [
-                "背景显示浓度", `${Math.round(appearance.wallpaperOpacity * 100)}%`, 10, 95,
-                Math.round(appearance.wallpaperOpacity * 100), (v) => patchAppearance({ wallpaperOpacity: v / 100 }),
-              ],
-              [
-                "消息气泡不透明度", `${Math.round(appearance.bubbleOpacity * 100)}%`, 55, 100,
-                Math.round(appearance.bubbleOpacity * 100), (v) => patchAppearance({ bubbleOpacity: v / 100 }),
-              ],
-            ]}
-          />
-        </section>
-
-        <CustomCssSection
-          title="聊天专属 CSS"
-
-          value={appearance.chatCustomCss}
-          onChange={(chatCustomCss) => patchAppearance({ chatCustomCss })}
-          presets={CHAT_CSS_PRESETS}
-          placeholder={"/* 仅影响聊天室，覆盖全局样式 */\n.veil-bubble-user {\n  /* border-radius: 24px; */\n}"}
+        <AppearanceControls
+          chat
+          appearance={appearance}
+          onChangeAppearance={onChangeAppearance}
+          wallpaperUrl={chatWallpaperUrl}
+          onChangeWallpaper={onChangeChatWallpaper}
         />
 
         <section className="rounded-[20px] p-4 flex items-center justify-between gap-3 veil-card">

@@ -10,35 +10,34 @@ const FRAME_ORIGIN = file ? "null" : location.origin;
 const TARGET_ORIGIN = file ? "*" : FRAME_ORIGIN;
 const paletteKeys = ["shell-solid", "surface-strong", "surface-muted", "ink", "ink-secondary", "ink-muted", "ink-faint", "border"] as const;
 
-function bookkeepingRequest(path: unknown, body: unknown) {
-  const only = (v: unknown, keys: string[]): v is Record<string, unknown> =>
-    !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).every((k) => keys.includes(k));
-  const limitKeys = path === "/api/models" ? ["daily_cny", "monthly_cny"] : ["autonomy", "daily_max_runs", "glance"];
-  const budget =
-    ((path === "/api/models" || path === "/api/budget/category") && only(body, ["limits", "previous_limits"]) &&
-      only(body.limits, limitKeys) && only(body.previous_limits, limitKeys)) ||
-    (path === "/api/experience-memory" && only(body, ["daily_budget_cny", "previous_daily_budget_cny"])) ||
-    (path === "/api/brain/consolidation/settings" &&
-      only(body, ["values", "expected_revision"]) &&
-      only(body.values, ["enabled", "daily_budget_cny", "interval_hours", "max_runs_per_day"]));
-  if (
-    typeof path !== "string" ||
-    (!budget &&
-      !(["/api/bookkeeping", "/api/wallet"].includes(path) || (path === "/api/budget/summary" && body === undefined)))
-  )
-    throw Error("不支持的账本请求");
-  return window.veilDesktop.request(path, body);
+function onlyKeys(value: unknown, keys: string[]): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).every(key => keys.includes(key));
 }
 
-export function BookkeepingView({
-  theme,
-  userName,
-  characterName,
-  revision,
-  view = "home",
-  onExit,
-  phoneShell = false,
-}: {
+function allowedRequest(path: unknown, body: unknown): path is string {
+  switch (path) {
+    case "/api/bookkeeping":
+    case "/api/wallet":
+      return true;
+    case "/api/budget/summary":
+      return body === undefined;
+    case "/api/models":
+    case "/api/budget/category": {
+      const keys = path === "/api/models" ? ["daily_cny", "monthly_cny"] : ["autonomy", "daily_max_runs", "glance"];
+      return onlyKeys(body, ["limits", "previous_limits"]) &&
+        onlyKeys(body.limits, keys) && onlyKeys(body.previous_limits, keys);
+    }
+    case "/api/experience-memory":
+      return onlyKeys(body, ["daily_budget_cny", "previous_daily_budget_cny"]);
+    case "/api/brain/consolidation/settings":
+      return onlyKeys(body, ["values", "expected_revision"]) &&
+        onlyKeys(body.values, ["enabled", "daily_budget_cny", "interval_hours", "max_runs_per_day"]);
+    default:
+      return false;
+  }
+}
+
+export function BookkeepingView(props: {
   theme: ThemeId;
   userName: string;
   characterName: string;
@@ -47,17 +46,13 @@ export function BookkeepingView({
   onExit?: () => void;
   phoneShell?: boolean;
 }) {
+  const { theme, phoneShell, userName, characterName, revision, view = "home" } = props;
   const frame = useRef<HTMLIFrameElement>(null);
-  const themeRef = useRef(theme);
-  themeRef.current = theme;
-  const namesRef = useRef({ lan: userName, peter: characterName });
-  namesRef.current = { lan: userName, peter: characterName };
-  const phoneShellRef = useRef(phoneShell);
-  phoneShellRef.current = phoneShell;
-  const exitRef = useRef(onExit);
-  exitRef.current = onExit;
+  const latest = useRef(props);
+  latest.current = props;
+
   const readSafeInsets = () => {
-    if (!phoneShellRef.current) return { safeTop: 0, safeBottom: 0 };
+    if (!latest.current.phoneShell) return { safeTop: 0, safeBottom: 0 };
     const probe = document.createElement("div");
     probe.style.cssText =
       "position:fixed;visibility:hidden;pointer-events:none;padding-top:var(--phone-safe-top,env(safe-area-inset-top,0px));padding-bottom:max(0px,calc(env(safe-area-inset-bottom,0px) - var(--phone-system-bottom,0px)))";
@@ -76,35 +71,35 @@ export function BookkeepingView({
     const style = getComputedStyle(document.documentElement);
     const palette = Object.fromEntries(paletteKeys.map((key) => [key, style.getPropertyValue("--veil-" + key).trim()]));
     const { safeTop, safeBottom } = readSafeInsets();
-    target.postMessage({ type: "bookkeepingTheme", theme: themeRef.current, memberNames: namesRef.current, palette, safeTop, safeBottom }, TARGET_ORIGIN);
+    const { theme, userName, characterName } = latest.current;
+    const memberNames = { lan: userName, peter: characterName };
+    target.postMessage({ type: "bookkeepingTheme", theme, memberNames, palette, safeTop, safeBottom }, TARGET_ORIGIN);
   };
 
   useLayoutEffect(() => {
-    let alive = true;
+    const sub = new AbortController();
     const receive = async (event: MessageEvent) => {
-      if (event.source !== frame.current?.contentWindow || event.origin !== FRAME_ORIGIN) return;
+      const source = frame.current?.contentWindow;
+      if (!source || event.source !== source || event.origin !== FRAME_ORIGIN) return;
       const { type, id, path, body } = event.data ?? {};
       if (type === "bookkeepingExit") {
-        exitRef.current?.();
+        latest.current.onExit?.();
         return;
       }
       if (type !== "bookkeepingRequest" || typeof id !== "string") return;
       let result;
       try {
-        result = await bookkeepingRequest(path, body);
+        if (!allowedRequest(path, body)) throw Error("不支持的账本请求");
+        result = await window.veilDesktop.request(path, body);
       } catch (e) {
         result = { ok: false, status: 400, data: { error: errorMessage(e) } };
       }
-      if (alive && event.source === frame.current?.contentWindow) {
-        (event.source as Window).postMessage({ type: "bookkeepingResponse", id, result }, TARGET_ORIGIN);
-        if (path === "/api/bookkeeping") syncTheme();
-      }
+      if (sub.signal.aborted || source !== frame.current?.contentWindow) return;
+      source.postMessage({ type: "bookkeepingResponse", id, result }, TARGET_ORIGIN);
+      if (path === "/api/bookkeeping") syncTheme();
     };
-    window.addEventListener("message", receive);
-    return () => {
-      alive = false;
-      window.removeEventListener("message", receive);
-    };
+    window.addEventListener("message", receive, { signal: sub.signal });
+    return () => sub.abort();
   }, []);
 
   useEffect(() => {

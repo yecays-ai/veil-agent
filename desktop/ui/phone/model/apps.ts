@@ -2,7 +2,6 @@ import {
   Activity, Footprints, BookOpen, Brain, Cpu, Heart, MessageCircle, Palette, Plug, Settings, Sparkles, Terminal, User, Wallet,
   type LucideIcon,
 } from "lucide-react";
-import type { BuiltinAppId } from "./types";
 
 interface AppDefinition {
   icon: LucideIcon;
@@ -12,7 +11,7 @@ interface AppDefinition {
   tone?: "alt";
 }
 
-export const APP_REGISTRY: Record<BuiltinAppId, AppDefinition> = {
+export const APP_REGISTRY = {
   messages: { icon: MessageCircle, name: "信息", view: "chat" },
   life: { icon: BookOpen, name: "生活记录", view: "life", tone: "alt" },
   footprints: { icon: Footprints, name: "Footprints", view: "footprints", tone: "alt" },
@@ -27,7 +26,7 @@ export const APP_REGISTRY: Record<BuiltinAppId, AppDefinition> = {
   diagnostics: { icon: Terminal, name: "系统诊断", view: "diagnostics" },
   settings: { icon: Settings, name: "统一配置", view: "more", tone: "alt" },
   appearance: { icon: Palette, name: "外观", view: "appearance" },
-};
+} satisfies Record<string, AppDefinition>;
 
 export function isFolderId(id: string): id is `folder:${string}` {
   return id.startsWith("folder:");

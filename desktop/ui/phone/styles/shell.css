@@ -220,7 +220,7 @@
   background: var(--veil-icon-bg-alt);
 }
 
-.app-tile:active:not(.is-edit) .app-icon-box {
+.app-tile:active .app-icon-box {
   transform: scale(0.9);
 }
 
@@ -392,10 +392,6 @@
   height: 58px;
 }
 
-.dock-bar .app-icon-label {
-  display: none;
-}
-
 .drag-ghost {
   position: fixed;
   z-index: 9999;
@@ -547,14 +543,6 @@
   transform: scale(0.96);
 }
 
-.imsg-root {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--veil-shell-solid);
-}
-
 .imsg-scroll {
   flex: 1;
   min-height: 0;
@@ -609,18 +597,22 @@
   transform: scale(0.94);
 }
 
-.imsg-pinned-avatar {
-  position: relative;
-  width: 72px;
-  height: 72px;
+.imsg-pinned-avatar,
+.imsg-row-avatar {
   border-radius: 999px;
   display: grid;
   place-items: center;
-  font-size: 22px;
   font-weight: 600;
   color: var(--veil-ink);
   background: var(--veil-surface-strong);
   border: 1px solid var(--veil-border);
+}
+
+.imsg-pinned-avatar {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  font-size: 22px;
   box-shadow: var(--veil-shadow-icon);
 }
 
@@ -636,14 +628,17 @@
   width: 100%;
   border: 0;
   background: transparent;
-  padding: 11px 4px;
+  padding: 13px 0.875rem 13px 0.625rem;
   display: flex;
   align-items: center;
   gap: 12px;
   text-align: left;
   cursor: pointer;
-  border-bottom: 1px solid var(--veil-hairline);
   transition: background-color 0.14s ease;
+}
+
+.imsg-row:not(:last-child) {
+  border-bottom: 1px solid var(--veil-hairline);
 }
 
 .imsg-row:active {
@@ -653,13 +648,6 @@
 .imsg-row-avatar {
   width: 48px;
   height: 48px;
-  border-radius: 999px;
-  display: grid;
-  place-items: center;
   font-size: 17px;
-  font-weight: 600;
-  background: var(--veil-surface-strong);
-  border: 1px solid var(--veil-border);
-  color: var(--veil-ink);
   flex-shrink: 0;
 }

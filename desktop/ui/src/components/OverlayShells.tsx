@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChevronLeft, X } from "lucide-react";
-import { useDismiss, VEIL_MUTED } from "./uiPrimitives";
+import { useDismiss } from "./uiPrimitives";
 
 function portal(node: ReactNode) {
   return typeof document !== "undefined" ? createPortal(node, document.body) : node;
@@ -56,16 +56,12 @@ export function DrawerShell({
   open,
   onClose,
   title,
-  subtitle,
-  ariaLabel,
   mobileFullPage = false,
   children,
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
-  subtitle?: string;
-  ariaLabel: string;
   mobileFullPage?: boolean;
   children: ReactNode;
 }) {
@@ -82,7 +78,7 @@ export function DrawerShell({
       }
       role={mobileFullPage ? "dialog" : undefined}
       aria-modal={mobileFullPage ? "true" : undefined}
-      aria-label={mobileFullPage ? ariaLabel : undefined}
+      aria-label={mobileFullPage ? title : undefined}
       style={{
         backgroundColor: "var(--veil-shell-solid)",
         color: "var(--veil-ink)",
@@ -116,11 +112,6 @@ export function DrawerShell({
           <h2 className={mobileFullPage ? "text-[16px] leading-tight font-semibold truncate" : "font-editorial text-[22px] leading-tight font-medium"}>
             {title}
           </h2>
-          {subtitle && (
-            <p className={`${mobileFullPage ? "text-[11px] truncate" : "text-[11.5px]"} mt-0.5`} style={VEIL_MUTED}>
-              {subtitle}
-            </p>
-          )}
         </div>
         {mobileFullPage ? (
           <span className="w-[62px] shrink-0" aria-hidden="true" />
@@ -147,7 +138,7 @@ export function DrawerShell({
 
   return portal(
     mobileFullPage ? panel : (
-      <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={ariaLabel}>
+      <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={title}>
         <div className="veil-backdrop-enter absolute inset-0 bg-black/22 backdrop-blur-[4px]" onClick={onClose} aria-hidden="true" />
         {panel}
       </div>

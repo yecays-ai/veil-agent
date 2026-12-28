@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Archive, ArrowLeft, BookOpen, Lock, Pencil, Search, Trash2, Unlock } from "lucide-react";
 import { api, readMemoryRaw } from "../liveChat";
 import {
@@ -207,15 +207,18 @@ export function MemoryVaultView({
     }
   }
 
-  const nav = (nextTab: VaultTab) => {
-    if (nextTab === actualTab || (scope === "memory" && nextTab === "cognition")) return;
-    if (window.dispatchEvent(new Event("veil:before-navigate", { cancelable: true }))) {
+  useEffect(() => {
+    if (actualTab !== "events") setInitialStoryId("");
+    if (actualTab !== "memories") {
       clearDetail();
-      setTab(nextTab);
-      setInitialStoryId("");
       setMessage("");
       setError("");
     }
+  }, [actualTab]);
+
+  const nav = (nextTab: VaultTab) => {
+    if (nextTab === actualTab || (scope === "memory" && nextTab === "cognition")) return;
+    if (window.dispatchEvent(new Event("veil:before-navigate", { cancelable: true }))) setTab(nextTab);
   };
 
   const tabs = ([

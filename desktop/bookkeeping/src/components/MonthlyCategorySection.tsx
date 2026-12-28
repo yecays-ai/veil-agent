@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { currentMonthKey, formatCurrency, categoryTotals, totals } from '../ledger/ledger';
+import { currentMonthKey, formatCurrency, categoryTotals } from '../ledger/ledger';
 import {
   CategoryMeta,
   TransactionCategory,
@@ -21,11 +21,11 @@ export const MonthlyCategorySection: React.FC<MonthlyCategorySectionProps> = ({
   const month = currentMonthKey();
   const groups = useMemo(() => (['expense', 'income'] as const).map(type => {
     const rows = transactions.filter(tx => tx.monthKey === month && tx.type === type);
-    return {type, rows: categoryTotals(categories, rows), total: totals(rows)[type], count: rows.length};
+    return {type, ...categoryTotals(categories, rows)};
   }), [categories, transactions, month]);
   return (
     <div className="space-y-3.5">
-      {groups.map(({type, rows, total, count}) => {
+      {groups.map(({type, slices, totalAmount, txCount}) => {
         const expense = type === 'expense';
         const label = expense ? '支出' : '收入';
         const title = '本月分类' + label;
@@ -35,12 +35,12 @@ export const MonthlyCategorySection: React.FC<MonthlyCategorySectionProps> = ({
             <div className="flex items-baseline justify-between gap-2 pb-2.5 border-b border-ledger-surface-muted">
               <h2 className="text-[13.5px] font-semibold text-ledger-ink whitespace-nowrap">{title}</h2>
               <div className="flex gap-3 text-[11px] tabular-nums text-ledger-ink-muted">
-                <span>笔数 <span className="text-ledger-ink-secondary font-medium">{count}</span></span>
-                <span>总{label} <span className="font-serif-num text-[13px] font-semibold" style={{color}}>{formatCurrency(total)}</span></span>
+                <span>笔数 <span className="text-ledger-ink-secondary font-medium">{txCount}</span></span>
+                <span>总{label} <span className="font-serif-num text-[13px] font-semibold" style={{color}}>{formatCurrency(totalAmount)}</span></span>
               </div>
             </div>
             <div className="divide-y divide-ledger-surface-muted">
-              {rows.map((row, index) => (
+              {slices.map((row, index) => (
                 <button key={row.id} type="button" onClick={() => onDrillDownCategory(row.id, type)}
                   className="w-full py-3 flex items-center gap-3 text-left hover:bg-ledger-shell-solid active:bg-ledger-surface-muted
                     -mx-2 px-2 rounded-xl transition-colors">

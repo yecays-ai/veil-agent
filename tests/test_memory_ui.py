@@ -46,6 +46,7 @@ class MemoryUIFlowTests(unittest.TestCase):
 window.veilDesktop = new Proxy({
             request: (path, body) => window.fixtureRequest(path, body),
             detachedViews: async () => [], getVisualTheme: async () => 'rose',
+            onShowView: show => { window.showView = show; },
             getAvatar: async () => '',
             getPinned: async () => false,
         }, {get: (target, key) => target[key] || (async () => null)});""")
@@ -143,6 +144,10 @@ window.veilDesktop = new Proxy({
             editor = self.open_memory(page,title)
             editor.wait_for()
             if not detached:
+                page.get_by_role('button', name='取消', exact=True).click()
+                page.get_by_role('button', name='关联经历：').click()
+                expect(page.get_by_role('checkbox')).to_have_count(3)
+                editor = self.open_memory(page, title)
                 editor.fill('My unsaved draft')
                 ok, message = fixture.native.panel_edit(
                     memory_id, {'content': 'Background correction', 'title': 'Updated title',
@@ -542,7 +547,7 @@ window.veilDesktop = new Proxy({
                 delayedReads.splice(newest?matches.at(-1):matches[0],1)[0].finish(data);
             }""",[key,data,newest])
         def library(*ids):
-            return {'items':[{'memory_id':x,'title':x} for x in ids],'total':len(ids),'filtered':len(ids)}
+            return {'items':[{'memory_id':x,'title':x,'bucket':'dynamic'} for x in ids],'total':len(ids),'filtered':len(ids)}
         finish('list',library('A','B','C'))
         page.get_by_role('button',name='A',exact=True).click()
         page.get_by_role('button',name='B',exact=True).click()
@@ -563,6 +568,21 @@ window.veilDesktop = new Proxy({
         finish('list',library('old list'))
         expect(page.get_by_role('button',name='C',exact=True)).to_be_visible()
         expect(page.get_by_role('button',name='old list',exact=True)).to_have_count(0)
+
+        page.get_by_role('button', name='C', exact=True).click()
+        finish('C', library('C'))
+        page.get_by_role('button', name='编辑', exact=True).click()
+        editor = page.get_by_role('textbox', name='记忆正文', exact=True)
+        editor.fill('discard only after confirmation')
+        page.evaluate("() => { window.prompts = 0; window.confirm = () => ++window.prompts === 2; }")
+        self.assertFalse(page.evaluate("showView('workspace-events')"))
+        expect(editor).to_have_value('discard only after confirmation')
+        self.assertTrue(page.evaluate("showView('workspace-events')"))
+        expect(page.get_by_role('tab', name='共同经历', selected=True)).to_be_visible()
+        self.assertTrue(page.evaluate("showView('memory')"))
+        expect(page.get_by_role('tab', name='记忆档案', selected=True)).to_be_visible()
+        expect(editor).to_have_count(0)
+        self.assertEqual(page.evaluate("window.prompts"), 2)
         self.assertFalse(errors,errors)
 
     def test_mobile_memory_tabs_are_local_after_profile_navigation(self):
