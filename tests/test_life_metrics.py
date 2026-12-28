@@ -59,6 +59,97 @@ class MetricsGatewayTests(unittest.TestCase):
             observed_at=self.now.isoformat(),
         )
 
+    def test_weather_aliases_preserve_custom_names_and_expire(self):
+        for label in ('位置天气', '位置与天气'):
+            self.report(event=f'快照 {label}\n虚构天气 多云')
+            for topic in ('位置天气', '位置与天气', '天气', '位置'):
+                self.assertIn('虚构天气', query_history(self.root, dict(topic=topic))[0])
+        self.report(event='记录 天气 自定义笔记')
+        result = query_history(self.root, dict(topic='天气'))[0]
+        self.assertIn('自定义笔记', result)
+        self.assertNotIn('虚构天气', result)
+        self.now += timedelta(days=7)
+        self.assertIn('需要手机单独上报', query_history(self.root, dict(topic='天气'))[0])
+
+    def test_phone_and_chat_keep_snapshot_after_long_term_opt_in_and_retry(self):
+        self.report(event='快照 睡眠 2026年11月30日 00:00 → 2026年11月30日 07:00 核心睡眠')
+        self.admin('metrics_settings', enabled=['sleep', 'steps'])
+        self.assertIn('快照 睡眠', query_history(self.root, {})[0])
+        self.assertEqual(self.admin('list')['rows'][0]['title'], '睡眠')
+        self.report(event='打开 地图')
+        self.assertNotIn('快照 睡眠', query_history(self.root, {})[0])
+        row = self.daily('steps', '2026-11-29', 200)
+        self.report(metrics=row)
+        self.report(400, metrics=dict(row, unit='bad'))
+        self.assertTrue(self.admin('metrics_query', topic='steps')['sync']['error'])
+        self.assertEqual(self.report(metrics=row)['items'][0]['status'], 'duplicate')
+        self.assertFalse(self.admin('metrics_query', topic='steps')['sync']['error'])
+
+    def test_usage_history_begins_at_consent_until_a_day_is_explicitly_restored(self):
+        self.now -= timedelta(days=1)
+        self.report(event='打开 地图')
+        self.now += timedelta(minutes=10)
+        self.report(event='离开 地图')
+        self.now += timedelta(days=1)
+        self.admin('metrics_settings', enabled=['usage'])
+        result = self.admin('metrics_query', topic='usage')
+        self.assertEqual(result['usage_tracking']['since'], str(self.now.date()))
+        self.assertFalse(result['current']['valid'])
+        self.admin('metrics_restore', metric='usage', day='2026-11-29')
+        self.assertEqual(self.admin('metrics_query', topic='usage')['current']['recorded_seconds'], 600)
+
+    def test_scheduling_a_review_neither_swallows_nor_is_cleared_by_a_short_night(self):
+        from veil.life import life_care
+
+        self.admin('metrics_settings', enabled=['sleep'], care=True)
+        self.admin('care', op='create', goal_minutes=420, nights=1, time='09:00')
+
+        def schedule(days):
+            date = (self.now + timedelta(days=days)).isoformat()
+            return self.admin('care', op='followup', followup_status='scheduled', snoozed_until=date)
+
+        schedule(5)
+        self.report(metrics=night(self.now, 330))
+        self.assertEqual(self.admin('metrics_info')['rule']['pending']['reason'], 'short_sleep')
+        self.assertEqual(schedule(7)['pending']['reason'], 'short_sleep')
+        result = self.admin('care', op='followup', followup_status='completed')
+        self.now += timedelta(days=7)
+        self.assertEqual(result['review'], self.now.isoformat())
+        self.report(metrics=night(self.now, 450))
+        self.assertIn('review, 2026-12-07', life_care.wake_hint(self.root, self.now))
+        self.admin('metrics_delete', metric='sleep')
+        self.assertFalse(self.admin('metrics_info')['settings']['care'])
+
+    def test_review_precedes_evening_reminder_and_snoozing_does_not_move_another_review(self):
+        from veil.life import life_care
+
+        self.admin('metrics_settings', enabled=['sleep'], care=True)
+        self.admin('care', op='create', goal_minutes=420, nights=1, time='20:00')
+        self.report(metrics=night(self.now, 320))
+
+        def follow(state, until):
+            return self.admin('care', op='followup', followup_status=state, snoozed_until=until.isoformat())
+
+        follow('scheduled', self.now.replace(hour=13))
+        self.now = self.now.replace(hour=14)
+        self.assertIn('review, 2026-11-30', life_care.wake_hint(self.root, self.now))
+        self.admin('care', op='followup', followup_status='completed')
+        self.assertNotIn('commitment due', life_care.wake_hint(self.root, self.now))
+        self.now = self.now.replace(hour=20)
+        self.assertIn('short_sleep', life_care.wake_hint(self.root, self.now))
+        next_week = self.now + timedelta(days=7)
+        earlier = follow('scheduled', next_week)
+        later = follow('snoozed', self.now + timedelta(hours=1))
+        self.assertEqual(later['review'], next_week.isoformat())
+        self.assertTrue(earlier['pending']['ref'])
+        self.assertNotIn('pending', later)
+        self.assertNotIn('commitment due', life_care.wake_hint(self.root, self.now))
+        self.now += timedelta(hours=1)
+        self.assertIn('short_sleep', life_care.wake_hint(self.root, self.now))
+        self.assertEqual(
+            self.admin('care', op='followup', followup_status='completed')['review'], next_week.isoformat()
+        )
+
     def test_month_replay_correction_and_late_day_agree_across_both_readers(self):
         values = (
             [348 if day not in (3, 9) else None for day in range(1, 17)]
