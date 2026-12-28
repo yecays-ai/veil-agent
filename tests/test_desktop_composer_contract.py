@@ -171,9 +171,15 @@ class DesktopComposerContract(unittest.TestCase):
         expect(first).to_be_visible()
         expect(second).to_be_visible()
         self.assertLess(first.bounding_box()['y'],second.bounding_box()['y'])
+        # A queued steer remains delivered until the processing read receipt arrives.
+        box.fill('')
+        expect(page.get_by_role('button',name='发送消息')).to_be_disabled()
+        expect(page.locator('.typing-indicator i')).to_have_count(0)
+        page.evaluate("snapshot.events.push({id:3,kind:'message_read',text:'',message_id:'b',time:new Date().toISOString()})")
+        page.clock.fast_forward(1500)
+        expect(page.locator('.typing-indicator i')).to_have_count(3)
         # A still-busy turn can be stopped and saved bubbles remain visible.
         page.evaluate('window.delayStop=true')
-        box.fill('')
         page.get_by_role('button',name='停止回复').click()
         page.wait_for_function("() => !!window.releaseStop")
         expect(first).to_be_visible()

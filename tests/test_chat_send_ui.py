@@ -219,7 +219,12 @@ class ChatSendUITests(unittest.TestCase):
         activity(folder, 'report', device=token, key=key, report='快照 位置天气 虚构天气 多云；虚构地点 家')
         with chat_browser(fixture, token) as (browser, port, expect):
             page = browser.new_page(viewport={'width': 430, 'height': 932}, is_mobile=True, has_touch=True)
-            page.goto(f'http://127.0.0.1:{port}/mobile/?view=footprints&t={token}')
+            with page.expect_response(lambda r: '/api/mobile/activity' in r.url and 'pwa_view' in (r.request.post_data or '')):
+                page.goto(f'http://127.0.0.1:{port}/mobile/?view=footprints&t={token}')
+            # The first foreground report changes the revision; wait for its polling update.
+            for _ in range(2):
+                with page.expect_response(lambda r: '/api/events?' in r.url):
+                    pass
             page.get_by_role('button', name=re.compile('位置天气')).tap()
             detail = page.get_by_role('dialog', name='位置天气')
             expect(detail).to_be_visible()
