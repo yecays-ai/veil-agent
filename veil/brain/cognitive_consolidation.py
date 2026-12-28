@@ -23,7 +23,7 @@ from veil.brain.consolidation_state import (
 )
 from veil.brain.content_safety import contains_secret as _contains_secret, redact_text
 from veil.brain.dream_profile import DreamProfile
-from veil.brain.recall.brain_retrieval import dream_anchors
+from veil.brain.dream_batch import dream_anchors
 from veil.brain.storage.brain_lock import write_lock
 from veil.core.agent_types import BudgetExceeded, RequestNotSent, UserError, format_cny, identity_text
 from veil.core.budget import UsageUnavailable

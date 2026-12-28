@@ -522,6 +522,8 @@ def migrate_role(store, role, archive_root=None):
     kinds = {'events.jsonl': 'events', 'event-stages.jsonl': 'event-stages',
              **brain_events.EVENT_LEDGER_FILES, brain_events.EVENT_STATE_FILE: 'event-state'}
     with write_lock(store, role), closing(sqlite3.connect(db_path, timeout=30)) as db:
+        draft = role_dir / (brain_events.PENDING_DIGEST + '.json')
+        legacy_draft = draft.read_bytes() if draft.is_file() else None
         files = {name: path.read_bytes() for name in kinds if (path := role_dir / name).is_file()}
         brain_writer.ensure_schema(db)
         reconcile_sidecar_state(db)
@@ -555,10 +557,21 @@ def migrate_role(store, role, archive_root=None):
                 brain_writer.verify_trusted_digest(db)
                 manifest = {name: _import_file(db, name, kinds[name], raw, stamp) for name, raw in files.items()}
                 brain_writer.apply_digest(db)
+            if legacy_draft is not None:
+                # A crash after commit can leave an identical copy. Never replace a different batch.
+                saved, = _read_records(legacy_draft, draft.name, state=True)
+                current = brain_events.read_state(db, brain_events.PENDING_DIGEST)
+                if current and current != saved:
+                    raise ValueError('Conflicting pending experience batches')
+                brain_writer.verify_trusted_digest(db)
+                brain_events.write_state(db, brain_events.PENDING_DIGEST, saved)
+                brain_writer.apply_digest(db)
             _reconcile_panel_stories(db)
             _promote_event_history(db, imported='event-versions.jsonl' in files)
             _migrate_experience_revisions(db, store, role)
             index_library_text(db)
+        if legacy_draft is not None and draft.read_bytes() == legacy_draft:
+            draft.unlink()
         if not manifest:
             return {'migrated_files': 0, 'rows': 0}
 

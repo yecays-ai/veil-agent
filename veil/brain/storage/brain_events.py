@@ -25,6 +25,7 @@ EVENT_LEDGER_FILES = {
     'event-dream-report.jsonl': 'event-dream-report',
 }
 EVENT_STATE_FILE = 'event-dream.json'
+PENDING_DIGEST = 'experience-pending'
 EVENT_LEDGER_SCHEMA = """
 CREATE TABLE IF NOT EXISTS event_ledger(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -394,6 +395,24 @@ def read_ledger(connection, kind, limit=None, *, event_id=None, stage_ids=None):
     return rows if limit is None else list(reversed(rows))
 
 
+def experience_entry_key(source_key, index):
+    return f'{source_key}:entry:{index}' if source_key else ''
+
+
+def erase_pending_entries(db, memory_id):
+    saved = read_state(db, PENDING_DIGEST)
+    if not saved:
+        return
+    # A stage can be durable before the experience ledger receives its memory ID.
+    keys = {r[0] for r in db.execute("""
+        SELECT json_extract(s.payload_json,'$.source_key') FROM event_stages s
+        JOIN events e USING(event_id) WHERE e.memory_id=?""", (memory_id,))}
+    saved['decisions'] = [d for d in saved['decisions']
+                          if memory_id not in (d.get('id'), d.get('continues'))
+                          and (d['kind'] != 'entry' or experience_entry_key(d['source_key'], d['entry_index']) not in keys)]
+    write_state(db, PENDING_DIGEST, saved)
+
+
 def write_state(connection, key, value):
     connection.execute(
         'INSERT INTO event_state(key,payload_json,updated_at) VALUES(?,?,?) '
@@ -603,15 +622,17 @@ REVISION_INDEX = ("CREATE INDEX IF NOT EXISTS event_revision_states ON event_led
 
 
 def pending_revisions(connection):
-    # Cold/imported non-standard JSON keeps SQLite's original interpretation and error reporting.
+    # Pre-transaction imports can contain nonstandard JSON. Keep the normal lookup indexed.
     legacy = connection.execute("SELECT 1 FROM event_ledger WHERE kind='event-revision' AND json_valid(payload_json)=0 LIMIT 1").fetchone()
     fields = _REVISION_FIELDS.format('payload_json' if legacy else _VALID_REVISION)
-    return [json.loads(r[0]) for r in connection.execute(f"""
-        WITH r(id,seq,raw,state,rid) AS NOT MATERIALIZED (SELECT id,ledger_seq,payload_json,{fields}
-            FROM event_ledger WHERE kind='event-revision' {'' if legacy else 'AND json_valid(payload_json)=1'}),
-        pending AS MATERIALIZED (SELECT * FROM r b WHERE state='begin' AND NOT EXISTS (
-            SELECT 1 FROM r WHERE rid IS b.rid AND state IN ('done','superseded')))
-        SELECT raw FROM pending ORDER BY seq,id""")]
+    rows = connection.execute(f"""
+        WITH revisions(id,seq,raw,state,rid) AS NOT MATERIALIZED (
+            SELECT id,ledger_seq,payload_json,{fields}
+            FROM event_ledger WHERE kind='event-revision' {'' if legacy else 'AND json_valid(payload_json)=1'})
+        SELECT raw FROM revisions b WHERE state='begin' AND NOT EXISTS (
+            SELECT 1 FROM revisions WHERE rid IS b.rid AND state IN ('done','superseded'))
+        ORDER BY seq,id""")
+    return [json.loads(raw) for raw, in rows]
 
 
 def has_pending_recovery(connection, *, check_duplicates=False):

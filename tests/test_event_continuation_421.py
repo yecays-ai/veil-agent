@@ -953,6 +953,30 @@ class BackgroundFlowTests(Fixture):
         self.assertEqual(stage['stage_id'], identity)
         self.assertEqual(self.events.pending_stages(), [])
 
+    def test_failed_erase_rolls_back_the_pending_draft_with_its_card(self):
+        feature = self.make_feature(['2026-11-20T23:43:00+08:00'])
+        mid = self.events.record('The lamp was repaired.', 'Lamp')['memory_id']
+        saved = {'decisions': [{'kind': 'update', 'id': mid, 'text': 'A pending change.'}]}
+        feature._save_digest(saved)
+        with patch.object(brain_writer, '_purge_library_postings', side_effect=OSError('interrupted')):
+            self.assertFalse(self.native.panel_delete(mid)[0])
+        self.assertEqual(feature._pending_digest(), saved)
+        self.assertTrue(self.native.panel_delete(mid)[0])
+        self.assertEqual(feature._pending_digest()['decisions'], [])
+
+    def test_interrupted_upgrade_preserves_the_pending_batch_once(self):
+        feature = self.make_feature(['2026-11-20T23:43:00+08:00'])
+        path = self.store.root / self.cfg.id / 'experience-pending.json'
+        saved = {'key': 'chat:trip', 'decisions': [{'kind': 'update', 'id': 'lamp', 'text': 'new draft'}]}
+        path.write_text(json.dumps(saved), encoding='utf-8')
+        brain_migrate.migrate_role(self.store, self.cfg.id)
+        self.assertFalse(path.exists())
+        self.assertEqual(feature._pending_digest(), saved)
+        path.write_text(json.dumps(saved), encoding='utf-8')
+        brain_migrate.migrate_role(self.store, self.cfg.id)
+        self.assertEqual(feature._pending_digest(), saved)
+        self.assertFalse(path.exists())
+
     def test_two_entries_resume_in_original_slots_without_rebuying_the_prefix(self):
         self.check_interrupted_entries(erase=False)
 
@@ -985,7 +1009,7 @@ class BackgroundFlowTests(Fixture):
         def erase_first():
             mid, = self.rows()
             self.assertTrue(self.native.panel_delete(mid)[0])
-            self.assertNotIn('Lamp', feature._unfinished.read_text(encoding='utf-8'))
+            self.assertNotIn('Lamp', str(feature._pending_digest()))
 
         if erase and not during_resume:
             erase_first()
@@ -1007,7 +1031,7 @@ class BackgroundFlowTests(Fixture):
         self.assertEqual(resumed.model.call_count, 1)
         sent = json.loads(resumed.model.call_args.args[0][-1]['content'])['messages']
         self.assertEqual(sent[0]['text'], original.strip()[384:])
-        self.assertFalse(resumed._unfinished.exists())
+        self.assertFalse(resumed._pending_digest())
         if erase:
             self.assertNotIn('Lamp', str(resumed.context()))
             stage, = self.events.stages()

@@ -8,23 +8,12 @@ from veil.core.facts import estimate_message_tokens, message_request_bytes
 _PARAGRAPH = re.compile(r'\n\s*\n')
 
 
-def ratio(value):
-    try:
-        return max(0.15, min(1.0, float(value)))
-    except (TypeError, ValueError):
-        return 0.4
-
-
-def message_bytes(text, role='system'):
-    return message_request_bytes({'role': role, 'content': text})
+def message_bytes(text):
+    return message_request_bytes({'role': 'system', 'content': text})
 
 
 def tokens_for(text, calibration):
-    return estimate_message_tokens([{'role': 'system', 'content': text}], ratio(calibration))
-
-
-def tokens_for_messages(messages, calibration):
-    return estimate_message_tokens(messages, ratio(calibration))
+    return estimate_message_tokens([{'role': 'system', 'content': text}], calibration)
 
 
 def protected_recent_tokens(history_events, calibration):
@@ -37,7 +26,7 @@ def protected_recent_tokens(history_events, calibration):
             seen_assistant = True
         elif seen_assistant:
             break
-    return tokens_for_messages(picked, calibration)
+    return estimate_message_tokens(picked, calibration)
 
 
 def split(space, history_need, memory_need, protected, auxiliary_need=0):
@@ -56,34 +45,24 @@ def split(space, history_need, memory_need, protected, auxiliary_need=0):
     return {'history': protected + h_share, 'memory': m_share, 'auxiliary': a_share, 'reason': 'proportional', **base}
 
 
-def partial_text(text, allowance_tokens, calibration, pointer='', *, accepts=None):
-    if not text or (accepts is None and allowance_tokens <= 0):
-        return None, 0, False
+def partial_text(text, fits, pointer=''):
     header = ''
     if text.startswith('[bucket_id:'):
-        header, sep, text = text.partition('\n')
-        if not sep or not text:
-            return None, 0, False
-
-    prefix, pointer_tail = (header + '\n') if header else '', ('\n' + pointer) if pointer else ''
-
-    def fits(candidate):
-        content = prefix + candidate + pointer_tail
-        return accepts(content) if accepts else tokens_for(content, calibration) <= allowance_tokens
-
+        title, _, text = text.partition('\n')
+        header = title + '\n'
+    tail = '\n' + pointer if pointer else ''
     kept = []
-    for para in filter(str.strip, _PARAGRAPH.split(text)):
-        if fits('\n\n'.join([*kept, para])):
-            kept.append(para)
+    for paragraph in filter(str.strip, _PARAGRAPH.split(text)):
+        if fits(header + '\n\n'.join([*kept, paragraph]) + tail):
+            kept.append(paragraph)
             continue
         if not kept:
-            for sent in sentence_parts(para):
-                if fits('\n\n'.join([*kept, sent])):
-                    kept.append(sent)
-                else:
+            for sentence in sentence_parts(paragraph):
+                if not fits(header + '\n\n'.join([*kept, sentence]) + tail):
                     break
+                kept.append(sentence)
         break
-    return (prefix + '\n\n'.join(kept).rstrip(), len(kept), True) if kept else (None, 0, False)
+    return (header + '\n\n'.join(kept).rstrip(), len(kept)) if kept else (None, 0)
 
 
 def not_shown_text(block):
@@ -123,9 +102,9 @@ def project_blocks(blocks, space, tools):
 
 def without_recalled_notes(content, entries, selected):
     shown = {it['id']: ' '.join(it['text'].split()) for it in selected if not it.get('not_shown')}
-    linked = [content.partition('\n')[0], *(line for key, body, line, _ in entries
-              if not (key in shown and all(p.strip() in shown[key] for p in body.split('[…]'))))]
-    return '\n'.join(linked) if len(linked) > 1 else ''
+    lines = [item['line'] for item in entries if item['id'] not in shown or
+             not all(part.strip() in shown[item['id']] for part in item['body'].split('[…]'))]
+    return '\n'.join([content.partition('\n')[0], *lines]) if lines else ''
 
 
 def fit(blocks, allowance, calibration, *, framing=None):
@@ -133,7 +112,7 @@ def fit(blocks, allowance, calibration, *, framing=None):
         return [dict(b, tokens=tokens_for(b['text'], calibration), complete=not b.get('partial')) for b in blocks], []
     ordered = sorted(enumerate(blocks), key=lambda p: p[1].get('priority', 0))
     chosen, oversize, grouped = {}, [], set()
-    used, calibration, blank = sum(before for before, _ in framing.values()), ratio(calibration), message_bytes('')
+    used, calibration, blank = sum(before for before, _ in framing.values()), max(0.15, min(1.0, calibration)), message_bytes('')
 
     def cost(block, text):
         empty, start = framing[block['group']]
@@ -160,7 +139,7 @@ def fit(blocks, allowance, calibration, *, framing=None):
             snippet = bookends(block['preview_body'], lambda t: fits(block, '\n'.join((header, t, pointer))))
             body, pieces = (header + '\n' + snippet if snippet else ''), None
         else:
-            body, pieces, _ = partial_text(block['text'], allowance, calibration, pointer, accepts=lambda t: fits(block, t))
+            body, pieces = partial_text(block['text'], lambda text: fits(block, text), pointer)
         if body:
             keep(idx, block, body + ('\n' + pointer if pointer else ''), complete=False, paragraphs=pieces)
             break
@@ -189,11 +168,11 @@ def assemble(blocks_out, include_opening, *, space, history_tokens, protected_to
     plan = {'reason': 'unbudgeted'}
     memory_allowance = history_allowance = auxiliary_allowance = fitting = framing = None
     if space is not None:
-        overhead = tokens_for_messages(messages_for([]).values(), calibration)
+        overhead = estimate_message_tokens(messages_for([]).values(), calibration)
         if space < protected_tokens + overhead:
             emit_empty, overhead = False, 0
     rendered = messages_for(blocks_out)
-    actual = tokens_for_messages(rendered.values(), calibration)
+    actual = estimate_message_tokens(rendered.values(), calibration)
     if space is not None:
         memory_need = max(0, actual - overhead)
         plan = split(max(0, space - overhead), history_tokens, memory_need, protected_tokens, auxiliary_tokens)
@@ -213,7 +192,7 @@ def assemble(blocks_out, include_opening, *, space, history_tokens, protected_to
     by_group = {n: [it for it in selected if it['group'] == n] for n in groups}
     if fitting is not None:
         rendered = messages_for(selected)
-        actual = tokens_for_messages(rendered.values(), calibration)
+        actual = estimate_message_tokens(rendered.values(), calibration)
     if space is not None:
         auxiliary_allowance = min(max(0, int(auxiliary_tokens)), plan['auxiliary'], max(0, space - actual - protected_tokens))
         history_allowance = max(0, int(space) - actual - auxiliary_allowance)

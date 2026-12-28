@@ -358,7 +358,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         _record_user_evidence(cons, old_eid, 'garden-progress', 'The garden plan remains in progress.')
         memories = cons.evidence.memories()
         old = next(m for m in memories if m['event_id'] == old_eid)
-        from veil.brain.recall.brain_retrieval import dream_anchors
+        from veil.brain.dream_batch import dream_anchors
         def rank_without_reader(db, *args):
             with closing(sqlite3.connect(db, timeout=0.1)) as connection:
                 connection.execute('BEGIN EXCLUSIVE')

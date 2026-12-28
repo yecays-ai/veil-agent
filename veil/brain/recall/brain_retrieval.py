@@ -1,6 +1,7 @@
 """Retrieve memory candidates from the local Brain index."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from functools import lru_cache
@@ -64,9 +65,13 @@ def tokenize(text, *, stopwords_enabled=False):
             if (p := raw.strip().lower()) and WORD.search(p) and p not in stopwords]
 
 
-class RecallVector(tuple):
-    """One prefetched embedding; its hybrid and judge passes may share scores for one row snapshot."""
-    scored = None
+@dataclass
+class RecallVector:
+    """Scores belong to this query and this exact index snapshot."""
+    values: tuple
+    rows: list | None = None
+    scores: dict | None = None
+    skipped_dim: int = 0
 
 
 class BrainIndex:
@@ -133,10 +138,12 @@ class BrainIndex:
     def _vector_scores(self, query_vector, rows, embedding_model, diag):
         if not query_vector or not rows:
             return {}
-        shared = isinstance(query_vector, RecallVector)
-        if shared and (prev := query_vector.scored) and prev[0] is rows and prev[1] == embedding_model:
-            diag['skipped_dim'] = prev[3]
-            return prev[2]
+        shared = query_vector if isinstance(query_vector, RecallVector) else None
+        if shared:
+            if shared.rows is rows:
+                diag['skipped_dim'] = shared.skipped_dim
+                return shared.scores
+            query_vector = shared.values
         scores = {}
         try:
             query_norm = math.sqrt(sum(map(mul, query_vector, query_vector)))
@@ -152,7 +159,7 @@ class BrainIndex:
                     continue
                 scores[key] = max(0.0, cosine(query_vector, vector, query_norm=query_norm))
         if shared:
-            query_vector.scored = rows, embedding_model, scores, diag['skipped_dim']
+            shared.rows, shared.scores, shared.skipped_dim = rows, scores, diag['skipped_dim']
         return scores
 
     def _keyword_scores(self, bm25, rows, query):
@@ -288,32 +295,6 @@ def search_rows(db_path, query, limit=8, embedder=None, settings=None, *, query_
         date_to=date_to, diagnostics=diagnostics, weights=(settings['weight_vector'], settings['weight_keyword']))
     return results, {'elapsed_ms': round((time.monotonic() - started) * 1000, 1), 'count': len(results),
                      'ids': [it['id'] for it in results], **diagnostics}
-
-
-def dream_anchors(db, chosen_new, old_mems, chosen_auto, sources, anchor_limit, completed):
-    pool = {m['id']: m for m in old_mems}
-    linked_ids = {key for m in chosen_new for key in m.get('links') or ()}
-    linked_events = {key for m in chosen_new for key in m.get('candidate_links') or ()}
-    linked = [m for m in old_mems if m['id'] in linked_ids or m['event_id'] in linked_events]
-    quiet = sorted((m for m in old_mems if m.get('event_status') in ('open', 'uncertain')),
-                   key=lambda m: (m['last_active'] or m['created'], m['id']))
-    window = [quiet[(completed + i) % len(quiet)] for i in range(min(2, max(1, anchor_limit - 1), len(quiet)))]
-    hits = []
-    if db and (sources or len({m['id'] for m in linked + window}) < anchor_limit):
-        query = [s['text'] for s in sources.values()]
-        if not query:
-            query = [f"{m['title']} {m['body'][:240]} {m['why_remembered']}" for m in chosen_new]
-            query.extend(f"{a['decision']} {a['focus']}" for a in chosen_auto)
-        try:
-            rows, _ = search_rows(db, '\n'.join(query), limit=anchor_limit + len(chosen_new))
-            hits = [pool[r['id']] for r in rows if r['id'] in pool]
-        except (OSError, sqlite3.Error):
-            pass
-    important = sorted((m for m in old_mems if m['pinned'] or m['importance'] >= 7),
-                       key=lambda m: (not m['pinned'], -m['importance'], m['id']))
-    direct = hits[:anchor_limit - len(window)] if sources else []
-    ordered = direct + window + linked + hits + important
-    return list({m['id']: m for m in ordered}.values())[:anchor_limit]
 
 
 def cosine(a, b, *, query_norm=None):

@@ -14,6 +14,7 @@ import sqlite3
 import time
 import uuid
 
+from veil.brain.storage import brain_events
 from veil.brain.storage.brain_read import header_value, raw_markdown, retired_card_versions
 from veil.brain.storage.primitives import (
     ACTIVE_MEMORY_SQL, DIGEST_TABLES, digest_matches, memory_edit_revision, sha256_hex as _sha, split_frontmatter, table_fingerprints,
@@ -476,6 +477,8 @@ def confirm_delete_pending(connection, memory_id):
 
 
 def _erase_memory(connection, memory_id, tables):
+    if 'event_state' in tables:
+        brain_events.erase_pending_entries(connection, memory_id)
     for table in ('vectors', 'versions', 'relations', 'sources', 'quotes', 'sidecar_state', 'sidecar_events',
                   'experience_recoveries', 'memory_activation', 'memory_delivery_events',
                   'memory_delivery_receipts', 'memory_importance_proposals'):

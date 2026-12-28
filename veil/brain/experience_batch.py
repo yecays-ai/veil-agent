@@ -1,12 +1,28 @@
-"""Select a resumable slice of visible chat and identify its evidence and checkpoint."""
+"""Select visible chat and track its evidence, drafts and recovery receipts."""
 import json
 from datetime import timedelta
 
 from veil import prompts
 from veil.brain.event_story import preview
-from veil.brain.recent_experiences import chat_source_version, visible_chat
-from veil.brain.storage.primitives import aware_record_time, narrative_parts
-from veil.core.agent_types import UserError, character_name, message_id_for, user_name
+from veil.brain.learned_evidence import chat_unchanged_since
+from veil.brain.storage.primitives import (
+    FAILURE_LEDGER,
+    REVIEW_ARCHIVE_PREFIX,
+    REVIEW_LEDGER,
+    aware_record_time,
+    json_fingerprint,
+    legacy_failure_ref,
+    narrative_parts,
+    sha256_hex,
+)
+from veil.core.agent_types import (
+    UserError,
+    character_chat_text,
+    character_name,
+    is_shared_chat_message,
+    message_id_for,
+    user_name,
+)
 from veil.core.facts import native_token_limits
 
 BACKFILL = timedelta(days=3)
@@ -14,6 +30,90 @@ MESSAGE_CHARS = 1500
 REQUEST_CHARS = 12000
 MAX_OUTPUT_TOKENS = 8000
 MAX_ENTRIES = 2
+
+
+def readable_chat_text(row, mid):
+    if (is_shared_chat_message(row) and row.get('role') in ('user', 'assistant')
+            and not (row.get('virtual_card') or row.get('virtual_card_event'))):
+        return character_chat_text(row.get('content'), mid)
+
+
+def visible_chat(rows, start=0, *, ids=None):
+    for index in range(start, len(rows)):
+        row = rows[index]
+        mid = message_id_for(row)
+        if ids is not None and mid not in ids:
+            continue
+        content = readable_chat_text(row, mid)
+        stamp = aware_record_time(row.get('time'))
+        if not isinstance(content, str) or not content.strip() or stamp is None:
+            continue
+        text = ' '.join(content.split())
+        version = row['role'] + '\n' + text
+        if row.get('edited_at'):
+            version += '\n' + row['edited_at']
+        item = {'position': index, 'id': mid, 'time': stamp, 'role': row['role'], 'text': text,
+                'version': sha256_hex(version), 'edited_at': row.get('edited_at')}
+        if row.get('autonomy_run_id'):
+            origin = row.get('autonomy_origin')
+            item['own'] = str(origin) if isinstance(origin, str) and origin else True
+        yield item
+
+
+def chat_source_version(versions, ids):
+    return json_fingerprint([versions.get(mid) for mid in ids])[:16]
+
+
+def verified_versions(visible, ids, versions, saved_at):
+    if versions:
+        if not set(ids).issubset(versions):
+            return None
+        if any(visible.get(mid, {}).get('version') != v for mid, v in versions.items()):
+            return None
+        return versions
+    if any(not chat_unchanged_since(visible.get(mid), saved_at) for mid in ids):
+        return None
+    return {mid: visible[mid]['version'] for mid in ids}
+
+
+def stale_chat_drafts(memory, drafts):
+    """After an interrupted edit, compare every draft with one snapshot of the chat."""
+    visible = None
+    for item in drafts:
+        *_, draft = item
+        source = draft.get('source') or {}
+        ids = source.get('message_ids')
+        if not ids:
+            continue
+        if visible is None:
+            rows = memory.store.read_incremental(f'{memory.cfg.id}/chat.jsonl')
+            visible = {r['id']: r for r in visible_chat(rows)}
+        if version := source.get('version'):
+            versions = {mid: visible[mid]['version'] for mid in ids if mid in visible}
+            if version != chat_source_version(versions, ids):
+                yield item
+        elif saved := draft.get('saved_at') or draft.get('at'):
+            if not verified_versions(visible, ids, None, saved):
+                yield item
+
+
+def chat_source_guard(memory, versions, *, message_ids=(), saved_at=None):
+    """Pin a legacy draft's verified inputs on first read, then compare at commit."""
+    ids = versions or set(message_ids or ())
+    if not ids:
+        return None
+
+    def current():
+        nonlocal versions
+        rows = memory.store.read_incremental(f'{memory.cfg.id}/chat.jsonl')
+        live = {r['id']: r for r in visible_chat(rows, ids=ids)}
+        verified = verified_versions(live, ids, versions, saved_at)
+        if not verified:
+            return False
+        versions = verified
+        return True
+
+    return current
 
 
 def has_cursor(event):
@@ -225,3 +325,119 @@ def source_key(batch, ids):
                 key += f"-{offset + len(row['text'])}"
         parts.append(key)
     return 'chat:' + '|'.join(parts)
+
+
+def _review_slots(row):
+    for index, item in enumerate(row.get('items') or ()):
+        if not isinstance(item, dict):
+            yield index, item
+            continue
+        kind = item.get('kind') or ('update' if row.get('memory_id') else 'entry')
+        ref = item.get('ref') or f"{row.get('time') or ''}:{index}"
+        item = dict(item, ref=str(ref))
+        if kind == 'entry':
+            item.setdefault('entry_index', index)
+        yield index, item
+
+
+def erase_experience_drafts(store, role, memory_id):
+    """Scrub live/legacy ledgers for an erased memory while leaving unrelated drafts intact."""
+    from veil.paths import atomic_write_bytes
+
+    base = store.root / role
+    ledger, failures = base / REVIEW_LEDGER, base / FAILURE_LEDGER
+    with store.mutex:
+        records, writes = {}, {}
+        for path in (failures, *base.glob(f'archive/{REVIEW_ARCHIVE_PREFIX}*/{REVIEW_LEDGER}'), ledger):
+            if path.is_file():
+                rows = records[path] = []
+                for raw in path.read_bytes().splitlines(keepends=True):
+                    try:
+                        row = json.loads(raw)
+                    except (ValueError, UnicodeError):
+                        row = None
+                    rows.append((raw, row if isinstance(row, dict) else None))
+        refs = {(r.get('source_key') or '', r.get('ref')) for _, r in records.get(ledger, ())
+                if r and r.get('kind') == 'recovery-state' and r.get('memory_id') == memory_id}
+        legacy_refs = {ref for _, ref in refs if isinstance(ref, str) and ref.startswith('legacy:')}
+        needles = [memory_id.encode(), *(ref.encode() for ref in legacy_refs)]
+        for path, rows in records.items():
+            lines, changed = [raw for raw, _ in rows], False
+            for idx, (raw, row) in enumerate(rows):
+                if row is None:
+                    if any(key in raw for key in needles):
+                        raise ValueError('Damaged experience record may belong to the memory being erased')
+                    continue
+                source = row.get('source_key') or ''
+                target = (memory_id in (row.get('id'), row.get('memory_id'), row.get('update'))
+                          or (path == failures and bool(row.get('draft')) and legacy_failure_ref(row) in legacy_refs))
+                updates = {k: '' for k in ('title', 'text', 'draft', 'seen', 'output') if target and row.get(k)}
+                items = row.get('items') or []
+                kept = []
+                for i, item in _review_slots(row):
+                    if isinstance(item, dict):
+                        ref = item['ref']
+                        if (item.get('id') or row.get('memory_id')) == memory_id or (source, ref) in refs or ref in legacy_refs:
+                            continue
+                    # Only shifted entries need an explicit identity to survive erasure.
+                    kept.append(item if i != len(kept) else items[i])
+                if len(kept) != len(items):
+                    updates['items'] = kept
+                if target and not kept and row.get('kind') in ('deferred-update', 'update-pending-review'):
+                    lines[idx], changed = b'', True
+                elif updates:
+                    lines[idx], changed = (json.dumps({**row, **updates}, ensure_ascii=False) + '\n').encode(), True
+            if changed:
+                writes[path] = b''.join(lines)
+        for path, data in writes.items():
+            atomic_write_bytes(path, data)
+
+
+def recovery_items(rows):
+    reviews, states = {}, {}
+    for row in rows:
+        if row.get('kind') == 'recovery-state':
+            states[str(row.get('source_key') or ''), str(row.get('ref') or '')] = row
+        if row.get('kind') != 'manual-review':
+            continue
+        for _, raw in _review_slots(row):
+            if not isinstance(raw, dict):
+                continue
+            item = {
+                **raw, 'kind': raw.get('kind') or ('update' if row.get('memory_id') else 'entry'),
+                'entry_index': int(raw.get('entry_index') or 0),
+                'source_key': str(row.get('source_key') or ''),
+                'covers': list(row.get('covers') or raw.get('covers') or []),
+                'message_ids': list(row.get('message_ids') or raw.get('message_ids') or []),
+                'source': row.get('source') or raw.get('source'), 'legacy': bool(row.get('legacy')),
+                'time': raw.get('failure_time') or row.get('time') or '',
+            }
+            reviews[item['source_key'], item['ref']] = item
+    for key, item in reviews.items():
+        state = states.get(key) or {}
+        status = 'historical' if item.get('dismissed_at') else str(state.get('status') or '')
+        last_error = str(state.get('last_error') or '')
+        if not status:
+            if item.get('deferred') and not item.get('legacy'):
+                status, last_error = 'pending', 'target locked during write'
+            elif item['kind'] == 'update' and not isinstance(item.get('seen'), str):
+                status, last_error = 'needs-review', 'missing source version'
+            elif not item['source_key'] or not item['message_ids']:
+                status, last_error = 'needs-source', 'legacy record has no source window'
+            elif item.get('problem') not in ('', None, 'fact_mismatch'):
+                status, last_error = 'needs-review', 'draft still fails quality review'
+            else:
+                status = 'pending'
+        item.update(status=status, attempts=int(state.get('attempts') or 0), last_error=last_error,
+                    next_retry_at=str(state.get('next_retry_at') or ''),
+                    memory_id=str(state.get('memory_id') or item.get('id') or ''),
+                    event_id=str(state.get('event_id') or ''))
+    return sorted(reviews.values(), key=lambda it: it['time'])
+
+
+def recovery_counts(items):
+    counts = dict.fromkeys(('pending', 'needs-review', 'needs-source', 'recovered', 'covered', 'historical', 'archived'), 0)
+    for it in items:
+        if it['status'] in counts:
+            counts[it['status']] += 1
+    return {'total': len(items), **counts}

@@ -346,7 +346,7 @@ def _discard_experience_draft(worker, item):
     for index, row in enumerate(worker.store.read(worker.failures_path)):
         if (row.get('source_key') or '') != source or not row.get('draft'):
             continue
-        from veil.brain.recent_experiences import legacy_failure_ref
+        from veil.brain.storage.primitives import legacy_failure_ref
         legacy_ref = legacy_failure_ref(row)
         if ref in (row.get('ref'), legacy_ref):
             matches.append(index)

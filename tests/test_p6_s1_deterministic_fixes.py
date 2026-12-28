@@ -217,7 +217,7 @@ class SharedEmbeddingTests(BrainFixture):
     def test_scored_vector_does_not_cross_visibility_or_index_reload(self):
         index = brain_retrieval.BrainIndex(self.db)
         query = brain_retrieval.RecallVector([1.0, 0.0])
-        embed = CountingEmbedder(query, 'tiny')
+        embed = CountingEmbedder(query.values, 'tiny')
         a = self.create('first bird', created='2026-11-01', embedder=embed)
         b = self.create('later bird', created='2026-12-01', embedder=embed)
         index.search('bird', query_vector=query, date_to='2026-11-02')
@@ -239,12 +239,10 @@ class JudgeTimerTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         store = Store(Path(tmp.name))
-        memory = SimpleNamespace(
-            cfg=SimpleNamespace(id='fake', memory={'model': 'fake-embedding'}),
-            budget=Budget(store),
-            store=store)
-        judge = RecallJudge(memory, cfg, model, {'timeout_seconds': timeout, 'ombre_candidates': 8,
-                            'vector_candidates': 8, 'enabled': True, 'breaker_failures': 3, 'breaker_seconds': 60})
+        cfg.id = 'fake'
+        judge = RecallJudge(cfg, model, {'timeout_seconds': timeout, 'ombre_candidates': 8,
+                            'vector_candidates': 8, 'enabled': True, 'breaker_failures': 3, 'breaker_seconds': 60},
+                            store=store, budget=Budget(store), embedder=None)
         self.addCleanup(judge.close)
 
         def fake_ask(_messages):

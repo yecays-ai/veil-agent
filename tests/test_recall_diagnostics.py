@@ -66,8 +66,8 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual(memory.last_recall_debug['association']['picked'], [])
 
         model = FakeJudgeModel(pick=['garden roses'])
-        judge = memory.attach_recall_judge(memory.cfg, model)
         memory.embedder = lambda: FakeEmbedder()
+        judge = memory.attach_recall_judge(memory.cfg, model)
         memory.context('garden roses')
         self.assertEqual(memory.last_recall_debug['association']['picked'], ['rose'])
         model.pick = []
@@ -149,7 +149,7 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         memory.opening = []  # Only the two scripted searches contribute to delivery receipts.
         batches = iter([('rose',), later])
         def candidates(*_a, **_kw):
-            return list(next(batches)), True
+            return list(next(batches)), None
 
         with patch.object(hub.input_coordinator, 'wait_for_complete_expression'), patch.object(
                 memory, '_find_recall_candidates', side_effect=candidates), patch.dict(
@@ -273,7 +273,7 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         self.assertTrue(self.memory.last_recall_debug['final_trim'])
         self.assertIn('rose', self.memory.last_recall_debug['budget_dropped'])
         self.assertNotIn('rose', self.memory.last_recall_debug['lifecycle']['received'])
-        self.assertEqual(self.memory.without_recalled_notes('Notes\nRose', [('rose', 'garden roses', 'Rose', None)]), 'Notes\nRose')
+        self.assertEqual(self.memory.without_recalled_notes('Notes\nRose', [dict(id='rose', body='garden roses', line='Rose')]), 'Notes\nRose')
         self.assertNotIn('rose', self.memory.surfaced_versions)
         self.assertEqual(-5, self.memory.rotation.last['rose'])
 

@@ -21,7 +21,7 @@ from veil.brain.event_memory import EventMemory
 from veil.brain.memory_agent import Memory
 from veil.brain.storage.brain_authority import Sidecar
 from veil.brain.recall.recall_budget import (assemble, partial_text, protected_recent_tokens, split,
-                           tokens_for, tokens_for_messages)
+                           tokens_for)
 from veil.brain.recall.recall_judge import DEFAULTS as JUDGE_DEFAULTS
 from test_recall_judge import FakeEmbedder, FakeJudgeModel
 from test_recall_rotation import RecallMemoryFixture, seed_brain_rows
@@ -40,10 +40,6 @@ class BudgetArithmeticTests(unittest.TestCase):
         text = '一段中文和三 English words'
         self.assertEqual(estimate_message_tokens([{'role': 'system', 'content': text}], 0.4),
                          tokens_for(text, 0.4))
-        self.assertEqual(estimate_message_tokens([{'role': 'system', 'content': text},
-                                                  {'role': 'user', 'content': 'hi'}], 0.37),
-                         tokens_for_messages([{'role': 'system', 'content': text},
-                                              {'role': 'user', 'content': 'hi'}], 0.37))
 
     def test_overflow_splits_in_proportion_and_never_drops_below_protected(self):
         plan = split(1000, 8000, 2000, 300)
@@ -95,7 +91,7 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
         memory = self.memory(five_events())
         memory.context('video night brass lamp', include_opening=False, defer=True)
         whole = memory._blocks[:2]
-        allowance = tokens_for_messages([{'role': 'system', 'content':
+        allowance = estimate_message_tokens([{'role': 'system', 'content':
             '\n'.join([prompts.text('memory.recall.head'), *(block['text'] for block in whole)])}], 0.4)
         rows = memory.finish_recall(space=allowance, history_tokens=0, protected_tokens=0, calibration=0.4)
         text = '\n'.join(row['content'] for row in rows)
@@ -103,7 +99,7 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
         self.assertEqual(3, len(memory.last_recall_debug['dropped']))
         self.assertTrue(all(item['reason'] == 'budget' for item in memory.last_recall_debug['dropped']))
         self.assertEqual(memory.last_memory_budget['memory_used'],
-                         tokens_for_messages(rows, 0.4))
+                         estimate_message_tokens(rows, 0.4))
         self.assertEqual(sorted(memory.last_recall_debug['budget_dropped']),
                          sorted(item['id'] for item in memory.last_recall_debug['dropped']
                                 if item['reason'] == 'budget'))
@@ -149,9 +145,9 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
                            'title': 'The Claude account',
                            'created': '2026-10-10T10:00:00'}}
         memory = self.memory(rows)
+        memory.embedder = lambda: FakeEmbedder()
         memory.attach_recall_judge(memory.cfg, FakeJudgeModel(pick=['suspended']),
                                    {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
-        memory.embedder = lambda: FakeEmbedder()
         memory.context('was it ever suspended', include_opening=False)
         self.assertEqual(['claude'], memory.last_context_refs)
         self.assertIn('finally suspended', memory.context('was it ever suspended', include_opening=False)[-1]['content'])
@@ -164,9 +160,9 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
                          'title': 'The brass key', 'importance': 9,
                          'created': '2026-10-01T10:00:00'}
         memory = self.memory(rows, recall={'cooldown_turns': 0, 'association_enabled': True})
+        memory.embedder = lambda: FakeEmbedder()
         memory.attach_recall_judge(memory.cfg, FakeJudgeModel(pick=['photographed']),
                                    {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
-        memory.embedder = lambda: FakeEmbedder()
         # This fictional vault has no embeddings.db; the vector channel is not what this covers.
         memory.judge.vector_candidates = lambda query_vector, taken, report: []
         memory.context('brass lamp film', include_opening=False)
@@ -185,8 +181,8 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
                     archived={'content': 'Archived private fiction', 'title': 'Never surface archive', 'type': 'archived'})
         memory = self.memory(rows, recall={'association_enabled': True, 'dedup': False})
         model = FakeJudgeModel(pick=['Paper boat'])
-        memory.attach_recall_judge(memory.cfg, model, {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
         memory.embedder = lambda: FakeEmbedder()
+        memory.attach_recall_judge(memory.cfg, model, {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
         memory.judge.vector_candidates = lambda query_vector, taken, report: []
         memory.context('哈哈', include_opening=False)
         self.assertEqual(['old'], memory.last_context_refs)
@@ -216,8 +212,8 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
         memory = self.memory({'lamp': {'content': 'We found a brass lamp.', 'title': 'Brass lamp'}},
                              recall={'association_enabled': True, 'dedup': False})
         model = FakeJudgeModel(pick=['Brass lamp'])
-        memory.attach_recall_judge(memory.cfg, model, {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
         memory.embedder = lambda: FakeEmbedder()
+        memory.attach_recall_judge(memory.cfg, model, {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
         memory.judge.vector_candidates = lambda query_vector, taken, report: []
         with patch.object(BrainIndex, 'association_candidate', side_effect=ImportError('rank_bm25')):
             memory.context('brass lamp', include_opening=False)
@@ -287,10 +283,9 @@ max_steps = 2
         if seed:
             seed_brain_rows(self.store.root / 'peter' / 'brain.db', self.rows)
         memory = Memory(cfg, self.store, budget, model)
-        memory.embedder = lambda: None
+        memory.embedder = lambda: FakeEmbedder()
         memory.attach_recall_judge(cfg, FakeJudgeModel(pick=[row['title'] for row in self.rows.values()]),
                                    {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
-        memory.embedder = lambda: FakeEmbedder()
         chat.memory = memory
         self.addCleanup(memory.__exit__, None, None, None)
         self.addCleanup(chat.mcp_services.close)
@@ -320,7 +315,7 @@ class ChatAssemblyBudgetTests(ChatAssemblyFixture, unittest.TestCase):
         chat, model, memory = self.build(24000)
         budget = chat.budget
         memory.cfg.memory['input_cny_per_million'] = '1'
-        memory.embedder = lambda: embedding_client(memory.cfg, budget, lambda _: [1., 0., 0.], tokens=100)
+        memory.judge.embedder = lambda: embedding_client(memory.cfg, budget, lambda _: [1., 0., 0.], tokens=100)
         with chat.background_turn('first'):
             chat.send('wake', autonomy=True, memory_query='video night brass lamp')
         spent = budget.totals()[0]
@@ -453,7 +448,7 @@ class FinalStateTests(MemoryLevelFixture, unittest.TestCase):
                 memory.context(query, include_opening=False, defer=True)
                 messages = memory.finish_recall(space=5000, history_tokens=0, protected_tokens=0)
                 used = memory.last_memory_budget['memory_used']
-                self.assertEqual(used, tokens_for_messages(messages, 0.4))
+                self.assertEqual(used, estimate_message_tokens(messages, 0.4))
                 self.assertGreater(used, 0)
 
 
@@ -461,19 +456,18 @@ class BoundaryTests(unittest.TestCase):
     def test_partial_sentence_keeps_closing_quotes(self):
         for sentence in ('“我会回来。”', '「我会回来。」', '“I will return.”', '（我会回来。）', 'First sentence.】'):
             text = sentence + ' ' + '后续还有很多内容。' * 20
-            body, _, _ = partial_text(text, tokens_for(sentence, 0.4), 0.4)
+            body, _ = partial_text(text, lambda t: tokens_for(t, 0.4) <= tokens_for(sentence, 0.4))
             self.assertEqual(sentence, body)
 
     def test_wrapped_line_is_not_a_sentence_boundary(self):
         text = '这句话写到这里\n才接着说完。'
-        self.assertEqual((None, 0, False),
-                         partial_text(text, tokens_for('这句话写到这里', 0.4), 0.4))
+        self.assertEqual((None, 0), partial_text(text, lambda t: len(t) <= len('这句话写到这里')))
 
     def test_chinese_sentences_split_without_spaces(self):
         text = '第一句话。第二句话。第三句话。'
         allowance = tokens_for('第一句话。第二句话。\n(read more)', 0.4)
-        body, pieces, continues = partial_text(text, allowance, 0.4, '(read more)')
-        self.assertTrue(continues)
+        body, pieces = partial_text(text, lambda t: tokens_for(t, 0.4) <= allowance, '(read more)')
+        self.assertGreater(pieces, 0)
         self.assertTrue(body.startswith('第一句话。'))
         self.assertTrue(body.endswith('。'))
         self.assertNotIn('第三句', body)

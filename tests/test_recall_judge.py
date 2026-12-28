@@ -85,9 +85,9 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         self.embedder = embedder or FakeEmbedder()
         if judge:
             merged = {**DEFAULTS, 'timeout_seconds': 0.4, **(settings or {})}
-            memory.attach_recall_judge(cfg, self.model, merged)
             client = embedding_client(cfg, memory.budget, self.embedder.embed)
             memory.embedder = lambda: client
+            memory.attach_recall_judge(cfg, self.model, merged)
         return memory
 
     def recall(self, memory, query=QUERY, **kwargs):
@@ -139,6 +139,36 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
             lookup.assert_called_once()
         self.assertEqual(self.model.calls, [])
         self.assertEqual(memory.last_recall_debug['judge']['outcome'], 'no_candidates')
+
+    def test_failed_vector_lookup_keeps_direct_and_hidden_diagnostics(self):
+        memory = self.memory()
+        with patch.object(memory, 'search_candidates', return_value=[{'id': 'junk'}, {'id': 'gone'}]), \
+                patch.object(memory.judge.index, 'vector_candidates', side_effect=sqlite3.OperationalError):
+            refs, _ = self.recall(memory)
+        debug = memory.last_recall_debug
+        self.assertEqual(refs, ['junk'])
+        self.assertEqual(debug['degraded']['reason'], 'vectors_unreadable')
+        self.assertEqual(debug['ombre'], ['junk', 'gone'])
+        self.assertEqual(debug['hidden'][0]['id'], 'gone')
+        self.assertFalse(self.model.calls)
+
+    def test_judge_reuses_cards_unless_a_concurrent_commit_changes_visibility(self):
+        from veil.brain.storage.brain_read import BrainRead
+        memory = self.memory()
+        with patch.object(BrainRead, 'recall_ownership', autospec=True, side_effect=BrainRead.recall_ownership) as reads:
+            self.assertEqual(self.recall(memory)[0], ['cactus'])
+            self.assertEqual(reads.call_count, 1)
+        choose = memory.judge.choose
+
+        def archive(*args, **kwargs):
+            picked = choose(*args, **kwargs)
+            memory.call('trace_mem', {'bucket_id': 'cactus', 'archive': True})
+            return picked
+
+        with patch.object(memory.judge, 'choose', side_effect=archive):
+            refs, text = self.recall(memory)
+        self.assertNotIn('cactus', refs)
+        self.assertNotIn('Kills plants', text)
 
     def test_it_may_pick_every_candidate_it_judges_relevant(self):
         """Ticket 419: no hard cap of two; the whole-round budget decides how many fit."""
@@ -506,7 +536,7 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         memory = self.memory()
         broken_index = Mock()
         broken_index.refresh.side_effect = OSError('secret-db-path-123')
-        memory.judge._index = lambda: broken_index
+        memory.judge.index = broken_index
         try:
             with self.assertLogs('veil.brain.recall.recall_judge', level='WARNING') as captured:
                 self.assertEqual(memory.judge.prepare('my private diary query')[0], ())

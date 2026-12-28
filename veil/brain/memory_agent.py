@@ -11,7 +11,7 @@ from pathlib import Path
 
 from veil.brain.consolidation_state import experience_cap, load_experience_settings
 from veil.brain.recall.recall_lifecycle import RecallLifecycle
-from veil.brain.recent_experiences import chat_source_guard
+from veil.brain.experience_batch import chat_source_guard
 from veil.brain.storage import brain_writer
 from veil.brain.storage.brain_authority import Sidecar, attach_authority, prepare_write_receipts
 from veil.brain.storage.brain_lock import event_write_lock, write_lock
@@ -259,7 +259,7 @@ class Memory(RecallLifecycle):
     # ---------- Erasure & slash commands ----------
 
     def erase(self, memory_id, *, expected_sha256=''):
-        from veil.brain.recent_experiences import erase_experience_drafts
+        from veil.brain.experience_batch import erase_experience_drafts
         with (
             event_write_lock(self.cfg.id),
             write_lock(self.store, self.cfg.id),
@@ -270,7 +270,7 @@ class Memory(RecallLifecycle):
                 brain_writer._check_expected_sha(conn, memory_id, expected_sha256, story=event[1] if event else None)
             if not brain_writer.confirm_delete_pending(conn, memory_id):
                 return False
-            erase_experience_drafts(self.store, self.cfg.id, memory_id, conn)
+            erase_experience_drafts(self.store, self.cfg.id, memory_id)
             brain_writer.hard_delete(conn, memory_id, 'erase after confirmed delete')
         self.release_recall((memory_id,))
         if self.reverify_relationship_evidence:

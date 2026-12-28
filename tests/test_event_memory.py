@@ -125,8 +125,8 @@ class EventMemoryTests(EventFixture):
         rows.append(dict(rows[1], role='assistant', message_id='outgoing', autonomy_run_id=stamp))
         for row in rows:
             self.store.append(f'{self.cfg.id}/chat.jsonl', row)
-        story = EventStory(self.cfg, self.store, {'evidence_items': 4, 'evidence_chars': 100,
-                           'evidence_minutes': 60}, None, None, None, None)
+        story = EventStory(self.memory, {'evidence_items': 4, 'evidence_chars': 100,
+                           'evidence_minutes': 60})
         for source in ({}, {'message_ids': ['visible', 'hidden', 'outgoing']}):
             collected, explicit, evidence = story.stage_evidence({'at': stamp, 'source': source})
             self.assertIn('delivered text', str(evidence))

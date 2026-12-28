@@ -134,7 +134,7 @@ class MemoryTests(unittest.TestCase):
         self.assertFalse((self.store.root / 'fake/memory/_agent/state.jsonl').exists())
 
     def test_panel_delete_erases_migrated_drafts_without_losing_other_reviews(self):
-        from veil.brain.recent_experiences import legacy_failure_ref
+        from veil.brain.storage.primitives import legacy_failure_ref
         key, other = self.save('private marker'), self.save('keep this')
         ledger, failures = 'fake/experience-memory.jsonl', 'fake/experience-memory-failures.jsonl'
         self.store.append(ledger, dict(kind='deferred-update', deferred_key='x', memory_id=key,

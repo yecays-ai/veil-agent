@@ -8,20 +8,21 @@ from decimal import Decimal
 
 from veil import prompts
 from veil.brain import experience_batch
-from veil.brain.experience_batch import BACKFILL, MAX_ENTRIES, MAX_OUTPUT_TOKENS, chat_source, source_key
 from veil.brain.background_tick import PeriodicBackgroundTick
 from veil.brain.consolidation_state import experience_cap, load_experience_settings as load_settings
 from veil.brain.content_safety import contains_secret, safe_tool_activity_detail
 from veil.brain.memory_agent import record_memory, revise_memory
 from veil.brain.recall.brain_retrieval import SEARCH_SPARE_HITS
-from veil.brain.recent_experiences import (
-    FAILURE_LEDGER, PENDING_DIGEST, REVIEW_LEDGER, experience_entry_key, recovery_counts, recovery_items, verified_versions, visible_chat,
+from veil.brain.experience_batch import (
+    BACKFILL, MAX_ENTRIES, MAX_OUTPUT_TOKENS, chat_source,
+    source_key, recovery_counts, recovery_items, verified_versions, visible_chat,
 )
+from veil.brain.storage.brain_events import PENDING_DIGEST, experience_entry_key, read_state, write_state
 from veil.brain.storage.brain_authority import ProjectionLocked
 from veil.brain.storage.brain_lock import event_write_lock, write_lock
 from veil.brain.storage.brain_read import BrainRead, aware_record_time
 from veil.brain.storage.brain_writer import WriteConflict
-from veil.brain.storage.primitives import legacy_failure_ref, load_json_dict, parse_json_object
+from veil.brain.storage.primitives import FAILURE_LEDGER, REVIEW_LEDGER, legacy_failure_ref, load_json_dict, parse_json_object
 from veil.core.agent_types import BudgetExceeded, RequestFailed, UserError, format_cny, message_id_for
 from veil.core.facts import native_token_limits
 from veil.core.model_settings import request_config
@@ -58,7 +59,6 @@ class ExperienceMemory:
         self.cfg, self.store, self.budget, self.model = cfg, store, budget, model
         self.chat_path, self.memory, self.settings = chat_path, memory, settings
         self.path, self.switch_path, self.failures_path = f'{cfg.id}/{REVIEW_LEDGER}', f'{cfg.id}/experience-memory.json', f'{cfg.id}/{FAILURE_LEDGER}'
-        self._unfinished = self.store.root / cfg.id / PENDING_DIGEST
         self._lock = threading.Lock()
         self._scheduler = PeriodicBackgroundTick(f'{cfg.id}-experience-memory', TICK_SECONDS, self.tick)
         self.events = memory.event_memory(model) if memory is not None else None
@@ -204,7 +204,7 @@ class ExperienceMemory:
             events = self._events()
             recovered = self._recover_pending(force=force, rows=events)['written']
             pending = self.pending(events)
-            if saved := load_json_dict(self._unfinished):
+            if saved := self._pending_digest():
                 restored = self._resume_digest(pending, events, saved)
                 if restored and not saved['mark'].get('progress'):
                     return restored
@@ -490,7 +490,7 @@ class ExperienceMemory:
             elif result != 'covered':
                 self.store.append(self.path, {'kind': 'update-conflict', 'memory_id': mid, 'source_key': key,
                                               'reason': 'target changed, disappeared, locked, or rejected', 'time': self.budget.clock()})
-                self._unfinished.unlink(missing_ok=True)
+                self._save_digest({})
                 raise UserError('经历整理的更新没有保存；保留当前记忆并等待重试，没有推进游标。')
 
     def _save_review(self, key, items, covers, source):
@@ -580,6 +580,13 @@ class ExperienceMemory:
             })
         return {'attempted': attempted, 'written': written}
 
+    def _pending_digest(self):
+        with BrainRead(self.memory.brain_authority.db_path) as reader:
+            return read_state(reader.connection, PENDING_DIGEST)
+
+    def _save_digest(self, batch):
+        self.memory.brain_authority.write_event_rows(lambda db: write_state(db, PENDING_DIGEST, batch))
+
     def _resume_digest(self, pending, events, saved):
         # Recover the original slots and exact slice even if tonight's model window changed.
         mark = saved['mark']
@@ -590,7 +597,7 @@ class ExperienceMemory:
             if (source['version'] == saved['version']
                     and source_key(batch, source['message_ids']) == saved['key']):
                 return self._digest(batch, events, None, None, mark, saved=saved)
-        self._unfinished.unlink(missing_ok=True)
+        self._save_digest({})
 
     def _digest(self, batch, events, candidates, messages, mark, *, saved=None):
         source = chat_source(batch)
@@ -616,13 +623,13 @@ class ExperienceMemory:
             with event_write_lock(self.cfg.id):
                 if saved:
                     # Erasure can remove slots after the initial recovery read.
-                    current = load_json_dict(self._unfinished)
+                    current = self._pending_digest()
                     if not current or current['key'] != saved['key'] or current['version'] != saved['version']:
                         raise UserError('待恢复的经历草稿已变化；没有推进游标。')
                     decisions = current['decisions']
                 elif decisions:
-                    self.store.replace(self._unfinished, dict(key=info['source_key'], version=source['version'],
-                                                             mark=mark, decisions=decisions, dropped=dropped))
+                    self._save_digest(dict(key=info['source_key'], version=source['version'],
+                                           mark=mark, decisions=decisions, dropped=dropped))
                 self._apply_decisions(batch, events, decisions, info, counts)
         except BudgetExceeded:
             today = self.budget.clock()[:10]
@@ -640,7 +647,8 @@ class ExperienceMemory:
             raise
         self.store.append(self.path, {'kind': 'checkpoint', **mark, **counts, 'dropped': dropped,
                                       'time': self.budget.clock()})
-        self._unfinished.unlink(missing_ok=True)
+        if saved or decisions:
+            self._save_digest({})
         return 'written' if counts['written'] or counts['updated'] else 'skipped'
 
     # --- what the chat and Lan see ------------------------------------------------------------
@@ -682,12 +690,12 @@ class ExperienceMemory:
                         continue
                     body = ' '.join(snippet.split())
                     line = prefix + (body + pointer).strip()
-                lines.append((mid, body, line, pointer))
+                lines.append({'id': mid, 'body': body, 'line': line})
                 used += sep + len(line)
             lines.reverse()
             if entries is not None:
                 entries.extend(lines)
-            return {'role': 'system', 'content': '\n'.join((CONTEXT_HEADING, *(l for _, _, l, _ in lines)))} if lines else None
+            return {'role': 'system', 'content': '\n'.join((CONTEXT_HEADING, *(item['line'] for item in lines)))} if lines else None
         except Exception as exc:
             logging.getLogger(__name__).warning('Experience context unavailable (%s)', type(exc).__name__)
             return None

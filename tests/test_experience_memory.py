@@ -21,7 +21,7 @@ from veil.brain.experience_memory import (
     load_settings,
 )
 from veil.brain.memory_native import NativeMemoryTools
-from veil.brain.storage.brain_authority import Sidecar, initialize
+from veil.brain.storage.brain_authority import BrainAuthority, Sidecar, initialize
 from veil.chat.chat_search import search_chat
 from veil.core.agent_types import (
     QQ_CHANNEL_TAG,
@@ -125,7 +125,7 @@ class Fixture(unittest.TestCase):
 
     def _event_stub(self, model):
         self.memory.store, self.memory.cfg = self.store, self.cfg
-        self.memory.brain_authority = Mock()  # this story-budget fixture never opens or writes SQLite
+        self.memory.brain_authority = BrainAuthority(self.cfg, self.store)
         self.memory.sidecar = Sidecar(self.store, self.cfg.id)
         if not (self.cfg.memory or {}).get('events'):
             def record(text, title, *, source_key, related_memory_id=None, **_):

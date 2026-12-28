@@ -18,40 +18,26 @@ from veil.brain.storage.primitives import (
     event_clock_time, record_time, story_projection,
 )
 from veil.core.agent_types import character_chat_text, is_shared_chat_message, message_id_for, whisper_payload
-from veil.core.facts import activity_deliveries, estimate_request_tokens
+from veil.core.facts import activity_deliveries, disable_thinking_for_story, estimate_request_tokens
+from veil.core.model_settings import request_config
 
 _NUMBER = re.compile(r'(?<![\w.])\d+(?:\.\d+)?(?![\w])(?!\.\d)')
 _FILE = re.compile(r'[\w\-. \u4e00-\u9fff]{1,80}\.(?:txt|md|html|svg|png|jpg|json|csv|pdf|py|js|css|docx|xlsx)')
-_DATE_NUM = re.compile(r'(?:(?P<year>\d{4})\s*[-/年]\s*)?(?P<month>\d{1,2})\s*[-/月]\s*(?P<day>\d{1,2})\s*日?')
+_DATE_NUM = re.compile(r'(?<!\d)(?:(?P<year>\d{4})\s*[-/年]\s*)?(?P<month>\d{1,2})\s*[-/月]\s*(?P<day>\d{1,2})\s*日?(?!\d)')
 _DATE_MON = re.compile(r'\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2})\b', re.I)
-_MONTHS = {m: i for i, m in enumerate(('jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'), 1)}
 
 
 def _tokens_for_chars(chars):
     return max(0, int(chars)) // 2
 
 
-def _extract_date_parts(text):
-    text, found = text or '', []
-    for m in _DATE_NUM.finditer(text):
-        s, e = m.span()
-        if (s and text[s - 1].isdigit()) or (e < len(text) and text[e].isdigit()):
-            continue
-        month, day = int(m.group('month')), int(m.group('day'))
-        if 1 <= month <= 12 and 1 <= day <= 31:
-            found.append((month, day, int(m.group('year')) if m.group('year') else None, (s, e)))
-    for m in _DATE_MON.finditer(text):
-        month, day = _MONTHS.get(m.group(1).lower()[:3]), int(m.group(2))
-        if month and 1 <= day <= 31:
-            found.append((month, day, None, m.span()))
-    return found
-
-
 def facts(text):
     text = text or ''
-    dates = [text[s:e].strip() for _, _, _, (s, e) in _extract_date_parts(text)]
-    return {'dates': sorted({d for d in dates if d}), 'numbers': sorted(set(_NUMBER.findall(text))),
-            'files': sorted({m.group(0).strip() for m in _FILE.finditer(text)})}
+    dates = {m.group().strip() for m in _DATE_NUM.finditer(text)
+             if 1 <= int(m['month']) <= 12 and 1 <= int(m['day']) <= 31}
+    dates.update(m.group() for m in _DATE_MON.finditer(text) if 1 <= int(m[2]) <= 31)
+    return {'dates': sorted(dates), 'numbers': sorted(set(_NUMBER.findall(text))),
+            'files': sorted({m.group().strip() for m in _FILE.finditer(text)})}
 
 
 def preview(text, limit):
@@ -121,9 +107,21 @@ def event_snapshot(db_path, event_id, *, recover_for=None):
 
 
 class EventStory:
-    def __init__(self, cfg, store, settings, db_path, visible, model, request_model):
-        self.cfg, self.store, self.settings = cfg, store, settings
-        self.db_path, self.visible, self.model, self.request_model = db_path, visible, model, request_model
+    def __init__(self, memory, settings, model=None, *, budget=None, cost_category=None, daily_cap=None):
+        self.cfg, self.store, self.settings = memory.cfg, memory.store, settings
+        self.db_path = memory.store.root / memory.cfg.id / 'brain.db'
+        self.memory, self.model = memory, model if callable(model) else None
+        self.budget = budget if budget is not None else getattr(memory, 'budget', None)
+        self.cost_category, self.daily_cap = cost_category, daily_cap
+
+    def visible(self, event):
+        return not event.get('memory_id') or self.memory.refresh_visibility(event['memory_id'])
+
+    def request_model(self, messages, accounting, default):
+        cfg = request_config(self.cfg, 'peter', default, ceiling=True, chat_limit=accounting != 'event-story')
+        options = {'thinking': 'disabled'} if (accounting == 'event-story' and disable_thinking_for_story(cfg.provider)) else {}
+        return self.budget.request_model(cfg, self.model, messages, accounting=accounting,
+                                         category=self.cost_category or accounting, category_daily=self.daily_cap, detail=True, **options)
 
     def read_events(self, table, event_id=None, **filters):
         with BrainRead(self.db_path) as reader:
@@ -315,7 +313,7 @@ class EventStory:
                 continue
             parts = narrative_parts(text, budget)
             for idx, part in enumerate(parts):
-                piece = {**stage, 'text': part, 'facts': facts(part), 'part': f'{idx + 1}/{len(parts)}'}
+                piece = {**stage, 'text': part, 'part': f'{idx + 1}/{len(parts)}'}
                 if idx:
                     piece.pop('interpretation', None)
                     piece.pop('nearby_records', None)

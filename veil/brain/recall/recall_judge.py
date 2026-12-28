@@ -14,7 +14,7 @@ import time
 from openai import APITimeoutError
 
 from veil import prompts
-from veil.brain.recall.brain_retrieval import QueryEmbedder, RecallVector, get_index
+from veil.brain.recall.brain_retrieval import QueryEmbedder, RecallVector, load_settings as retrieval_settings
 from veil.brain.storage.primitives import load_json_dict
 from veil.core.agent_types import RequestNotSent, character_name, identity_text, user_name
 from veil.core.model_client import CONNECTION_WARM_TIMEOUT_SECONDS
@@ -112,9 +112,13 @@ def _not_sent_detail(exc):
 
 
 class RecallJudge:
-    def __init__(self, memory, cfg, model, settings):
-        self.memory, self.cfg, self.model, self.settings = memory, cfg, model, settings
-        self.switch_path, self.clock = f'{memory.cfg.id}/recall-judge.json', time.monotonic
+    def __init__(self, cfg, model, settings, *, store, budget, embedder, index=None):
+        self.cfg, self.model, self.settings = cfg, model, settings
+        self.store, self.budget, self.embedder, self.index = store, budget, embedder, index
+        memory = getattr(cfg, 'memory', None) or {}
+        self.embedding_model = str(memory.get('model') or '').strip()
+        self.vector_on = retrieval_settings(memory.get('retrieval'))['weight_vector'] or settings.get('vector_candidates')
+        self.switch_path, self.clock = f'{cfg.id}/recall-judge.json', time.monotonic
         self.failures, self.open_until, self.last = 0, 0.0, None
         self._lock = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix='recall-judge')
@@ -122,11 +126,11 @@ class RecallJudge:
         self._keeper_stop, self._keeper_lock = threading.Event(), threading.Lock()
 
     def enabled(self):
-        state = load_json_dict(self.memory.store.root / self.switch_path)
+        state = load_json_dict(self.store.root / self.switch_path)
         return state['enabled'] if state and type(state.get('enabled')) is bool else bool(self.settings['enabled'])
 
     def set_enabled(self, enabled):
-        self.memory.store.replace(self.switch_path, {'enabled': bool(enabled)})
+        self.store.replace(self.switch_path, {'enabled': bool(enabled)})
         if enabled:
             with self._lock:
                 self.failures, self.open_until = 0, 0.0
@@ -147,19 +151,19 @@ class RecallJudge:
         self._pool.shutdown(wait=False)
 
     def embed_query(self, text):
-        client = self.memory.embedder()
+        client = self.embedder()
         if isinstance(client, QueryEmbedder):
             vec = client.embed(text[:QUERY_CHARS], timeout=self.settings['timeout_seconds'])
         else:
             vec = client.embed(text[:QUERY_CHARS])
-        return RecallVector(vec) if vec else vec
+        return RecallVector(tuple(vec)) if vec else vec
 
     def warm(self):
         self._pool.submit(self._ping_connections)
         self._pool.submit(self._refresh_index)
 
     def _request(self, fn, arg, stage):
-        activity = self.memory.budget.background_activity(self.memory.cfg.id)
+        activity = self.budget.background_activity(self.cfg.id)
         try:
             future = self._pool.submit(activity(fn), arg)
         except RuntimeError as exc:
@@ -178,10 +182,9 @@ class RecallJudge:
 
     def _refresh_index(self):
         try:
-            if (index := self._index()) is not None:
+            if (index := self.index) is not None:
                 index.refresh()
-                vector_on = self.memory.retrieval_settings['weight_vector'] or self.settings['vector_candidates']
-                return bool(vector_on and index.can_embed(self.memory.brain_authority.embedding_model()))
+                return bool(self.vector_on and index.can_embed(self.embedding_model))
         except Exception as exc:
             logging.getLogger(__name__).warning('Recall index refresh failed (%s)', type(exc).__name__)
             return False
@@ -212,7 +215,7 @@ class RecallJudge:
 
     def _ping_connections(self):
         try:
-            self.memory.embedder().ping()
+            self.embedder().ping()
         except Exception:
             pass
         self._warm_model()
@@ -227,19 +230,14 @@ class RecallJudge:
         except Exception:
             pass
 
-    def _index(self):
-        if (authority := getattr(self.memory, 'brain_authority', None)) is None:
-            return None
-        return get_index(authority.db_path, self.memory.retrieval_settings)
-
     def vector_candidates(self, query_vector, taken, report):
         started = self.clock()
         note = {'skipped_dim': 0, 'skipped_model': False}
         report.update(vector_limit=self.settings['vector_candidates'], vector_note=note)
         try:
-            if (index := self._index()) is None:
+            if (index := self.index) is None:
                 return []
-            return index.vector_candidates(query_vector, model=self.memory.brain_authority.embedding_model(),
+            return index.vector_candidates(query_vector, model=self.embedding_model,
                                            limit=self.settings['vector_candidates'], excluded=taken, diagnostics=note)
         except Exception as exc:
             failure = JudgeFailed('vectors_unreadable', type(exc).__name__)
@@ -248,7 +246,7 @@ class RecallJudge:
 
     def _ask(self, messages):
         cfg = request_config(self.cfg, 'background', MAX_OUTPUT_TOKENS, ceiling=True)
-        output, pt, ct, cached = self.memory.budget.request_model(
+        output, pt, ct, cached = self.budget.request_model(
             cfg, self.model, messages, role='background', accounting=COST_ACCOUNTING, category=COST_CATEGORY,
             json_output=True, thinking='prefer_disabled', request_timeout=self.settings['timeout_seconds'])
         cached = getattr(cached, 'tokens', cached)
@@ -324,17 +322,17 @@ class RecallJudge:
                 self.failures = 0
         # The durable log contains counts and timings only, never candidate IDs or text.
         detail = {k: report[k] for k in ('reason', 'detail', 'outcome', 'usage', 'embedding_seconds', 'model_seconds') if k in report}
-        self.last = {'time': self.memory.budget.clock(), 'kind': 'ok' if report['picked'] else report['status'],
+        self.last = {'time': self.budget.clock(), 'kind': 'ok' if report['picked'] else report['status'],
                      'seconds': round(self.clock() - started, 3), 'candidates': report.get('candidates', 0),
                      'picked': len(report['picked']), **detail}
         try:
-            self.memory.store.append(self.memory.diagnostics, {'code': 'recall_judge', **self.last})
+            self.store.append(f'{self.cfg.id}/memory/_agent/diagnostics.jsonl', {'code': 'recall_judge', **self.last})
         except Exception:
             pass
 
     def status(self):
         try:
-            day, waiting = self.memory.budget.category_totals(self.memory.cfg.id, None, COST_CATEGORY)
+            day, waiting = self.budget.category_totals(self.cfg.id, None, COST_CATEGORY)
             spent = str((day + waiting).quantize(Decimal('0.0001')))
         except Exception:
             spent = None

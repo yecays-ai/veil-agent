@@ -689,7 +689,7 @@ def read_dream_memories(db, memory_id=None, *, select=None):
         memories = []
         for row in rows:
             mid, ev_id = row['id'], row['event_id'] or ''
-            status, payload, sc = (row['event_status'] if ev_id else ''), (json.loads(row['ext'] or '{}') if ev_id else {}), int(row['stage_count'] or 0)
+            payload = json.loads(row['ext'] or '{}')
             revision = revisions.get(ev_id or ('memory', mid), {})
             quotes = ({} if revision else user_chat_refs.get(mid, {})) | user_chat_refs.get('ev:' + ev_id, {})
             why = str(row['why_remembered'] or reasons.get(ev_id) or '')
@@ -700,21 +700,23 @@ def read_dream_memories(db, memory_id=None, *, select=None):
             quotes = dict.fromkeys(revision_refs) | quotes
             if row['story_source'] == 'tidy' or payload.get('story_pending'):
                 source_chat = quote = None
-            card = {
-                'id': mid, 'title': str(row['title'] or ''), 'created': str(row['created'] or ''), 'last_active': str(row['last_active'] or ''),
-                'type': str(row['type'] or ''), 'bucket': str(row['bucket'] or ''), 'importance': int(row['importance'] or 5),
+            card = {key: str(row[key] or '') for key in (
+                'id', 'title', 'created', 'last_active', 'type', 'bucket', 'meaning',
+                'event_id', 'event_status', 'event_title', 'event_first_at')}
+            if not payload.get('first_at_known', True):
+                card['event_first_at'] = ''
+            card.update({
+                'importance': int(row['importance'] or 5), 'why_remembered': why,
                 'pinned': bool(row['pinned']), 'locked': bool(row['locked']), 'links': sorted(links.get(mid, ())),
-                'meaning': str(row['meaning'] or ''), 'why_remembered': why, 'event_id': ev_id,
-                'candidate_links': (payload.get('candidate_links') or []) if status == 'uncertain' else [],
-                'event_status': status or '', 'event_first_at': (row['event_first_at'] or '') if ev_id and payload.get('first_at_known', True) else '',
-                'event_title': str(row['event_title'] or '') if ev_id else '', 'stage_count': sc,
+                'candidate_links': (payload.get('candidate_links') or []) if card['event_status'] == 'uncertain' else [],
+                'stage_count': int(row['stage_count'] or 0),
                 'chat_refs': sorted(quotes), 'chat_quotes': quotes,
                 'source_chat_id': source_chat,
                 'revision_at': revision.get('at'),
                 'revision_ending': bool(revision and not revision.get('merged') and row['story_source'] == 'tidy' and not payload.get('story_pending')
                                         and revision.get('revision_id') == payload.get('revision_id')),
                 'ending_evidence': {ref: quote} if isinstance(quote, str) and quote.strip() and not contains_secret(quote) else {},
-            }
+            })
             body_hash = row['body_sha256'] or sha256_hex(row['unhashed'] or '')[:16]
             version = dream_version_fields(card, body_hash=body_hash, updated_at=row['event_updated_at'] or '')
             card['fingerprint'] = json_fingerprint(version)[:16]
