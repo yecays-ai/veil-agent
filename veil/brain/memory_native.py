@@ -6,6 +6,7 @@ Deleting is not offered to the model: /delete stays with the user.
 from contextlib import closing
 import json
 import logging
+import re
 from sqlite3 import Error as SQLiteError
 import unicodedata
 import uuid
@@ -18,7 +19,7 @@ from veil.brain.memory_tool_protocol import (
 )
 from veil.brain.recall.brain_retrieval import SEARCH_SPARE_HITS
 from veil.brain.storage.brain_authority import (
-    AmbiguousMemoryPassage, EditedMemoryBody, ProjectionLocked, Sidecar, UnconfirmedWrite,
+    AmbiguousMemoryPassage, EditedMemoryBody, ProjectionLocked, Sidecar, UnconfirmedWrite, trace_changes,
 )
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import BrainRead, memory_story, recall_visible
@@ -289,13 +290,13 @@ class NativeMemoryTools:
         if revision and revision != card_revision(card):
             return 'This memory changed after you read it. Read it again before editing.', '被拒绝', summary
         if not by_lan and self.events is not None and body_edit and (event_id := self.events.event_for_memory(memory_id)):
-            result = self._trace_event_story(memory_id, event_id, args, summary, old, patch, should_stop)
+            result = self._trace_event_story(card, event_id, args, summary, patch, should_stop)
         else:
             result = self._apply_trace({**args, 'expected_sha256': revision} if revision else args, summary, by_lan)
+            card.update(trace_changes(args))
+            if patch:
+                card['body'] = old.replace(old_str, new_str, 1)
         if revision and result[1] == '成功':
-            if body_edit:
-                card['body'] = old.replace(old_str, new_str, 1) if patch else replacement
-            card.update({k: args[k] for k in ('title', 'why_remembered') if args.get(k) is not None})
             self.memory.mark_surfaced({memory_id: card_revision(card)})
         return result
 
@@ -340,7 +341,8 @@ class NativeMemoryTools:
             return 'Deletion was not confirmed. Check the memory state before retrying.', '出错', summary
         return identity_text('{user_name} approved; the memory and its saved old versions were erased.', self.memory.cfg), '成功', f'{summary}（已彻底删除）'
 
-    def _trace_event_story(self, memory_id, event_id, args, summary, seen_body, patch, should_stop):
+    def _trace_event_story(self, card, event_id, args, summary, patch, should_stop):
+        memory_id, seen_body = args['bucket_id'], card['body']
         event = self.events.story.event(event_id) or {}
         story = event.get('story') or ''
         if is_retired(event) or not story:
@@ -351,10 +353,11 @@ class NativeMemoryTools:
         if patch and (seen_body or '').split() not in (story.split(), self.events.story.projection(story).split()):
             return f'The current memory already differs from this story. Compare read_memory with memory_timeline {event_id} before revising; nothing was changed.', '被拒绝', summary
         if patch:
-            before, full = ' '.join(args['old_str'].split()), ' '.join(story.split())
-            if (start := full.find(before)) < 0 or start != full.rfind(before):
+            passage = re.compile(r'\s+'.join(map(re.escape, args['old_str'].split())))
+            hit = passage.search(story)
+            if not hit or not hit.group() or passage.search(story, hit.start() + 1):
                 return f'The passage must appear exactly once in the full story. Read memory_timeline with event_id {event_id}, then retry; nothing was changed.', '被拒绝', summary
-            text = full.replace(before, args['new_str'], 1)
+            text = story[:hit.start()] + args['new_str'] + story[hit.end():]
         else:
             if story.split() != (seen_body or '').split():
                 return f'This memory is a view of a longer or different story. Read memory_timeline with event_id {event_id}, then use hold with target_id {memory_id} to rewrite the whole story. Nothing was changed.', '被拒绝', summary
@@ -362,9 +365,11 @@ class NativeMemoryTools:
             text = body if header.get('id') == memory_id else args['content']
         if callable(should_stop) and should_stop():
             return 'Stopped before revision; nothing was changed.', '被拒绝', summary
-        if self.events.revise(event_id, text, args.get('title'), seen=seen_body,
+        title = args['title'].strip()[:TITLE_LIMIT] if isinstance(args.get('title'), str) else ''
+        if self.events.revise(event_id, text, title, seen=seen_body,
                               why=args.get('edit_reason') or 'trace', seen_story=story, archive_raw=True) != 'revised':
             return 'The story could not be revised (changed, locked, or invalid); nothing was changed.', '被拒绝', summary
+        card.update(body=self.events.story.projection(text), title=title or card['title'])
         return MemoryToolResult('Experience story and its memory view revised together; old version saved.', memory_id, edited=True), '成功', summary
 
     def _save_delete_request(self, row):

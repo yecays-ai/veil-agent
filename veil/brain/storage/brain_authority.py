@@ -164,7 +164,7 @@ def _sync_story_edit(conn, event_id, title, story, stamp, panel_edit):
     return bool(changed)
 
 
-def _memory_changes(args):
+def trace_changes(args):
     changes = {}
     for key in ('title', 'why_remembered', 'content'):
         value = args.get(key)
@@ -328,7 +328,7 @@ class BrainAuthority:
         if not isinstance(memory_id, str) or not memory_id:
             raise LocalWriteNotSent('missing bucket_id')
         status, merge_into, body = 'saved', args.get('merge_into'), args.get('content')
-        changes = _memory_changes(args)
+        changes = trace_changes(args)
         panel_edit = bool(args.get('_panel_edit'))
         archive, restore = args.get('archive') in (1, True), args.get('restore') in (1, True)
         seen_bodies = args.get('_seen_bodies') or {}

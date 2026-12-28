@@ -249,6 +249,19 @@ class EventMemoryTests(EventFixture):
         self.assertEqual(self.events.detail(event['event_id'])['story'], story)
         self.assertEqual(self.memory.content_for(memory_id), visible)
 
+    def test_consecutive_trace_edits_keep_paragraphs_and_the_short_search_view_current(self):
+        self.events.settings['summary_chars'] = 120
+        story = 'Greenhouse day one.\n\n' + 'Many plants. ' * 20 + 'Seeds.' + '\n\nBluebell day two.'
+        self.save(story, title='Bluebell')
+        result = self.native.invoke('recall', {'query': 'Bluebell'})[0]
+        mid = re.search(r'Memory ID: (\S+)', result)[1]
+        for old, new in (('one', 'Monday'), ('two', 'Tuesday')):
+            self.assertIn(old, result)
+            reply, state, _ = self.native.invoke('trace_mem', {'bucket_id': mid, 'old_str': old, 'new_str': new})
+            self.assertEqual(state, '成功', reply)
+        event, = self.events.events().values()
+        self.assertEqual(event['story'], story.replace('one', 'Monday').replace('two', 'Tuesday'))
+
     def test_title_and_reason_survive_a_targeted_rewrite(self):
         saved = self.events.record('Lantern at dawn.', 'Lantern', why='Old reason')
         mid = saved['memory_id']

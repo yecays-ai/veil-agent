@@ -43,7 +43,7 @@ type Version = { index: number; time?: string; reason?: string; body?: string; r
 type VaultTab = "memories" | "events" | "cognition";
 
 const PAGE_SIZE = 30;
-const SOURCES = [["all", "全部来源"], ["experience", "经历整理"], ["chat", "日常对话"], ["lan", "手动编辑"]];
+const SOURCES = [["all", "全部来源"], ["experience", "经历整理"], ["chat", "日常记录"], ["lan", "手动编辑"]];
 const DRAFT_PROMPT = "有未保存的修改，确定放弃？";
 const EDIT_FIELDS = [
   { key: "title", label: "记忆标题" },
