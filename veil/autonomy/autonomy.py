@@ -489,6 +489,13 @@ class AutonomyController:
     def in_quiet(self, stamp=None):
         return bool(self.quiet_enabled() and self._quiet_bounds(stamp or datetime.now().astimezone()))
 
+    def can_deliver_care(self, stamp):
+        from veil.chat.interactions import relationship_state
+
+        return (self.activity.enabled() and not self.in_quiet(stamp)
+                and not activity_paused(self.chat.cfg, 'autonomy')
+                and not relationship_state(self.chat)['user']['blocked'])
+
     def wake_count_text(self):
         parts = [prompts.fill(prompts.text('autonomy.wake_count'), {'used': self._eligible_count(), 'max': self.daily_max_runs})]
         if self.quiet_enabled():

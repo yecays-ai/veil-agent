@@ -194,12 +194,16 @@ def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), 
             name = (call.get('function') or {}).get('name')
             if name == 'thought':
                 private_results[call.get('id')] = '[Private thought result omitted]'
-            elif name in ('footprints', 'check_phone'):
+            elif name in ('footprints', 'check_phone') or (
+                name == 'life_record' and 'care' in str((call.get('function') or {}).get('arguments'))
+            ):
                 private_results[call.get('id')] = '[手机活动已隐藏]'
             elif private_browser and private_browser(name):
                 private_results[call.get('id')] = PRIVATE_BROWSER_RESULT
     for index, message in enumerate(messages):
         text = _text(message.get('content'))
+        if message.get('role') == 'user':
+            text = re.sub(r'(?m)^(?:Sleep log updated:|Sleep commitment due \().*', '[睡眠信息已隐藏]', text)
         label = labels[index] if index < len(labels) else ''
         private_heart = is_private_heart(message)
         if private_heart:

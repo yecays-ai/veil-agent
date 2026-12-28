@@ -853,6 +853,10 @@ class LifeRecords:
                 raise ValueError('invalid arguments')
             action = args.get('action')
             key = args.get('id')
+            if args.get('kind')=='care':
+                from veil.life.life_care import manage
+                result=manage(self.path.parent,args,datetime.fromisoformat(now()))
+                return json.dumps(result,ensure_ascii=False),'成功','睡眠约定'
             if action == 'list':
                 result, summary = self._list_records(args)
             elif action == 'followup':

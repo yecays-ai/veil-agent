@@ -256,9 +256,22 @@ def _available_schemas(chat, configurable):
             schemas.extend([PROFILE_MANIFEST, PROFILE_EDIT, ONGOING_TOOL])
         schemas.append(THOUGHT_TOOL)
     if chat.task_tools_enabled and tools_on:
-        schemas.extend([function_schema(LIFE_TOOL), WALLET_TOOL, BOOKKEEPING_TOOL])
+        life = function_schema(LIFE_TOOL)
+        schemas.extend([life, WALLET_TOOL, BOOKKEEPING_TOOL])
         if (chat.store.root / chat.cfg.id / ACTIVITY_FILE).is_file():
             schemas.extend([PHONE_TOOL, SCREEN_SHARE_TOOL])
+            fn = life['function']
+            fn['description'] += ' ' + prompts.text('life.care.tool')
+            fn['parameters'] = deepcopy(fn['parameters'])
+            props = fn['parameters']['properties']
+            props['kind']['enum'].append('care')
+            props['followup_status']['enum'].append('paused')
+            props.update(goal_minutes=_p('integer'), nights=_p('integer'))
+            if chat.turn.autonomy:
+                for schema in schemas:
+                    if schema['function']['name'] == 'bubble_up':
+                        schema['function']['parameters']['properties']['care_ref'] = _p(
+                            'string', description='Only for the due sleep reminder shown in this wake.')
     schemas.extend(connection_schemas(chat, configurable and host_on))
     if not chat.tool_mode or (chat.bg and chat.bg.is_glance):
         return schemas

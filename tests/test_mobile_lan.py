@@ -270,8 +270,8 @@ class MobileLanTest(TestCase):
             admin = '/api/mobile/activity'
             root = Path(folder) / 'fixture'
             with self.phone(folder) as (port, calls):
-                def settings(action):
-                    status, _, body = self.request(port, admin, {'action':action})
+                def settings(action, **options):
+                    status, _, body = self.request(port, admin, {'action':action, **options})
                     self.assertEqual(status, 200)
                     self.assertNotIn(device_id, body.decode())
                     return json.loads(body)
@@ -290,6 +290,15 @@ class MobileLanTest(TestCase):
             with self.phone(folder) as (port, _):
                 self.assertTrue(settings('list')['wifi'])
                 self.assertEqual(len(connections), 4)
+                settings('metrics_settings', paused=True)
+                states.extend([True] * 10)
+                time.sleep(.12)
+                self.assertEqual(len(states), 10)
+                settings('metrics_settings', paused=False)
+                deadline = time.monotonic() + 3
+                while settings('list')['rows'][0]['title'] != '手机已锁定' and time.monotonic() < deadline:
+                    time.sleep(.03)
+                self.assertEqual(settings('list')['rows'][0]['title'], '手机已锁定')
                 self.assertFalse(settings('wifi_off')['wifi'])
                 status, _, body = self.request(port, admin, {'action':'wifi_status'})
                 self.assertEqual((status, json.loads(body)), (200, '已关闭'))
@@ -299,6 +308,116 @@ class MobileLanTest(TestCase):
                 self.assertEqual(settings('list')['rows'][0]['title'], '相册')
                 settings('disable')
                 self.assertFalse(settings('list')['rows'])
+
+    def test_multiline_health_snapshot_is_one_private_queryable_record(self):
+        with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
+            root = Path(folder) / 'fixture'
+            admin, report = '/api/mobile/activity', '/api/mobile/report'
+            key = json.loads(self.request(port, admin, {'action': 'pair'})[2])['key']
+            samples = '\n'.join(f'fictional interval {i}: Core' for i in range(29))
+            snapshot = '快照 睡眠\n' + samples
+            self.assertEqual(self.request(port, report, {'event': snapshot}, key='wrong')[0], 403)
+            self.assertEqual(self.request(port, report, {'event': snapshot}, key=key)[0], 200)
+            self.assertEqual(self.request(port, report, {'event': snapshot}, key=key)[0], 200)
+            self.assertEqual(self.request(port, report, {'event': '快照 步数 100'}, key=key)[0], 200)
+            rows = json.loads(self.request(port, admin)[2])['rows']
+            self.assertEqual(len(rows), 2)
+            self.assertNotIn('fictional interval', str(rows))
+            self.assertNotIn('fictional interval', query_history(root, {})[0])
+            index = query_history(root, {'topic': '睡眠'})[0]
+            self.assertIn('按日期展开详情', index)
+            self.assertNotIn('fictional interval', index)
+            details = query_history(root, {'topic': '睡眠', 'day': 'today'})[0]
+            self.assertIn('fictional interval 0: Core', details)
+            self.assertIn('fictional interval 28: Core', details)
+            self.assertNotIn('步数', details)
+            self.assertIn('100', query_history(root, {'topic': '步数', 'day': 'today'})[0])
+            self.assertEqual(self.request(port, report, {'event': '快照 睡眠 ' + 'x'*4097}, key=key)[0], 400)
+            self.assertEqual(self.request(port, report, {'event': '快照 睡眠 updated'}, key=key)[0], 200)
+            self.assertIn('updated', query_history(root, {'topic': '睡眠', 'day': 'today'})[0])
+            self.assertNotIn('fictional interval', query_history(root, {'topic': '睡眠', 'day': 'today'})[0])
+            self.assertEqual(len(json.loads(self.request(port, admin)[2])['rows']), 2)
+            self.assertEqual(calls, [])
+            self.assertEqual(self.request(port, admin, {'action': 'clear'})[0], 200)
+            self.assertNotIn('updated', query_history(root, {'topic': '睡眠', 'day': 'today'})[0])
+
+    def test_health_snapshot_date_index_only_expands_selected_day(self):
+        now = datetime(2026, 6, 12, 12)
+        with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
+            root = Path(folder) / 'fixture'
+            admin, report = '/api/mobile/activity', '/api/mobile/report'
+            with patch('veil.phone_activity.time', **{'time.return_value': now.timestamp()}):
+                key = json.loads(self.request(port, admin, {'action': 'pair'})[2])['key']
+            for days in range(8, -1, -1):
+                when = now - timedelta(days=days)
+                with patch('veil.phone_activity.time', **{'time.return_value': when.timestamp()}):
+                    result = self.request(port, report, {'event': '快照 健康\n'
+                        f'今日步数：{days + 100}\n'
+                        '虚构测试阶段\n2026年6月1日 01:00→2026年6月1日 02:00 Core\n'
+                        '2026年6月1日 02:00→2026年6月1日 02:15 Awake'}, key=key)
+                    self.assertEqual(result[0], 200)
+                    self.assertEqual(self.request(port, report, {'event': '前台 测试'}, key=key)[0], 200)
+            with patch('veil.phone_activity.time', **{'time.return_value': now.timestamp()}):
+                index = query_history(root, {'topic': '健康'})[0]
+                self.assertIn('2026-06-06', index)
+                self.assertIn('2026-06-12', index)
+                self.assertNotIn('2026-06-05', index)
+                self.assertIn('已记录睡眠 1 小时', index)
+                self.assertNotIn('虚构测试阶段', index)
+                self.assertNotIn('01:00→', index)
+                detail = query_history(root, {'topic': '健康', 'day': '2026-06-08'})[0]
+                self.assertIn('虚构测试阶段', detail)
+                self.assertIn('104', detail)
+                self.assertNotIn('100', detail)
+                self.assertNotIn('虚构测试阶段', query_history(root, {})[0])
+                rows = json.loads(self.request(port, admin)[2])
+                self.assertEqual(len(rows['yesterday']), 2)
+                self.assertEqual(len(rows['rows']), 2)
+                self.assertEqual(calls, [])
+
+    def test_health_batch_keeps_each_topic_independently_queryable(self):
+        with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
+            root = Path(folder) / 'fixture'
+            admin, report = '/api/mobile/activity', '/api/mobile/report'
+            key = json.loads(self.request(port, admin, {'action': 'pair'})[2])['key']
+            payload = ('快照 睡眠\n睡眠心率：57–88 次/分\n虚构睡眠段\n'
+                       '快照 心率\n最近心率：72 次/分，测量时间 08:15\n'
+                       '快照 步数\n今日步数：1234')
+            self.assertEqual(self.request(port, report, {'event': payload}, key=key)[0], 200)
+            self.assertEqual(len(json.loads(self.request(port, admin)[2])['rows']), 3)
+            sleep = query_history(root, {'topic': '睡眠'})[0]
+            self.assertIn('睡眠心率：57–88', sleep)
+            self.assertNotIn('虚构睡眠段', sleep)
+            self.assertNotIn('1234', sleep)
+            self.assertIn('虚构睡眠段', query_history(root, {'topic': '睡眠', 'day': 'today'})[0])
+            heart = query_history(root, {'topic': '心率'})[0]
+            self.assertIn('最近心率：72', heart)
+            self.assertNotIn('57–88', heart)
+            self.assertIn('1234', query_history(root, {'topic': '步数'})[0])
+            self.assertNotIn('1234', query_history(root, {})[0])
+            self.assertEqual(calls, [])
+
+    def test_sleep_heart_range_excludes_awake_and_discards_raw_samples(self):
+        with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
+            root = Path(folder) / 'fixture'
+            admin, report = '/api/mobile/activity', '/api/mobile/report'
+            key = json.loads(self.request(port, admin, {'action': 'pair'})[2])['key']
+            stages = ('快照 睡眠\n2026年6月1日 01:00→2026年6月1日 02:00 Core\n'
+                      '2026年6月1日 02:00→2026年6月1日 02:15 Awake\n'
+                      '2026年6月1日 02:15→2026年6月1日 03:00 Deep\n睡眠心率样本\n')
+            samples = ('2026年6月1日 01:10|61\n2026年6月1日 02:05|123\n'
+                       '2026年6月1日 02:23|79\n2026年6月1日 03:10|150')
+            self.assertEqual(self.request(port, report, {'event': stages + samples}, key=key)[0], 200)
+            index = query_history(root, {'topic': '睡眠'})[0]
+            self.assertIn('睡眠心率：61–79 次/分', index)
+            raw = (root / 'phone-activity.json').read_text(encoding='utf-8')
+            self.assertNotIn('|123', raw)
+            self.assertNotIn('|61', raw)
+            self.assertNotIn('睡眠心率样本', raw)
+            self.assertEqual(self.request(port, report, {'event': stages}, key=key)[0], 200)
+            self.assertIn('暂无可匹配的样本', query_history(root, {'topic': '睡眠'})[0])
+            self.assertNotIn('61–79', query_history(root, {'topic': '睡眠'})[0])
+            self.assertEqual(calls, [])
 
     def test_shortcuts_lock_samples_are_not_app_exits(self):
         with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):

@@ -1,8 +1,16 @@
 """Optional Wi-Fi lock sampling for the paired iPhone, owned by the mobile gateway."""
 import asyncio
 from contextlib import asynccontextmanager, suppress
+from datetime import date
 
-from veil.phone_activity import PairingError, activity, record_wifi_lock, wifi_target
+from veil.life.life_metrics import paused
+from veil.phone_activity import (
+    PairingError,
+    activity,
+    maintain,
+    record_wifi_lock,
+    wifi_target,
+)
 
 POLL_SECONDS = 2
 RETRY_SECONDS = 15
@@ -30,13 +38,28 @@ class IPhoneLock:
         self.status = '已关闭'
         self.control = asyncio.Lock()
 
+    async def _expire(self):
+        checked = None
+        while True:
+            if checked != date.today():
+                try:
+                    await asyncio.to_thread(maintain, self.directory)
+                    checked = date.today()
+                except (ValueError, OSError):
+                    self.status = '足迹日结失败，已保留原记录'
+            await asyncio.sleep(60)
+
     @asynccontextmanager
     async def lifespan(self, _app):
         if target := await asyncio.to_thread(wifi_target, self.directory):
             self.start(target)
+        expiry = asyncio.create_task(self._expire())
         try:
             yield
         finally:
+            expiry.cancel()
+            with suppress(asyncio.CancelledError):
+                await expiry
             await self.stop()
 
     async def stop(self):
@@ -51,10 +74,12 @@ class IPhoneLock:
         self.status = '正在连接'
         self.task = asyncio.create_task(self.watch(target))
 
-    async def configure(self, action, host):
+    async def configure(self, action, host, body):
         async with self.control:
             target = None
             if action == 'wifi_on':
+                if await asyncio.to_thread(paused, self.directory):
+                    raise PairingError('手机采集已暂停')
                 # Bind only the iPhone making this authenticated settings request.
                 try:
                     async with await connect(host=host) as phone:
@@ -68,9 +93,9 @@ class IPhoneLock:
                     raise
                 except Exception as exc:
                     raise PairingError('请确认这部 iPhone 已信任电脑并连接同一 Wi-Fi。') from exc
-            result = await asyncio.to_thread(activity, self.directory, action, device=self.device, target=target)
+            result = await asyncio.to_thread(activity, self.directory, action, device=self.device, target=target, body=body)
             await self.stop()
-            if target:
+            if target := await asyncio.to_thread(wifi_target, self.directory):
                 self.start(target)
             return result
 

@@ -2,6 +2,7 @@
 
 import hmac
 import json
+from contextlib import suppress
 
 import anyio
 from starlette.requests import Request
@@ -152,6 +153,10 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
             else:
                 action, rule = cls.POST_ROUTES.get(raw_path, (None, None))
             if action is None:
+                # On Windows an early close can abort the client's separate body write before it sees the 404.
+                if method == 'POST' and handler._denial(handler.headers.get('X-Token')) is None:
+                    with suppress(ValueError):
+                        await handler._read_body_async(MAX_BODY, allow_empty=True)
                 return http_response(404, {'error': 'not found'})
             if denied := handler._denial(handler.headers.get('X-Token')):
                 return denied
