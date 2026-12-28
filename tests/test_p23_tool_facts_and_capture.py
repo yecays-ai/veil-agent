@@ -88,6 +88,7 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
         hub = Hub('Peter', ActivityState(self.store.root / 'test/state.json'))
         hub.chat = chat
         chat.output = hub.output
+        chat.message_receipt_output = hub.output
         connect_approval_timeline(hub, chat)
         chat.mcp_services = Mock()
         chat.mcp_services.schemas.return_value = [{'type': 'function', 'function': {
