@@ -176,6 +176,7 @@ class ChatSendUITests(unittest.TestCase):
             self.assertTrue(page.locator('.footprints .veil-scroll').evaluate('e => e.scrollWidth <= e.clientWidth'))
             button.click()
             expect(page.get_by_text('复查时间已保存', exact=True)).to_be_visible()
+            expect(page.get_by_role('button', name='知道了', exact=True)).to_have_count(0)
             nav.get_by_text('连接').click()
             expect(page.get_by_text('复制配对码')).to_be_visible()
             nav.get_by_text('关心').click()

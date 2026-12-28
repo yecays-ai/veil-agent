@@ -10,7 +10,7 @@ const endpoint = "/api/mobile/activity";
 type Info = {
   settings: { enabled: Metric[]; paused: boolean; apps: boolean; care: boolean; from?: Partial<Record<Metric,string>> };
   rule?: { cancelled?: boolean; paused?: boolean; enabled: boolean; nights?: number; goal_minutes?: number; time?: string; streak?: number;
-    pending?: {waiting?:boolean}; review?: string; notified?:boolean; last?: {at:string; revised?:boolean}; acknowledged?: string };
+    pending?: {reason:string; waiting?:boolean}; short_due?: string; review?: string; notified?:boolean; last?: {at:string; revised?:boolean}; acknowledged?: string };
 };
 type Values = { mean_seconds?:number; mean?:number; seconds?:number; count?:number; min?:number; max?:number; latest?:number|string; recorded_seconds?:number };
 type Summary = Values & { last_sample?:{bpm:number;day:string;measured_at?:string|null}; awakening_nights?:number; mean_awakenings?:number; mean_awake_seconds?:number; start:string; end:string; valid:number; days:number; missing:string[]; missing_count:number; mean_bedtime?:string; goal_nights?:number; below?:number };
@@ -48,7 +48,7 @@ function SleepCare({ rule, settings, name, change, busy, onConnect }: {
   change: Change; busy: boolean; onConnect: ()=>void;
 }) {
   const blocked = settings.paused || !settings.enabled.includes("sleep");
-  const status = rule.paused ? "已暂停" : rule.pending ? "待提醒" : rule.acknowledged ? "已确认" : "";
+  const status = rule.paused ? "已暂停" : rule.pending || rule.short_due ? "待提醒" : rule.acknowledged ? "已确认" : "";
   return <>
     <section className="veil-card-strong rounded-2xl px-4 py-5">
       <div className="flex items-center gap-3">
@@ -96,7 +96,7 @@ function SleepCare({ rule, settings, name, change, busy, onConnect }: {
         <form className="py-4 space-y-4" onSubmit={e=>{
           e.preventDefault();
           const when = new Date(String(new FormData(e.currentTarget).get("at")));
-          change("care",{op:"followup",followup_status:"snoozed",snoozed_until:when.toISOString()},"复查时间已保存");
+          change("care",{op:"followup",followup_status:"scheduled",snoozed_until:when.toISOString()},"复查时间已保存");
         }}>
           <label>复查日期和时间<input {...field} required name="at" type="datetime-local"/></label>
           <button disabled={busy || !rule.enabled} className={button+" w-full"} style={VEIL_ACCENT_STYLE}>约时间</button>
@@ -105,13 +105,15 @@ function SleepCare({ rule, settings, name, change, busy, onConnect }: {
     </section>
     {!rule.enabled && !blocked && <p className="text-ink-secondary">开启主动关心后可以保存约定。</p>}
     {rule.cancelled && <p>已停止提醒</p>}
+    {rule.last && <p className="px-1">{short(rule.last.at)} 已提醒{rule.last.revised && "，之后数据有修订"}</p>}
     {!!(rule.nights || rule.review) && <section className="space-y-2 px-1">
       <h3 className="font-semibold">{!rule.enabled ? "约定已暂停" : status || "已约好"}</h3>
       {!!rule.nights && !!rule.streak && <p>已连续 {rule.streak} 晚没睡够，满 {rule.nights} 晚提醒</p>}
-      {rule.last && <p>{short(rule.last.at)} 已提醒{rule.last.revised && "，之后数据有修订"}</p>}
-      {rule.review && rule.notified && <p>{rule.pending ? "新数据已到，待复查" : "已提醒，等待新睡眠记录"}</p>}
+      {rule.review && rule.notified && <p>{rule.pending?.reason==="review" ? "新数据已到，待复查" : "已提醒，等待新睡眠记录"}</p>}
       <div className="flex flex-wrap gap-2">
-        {([["completed","知道了"],[rule.paused?"active":"paused",rule.paused?"恢复约定":"暂停约定"],["cancelled","停止提醒"]]).map(([state,title])=>
+        {(rule.pending || (rule.last && !rule.acknowledged)) && <button className={button} style={VEIL_PANEL_STYLE} disabled={busy}
+          onClick={()=>change("care",{op:"followup",followup_status:"completed"},"已确认本次提醒")}>知道了</button>}
+        {([[rule.paused?"active":"paused",rule.paused?"恢复约定":"暂停约定"],["cancelled","停止提醒"]]).map(([state,title])=>
           <button key={state} className={button} style={VEIL_PANEL_STYLE} disabled={busy}
             onClick={()=>change("care",{op:"followup",followup_status:state})}>{title}</button>)}
       </div>
@@ -184,10 +186,13 @@ export default function LifeMetrics({ revision, section, characterName, onConnec
     ++version.current;
     setNotice("");
     void run(async () => {
-      await api(endpoint,{action,...fields});
+      const response = await api<Info | Info["rule"]>(endpoint,{action,...fields});
       setNotice(text);
-      setOffset(0);
-      setRefresh(n=>n+1);
+      if (section==="stats") {
+        setOffset(0);
+        setRefresh(n=>n+1);
+      } else if (response && "settings" in response) setInfo(response);
+      else setInfo(old=>old && {...old,rule:response});
     });
   }
   const settings = info?.settings;
@@ -198,7 +203,8 @@ export default function LifeMetrics({ revision, section, characterName, onConnec
   const toggle = (key:string, title:string, checked:boolean, fields:Record<string,unknown>) =>
     <HairlineSwitch key={key} ariaLabel={title} checked={checked} disabled={busy} onChange={()=>change("metrics_settings",fields)} />;
   function remove(day?:string) {
-    if (window.confirm("删除"+(day || "全部")+labels[metric]+"记录？相关快照将清除，待办会按剩余数据复核，已有聊天和备份不变。自动补传不会恢复。"))
+    const impact = day ? "待办会按剩余记录复核。" : "长期保存会关闭。"+(metric==="sleep" ? "主动关心也会关闭，睡眠目标、约定和复查都会删除。" : "");
+    if (window.confirm("删除"+(day || "全部")+labels[metric]+"记录？"+impact+"相关快照将清除，已有聊天和备份不变。自动补传不会恢复。"))
       change("metrics_delete",{metric,day},"已删除");
   }
 
@@ -248,7 +254,7 @@ export default function LifeMetrics({ revision, section, characterName, onConnec
       </div>}
       {current && result && <>
         <p className="text-[28px] leading-tight font-semibold tabular-nums">{value(metric,current)}</p>
-        <p className="text-[13px] text-ink-secondary">{range(current)} · {current.valid} / {current.days} {metric==="sleep"?"晚":"天"}有记录</p>
+        <p className="text-[13px] text-ink-secondary">{range(current)} · {current.valid} / {current.days} {metric==="sleep"?"晚":"天"}已结算</p>
         <Week metric={metric} report={result}/>
         {current.last_sample && <p>最近测量 {current.last_sample.measured_at ? short(current.last_sample.measured_at) : current.last_sample.day+"（具体时间未知）"} · {current.last_sample.bpm} 次/分</p>}
         {!!current.goal_nights && <p>有目标的 {current.goal_nights} 晚中，{current.below} 晚低于目标</p>}
@@ -257,7 +263,7 @@ export default function LifeMetrics({ revision, section, characterName, onConnec
           <p>{current.mean_awakenings==null ? "暂无可核对的夜醒记录":
             "平均每晚清醒 "+current.mean_awakenings+" 次，共 "+duration(current.mean_awake_seconds)+"（"+current.awakening_nights+" 晚有分期）"}</p>
         </div>}
-        {metric==="usage" && <p>仅统计已记录的完整区间</p>}
+        {metric==="usage" && <p>只计已结束的使用时段，今天的时长明天结算。</p>}
         <div className="border-t border-hairline pt-3 text-ink-secondary text-[13px]">
           {result.previous.valid ? <>
             <p>上期 {range(result.previous)} · {result.previous.valid}/{result.previous.days}</p>

@@ -609,6 +609,13 @@ def report(db, settings, args, today, *, mobile):
     prev = list(records(db, kind, before, until, settings))
     prior = aggregate(prev, kind, before, until, settings, app)
     out = dict(metric=kind, current=current, previous=prior)
+    if kind == 'usage' or args.get('compare') in ('usage', '使用情况'):
+        out['usage_tracking'] = dict(
+            enabled='usage' in settings['enabled'],
+            paused=settings['paused'],
+            since=settings.get('since', {}).get('usage'),
+            basis='只统计已结算日，今天未结算。今昨的短期明细另查 view=stats，不自动补存开启前的记录。',
+        )
     if mobile:
         recent = records(db, kind, '', today, settings)
         latest = next((row['day'] for row in recent if row['complete']), None)
