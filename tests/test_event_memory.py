@@ -770,6 +770,22 @@ class EventMemoryTests(EventFixture):
                 merge_sources={source_id: self.rows()[source_id]['content']})
         self.assertIn(source_id, self.rows())
 
+    def test_merge_and_restore_preserve_the_original_experience_source(self):
+        from veil.brain.brain_p4_api import library
+
+        for i in range(2):
+            self.events.record(f'Violet roses {i}', f'Flowers {i}', from_experience=True, source_key=f'chat:flowers:{i}')
+        result = self.native.invoke('recall', {'query': 'violet roses'})[0]
+        target, other = re.findall(r'Memory ID: (\S+)', result)
+        hub = SimpleNamespace(chat=SimpleNamespace(cfg=self.cfg, store=self.store, memory=self.memory))
+        for tool, args in [('hold', dict(target_id=target, merge_ids=[other], content='We bought violet roses.')),
+                           ('trace_mem', dict(bucket_id=other, restore=True))]:
+            self.assertEqual(self.native.invoke(tool, args)[1], '成功')
+            shown = library(hub, {'status': ['all'], 'source': ['experience']})['items']
+            self.assertEqual({row['memory_id'] for row in shown}, {target, other})
+            copy = library(hub, {'id': [other]})['items'][0]
+            self.assertEqual((copy['source_channel'], copy['archived']), ('experience', tool == 'hold'))
+
     def test_experience_can_rewrite_a_manually_restored_merge_source(self):
         target = self.events.record('The observatory reopened on Sunday.', 'The observatory')
         old = self.events.record('An unrelated Oslo telescope sketch.', 'Sketch')

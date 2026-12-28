@@ -138,16 +138,28 @@ def _as_number(value, default=0.0):
         return default
 
 
-def _experience_sources(conn, tables, events):
-    """Use committed chat drafts, not the mere existence of an event or its chat citations."""
-    if not events or not {'event_stages', 'event_ledger'} <= tables:
+def _experience_sources(conn, tables, memory_ids=None):
+    """Merged copies retain their original stage IDs even after ownership moves."""
+    if not {'events', 'event_stages', 'event_ledger'} <= tables:
         return {}
-    ids = {ev[0]: mid for mid, ev in events.items()}
+    ids = dict(conn.execute(f"""
+        SELECT event_id,memory_id FROM events WHERE memory_id IS NOT NULL
+          AND (?1 IS NULL OR memory_id IN (SELECT value FROM json_each(?1)))
+          AND (status='merged' OR ({current_event_sql()}))
+    """, (None if memory_ids is None else json.dumps(memory_ids),)))
+    if not ids:
+        return {}
     stages = conn.execute("""
-        SELECT event_id, max(coalesce(json_extract(payload_json,'$.saved_at'),at))
-        FROM event_stages WHERE event_id IN (SELECT value FROM json_each(?))
-          AND state='committed' AND json_valid(payload_json)
-          AND json_extract(payload_json,'$.source_key') LIKE 'chat:%' GROUP BY event_id
+        WITH covered AS (
+            SELECT event_id,stage_id FROM event_stages WHERE event_id IN (SELECT value FROM json_each(?1))
+            UNION ALL
+            SELECT e.event_id,old.value FROM events e JOIN json_each(e.payload_json,'$.story_coverage') old
+            WHERE e.status='merged' AND e.event_id IN (SELECT value FROM json_each(?1))
+        )
+        SELECT c.event_id,max(coalesce(json_extract(s.payload_json,'$.saved_at'),s.at))
+        FROM covered c JOIN event_stages s ON s.stage_id=c.stage_id
+        WHERE s.state='committed' AND json_valid(s.payload_json)
+          AND json_extract(s.payload_json,'$.source_key') LIKE 'chat:%' GROUP BY c.event_id
     """, (json.dumps(list(ids)),))
     sources = {ids[eid]: {'time': stamp, 'via': 'experience'} for eid, stamp in stages}
     for eid, row in chat_revisions(conn, ids).items():
@@ -555,8 +567,7 @@ def query_library(db_path, *, exact_id='', q='', status='active', kind='all',
 
         sources_by_id = None
         if not exact_id and source != 'all':
-            linked = linked_events(conn, **event_schema) if 'events' in tables else {}
-            sources_by_id = _experience_sources(conn, tables, linked)
+            sources_by_id = _experience_sources(conn, tables)
             conn.create_function('channel', 4, lambda mid, edited, after, raw:
                                  _source_channel(edited, after, sources_for(mid, raw)), deterministic=True)
         if exact_id:
@@ -578,7 +589,7 @@ def query_library(db_path, *, exact_id='', q='', status='active', kind='all',
         by_id = {r['id']: r for r in rows}
         events = linked_events(conn, ids, 'title', 'story', **event_schema) if 'events' in tables else {}
         if sources_by_id is None:
-            sources_by_id = _experience_sources(conn, tables, events)
+            sources_by_id = _experience_sources(conn, tables, ids)
         reasons, links, back = stage_reasons(conn, [ev[0] for ev in events.values()]), {}, {}
         if rows:
             edges = nearby_continuations(conn, has_meta='meta' in tables)
