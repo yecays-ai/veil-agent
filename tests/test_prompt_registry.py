@@ -44,14 +44,14 @@ class PlaceholderTests(unittest.TestCase):
             old = prompts._store
             try:
                 prompts._store = PromptStore(prompts.DEFAULTS, tmp)
-                prompts._store.save('life.time_guidance', 'Edited guidance for the next request.')
+                prompts._store.save('life.time_gap', 'Edited gap {when} {duration}.')
                 stamp = datetime(2026, 11, 20, 17, 0, tzinfo=timezone(timedelta(hours=8)))
                 rows = [{'role': 'user', 'time': stamp - timedelta(hours=13),
                          'content': 'hello', 'message_id': 'm1'}]
                 rows[0]['time'] = rows[0]['time'].isoformat()
                 text = life_state.gap_text(rows, stamp.isoformat())
-                self.assertIn('Edited guidance for the next request.', text)
-                self.assertNotIn('Her silence may mean busy, asleep, or upset.', text)
+                self.assertIn('Edited gap', text)
+                self.assertNotIn('Time since', text)
             finally:
                 prompts._store = old
 

@@ -13,6 +13,7 @@ _MODEL_APPLY = {
     'glance': 'next_task',
     'delegate': 'next_task',
     'image_gen': 'next_request',
+    'translation': 'next_request',
 }
 
 

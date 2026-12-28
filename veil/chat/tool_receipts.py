@@ -147,8 +147,15 @@ class ToolAttempt:
         if name in PRIVATE_PRINT_TOOLS:
             self.mcp_detail = 'Private printer tool.'
         self.summary = name
+        self.phone_lookup = name == 'check_phone'
         preview = getattr(chat.tools, 'preview_summary', None)
-        if preview and self.offered_name not in (None, 'bubble_up', 'check_phone') and not self.private_browser:
+        if name == 'life_record' and isinstance(self.args, dict) and self.args.get('kind') == 'care':
+            self.phone_lookup = True
+            self.summary = '睡眠约定'
+        elif self.offered_name == 'check_phone':
+            from veil.phone_activity import phone_query_summary
+            self.summary = phone_query_summary(self.args)
+        elif preview and self.offered_name not in (None, 'bubble_up') and not self.private_browser:
             try:
                 summary = preview(name, self.args)
                 if isinstance(summary, str):
@@ -165,12 +172,12 @@ class ToolAttempt:
         self.job = isinstance(self.args, dict) and (
             name == 'minime' or (name == 'quest_check' and ('job_id' in self.args or self.args.get('action') == 'list'))
         )
-        self.omit_detail = name in ('dig_back', 'check_phone')
+        self.omit_detail = self.phone_lookup or name in ('dig_back', 'decorate_chat')
         self.private = self.job or self.omit_detail or name == 'thought' or self.mcp_detail is not None
 
     def _checkpoint(self, state, summary, evidence, *, refused=False):
         journal = self.journal
-        if journal.turn.autonomy or self.name == 'check_phone':
+        if journal.turn.autonomy or self.phone_lookup:
             return
         # Browser actions keep a masked checkpoint to prevent a second click on retry.
         if not refused and self.private and not self.private_browser:

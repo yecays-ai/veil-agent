@@ -449,7 +449,11 @@ class FinalStateTests(MemoryLevelFixture, unittest.TestCase):
                 messages = memory.finish_recall(space=5000, history_tokens=0, protected_tokens=0)
                 used = memory.last_memory_budget['memory_used']
                 self.assertEqual(used, estimate_message_tokens(messages, 0.4))
-                self.assertGreater(used, 0)
+                if query == 'quantum spreadsheets':
+                    self.assertEqual([], messages)
+                    self.assertEqual(0, used)
+                else:
+                    self.assertGreater(used, 0)
 
 
 class BoundaryTests(unittest.TestCase):

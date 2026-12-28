@@ -110,6 +110,38 @@ class WebTests(unittest.TestCase):
             return exc.code, json.loads(exc.read() or b'{}')
 
 
+    def test_tight_chat_drops_decoration_only_for_the_turn_that_needs_space(self):
+        from tests.chat_fixture import _text_message
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 8})
+        chat = Chat(cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        self._attach_chat(chat)
+        chat.life_records.set_auto_record_enabled(False)
+        self.model.return_value = (_text_message('Hi.'), 100, 20, 0, 'stop')
+        for limit, decorated in ((6300, False), (32000, True)):
+            cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': limit}}})
+            self.assertEqual(chat.send('Hi'), 'Hi.')
+            names = {s['function']['name'] for s in self.model.call_args.kwargs['tools']}
+            self.assertIn('nudge', names)
+            self.assertEqual('decorate_chat' in names, decorated)
+
+    def test_expanding_self_keeps_other_tools_when_decoration_does_not_fit(self):
+        from tests.chat_fixture import _text_message, _tool_message
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 8, 'tool_groups': ['self']})
+        cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 6400}}})
+        chat = Chat(cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        self._attach_chat(chat)
+        chat.life_records.set_auto_record_enabled(False)
+        self.model.side_effect = [
+            (_tool_message(('open', 'expand_capability', {'groups': ['self']})), 4500, 20, 0),
+            (_text_message('Done.'), 100, 20, 0, 'stop'),
+        ]
+        self.assertEqual(chat.send('Hi'), 'Done.')
+        names = {s['function']['name'] for s in self.model.call_args.kwargs['tools']}
+        self.assertIn('patch_notes', names)
+        self.assertNotIn('decorate_chat', names)
+
     def test_relationship_actions_share_one_state_and_notification_timeline(self):
         from veil.server.chat_timeline import restore_chat_timeline
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
@@ -3501,9 +3533,15 @@ class WebTests(unittest.TestCase):
             resp.read()
             self.assertEqual(resp.status, 404)
 
-            # Percent-encoded unknown POST path with empty/invalid JSON body returns 404 (not 400).
-            conn.request('POST', '/api/no-such%2Froute', body=b'not-json',
-                         headers={'X-Token': self.server.token, 'Content-Type': 'application/json'})
+            # A separately sent body must not lose the 404 to an early socket close on Windows.
+            conn.putrequest('POST', '/api/no-such%2Froute')
+            conn.putheader('X-Token', self.server.token)
+            conn.putheader('Connection', 'close')
+            conn.putheader('Content-Length', '8')
+            conn.putheader('Content-Type', 'application/json')
+            conn.endheaders()
+            time.sleep(0.02)
+            conn.send(b'not-json')
             resp = conn.getresponse()
             resp.read()
             self.assertEqual(resp.status, 404)

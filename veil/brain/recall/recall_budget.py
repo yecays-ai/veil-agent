@@ -112,11 +112,11 @@ def fit(blocks, allowance, calibration, *, framing=None):
         return [dict(b, tokens=tokens_for(b['text'], calibration), complete=not b.get('partial')) for b in blocks], []
     ordered = sorted(enumerate(blocks), key=lambda p: p[1].get('priority', 0))
     chosen, oversize, grouped = {}, [], set()
-    used, calibration, blank = sum(before for before, _ in framing.values()), max(0.15, min(1.0, calibration)), message_bytes('')
+    used, calibration, blank = 0, max(0.15, min(1.0, calibration)), message_bytes('')
 
     def cost(block, text):
-        empty, start = framing[block['group']]
-        return message_bytes(text) - blank + (2 if block['group'] in grouped else start - empty)
+        group = block['group']
+        return message_bytes(text) - blank + (2 if group in grouped else framing[group])
 
     def fits(block, text):
         return math.ceil((used + cost(block, text)) * calibration) <= allowance
@@ -152,42 +152,38 @@ def fit(blocks, allowance, calibration, *, framing=None):
 
 def assemble(blocks_out, include_opening, *, space, history_tokens, protected_tokens, auxiliary_tokens, calibration, read_tools):
     from veil import prompts
-    groups = {n: (prompts.text(f'memory.{n}.head') + '\n', prompts.text(f'memory.{n}.empty'))
+    groups = {n: prompts.text(f'memory.{n}.head') + '\n'
               for n in (('opening', 'recall') if include_opening else ('recall',))}
-    emit_empty = True
 
     def messages_for(selected):
         rendered = {}
-        for name, (head, empty) in groups.items():
+        for name, head in groups.items():
             items = [it['text'] for it in selected if it['group'] == name]
-            if items or emit_empty:
-                rendered[name] = {'role': 'system', 'content': head + ('\n'.join(items) or empty)}
+            if items:
+                rendered[name] = {'role': 'system', 'content': head + ('\n'.join(items))}
         return rendered
 
     blocks_out = project_blocks(blocks_out, space, read_tools)
     plan = {'reason': 'unbudgeted'}
     memory_allowance = history_allowance = auxiliary_allowance = fitting = framing = None
-    if space is not None:
-        overhead = estimate_message_tokens(messages_for([]).values(), calibration)
-        if space < protected_tokens + overhead:
-            emit_empty, overhead = False, 0
     rendered = messages_for(blocks_out)
     actual = estimate_message_tokens(rendered.values(), calibration)
     if space is not None:
-        memory_need = max(0, actual - overhead)
-        plan = split(max(0, space - overhead), history_tokens, memory_need, protected_tokens, auxiliary_tokens)
-        plan.update(space=space, memory_need=memory_need + overhead, memory=plan['memory'] + overhead, fixed_overhead=overhead)
+        headers = sum(tokens_for(groups[n], calibration) for n in {b['group'] for b in blocks_out})
+        headers = min(headers, actual, max(0, space - protected_tokens))
+        plan = split(space - headers, history_tokens, actual - headers, protected_tokens, auxiliary_tokens)
+        plan.update(space=space, memory_need=actual, memory=plan['memory'] + headers)
         preview = min((b for b in blocks_out if b.get('preview_body')), key=lambda b: b['priority'], default=None)
         preview_cost = tokens_for(preview['text'], calibration) if preview else 0
-        floor = min(memory_need, max(0, space - overhead - protected_tokens), preview_cost)
-        increase = max(0, overhead + floor - plan['memory'])
+        floor = min(actual, max(0, space - protected_tokens), headers + preview_cost)
+        increase = max(0, floor - plan['memory'])
         from_history = min(increase, max(0, plan['history'] - protected_tokens))
         plan['history'] -= from_history
         plan['auxiliary'] -= increase - from_history
         memory_allowance = plan['memory'] = plan['memory'] + increase
         if actual > memory_allowance:
             fitting = memory_allowance
-            framing = {n: (message_bytes(head + empty) if emit_empty else 0, message_bytes(head)) for n, (head, empty) in groups.items()}
+            framing = {n: message_bytes(head) for n, head in groups.items()}
     selected, dropped = fit(blocks_out, fitting, calibration, framing=framing)
     by_group = {n: [it for it in selected if it['group'] == n] for n in groups}
     if fitting is not None:

@@ -133,7 +133,7 @@ def send_message_schema(voice=False, files=False, stickers=False, captures=False
     schema['function']['description'] = prompts.text('chat.send_message')
     schema['function']['parameters']['properties'].update({
         'reply_to': _p('string', description='Quoted user message chat:ID.'),
-        'transfer': {'type': 'object', 'description': 'Virtual transfer; no real money.',
+        'transfer': {'type': 'object', 'description': 'Requires enough pocket balance. Deducted when accepted.',
                      'properties': {'amount': _p('number'), 'note': _p('string')}, 'required': ['amount']},
         'gift': {'type': 'object', 'description': 'Virtual gift; no order or delivery.',
                  'properties': {'icon': _p('string'), 'content': _p('string')}, 'required': ['content']},
@@ -211,6 +211,7 @@ def tool_arguments(raw):
 def _available_schemas(chat, configurable):
     from veil.autonomy.thoughts import THOUGHT_TOOL
     from veil.chat.chat_search import TOOL_SCHEMA as CHAT_SEARCH
+    from veil.chat.chat_appearance import TOOL as CHAT_APPEARANCE
     from veil.life.life_records import LIFE_TOOL
     from veil.life.wallet import WALLET_TOOL
     from veil.life.bookkeeping import BOOKKEEPING_TOOL
@@ -233,6 +234,8 @@ def _available_schemas(chat, configurable):
                                 stickers=chat.sticker_library is not None, captures=callable(chat.attachment_saver)),
             with_text(RECALL_MESSAGE, 'chat.recall_message'), CARD_ACTION, MESSAGE_INTERACT_TOOL,
         ])
+        if callable(getattr(chat, 'publish_timeline', None)) and (configurable or not chat.turn.omit_chat_decoration):
+            schemas.append(CHAT_APPEARANCE)
         if not chat.turn.force_reply:
             choices = (STAY_SILENT, REPLY_LATER) if not chat.turn.autonomy or chat.turn.reply_later_batch else (REPLY_LATER,)
             schemas.extend(with_text(s, f'chat.{s["function"]["name"]}') for s in choices)
@@ -253,9 +256,22 @@ def _available_schemas(chat, configurable):
             schemas.extend([PROFILE_MANIFEST, PROFILE_EDIT, ONGOING_TOOL])
         schemas.append(THOUGHT_TOOL)
     if chat.task_tools_enabled and tools_on:
-        schemas.extend([function_schema(LIFE_TOOL), WALLET_TOOL, BOOKKEEPING_TOOL])
+        life = function_schema(LIFE_TOOL)
+        schemas.extend([life, WALLET_TOOL, BOOKKEEPING_TOOL])
         if (chat.store.root / chat.cfg.id / ACTIVITY_FILE).is_file():
             schemas.extend([PHONE_TOOL, SCREEN_SHARE_TOOL])
+            fn = life['function']
+            fn['description'] += ' ' + prompts.text('life.care.tool')
+            fn['parameters'] = deepcopy(fn['parameters'])
+            props = fn['parameters']['properties']
+            props['kind']['enum'].append('care')
+            props['followup_status']['enum'].append('paused')
+            props.update(goal_minutes=_p('integer'), nights=_p('integer'))
+            if chat.turn.autonomy:
+                for schema in schemas:
+                    if schema['function']['name'] == 'bubble_up':
+                        schema['function']['parameters']['properties']['care_ref'] = _p(
+                            'string', description='Only for the due sleep reminder shown in this wake.')
     schemas.extend(connection_schemas(chat, configurable and host_on))
     if not chat.tool_mode or (chat.bg and chat.bg.is_glance):
         return schemas
@@ -329,7 +345,7 @@ def expand_capability(chat, arguments):
     schemas = tool_schemas(chat)
     available, _ = grouped_schemas(schemas, chat.tool_groups, chat.mcp_services, autonomy=chat.turn.autonomy)
     names = [name for g in opened for name in available.get(g, ())]
-    return f'Available next step: {", ".join(names) or "none"}. {directory}'.rstrip(), '成功', 'expand_capability'
+    return f'Opened: {", ".join(names) or "none"}. Use the tools offered next step. {directory}'.rstrip(), '成功', 'expand_capability'
 
 
 def _tick_expanded_groups(chat, autonomy):

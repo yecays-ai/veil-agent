@@ -391,7 +391,7 @@ def _message_activity(event, row, actor, other):
         return _quoted_activity(f'{actor} {action}', content, (row or {}).get('time'), event['at'])
 
 
-def interaction_activity(chat, event, row=None, *, include_partial=False):
+def interaction_activity(chat, event, row=None, *, include_partial=False, private=False):
     kind = event['kind']
     character = event.get('actor') == 'character'
     actor, other = (chat.cfg.name, user_name(chat.cfg)) if character else (user_name(chat.cfg), chat.cfg.name)
@@ -416,6 +416,9 @@ def interaction_activity(chat, event, row=None, *, include_partial=False):
         text = _voice_activity(chat, event, row, character, include_partial)
     elif kind == 'whisper_opened':
         text = f'{chat.cfg.name} 拆开了悄悄话'
+    elif kind == 'chat_css_cleared':
+        text = f'{actor} 清空了你的临时 CSS' if private else f'{actor} 清空了 {other} 的临时 CSS'
+        details['optional_interaction'] = True
     else:
         text = _message_activity(event, row, actor, other)
         details['optional_interaction'] = True
@@ -448,7 +451,7 @@ def recent_interaction_activity(chat, *, after='', exclude=None, include_partial
         events = [ev for ev in events if not is_replaced_reply(chat, ev)
                   and character_can_read_chat(rows.get(ev.get('message_id')) or {})]
     done = {e['message_id'] for e in events if e.get('state') == 'played_complete'} if include_partial else set()
-    return [item for e in events[-80:] if (item := interaction_activity(chat, e, rows.get(e.get('message_id')),
+    return [item for e in events[-80:] if (item := interaction_activity(chat, e, rows.get(e.get('message_id')), private=not include_character,
                                                                         include_partial=include_partial and e.get('message_id') not in done))]
 
 
@@ -539,6 +542,21 @@ def record_character_voice_listen(chat, message_id, media_id, request_id, tool_c
 
 def record_whisper_opened(chat, row):
     _append_event(chat, {'kind': 'whisper_opened', 'actor': 'character', 'message_id': row['message_id']})
+
+
+def clear_chat_css(chat, expires_at):
+    from veil.chat.chat_appearance import current
+
+    with chat.store.mutex:
+        if not (style := current(chat)):
+            return False
+        if style['expires_at'] != expires_at:
+            raise UserError('临时 CSS 已更新，请查看后再恢复。')
+        event = {'kind': 'chat_css_cleared', 'actor': 'user', 'at': now()}
+        chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'interaction': event})
+        chat.chat_appearance = None
+    publish_event(chat, event)
+    return True
 
 
 def record_typing_cancelled(chat):
@@ -922,9 +940,7 @@ def recall_context(chat):
     lines = '\n'.join(
         f"- message_id={r['message_id']}: {character_chat_text(r['content'], r['message_id'])[:300]}"
         for r in cands)
-    return ('Internal recall candidates for your unsend tool only. Never show these IDs to the user. '
-            'You may decide to retract your own eligible recent message without waiting for user approval. '
-            'Use the tool only when you personally decide to withdraw that message.\n' + lines)
+    return 'Internal recall candidates for unsend. Keep IDs out of chat.\n' + lines
 
 
 def memory_mode(memory):
@@ -943,7 +959,7 @@ def self_facts(cfg, budget, memory=False, capabilities=None, voice=False):
                                  '"remember"); relevant memories are also recalled automatically each turn; '
                                  '{user_name} can read, edit and delete them on the memory page. ', cfg)
                    if memory else 'You have no long-term memory; after restart you know only restored recent rounds. '),
-        'tools': ('Current tool availability is described by the runtime capability block. ' if capabilities else
+        'tools': ('' if capabilities else
                   'Tools are enabled for this role, but the tool runtime is not available in this request; no tools can be called. '
                   if tools_on else 'You have no tools (cannot open files/folders or run scripts). '),
         'voice': 'You can speak in voice messages with bubble_up voice: true. ' if voice and capabilities else 'You have no voice. ',

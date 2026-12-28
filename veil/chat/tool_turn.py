@@ -18,7 +18,6 @@ from veil.chat.request_context import (
     assistant_retry_turn,
     content_parts,
     copy_reasoning,
-    empty_memory_notice,
     message_field,
     raw_tool_call_text_format,
     reasoning_field_for,
@@ -81,7 +80,7 @@ class ToolTurn:
         self.final = self.continuation_prefix = ''
         self.output_recovered = self.short_receipt = False
         self.snapshot_step_no, self.autonomy_tool_steps = int(self.tools_enabled), self.journal.resumed_steps
-        self.no_progress_batches = self.no_progress_nudges = self.empty_memory_notices_omitted = 0
+        self.no_progress_batches = self.no_progress_nudges = 0
         self.turn.next_reservation = self.turn.request_id
 
     def _log_step_context(self, offered, step, estimated_tokens, **extra):
@@ -90,7 +89,7 @@ class ToolTurn:
         with suppress(OSError, UserError):
             append_context_log(self.chat.store, self.context.cfg.id, {
                 'kind': 'tool_step_context', 'request_id': self.turn.request_id, 'step': step, 'time': now(), 'sent': True,
-                'usage_status': 'reported', 'finish_reason': '', 'empty_memory_notices_omitted': self.empty_memory_notices_omitted,
+                'usage_status': 'reported', 'finish_reason': '',
                 'model': self.context.cfg.provider['model'], 'model_input_limit': self.context.cfg.provider['max_input_tokens'],
                 'estimated_input_tokens': estimated_tokens, 'tool_schema_bytes': len(json.dumps(offered or [], ensure_ascii=False).encode('utf-8')),
                 **defaults, **extra,
@@ -158,6 +157,7 @@ class ToolTurn:
             chat_delivery.extend_processing(self.chat, tuple(r['message_id'] for r in added if r.get('message_id')))
             self.context.refresh_input(str(steered), added, self.chat.history)
             rows = self.context.rows
+        self.context.sync_response_directive(self.chat, incoming)
         _bind_voice_delivery([incoming], rows)
         if not self.tools_enabled:
             self.context.refit_plain_input()
@@ -176,6 +176,11 @@ class ToolTurn:
         if chat.turn is not self.turn:
             return
         if not self.turn.autonomy or (self.background and self.background.run_id and not self.background.is_glance):
+            if self.turn.autonomy and (offer := getattr(self.background, 'sleep_offer', None)):
+                from veil.life.life_care import confirm_sleep_update
+                with suppress(OSError):
+                    confirm_sleep_update(chat.store.root / chat.cfg.id, offer, model_messages)
+                self.background.sleep_offer = None
             chat.pending_approvals.confirm_delivery(model_messages)
             with suppress(UserError):
                 chat.user_notices.confirm_delivery(model_messages)
@@ -227,10 +232,6 @@ class ToolTurn:
                     if step == 0 and not self.turn.autonomy:
                         while (prepared := self._claim_steer()) is not None:
                             self._take_steer(prepared)
-                    if step > 0:
-                        before = len(self.messages)
-                        self.messages[:] = [m for m in self.messages if not empty_memory_notice(m)]
-                        self.empty_memory_notices_omitted += before - len(self.messages)
                     if self._stopped_by_user():
                         break
                     limit_hit = self.tools_enabled and self.turn.autonomy and self.autonomy_tool_steps >= self.autonomy_tool_limit
@@ -261,8 +262,11 @@ class ToolTurn:
             chat_delivery.finish_steer(self.chat, self.turn.request_id, failed=sys.exc_info()[0] is not None or self.turn.autonomy_interrupted)
 
     def _request_step(self, step):
+        if step:
+            self.context.sync_response_directive(self.chat)
         if step and not self.turn.autonomy and (update := self.chat.user_notices.chat_context(jobs_only=True)):
             self.messages.append({'role': 'system', 'content': update})
+        self.context.fit_decoration(self.offered)
         chat_tools._refresh_request_capabilities(self.chat, self.messages, self.offered, include_names=False)
         estimated = self.context.fit_old_tool_results(self.offered) if self.tools_enabled else self.context.request_size(self.offered)
         if self.offered and self.context.role == 'autonomy' and not self.chat.model_router.wake_tool_route_fits(

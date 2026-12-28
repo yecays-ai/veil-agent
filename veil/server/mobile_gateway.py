@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 
 import anyio
 
-from veil.core.model_settings import ROLES, basic_request_update
+from veil.core.model_settings import OPTIONAL_ROLES, ROLES, basic_request_update
 from veil.chat.attachment_utils import MAX_PHOTO_BYTES, MAX_VIDEO_UPLOAD_BYTES
 from veil.server.http_transport import (
     MEMORY_EDIT_BODY_LIMIT, PETER_PAGE_BODY_LIMIT, HTTPTransport, Listener, http_response, query_dict,
@@ -23,7 +23,7 @@ from starlette.responses import Response
 from veil.server.chat_translation import MAX_BUBBLE_CHARS
 from veil.server.iphone_lock import IPhoneLock
 from veil.server.mobile_assets import MobileAssets
-from veil.phone_activity import PairingError, activity, verify_report_key
+from veil.phone_activity import METRIC_ACTIONS, PairingError, activity, verify_report_key
 
 # Share feature data with the paired phone, not the desktop process/control plane.
 STRICT_QUERIES = {'/api/request-snapshot', '/api/request-snapshots', '/api/memory/read'}
@@ -58,7 +58,7 @@ POST = PAGE_WRITES | {
     '/api/stickers/upload', '/api/voice', '/api/voice/retry', '/api/voice-style',
 }
 PROFILE_ACTIONS = {
-    'load', 'save_persona', 'save_background', 'save_user_persona', 'save_learned', 'save_ongoing',
+    'load', 'save_persona', 'load_response_directive', 'save_response_directive', 'save_background', 'save_user_persona', 'save_learned', 'save_ongoing',
     'save_relationship', 'lock_relationship', 'restore_relationship',
     'reverify_relationship', 'restore', 'save_identity_reference',
 }
@@ -74,7 +74,7 @@ BODY_LIMITS = dict.fromkeys(PAGE_WRITES, 256 * 1024) | {'/api/peter-page': PETER
 UPSTREAM_TIMEOUT = dict.fromkeys(PAGE_WRITES, 27) | {'/api/send': 27, '/api/request-reply': 27, '/api/life': 27,
                     '/api/brain/consolidation/run': 115, '/api/brain/health/scan': 115,
                     '/api/media': 27, '/api/voice': 13, '/api/voice/retry': 55,
-                    '/api/stickers/upload': 55}
+                    '/api/stickers/upload': 55, '/api/chat/translate': 40}
 
 
 def _mcp_config_for_phone(current, requested):
@@ -173,21 +173,24 @@ class MobileGateway(MobileAssets, HTTPTransport):
                     action = 'report' if reporting else body.get('action', 'list')
                     if action == 'wifi_status':
                         return http_response(200, server.iphone.status)
-                    if action in ('wifi_on', 'wifi_off', 'disable', 'pair'):
-                        result = await server.iphone.configure(action, handler.client_address[0])
-                    elif reporting or action in ('list', 'clear', 'stats', 'pwa_view'):
+                    if action in ('wifi_on', 'wifi_off', 'disable', 'pair', 'clear') or (
+                        action == 'metrics_settings' and 'paused' in body
+                    ):
+                        result = await server.iphone.configure(action, handler.client_address[0], body)
+                    elif reporting or action in ('list', 'stats', 'pwa_view') or action in METRIC_ACTIONS:
                         result = await anyio.to_thread.run_sync(
                             lambda: activity(server.data_dir / server.character, action, device=server.phone_token,
                                              key=key, report=body.get('event'), locked=body.get('locked'),
-                                             view=body.get('view'), session=body.get('session'), observed_at=body.get('at')))
+                                             view=body.get('view'), session=body.get('session'), observed_at=body.get('at'),body=body))
                     else:
                         raise ValueError
                     if not reporting:
                         result['wifi_status'] = server.iphone.status
                 except PairingError as exc:
                     return http_response(403, {'error': str(exc)})
-                except (ValueError, OverflowError):
-                    return http_response(400, {'error': '请检查活动格式和时间。仅接受今天和昨天的记录，每批最多 128 条。'})
+                except (ValueError, OverflowError) as exc:
+                    reason=str(exc)
+                    return http_response(400, {'error':reason if reason and '\u4e00'<=reason[0]<='\u9fff' else '请检查活动格式和时间。普通记录仅接收今昨，每批最多 128 条。'})
                 except OSError:
                     return http_response(500, {'error': '无法读写手机活动'})
                 return http_response(200, result)
@@ -282,15 +285,16 @@ class MobileGateway(MobileAssets, HTTPTransport):
             basic_request_update(payload)
         elif path == '/api/models/use':
             role, mid = payload.get('role'), payload.get('model')
-            allow_empty = role in ('delegate', 'image_gen') and mid == ''
+            allow_empty = role in OPTIONAL_ROLES and mid == ''
             if (set(payload) != {'role', 'model'} or role not in ROLES
                     or not isinstance(mid, str) or (not allow_empty and not mid.strip())):
                 raise ValueError('invalid model selection')
         elif path == '/api/request-reply' and payload:
             raise ValueError('invalid reply request')
         elif path == '/api/chat/translate':
-            if (set(payload) != {'text'} or not isinstance(payload.get('text'), str)
-                    or len(payload['text']) > MAX_BUBBLE_CHARS):
+            if (set(payload) - {'text', 'revision'} or not isinstance(payload.get('text'), str)
+                    or len(payload['text']) > MAX_BUBBLE_CHARS
+                    or ('revision' in payload and (not isinstance(payload['revision'], str) or len(payload['revision']) != 64))):
                 raise ValueError('invalid translation request')
         elif path == '/api/message/action' and not valid_message_action(payload):
             raise ValueError('invalid message action')

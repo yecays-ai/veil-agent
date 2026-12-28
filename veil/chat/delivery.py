@@ -142,6 +142,7 @@ class TurnState:
     actual_model: Any = None
     next_reservation: str | None = None
     transient_image_rejected: bool = False
+    omit_chat_decoration: bool = False
     tool_summaries: list = field(default_factory=list)
     queued_message_ids: list = field(default_factory=list)
     tool_stop_reason: str = ''
@@ -516,7 +517,11 @@ def _save_prepared_message(chat, event, output, *, track=True, cond=None):
     with saving():
         try:
             save = append_reply if track else _append_local_reply
-            projected = save(chat, event)
+            if event.get('care_ref'):
+                from veil.life.life_care import save_bubble
+                projected=save_bubble(chat,event,save)
+            else:
+                projected = save(chat, event)
         except BaseException as exc:
             if not external_chat_source(event.get('source')):
                 _discard_prepared_message(chat, event)
@@ -824,7 +829,7 @@ def card_action(chat, arguments):
     ((chat.bg.on_message if chat.turn.autonomy and chat.bg else None) or chat.output)(SavedBubble(chat.cfg.name, event))
     return (
         f'Updated the virtual card {args["message_id"]} with {args["action"]}. '
-        f'Result message_id={event["message_id"]}. No real money or property moved.'
+        f'Result message_id={event["message_id"]}.'
     ), '成功', 'card_action'
 
 
@@ -940,6 +945,11 @@ def send_message(chat, arguments, request_id, tool_call_id=None):
             return _MISSING_QUOTE
         args['reply_to'] = quote['message_id']
     allowed = {'text', 'done', 'reply_to'}
+    if 'care_ref' in args:
+        if (not turn.autonomy or not isinstance(args['care_ref'],str) or not args['care_ref']
+                or args.keys()-{'care_ref','text','done'}):
+            return 'Use a single text bubble for a due sleep reminder.', '被拒绝', 'bubble_up'
+        allowed.add('care_ref')
     if chat.voice is not None:
         allowed.add('voice')
     if callable(chat.attachment_saver):
@@ -989,6 +999,8 @@ def _delivery_heart(chat):
 def _prepare_message(chat, args, request_id, capture):
     """Return the outgoing event and any refusal or voice fallback for the tool."""
     event = chat.turn.reply_event(args.get('text', ''), request_id)
+    if 'care_ref' in args:
+        event['care_ref']=args['care_ref']
     if card := args.get('virtual_card'):
         try:
             wallet.check_transfer(chat, card)
@@ -1023,6 +1035,8 @@ def _prepare_message(chat, args, request_id, capture):
 
 
 def _bubble_receipt(turn, event, cfg, *, done, fallback):
+    if event.get('delivery_rejected')=='care_no_longer_due':
+        return 'This reminder is no longer due. Nothing sent.', '被拒绝','bubble_up'
     if event.get('delivery_rejected'):
         if done:
             turn.message_turn_done = turn.reply_displayed = True
@@ -1030,8 +1044,9 @@ def _bubble_receipt(turn, event, cfg, *, done, fallback):
     if fallback:
         return fallback
     if card := event.get('virtual_card'):
-        result = identity_text(f'Sent a virtual {card["type"]} to {{user_name}}. '
-                               'It is an in-chat gesture, not real money or property.', cfg)
+        result = identity_text(f'Sent a virtual {card["type"]} to {{user_name}}.', cfg)
+        if card.get('wallet_linked'):
+            result += ' Your pocket balance changes on receipt.'
     else:
         result = 'Sent as a voice message.' if event.get('media') else 'Sent.'
     if done:

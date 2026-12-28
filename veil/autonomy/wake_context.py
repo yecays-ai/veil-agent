@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 from veil import prompts
-from veil.core.agent_types import UserError, identity_text, is_shared_chat_message
+from veil.core.agent_types import UserError, is_shared_chat_message
 from veil.core.facts import UNCONFIRMED_STATES, activity_deliveries, activity_note, activity_view, short_activity_text as _short_context_value
 from veil.core.model_settings import SettingsError
 from veil.tools.recorded_tools import recorded_tool_name
@@ -77,7 +77,7 @@ def thread_lines(rows, *, limit=THREAD_LIMIT):
         result = RESULT_WORDS.get(view.get('result'), str(view.get('result') or 'unknown'))
         if view.get('result') == '完成':
             done_lines.append(f'- {key} - {count} wake{plural} since {since}; '
-                              f'last {stamp} ended complete. That record is history, not a task you owe.')
+                              f'last {stamp} ended complete.')
             continue
         line = (f'- {key} - {count} wake{plural} since {since}; '
                 f'last {stamp} {result}')
@@ -244,7 +244,7 @@ def routes_cooling(chat):
 
 def _previous_activity(row, tool_limit):
     if row is None:
-        return 'System record | Last autonomous activity | No previous activity record.', 0
+        return '', 0
     previous = activity_view(row)
     tools = previous.get('tools', [])
     successful = [item for item in tools if item.get('state') == '成功']
@@ -285,7 +285,7 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
     stamp = stamp or datetime.now().astimezone()
     rows = controller.chat.store.read(controller.chat.path)
     from veil.life.life_state import gap_text
-    elapsed = gap_text(rows, stamp.isoformat(), cfg=controller.chat.cfg) or 'No previous visible user message is recorded.'
+    elapsed = gap_text(rows, stamp.isoformat(), cfg=controller.chat.cfg)
     threads_enabled = controller.chat.cfg.autonomy.get('threads', True) and len(controller.rows) >= 2
     count = max(1 + earlier_activity_count, THREAD_WAKES if threads_enabled else 0)
     recent = list(activity_deliveries(controller.chat.store, controller.chat.cfg, controller.rows[-count:]))
@@ -308,6 +308,9 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
                                 moods=life.moods(), reference=stamp.isoformat(),
                                 cfg=controller.chat.cfg, checks=life.daily_checks(life_rows))
         life_text = life_text + '\n' if life_text else ''
+        from veil.life.life_care import wake_hint
+        if hint := wake_hint(life.path.parent, stamp, controller.chat):
+            life_text = hint + '\n' + life_text
     except (OSError, ValueError, AttributeError):
         pass
     missed_text = controller._missed_alarm_text()
@@ -317,24 +320,17 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
         approvals_text = ''
     scheduled_reason = ('Scheduled wake note: '
                         + json.dumps(wake_reason, ensure_ascii=False) + '\n') if wake_reason else ''
-    mcp_config = getattr(controller.chat, 'mcp_services', None)
-    travel_option = ''
-    if (mcp_config and mcp_config.config.get('enabled')
-            and any(service.get('managed') == 'nowhere' and service.get('enabled')
-                    for service in mcp_config.config.get('services', []))):
-        travel_option = identity_text(prompts.text('autonomy.travel.option'), controller.chat.cfg) + '\n'
     presence = presence_text(controller, rows, stamp)
     sections = {
-        'start': (f'This autonomous activity started at {stamp.isoformat()}. {elapsed}\n'
-                  + (f'{presence}\n' if presence else '') + scheduled_reason
-                  + prompts.text('autonomy.wake.header') + '\n' + task_text),
+        'start': (f'This autonomous activity started at {stamp.isoformat()}.\n'
+                  + (f'{elapsed}\n' if elapsed else '')
+                  + (f'{presence}\n' if presence else '') + scheduled_reason + task_text),
         'life': life_text,
-        'lab': lab_context + '\n',
-        'previous': previous_text + '\n',
+        'lab': lab_context + '\n' if lab_context else '',
+        'previous': previous_text + '\n' if previous_text else '',
         'earlier': earlier_text,
         'threads': threads_text(*thread_lines(recent)) if threads_enabled else '',
         'reads': reads_text,
-        'travel': travel_option,
         'end': (prompts.fill(prompts.text('autonomy.budget.line'), {
             'used': f'{auto_day:.6f}', 'pending': f'{auto_pending:.6f}',
             'left': f'{remaining:.6f}', 'cap': controller.daily_budget}) + '\n'
@@ -343,8 +339,8 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
     }
     replacements = {
         'reads': '', 'earlier': '', 'life': '',
-        'lab': 'Recent lab output: use the available read-only tools to inspect it as needed while preserving task and prior activity context.\n',
-        'travel': '', 'threads': '',
+        'lab': '',
+        'threads': '',
         'previous': (f'Last autonomous activity: {unconfirmed} unconfirmed actions. '
                      'Use my_log to read it.\n'),
     }

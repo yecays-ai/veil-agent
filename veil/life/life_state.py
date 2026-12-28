@@ -69,7 +69,6 @@ def gap_text(rows, stamp, cfg=None):
         latest = max(proactive.values()).astimezone(current.tzinfo)
         text += ' ' + prompts.fill(prompts.text('life.time_gap.proactive'), {
             'count': len(proactive), 'latest': latest.strftime('%Y-%m-%d %H:%M')})
-    text += ' ' + prompts.text('life.time_guidance')
     return text
 
 
@@ -312,8 +311,7 @@ def state_brief(task=None, task_history=(), life_rows=(), today='', moods=None, 
         lines.append('today: ' + ', '.join(mood_parts))
     if not active and len(lines) == 1:
         return ''
-    text = prompts.fill(prompts.text('life.state.brief'), {'lines': '\n'.join(lines)})
-    return text + '\n' + prompts.text('life.state.brief.rules')
+    return prompts.fill(prompts.text('life.state.brief'), {'lines': '\n'.join(lines)})
 
 
 def due_life_clues(life_rows, today, *, checks=None, reference=None):

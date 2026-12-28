@@ -64,6 +64,7 @@ type Draft = Record<string, string | boolean>;
 const categoryNames: Record<string, string> = {
   chat: '日常聊天',
   image_gen: '生图',
+  translation: '翻译',
   autonomy: '自主活动',
   glance: '瞄一眼',
   delegate: '委派任务',

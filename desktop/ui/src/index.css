@@ -379,6 +379,10 @@ html.mobile .font-editorial {
 .veil-bubble-ai {
   opacity: var(--veil-bubble-opacity, 1);
 }
+/* Keep positioned decorations inside the message pane, clear of the header and composer. */
+[data-character-css] [data-chat-scroll] {
+  contain: paint;
+}
 .chat-bubble-content,
 .veil-bubble-user p,
 .veil-bubble-ai p {

@@ -276,9 +276,7 @@ class MemoryTests(unittest.TestCase):
 
     def test_every_visible_hit_is_provenanced_and_nohit(self):
         empty = self.memory.context('something new')
-        self.assertIn('No memories were recalled for this turn', empty[-1]['content'])
-        self.assertIn('not newly said', empty[-1]['content'])
-        self.assertNotRegex('\n'.join(item['content'] for item in empty), r'[\u3400-\u9fff]')
+        self.assertEqual([], empty)
         for i in range(5):
             seed_brain_memory(self.memory, str(i), f'body {i}', title=f'title {i}')
         text = self.memory.context('body')[-1]['content']
@@ -347,11 +345,12 @@ class MemoryTests(unittest.TestCase):
 
     def test_chat_injects_memory_and_updates_truth(self):
         model = Mock(return_value=('reply', 200, 50, 0))
+        seed_brain_memory(self.memory, 'hello', 'hello world', title='hello')
         chat = Chat(self.cfg, self.store, self.budget, model, self.memory)
         chat.send('hello')
         sent = model.call_args.args[0]
         self.assertIn('Long-term memory:', sent[1]['content'])
-        self.assertIn('not newly said', sent[3]['content'])
+        self.assertTrue(any('not newly said' in row['content'] and 'hello world' in row['content'] for row in sent))
         self.assertEqual([r['role'] for r in self.store.read('fake/chat.jsonl')], ['user', 'assistant'])
 
     def test_concurrent_reservations_share_one_atomic_limit(self):

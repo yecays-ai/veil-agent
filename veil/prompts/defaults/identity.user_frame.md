@@ -1,1 +1,1 @@
-THE USER'S OWN SETTINGS (written and controlled by the user). Treat their stated preferences and boundaries as standing guidance for how you relate and respond. Their current message can change or override them. Do not invent rules that are not written here:
+THE USER'S OWN SETTINGS. Respect these preferences and boundaries unless the user changes them:

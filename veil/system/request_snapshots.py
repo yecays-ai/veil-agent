@@ -20,6 +20,7 @@ DIR = 'request-snapshots'
 TITLES = {
     'identity.persona': '{character_name} 的人设',
     'identity.user': '你（{user_name}）的设定',
+    'identity.response_directive': 'Response Directive',
     'identity.user_frame': '「关于你」的开头',
     'voice.frame': '说话样例的说明',
     'voice.samples': '说话样例',
@@ -164,6 +165,7 @@ def turn_sources(character, persona_path, user_persona, voice_style):
     sources = {
         'identity.persona': {'source': 'persona/' + Path(persona_path).name
                             if persona_path else '角色配置 · persona'},
+        'identity.response_directive': {'source': character + '/response-directive.md'},
         'history': {'source': character + '/chat.jsonl · 当前有效历史'},
         'user': {'source': '本次用户输入'},
         'tool_result': {'source': '本轮实际工具返回'},
@@ -192,12 +194,16 @@ def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), 
             name = (call.get('function') or {}).get('name')
             if name == 'thought':
                 private_results[call.get('id')] = '[Private thought result omitted]'
-            elif name in ('footprints', 'check_phone'):
+            elif name in ('footprints', 'check_phone') or (
+                name == 'life_record' and 'care' in str((call.get('function') or {}).get('arguments'))
+            ):
                 private_results[call.get('id')] = '[手机活动已隐藏]'
             elif private_browser and private_browser(name):
                 private_results[call.get('id')] = PRIVATE_BROWSER_RESULT
     for index, message in enumerate(messages):
         text = _text(message.get('content'))
+        if message.get('role') == 'user':
+            text = re.sub(r'(?m)^(?:Sleep log updated:|Sleep commitment due \().*', '[睡眠信息已隐藏]', text)
         label = labels[index] if index < len(labels) else ''
         private_heart = is_private_heart(message)
         if private_heart:
@@ -510,11 +516,12 @@ class TurnSnapshots:
         self.request_id = request_id
         self.kind = kind
         self.saved_relationship = False
-        self.system_labels = [context.labels[id(message)] for message in context.messages
-                              if message.get('role') == 'system' and context.labels.get(id(message))]
 
     def labels_for(self, messages):
-        return turn_labels(messages, self.context.labels, self.system_labels)
+        context = self.context
+        system_labels = [context.labels[id(message)] for message in context.messages
+                         if message.get('role') == 'system' and context.labels.get(id(message))]
+        return turn_labels(messages, context.labels, system_labels)
 
     def step(self, step, messages, tools, sent=True, cfg=None, message_ids=None):
         context = self.context

@@ -35,6 +35,8 @@ def valid_message_action(body):
     if not isinstance(body, dict):
         return False
     action = body.get('action')
+    if action == 'clear_chat_css':
+        return set(body) == {'action', 'expires_at'} and type(body['expires_at']) in (int, float)
     if isinstance(action, str) and action in chat_interactions.RELATIONSHIP_ACTIONS:
         return chat_interactions.valid_relationship_action(body)
     if action in ('create_transfer', 'create_gift'):
@@ -66,6 +68,15 @@ def post_message_action(hub, body):
     if not valid_message_action(body):
         return 400, {'ok': False, 'message': '无效的消息操作。'}
     action, mid = body.get('action'), body.get('message_id')
+    if action == 'clear_chat_css':
+        if hub.chat is None:
+            return 409, {'ok': False}
+        try:
+            return 200, {'ok': True, 'cleared': chat_interactions.clear_chat_css(hub.chat, body['expires_at'])}
+        except UserError as exc:
+            return 409, {'ok': False, 'message': str(exc)}
+        except OSError:
+            return 503, {'ok': False, 'message': '互动通知保存失败，请重试。'}
     if action in chat_interactions.RELATIONSHIP_ACTIONS:
         if hub.chat is None:
             return 409, {'ok': False}
