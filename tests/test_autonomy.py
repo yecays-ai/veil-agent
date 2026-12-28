@@ -362,6 +362,24 @@ daily_budget_cny = "2"
         projected, = activity_deliveries(store, cfg, [mixed])
         self.assertEqual((projected['result'], projected['result_reason']), ('部分完成', 'alarm rejected'))
 
+    def test_failed_private_note_discards_an_unsubmitted_attachment(self):
+        from veil.chat.attachment_utils import inspect_attachment
+
+        self.hub.chat = chat = self.chat
+        self.hub.media.root = self.root / 'media'
+        self.hub.media.root.mkdir()
+        chat.attachment_reader = lambda name: {**inspect_attachment(name, b'note'), 'data': b'note'}
+        chat.attachment_saver = self.hub.media.save_attachment
+        chat.attachment_discarder = self.hub._remove_unreferenced_media
+        chat.turn.autonomy = chat.turn.heart_enabled = True
+        args = {'file': 'note.md', 'text': 'Read this.<heart>private</heart>'}
+        with chat.background_turn('wake'), patch('veil.chat.reply_text.record_experience', side_effect=OSError('full')):
+            with self.assertRaisesRegex(OSError, 'full'):
+                bubbles.send_message(chat, args, 'r', 'one')
+        self.assertFalse(self.store.read(chat.path))
+        self.assertFalse(self.hub.media.index)
+        self.assertFalse(list(self.hub.media.root.glob('*.md')))
+
     def test_missing_attachment_does_not_leave_a_queued_sticker(self):
         from veil.chat.stickers import StickerLibrary
 
@@ -390,7 +408,9 @@ daily_budget_cny = "2"
 
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
         self.activity.set(True)
-        self.hub.chat = chat = Chat(cfg, self.store, self.budget, self.model, output=self.hub.output)
+        tools = _fake_tools('scribble', preview=lambda _, args: args['path'])
+        tools.invoke.return_value = ('saved', '成功', 'lab/after.md')
+        self.hub.chat = chat = Chat(cfg, self.store, self.budget, self.model, tools=_directory(tools), output=self.hub.output)
         self.hub.autonomy = controller = AutonomyController(chat, self.hub)
         chat.message_receipt_output = self.hub.output
         chat.claim_steer, chat.steer_pending = self.hub.claim_steer, self.hub.input_coordinator.steer_pending
@@ -404,6 +424,11 @@ daily_budget_cny = "2"
                 self.assertIn('Live question', str(messages))
                 self.hub.input_coordinator.set_composing(True)
                 return _tool_message(('response', 'bubble_up', {'text': 'Answer now', 'done': True})), 100, 20, 0
+            if self.model.call_count == 3:
+                args = {'operation': 'append', 'path': 'lab/after.md', 'content': 'separate work'}
+                return _tool_message(('work', 'scribble', args)), 100, 20, 0
+            if self.model.call_count == 4:
+                return _tool_message(('next', 'bubble_up', {'text': 'Unrelated'})), 100, 20, 0
             return _text_message('Done.'), 100, 20, 0
 
         self.model.side_effect = step
@@ -411,8 +436,13 @@ daily_budget_cny = "2"
         self.assertNotEqual(processing.processing_batches(chat)['in1']['state'], 'replied')
         self.hub.input_coordinator.set_composing(False)
         self.hub._flush_autonomy_messages()
-        self.assertEqual([r['input_message_ids'] for r in self.store.read(chat.path)
-                          if r['content'] == 'Answer now'], [['in1']])
+        rows = {r['content']: r for r in self.store.read(chat.path)}
+        self.assertEqual(rows['Answer now']['input_message_ids'], ['in1'])
+        self.assertNotIn('input_message_ids', rows['Unrelated'])
+        tools.invoke.assert_called_once()
+        work = [r for r in self.store.read('test/tools.jsonl') if r['tool'] == 'scribble']
+        self.assertTrue(work)
+        self.assertFalse(any(r.get('chat_message_ids') for r in work))
         reopened = Chat(cfg, self.store, self.budget, self.model)
         self.assertEqual(processing.processing_batches(reopened)['in1']['state'], 'replied')
         self.assertIsNone(reply_cadence._reply_request(reopened, 'now')['retry_batch'])

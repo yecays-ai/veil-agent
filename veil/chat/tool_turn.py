@@ -496,9 +496,11 @@ class ToolTurn:
             if execution.state == '成功' and (replay := getattr(execution.result, 'voice_replay', None)):
                 self._append_voice_replay(replay)
         advances = attempt.finish(execution, result_state, message, bounded=self.max_steps != float('inf'))
-        if execution.state == '成功' and (attempt.name in ('stay_silent', 'reply_later')
-                                         or (attempt.name == 'bubble_up' and attempt.args.get('done') is True)):
-            processing.finish_steer(self.chat)
+        # A queued final bubble ends the conversation segment before delivery.
+        if self.turn.steered_message_ids and (execution.state == '成功' or
+                                              (execution.state == '已暂缓' and execution.queued_ids)):
+            if attempt.name in ('stay_silent', 'reply_later') or (attempt.name == 'bubble_up' and attempt.args.get('done') is True):
+                processing.finish_steer(self.chat)
         return advances, unsent_reply
 
     def _stage_tool_batch(self, step, message, next_offered):

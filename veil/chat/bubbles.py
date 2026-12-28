@@ -1,6 +1,5 @@
 """Validate and prepare bubble_up calls, including media and mixed card/text messages."""
 import json
-from collections import deque
 from contextlib import nullcontext
 
 from veil.chat import interactions as chat_interactions
@@ -170,39 +169,43 @@ def send_message(chat, arguments, request_id, tool_call_id=None, *, queued=None)
     with scope as (pieces, prior):
         if not pieces:
             return prior
-        ready = deque()
-        try:
-            # Prepare the whole call before one failed file can orphan a queued sticker.
-            for piece, key in pieces:
-                last = piece is messages[-1][0]
-                event, fallback = _prepare_message(chat, piece, request_id, capture if last else None)
-                if event is None:
-                    return fallback
-                ready.append((event, key, last, fallback))
-            return _publish_batch(chat, ready, request_id, args.get('done'), queued)
-        finally:
-            for event, *_ in ready:
-                discard_message(chat, event)
+        return _publish_batch(chat, pieces, request_id, capture, args.get('done'), queued)
 
 
-def _publish_batch(chat, ready, request_id, done, queued):
-    multiple = len(ready) > 1
+def _publish_batch(chat, pieces, request_id, capture, done, queued):
+    # Only the caption can own an attachment. Prepare it before queueing its sticker.
+    staged = None
+    tail = pieces[-1][0]
+    if chat.turn.autonomy and len(pieces) > 1 and ('file' in tail or 'capture_ref' in tail):
+        staged, error = _prepare_message(chat, tail, request_id, capture)
+        if staged is None:
+            return error
+
     saved = False
     try:
-        while ready:
-            event, key, last, fallback = ready[0]
-            if saved and chat.wait_for_composer and not chat.wait_for_composer():
+        for index, (piece, key) in enumerate(pieces):
+            if index and chat.wait_for_composer and not chat.wait_for_composer():
                 return _STOPPED
-            if saved and 'reply_to' in event and not _quote_target(chat, event['reply_to']):
+            if index and 'reply_to' in piece and not _quote_target(chat, piece['reply_to']):
                 return _MISSING_QUOTE
-            if not chat.turn.autonomy and chat.user_stop.is_set():
-                return _STOPPED
+            last = index == len(pieces) - 1
+            if last and staged is not None:
+                event, fallback = staged, None
+            else:
+                event, fallback = _prepare_message(chat, piece, request_id, capture if 'capture_ref' in piece else None)
+                if event is None:
+                    return fallback
             if last:
+                # The batch owns the media until the private note is safe and submission takes over.
+                staged = event
                 event.update(delivery_heart(chat))
-            ready.popleft()
+                staged = None
             if chat.turn.autonomy:
                 outcome = chat.outbox.submit(key, event, queued)
             else:
+                if chat.user_stop.is_set():
+                    discard_message(chat, event)
+                    return _STOPPED
                 save_message(chat, event, chat.output)
                 outcome = None
             if outcome is None:
@@ -212,7 +215,9 @@ def _publish_batch(chat, ready, request_id, done, queued):
             saved = True
         return outcome
     finally:
-        if multiple and saved:
+        if staged is not None:
+            discard_message(chat, staged)
+        if len(pieces) > 1 and saved:
             commit_private_note(chat, request_id, ())
 
 
