@@ -95,11 +95,11 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     else if(u.pathname==='/api/activity') {let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw);activityWrites.push(body);activityEnabled=body.enabled;data={ok:true};}
     else if(u.pathname==='/api/stickers') data={packs:[]};
     else if(u.pathname==='/api/peter-page') {
-      if(req.method==='POST'){let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw); const group=body.action.includes('ongoing')?'ongoing':'relationship';const block=cognition.learned[group];assert.equal(body.expected_updated_at,block.updated_at);
+      if(req.method==='POST'){let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw); if(body.action==='load_response_directive'){data={text:'',max_chars:500};}else{ const group=body.action.includes('ongoing')?'ongoing':'relationship';const block=cognition.learned[group];assert.equal(body.expected_updated_at,block.updated_at);
         if(body.action==='save_'+group)block.items=body.items;
         if(body.action==='lock_relationship')block.items.find(x=>x.id===body.id).locked=body.locked;
         if(body.action==='restore_relationship')block.items.push({id:'restored-fixture',text:'Fictional restored relationship',status:'confirmed'});
-        block.updated_at+='x';data=cognition;
+        block.updated_at+='x';data=cognition;}
       }else data=u.searchParams.get('view')==='cognition'?cognition:{persona:{text:'Fictional persona'},background:{text:'Fictional background'},user_persona:{text:'Fictional user'}};
     }
     else if(u.pathname==='/api/message/action') {let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw);if(body.action!=='relationship_state')relationshipWrites.push(body);
@@ -186,6 +186,34 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   await run('window.veilDesktop.windowControl("toggle-maximize")');await wait(()=>win.isMaximized(),'maximize failed');
   await run('window.veilDesktop.windowControl("toggle-maximize")');await wait(()=>!win.isMaximized(),'restore failed');
   await run('window.veilDesktop.windowControl("minimize")');await wait(()=>win.isMinimized(),'minimize failed');win.restore();
+  // Hovering reveals a stationary, clickable pin; it must not become title-bar drag space.
+  const pinSelector='[data-desktop-rail] button[aria-pressed]';
+  await run('document.activeElement?.blur()');
+  win.webContents.sendInputEvent({type:'mouseMove',x:350,y:100});
+  await new Promise(r=>setTimeout(r,500));
+  win.webContents.sendInputEvent({type:'mouseMove',x:35,y:36});
+  await wait(()=>run(`document.querySelector(${JSON.stringify(pinSelector)}).style.pointerEvents==='auto'`),'rail did not expand on hover');
+  const pinPoint=await run(`(()=>{const b=document.querySelector(${JSON.stringify(pinSelector)}),r=b.getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2),hit:document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('button')===b}})()`);
+  assert.ok(pinPoint.hit&&pinPoint.x>180,'pin is moving or clipped after hover: '+JSON.stringify(pinPoint));
+  win.webContents.sendInputEvent({type:'mouseMove',x:pinPoint.x,y:pinPoint.y});
+  await new Promise(r=>setTimeout(r,350));
+  assert.ok(await run(`(()=>{const b=document.querySelector(${JSON.stringify(pinSelector)}),r=b.getBoundingClientRect();return Math.abs(r.x+r.width/2-${pinPoint.x})<2&&document.elementFromPoint(${pinPoint.x},${pinPoint.y})?.closest('button')===b})()`),'pin slipped out from under the cursor');
+  if(process.platform==='win32'&&process.env.VEIL_PYTHON){
+    const {screen}=require('electron'),{execFile}=require('node:child_process'),content=win.getContentBounds(),handle=win.getNativeWindowHandle().readBigUInt64LE().toString();
+    const pt=screen.dipToScreenPoint({x:content.x+pinPoint.x,y:content.y+pinPoint.y-8});
+    const code='import ctypes,sys; u=ctypes.windll.user32; print(u.SendMessageW(ctypes.c_void_p(int(sys.argv[1])),0x84,0,((int(sys.argv[3])&65535)<<16)|(int(sys.argv[2])&65535)))';
+    const {stdout}=await require('node:util').promisify(execFile)(process.env.VEIL_PYTHON,['-c',code,handle,String(pt.x),String(pt.y)],{encoding:'utf8',windowsHide:true,timeout:5000});
+    assert.notEqual(Number(stdout),2,'expanded pin is inside native title-bar drag zone');
+  }
+  win.webContents.sendInputEvent({type:'mouseDown',x:pinPoint.x,y:pinPoint.y,button:'left',clickCount:1});
+  win.webContents.sendInputEvent({type:'mouseUp',x:pinPoint.x,y:pinPoint.y,button:'left',clickCount:1});
+  await wait(()=>run(`document.querySelector(${JSON.stringify(pinSelector)}).getAttribute('aria-pressed')==='true'`),'mouse click did not pin rail');
+  win.webContents.sendInputEvent({type:'mouseMove',x:350,y:100});
+  await new Promise(r=>setTimeout(r,400));
+  assert.equal(await run(`document.querySelector(${JSON.stringify(pinSelector)}).getAttribute('aria-pressed')`),'true');
+  await run(`document.querySelector(${JSON.stringify(pinSelector)}).click();document.activeElement?.blur()`);
+  await wait(()=>run(`document.querySelector(${JSON.stringify(pinSelector)}).getAttribute('aria-pressed')==='false'`),'rail did not unpin');
+  console.log('RAIL PIN PASS');
   // Every page shares the original model island and a real native title-bar drag region.
   async function checkChrome(label, window=win, call=run){
     const result=await call(`(()=>{const d=document.querySelector('[data-window-drag],header.veil-window-drag'), r=d?.getBoundingClientRect();if(!r)return null;

@@ -117,7 +117,7 @@ export function LeftNavigationRail({
 
   return (
     <div
-      className="relative h-full shrink-0 z-[35] transition-[width] duration-300 veil-rail-ease"
+      className="relative h-full shrink-0 z-[35]"
       data-desktop-rail
       style={{ width: pinned ? "236px" : "76px" }}
       onMouseEnter={() => scheduleHover(true)}
@@ -131,7 +131,7 @@ export function LeftNavigationRail({
       }}
     >
       <div
-        className="absolute inset-y-0 left-0 h-full overflow-hidden transition-[width,background-color,box-shadow,border-radius] duration-300 veil-rail-ease"
+        className="absolute inset-y-0 left-0 h-full overflow-hidden transition-[background-color,box-shadow,border-radius] duration-300 veil-rail-ease"
         style={{
           width: isExpanded ? "236px" : "76px",
           backgroundColor: isFloatingHover ? "var(--veil-shell-bg)" : "transparent",
