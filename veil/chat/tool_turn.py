@@ -123,7 +123,7 @@ class ToolTurn:
 
     def _take_steer(self, steered):
         if self.turn.autonomy:
-            processing.finish_steer(self.chat, self.turn.request_id)
+            processing.finish_steer(self.chat)
             self.journal.trace_started = time.monotonic()
             if not self.turn.reply_later_batch:
                 self.messages.append({'role': 'system', 'content': identity_text(prompts.text('autonomy.incoming_chat'), self.context.cfg)})
@@ -231,13 +231,13 @@ class ToolTurn:
                             self._take_steer(prepared)
                     if self._stopped_by_user():
                         break
-                    limit_hit = self.tools_enabled and self.turn.autonomy and self.autonomy_tool_steps >= self.autonomy_tool_limit
-                    self.turn.autonomy_step_limited |= limit_hit
+                    if self.tools_enabled and self.turn.autonomy and self.autonomy_tool_steps >= self.autonomy_tool_limit:
+                        self.turn.autonomy_limit = 'steps'
                     if self._yielded('Autonomous activity stopped before this tool step.'):
                         break
                     offer_tools = (
-                        self.tools_enabled and step < self.max_steps - 1 and not limit_hit
-                        and not self.turn.autonomy_cost_limited and not self.continuation_prefix
+                        self.tools_enabled and step < self.max_steps - 1 and not self.turn.autonomy_limit
+                        and not self.continuation_prefix
                         and not self.short_receipt
                     )
                     if offer_tools and self.turn.autonomy and (steered := self._claim_steer(wait=False)) is not None:
@@ -256,7 +256,7 @@ class ToolTurn:
                 self.chat.budget.release_not_sent(self.turn.next_reservation)
             if self.tools_enabled:
                 self.snapshots.save_relationship()
-            processing.finish_steer(self.chat, self.turn.request_id, failed=sys.exc_info()[0] is not None or self.turn.autonomy_interrupted)
+            processing.finish_steer(self.chat, failed=sys.exc_info()[0] is not None or self.turn.autonomy_interrupted)
 
     def _request_step(self, step):
         if step:
@@ -269,7 +269,7 @@ class ToolTurn:
         if self.offered and self.context.role == 'autonomy' and not self.chat.model_router.wake_tool_route_fits(
             self.chat, self.context.cfg, self.messages, self.offered,
         ):
-            self.turn.autonomy_cost_limited, self.offered = True, None
+            self.turn.autonomy_limit, self.offered = 'cost', None
             chat_tools._refresh_request_capabilities(self.chat, self.messages, None, include_names=False)
             estimated = self.context.request_size(None)
         try:
@@ -498,7 +498,7 @@ class ToolTurn:
         advances = attempt.finish(execution, result_state, message, bounded=self.max_steps != float('inf'))
         if execution.state == '成功' and (attempt.name in ('stay_silent', 'reply_later')
                                          or (attempt.name == 'bubble_up' and attempt.args.get('done') is True)):
-            processing.finish_steer(self.chat, self.turn.request_id)
+            processing.finish_steer(self.chat)
         return advances, unsent_reply
 
     def _stage_tool_batch(self, step, message, next_offered):
@@ -564,7 +564,7 @@ class ToolTurn:
             blocked = budget_refusal or (overflow if attempt.offered_name != 'bubble_up' else None)
             if self.turn.autonomy and not blocked:
                 if self.autonomy_tool_steps >= self.autonomy_tool_limit:
-                    self.turn.autonomy_step_limited = True
+                    self.turn.autonomy_limit = 'steps'
                     self.final = f'Autonomous activity reached the {self.autonomy_tool_limit}-tool-step limit for this run.'
                     break
                 self.autonomy_tool_steps += 1
@@ -594,7 +594,7 @@ class ToolTurn:
     def _finish_tool_batch(self, step, final_bubbles, batch_start, batch_new_info):
         if self._batch_stalled(step, batch_new_info):
             return self._stop_tools('tool_failure', '工具结果反复没有变化，已暂停；已有进度保留。')
-        if self.turn.autonomy_interrupted or self.turn.autonomy_step_limited:
+        if self.turn.autonomy_interrupted or self.turn.autonomy_limit == 'steps':
             self.context.pending_image_messages.clear()
             return False
         if (not self.turn.autonomy and not self.turn.reply_later_called and step + 1 < self.max_steps

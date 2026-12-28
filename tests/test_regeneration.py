@@ -49,6 +49,21 @@ class RegenerationTests(unittest.TestCase):
         with self.assertRaises(UserError):
             processing.prepare_regeneration(chat, 'a1')
 
+    def test_legacy_replacement_finds_the_original_batch_across_restart(self):
+        chat = self.chat([
+            {'role': 'user', 'content': 'other', 'request_id': 'previous', 'message_id': 'old'},
+            {'role': 'user', 'content': 'question', 'request_id': 'original', 'message_id': 'a'},
+            {'role': 'user', 'content': 'detail', 'request_id': 'original', 'message_id': 'b'},
+            {'role': 'assistant', 'content': 'retry', 'request_id': 'replacement', 'message_id': 'reply',
+             'regeneration_parent_message_id': 'a'}])
+        chat.model.return_value = ('revised', 10, 2, 0)
+        chat.send(**processing.prepare_regeneration(chat, 'reply'))
+        reopened = Chat(self.cfg, self.store, chat.budget, chat.model)
+        latest = processing.latest_reply_message_id(reopened)
+        request = processing.prepare_regeneration(reopened, latest)
+        self.assertEqual([r['message_id'] for r in request['user_events']], ['a', 'b'])
+        self.assertEqual(request['regeneration_parent_message_id'], 'a')
+
     def test_regeneration_collects_the_memories_the_replaced_reply_was_given(self):
         chat = self.chat([
             {'role': 'user', 'content': 'q', 'request_id': 'r1', 'message_id': 'u1'},

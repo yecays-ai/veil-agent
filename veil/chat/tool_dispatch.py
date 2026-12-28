@@ -214,8 +214,6 @@ def _invoke_subagent_tool(chat, args, autonomy):
 
 def _dispatch_builtin(chat, name, arguments, request_id, tool_call_id, autonomy, offered, messages):
     jargs = lambda: decode_tool_arguments(arguments)
-    if name == 'bubble_up':
-        return bubbles.send_message(chat, arguments, request_id, tool_call_id)
     if name == 'unsend':
         if not isinstance(mid := (a.get('message_id') if isinstance(a := jargs(), dict) else None), str):
             return 'This recall request is not available.', '被拒绝', name
@@ -311,10 +309,14 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
     if not isinstance(arguments, dict):
         arguments = call.function.arguments
     activity_detail = failure_detail = None
+    queued = ()
     if private_browser is None:
         private_browser = private_browser_tool(getattr(chat, 'mcp_services', None), name)
     try:
-        if (dispatched := _dispatch_builtin(chat, name, arguments, request_id, tool_call_id, autonomy, offered, messages)) is not None:
+        if name == 'bubble_up':
+            queued = []
+            result, state, summary = bubbles.send_message(chat, arguments, request_id, tool_call_id, queued=queued)
+        elif (dispatched := _dispatch_builtin(chat, name, arguments, request_id, tool_call_id, autonomy, offered, messages)) is not None:
             result, state, summary = dispatched
         else:
             args = decode_tool_arguments(arguments)
@@ -360,7 +362,7 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
     structured = getattr(result, 'fix', None) is not None or getattr(result, 'received', None) is not None
     return _ToolExecution(
         text, state, summary, activity_detail,
-        failure_detail or (ledger if structured else None), outcome_unknown=failure_detail is not None,
+        failure_detail or (ledger if structured else None), outcome_unknown=failure_detail is not None, queued_ids=tuple(queued),
     )
 
 

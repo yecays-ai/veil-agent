@@ -260,15 +260,14 @@ class ToolAttempt:
 
     def _bubble_outcome(self, offset, execution=None):
         turn = self.journal.turn
-        queued = tuple(turn.queued_message_ids)
-        turn.queued_message_ids.clear()
         sent = [row['message_id'] for row in turn.sent_messages[offset:]]
         if sent and (execution is None or execution.state not in ('成功', '已存在', '已暂缓')):
+            queued = execution.queued_ids if execution else ()
             return _ToolExecution('Sent before interruption: ' + ','.join(sent), '部分完成', 'bubble_up', queued_ids=queued)
         if sent:
             ids = f'message_id={sent[0]}' if len(sent) == 1 else 'message_ids=' + ','.join(sent)
             execution = replace(execution, result=f'{execution.result} {ids}')
-        return replace(execution, queued_ids=queued) if queued and execution else execution
+        return execution
 
     def _activity_detail(self, execution, result_state):
         from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES

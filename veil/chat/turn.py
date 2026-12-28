@@ -2,7 +2,7 @@
 import uuid
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 
 @dataclass
@@ -11,33 +11,29 @@ class TurnState:
     request_id: str = ''
     autonomy: bool = False
     force_reply: bool = False
-    reply_later_batch: Any = None
-    regeneration_parent_message_id: Any = None
+    reply_later_batch: str | None = None
+    regeneration_parent_message_id: str | None = None
     regeneration_replaced_ids: frozenset = frozenset()
     input_message_ids: tuple = ()
     processing_batch: str | None = None
     reply_route: Any = None
-    reply_origin: Any = None
+    reply_origin: str | None = None
     persisted: bool = False
     delivery_rejected: bool = False
     autonomy_reply_delivered: bool = False
-    message_turn_done: bool = False
+    ending: Literal["bubble", "silent"] | None = None
     reply_later_called: bool = False
-    silent_chosen: bool = False
     sent_before_input: int = 0
     sent_messages: list = field(default_factory=list)
     pending_bubbles: list = field(default_factory=list)
     interaction_reply_ids: set = field(default_factory=set)
 
     heart_enabled: bool = False
-    heart_repeated: bool = False
-    projected_heart: Any = None
+    projected_heart: str | None = None
     thought_sources: Any = None
-    heart_note: Any = None
-    heart_note_time: Any = None
-    delivered_heart: Any = None
+    private_note: dict | None = None
+    recorded_heart: str | None = None
 
-    memory_refs: list = field(default_factory=list)
     memory_kinds: dict = field(default_factory=dict)
     captures: dict = field(default_factory=dict)
     actual_model: Any = None
@@ -46,17 +42,15 @@ class TurnState:
     omit_chat_decoration: bool = False
 
     tool_summaries: list = field(default_factory=list)
-    queued_message_ids: list = field(default_factory=list)
     tool_stop_reason: str = ''
     autonomy_interrupted: bool = False
-    autonomy_step_limited: bool = False
-    autonomy_cost_limited: bool = False
+    autonomy_limit: Literal["cost", "steps"] | None = None
     autonomy_budget_reason: str | None = None
     execution_task_id: str = ''
 
     @property
     def turn_done(self):
-        return self.message_turn_done or self.silent_chosen or (self.reply_later_called and not self.autonomy)
+        return self.ending is not None or (self.reply_later_called and not self.autonomy)
 
     @property
     def steered_message_ids(self):
@@ -64,21 +58,29 @@ class TurnState:
 
     @property
     def has_private_update(self):
-        return self.heart_note is not None or self.heart_repeated
+        return self.private_note is not None or self.recorded_heart is not None
+
+    @property
+    def heart_note(self):
+        return self.private_note['heart_note'] if self.private_note else None
 
     @property
     def delivered(self):
-        return bool(self.sent_messages or (self.autonomy and self.autonomy_reply_delivered))
+        return bool(self.sent_messages) or self.autonomy_reply_delivered
 
     def heart_fields(self):
-        if self.heart_note is None or self.delivered_heart == self.heart_note:
+        if self.private_note is None or self.recorded_heart == self.heart_note:
             return {}
-        return {'heart_note': self.heart_note, 'heart_note_time': self.heart_note_time}
+        return {'heart_note': self.heart_note, 'heart_note_time': self.private_note['time']}
+
+    @property
+    def memory_refs(self):
+        return list(self.memory_kinds)
 
     def reply_event(self, content, request_id):
         event = {'role': 'assistant', 'content': content, 'request_id': request_id, 'origin': 'reply',
-                 'message_id': uuid.uuid4().hex, 'memory_refs': list(self.memory_refs)}
-        kinds = {k: self.memory_kinds[k] for k in self.memory_refs if isinstance(self.memory_kinds.get(k), str)}
+                 'message_id': uuid.uuid4().hex, 'memory_refs': self.memory_refs}
+        kinds = {ref: kind for ref, kind in self.memory_kinds.items() if isinstance(kind, str)}
         if kinds:
             event['memory_ref_kinds'] = kinds
         if self.regeneration_parent_message_id:
@@ -93,7 +95,7 @@ class TurnState:
     def record_memory_receipt(self, request_id, received):
         if not request_id or not self._matches(request_id) or not isinstance(received, dict):
             return False
-        self.memory_refs, self.memory_kinds = list(received), dict(received)
+        self.memory_kinds = dict(received)
         return True
 
     def record_stop_reason(self, request_id, reason):
@@ -112,17 +114,18 @@ class TurnState:
 
     def begin_supplement(self):
         self.sent_before_input = len(self.sent_messages)
-        self.delivery_rejected = self.message_turn_done = self.silent_chosen = False
+        self.delivery_rejected = False
+        self.ending = None
         self.interaction_reply_ids.clear()
 
     @property
     def allows_empty_reply(self):
         if self.autonomy:
             return bool(self.has_private_update or self.delivery_rejected or self.autonomy_interrupted
-                        or self.tool_summaries or self.tool_stop_reason or self.autonomy_step_limited)
+                        or self.tool_summaries or self.tool_stop_reason or self.autonomy_limit == 'steps')
         # Reacting to an older message can end this step without marking the new input read.
         return self.sent_since_input or (not self.force_reply and bool(
-            self.reply_later_called or self.silent_chosen or self.interaction_reply_ids))
+            self.reply_later_called or self.ending == 'silent' or self.interaction_reply_ids))
 
     @property
     def answered(self):
@@ -136,7 +139,7 @@ class TurnState:
             return 'reply_later', None, ''
         if self.delivery_rejected:
             return 'failed', None, '消息被对方拒收。'
-        if self.silent_chosen:
+        if self.ending == 'silent':
             return 'silent', None if stopped else latest, ''
         if self.reply_later_batch and not self.autonomy:
             return 'failed', None, '定时回复没有生成消息。'

@@ -362,6 +362,27 @@ daily_budget_cny = "2"
         projected, = activity_deliveries(store, cfg, [mixed])
         self.assertEqual((projected['result'], projected['result_reason']), ('部分完成', 'alarm rejected'))
 
+    def test_each_tool_receipt_tracks_only_its_own_queued_bubbles(self):
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
+        self.activity.set(True)
+        self.hub.chat = chat = Chat(cfg, self.store, self.budget, self.model, output=self.hub.output)
+        self.hub.input_coordinator.set_composing(True)
+        self.model.side_effect = [
+            (_tool_message(('one', 'bubble_up', {'text': 'first\nsecond'}),
+                           ('two', 'bubble_up', {'text': 'third'})), 100, 20, 0),
+            (_text_message('Done.'), 100, 20, 0),
+        ]
+        AutonomyController(chat, self.hub).run()
+        receipts = [r['queued_ids'] for r in self.store.read('test/tools.jsonl') if r.get('queued_ids')]
+        self.assertEqual([len(ids) for ids in receipts], [2, 1])
+        self.assertFalse(self.store.read(chat.path))
+        self.hub.input_coordinator.set_composing(False)
+        self.hub._flush_autonomy_messages()
+        self.hub._flush_autonomy_messages()
+        rows = self.store.read(chat.path)
+        self.assertEqual([r['content'] for r in rows], ['first', 'second', 'third'])
+        self.assertEqual([r['message_id'] for r in rows], receipts[0] + receipts[1])
+
     def test_queued_wake_heart_survives_cancel_flush_failure_and_restart(self):
         from veil.brain.recent_experiences import latest_heart_note
 
@@ -1830,7 +1851,7 @@ daily_budget_cny = "2"
 
         def send_while_composing(*args, **kwargs):
             self.chat.turn.autonomy = True
-            self.chat.turn.memory_refs = ['fictional-memory']
+            self.chat.turn.record_memory_receipt(self.chat.bg.run_id, {'fictional-memory': 'search'})
             for n, payload in enumerate(({'text': 'first line\nsecond line', 'done': True},
                                          {'sticker': 'dogs/hello', 'text': 'sticker caption'},
                                          {'file': 'notes.txt', 'text': 'attached'})):
@@ -1848,7 +1869,7 @@ daily_budget_cny = "2"
             self.assertEqual(self.store.read(self.chat.path), [])
             self.hub._flush_autonomy_messages()
             self.assertEqual(self.store.read(self.chat.path), [])
-            self.chat.turn.memory_refs = []
+            self.chat.turn.memory_kinds.clear()
             self.hub.input_coordinator.set_composing(False)
             self.hub.next_calendar_poll = float('inf')
             with patch.object(self.hub.input_coordinator, 'take', side_effect=(None, EOFError)):

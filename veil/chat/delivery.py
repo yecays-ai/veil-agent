@@ -31,7 +31,7 @@ def append_reply(chat, event):
         turn.delivery_rejected = True
     else:
         if 'heart_note' in event:
-            turn.delivered_heart = event['heart_note']
+            turn.recorded_heart = event['heart_note']
         turn.sent_messages.append(event)
     return bool(channel)
 

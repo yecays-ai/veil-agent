@@ -1799,7 +1799,7 @@ class ChatTests(unittest.TestCase):
 
     def test_delivery_runs_without_chat(self):
         turn = TurnState()
-        turn.silent_chosen = True
+        turn.ending = 'silent'
         turn.input_message_ids = ('m1',)
         self.assertEqual(turn.resolve_outcome(stopped=False), ('silent', 'm1', ''))
         self.assertEqual(turn.resolve_outcome(stopped=True), ('silent', None, ''))

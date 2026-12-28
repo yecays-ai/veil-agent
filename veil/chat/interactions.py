@@ -102,8 +102,9 @@ def chat_event(row):
     return event
 
 
-def chat_rows(chat):
-    return [chat_event(row) for row in chat.store.read_incremental(chat.path)]
+def chat_rows(chat, *, start=0):
+    rows = chat.store.read_incremental(chat.path)
+    return [chat_event(row) for row in (rows[start:] if start else rows)]
 
 
 def quote_sources(chat, rows):
@@ -696,7 +697,7 @@ def attach_private_note(chat, request_id, message_ids, note):
                 break
             if row.get('role') == 'user' and is_shared_chat_message(row):
                 current = row.get('message_id') == message_ids[-1] if message_ids else same_request
-                if current and (chat.turn.silent_chosen or chat.turn.answered):
+                if current and (chat.turn.ending == 'silent' or chat.turn.answered):
                     chat.store.update_record(chat.path, idx, {'heart_followup': {**note, 'request_id': request_id}})
                     return True
     if target is not None and callable(cb := getattr(chat, 'interaction_updated', None)):

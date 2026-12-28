@@ -152,7 +152,7 @@ def stay_silent(chat):
     if chat.turn.force_reply:
         msg = identity_text('{user_name} pressed Request Reply, so this turn needs actual message text.', chat.cfg)
         return msg, '被拒绝', 'stay_silent'
-    chat.turn.silent_chosen = True
+    chat.turn.ending = 'silent'
     return 'Staying silent. Your turn ends here.', '成功', 'stay_silent'
 
 

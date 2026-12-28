@@ -1,6 +1,7 @@
 """Validate and prepare bubble_up calls, including media and mixed card/text messages."""
 import json
 from contextlib import nullcontext
+from functools import partial
 
 from veil.chat import interactions as chat_interactions
 from veil.chat import stickers as sticker_module
@@ -142,7 +143,7 @@ def _bubble_messages(chat, args):
     return messages, capture
 
 
-def send_message(chat, arguments, request_id, tool_call_id=None):
+def send_message(chat, arguments, request_id, tool_call_id=None, *, queued=None):
     try:
         args = arguments.copy() if isinstance(arguments, dict) else json.loads(arguments)
     except (ValueError, TypeError):
@@ -163,34 +164,48 @@ def send_message(chat, arguments, request_id, tool_call_id=None):
     except ValueError as exc:
         return str(exc), '被拒绝', 'bubble_up'
 
-    multiple = len(messages) > 1
-    saved = False
     if chat.wait_for_composer and not chat.wait_for_composer():
         return _STOPPED
-    with chat.outbox.batch(request_id, tool_call_id) if turn.autonomy else nullcontext() as send:
+    scope = (chat.outbox.batch(request_id, tool_call_id, queued) if turn.autonomy
+             else nullcontext(partial(_send_now, chat, request_id)))
+    with scope as send:
+        if send is None:
+            return 'The current autonomous wake or tool-call identifier is missing; nothing was sent.', '被拒绝', 'bubble_up'
+        saved = False
         try:
             for index, (piece, suffix) in enumerate(messages):
                 if index and chat.wait_for_composer and not chat.wait_for_composer():
                     return _STOPPED
-                last = index == len(messages) - 1
-                if multiple and 'reply_to' in piece and not _quote_target(chat, piece['reply_to']):
+                if index and 'reply_to' in piece and not _quote_target(chat, piece['reply_to']):
                     return _MISSING_QUOTE
-                if last and args.get('done'):
-                    piece['done'] = True
-                outcome = _deliver_message(chat, piece, request_id, capture if last else None,
-                                           send=send, suffix=suffix, last=last)
+                last = index == len(messages) - 1
+                event, outcome = send(piece, suffix, capture if last else None, last)
+                if event is not None:
+                    outcome = _bubble_receipt(chat, event, done=last and args.get('done'), fallback=outcome)
                 saved |= outcome[1] in ('成功', '已暂缓')
                 if outcome[1] not in ('成功', '已存在', '已暂缓'):
                     break
             return outcome
         finally:
-            if multiple and saved:
+            if len(messages) > 1 and saved:
                 commit_private_note(chat, request_id, ())
 
 
-def _prepare_message(chat, args, request_id, capture):
+def _send_now(chat, request_id, piece, suffix, capture, last):
+    event, fallback = prepare_message(chat, piece, request_id, capture, last)
+    if event is None:
+        return None, fallback
+    if chat.user_stop.is_set():
+        discard_message(chat, event)
+        return None, _STOPPED
+    save_message(chat, event, chat.output)
+    return event, fallback
+
+
+def prepare_message(chat, args, request_id, capture, last):
     """Return the outgoing event and any refusal or voice fallback for the tool."""
     event = chat.turn.reply_event(args.get('text', ''), request_id)
+    fallback = None
     if 'care_ref' in args:
         event['care_ref'] = args['care_ref']
     if card := args.get('virtual_card'):
@@ -198,8 +213,6 @@ def _prepare_message(chat, args, request_id, capture):
             event.update(card_fields(chat, card, event['message_id']))
         except UserError as exc:
             return None, (str(exc), '被拒绝', 'bubble_up')
-        return event, None
-
     if 'reply_to' in args:
         event['reply_to'] = args['reply_to']
     if args.get('voice') and not chat.turn.autonomy and external_chat_source(chat.reply_source):
@@ -217,24 +230,27 @@ def _prepare_message(chat, args, request_id, capture):
             event['media'] = chat.voice.synthesize(event['content'])
         except (BudgetExceeded, VoiceError) as exc:
             event['content'] = f'语音生成失败：{exc}\n{event["content"]}'
-            return event, (f'Voice generation failed: {exc} The message was sent as text instead.', '成功', 'bubble_up（语音失败，已发文字）')
+            fallback = (f'Voice generation failed: {exc} The message was sent as text instead.', '成功', 'bubble_up（语音失败，已发文字）')
         except BaseException:
             discard_message(chat, event)
             raise
-    return event, None
+    if last:
+        event.update(delivery_heart(chat))
+    return event, fallback
 
 
-def _bubble_receipt(turn, event, cfg, *, done, fallback):
+def _bubble_receipt(chat, event, *, done, fallback):
     if event.get('delivery_rejected') == 'care_no_longer_due':
         return 'This reminder is no longer due. Nothing sent.', '被拒绝', 'bubble_up'
+    done = done and (not chat.turn.autonomy or chat.bg.is_glance or event.get('delivery_rejected'))
     if done:
-        turn.message_turn_done = True
+        chat.turn.ending = 'bubble'
     if event.get('delivery_rejected'):
         return 'Message recorded but rejected: the recipient has blocked you.', '被拒绝', 'bubble_up'
     if fallback:
         return fallback
     if card := event.get('virtual_card'):
-        result = identity_text(f'Sent a virtual {card["type"]} to {{user_name}}.', cfg)
+        result = identity_text(f'Sent a virtual {card["type"]} to {{user_name}}.', chat.cfg)
         if card.get('wallet_linked'):
             result += ' Your pocket balance changes on receipt.'
     else:
@@ -245,22 +261,3 @@ def _bubble_receipt(turn, event, cfg, *, done, fallback):
 
 
 _STOPPED = 'This turn was stopped; no message was sent.', '被拒绝', 'bubble_up'
-
-
-def _deliver_message(chat, args, request_id, capture, *, send, suffix, last):
-    def prepare():
-        event, fallback = _prepare_message(chat, args, request_id, capture)
-        if event is not None and last:
-            event.update(delivery_heart(chat))
-        return event, fallback
-
-    event, fallback = send(suffix, prepare) if send else prepare()
-    if event is None:
-        return fallback
-    if not send:
-        if chat.user_stop.is_set():
-            discard_message(chat, event)
-            return _STOPPED
-        save_message(chat, event, chat.output)
-    done = args.get('done') and (event.get('delivery_rejected') or not chat.turn.autonomy or chat.bg.is_glance)
-    return _bubble_receipt(chat.turn, event, chat.cfg, done=done, fallback=fallback)

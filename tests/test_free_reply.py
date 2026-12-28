@@ -148,10 +148,10 @@ class FreeReplyTests(ChatTestCase):
         chat_cadence.reply_later(chat, json.dumps({'minutes': 5, 'note': 'later'}))
         self.assertTrue(chat.turn.reply_later_called)
         bubbles.send_message(chat, json.dumps({'text': 'done message', 'done': True}), 'req-1')
-        self.assertTrue(chat.turn.message_turn_done)
+        self.assertEqual(chat.turn.ending, 'bubble')
         chat_cadence.reply_later(chat, json.dumps({'cancel': True}))
         self.assertFalse(chat.turn.reply_later_called)
-        # message_turn_done prevents turn_done from being cleared
+        self.assertEqual(chat.turn.ending, 'bubble')
         self.assertTrue(chat.turn.turn_done)
 
     def test_every_photo_of_one_expression_shows_before_his_reply(self):

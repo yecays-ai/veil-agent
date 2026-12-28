@@ -107,18 +107,17 @@ def separate_heart(turn, text):
         return _HEART_RE.sub('', text[:nested_at]).strip()
     if turn is not None and turn.heart_enabled and len(updates) == 1 and updates[0] is not None and updates[0] != turn.heart_note:
         if updates[0] and updates[0] == turn.projected_heart and turn.heart_note is None:
-            turn.heart_repeated = True
+            turn.recorded_heart = updates[0]
             return public
-        turn.heart_note, turn.heart_note_time = updates[0], now()
+        turn.private_note = {'heart_note': updates[0], 'time': now()}
     return public
 
 
 def delivery_heart(chat):
     fields = chat.turn.heart_fields()
     if fields and chat.turn.autonomy:
-        note = {'time': fields['heart_note_time'], 'heart_note': fields['heart_note']}
-        record_experience(chat.store, chat.cfg, {'kind': 'heart', 'id': 'heart', **note})
-        chat.turn.delivered_heart = fields['heart_note']
+        record_experience(chat.store, chat.cfg, {'kind': 'heart', 'id': 'heart', **chat.turn.private_note})
+        chat.turn.recorded_heart = fields['heart_note']
         if not fields['heart_note']:
             return {}
     return fields
@@ -128,9 +127,8 @@ def commit_private_note(chat, request_id, message_ids):
     try:
         if not (fields := delivery_heart(chat)):
             return
-        note = {'time': fields['heart_note_time'], 'heart_note': fields['heart_note']}
-        if interactions.attach_private_note(chat, request_id, message_ids, note):
-            chat.turn.delivered_heart = fields['heart_note']
+        if interactions.attach_private_note(chat, request_id, message_ids, chat.turn.private_note):
+            chat.turn.recorded_heart = fields['heart_note']
     except (OSError, UserError) as exc:
         if chat.turn.autonomy or not chat.turn.delivered:
             raise RequestFailed('Private note could not be saved.') from exc
