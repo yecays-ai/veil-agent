@@ -1027,6 +1027,7 @@ class CareFlowTests(unittest.TestCase):
             ),
             past,
         )
+        self.upload([night(self.now - timedelta(days=2), 360)])
         self.chat.model.return_value = (_text_message('Quiet.'), 10, 2, 0)
         with patch('veil.autonomy.phone_push.notify') as push:
             self.controller.run()

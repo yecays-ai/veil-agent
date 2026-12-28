@@ -177,7 +177,7 @@ def evaluate(db, now, chat=None):
             rule['episode'] = str(last)
     if rule.get('review') and m.instant(rule['review']) <= now:
         target = m.instant(rule['review']).astimezone().date()
-        ready = last >= target and bool(rows and rows[0]['complete'])
+        ready = last >= target and str(last) in versions
         if ready or not rule.get('notified'):
             pending = dict(day=str(target), reason='review', due=rule['review'], waiting=not ready)
         else:
