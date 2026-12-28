@@ -132,8 +132,17 @@ def delete_sleep(db, day):
         m.save(db, 'prefs', settings)
 
 
+def _revisions(rows):
+    # A routine re-read changes the sync time without changing the night.
+    return {
+        day: stable_hash({k: v for k, v in row.items() if k != 'observed_at'})
+        for day, row in rows.items()
+        if row['complete']
+    }
+
+
 def evaluate(db, now):
-    """Only active, current evidence can authorize a message. A notice is not a review."""
+    """Keep agreed reminders until delivered, withdrawn or contradicted by a record."""
     s = m.prefs(db)
     rule = m.get(db, 'care')
     if not enabled(s) or not rule or rule.get('paused') or rule.get('cancelled'):
@@ -147,20 +156,20 @@ def evaluate(db, now):
     rows = m.records(db, 'sleep', start, today, s)
     pending = rule.get('pending')
     if nights:
-        # A recovery or gap inside a catch-up batch starts a new episode.
+        # Missing days break a streak, but do not settle an unspoken promise.
         count = min(m.streak(rows, last, s), (last - m.day_of(rule['since'])).days + 1)
-        provisional = last > anchor and not rows.get(str(last), {}).get('complete') and last == anchor + m.DAY
-        if provisional and pending and pending['reason'] == 'short_sleep':
-            rule.pop('pending')
-            rule.pop('episode', None)
-            pending = None
-        if 'episode' in rule and not provisional and (count < nights or count < (last - anchor).days + nights):
+        revised = m.streak(rows, anchor, s) < nights
+        recovered = any(
+            day > str(anchor) and row['complete'] and row['seconds'] >= rule['goal_minutes'] * 60
+            for day, row in rows.items()
+        )
+        if 'episode' in rule and (revised or recovered):
             rule.pop('episode')
             rule.pop('acknowledged', None)
             if pending and pending['reason'] == 'short_sleep':
                 rule.pop('pending')
                 pending = None
-            if rule.get('last', {}).get('reason') == 'short_sleep' and m.streak(rows, anchor, s) < nights:
+            if revised and rule.get('last', {}).get('reason') == 'short_sleep':
                 rule['last'] = {**rule['last'], 'revised': True}
         if count >= nights:
             if 'episode' not in rule and not rule.get('review'):
@@ -178,10 +187,7 @@ def evaluate(db, now):
             rule.pop('pending', None)
     if pending:
         prior = rule.get('pending', {})
-        # A scheduled re-read with identical facts must not invalidate a queued message.
-        for row in rows.values():
-            row.pop('observed_at', None)
-        version = stable_hash([pending['reason'], pending['day'], rows])
+        version = stable_hash([pending['reason'], pending['day'], _revisions(rows)])
         ref = prior.get('ref') if prior.get('version') in (None, version) else None
         rule['pending'] = pending = {**pending, 'version': version, 'ref': ref or secrets.token_hex(10)}
     if before != rule:
@@ -198,29 +204,23 @@ def wake_hint(root, now, chat=None):
             return ''
         due = _current(db, chat, now)
         rule = m.get(db, 'care') or {}
-        if rule.get('paused'):
-            return ''
         end = m.sleep_end(db, now.date())
-        rows = m.records(db, 'sleep', end - 6 * m.DAY, end, s)
-        # Ignore repeat syncs and dates that simply fell out of the window.
+        current = _revisions(m.records(db, 'sleep', end - 6 * m.DAY, end, s))
         seen = m.get(db, 'sleep_seen') or {}
-        current = {
-            d: stable_hash([r.get(k) for k in ('start', 'end', 'seconds', 'stages')])
-            for d, r in rows.items()
-            if r['complete']
-        }
         changed = [day for day in current if seen.get(day) != current[day]]
+        hint = f'Sleep log updated: {", ".join(changed)}.' if changed else ''
         if due:
             state = 'waiting for sleep data' if due.get('waiting') else 'data available'
+            if due['reason'] == 'short_sleep':
+                state = f'latest complete night: {max(current)}' if current else 'no recent sleep data'
             if rule.get('notified'):
                 state += ', reminder already sent'
-            hint = f'Sleep commitment due ({due["reason"]}, {due["day"]}, {state}). care_ref={due["ref"]}'
-        elif changed:
-            hint = f'Sleep log updated: {", ".join(changed)}.'
+            hint = (
+                f'Sleep commitment due ({due["reason"]}, {due["day"]}, {state}). care_ref={due["ref"]} {hint}'.rstrip()
+            )
+        elif changed and not rule.get('paused'):
             if until := rule.get('review') or rule.get('pending', {}).get('due'):
                 hint += f' Agreed follow-up: {until}.'
-        else:
-            return ''
         if changed and chat is not None and chat.bg is not None:
             chat.bg.sleep_offer = (hint, current)
         return hint

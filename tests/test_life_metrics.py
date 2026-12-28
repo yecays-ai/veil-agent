@@ -229,6 +229,26 @@ class MetricsGatewayTests(unittest.TestCase):
         rows = [night(self.now.replace(day=i), 400) for i in (28, 29)]
         self.assertEqual([item['status'] for item in self.report(metrics=rows)['items']], ['added', 'excluded'])
 
+    def test_missing_days_keep_an_unspoken_promise_until_evidence_changes(self):
+        from veil.life import life_care
+
+        self.admin('metrics_settings', enabled=['sleep'], care=True)
+        self.admin('care', op='create', nights=1, goal_minutes=420, time='00:00')
+        self.report(metrics=[night(self.now, 330)])
+        first = str(self.now.date())
+        self.now += timedelta(days=1)
+        self.report(metrics=[night(self.now, 180)])
+        hint = life_care.wake_hint(self.root, self.now)
+        self.assertIn('Sleep commitment due', hint)
+        self.assertIn('Sleep log updated', hint)
+        self.assertIn(str(self.now.date()), hint)
+        self.now += timedelta(days=9)
+        hint = life_care.wake_hint(self.root, self.now)
+        self.assertIn(first, hint)
+        self.assertIn('no recent sleep data', hint)
+        self.report(metrics=[night(self.now, 465)])
+        self.assertNotIn('pending', self.admin('metrics_info')['rule'])
+
     def test_provisional_night_does_not_rearm_an_acknowledged_reminder(self):
         self.admin('metrics_settings', enabled=['sleep'], care=True)
         self.admin('care', op='create', goal_minutes=420, nights=1, time='00:00')
