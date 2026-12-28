@@ -139,6 +139,7 @@ def record_processing(chat, batch_id, state, *, message_ids=None, request_id=Non
 
 
 def mark_input_read(chat):
+    # Reading an input and successfully replying to it are independent facts.
     turn = chat.turn
     if not turn.autonomy and turn.processing_batch and turn.input_message_ids:
         mid = turn.input_message_ids[-1]
