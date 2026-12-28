@@ -7,12 +7,14 @@ import re
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 
 from veil.brain.recall import brain_retrieval, recall_budget
 from veil.brain.recall.recall_judge import JudgeFailed, RecallJudge
 from veil.brain.recall.recall_judge import load_settings as judge_settings
 from veil.brain.recall.recall_rotation import Cooldown, select_blocks
 from veil.brain.recall.recall_rotation import settings as recall_settings
+from veil.brain.storage import brain_events
 from veil.brain.storage.brain_read import BrainRead
 from veil.brain.storage.primitives import card_revision, load_json_dict, recall_visible
 from veil.core.agent_types import UserError
@@ -65,6 +67,22 @@ class RecallLifecycle:
     def replacing_ids(self):
         return getattr(self._turn_local, 'omitted', frozenset())
 
+    def chat_draft_ids(self, message_ids):
+        try:
+            with BrainRead(self.brain_authority.db_path) as reader:
+                return {mid for _, _, mid, _, _ in brain_events.chat_drafts(reader.connection, message_ids) if mid}
+        except (OSError, sqlite3.Error) as exc:
+            raise UserError('无法核对旧回复关联的经历，已保留原回复。') from exc
+
+    @contextmanager
+    def without_chat_drafts(self, message_ids):
+        previous = self.replacing_ids
+        self._turn_local.omitted = previous | self.chat_draft_ids(message_ids)
+        try:
+            yield
+        finally:
+            self._turn_local.omitted = previous
+
     def _notice_once(self, key, text):
         if (seen := getattr(self._turn_local, 'seen', None)) is None:
             seen = self._turn_local.seen = set()
@@ -72,21 +90,19 @@ class RecallLifecycle:
             seen.add(key)
             self.messages.put(text)
 
-    def _visible_rows(self, ids, rows):
-        if not ids:
-            return set()
-        visible = {k for k, row in (rows or {}).items() if recall_visible(row)}
+    def _visible_rows(self, rows):
         if rows is None:
             self._notice_once('visibility', 'Memory visibility could not be confirmed; affected memories were withheld this turn.')
-        return visible - self.replacing_ids
+            return {}
+        omitted = self.replacing_ids
+        return {k: row for k, row in rows.items() if k not in omitted and recall_visible(row)}
 
     def visible_records(self, ids, *, visibility_only=False):
         ids = tuple(dict.fromkeys(ids))
         if not ids:
             return {}
-        rows = self._brain_read(lambda r: r.memories(ids, visibility_only=visibility_only))
-        visible = self._visible_rows(ids, rows)
-        return {k: rows[k] for k in ids if k in visible and (visibility_only or rows[k]['body'] is not None)}
+        rows = self._visible_rows(self._brain_read(lambda r: r.memories(ids, visibility_only=visibility_only)))
+        return {k: rows[k] for k in ids if k in rows and (visibility_only or rows[k]['body'] is not None)}
 
     @staticmethod
     def _visibility_reason(row):
@@ -171,7 +187,7 @@ class RecallLifecycle:
                 vector = judge.prepare(query, wake=wake)
             except JudgeFailed as exc:
                 vector = ()
-                debug['judge'] = judge.last_choice
+                debug['judge'] = dict(judge.last_choice)
                 debug['degraded'] = {'stage': 'judge', 'reason': exc.reason, 'detail': exc.detail, 'fallback': 'search_pool'}
         elif judge and judge.breaker_open():
             debug['judge']['reason'] = 'breaker_open'
@@ -207,6 +223,7 @@ class RecallLifecycle:
             except (OSError, sqlite3.Error, ValueError, ImportError) as exc:
                 self.retrieval_failure('natural_association', exc)
         limit = max(3, recall_cfg['rotation_candidates']) if wake else max(candidate_k, judge.settings['ombre_candidates'])
+        selection = {}
         try:
             extra = judge.vector_candidates(vector, set(normal[:limit]).union(association, self.replacing_ids))
             # All origins share one visibility check after vector I/O and before the model call.
@@ -216,15 +233,15 @@ class RecallLifecycle:
             associated = [k for k in association if k in cards and k not in normal]
             pool.update((k, cards[k]) for k in associated)
             vectors = [k for k in extra if k in cards and k not in pool]
-            judge.last_choice.update(hybrid_limit=limit + len(associated), hybrid_candidates=len(pool), vector=vectors)
+            selection.update(hybrid_limit=limit + len(associated), hybrid_candidates=len(pool), vector=vectors)
             pool.update((k, cards[k]) for k in vectors)
             normal = judge.choose(query, pool, wake=wake, recent=recent, associate=association_enabled)
         except JudgeFailed:
             pass  # The judge has recorded its failure. The visible direct hits remain available.
         except Exception as exc:
             self.retrieval_failure('recall_judge', exc)
-            judge.last_choice.update(status='failed', reason='unexpected', detail=type(exc).__name__, picked=[])
-        choice = debug['judge'] = dict(judge.last_choice)
+            selection.update(status='failed', reason='unexpected', detail=type(exc).__name__, picked=[])
+        choice = debug['judge'] = {**judge.last_choice, **selection}
         if choice['status'] == 'failed':
             debug['degraded'] = {'stage': 'judge', 'reason': choice['reason'], 'detail': choice['detail'], 'fallback': 'search_pool'}
         else:
@@ -275,7 +292,7 @@ class RecallLifecycle:
             return rows
 
         rows = self._brain_read(read, on_error=lambda exc: self.retrieval_failure('recall_visibility', exc))
-        visible = self._visible_rows(ids, rows)
+        visible = self._visible_rows(rows) if ids else {}
         if not judged:
             debug = self.last_recall_debug
             debug['ombre'] = [k for k in normal if not (rows or {}).get(k, {}).get('cold')]
@@ -283,7 +300,7 @@ class RecallLifecycle:
                 {'id': k, 'reason': self._visibility_reason(rows.get(k)) if rows is not None else 'unavailable'}
                 for k in debug['ombre'] if k not in visible
             ]
-        return {key: rows[key] for key in visible if not rows[key].get('cold')}
+        return {key: row for key, row in visible.items() if not row.get('cold')}
 
     def context(self, query, *, include_opening=True, recent=None, rotate=False, wake=False, defer=False):
         self._turn_local.seen = set()

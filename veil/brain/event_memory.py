@@ -364,7 +364,7 @@ class EventMemory:
         versions = source.get('versions') if isinstance(source, dict) else None
         if versions:
             stage['source_versions'] = versions
-        if from_experience and not event_id and stage['text'] == text:
+        if from_experience and not seen_event and stage['text'] == text:
             stage['direct_entry'] = True
         stage['event_row'] = dict(event, confidence=confidence, importance=draft.get('importance') if importance is None else importance,
                                   pinned=draft.get('pinned') if pinned is None else pinned)
@@ -373,7 +373,7 @@ class EventMemory:
         receipt = {'event_id': event['event_id'], 'title': event.get('title') or title, 'memory_id': event.get('memory_id'),
                    'updated': bool(seen_event or pending_reuse), 'confidence': confidence}
         try:
-            result = self._commit_stage(stage, seen_event)
+            result = self._commit_stage(stage, seen_event=seen_event)
         except ProjectionConflict:
             return dict(receipt, changed=False, locked=False, pending=True, version_conflict=True)
         except Exception as exc:
@@ -381,25 +381,16 @@ class EventMemory:
             return dict(receipt, changed=False, locked=False, pending=True)
         if result is None:
             raise UserError('整理期间原消息已改变，未保存旧内容，没有推进游标。')
-        event = result['event']
-        return {
-            **receipt, 'memory_id': event.get('memory_id'), 'locked': result['locked'],
-            'story_pending': bool(event.get('story_pending')), 'changed': result['changed'],
-            'index_pending': result['index_pending'], 'story_source': event.get('story_source'),
-            'at': stage['at'], 'at_known': stage['at_known'], 'saved_at': stage['saved_at'],
-            'source': stage.get('source'), 'stage_id': stage_id,
-        }
+        return {**receipt, **result}
 
-    def _commit_stage(self, stage, seen_event=...):
-        # A retry appends to the latest owner. Never restore an old story over a newer revision.
-        replay = seen_event is ...
-        current, committed = event_snapshot(self._db_path, stage['event_id'])
+    def _commit_stage(self, draft, *, seen_event=None, replay=False):
+        # Keep recovery fields in the journal and out of the committed timeline.
+        current, committed = event_snapshot(self._db_path, draft['event_id'])
         if not replay and current != seen_event:
             raise ProjectionConflict('event changed during grouping')
-        event = dict(stage.pop('event_row'))
-        importance, pinned = event.pop('importance', None), event.pop('pinned', None)
-        direct_entry = stage.pop('direct_entry', False)
-        versions = stage.pop('source_versions', None)
+        stage = {k: v for k, v in draft.items() if k not in ('event_row', 'direct_entry', 'source_versions')}
+        seed = draft['event_row']
+        event = {k: v for k, v in seed.items() if k not in ('importance', 'pinned')}
         if replay and current:
             if is_retired(current):
                 raise ProjectionConflict('stage owner retired')
@@ -413,10 +404,10 @@ class EventMemory:
         if replay and locked:
             raise ProjectionLocked('stage waits for unlock')
         memory_id, old_story = event.get('memory_id'), event.get('story')
-        guard = chat_source_guard(self.memory, versions, message_ids=(stage.get('source') or {}).get('message_ids') if replay else (),
-                                  saved_at=stage.get('saved_at'))
+        legacy_ids = (stage.get('source') or {}).get('message_ids') if replay else ()
+        guard = chat_source_guard(self.memory, draft.get('source_versions'), message_ids=legacy_ids, saved_at=stage.get('saved_at'))
         collected, direct, evidence = self.story.stage_evidence(stage)
-        if direct_entry and not current and not memory_id:
+        if draft.get('direct_entry') and not current and not memory_id:
             story, source, pending = stage['text'], 'model', False
         elif replay or locked:
             story, source, pending = old_story or stage['text'], event.get('story_source'), True
@@ -439,11 +430,19 @@ class EventMemory:
         result = self.memory.brain_authority.commit_event_bundle(
             event=event, stage=dict(stage, state='committed'), if_current=guard, ledger_rows=ledger,
             projection=None if unchanged else projection, title=event.get('title') or 'Event',
-            importance=importance, pinned=pinned, embedder=self._embedder() if projection and not unchanged else None,
+            importance=seed.get('importance'), pinned=seed.get('pinned'),
+            embedder=self._embedder() if projection and not unchanged else None,
             seen_event=current, seen_projection=before, defer_story=locked, allow_locked_stage=not replay)
-        if result is not None:
-            result['changed'] |= bool(pending or unchanged or result['locked'])
-        return result
+        if result is None:
+            return None
+        saved = result['event']
+        return {
+            'memory_id': result['memory_id'], 'locked': result['locked'], 'index_pending': result['index_pending'],
+            'changed': result['changed'] or pending or unchanged or result['locked'],
+            'story_pending': bool(saved.get('story_pending')), 'story_source': saved.get('story_source'),
+            'at': stage.get('at'), 'at_known': stage.get('at_known'), 'saved_at': stage.get('saved_at'),
+            'source': stage.get('source'), 'stage_id': stage['stage_id'],
+        }
 
     @_serialized
     def apply_dream_revision(self, mem, op, *, if_current=None, source_key=''):
@@ -615,7 +614,7 @@ class EventMemory:
             if not isinstance(stage.get('event_row'), dict):
                 continue
             try:
-                fixed += self._commit_stage(stage) is not None
+                fixed += self._commit_stage(stage, replay=True) is not None
             except ProjectionLocked:
                 continue
             except ProjectionConflict:

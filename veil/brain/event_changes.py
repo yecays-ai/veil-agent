@@ -185,8 +185,7 @@ def repair_duplicate_events(db):
         guard = brain_read.memory_edit_guards(db, [memory_id]).get(memory_id)
         if any(event_edit_state(guard, ev) for ev in group):
             continue
-        if db.execute("SELECT 1 FROM event_stages WHERE event_id IN (SELECT value FROM json_each(?)) "
-                      "AND state NOT IN ('committed','superseded')", (json.dumps([ev['event_id'] for ev in group]),)).fetchone():
+        if brain_events.has_unfinished_stages(db, (ev['event_id'] for ev in group)):
             continue
         keep = max(group, key=lambda it: int(it.get('stage_count') or 0))
         before, count = {'story': keep.get('story'), 'stage_count': keep.get('stage_count')}, 0

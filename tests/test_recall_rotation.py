@@ -130,7 +130,8 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
         (query, pool, options), = calls
         self.assertEqual(query, 'roses')
         self.assertIs(memory.judge.vector_candidates.call_args.args[0], vector)
-        self.assertEqual(memory.judge.last_choice['hybrid_limit'], 10)
+        self.assertEqual(memory.last_recall_debug['judge']['hybrid_limit'], 10)
+        self.assertNotIn('hybrid_limit', memory.judge.last_choice)
         self.assertEqual(options, dict(wake=False, recent=recent, associate=False))
         self.assertIn('garden', pool)
         self.assertIn('garden roses planted together in spring', str(result))

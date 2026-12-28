@@ -5,19 +5,18 @@ import hashlib
 import hmac
 import json
 import re
-import sqlite3
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import closing
 from pathlib import Path
 
 from veil.brain.consolidation_state import experience_cap, load_experience_settings
 from veil.brain.recall.recall_lifecycle import RecallLifecycle
 from veil.brain.recent_experiences import chat_source_guard
-from veil.brain.storage import brain_events, brain_writer
+from veil.brain.storage import brain_writer
 from veil.brain.storage.brain_authority import Sidecar, attach_authority, prepare_write_receipts
 from veil.brain.storage.brain_lock import event_write_lock, write_lock
 from veil.brain.storage.brain_migrate import migrate_role
-from veil.brain.storage.brain_read import BrainRead, memory_story
+from veil.brain.storage.brain_read import memory_story
 from veil.brain.storage.primitives import event_edit_state, is_retired, json_load, recall_visible
 from veil.core.agent_types import RequestNotSent, UserError
 
@@ -202,22 +201,6 @@ class Memory(RecallLifecycle):
 
     def refresh_visibility(self, memory_id):
         return memory_id in self.visible_records((memory_id,), visibility_only=True)
-
-    def chat_draft_ids(self, message_ids):
-        try:
-            with BrainRead(self.brain_authority.db_path) as reader:
-                return {mid for _, _, mid, _, _ in brain_events.chat_drafts(reader.connection, message_ids) if mid}
-        except (OSError, sqlite3.Error) as exc:
-            raise UserError('无法核对旧回复关联的经历，已保留原回复。') from exc
-
-    @contextmanager
-    def without_chat_drafts(self, message_ids):
-        previous = self.replacing_ids
-        self._turn_local.omitted = previous | self.chat_draft_ids(message_ids)
-        try:
-            yield
-        finally:
-            self._turn_local.omitted = previous
 
     def experience_candidates(self, keys, *, events):
         if not keys:

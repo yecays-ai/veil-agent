@@ -472,6 +472,11 @@ _RUNNABLE_STAGES = f"""{_UNFINISHED_STAGES} AND NOT EXISTS (
 )"""
 
 
+def has_unfinished_stages(db, event_ids):
+    return db.execute(f"SELECT 1 FROM event_stages WHERE {_UNFINISHED_STAGES} "
+                      "AND event_id IN (SELECT value FROM json_each(?)) LIMIT 1", (_as_json(list(event_ids)),)).fetchone() is not None
+
+
 def _duplicate_memories(status):
     return ("SELECT memory_id FROM events WHERE memory_id IS NOT NULL AND "
             + current_event_sql(status) + " GROUP BY memory_id HAVING COUNT(*) > 1")

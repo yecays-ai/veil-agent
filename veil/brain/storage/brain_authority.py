@@ -476,7 +476,7 @@ class BrainAuthority:
                     raise ProjectionConflict('merge source event is closed')
                 if event_edit_state(row, payload):
                     raise ProjectionLocked('merge source was edited by the user')
-                if conn.execute("SELECT 1 FROM event_stages WHERE event_id=? AND state NOT IN ('committed','superseded')", (old_id,)).fetchone():
+                if brain_events.has_unfinished_stages(conn, [old_id]):
                     raise ProjectionConflict('merge source has an unfinished stage')
                 moved = brain_events.relocate_stages(conn, old_id, event_id)
                 brain_events.upsert_event(conn, {**payload, 'status': 'merged', 'merged_from': event_id}, commit=False, ensure=False)

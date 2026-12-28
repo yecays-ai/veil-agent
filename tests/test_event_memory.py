@@ -501,6 +501,8 @@ class EventMemoryTests(EventFixture):
                     self.assertEqual(self.events.retry_pending(), 1)
                 event = self.events.story.event(draft['event_id'])
                 self.assertFalse(event['story_pending'])
+                stage, = self.events.stages(draft['event_id'])
+                self.assertFalse({'event_row', 'source_versions', 'direct_entry'} & stage.keys())
                 with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
                     card = db.execute('SELECT title,body,pinned,importance FROM memories WHERE id=?', (event['memory_id'],)).fetchone()
                 self.assertEqual(card, ('Lantern', text, pinned, score))
