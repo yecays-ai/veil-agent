@@ -6,7 +6,9 @@ import type { DesktopAppearance } from "./VeilWallpaperLayer";
 import type { MobilePushState } from "../mobileTransport";
 import { DrawerShell } from "./OverlayShells";
 import { AppearanceControls } from "./AppearanceControls";
-import { HairlineSwitch, useAsyncTask, VEIL_PANEL_STYLE } from "./uiPrimitives";
+import { errorMessage, HairlineSwitch, useAsyncTask, VEIL_PANEL_STYLE } from "./uiPrimitives";
+
+type DirectivePage = { response_directive: { text: string; max_chars: number } };
 
 interface ChatSettingsDrawerProps {
   open: boolean;
@@ -57,6 +59,8 @@ export function ChatSettingsDrawer({
 }: ChatSettingsDrawerProps) {
   const [edits, setEdits] = useState<Partial<Record<"remark" | "signature" | "pat_text", string>>>({});
   const fieldValue = (field: keyof typeof edits) => edits[field] ?? relationship?.user[field] ?? "";
+  const [directive, setDirective] = useState<DirectivePage["response_directive"] | null>(null);
+  const [directiveDraft, setDirectiveDraft] = useState("");
   const [notice, setNotice] = useState("");
   const { busy, error, setError, run } = useAsyncTask();
 
@@ -65,7 +69,26 @@ export function ChatSettingsDrawer({
     setEdits({});
     setNotice("");
     setError("");
+    setDirective(null);
+    setDirectiveDraft("");
+    let alive = true;
+    api<DirectivePage>("/api/peter-page").then(({response_directive}) => {
+      if (!alive || !response_directive) return;
+      setDirective(response_directive);
+      setDirectiveDraft(response_directive.text);
+    }).catch((e) => { if (alive) setError(errorMessage(e)); });
+    return () => { alive = false; };
   }, [open, setError]);
+
+  const saveDirective = () => void run(async () => {
+    setNotice("");
+    const {response_directive} = await api<DirectivePage>("/api/peter-page", {
+      action: "save_response_directive", text: directiveDraft,
+    });
+    setDirective(response_directive);
+    setDirectiveDraft(response_directive.text);
+    setNotice("Response Directive 已保存");
+  });
 
   const blocked = !!relationship?.user.blocked;
   const updateRelation = (payload: { action: "block"; blocked: boolean } | { action: keyof typeof edits; value: string }, okText: string) =>
@@ -166,6 +189,29 @@ export function ChatSettingsDrawer({
           </p>
           <p className="text-[12px] text-ink-muted">收到：{peterName}{patWording(fieldValue("pat_text"), peterName, userName)}</p>
           {relationField("pat_text", "我的拍一拍文案", "例如：揉了揉{name}的脑袋", "拍一拍文案已保存")}
+        </section>
+
+        <section className="rounded-[20px] p-4 space-y-2.5 veil-card">
+          <h3 className="text-[13.5px] font-semibold">Response Directive</h3>
+          <textarea
+            aria-label="Response Directive"
+            value={directiveDraft}
+            onChange={(e) => setDirectiveDraft(e.target.value)}
+            maxLength={directive?.max_chars}
+            disabled={!directive || busy}
+            rows={4}
+            placeholder="留空关闭"
+            className="w-full rounded-[14px] px-3 py-2 text-[13px] leading-relaxed resize-y"
+            style={{ ...VEIL_PANEL_STYLE, color: "var(--veil-ink)" }}
+          />
+          <div className="flex justify-end">
+            <button
+              type="button"
+              disabled={busy || !directive || directiveDraft.trim() === directive.text}
+              onClick={saveDirective}
+              className="px-3.5 py-2 rounded-full text-[12px] font-medium cursor-pointer disabled:opacity-40 bg-accent text-accent-ink"
+            >保存</button>
+          </div>
         </section>
 
         <section className="rounded-[20px] p-4 flex items-center justify-between gap-3 veil-card">

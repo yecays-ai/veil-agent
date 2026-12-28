@@ -11,11 +11,10 @@ type PageSection = { text: string; versions?: { name: string; time: number }[] }
 type PersonaPage = {
   persona: PageSection;
   background: PageSection;
-  response_directive?: { text: string; max_chars: number };
   user_persona?: PageSection | null;
   identity_reference?: { description: string; has_image: boolean; data_uri?: string };
 };
-type EditKind = "persona" | "background" | "response_directive" | "user_persona" | "identity_reference";
+type EditKind = "persona" | "background" | "user_persona" | "identity_reference";
 
 interface LiveProfileProps {
   userName: string;
@@ -172,8 +171,7 @@ export function LiveProfileView({
           {multiline ? (
             <textarea
               aria-label={label}
-              rows={kind === "response_directive" ? 4 : 8}
-              maxLength={kind === "response_directive" ? page?.response_directive?.max_chars : undefined}
+              rows={8}
               className="w-full rounded-[18px] p-3 text-[13.5px] leading-relaxed resize-y"
               style={SURFACE_STYLE}
               value={draft}
@@ -348,7 +346,6 @@ export function LiveProfileView({
           {member === "character" && page && (
             <>
               {editable("个性", "persona", page.persona?.text || "")}
-              {editable("Response Directive", "response_directive", page.response_directive?.text || "")}
               {editable("背景资料", "background", page.background?.text || "")}
               {(["persona", "background"] as const).map(history)}
               {page.identity_reference && (
