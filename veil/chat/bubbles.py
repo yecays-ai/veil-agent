@@ -1,7 +1,7 @@
 """Validate and prepare bubble_up calls, including media and mixed card/text messages."""
 import json
+from collections import deque
 from contextlib import nullcontext
-from functools import partial
 
 from veil.chat import interactions as chat_interactions
 from veil.chat import stickers as sticker_module
@@ -166,43 +166,57 @@ def send_message(chat, arguments, request_id, tool_call_id=None, *, queued=None)
 
     if chat.wait_for_composer and not chat.wait_for_composer():
         return _STOPPED
-    scope = (chat.outbox.batch(request_id, tool_call_id, queued) if turn.autonomy
-             else nullcontext(partial(_send_now, chat, request_id)))
-    with scope as send:
-        if send is None:
-            return 'The current autonomous wake or tool-call identifier is missing; nothing was sent.', '被拒绝', 'bubble_up'
-        saved = False
+    scope = chat.outbox.batch(request_id, tool_call_id, messages) if turn.autonomy else nullcontext((messages, None))
+    with scope as (pieces, prior):
+        if not pieces:
+            return prior
+        ready = deque()
         try:
-            for index, (piece, suffix) in enumerate(messages):
-                if index and chat.wait_for_composer and not chat.wait_for_composer():
-                    return _STOPPED
-                if index and 'reply_to' in piece and not _quote_target(chat, piece['reply_to']):
-                    return _MISSING_QUOTE
-                last = index == len(messages) - 1
-                event, outcome = send(piece, suffix, capture if last else None, last)
-                if event is not None:
-                    outcome = _bubble_receipt(chat, event, done=last and args.get('done'), fallback=outcome)
-                saved |= outcome[1] in ('成功', '已暂缓')
-                if outcome[1] not in ('成功', '已存在', '已暂缓'):
-                    break
-            return outcome
+            # Prepare the whole call before one failed file can orphan a queued sticker.
+            for piece, key in pieces:
+                last = piece is messages[-1][0]
+                event, fallback = _prepare_message(chat, piece, request_id, capture if last else None)
+                if event is None:
+                    return fallback
+                ready.append((event, key, last, fallback))
+            return _publish_batch(chat, ready, request_id, args.get('done'), queued)
         finally:
-            if len(messages) > 1 and saved:
-                commit_private_note(chat, request_id, ())
+            for event, *_ in ready:
+                discard_message(chat, event)
 
 
-def _send_now(chat, request_id, piece, suffix, capture, last):
-    event, fallback = prepare_message(chat, piece, request_id, capture, last)
-    if event is None:
-        return None, fallback
-    if chat.user_stop.is_set():
-        discard_message(chat, event)
-        return None, _STOPPED
-    save_message(chat, event, chat.output)
-    return event, fallback
+def _publish_batch(chat, ready, request_id, done, queued):
+    multiple = len(ready) > 1
+    saved = False
+    try:
+        while ready:
+            event, key, last, fallback = ready[0]
+            if saved and chat.wait_for_composer and not chat.wait_for_composer():
+                return _STOPPED
+            if saved and 'reply_to' in event and not _quote_target(chat, event['reply_to']):
+                return _MISSING_QUOTE
+            if not chat.turn.autonomy and chat.user_stop.is_set():
+                return _STOPPED
+            if last:
+                event.update(delivery_heart(chat))
+            ready.popleft()
+            if chat.turn.autonomy:
+                outcome = chat.outbox.submit(key, event, queued)
+            else:
+                save_message(chat, event, chat.output)
+                outcome = None
+            if outcome is None:
+                outcome = _bubble_receipt(chat, event, done=last and done, fallback=fallback)
+            if outcome[1] not in ('成功', '已暂缓'):
+                return outcome
+            saved = True
+        return outcome
+    finally:
+        if multiple and saved:
+            commit_private_note(chat, request_id, ())
 
 
-def prepare_message(chat, args, request_id, capture, last):
+def _prepare_message(chat, args, request_id, capture):
     """Return the outgoing event and any refusal or voice fallback for the tool."""
     event = chat.turn.reply_event(args.get('text', ''), request_id)
     fallback = None
@@ -234,8 +248,6 @@ def prepare_message(chat, args, request_id, capture, last):
         except BaseException:
             discard_message(chat, event)
             raise
-    if last:
-        event.update(delivery_heart(chat))
     return event, fallback
 
 

@@ -362,6 +362,61 @@ daily_budget_cny = "2"
         projected, = activity_deliveries(store, cfg, [mixed])
         self.assertEqual((projected['result'], projected['result_reason']), ('部分完成', 'alarm rejected'))
 
+    def test_missing_attachment_does_not_leave_a_queued_sticker(self):
+        from veil.chat.stickers import StickerLibrary
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
+        self.activity.set(True)
+        self.hub.chat = chat = Chat(cfg, self.store, self.budget, self.model, output=self.hub.output)
+        self.hub.input_coordinator.set_composing(True)
+        chat.sticker_library = StickerLibrary(self.root / 'stickers')
+        chat.sticker_library.add_bytes('dogs', 'hello', b'\x89PNG\r\n\x1a\n' + b'0' * 20, create_pack=True)
+        chat.attachment_reader = Mock(side_effect=OSError('missing file'))
+        chat.attachment_saver = self.hub.media.save_attachment
+        args = {'sticker': 'dogs/hello', 'text': 'see attachment', 'file': 'missing.txt'}
+        self.model.side_effect = [(_tool_message(('one', 'bubble_up', args)), 100, 20, 0),
+                                  (_text_message('Done.'), 100, 20, 0)]
+        AutonomyController(chat, self.hub).run()
+        chat.attachment_reader.assert_called_once_with('missing.txt')
+        receipt = self.store.read('test/tools.jsonl')[-1]
+        self.assertEqual(receipt['state'], '被拒绝')
+        self.hub.input_coordinator.set_composing(False)
+        self.hub._flush_autonomy_messages()
+        self.assertFalse(self.store.read(chat.path))
+        self.assertNotIn('queued_ids', receipt)
+
+    def test_flushed_autonomous_answer_closes_only_the_steered_batch(self):
+        from veil.chat import processing, reply_cadence
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
+        self.activity.set(True)
+        self.hub.chat = chat = Chat(cfg, self.store, self.budget, self.model, output=self.hub.output)
+        self.hub.autonomy = controller = AutonomyController(chat, self.hub)
+        chat.message_receipt_output = self.hub.output
+        chat.claim_steer, chat.steer_pending = self.hub.claim_steer, self.hub.input_coordinator.steer_pending
+        self.hub.background_state.claim_wake()
+
+        def step(messages, **kwargs):
+            if self.model.call_count == 1:
+                self.hub.submit('Live question', 'in1')
+                return _tool_message(('before', 'bubble_up', {'text': 'earlier'})), 100, 20, 0
+            if self.model.call_count == 2:
+                self.assertIn('Live question', str(messages))
+                self.hub.input_coordinator.set_composing(True)
+                return _tool_message(('response', 'bubble_up', {'text': 'Answer now', 'done': True})), 100, 20, 0
+            return _text_message('Done.'), 100, 20, 0
+
+        self.model.side_effect = step
+        controller.run()
+        self.assertNotEqual(processing.processing_batches(chat)['in1']['state'], 'replied')
+        self.hub.input_coordinator.set_composing(False)
+        self.hub._flush_autonomy_messages()
+        self.assertEqual([r['input_message_ids'] for r in self.store.read(chat.path)
+                          if r['content'] == 'Answer now'], [['in1']])
+        reopened = Chat(cfg, self.store, self.budget, self.model)
+        self.assertEqual(processing.processing_batches(reopened)['in1']['state'], 'replied')
+        self.assertIsNone(reply_cadence._reply_request(reopened, 'now')['retry_batch'])
+
     def test_each_tool_receipt_tracks_only_its_own_queued_bubbles(self):
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
         self.activity.set(True)

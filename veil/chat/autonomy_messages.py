@@ -1,9 +1,7 @@
 """Serialize autonomous bubbles, deferring them while the user is composing."""
 from contextlib import contextmanager, nullcontext
-from functools import partial
 from threading import Condition, RLock
 
-from veil.chat.bubbles import prepare_message
 from veil.chat.delivery import discard_message, save_message
 from veil.chat.interactions import is_private_note_reply
 from veil.chat.turn import turn_output
@@ -45,60 +43,61 @@ class AutonomyOutbox:
         return False
 
     @contextmanager
-    def batch(self, request_id, call_id, queued):
-        """Serialize one bubble_up call, including all its text and media."""
+    def batch(self, request_id, call_id, messages):
+        """Reserve the unsent pieces under one lock before preparing any media."""
+        with self._lock:
+            yield self._unsent(request_id, call_id, messages)
+
+    def _unsent(self, request_id, call_id, messages):
         chat = self.chat
         bg = chat.bg
         run = getattr(bg, 'run_id', None)
         if not all(isinstance(v, str) and v for v in (run, request_id, call_id)):
-            yield None
-            return
-
-        with self._lock:
-            saved = {r.get('autonomy_tool_call_id') for r in chat.store.read_incremental(chat.path)
-                     if r.get('autonomy_run_id') == run and r.get('request_id') == request_id}
-            yield partial(self._send, (run, request_id, call_id), saved, queued)
-
-    def _send(self, source, saved, queued, piece, suffix, capture, last):
-        chat = self.chat
-        bg = chat.bg
-        run, request_id, prefix = source
-        call_id = prefix + suffix
-        key = run, request_id, call_id
-        gate = bg.message_lock or nullcontext()
-        with gate:
+            return [], ('The current autonomous wake or tool-call identifier is missing; nothing was sent.',
+                        '被拒绝', 'bubble_up')
+        saved = {r.get('autonomy_tool_call_id') for r in chat.store.read_incremental(chat.path)
+                 if r.get('autonomy_run_id') == run and r.get('request_id') == request_id}
+        unsent = []
+        waiting = False
+        with bg.message_lock or nullcontext():
             if bg.should_yield and bg.should_yield():
                 chat.turn.autonomy_interrupted = True
-                return None, _YIELDED
-            if key in self._pending:
-                return None, _QUEUED
-        if call_id in saved:
-            chat.history, chat.rounds = chat.recent()
-            return None, ('This message was already saved and will not be sent again.', '已存在', 'bubble_up')
+                return [], _YIELDED
+            for piece, suffix in messages:
+                key = run, request_id, call_id + suffix
+                if key in self._pending:
+                    waiting = True
+                elif key[2] not in saved:
+                    unsent.append((piece, key))
+        if unsent:
+            return unsent, None
+        if waiting:
+            return [], _QUEUED
+        chat.history, chat.rounds = chat.recent()
+        return [], ('This message was already saved and will not be sent again.', '已存在', 'bubble_up')
 
-        event, fallback = prepare_message(chat, piece, request_id, capture, last)
-        if event is None:
-            return None, fallback
-        event.update(autonomy_run_id=run, autonomy_tool_call_id=call_id)
+    def submit(self, key, event, queued):
+        chat = self.chat
+        bg = chat.bg
+        event.update(autonomy_run_id=key[0], autonomy_tool_call_id=key[2])
         if note := origin_note(chat.turn.tool_summaries):
             event['autonomy_origin'] = note
         output = bg.on_message or chat.output
-        cond = gate if isinstance(gate, Condition) else None
-        with gate:
+        cond = bg.message_lock if isinstance(bg.message_lock, Condition) else None
+        with bg.message_lock or nullcontext():
             # Input can arrive while voice or attachments are being prepared.
             if bg.should_yield and bg.should_yield():
                 chat.turn.autonomy_interrupted = True
                 discard_message(chat, event)
-                return None, _YIELDED
+                return _YIELDED
             if self._pending or (bg.composing_active and bg.composing_active()):
                 self._pending[key] = event, output
                 if queued is not None:
                     queued.append(event['message_id'])
-                return None, _QUEUED
+                return _QUEUED
             if cond is not None:
                 self._committing = object()
         self._commit(event, output, cond, track=True)
-        return event, fallback
 
     def _commit(self, event, output, cond, *, track):
         # Accept input during disk I/O, but let Stop wait for this exact write.

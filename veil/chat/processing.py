@@ -171,6 +171,18 @@ def processing_batches(chat, records=None):
     for row in interactions.processing_records(chat, records):
         if batch := row.get('batch_id'):
             latest.setdefault(batch, {}).update(row)
+    # A held reply may reach disk before or after the wake closes its input batch.
+    # Only a delivered reply to these exact inputs can supersede the earlier outcome.
+    for event in chat.history_events:
+        ids = event.get('input_message_ids')
+        if not ids or not event.get('autonomy_run_id') or event.get('role') != 'assistant':
+            continue
+        row = latest.get(ids[-1])
+        if not row or row.get('request_id') != event.get('request_id'):
+            continue
+        if row.get('message_ids') == ids and is_shared_chat_message(event):
+            row['state'] = 'replied'
+            row.pop('reason', None)
     return latest
 
 
@@ -179,8 +191,7 @@ def _user_inputs(rows):
 
 
 def reply_input_batch(chat, request_id, *, batch_id=None, batches=None):
-    if batches is None:
-        batches = processing_batches(chat)
+    batches = processing_batches(chat) if batches is None else batches
     users = _user_inputs(chat.history_events)
     # Only a named reminder may reopen an already answered batch.
     candidates = (batches[batch_id],) if batch_id in batches else reversed(batches.values())
@@ -188,21 +199,23 @@ def reply_input_batch(chat, request_id, *, batch_id=None, batches=None):
         batch = row['batch_id']
         if batch.startswith('reply_later:') or (row['state'] == 'replied' and batch != batch_id):
             continue
-        ids = [mid for mid in row.get('message_ids') or (batch,) if mid in users]
-        if not ids and not row.get('message_ids') and row.get('request_id'):
-            # Older records predate explicit input IDs.
-            ids = [mid for mid, user in users.items() if user.get('request_id') == row['request_id']]
+        source = row.get('request_id')
+        if row.get('message_ids') or batch in users:
+            ids = [mid for mid in row.get('message_ids') or (batch,) if mid in users]
+        elif source and (batch == batch_id or source == request_id):
+            ids = [mid for mid, user in users.items() if user.get('request_id') == source]
+        else:
+            continue
         if not ids:
             continue
-        last_request = users[ids[-1]].get('request_id') or row.get('request_id') or batch
+        last_request = users[ids[-1]].get('request_id') or source or batch
         if batch == batch_id or last_request == request_id:
             return {**row, 'message_ids': ids, 'request_id': users[ids[0]].get('request_id') or request_id}
 
 
 def latest_read_message_id(chat, batches=None):
     read = set()
-    if batches is None:
-        batches = processing_batches(chat)
+    batches = processing_batches(chat) if batches is None else batches
     for row in batches.values():
         if mid := row.get('read_message_id'):
             read.add(mid)
@@ -260,14 +273,12 @@ def _regeneration_inputs(rows, reply, batch):
     if parent and parent not in users:
         raise UserError('这轮回复对应的用户消息已删除，无法重新生成。')
 
-    if ids:
-        # The ledger determines membership. The durable chat determines order and uniqueness.
-        wanted = set(ids)
-        inputs = [dict(row, persisted=True) for mid, row in users.items() if mid in wanted]
-    else:
+    # Legacy versions only name a request, sometimes via the original parent.
+    if not ids:
         requests = {reply['request_id'], users.get(parent, {}).get('request_id')} - {None}
-        inputs = [dict(row, persisted=True) for mid, row in users.items()
-                  if mid == parent or row.get('request_id') in requests]
+        ids = [mid for mid, row in users.items() if mid == parent or row.get('request_id') in requests]
+    wanted = set(ids)
+    inputs = [dict(row, persisted=True) for mid, row in users.items() if mid in wanted]
     if not inputs:
         raise UserError('找不到这轮回复对应的用户消息。')
     return parent or inputs[0]['message_id'], inputs
