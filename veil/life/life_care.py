@@ -78,6 +78,8 @@ def manage(root, args, now):
         else:
             raise ValueError('不支持的操作')
         m.save(db, 'care', rule)
+        if action in ('create', 'update') or args.get('followup_status') == 'active':
+            rule = evaluate(db, now)[0] or rule
         return status(db, s, rule, now)
 
 
@@ -141,8 +143,14 @@ def evaluate(db, now, chat=None):
     today = now.date()
     last = m.sleep_end(db, today)
     nights = rule.get('nights', 0)
-    anchor = m.day_of(rule.get('episode', str(last)))
+    # The original unsent promise has its own evidence, even if the streak continued.
+    unspoken = pending and pending['reason'] == 'short_sleep'
+    anchor = m.day_of(pending['day'] if unspoken else rule.get('episode', str(last)))
     start = min(last - 13 * m.DAY, anchor - (nights - 1) * m.DAY)
+    review = m.instant(rule['review']) if rule.get('review') else None
+    target = review.astimezone().date() if review and review <= now else None
+    if target:
+        start = min(start, target)
     rows = list(m.records(db, 'sleep', start, today, settings))
     # Re-uploads change observed_at, not the facts Peter can use.
     versions = {
@@ -166,7 +174,7 @@ def evaluate(db, now, chat=None):
         if 'episode' in rule and (revised or recovered or separate):
             rule.pop('episode')
             rule.pop('acknowledged', None)
-            if pending and pending['reason'] == 'short_sleep':
+            if unspoken:
                 rule.pop('pending')
                 pending = None
             if revised and rule.get('last', {}).get('reason') == 'short_sleep':
@@ -177,11 +185,10 @@ def evaluate(db, now, chat=None):
                 pending = dict(day=str(last), reason='short_sleep', due=max(opening, now).isoformat())
                 rule.pop('acknowledged', None)
             rule['episode'] = str(last)
-    if rule.get('review') and m.instant(rule['review']) <= now:
-        target = m.instant(rule['review']).astimezone().date()
-        ready = last >= target and str(last) in versions
-        if ready or not rule.get('notified'):
-            pending = dict(day=str(target), reason='review', due=rule['review'], waiting=not ready)
+    if target:
+        latest = max((day for day in versions if day >= str(target)), default=None)
+        if latest or not rule.get('notified'):
+            pending = dict(day=str(target), reason='review', due=rule['review'], latest=latest, waiting=not latest)
         else:
             pending = None
             rule.pop('pending', None)
@@ -203,13 +210,8 @@ def review_summary(root, args, now):
     with m.database(root, write=True) as db:
         out = m.report(db, m.prefs(db), args, now.date(), mobile=False)
         current = out['current']
-        rule, due, recent, _ = evaluate(db, now)
-        if (
-            due
-            and due['reason'] == 'review'
-            and not due['waiting']
-            and current['start'] <= max(recent) <= current['end']
-        ):
+        rule, due, _, _ = evaluate(db, now)
+        if due and due.get('latest') and current['start'] <= due['latest'] <= current['end']:
             if not due['ref']:
                 due['ref'] = secrets.token_hex(10)
                 m.save(db, 'care', rule)
@@ -251,8 +253,8 @@ def wake_hint(root, now, chat=None):
                 state = f'latest complete night: {max(current)}' if current else 'no recent sleep data'
             if rule.get('notified'):
                 state += ', reminder already sent'
-            if due['reason'] == 'review' and not due['waiting']:
-                receipt = 'check_phone(view=summary, topic=sleep) returns care_ref for this review.'
+            if due.get('latest'):
+                receipt = f"check_phone sleep summary covering {due['latest']} returns care_ref for this review."
             else:
                 receipt = f'care_ref={due["ref"]}'
             hint = f'Sleep commitment due ({due["reason"]}, {due["day"]}, {state}). {receipt} {hint}'.rstrip()

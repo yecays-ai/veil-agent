@@ -688,7 +688,9 @@ def _merge_events(events, incoming, midnight):
 
 
 def _usage_excluded(db, settings, stamp):
-    return metrics.excluded(db, settings, 'usage', str(datetime.fromtimestamp(stamp).date()))
+    return stamp < settings.get('cleared_at', 0) or metrics.excluded(
+        db, settings, 'usage', str(datetime.fromtimestamp(stamp).date())
+    )
 
 
 def _settle_usage(db, settings, data, events, now):
@@ -806,7 +808,10 @@ def _manage(directory, body, now, events):
     today = stamp.date()
     action = body['action']
     if action == 'metrics_main':
-        return metrics.confirm_sleep(directory, body, today)
+        with metrics.database(directory, write=True) as db:
+            result = metrics.confirm_sleep(db, body, today)
+            life_care.evaluate(db, stamp)
+            return result
     if action == 'snapshots':
         events = sorted(events + metrics.recent_snapshots(directory, today), key=lambda r: r[0])
         rows = [

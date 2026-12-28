@@ -647,37 +647,36 @@ def report(db, settings, args, today, *, mobile):
     return out
 
 
-def confirm_sleep(root, body, today):
+def confirm_sleep(db, body, today):
     """The phone selects from the exact candidates it saw, never a supplied duration."""
     day = str(day_of(body.get('day')))
-    with database(root, write=True) as db:
-        settings = prefs(db)
-        row = next(records(db, 'sleep', day, day, settings), None)
-        if not row or len(row['sources']) != 1 or row['observed_at'] != body.get('observed_at') or row['complete']:
-            raise ValueError('记录已变化，请刷新后确认')
-        source = row['sources'][0]
-        if body.get('source', source) != source or ('source' not in body and 'available_sources' in row):
-            raise ValueError('睡眠来源已变化，请刷新后确认')
-        selected = select_period(row, body.get('start'), body.get('end'))
-        if not selected:
-            raise ValueError('请选择已上报的睡眠时段')
-        wake = selected['end'][:10]
-        if (
-            wake > str(today)
-            or excluded(db, settings, 'sleep', wake)
-            or wake != day
-            and db.execute("SELECT 1 FROM daily WHERE metric='sleep' AND day=?", (wake,)).fetchone()
-        ):
-            raise ValueError('醒来日已有记录或已排除，请先核对')
-        if _heart_excluded(db, settings, selected):
-            selected.pop('sleep_hr', None)
-        if wake != day:
-            selected['batch_day'] = day
-        db.execute(
-            "UPDATE daily SET day=?,complete=1,body=? WHERE metric='sleep' AND day=? AND source=?",
-            (wake, json.dumps(selected, ensure_ascii=False, sort_keys=True), day, source),
-        )
-        return {'ok': True, 'day': wake}
+    settings = prefs(db)
+    row = next(records(db, 'sleep', day, day, settings), None)
+    if not row or len(row['sources']) != 1 or row['observed_at'] != body.get('observed_at') or row['complete']:
+        raise ValueError('记录已变化，请刷新后确认')
+    source = row['sources'][0]
+    if body.get('source', source) != source or ('source' not in body and 'available_sources' in row):
+        raise ValueError('睡眠来源已变化，请刷新后确认')
+    selected = select_period(row, body.get('start'), body.get('end'))
+    if not selected:
+        raise ValueError('请选择已上报的睡眠时段')
+    wake = selected['end'][:10]
+    if (
+        wake > str(today)
+        or excluded(db, settings, 'sleep', wake)
+        or wake != day
+        and db.execute("SELECT 1 FROM daily WHERE metric='sleep' AND day=?", (wake,)).fetchone()
+    ):
+        raise ValueError('醒来日已有记录或已排除，请先核对')
+    if _heart_excluded(db, settings, selected):
+        selected.pop('sleep_hr', None)
+    if wake != day:
+        selected['batch_day'] = day
+    db.execute(
+        "UPDATE daily SET day=?,complete=1,body=? WHERE metric='sleep' AND day=? AND source=?",
+        (wake, json.dumps(selected, ensure_ascii=False, sort_keys=True), day, source),
+    )
+    return {'ok': True, 'day': wake}
 
 
 def configure(db, s, body, today):
@@ -775,4 +774,5 @@ def clear(root, now):
         with database(root, write=True) as db:
             for table in ('daily', 'settings', 'excluded'):
                 db.execute('DELETE FROM ' + table)
-            save(db, 'prefs', {'from': {k: str(datetime.fromtimestamp(now).date() + DAY) for k in NAMES}})
+            tomorrow = str(datetime.fromtimestamp(now).date() + DAY)
+            save(db, 'prefs', {'cleared_at': now, 'from': {k: tomorrow for k in NAMES if k != 'usage'}})

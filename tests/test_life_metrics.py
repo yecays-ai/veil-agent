@@ -108,6 +108,8 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.admin('clear')
         self.assertFalse(both()['valid'])
+        self.report(event=f'{(self.now - timedelta(minutes=1)).isoformat()}|打开 旧记录\n前台 VEIL')
+        self.assertEqual([r['title'] for r in self.admin('list')['rows']], ['VEIL'])
         self.report(400, metrics=days)
         self.admin('disable')
         self.report(403, metrics=days)
@@ -370,8 +372,31 @@ class MetricsGatewayTests(unittest.TestCase):
         self.report(metrics=[night(self.now.replace(day=29), 360)])
         self.assertNotIn('pending', self.admin('metrics_info')['rule'])
 
+    def test_deleting_original_trigger_reanchors_unspoken_time(self):
+        from veil.life import life_care
+
+        self.now = self.now.replace(day=29, hour=8)
+        self.admin('metrics_settings', enabled=['sleep'], care=True)
+        self.admin('care', op='create', nights=1, goal_minutes=420, time='09:00')
+        self.report(metrics=night(self.now, 300))
+        self.now = self.now.replace(day=30, hour=6)
+        self.report(metrics=night(self.now, 360))
+        self.admin('metrics_delete', metric='sleep', day='2026-11-29')
+        self.assertNotIn('care_ref=', life_care.wake_hint(self.root, self.now))
+        self.assertIn('short_sleep, 2026-11-30', life_care.wake_hint(self.root, self.now.replace(hour=9)))
+
+    def test_late_review_uses_the_latest_complete_night_since_the_requested_date(self):
+        self.admin('metrics_settings', enabled=['sleep'], care=True)
+        target = self.now + timedelta(days=1)
+        self.admin('care', op='followup', followup_status='snoozed', snoozed_until=target.isoformat())
+        self.now += timedelta(days=20)
+        self.report(metrics=[night(target, 430), night(self.now, 200, complete=False)])
+        args = dict(view='summary', topic='sleep')
+        self.assertNotIn('care_ref', query_history(self.root, args, autonomy=True)[0])
+        self.assertIn('care_ref', query_history(self.root, dict(args, period='30d'), autonomy=True)[0])
+
     def test_legacy_night_wake_counts_and_choice_for_disconnected_sleep(self):
-        self.admin('metrics_settings', enabled=['sleep', 'heart', 'steps'])
+        self.admin('metrics_settings', enabled=['sleep', 'heart', 'steps'], care=True)
         sleep = (
             '快照 睡眠\n2026年11月29日 23:00→2026年11月30日 02:00 Core\n'
             '2026年11月30日 02:00→2026年11月30日 02:05 Awake\n'
@@ -388,10 +413,14 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertEqual(report['current']['valid'], 0)
         row = report['rows'][0]
         self.assertEqual(len(row['choices']), 2)
+        self.admin('care', op='create', nights=1, goal_minutes=420, time='00:00')
         self.admin('metrics_main', day=row['day'], start=row['choices'][0]['start'], observed_at=row['observed_at'])
+        self.assertIn('pending', self.admin('metrics_info')['rule'])
+        self.admin('care', op='followup', followup_status='completed')
         self.now += timedelta(seconds=30)
         self.report(event=mixed)
         report = self.admin('metrics_query', topic='睡眠')
+        self.assertNotIn('pending', report['rule'])
         self.assertEqual(report['current']['mean_seconds'], (7 * 60 - 8) * 60)
         self.assertEqual(report['rows'][0]['nap_seconds'], 3600)
         self.report(
