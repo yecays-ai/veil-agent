@@ -6,6 +6,7 @@ Depends only on storage/primitives, storage/brain_events, and content_safety.
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import nullcontext
 from heapq import nlargest
 import json
 from pathlib import Path
@@ -670,15 +671,19 @@ def dream_version_fields(card, *, body_hash=None, updated_at=None):
 
 
 def read_dream_memories(db, memory_id=None, *, metadata_only=False):
-    if db is None or not db.is_file():
+    writing = isinstance(db, sqlite3.Connection)
+    if not writing and (db is None or not db.is_file()):
         return []
-    with BrainRead(db) as reader:
-        conn = reader.connection
-        conn.execute('BEGIN')
+    with nullcontext() if writing else BrainRead(db) as reader:
+        conn = db if writing else reader.connection
+        if not writing:
+            conn.execute('BEGIN')
         ids = [memory_id] if isinstance(memory_id, str) else memory_id
         args = {'ids': json.dumps(list(ids))} if ids is not None else {}
         scope = ' IN (SELECT value FROM json_each(:ids))'
-        rows = conn.execute(f"""
+        cursor = conn.cursor()
+        cursor.row_factory = sqlite3.Row
+        rows = cursor.execute(f"""
             WITH picked AS (
                 SELECT memory_id,event_id,updated_at,status,story,
                    row_number() OVER (PARTITION BY memory_id ORDER BY julianday(last_at) DESC,event_id) AS n

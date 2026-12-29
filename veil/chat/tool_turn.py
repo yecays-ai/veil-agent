@@ -83,7 +83,7 @@ class ToolTurn:
         context = TurnContext('', role='dream', cfg=cfg, memory=None, history=[], opening_turn=False,
                               observed_ratio=chat.budget.input_token_ratio(cfg), turn=chat.turn, memory_query=None)
         context.rows = []
-        context.dream_surfaced, context.dream_changes, context.dream_edited_memories, context.dream_base = {}, [], set(), 2
+        context.dream_surfaced, context.dream_changes, context.dream_edited_memories, context.dream_base = {}, [], {}, 2
         context.dream_read_receipts, context.dream_activity_reads = {}, {}
         return cls(chat, context, retry_of_request_id=None, kind='dream')
 
@@ -515,8 +515,14 @@ class ToolTurn:
         revisions = {} if source_read else self.context.dream_surfaced if self.turn.dream else {}
         reads = (self.chat.memory.isolated_reads(revisions)
                  if self.turn.dream and self.chat.memory else nullcontext({}))
-        with reads:
-            execution = attempt.execute(self.chat, self.offered, self.messages, refusal)
+        from veil.brain.storage.brain_authority import dream_writes
+        writes = {} if self.turn.dream and attempt.name in ('hold', 'trace_mem') else None
+        token = dream_writes.set(writes)
+        try:
+            with reads:
+                execution = attempt.execute(self.chat, self.offered, self.messages, refusal)
+        finally:
+            dream_writes.reset(token)
         if self.turn.dream and contains_secret(execution.result):
             execution = _ToolExecution('Sensitive material omitted.', '被拒绝', attempt.name)
         message = result_state = None
@@ -532,6 +538,8 @@ class ToolTurn:
                 attempt.call.id, execution, attempt.name, next_offered, reply_note=note, private_browser=attempt.private_browser)
             message = self.messages[-1]
             if self.turn.dream and execution.state == '成功':
+                if writes:
+                    self.context.dream_edited_memories.update(writes)
                 self._record_dream_change(attempt, execution)
                 if (source_read and revisions or attempt.name == 'my_log') and result_state not in ('已截断', '结果过长'):
                     activity = {}
@@ -578,14 +586,6 @@ class ToolTurn:
             'summary': str(execution.summary or name)[:120],
             'result': redact_text(str(execution.result or ''))[:240],
         })
-        if name == 'hold':
-            for key in (args.get('target_id'), *(args.get('merge_ids') or ())):
-                if isinstance(key, str) and key:
-                    self.context.dream_edited_memories.add(key)
-            if (receipt := getattr(execution.result, 'memory_receipt', None)) and receipt[0]:
-                self.context.dream_edited_memories.add(receipt[0])
-        elif name == 'trace_mem' and isinstance(bid := args.get('bucket_id'), str) and bid:
-            self.context.dream_edited_memories.add(bid)
 
     def _stage_tool_batch(self, step, message, next_offered):
         assistant_record = assistant_tool_turn(message, self.context.cfg.provider)

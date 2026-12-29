@@ -39,6 +39,7 @@ from veil.core.budget import UsageUnavailable
 from veil.core.facts import (
     activity_deliveries,
     activity_evidence,
+    short_activity_text,
     estimate_request_tokens,
     native_token_limits,
     request_byte_size,
@@ -126,19 +127,17 @@ class CognitiveConsolidator:
             state = self._load_state()
             if action in ('stop', 'skip'):
                 self.cancel.set()
-                now = _parse_dt(self._now())
-                night = self._night_start(now)
-                if now >= night + DREAM_WINDOW:
-                    night += timedelta(days=1)
-                state['skip_night'] = night.date().isoformat()
+                state['skip_night'] = self._night_start(_parse_dt(self._now()), upcoming=True).date().isoformat()
                 self._save_state(state)
                 return dict(ok=True, status='stopped')
             if action != 'start':
                 return dict(ok=False, error='未知整理操作')
             if self._run_lock.locked() or (self._manual and self._manual.is_alive()):
                 return dict(ok=True, status='already_running')
-            state['skip_night'] = ''
-            self._save_state(state)
+            now = _parse_dt(self._now())
+            if now < self._night_start(now) + DREAM_WINDOW:
+                state['skip_night'] = ''
+                self._save_state(state)
             self.cancel.clear()
             self._manual = threading.Thread(target=self.run_once, kwargs={'force': True}, daemon=True)
             self._manual.start()
@@ -153,11 +152,15 @@ class CognitiveConsolidator:
             logging.getLogger(__name__).warning('Scheduled Dream failed (%s)', type(exc).__name__)
             return None
 
-    def _night_start(self, moment):
+    def _night_start(self, moment, *, upcoming=False):
         experience = (getattr(self.cfg, 'memory', None) or {}).get('experience')
         hour, minute = map(int, load_experience_settings(experience)['day_end'].split(':'))
         boundary = moment.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        return boundary - timedelta(days=1) if moment < boundary else boundary
+        if moment < boundary:
+            boundary -= timedelta(days=1)
+        if upcoming and moment >= boundary + DREAM_WINDOW:
+            boundary += timedelta(days=1)
+        return boundary
 
     def _due_check(self, state, values, *, trigger, force):
         if not values['enabled'] and trigger != 'manual':
@@ -224,7 +227,8 @@ class CognitiveConsolidator:
             'new_memories': [{'memory_id': m['id'], 'title': m['title'], 'created': m['created'],
                               **({'event_id': m['event_id']} if m.get('event_id') else {}),
                               **({'locked': True} if m.get('locked') else {})} for m in materials['new_memories']],
-            'autonomy_activities': [{'activity_id': a['id'], 'started_at': a['started_at'], 'result': a['result']}
+            'autonomy_activities': [{'activity_id': a['id'], 'started_at': a['started_at'], 'result': a['result'],
+                                     'focus': short_activity_text(a['focus'] or a['decision'], 100)}
                                     for a in materials['autonomy_items']],
         }
         # A directory is a clue, not a batch or an assertion that anything was read.
@@ -403,7 +407,10 @@ class CognitiveConsolidator:
             state = self._load_state()
             state.update(last_run_at=finished_at, last_run_id=run_id, last_status=status, last_reason=reason)
             if status == 'failed' or reason == 'no_pending_progress':
-                state['skip_night'] = self._night_start(_parse_dt(started_at)).date().isoformat()
+                started = _parse_dt(started_at)
+                night = self._night_start(started)
+                if started < night + DREAM_WINDOW:
+                    state['skip_night'] = max(state['skip_night'], night.date().isoformat())
             if status == 'completed':
                 state['last_success_at'] = started_at
                 if advance:
@@ -424,14 +431,13 @@ class CognitiveConsolidator:
         status = outcome.get('status') or 'failed'
         reason = outcome.get('reason') or ''
         advance = None
-        edited = outcome.get('edited_memories') or set()
+        edited = outcome.get('edited_memories') or {}
         if status == 'completed':
-            refreshed = {m['id']: m['fingerprint'] for m in read_dream_memories(self._db_path, list(edited), metadata_only=True)} if edited else {}
-            mem_marks = {m['id']: refreshed.get(m['id'], m['fingerprint']) for m in sent_mem}
-            mem_marks.update(refreshed)
+            mem_marks = {m['id']: m['fingerprint'] for m in sent_mem}
+            mem_marks.update(edited)
             auto_marks = {a['started_at']: a['fingerprint'] for a in sent_auto}
             advance = {'memories': mem_marks, 'autonomy': auto_marks}
-            if trigger == 'scheduled' and not (sent_mem or sent_auto or edited.intersection(m['id'] for m in materials['new_memories'])):
+            if trigger == 'scheduled' and not (sent_mem or sent_auto or edited.keys() & {m['id'] for m in materials['new_memories']}):
                 reason = 'no_pending_progress'
         extra = {
             'model': outcome.get('model') or '',
@@ -482,7 +488,7 @@ class CognitiveConsolidator:
             eff_code, eff_text = 'running', '正在整理'
         elif not values['enabled']:
             eff_code, eff_text = 'disabled', '已暂停'
-        elif state['skip_night'] >= self._night_start(_parse_dt(self._now())).date().isoformat():
+        elif state['skip_night'] == self._night_start(_parse_dt(self._now()), upcoming=True).date().isoformat():
             eff_code, eff_text = 'skipped_night', ('整理失败，本晚暂停自动重试，可手动继续'
                                                     if state['last_status'] == 'failed' else '已跳过本晚')
             if state['last_reason'] == 'no_pending_progress':

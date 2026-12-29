@@ -101,6 +101,7 @@ class ToolFirstDreamTests(unittest.TestCase):
                 self.assertIn('Morning walk follow-up', by_title)
                 self.assertIn('Lost umbrella', by_title)
                 self.assertEqual(len(payload['autonomy_activities']), 1)
+                self.assertEqual(payload['autonomy_activities'][0]['focus'], 'Sketching canal bridge')
                 self.assertTrue(all('text' not in m for m in by_title.values()))
                 return _tool_msg([
                     ('read-p', 'read_memory', {'memory_id': by_title['Morning walk']['memory_id']}),
@@ -148,7 +149,7 @@ class ToolFirstDreamTests(unittest.TestCase):
         store.append('probe/chat.jsonl', {'role': 'user', 'content': 'Found the umbrella at the cafe, all sorted.', 'message_id': 'u2', 'time': '2026-12-28T14:00:00+08:00'})
         store.append('probe/autonomy.jsonl', {
             'started_at': '2026-12-28T15:00:00+08:00', 'result': '完成',
-            'focus': 'Sketching canal bridge', 'decision': 'Saved a rough study.', 'ok_tools': ['scribble'],
+            'current_focus': 'Sketching canal bridge', 'decision': 'Saved a rough study.', 'ok_tools': ['scribble'],
         })
         self.assertEqual(native.invoke('hold', {'title': 'Morning walk', 'content': 'Walked by the canal at dawn.'})[1], '成功')
         self.assertEqual(native.invoke('hold', {'title': 'Morning walk follow-up', 'content': 'Talked about keeping weekend mornings quiet.'})[1], '成功')
@@ -281,6 +282,76 @@ class ToolFirstDreamTests(unittest.TestCase):
             self.assertEqual(reader.memory(mid)['body'], 'Lan updated this memory herself.')
         # Because Lan edited it concurrently, its new fingerprint is still pending for the next Dream.
         self.assertEqual(chat.consolidation.status()['effective']['pending_memories'], 1)
+
+    def test_panel_edit_after_dream_write_remains_pending(self):
+        from unittest.mock import patch
+        from veil.chat.request_context import TurnContext
+
+        append = TurnContext.append_tool_result
+
+        def panel_edit_before_receipt(context, call_id, *args, **kwargs):
+            if call_id == 'edit':
+                mid = next(iter(native.events.events().values()))['memory_id']
+                with BrainRead(chat.memory.brain_authority.db_path) as reader:
+                    self.assertEqual(reader.memory(mid)['body'], 'Dream version.')
+                self.assertTrue(native.panel_edit(mid, {'content': 'Later panel version.'})[0])
+            return append(context, call_id, *args, **kwargs)
+
+        def model(messages, **kwargs):
+            if messages[-1]['role'] == 'user':
+                mid = json.loads(messages[-1]['content'])['new_memories'][0]['memory_id']
+                return _tool_msg([('read', 'read_memory', {'memory_id': mid})]), 80, 10, 0, 'tool_calls'
+            if messages[-1]['tool_call_id'] == 'read':
+                mid = json.loads(messages[-1]['content'])['memory_id']
+                return _tool_msg([('edit', 'trace_mem', {'bucket_id': mid, 'content': 'Dream version.',
+                                                         'edit_reason': 'tidy'})]), 80, 10, 0, 'tool_calls'
+            return _text_msg('Done.'), 80, 10, 0, 'stop'
+
+        *_, native, chat = self._build_env(model)
+        native.invoke('hold', {'title': 'Evening', 'content': 'First version.'})
+        cons = chat.consolidation
+        with patch.object(TurnContext, 'append_tool_result', panel_edit_before_receipt):
+            out = cons.run_once()
+        self.assertTrue(out['ok'], out)
+        self.assertEqual([c['tool'] for c in out['changes']], ['trace_mem'])
+        self.assertEqual(cons.status()['effective']['pending_memories'], 1)
+
+    def test_daytime_manual_retry_preserves_explicit_skip_only(self):
+        *_, native, chat = self._build_env(lambda *a, **k: (_text_msg('cut'), 80, 10, 0, 'length'))
+        cons = chat.consolidation
+        cons.update_settings({'enabled': True})
+        native.invoke('hold', {'title': 'Morning', 'content': 'Rain.'})
+        cons.control('skip')
+        cons._now = lambda: '2026-12-29T07:29:00+08:00'
+        self.assertEqual(cons.status()['effective']['code'], 'skipped_night')
+        cons._now = lambda: '2026-12-29T07:30:00+08:00'
+        self.assertEqual(cons.status()['effective']['code'], 'active')
+        self.assertEqual(cons.run_once()['reason'], 'output_truncated')
+        self.assertEqual(cons.status()['effective']['code'], 'active')
+        cons.control('skip')
+        cons.control('start')
+        cons._manual.join(timeout=5)
+        self.assertFalse(cons._manual.is_alive())
+        cons._now = lambda: '2026-12-29T23:50:00+08:00'
+        self.assertEqual(cons.tick()['reason'], 'skipped_night')
+
+    def test_old_run_cannot_replace_next_night_skip(self):
+        *_, native, chat = self._build_env(lambda *a, **k: (_text_msg('cut'), 80, 10, 0, 'length'))
+        cons = chat.consolidation
+        record = cons._record_outcome
+
+        def skip_before_recording(*args):
+            cons._now = lambda: '2026-12-29T07:31:00+08:00'
+            cons.control('skip')
+            return record(*args)
+
+        cons._record_outcome = skip_before_recording
+        cons.update_settings({'enabled': True})
+        native.invoke('hold', {'title': 'Morning', 'content': 'Rain.'})
+        cons._now = lambda: '2026-12-29T07:29:00+08:00'
+        self.assertEqual(cons.tick()['reason'], 'output_truncated')
+        cons._now = lambda: '2026-12-29T23:50:00+08:00'
+        self.assertEqual(cons.tick()['reason'], 'skipped_night')
 
     def test_dream_model_routing_shared_budget_stop_and_truncation(self):
         models_json = {
