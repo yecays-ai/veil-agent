@@ -104,13 +104,15 @@ type EngineTab = "overview" | "recall" | "health";
 
 const dreamResult: Record<string, string> = {
   completed: "本次整理已完成",
+  empty_response: "模型未返回整理结果，材料已保留",
+  incomplete_read: "长记忆尚未读完，仍在待整理列表中",
   output_truncated: "整理输出被截断",
   reasoning_exhausted: "推理用完了可用输出额度",
   settings_changed: "设置已变化，将使用新配置",
   stopped: "已停止，本晚不再自动整理",
   timeout: "模型连接超时",
   context_limit: "上下文容量不足",
-  budget_exhausted: "整理额度不足",
+  budget_exhausted: "共享预算不足",
   already_running: "正在整理中",
   no_new_material: "没有新材料",
   model_unavailable: "模型线路不可用",

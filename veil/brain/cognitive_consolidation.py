@@ -61,7 +61,7 @@ def _pack_memory(item, *, omit_body=False):
     if item.get('chat_refs'):
         out['chat_refs'] = item['chat_refs']
     if omit_body:
-        out['body_omitted'] = 'Too large to inline; use read_memory or memory_timeline.'
+        out['body_omitted'] = 'Use read_memory with next_offset and version to page through this memory.'
     else:
         out['text'] = item.get('event_story') or item.get('body') or ''
     return out
@@ -229,13 +229,15 @@ class CognitiveConsolidator:
             return counts
         return {
             'counts': counts,
+            'last_success_at': state['last_success_at'],
             'new_memories': pending_mem,
             'autonomy_items': pending_auto,
             'active_memory_ids': [m['id'] for m in memories],
             'active_autonomy_ids': [a['started_at'] for a in wakes],
         }
 
-    def _build_messages(self, memories, wakes, limit, calibration, tools):
+    def _build_messages(self, materials, limit, calibration, tools):
+        memories, wakes = materials['new_memories'], materials['autonomy_items']
         head = []
         if persona := getattr(self.cfg, 'persona', None):
             head.append({'role': 'system', 'content': persona})
@@ -246,13 +248,15 @@ class CognitiveConsolidator:
             key=lambda row: row[1],
         )
         as_of = self._now()
-        count = len(timeline)
+        count = count_total = len(timeline)
         while count > 0:
             picked = timeline[:count]
             sel_mem = [item for kind, _, item in picked if kind == 'm']
             sel_auto = [item for kind, _, item in picked if kind == 'a']
             payload = {
                 'as_of': as_of,
+                'last_success_at': materials['last_success_at'],
+                'remaining_after_batch': count_total - count,
                 'new_memories': [_pack_memory(m) for m in sel_mem],
                 'autonomy_activities': [_pack_activity(a) for a in sel_auto],
             }
@@ -290,6 +294,7 @@ class CognitiveConsolidator:
                  'model': cfg.provider['model'], 'changes': turn.context.dream_changes,
                  'edited_memories': turn.context.dream_edited_memories}
         sent_mem, sent_auto, messages = [], [], None
+        next_offset, version = 0, None
 
         for index in turn.steps():
             if stopped():
@@ -297,7 +302,7 @@ class CognitiveConsolidator:
             tools = turn.offered
             if messages is None:
                 messages, sent_mem, sent_auto, inlined = self._build_messages(
-                    materials['new_memories'], materials['autonomy_items'], limit, turn.context.calibration, tools,
+                    materials, limit, turn.context.calibration, tools,
                 )
                 if messages is None:
                     return {**usage, 'status': 'failed', 'reason': 'context_limit', 'sent_mem': [], 'sent_auto': []}
@@ -327,6 +332,21 @@ class CognitiveConsolidator:
             if error:
                 return {**usage, 'status': 'failed', 'reason': error, 'sent_mem': sent_mem, 'sent_auto': sent_auto}
             _, _, outbound, size, _ = request
+            # Only count intact pages actually included in a request, even after history trimming.
+            if not inlined and next_offset is not None:
+                for row in outbound:
+                    if row.get('role') != 'tool':
+                        continue
+                    try:
+                        page = json.loads(row['content'])
+                    except (ValueError, TypeError):
+                        continue
+                    if (isinstance(page, dict) and page.get('memory_id') == sent_mem[0]['id']
+                            and page.get('offset') == next_offset and 'next_offset' in page
+                            and page.get('version') and (not version or page['version'] == version)):
+                        next_offset, version = page['next_offset'], page['version']
+                        if next_offset is None:
+                            break
             models = getattr(self.cfg, 'models', None)
             if self.settings() != values or (models and models.revision != cfg.provider['_settings_revision']):
                 return {**usage, 'status': 'skipped', 'reason': 'settings_changed', 'sent_mem': sent_mem, 'sent_auto': sent_auto}
@@ -380,6 +400,9 @@ class CognitiveConsolidator:
             calls = getattr(message, 'tool_calls', None)
             if not calls:
                 note = redact_text(str(getattr(message, 'content', '') or '').strip())[:400]
+                if not note or (not inlined and next_offset is not None):
+                    return {**usage, 'status': 'failed', 'reason': 'empty_response' if not note else 'incomplete_read',
+                            'sent_mem': sent_mem, 'sent_auto': sent_auto}
                 return {**usage, 'ok': True, 'status': 'completed', 'reason': '', 'note': note,
                         'sent_mem': sent_mem, 'sent_auto': sent_auto}
             with execution_task(run_id):
@@ -448,6 +471,8 @@ class CognitiveConsolidator:
                 self._save_state(state, active_memory_ids=(active or {}).get('memories'),
                                  active_autonomy_ids=(active or {}).get('autonomy'))
             else:
+                if status == 'failed':
+                    state['skip_night'] = self._night_start(_parse_dt(started_at)).date().isoformat()
                 self._save_state(state)
         self.store.append(self.log_file, record)
         return dict(record, ok=status == 'completed' or reason == 'no_new_material')
@@ -515,7 +540,8 @@ class CognitiveConsolidator:
         elif not values['enabled']:
             eff_code, eff_text = 'disabled', '已暂停'
         elif state['skip_night'] >= self._night_start(_parse_dt(self._now())).date().isoformat():
-            eff_code, eff_text = 'skipped_night', '已跳过本晚'
+            eff_code, eff_text = 'skipped_night', ('整理失败，本晚暂停自动重试，可手动继续'
+                                                    if state['last_status'] == 'failed' else '已跳过本晚')
         elif budget_info.get('unavailable'):
             eff_code, eff_text = 'budget_unavailable', '费用账本暂不可读'
         elif state['last_status'] == 'budget_exhausted':

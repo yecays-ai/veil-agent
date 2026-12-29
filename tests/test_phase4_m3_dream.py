@@ -62,7 +62,7 @@ class ToolFirstDreamTests(unittest.TestCase):
             profile={'learned': True, 'file': 'learned-context.json'},
         )
         budget = Budget(store, daily=Decimal('10'), monthly=Decimal('100'))
-        memory = Memory(cfg, store, budget, Mock())
+        memory = Memory(cfg, store, budget, Mock(return_value=('', 10, 1, 0, 'stop')))
         memory.embedder = lambda: None
         self.addCleanup(memory.__exit__, None, None, None)
         if models_json is not None:
@@ -340,12 +340,41 @@ class ToolFirstDreamTests(unittest.TestCase):
         spent, _ = budget.category_totals('probe', category=COST_CATEGORY)
         self.assertGreater(spent, Decimal('0'))
 
-    def test_dream_scheduling_backlog_slicing_and_oversized_memory_fallback(self):
-        seen_payloads = []
+    def test_monthly_budget_rechecked_before_tool_continuation(self):
+        calls = []
 
         def model(messages, **kwargs):
-            seen_payloads.append(json.loads(messages[-1]['content']))
-            return _text_msg('Reviewed batch.'), 80, 10, 0, 'stop'
+            calls.append(messages[-1]['role'])
+            budget.monthly = Decimal('0.0001')
+            return _tool_msg([('p', 'profile_sheet', {})]), 80, 10, 0, 'tool_calls'
+
+        _, _, budget, _, native, chat = self._build_env(model)
+        native.invoke('hold', {'title': 'Rain', 'content': 'Cold night.'})
+        cons = chat.consolidation
+        out = cons.run_once()
+        self.assertEqual(out['status'], 'budget_exhausted')
+        self.assertEqual(calls, ['user'])
+        self.assertEqual(cons.status()['effective']['pending_memories'], 1)
+        spent, pending = budget.category_totals('probe', category=COST_CATEGORY)
+        self.assertEqual(pending, 0)
+        self.assertEqual(float(spent), out['cost_cny'])
+
+    def test_dream_scheduling_backlog_slicing_and_oversized_memory_fallback(self):
+        seen_payloads = []
+        mode = 'ignore'
+
+        def model(messages, **kwargs):
+            data = json.loads(messages[-1]['content'])
+            if messages[-1]['role'] == 'user':
+                seen_payloads.append(data)
+                if mode == 'ignore':
+                    return _text_msg('Reviewed batch.'), 80, 10, 0, 'stop'
+                args = {'memory_id': data['new_memories'][0]['memory_id']}
+            elif data['next_offset'] is not None and mode == 'all':
+                args = {'memory_id': data['memory_id'], 'offset': data['next_offset'], 'version': data['version']}
+            else:
+                return _text_msg('Reviewed batch.'), 80, 10, 0, 'stop'
+            return _tool_msg([('page' + str(args.get('offset', 0)), 'read_memory', args)]), 80, 10, 0, 'tool_calls'
 
         _, _, _, _, native, chat = self._build_env(model, max_input_tokens=8000, persona='Short.')
         # One long memory (~10.2k est tokens with tools) that cannot fit inline in an 8000-token window,
@@ -364,14 +393,46 @@ class ToolFirstDreamTests(unittest.TestCase):
         # Inside dream window runs and falls back to metadata-only for the huge memory instead of failing.
         cons._now = lambda: '2026-12-28T23:50:00+08:00'
         out = cons.run_once(trigger='scheduled')
-        self.assertTrue(out['ok'], out)
-        self.assertEqual(len(seen_payloads), 1)
+        self.assertEqual(out['reason'], 'incomplete_read')
+        self.assertEqual(cons.tick()['reason'], 'skipped_night')
         self.assertIn('body_omitted', seen_payloads[0]['new_memories'][0])
+        mode = 'partial'
+        self.assertEqual(cons.run_once()['reason'], 'incomplete_read')
+        mode = 'all'
+        out = cons.run_once()
+        self.assertTrue(out['ok'], out)
+        self.assertEqual(cons.run_once()['reason'], 'no_new_material')
 
         # Next night within 48h interval is skipped.
         self.assertEqual(native.invoke('hold', {'title': 'Next day note', 'content': 'Sunny morning.'})[1], '成功')
         cons._now = lambda: '2026-12-29T23:50:00+08:00'
         self.assertEqual(cons.run_once(trigger='scheduled')['reason'], 'interval_not_elapsed')
+
+    def test_empty_or_truncated_reply_keeps_backlog_and_pauses_auto_retry(self):
+        responses = iter([('cut', 'length'), ('', 'stop'), ('No changes needed.', 'stop'), ('Done.', 'stop')])
+        packets = []
+
+        def model(messages, **kwargs):
+            packets.append(json.loads(messages[-1]['content']))
+            note, finish = next(responses)
+            return _text_msg(note), 80, 10, 0, finish
+
+        *_, native, chat = self._build_env(model)
+        cons = chat.consolidation
+        cons.update_settings({'enabled': True})
+        native.invoke('hold', {'title': 'Rain', 'content': 'Cold night.'})
+        self.assertEqual(cons.tick()['reason'], 'output_truncated')
+        cons._now = lambda: '2026-12-28T23:50:00+08:00'
+        self.assertEqual(cons.tick()['reason'], 'skipped_night')
+        self.assertEqual(len(packets), 1)
+        self.assertEqual(cons.run_once()['reason'], 'empty_response')
+        cons._now = lambda: '2026-12-29T23:50:00+08:00'
+        self.assertTrue(cons.tick()['ok'])
+        self.assertEqual(packets[0]['new_memories'], packets[2]['new_memories'])
+        native.invoke('hold', {'title': 'Sun', 'content': 'Warm day.'})
+        self.assertTrue(cons.run_once()['ok'])
+        self.assertEqual(packets[-1]['last_success_at'], cons._now())
+        self.assertEqual(packets[-1]['remaining_after_batch'], 0)
 
     def test_trace_mem_close_event_contract(self):
         _, _, _, memory, native, _ = self._build_env(lambda *a, **k: (_text_msg('ok'), 10, 5, 0, 'stop'))
@@ -404,3 +465,4 @@ class ToolFirstDreamTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
