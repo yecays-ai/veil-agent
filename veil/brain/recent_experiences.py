@@ -7,7 +7,7 @@ from veil.brain.storage.primitives import aware_record_time, short_text
 from veil.core.agent_types import UserError
 from veil.core.facts import activity_context, activity_deliveries, activity_note
 from veil.life.life_state import local_time_label
-from veil.tools.recorded_tools import recorded_tool_name, recorded_target
+from veil.tools.recorded_tools import recorded_tool_name
 
 MAX_ITEMS = 5
 MAX_CONTEXT_BYTES = 18000
