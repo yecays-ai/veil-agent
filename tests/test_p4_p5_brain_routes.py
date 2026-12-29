@@ -371,11 +371,22 @@ class P4P5BrainRoutesTest(TestCase):
             self.assertEqual(client.get(url).json()['issues'], [])
             write('read', 404)
             self.hub.chat.cfg.id = 'peter'
-            write('notes', revision=1, text='批注')
-            write('draft', 409, revision=1, text='旧稿')
-            write('draft', revision=2, text='可公开')
-            self.assertEqual(write('read'), dict(report=original, notes='批注', draft='可公开', revision=3))
-            write('delete', revision=3)
+            old = write('read')['archive_id']
+            write('notes', archive_id=old, revision=1, text='批注')
+            write('draft', 409, archive_id=old, revision=1, text='旧稿')
+            write('draft', archive_id=old, revision=2, text='可公开')
+            self.assertEqual(write('read'), dict(archive_id=old, report=original, notes='批注', draft='可公开', revision=3))
+            write('delete', archive_id=old, revision=3)
+
+            rebuilt = write('create', report=original)
+            current = rebuilt['archive_id']
+            self.assertNotEqual(current, old)
+            for action in ('notes', 'draft', 'delete'):
+                write(action, 409, archive_id=old, revision=1, text='旧页面')
+                write(action, 409, revision=1, text='无编号页面')
+                self.assertEqual(write('read'), rebuilt)
+            write('notes', archive_id=current, revision=1, text='新批注')
+            write('delete', archive_id=current, revision=2)
             self.assertEqual(client.get(url).json()['issues'], [])
             key = '../other'
             write('create', 400, report='test')

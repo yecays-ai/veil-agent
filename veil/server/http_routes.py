@@ -6,6 +6,7 @@ import re
 import sqlite3
 import threading
 from datetime import date
+from uuid import uuid4
 
 from veil.brain import brain_health
 from veil.brain import brain_p4_api as brain
@@ -279,14 +280,18 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
                     if not isinstance(report, str) or not report.strip():
                         raise ValueError
                     folder.mkdir(parents=True, exist_ok=True)
-                    item = {'report': report, 'notes': '', 'draft': '', 'revision': 1}
+                    item = {'archive_id': uuid4().hex, 'report': report, 'notes': '', 'draft': '', 'revision': 1}
                 else:
                     if not path.exists():
                         return http_response(404, {'error': '档案不存在，请刷新。'})
                     item = json.loads(path.read_text(encoding='utf-8'))
                     if action == 'read':
+                        if not item.get('archive_id'):
+                            item['archive_id'] = uuid4().hex
+                            brain_health._write_json(path, item)
                         return http_response(200, item)
-                    if body.get('revision') != item['revision']:
+                    if (not item.get('archive_id') or body.get('archive_id') != item['archive_id']
+                            or body.get('revision') != item['revision']):
                         return http_response(409, {'error': '另一端已更新，请复制未保存的文字后重新打开。'})
                     if action == 'delete':
                         path.unlink()

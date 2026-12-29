@@ -7,7 +7,7 @@ import { ReportBody } from "./ReportBody";
 
 const reference = /\[\[([A-Za-z0-9_-]{1,100})\]\]/g;
 const url = "/api/brain/health/archive";
-type Issue = { report: string; notes: string; draft: string; revision: number };
+type Issue = { archive_id: string; report: string; notes: string; draft: string; revision: number };
 type Mode = "list" | "create" | "read" | "notes" | "draft";
 const labels = { create: "收录报告", notes: "角色批注", draft: "公开稿" };
 
@@ -35,8 +35,9 @@ export function HealthArchive({ open }: { open: (id: string) => void }) {
     setBusy(true);
     setError("");
     try {
-      const result = await api<Issue>(url, { action, key: id, revision: item?.revision,
-        ...(action === "create" ? { report: text } : { text }) });
+      const result = await api<Issue>(url, { action, key: id,
+        ...(action === "create" ? { report: text } : action === "read" ? {} :
+          { archive_id: item?.archive_id, revision: item?.revision, text }) });
       setKey(id);
       setItem(action === "delete" ? undefined : result);
       show(action === "delete" ? "list" : "read");
