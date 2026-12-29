@@ -639,7 +639,7 @@ class NativeMemoryTools:
                        + ' on the memory page, so you cannot change, merge or archive it. Save what is new as a separate memory with link_to instead.')
             return refusal, '被拒绝', summary
         if any(card_revision(cards[key]) != seen[key] for key in ids):
-            return 'A memory changed or was only partly read. Read the full current version before rewriting or merging.', '被拒绝', summary
+            return 'Memory changed or was partly read. Read the full current version before rewriting or merging.', '被拒绝', summary
         sources = {key: cards[key]['body'] for key in source_ids}
         provenance = _merge_provenance(self.memory, explicit_sources)
         try:
