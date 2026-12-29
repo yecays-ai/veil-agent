@@ -24,7 +24,7 @@ from veil.tools.host_turn import SUBAGENT_RESULT_BYTES, current_subagent_id
 from veil.tools.host_files import (
     GIFT_PREFIXES, HOST_FILE_TOOL_NAMES, WRITE_OPERATIONS, workspace_relative_path,
     file_tool_for_role, host_file_operation, invoke_host_file_tool, keep_previous_version, resolve_host_path,
-    listing_page, read_text_page, write_workspace_bytes,
+    listing_page, read_version_page, write_workspace_bytes,
 )
 from veil.windows.windows_observer import WindowsObservationTools
 from veil.windows.windows_interaction import (
@@ -406,7 +406,8 @@ class FilesystemTools:
                     if should_stop and should_stop():
                         return 'Stopped before accessing the backup.', '已停止', str(rel)
                     if name == 'file_versions':
-                        return read_text_page(versions[version], args, max_bytes), '成功', str(rel)
+                        page, state = read_version_page(versions[version], args.get('offset', 0), max_bytes, should_stop)
+                        return page, state, str(rel)
                     return write_workspace_bytes(target, str(rel), versions[version].read_bytes(), self._maybe_keep_version)
             except ValueError as exc:
                 return str(exc), '被拒绝', name

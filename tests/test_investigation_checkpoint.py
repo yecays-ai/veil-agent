@@ -72,6 +72,24 @@ class InvestigationCheckpointTests(unittest.TestCase):
         self.assertIsNone(checkpoint.resume_guard('scribble', {'path': 'a.txt'}))
         self.assertIn('do not replay', checkpoint.resume_guard('scribble', {'path': 'b.txt'}))
 
+    def test_renaming_a_background_job_preserves_legacy_refusal_and_verification(self):
+        from tests.timeline_support import historical_user_receipt
+        from veil.tools.tool_facts import receipt_hashes, replay_receipt
+
+        checkpoint = InvestigationCheckpoint(self.store, 'test')
+        args = {'command': 'fixture-command', 'background': True}
+        renamed = dict(args, label='new name')
+        checkpoint.record('Run fixture.', 'request-1', 'run_command', args, '结果未知',
+                          'background job', '', call_id='job')
+        row = {'request_id': 'request-1', 'call_id': 'job', 'tool': 'run_command', 'state': '结果未知',
+               'arguments_hash': tool_arguments_hash(args), 'foreground_unknown': True, 'side_effect': True}
+        self.store.append('test/tools.jsonl', row)
+        self.assertEqual(replay_receipt([(row, False)], 'shell', **receipt_hashes('shell', renamed)), row)
+        self.assertIn('do not replay', checkpoint.resume_guard('shell', renamed))
+        self.assertIsNone(checkpoint.resume_guard('shell', dict(renamed, command='different command')))
+        historical_user_receipt(self.store, 'test', 'request-1', 'job', 'not_executed', 'Confirmed in fixture')
+        self.assertIsNone(checkpoint.resume_guard('shell', renamed))
+
     def test_old_checkpoint_released_only_by_matching_renamed_receipt(self):
         checkpoint = InvestigationCheckpoint(self.store, 'test')
         args = {'path': 'synthetic.txt'}

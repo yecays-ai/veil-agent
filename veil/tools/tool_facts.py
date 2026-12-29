@@ -243,6 +243,10 @@ def _blocks_replay(row, orphaned, *, recovering):
     return status in ('succeeded', 'confirmation_required') or state == '已停止' or bool(row.get('queued_ids'))
 
 
+def shell_effect_arguments(args):
+    return {key: value for key, value in args.items() if key != 'label'} if isinstance(args, dict) else args
+
+
 def receipt_hashes(name, args, *, workspace=None):
     """Preserve the supplied arguments for verification, match retries by what would run."""
     hashes = {'arguments_hash': stable_hash(args)}
@@ -254,6 +258,8 @@ def receipt_hashes(name, args, *, workspace=None):
             body['prompt'] = body['prompt'].strip()
         if body.get('include_self_reference') is False:
             del body['include_self_reference']
+    elif name == 'shell':
+        body = shell_effect_arguments(args)
     elif workspace and name in ('scribble', 'shove_it'):
         body = args.copy()
         if body.get('operation') == 'move':
@@ -430,12 +436,15 @@ def verified_not_executed(store, character, checkpoint_request_id, item, argumen
     request_id = item.get('request_id') or checkpoint_request_id
     call_id = item.get('call_id')
     args_hash = tool_arguments_hash(json.dumps(arguments))
+    name = recorded_tool_name(item)
+    effect_hash = stable_hash(shell_effect_arguments(arguments)) if name == 'shell' else None
     rows = (row for row in store.read_incremental(f'{character}/tools.jsonl')
             if isinstance(row, dict) and row.get('request_id') == request_id and row.get('call_id')
             and (call_id is None or row['call_id'] == call_id))
-    name = recorded_tool_name(item)
     matches = [row for row, orphaned in tool_fact_rows(rows)
-               if not orphaned and name and recorded_tool_name(row) == name and row.get('arguments_hash') == args_hash]
+               if not orphaned and name and recorded_tool_name(row) == name
+               and (row.get('arguments_hash') == args_hash or
+                    (effect_hash is not None and _same_action(row, args_hash, effect_hash)))]
     # A legacy checkpoint has no call ID. Never choose between repeated calls.
     return (len(matches) == 1 and matches[0].get('verified_by') == 'user'
             and matches[0]['state'] == '已核实未执行')

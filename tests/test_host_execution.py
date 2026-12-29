@@ -1178,6 +1178,90 @@ enabled = true
             move = dict(operation='move', path=path, destination=operation + '.txt')
             self.assertEqual(self.tools.invoke('scribble', move)[1], '成功')
 
+    @unittest.skipUnless(os.name == 'nt', 'runs a real PowerShell background job')
+    def test_background_job_receipt_loss_cannot_be_replayed_with_a_new_label(self):
+        options = file_tool_options(self.tools)
+        directory = options['tools']
+        invoke = directory.invoke
+        job_args = {'command': 'Add-Content -LiteralPath result.txt -Value once', 'background': True}
+        model = Mock(side_effect=[
+            (tool_response([_call('shell', dict(job_args, label='original'), 'first')]), 30, 5, 0),
+            (tool_response([_call('shell', dict(job_args, label='renamed'), 'retry')]), 30, 5, 0),
+            (_text_message('done'), 30, 5, 0),
+        ])
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, **options, output=lambda *_: None)
+        self.addCleanup(chat.mcp_services.close)
+        host = chat.user_notices.host_jobs
+        self.addCleanup(host.stop_all)
+        submissions = []
+
+        def lose_first_receipt(name, args, *rest, **kwargs):
+            result = invoke(name, args, *rest, **kwargs)
+            if name == 'shell':
+                self.assertEqual(result[1], '成功', result)
+                submissions.append(json.loads(result[0]))
+                if len(submissions) == 1:
+                    return 'Submission receipt was lost.', '结果未知', 'background job'
+            return result
+
+        with patch.object(directory, 'invoke', side_effect=lose_first_receipt):
+            chat.send('Append one line to the isolated file.')
+        with host.lock:
+            running = tuple(host.active.values())
+        for job in running:
+            self.assertTrue(job.done.wait(12))
+        self.assertEqual([job['label'] for job in submissions], ['original'])
+        self.assertEqual((self.tools.workspace / 'result.txt').read_text().splitlines(), ['once'])
+        receipts = [m['content'] for m in model.call_args.args[0] if m['role'] == 'tool']
+        self.assertIn('do not replay', receipts[-1])
+
+    def test_large_deleted_backup_previews_read_only_through_the_page(self):
+        from io import BufferedReader
+        import re
+        from veil.tools import host_files
+
+        path = self.tools.workspace / 'demo.txt'
+        text = '中🚀\r\n' * (2 * 1024 * 1024)
+        path.write_bytes(text.encode('utf-8-sig'))  # 16 MiB plus the BOM.
+        self.assertEqual(self.tools.invoke('scribble', {'operation': 'delete', 'path': path.name})[1], '成功')
+        args = {'operation': 'versions', 'path': path.name}
+        version, state, _ = self.tools.invoke('case_the_lab', args)
+        self.assertEqual(state, '成功')
+        args['version'] = version
+        read_sizes = []
+        open_regular = host_files._open_regular_file
+
+        class CountedReader(BufferedReader):
+            def read(self, size=-1):
+                data = super().read(size)
+                read_sizes.append(len(data))
+                return data
+
+            def read1(self, size=-1):
+                data = super().read1(size)
+                read_sizes.append(len(data))
+                return data
+
+        def count_reads(target, label):
+            handle, info = open_regular(target, label)
+            return CountedReader(handle.detach()), info
+
+        offset = 0
+        with patch.object(host_files, '_open_regular_file', side_effect=count_reads):
+            for _ in range(2):
+                read_sizes.clear()
+                page, state, _ = self.tools.invoke('case_the_lab', dict(args, offset=offset))
+                self.assertEqual(state, '成功')
+                body, marker = page.rsplit('\n', 1)
+                next_offset = int(re.search(r'continue with offset=(\d+)', marker)[1])
+                self.assertEqual(next_offset, offset + len(body))
+                self.assertEqual(body, text[offset:next_offset])
+                self.assertLessEqual(len(page.encode('utf-8')), 8192)
+                self.assertLess(0, sum(read_sizes))
+                self.assertLess(sum(read_sizes), 128 * 1024)
+                offset = next_offset
+        self.assertFalse(path.exists())
+
     def test_restore_uses_only_the_named_workspace_files_versions(self):
         def write(text):
             self.assertEqual(self.tools.invoke('scribble', dict(path='draft.txt', content=text))[1], '成功')

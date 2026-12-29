@@ -4,7 +4,7 @@ from __future__ import annotations
 import base64
 from datetime import datetime, timezone
 import fnmatch
-from io import BytesIO
+from io import BytesIO, TextIOWrapper
 import os
 from pathlib import Path
 import re
@@ -205,19 +205,22 @@ def _truncate_result(text, max_result_bytes, *, offset=None):
     if offset is not None:
         if type(offset) is not int or not 0 <= offset <= len(text):
             raise ValueError(f'offset must be an integer from 0 to {len(text)}.')
-        text = text[offset:]
+        return _render_text_page(text[offset:], max_result_bytes, offset)
     raw = text.encode('utf-8')
     if len(raw) <= max_result_bytes:
-        if offset is None:
-            return text
+        return text
+    suffix = f'\n[已截断，共 {len(raw)} 字节]'
+    space = max(0, max_result_bytes - len(suffix.encode('utf-8')))
+    return TruncatedToolResult(raw[:space].decode('utf-8', errors='ignore') + suffix)
+
+
+def _render_text_page(text, max_result_bytes, offset, *, more=False):
+    raw = text.encode('utf-8')
+    if len(raw) <= max_result_bytes and not more:
         page = TextPage(text)
         page.file_page = (0, len(text), offset)
         return page
-    marker = f'已截断，共 {len(raw)} 字节'
-    if offset is None:
-        suffix = f'\n[{marker}]'
-        space = max(0, max_result_bytes - len(suffix.encode('utf-8')))
-        return TruncatedToolResult(raw[:space].decode('utf-8', errors='ignore') + suffix)
+    marker = '已截断' if more else f'已截断，共 {len(raw)} 字节'
     continuation = f'\n[{marker}; continue with offset='
     space = max_result_bytes - len(f'{continuation}{offset + len(text)}]'.encode('utf-8'))
     trimmed = raw[:max(0, space)].decode('utf-8', errors='ignore')
@@ -316,6 +319,33 @@ def read_text_page(target, args, capacity, *, scoped=False):
         raise ValueError('offset must be a non-negative integer.')
     text = _read_single_text(target, args.get('head'), args.get('tail'), text_limit=512 * 1024 if scoped else None)
     return _truncate_result(text, capacity, offset=offset)
+
+
+def read_version_page(target, offset, capacity, should_stop):
+    if type(offset) is not int or offset < 0:
+        raise ValueError('offset must be a non-negative integer.')
+    if target.suffix.lower() in _DOCUMENT_SUFFIXES:
+        return _truncate_result(_read_single_text(target), capacity, offset=offset), '成功'
+
+    handle, _ = _open_regular_file(target, 'File')
+    try:
+        with TextIOWrapper(handle, encoding='utf-8-sig', newline='') as reader:
+            # shortcut: character offsets scan the prefix without retaining it. Add seek support only if deep reads are slow.
+            remaining = offset
+            while remaining:
+                if should_stop and should_stop():
+                    return 'Stopped while reading the backup.', '已停止'
+                count = min(remaining, 64 * 1024)
+                read = len(reader.read(count))
+                remaining -= read
+                if read < count:
+                    raise ValueError(f'offset must be an integer from 0 to {offset - remaining}.')
+            if should_stop and should_stop():
+                return 'Stopped while reading the backup.', '已停止'
+            text = reader.read(capacity + 1)
+    except UnicodeDecodeError as exc:
+        raise ValueError('The backup is not valid UTF-8 text.') from exc
+    return _render_text_page(text, capacity, offset, more=len(text) > capacity), '成功'
 
 
 def _read_single_image(target):
