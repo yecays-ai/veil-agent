@@ -236,14 +236,17 @@ class BrainIndex:
         result = [{'id': k, 'title': content[k][0], 'body': content[k][1], 'created': cr or '', 'importance': imp, 'score': round(s, 6)}
                   for s, k, (_, cr, imp, *_) in winners if k in content]
         # Previous dialogue may suggest a clue, never change today's ranking.
-        # A direct title or literal topic already has its own anchor. Scattered words in a
-        # story (e.g. “当时…反应”) are not enough to suppress a separate prior-turn clue.
-        topic = query.casefold().strip(' \t\r\n.,!?;:，。！？；：')
-        if previous and bm25 and topic and not any(
-                topic in r['body'].casefold() or (r['title'] and r['title'].casefold() in topic) for r in result):
-            prior = self._keyword_scores(bm25, all_rows, match_terms(previous), allowed)
-            if prior:
-                diag['previous_candidate'] = max(prior, key=prior.get)
+        if previous and bm25:
+            # Dictionary nouns identify a named topic; pronoun/time/verb matches alone do
+            # not displace a separate prior-turn clue. Ordinary recall ranking is unchanged.
+            from jieba.posseg import cut
+            nouns = {w for w, tag in cut(query, HMM=False) if tag.startswith('n') and w not in CHINESE_STOPWORDS}
+            anchored = bool(keyword_scores) if query.isascii() else any(
+                word in r['title'] or word in r['body'] for r in result for word in nouns)
+            if not anchored:
+                prior = self._keyword_scores(bm25, all_rows, match_terms(previous), allowed)
+                if prior:
+                    diag['previous_candidate'] = max(prior, key=prior.get)
         diag.update(count=len(result), keyword_only=not vector_scores,
                     stopwords_enabled=self.stopwords_enabled, candidate_k=int(limit))
         return result
