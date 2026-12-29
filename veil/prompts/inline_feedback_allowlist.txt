@@ -11,3 +11,4 @@ dd941c0decfb feedback:runtime veil/brain/memory_native.py:472 link_to must be a 
 8be52f7c7a17 feedback:runtime veil/chat/tool_turn.py:500 Your reply reached the output limit. Continue from the exact end of your previou
 821c779790f1 feedback:runtime veil/chat/tool_turn.py:972  The reply text you wrote alongside the tool call was not sent to {user_name}. I
 bdc7207a9ba9 feedback:runtime veil/tools/user_notices.py:357 Continue only the original owner task below; stop if it is complete. Command ou
+2d6676e41ddb feedback:runtime veil/brain/learned_evidence.py:322 Source does not exist, changed or lacks a receipt. Cite a real user message or c

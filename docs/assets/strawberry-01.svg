@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="860" viewBox="0 0 720 860" role="img" aria-labelledby="title desc">
+<title id="title">First baby photo — a proposal for Lan</title>
+<desc id="desc">A little green strawberry still attached to its stem, with a very proud dad's note on the instant photo. An imaginary balcony portrait.</desc>
+<defs>
+ <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#f9ac91"/><stop offset="1" stop-color="#ffe3ac"/></linearGradient>
+ <radialGradient id="fruit" cx=".32" cy=".28" r=".74"><stop stop-color="#e5f799"/><stop offset="1" stop-color="#94bd57"/></radialGradient>
+ <path id="seed" d="M0 0q-10 -11 0 -14q10 3 0 14" fill="#fdf2b8" stroke="#7f9e44" stroke-width="2"/>
+ <clipPath id="frame"><rect x="86" y="86" width="548" height="548"/></clipPath>
+</defs>
+<rect width="720" height="860" fill="#223d42"/>
+<g transform="rotate(-3 360 430)">
+ <rect x="64" y="64" width="610" height="752" rx="4" fill="#122e32"/>
+ <rect x="55" y="55" width="610" height="752" rx="4" fill="#fff9e9"/>
+ <g clip-path="url(#frame)">
+  <rect x="86" y="86" width="548" height="548" fill="url(#sky)"/>
+  <circle cx="517" cy="218" r="75" fill="#fff2c3"/>
+  <path fill="#de8d79" d="M80 572V385h69v58h40v-19h43v87h196v-47h75v-82h50v-52h48v102h39v210H80Z"/>
+  <path stroke="#a46164" stroke-width="17" fill="none" d="M80 524H640M138 524v130m147 -130v130m147 -130v130m147 -130v130"/>
+  <path fill="none" stroke="#265944" stroke-linecap="round" stroke-width="11" d="M104 64Q351 118 360 293"/>
+  <path fill="#427956" stroke="#265944" stroke-width="6" stroke-linejoin="round" d="M305 163q6 -103 149 -103l-15 24 28 1 -29 24 22 3q-44 74 -155 51ZM249 129Q131 115 82 260l34 -11 -1 22 33 -21 3 17Q222 243 249 129Z"/>
+  <path fill="none" stroke="#8fb26b" stroke-width="4" d="M317 155l98 -57M235 142L121 232"/>
+  <path fill="url(#fruit)" stroke="#265944" stroke-width="7" d="M360 480C319 480 263 399 263 344C263 287 312 273 360 283C408 273 457 287 457 344C457 399 401 480 360 480Z"/>
+  <g><use href="#seed" x="292" y="342"/><use href="#seed" x="334" y="336"/><use href="#seed" x="386" y="336"/><use href="#seed" x="428" y="342"/><use href="#seed" x="309" y="401"/><use href="#seed" x="411" y="401"/><use href="#seed" x="342" y="434"/><use href="#seed" x="378" y="434"/><use href="#seed" x="360" y="460"/></g>
+  <path fill="#498557" stroke="#265944" stroke-width="6" stroke-linejoin="round" d="M359 279Q323 240 285 258L322 279Q285 280 278 311L341 296L359 323L381 296L442 311Q435 280 398 279L435 258Q397 240 359 279Z"/>
+  <g fill="#203a32"><ellipse cx="328" cy="366" rx="6" ry="9"/><ellipse cx="392" cy="366" rx="6" ry="9"/></g>
+  <path d="M350 375q10 13 20 0" fill="none" stroke="#203a32" stroke-width="4" stroke-linecap="round"/>
+  <g fill="#f59b77"><ellipse cx="309" cy="378" rx="10" ry="5"/><ellipse cx="411" cy="378" rx="10" ry="5"/></g>
+  <path d="M500 349q47 -18 45 -68M521 355l-25 -4 13 -21" fill="none" stroke="#fff9e9" stroke-width="5" stroke-linecap="round"/>
+  <text x="532" y="264" text-anchor="middle" font-family="monospace" font-weight="bold" font-size="21" fill="#954651" transform="rotate(8 532 264)">my son</text>
+  <text x="110" y="608" font-family="monospace" font-size="18" fill="#fff9e9" letter-spacing="2">BALCONY CAM / ARTIST'S IMPRESSION</text>
+ </g>
+ <g font-family="Georgia,serif" fill="#203d3c" text-anchor="middle"><text x="360" y="699" font-size="37" font-style="italic">He has your eyes, Lan.</text><text x="360" y="751" font-size="28">And my complete inability to tan.</text></g>
+</g>
+<path d="M259 24l199 12 -6 65 -199 -12Z" fill="#f4ce7c" opacity=".78"/>
+</svg>
