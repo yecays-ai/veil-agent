@@ -239,10 +239,13 @@ class BrainIndex:
         if previous and bm25:
             # Dictionary nouns identify a named topic; pronoun/time/verb matches alone do
             # not displace a separate prior-turn clue. Ordinary recall ranking is unchanged.
-            from jieba.posseg import cut
-            nouns = {w for w, tag in cut(query, HMM=False) if tag.startswith('n') and w not in CHINESE_STOPWORDS}
-            anchored = bool(keyword_scores) if query.isascii() else any(
-                word in r['title'] or word in r['body'] for r in result for word in nouns)
+            anchored = bool(keyword_scores)
+            if anchored and not query.isascii():
+                from jieba.posseg import cut
+                nouns = {w.casefold() for w, tag in cut(query, HMM=False)
+                         if (tag.startswith('n') or tag == 'eng') and w not in CHINESE_STOPWORDS}
+                texts = ((r['title'] + '\n' + r['body']).casefold() for r in result)
+                anchored = any(word in text for text in texts for word in nouns)
             if not anchored:
                 prior = self._keyword_scores(bm25, all_rows, match_terms(previous), allowed)
                 if prior:

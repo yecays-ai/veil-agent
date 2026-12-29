@@ -399,7 +399,7 @@ class NativeMemoryTools:
         current_revision = card_revision(card) if editing else None
         fully_read = editing and revision == current_revision
         # A unique exact passage can be corrected without replacing the unread remainder.
-        excerpt_patch = patch and not merge and (revision == '' or getattr(revision, 'revision', None) == current_revision)
+        excerpt_patch = patch and not merge and getattr(revision, 'revision', None) == current_revision
         if editing and not fully_read and not (excerpt_patch and 'title' not in args and 'why_remembered' not in args):
             return 'This memory changed or has not been read. Read it again before editing.', '被拒绝', summary
         provenance = _merge_provenance(self.memory, explicit_sources)

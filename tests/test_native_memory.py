@@ -335,8 +335,9 @@ class NativeMemoryTests(Fixture):
         merge = {'bucket_id': key, 'merge_into': 'a-002'}
         self.assertEqual(native.invoke('trace_mem', merge)[1], '被拒绝')
         self.assertIn(entries[key], self.memory.content_for(key))
-        # A unique exact passage is safe to correct without replacing the unseen text.
+        # A versioned page can correct the exact passage without replacing unseen text.
         native.max_result_bytes = 9000
+        self.assertIn('第一次看见花。', native.invoke('read_memory', {'memory_id': key, 'limit': 200})[0])
         self.assertEqual(native.invoke('trace_mem', {'bucket_id': key, 'old_str': '第一次看见花。', 'new_str': '第二次看见花。'})[1], '成功')
         self.assertEqual(native.invoke('hold', rewrite)[1], '被拒绝')
         page = json.loads(native.invoke('read_memory', {'memory_id': key, 'limit': 32})[0])
@@ -344,6 +345,16 @@ class NativeMemoryTests(Fixture):
         self.assertEqual(native.invoke('read_memory', {'memory_id': key, 'offset': 32, 'version': page['version']})[1], '被拒绝')
         self.assertEqual(native.invoke('hold', rewrite)[1], '被拒绝')
         self.assertIn('第二次看见花。', self.memory.content_for(key))
+
+    def test_unversioned_excerpt_cannot_edit_the_same_words_in_lans_later_quote(self):
+        native, _ = self._two_search_hits_with_timeline()
+        key = 'a-001'
+        self.assertIn('第一次看见花。', native.invoke('recall', {'query': 'garden', 'limit': 2})[0])
+        corrected = '她引用了原句“第一次看见花。”，不是她现在的说法。'
+        self.assertTrue(native.panel_edit(key, {'content': corrected})[0])
+        edit = {'bucket_id': key, 'old_str': '第一次看见花。', 'new_str': '第二次看见花。'}
+        self.assertEqual(native.invoke('trace_mem', edit)[1], '被拒绝')
+        self.assertEqual(self.memory.content_for(key), corrected)
 
     def test_jump_to_last_read_page_does_not_cover_the_missing_middle(self):
         key = 'story'
