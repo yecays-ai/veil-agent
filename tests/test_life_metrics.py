@@ -486,6 +486,58 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertNotIn('care_ref', query_history(self.root, args, autonomy=True)[0])
         self.assertIn('care_ref', query_history(self.root, dict(args, period='30d'), autonomy=True)[0])
 
+    def test_same_night_from_legacy_and_automatic_sources_is_not_a_conflict(self):
+        from veil.life import life_metrics, phone_health
+
+        self.admin('metrics_settings', enabled=['sleep', 'heart'])
+        text = '2026年11月29日 23:00→2026年11月30日 06:00 Core'
+        day = str(self.now.date())
+        old = phone_health.text_sleep(text)
+        old.update(confirmed=True, nap_seconds=0, sleep_hr=dict(min=59, max=90, count=47))
+        with life_metrics.database(self.root, write=True) as db:
+            life_metrics.upsert(
+                db, life_metrics.prefs(db), 'sleep', day, 'legacy', self.now, True, old, self.now.timestamp()
+            )
+        self.now += timedelta(minutes=1)
+        self.report(metrics=[night(self.now, 0, value=text)])
+        row = self.admin('metrics_query', topic='sleep')['rows'][0]
+        self.assertTrue(row['complete'])
+        self.assertEqual(row['sources'], ['apple_health'])
+        self.assertCountEqual(row['available_sources'], ['apple_health', 'legacy'])
+        visible = query_history(self.root, dict(topic='睡眠', day='today'))[0]
+        self.assertIn('25200', visible)
+        self.assertNotIn('来源冲突', visible)
+        self.now += timedelta(minutes=1)
+        self.report(metrics=[night(self.now, 0, value=text.replace('06:00', '07:00'))])
+        self.assertIn('来源冲突', query_history(self.root, dict(topic='睡眠', day='today'))[0])
+
+    def test_legacy_sleep_uses_wake_day_and_repairs_old_mixed_batch(self):
+        from veil.life import life_metrics, phone_health
+
+        self.admin('metrics_settings', enabled=['sleep'])
+        old = '2026年11月29日 00:30→2026年11月29日 07:12 Core'
+        today = '2026年11月30日 00:26→2026年11月30日 07:09 Core'
+        self.report(metrics=[night(self.now - timedelta(days=1), 480)])
+        # Reproduce the old saved row, using only a synthetic fixture.
+        intervals = [
+            (datetime.strptime(a, phone_health.DATE).astimezone(), datetime.strptime(b, phone_health.DATE).astimezone(), k)
+            for a, b, k in phone_health.SLEEP_LINE.findall(old + '\n' + today)
+        ]
+        mixed = phone_health.sleep_totals(intervals)
+        self.assertEqual(len(mixed['choices']), 2)
+        with life_metrics.database(self.root, write=True) as db:
+            life_metrics.upsert(db, life_metrics.prefs(db), 'sleep', str(self.now.date()), 'legacy', self.now,
+                                False, mixed, self.now.timestamp())
+        self.now += timedelta(minutes=1)
+        result = self.report(event='快照 睡眠\n' + old + '\n' + today)
+        self.assertTrue(result['items'][0]['complete'])
+        rows = self.admin('metrics_query', topic='sleep', date_from='2026-11-29', date_to='2026-11-30')['rows']
+        self.assertEqual([row['seconds'] for row in rows], [24180, 28800])
+        self.assertNotIn('choices', rows[0])
+        visible = query_history(self.root, dict(topic='睡眠', day='today'))[0]
+        self.assertNotIn('2026-11-29', visible)
+        self.assertIn('24180', visible)
+
     def test_legacy_night_wake_counts_and_choice_for_disconnected_sleep(self):
         self.admin('metrics_settings', enabled=['sleep', 'heart', 'steps'], care=True)
         sleep = (

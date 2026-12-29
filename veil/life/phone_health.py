@@ -130,11 +130,13 @@ def text_sleep(content, samples=(), *, wake_day=None):
     if not matches:
         return {}
     try:
-        intervals = (
+        intervals = [
             (datetime.strptime(a, DATE).astimezone(), datetime.strptime(b, DATE).astimezone(), ALIASES.get(k, k))
             for a, b, k in matches
-        )
-        return sleep_totals(intervals, samples, wake_day=wake_day)
+        ]
+        # Legacy phone snapshots can include fragments of yesterday's night.
+        target = wake_day or max((end.date() for _, end, k in intervals if k not in ('Awake', 'In Bed')), default=None)
+        return sleep_totals(intervals, samples, wake_day=target)
     except (ValueError, OverflowError, OSError) as exc:
         if wake_day:
             raise ValueError('睡眠阶段时间无效') from exc
@@ -282,6 +284,17 @@ def merge_sleep(previous, old_segments, current, segments, *, legacy):
     after = current.get('choices', [current])
     if 'end' not in before[0]:
         return current, segments
+    if legacy and 'choices' in previous:
+        day = after[-1]['end'][:10]
+        same_day = [p for p in before if p['end'][:10] == day]
+        if len(same_day) != len(before):
+            if not same_day:
+                return current, segments
+            before = same_day
+            previous = before[0] if len(before) == 1 else dict(previous, choices=before)
+            old_segments = [
+                row for row in old_segments or [] if any(row[0] < p['end'] and row[1] > p['start'] for p in before)
+            ]
     if 'choices' in previous and all(period in before for period in after):
         return previous, old_segments
     # A shorter interval may be a late fragment. A new awake stage inside the same interval is a correction.

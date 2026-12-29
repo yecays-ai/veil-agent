@@ -410,9 +410,17 @@ def records(db, kind, start, end, settings, *, detail=False):
                 or [r for r in candidates if r['source'] != 'legacy']
                 or candidates
             )
-            # The first automatic import may repeat the exact same night from the old Shortcut.
-            if kind == 'sleep' and len(eligible) == 2 and eligible[0]['body'] == eligible[1]['body']:
-                eligible = [r for r in eligible if r['source'] != 'legacy']
+            # The automatic import may repeat the same night from the old Shortcut,
+            # with different confirmation metadata or optional heart-rate samples.
+            if kind == 'sleep' and len(eligible) == 2 and any(r['source'] == 'legacy' for r in eligible):
+                bodies = [json.loads(r['body']) for r in eligible]
+                for body in bodies:
+                    body.pop('confirmed', None)
+                    body.pop('sleep_hr', None)
+                    if body.get('nap_seconds') == 0:
+                        body.pop('nap_seconds')
+                if bodies[0] == bodies[1]:
+                    eligible = [r for r in eligible if r['source'] != 'legacy']
         result = dict(day=day, complete=False, sources=[r['source'] for r in eligible])
         if len(eligible) == 1:
             row = eligible[0]
