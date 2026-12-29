@@ -74,6 +74,7 @@ VEIL 所做的，是为他提供连续的记忆、生活环境，以及将想法
 
 - [产品纲领](docs/PRODUCT_PREMISE.md)：VEIL 的长期方向，以及在开发时如何取舍。
 - [当前状态](STATUS.md) · [交接](HANDOFF.md) · [体验验收](docs/ACCEPTANCE.md)
+- 记忆体检 · 公开报告按期收录在 `docs/memory-checkups/`，仅发布单独整理的脱敏版本。
 - [对话核心](veil/core/veil_agent.py) · [工具轮](veil/chat/tool_turn.py) · [请求上下文](veil/chat/request_context.py)
 - [记忆](veil/brain/) · [自主活动](veil/autonomy/) · [工具](veil/tools/)
 - [桌面入口](desktop/main.cjs) · [本机服务](veil/server/web_agent.py) · [前端](desktop/ui/)

@@ -350,6 +350,57 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertEqual([1, 1, 1], [growth['summary']['actual_' + key]
                                      for key in ('archived', 'restored', 'deleted')])
 
+    def test_health_archive_shared_history(self):
+        from starlette.applications import Starlette
+        from starlette.testclient import TestClient
+        app = Starlette(routes=type(self.req).routes(self.req.server))
+        url = '/api/brain/health/archive'
+        key = '2027-01-01-000'
+        with TestClient(app, base_url='http://127.0.0.1:65100', headers=self.req.headers) as client:
+            def write(action, status=200, **fields):
+                response = client.post(url, json=dict(action=action, key=key, **fields))
+                self.assertEqual(response.status_code, status, response.text)
+                return response.json()
+
+            self.assertEqual(client.get(url).json()['issues'], [])
+            original = '## 检查\n[[m1]] 私人内容'
+            write('create', report=original)
+            write('create', 409, report='覆盖')
+            self.assertEqual(client.get(url).json()['issues'], [key])
+            self.hub.chat.cfg.id = 'other'
+            self.assertEqual(client.get(url).json()['issues'], [])
+            write('read', 404)
+            self.hub.chat.cfg.id = 'peter'
+            old = write('read')['archive_id']
+            write('notes', archive_id=old, revision=1, text='批注')
+            write('notes', 409, archive_id=old, revision=1, text='另一端的批注')
+            write('draft', 400, archive_id=old, revision=2, text='旧客户端')
+            self.assertEqual(write('read'), dict(archive_id=old, report=original, notes='批注', revision=2))
+            write('delete', archive_id=old, revision=2)
+
+            rebuilt = write('create', report=original)
+            current = rebuilt['archive_id']
+            self.assertNotEqual(current, old)
+            for action in ('notes', 'delete', 'artwork', 'resolve', 'append'):
+                write(action, 409, archive_id=old, revision=1, text='旧页面')
+                write(action, 409, revision=1, text='无编号页面')
+                self.assertEqual(write('read'), rebuilt)
+            write('notes', archive_id=current, revision=1, text='新批注')
+            self.assertTrue(client.get(url).json()['covers'][key]['annotated'])
+            image = 'data:image/svg+xml;base64,PHN2Zy8+'
+            write('artwork', 400, archive_id=current, revision=2, artwork=['https://example.invalid/x'])
+            write('artwork', archive_id=current, revision=2, artwork=[image])
+            write('resolve', 409, archive_id=current, revision=2, index=0)
+            write('resolve', archive_id=current, revision=3, index=0)
+            self.assertEqual(write('read')['resolved'], [0])
+            self.assertEqual(write('read')['artwork'], [image])
+            self.assertEqual(write('resolve', archive_id=current, revision=4, index=0)['resolved'], [])
+            write('delete', archive_id=current, revision=5)
+            self.assertEqual(client.get(url).json()['issues'], [])
+            key = '../other'
+            write('create', 400, report='test')
+        self.assertEqual(self.before_db_bytes, self.db_path.read_bytes())
+
     def test_health_scan_is_strictly_read_only_and_exports_sanitized_report(self):
         response = self.req._post_brain_health_scan({})
         status, payload = response.status_code, json.loads(response.body)

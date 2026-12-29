@@ -820,8 +820,10 @@ class MemoryToolGuardTests(Fixture):
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("CREATE TRIGGER reject_second BEFORE UPDATE ON memories WHEN NEW.id='copy2' "
                        "AND NEW.bucket='archive' BEGIN SELECT RAISE(ABORT,'second copy failed'); END")
-        _, state, _ = self.call('hold', args)
+        reply, state, _ = self.call('hold', args)
         self.assertEqual(state, '出错')
+        self.assertIn('nothing was written', reply)
+        self.assertNotIn('second copy failed', reply)
         with closing(sqlite3.connect(path)) as db, db:
             self.assertEqual(db.execute("SELECT count(*) FROM memories WHERE bucket='archive'").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT count(*) FROM versions WHERE memory_id='mem001'").fetchone()[0], 0)
@@ -830,6 +832,20 @@ class MemoryToolGuardTests(Fixture):
         reply, state, _ = self.call('hold', args)
         self.assertEqual(state, '成功', reply)
         self.assertIn('copy2', reply)
+
+    def test_rewrite_lost_receipt_requires_readback(self):
+        result, state, _ = self.call('recall', {'query': 'old memory body'})
+        self.assertEqual(state, '成功', result)
+        key = result.split('Memory ID: ')[1].split(' |')[0]
+        args = {'target_id': key, 'content': 'Corrected tea preference'}
+        with patch.object(self.memory.brain_authority, 'acknowledge', side_effect=OSError('private path')):
+            reply, state, _ = self.call('hold', args)
+        self.assertEqual(state, '出错')
+        self.assertIn('unconfirmed', reply)
+        self.assertNotIn('private path', reply)
+        self.assertIn(args['content'], self.call('read_memory', {'memory_id': key})[0])
+        self.assertEqual(self.call('hold', args)[1], '成功')
+        self.assertEqual(len(self.memory._brain_read(lambda r: r.versions(key))), 1)
 
     def test_hold_target_archives_complete_markdown_before_rewrite(self):
         original = ('---\nid: mem001\ntitle: Old title\ntags: [keep]\n'

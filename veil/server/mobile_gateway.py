@@ -35,7 +35,7 @@ GET = STRICT_QUERIES | {
     '/api/memory/library', '/api/memory/events', '/api/memory/event',
     '/api/brain/overview', '/api/brain/growth', '/api/brain/day-changes', '/api/brain/growth-report',
     '/api/brain/recall-turns', '/api/brain/recall-report', '/api/brain/consolidation',
-    '/api/brain/health', '/api/brain/health/export',
+    '/api/brain/health/archive', '/api/brain/health', '/api/brain/health/export',
     '/api/instructions', '/api/budget/summary', '/api/mcp', '/api/mobile/nowhere',
     '/api/diagnostics/overview', '/api/diagnostics/issues',
     '/api/diagnostics/trace', '/api/diagnostics/report',
@@ -45,7 +45,7 @@ PAGE_WRITES = {
     '/api/memory/edit', '/api/memory/delete', '/api/memory/versions', '/api/memory/restore-version',
     '/api/memory/archive', '/api/memory/unarchive', '/api/memory/lock', '/api/memory/seen',
     '/api/memory/event/split', '/api/memory/event/move',
-    '/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle',
+    '/api/brain/health/archive', '/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle',
     '/api/brain/consolidation/settings', '/api/brain/consolidation/run',
     '/api/budget/category', '/api/models', '/api/models/fetch', '/api/experience-memory', '/api/work-checkpoint',
     '/api/activity', '/api/glance', '/api/quiet-hours', '/api/mcp',
@@ -69,7 +69,7 @@ BODY_LIMITS = dict.fromkeys(PAGE_WRITES, 256 * 1024) | {'/api/peter-page': PETER
                '/api/life': 20_000, '/api/wallet': 20_000, '/api/bookkeeping': PETER_PAGE_BODY_LIMIT, '/api/request-reply': 32,
                '/api/chat/translate': 40 * 1024, '/api/message/action': 128 * 1024,
                '/api/models/use': 2048, '/api/chat/together': 1024,
-               '/api/memory/edit': MEMORY_EDIT_BODY_LIMIT}
+               '/api/brain/health/archive': PETER_PAGE_BODY_LIMIT, '/api/memory/edit': MEMORY_EDIT_BODY_LIMIT}
 UPSTREAM_TIMEOUT = dict.fromkeys(PAGE_WRITES, 27) | {'/api/send': 27, '/api/request-reply': 27, '/api/life': 27,
                     '/api/brain/health/scan': 115,
                     '/api/media': 27, '/api/voice': 13, '/api/voice/retry': 55,

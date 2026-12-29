@@ -15,7 +15,7 @@ from veil.brain.event_changes import (
 from veil.brain.experience_memory import chat_source_guard, chat_source_version, stale_chat_drafts, visible_chat
 from veil.brain.learned_evidence import LearnedEvidence, current_chat_evidence
 from veil.brain.memory_tool_protocol import MemoryToolResult, is_memory_tool_record
-from veil.brain.storage import brain_events, brain_read, brain_writer
+from veil.brain.storage import brain_events, brain_read
 from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
 from veil.brain.storage.brain_lock import event_write_lock
 from veil.brain.storage.brain_read import BrainRead, effective_memory_body, linked_events
@@ -485,14 +485,10 @@ class EventMemory:
                     ('event-op', {'at': stamp, 'op': 'revise', 'event_id': event_id, 'why': why,
                                   'before': (old_body or '')[:500], 'after': text[:500]}),
                 ))
-        except brain_writer.MemoryCapacityError:
-            raise
         except ProjectionLocked:
             return 'locked'
         except (ProjectionConflict, WriteConflict):
             return 'conflict'
-        except Exception:
-            return 'write_failed'
         return 'revised'
 
     @_serialized

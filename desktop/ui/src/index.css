@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./components/HealthArchive.css";
 
 /* The intrinsic width of iOS date controls must not expand the mobile shell. */
 .footprints { overflow-wrap: anywhere; }
