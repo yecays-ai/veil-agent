@@ -341,11 +341,12 @@ def _open_original(chat, row, index, tool_call_id, reader, limit, *, offset=0, v
     _, caption = _caption(row, _local(row.get('time')), reader)
     full_text = f"{caption}[chat:{mid}] {row['content']}"
     text = _clip_result(full_text, limit)
+    source_versions = {mid: read_version} if read_version and not transcript else None
     dream_reads = None
     if getattr(getattr(chat, 'turn', None), 'dream', False):
         versions = (getattr(chat.turn, 'dream_pending', None) or {}).get('dig_back_versions') or {}
         if ver := versions.get(mid):
-            dream_reads = {mid: ver}
+            dream_reads = {mid: read_version or ver}
         if text != full_text or offset or version:
             digest = sha256(full_text.encode()).hexdigest()
             if (type(offset) is not int or not 0 <= offset < len(full_text)
@@ -355,8 +356,10 @@ def _open_original(chat, row, index, tool_call_id, reader, limit, *, offset=0, v
             if not page:
                 return 'Message page does not fit the result limit.', '出错'
             complete = json.loads(page)['next_offset'] is None
-            return ChatHistoryResult(page, dream_chat_reads=dream_reads if complete else None), '成功'
-    source_versions = {mid: read_version} if read_version and text == full_text and not transcript else None
+            return ChatHistoryResult(page, dream_chat_reads=dream_reads if complete else None,
+                                     chat_source_versions=source_versions if complete else None), '成功'
+    if text != full_text:
+        source_versions = None
     media = row.get('media')
     if not isinstance(media, dict):
         return (ChatHistoryResult(text, dream_chat_reads=dream_reads, chat_source_versions=source_versions)

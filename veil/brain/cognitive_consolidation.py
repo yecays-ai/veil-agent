@@ -287,6 +287,7 @@ class CognitiveConsolidator:
             'my_log': frozenset(a['started_at'] for a in materials['autonomy_items']),
             'dig_back_versions': {c['id']: c['version'][:16] for c in materials.get('pending_chat') or ()},
         }
+        turn.chat_versions.update(turn.turn.dream_pending['dig_back_versions'])
         _, window = native_token_limits(cfg.provider)
         limit = min(cfg.provider['max_input_tokens'], window - 1 if window else float('inf'))
         usage = {'cost_cny': 0.0, 'prompt_tokens': 0, 'completion_tokens': 0, 'cached_tokens': 0,

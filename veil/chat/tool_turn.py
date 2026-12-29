@@ -451,8 +451,7 @@ class ToolTurn:
 
     def _live_memory_provenance(self):
         if self.turn.dream:
-            return {'kind': 'dream', 'run_id': self.turn.request_id,
-                    'chat_versions': self.turn.dream_pending.get('dig_back_versions', {})}
+            return {'kind': 'dream', 'run_id': self.turn.request_id}
         if self.turn.autonomy:
             from veil.brain.memory_tool_protocol import is_memory_tool_record
             run_id = (self.background.run_id if self.background and self.background.run_id else self.turn.request_id) or ''
@@ -491,7 +490,7 @@ class ToolTurn:
         prov = self._live_memory_provenance() if attempt.name in ('hold', 'trace_mem', 'profile_sheet', 'jot_about_lan', 'ongoing') else None
         if sheet or attempt.name in ('jot_about_lan', 'ongoing'):
             prov = {**(prov or {}), 'profile_versions': revisions if sheet else self.profile_versions}
-        if prov is not None and not self.turn.dream:
+        if prov is not None:
             prov['chat_versions'] = self.chat_versions
         token = dream_writes.set(writes)
         prov_token = turn_provenance.set(prov)
@@ -538,8 +537,6 @@ class ToolTurn:
                 continue
             expected, name, result, revisions = receipt
             shown = row.get('content')
-            if name == 'dig_back' and shown == result:
-                self.chat_versions.update(getattr(result, 'chat_source_versions', None) or {})
             if name == 'profile_sheet':
                 prefix = commonprefix((expected, shown or ''))
                 self.profile_versions.update({k: v for k, v in revisions.items() if f'"{k}":{{' in prefix})
@@ -560,9 +557,7 @@ class ToolTurn:
                             rev = getattr(proof, 'revision', proof)
                             if rev and memory.surfaced_versions.get(k) == rev:
                                 ctx.dream_completed_reads[k] = rev
-            if not self.turn.dream:
-                continue
-            if name in ('my_log', 'dig_back') and result.startswith('{'):
+            if self.turn.dream and name in ('my_log', 'dig_back') and result.startswith('{'):
                 try:
                     page = json.loads(result)
                 except ValueError:
@@ -577,8 +572,10 @@ class ToolTurn:
                     ctx.dream_offsets.pop(key, None)
                     if name == 'my_log':
                         ctx.dream_activity_reads[page['activity_id'].removeprefix('autonomy:')] = page['version']
-            if name == 'dig_back':
-                ctx.dream_chat_reads.update(getattr(result, 'dream_chat_reads', None) or {})
+            if name == 'dig_back' and shown == result:
+                self.chat_versions.update(getattr(result, 'chat_source_versions', None) or {})
+                if self.turn.dream:
+                    ctx.dream_chat_reads.update(getattr(result, 'dream_chat_reads', None) or {})
         self.read_receipts.clear()
 
     def _record_dream_change(self, attempt, execution):

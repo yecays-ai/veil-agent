@@ -209,32 +209,59 @@ class LearnedContextChatTests(unittest.TestCase):
     def test_autonomy_cannot_confirm_a_relationship_from_an_edited_opened_message(self):
         self._assert_edited_source_from_chat_search_is_refused(exact=True, autonomy=True)
 
-    def test_dream_cannot_confirm_a_relationship_from_a_message_edited_since_read(self):
+    def test_dream_rechecks_an_edited_chat_before_accepting_the_corrected_source(self):
         from tests import test_phase4_m3_dream as dream
 
-        receipts = []
+        for filler in ('', 'Further details. ' * 600):
+            with self.subTest(paged=bool(filler)):
+                receipts = {}
+                ref = ''
 
-        def model(messages, **kwargs):
-            last = messages[-1]
-            if last['role'] == 'user':
-                call = ('read', 'dig_back', {'pending_only': True})
-            elif last['tool_call_id'] == 'read':
-                self.assertIn('Walk on Sundays.', last['content'])
-                ref = re.search(r'\[(chat:[\w-]+)\]', last['content'])[1]
-                chat_interactions.edit_message(chat, ref.removeprefix('chat:'), 'I meant Saturdays.')
-                call = ('note', 'jot_about_lan', {'section': 'relationship', 'ops': [{
-                    'op': 'add', 'text': 'Sunday walks together.', 'sources': [ref], 'status': 'confirmed'}]})
-            else:
-                receipts.append(last['content'])
-                return dream._text_msg('Done.'), 100, 10, 0, 'stop'
-            return dream._tool_msg([call]), 100, 10, 0, 'tool_calls'
+                def model(messages, **kwargs):
+                    nonlocal ref
+                    last = messages[-1]
+                    cid, body = last.get('tool_call_id'), last['content']
+                    if cid:
+                        receipts[cid] = body
 
-        _, store, _, _, _, chat = dream.ToolFirstDreamTests._build_env(self, model)
-        store.append(chat.path, {'role': 'user', 'message_id': 'walk', 'content': 'Walk on Sundays.',
-                                 'time': '2026-12-28T10:20:00+08:00'})
-        self.assertTrue(chat.consolidation.run_once(trigger='manual')['ok'])
-        self.assertIn('changed since reading', receipts[-1])
-        self.assertEqual([], chat.profile.relationship_items())
+                    def note(cid, day):
+                        return (cid, 'jot_about_lan', {'section': 'relationship', 'ops': [{
+                            'op': 'add', 'text': f'{day} walks together.', 'sources': [ref], 'status': 'confirmed'}]})
+
+                    if not cid:
+                        call = ('browse', 'dig_back', {'pending_only': True})
+                    elif cid == 'browse':
+                        self.assertIn('Walk on Sundays.', body)
+                        ref = re.search(r'\[(chat:[\w-]+)\]', body)[1]
+                        chat_interactions.edit_message(chat, ref.removeprefix('chat:'), filler + 'Actually, Saturdays.')
+                        call = note('stale', 'Sunday')
+                    elif cid == 'stale':
+                        call = ('reread', 'dig_back', {'message_id': ref})
+                    elif cid == 'reread' and filler:
+                        call = note('partial', 'Saturday')
+                    elif cid == 'partial':
+                        page = json.loads(receipts['reread'])
+                        self.assertNotIn('Saturdays', page['text'])
+                        call = ('tail', 'dig_back', {'message_id': ref, 'version': page['version'], 'offset': page['next_offset']})
+                    elif cid in ('reread', 'tail'):
+                        self.assertIn('Actually, Saturdays.', body)
+                        call = note('corrected', 'Saturday')
+                    else:
+                        return dream._text_msg('Done.'), 100, 10, 0, 'stop'
+                    return dream._tool_msg([call]), 100, 10, 0, 'tool_calls'
+
+                _, store, _, _, _, chat = dream.ToolFirstDreamTests._build_env(self, model)
+                store.append(chat.path, {'role': 'user', 'message_id': 'walk', 'content': 'Walk on Sundays.',
+                                         'time': '2026-12-28T10:20:00+08:00'})
+                result = chat.consolidation.run_once(trigger='manual')
+                self.assertTrue(result['ok'], result)
+                self.assertIn('changed since reading', receipts['stale'])
+                if filler:
+                    self.assertIn('changed since reading', receipts['partial'])
+                self.assertIn('Saved', receipts['corrected'])
+                self.assertEqual(chat.consolidation.status()['effective']['pending_chat'], 1)
+                self.assertEqual([(r['text'], r['status']) for r in chat.profile.relationship_items()],
+                                 [('Saturday walks together.', 'confirmed')])
 
     def test_edited_and_recalled_messages_stop_confirming_previous_relationship_notes(self):
         chat = self.chat()
