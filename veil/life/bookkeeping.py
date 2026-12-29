@@ -246,6 +246,12 @@ def execute(chat, body=None, *, actor='user', record_id=None):
     path = chat.store.root / chat.cfg.id / 'bookkeeping.sqlite3'
     path.parent.mkdir(parents=True, exist_ok=True)
     notice = None
+
+    def receipt(rows):
+        if actor == 'user':
+            rows['ledger_revision'] = getattr(chat, 'ledger_revision', 0)
+        return rows
+
     with chat.store.mutex, closing(sqlite3.connect(path)) as db, db:
         for table in TABLES:
             db.execute(f'CREATE TABLE IF NOT EXISTS {table} (id TEXT PRIMARY KEY, data TEXT NOT NULL)')
@@ -269,7 +275,7 @@ def execute(chat, body=None, *, actor='user', record_id=None):
         if actor != 'user':
             require(action in ('add_transaction','view'), 'Only the owner may edit bookkeeping settings or history.')
         if action == 'view':
-            return state
+            return receipt(state)
         if action in ('import_preview','import_commit'):
             merged, restore = import_data(data, state)
             token = hashlib.sha256(dump([state,data]).encode()).hexdigest()
@@ -326,7 +332,7 @@ def execute(chat, body=None, *, actor='user', record_id=None):
                 if item == current:
                     if transaction_edit:
                         state['transactions'].sort(key=transaction_order, reverse=True)
-                    return state
+                    return receipt(state)
                 if action == 'add_transaction':
                     require(current is None, 'Transaction ID already exists.')
                 save(db, table, item)
@@ -343,6 +349,7 @@ def execute(chat, body=None, *, actor='user', record_id=None):
         if changed:
             db.commit()
             mark_ledger_changed(chat)
+        receipt(result)
     if notice:
         from veil.chat.interactions import _append_event
         try:

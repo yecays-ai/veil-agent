@@ -2051,11 +2051,16 @@ class WebTests(unittest.TestCase):
     def test_voice_rejected_for_a_deleted_quote_drops_the_upload(self):
         self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
         media = self.hub.media.save_voice('audio/wav', self._silent_wav())
+        # A slow metadata response must not hold the draft open while send fails.
+        from veil.server.http_chat import ChatRoutes
+        request = SimpleNamespace(hub=self.hub, headers={'Range': 'bytes=0-3'}, _denial=lambda token: None)
+        preload = ChatRoutes._get_media(request, SimpleNamespace(path='/media/' + media['filename']), {})
         status, body = self.call('/api/send', {'request_id': 'voice-send-' + media['id'], 'media': {'id': media['id']},
                                                'text': '[voice message]', 'reply_to': 'gone'})
         self.assertEqual((status, body['error']), (409, 'quote'))
         self.assertIsNone(self.hub.media.info(media['id']))
         self.assertFalse((self.hub.media.root / media['filename']).exists())
+        self.assertEqual((preload.status_code, preload.body), (206, b'RIFF'))
         self.assertTrue(self.hub.input_coordinator.is_empty())
 
     def test_failed_chat_save_discards_voice_and_keeps_only_its_receipt(self):

@@ -203,12 +203,8 @@ class WorkspaceRoutes:
         if q:
             return http_response(400, {'error': 'Invalid bookkeeping query.'})
         try:
-            chat = self.hub.chat
-            with chat.store.mutex:
-                state = bookkeeping.execute(chat, body)
-                revision = getattr(chat, 'ledger_revision', 0)
+            state = bookkeeping.execute(self.hub.chat, body)
             if 'transactions' in state:
-                state['ledger_revision'] = revision
                 state['periods'] = bookkeeping.period_keys(state)
             return http_response(200, state)
         except (UserError, ValueError, KeyError, TypeError) as exc:

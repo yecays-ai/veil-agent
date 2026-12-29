@@ -171,6 +171,24 @@ class BookkeepingTests(unittest.TestCase):
         result = self.api('delete_transaction', id='ordinary')
         self.assertEqual(result['accounts'][0]['balance_cents'], 4730)
 
+    def test_ledger_releases_store_before_publishing_to_chat(self):
+        from concurrent.futures import ThreadPoolExecutor
+        chat = self.fixture.hub.chat
+        def read_revision():
+            if not chat.store.mutex.acquire(timeout=2):
+                return 'blocked'
+            try:
+                return chat.ledger_revision
+            finally:
+                chat.store.mutex.release()
+        observed = []
+        with ThreadPoolExecutor(1) as worker:
+            chat.interaction_updated = lambda *_a, **_kw: observed.append(worker.submit(read_revision).result())
+            saved = self.api('add_transaction', dict(title='Lunch', category='daily', memberId='lan',
+                type='expense', amount_cents=100, dateKey='2026-12-24', timeLabel='12:00'))
+        self.assertEqual(observed, [saved['ledger_revision']])
+        self.assertEqual(saved, self.api())
+
     def test_ledger_notification_is_silent_but_reward_wakes_once(self):
         from veil.chat.interactions import private_interaction_notices
         from veil.server.chat_timeline import restore_chat_timeline
@@ -591,4 +609,7 @@ class BookkeepingTests(unittest.TestCase):
             target=destination/'restored'
             restore_backup(backup,target,desktop_dir=None)
             recovered=SimpleNamespace(store=Store(target/'data'),cfg=self.fixture.cfg)
-            self.assertEqual(execute(recovered),before)
+            after = execute(recovered)
+            self.assertEqual(after.pop('ledger_revision'), 0)
+            self.assertGreater(before.pop('ledger_revision'), 0)
+            self.assertEqual(after, before)
