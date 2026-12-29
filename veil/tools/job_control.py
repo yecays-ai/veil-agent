@@ -113,11 +113,11 @@ def retained_output_hint(raw):
 DIRECTORY_KEYS = {'action', 'offset', 'limit', 'version'}
 
 
-def directory_page(args, kind, ids, lookup, fields):
+def directory_page(args, kind, ids, lookup, fields, *, version=None):
     offset, limit = args.get('offset', 0), args.get('limit', 24)
     if type(offset) is not int or offset < 0 or type(limit) is not int or limit < 1:
         return 'Use a non-negative offset and a positive entry limit.', '被拒绝', kind
-    version = stable_hash(ids)
+    version = version or stable_hash(ids)
     if (offset or 'version' in args) and args.get('version') != version:
         return 'Directory changed or version missing. Restart without offset, then pass version and next_offset as offset.', '被拒绝', kind
     rows, next_offset = [], None

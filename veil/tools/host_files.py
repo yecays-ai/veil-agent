@@ -4,12 +4,14 @@ from __future__ import annotations
 import base64
 from datetime import datetime, timezone
 import fnmatch
+from functools import lru_cache
 from io import BytesIO, TextIOWrapper
 import os
 from pathlib import Path
 import re
 import shutil
 import stat
+import time
 from types import SimpleNamespace
 from zipfile import BadZipFile, ZipFile
 
@@ -300,7 +302,14 @@ def _line_ends(reader, should_stop):
         yield pos + len(carry)
 
 
+@lru_cache(maxsize=32)
+def _text_bookmark(path, identity, head, tail):
+    # Keep only a seek position, never an open handle or file contents.
+    return SimpleNamespace(page=None)
+
+
 def _read_single_text(target, offset, capacity, head, tail, scoped, should_stop):
+    opened_at = time.time_ns()
     handle, info = _open_regular_file(target, 'File')
     with handle:
         suffix = target.suffix.lower()
@@ -317,16 +326,25 @@ def _read_single_text(target, offset, capacity, head, tail, scoped, should_stop)
             return _truncate_result(text, capacity, offset=offset)
         if scoped and info.st_size > 512 * 1024:
             raise ValueError('Windows text file exceeds the read limit.')
+        # Windows can timestamp several rewrites in one clock tick. Never save a position from that tick.
+        bookmark = None
+        if info.st_size > capacity and info.st_mtime_ns < opened_at:
+            bookmark = _text_bookmark(target, file_identity(info), head, tail)
         with TextIOWrapper(handle, encoding='utf-8-sig', newline='') as reader:
-            start, length = 0, None
-            if tail:
+            previous = bookmark.page if bookmark else None
+            remaining, length = offset, None
+            if previous and offset > previous[0]:
+                last_offset, position, length = previous
+                reader.seek(position)
+                remaining -= last_offset
+            elif tail:
                 # Count first so even a very long last line or a huge tail count stays bounded.
                 skip = sum(1 for _ in _line_ends(reader, should_stop)) - tail
                 reader.seek(0)
                 if skip > 0:
                     for number, end in enumerate(_line_ends(reader, should_stop), 1):
                         if number == skip:
-                            start = end
+                            remaining += end
                             break
                     reader.seek(0)
             elif head:
@@ -337,7 +355,6 @@ def _read_single_text(target, offset, capacity, head, tail, scoped, should_stop)
                 reader.seek(0)
             if length is not None and offset > length:
                 raise ValueError(f'offset must be an integer from 0 to {length}.')
-            remaining = start + offset
             while remaining:
                 _check_scan(should_stop)
                 count = min(remaining, 65536)
@@ -347,7 +364,11 @@ def _read_single_text(target, offset, capacity, head, tail, scoped, should_stop)
                     raise ValueError(f'offset must be an integer from 0 to {offset - remaining}.')
             if offset or head or tail:
                 _check_scan(should_stop)
+            # The model may have received a shorter page. Resume from its start, not the end we read.
+            position = reader.tell() if bookmark else None
             text = reader.read(capacity + 1 if length is None else min(capacity + 1, length - offset))
+            if bookmark:
+                bookmark.page = offset, position, length
     return _render_text_page(text, capacity, offset, more=len(text) > capacity)
 
 

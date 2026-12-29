@@ -149,6 +149,44 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual([row['text'] for row in archive], ['Step 0 done.', 'Step 1 done.'])
         self.assertEqual(archive[0]['task_id'], task_id)
 
+    def test_archive_pages_refresh_after_append_and_replacement(self):
+        self.create()
+        task = self.tasks.read()
+        history = 'peter/long-task-history.jsonl'
+        progress = 'peter/long-task-progress-archive.jsonl'
+        for key in ('a', 'b', 'b'):
+            self.store.append(history, dict(task, task_id=key, title='Archived ' + key, status='completed'))
+
+        def check(**args):
+            text, state, _ = self.tasks.invoke('quest_check', args, owner=True)
+            self.assertEqual(state, '成功', text)
+            return json.loads(text)
+
+        with (patch.object(self.tasks, '_latest_tasks', wraps=self.tasks._latest_tasks) as scans,
+              patch.object(self.tasks, '_summary', wraps=self.tasks._summary) as builds):
+            first = check(action='history', limit=1)
+            more = dict(action='history', offset=first['next_offset'], version=first['version'])
+            self.assertEqual(check(**more)['tasks'][0]['task_id'], 'a')
+            detail = dict(action='detail', task_id=first['tasks'][0]['task_id'])
+            page = check(**detail, limit=30)
+            part = check(**detail, offset=page['next_offset'])
+            self.assertEqual(json.loads(page['text'] + part['text'])['title'], 'Archived b')
+            self.assertEqual((scans.call_count, builds.call_count), (1, 1))
+            self.assertEqual(self.tasks.invoke('quest_check', detail, task_control=True)[1], '被拒绝')
+            self.store.append(progress, dict(task_id='b', text='saved'))
+            self.assertEqual(json.loads(check(**detail)['text'])['progress'][0]['text'], 'saved')
+            self.store.append(history, dict(task, task_id='c'))
+            self.assertEqual(self.tasks.invoke('quest_check', more, owner=True)[1], '被拒绝')
+            for name, row in [(progress, dict(task_id='b', time=task['created_at'], text='restored')),
+                              (history, dict(task, task_id='b', title='Restored'))]:
+                replacement = self.store.root / 'restored.jsonl'
+                replacement.write_text(json.dumps(row), encoding='utf-8')
+                replacement.replace(self.store.root / name)
+            restored = json.loads(check(**detail)['text'])
+            self.assertEqual((restored['title'], restored['progress'][0]['text']), ('Restored', 'restored'))
+            (self.store.root / history).write_bytes(b'')
+            self.assertEqual(self.tasks.invoke('quest_check', detail, owner=True)[1], '被拒绝')
+
     def test_historical_pending_write_keeps_id_and_blocks_current_dispatch(self):
         from veil.tools.tool_facts import action_replay_guard
         task_id = self.create()

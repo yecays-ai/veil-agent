@@ -1230,6 +1230,39 @@ enabled = true
         self.assertEqual(self.tools.invoke('read_notes', {'path': path.name, 'tail': 1}, should_stop=stopped)[1],
                          '已停止')
 
+    def test_line_pages_reuse_positions_and_reopen_the_current_file(self):
+        from veil.tools import host_files
+
+        path = self.tools.workspace / 'pages.txt'
+        source = '中🚀\r\n' * 20000 + 'last'
+        path.write_bytes(source.encode('utf-8-sig'))
+        os.utime(path, (1700000000, 1700000000))
+
+        def read(offset, **selection):
+            result, state, _ = self.tools.invoke('read_notes', dict(path=path.name, offset=offset, **selection))
+            self.assertEqual(state, '成功', result)
+            return result[:result.file_page[1]]
+
+        for choice, expected in [({'head': 18000}, source[:72000]), ({'tail': 18001}, source[8000:])]:
+            first = read(0, **choice)
+            with patch.object(host_files, '_line_ends', side_effect=AssertionError('line range rescanned')):
+                # A prior page may have been shortened again before the model saw it.
+                for offset in (len(first) // 2, len(first), 65536):
+                    body = read(offset, **choice)
+                    self.assertEqual(body, expected[offset:offset + len(body)])
+            self.assertEqual(read(0, **choice), first)
+        replacement = path.with_suffix('.new')
+        replacement.write_bytes(b'new\ntext')
+        replacement.replace(path)
+        self.assertEqual(read(2, tail=18001), 'w\ntext')
+        self.assertEqual(read(1, head=18000), 'ew\ntext')
+        with (patch.object(host_files, 'file_identity', return_value=('same-tick',)),
+              patch.object(host_files.time, 'time_ns', return_value=path.stat().st_mtime_ns)):
+            path.write_bytes(b'z' * 80 + b'a\nbbbbb\nc' + b'x' * 10000)
+            self.assertTrue(read(1, tail=2).startswith('bbbb\nc'))
+            path.write_bytes(b'z' * 80 + b'aaaaa\nb\nc' + b'x' * 10000)
+            self.assertTrue(read(2, tail=2).startswith('cxxx'))
+
     def test_large_deleted_backup_previews_read_only_through_the_page(self):
         import re
         from io import BufferedReader
@@ -1244,6 +1277,8 @@ enabled = true
         version, state, _ = self.tools.invoke('case_the_lab', args)
         self.assertEqual(state, '成功')
         args['version'] = version
+        backup, = (self.store.root / self.cfg.id / 'own-work-versions').rglob(f'{version}-demo.txt')
+        os.utime(backup, (1700000000, 1700000000))
         read_sizes = []
         open_regular = host_files._open_regular_file
 
@@ -1264,7 +1299,7 @@ enabled = true
 
         offset = 0
         with patch.object(host_files, '_open_regular_file', side_effect=count_reads):
-            for _ in range(2):
+            for _ in range(24):
                 read_sizes.clear()
                 page, state, _ = self.tools.invoke('case_the_lab', dict(args, offset=offset))
                 self.assertEqual(state, '成功')
