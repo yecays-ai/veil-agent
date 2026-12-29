@@ -25,7 +25,9 @@ from veil.tools.tool_facts import interrupted_wake_tools
 
 def wake_actions(store, character, run_id):
     rows = store.read_incremental(f'{character}/tools.jsonl')
-    return activity_actions({'tools': interrupted_wake_tools(rows, run_id)}, per_call=True)
+    # Paging the wake must not append the query itself to the history being read.
+    actions = interrupted_wake_tools((row for row in rows if not row.get('wake_query')), run_id)
+    return activity_actions({'tools': actions}, per_call=True)
 
 
 TASK_STATUS = ('active', 'paused', 'blocked', 'completed')

@@ -99,6 +99,8 @@ def _mcp_tool_fact_metadata(args, payload, state):
 
 
 def tool_activity_facts(canonical_name, args, result, state, *, private=False):
+    if canonical_name == 'quest_check' and isinstance(args, dict) and args.get('action') == 'detail' and args.get('wake') is True:
+        return state, {'wake_query': True}
     if private:
         return state, {}
     mcp = (canonical_name or '').startswith('mcp__')

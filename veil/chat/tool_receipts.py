@@ -91,7 +91,7 @@ class TurnJournal:
             return
         summary['result_state'] = '已截断'
         keys = ('request_id', 'call_id', 'tool', 'path', 'state', 'time', 'fact_status',
-                'autonomy_run_id', 'chat_message_ids', 'chat_elapsed')
+                'autonomy_run_id', 'chat_message_ids', 'chat_elapsed', 'wake_query')
         update = {key: row[key] for key in keys if key in row}
         append_tool_receipt(self.store, self.cfg.id, dict(update, result_state='已截断'))
 
