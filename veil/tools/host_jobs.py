@@ -146,6 +146,16 @@ class HostJobs(JobRecords):
     def _log(self, job_id, stream):
         return self.root / f'{job_id}.{stream}.log'
 
+    def _record(self, job):
+        with self.lock:
+            data = super()._record(job)
+            if data and (active := self.active.get(job)):
+                if active.status == 'detached':
+                    data['detach_state'] = 'released'
+                elif active.cancel.is_set():
+                    data['status'] = 'stopping'
+            return data
+
     def _managed(self):
         return {key: job for key, job in self.active.items() if job.status != 'detached'}
 
@@ -301,7 +311,9 @@ class HostJobs(JobRecords):
                 job.cancel.set()
             return stopped
 
-    def _read_output(self, job, stream, offset, status, size_limit, encoding):
+    def _output_page(self, data, stream, offset, size_limit, fits):
+        job, status = data['job_id'], data['status']
+        encoding = data.get(f'{stream}_encoding')
         try:
             with self._log(job, stream).open('rb') as handle:
                 size = os.fstat(handle.fileno()).st_size
@@ -311,16 +323,24 @@ class HostJobs(JobRecords):
                 handle.seek(offset)
                 raw = handle.read(min(size_limit, max(0, size - offset)))
         except FileNotFoundError:
-            return '', offset, False, False
-        end = offset + len(raw)
-        capped = size >= LOG_LIMIT
-        text, pending, _ = decode_host_output(raw, encoding=encoding,
-                                              final=end >= size and status not in ACTIVE and not capped)
-        # Next page starts before a split character. A capped log cannot supply trailing bytes.
-        next_offset = end if capped and end >= size else end - pending
-        return text, next_offset, capped, True
+            size, raw, encoding = None, b'', 'utf-8'
+        capped = size is not None and size >= LOG_LIMIT
+        while True:
+            end = offset + len(raw)
+            at_end = size is None or end >= size
+            text, pending, _ = decode_host_output(raw, encoding=encoding,
+                                                  final=at_end and status not in ACTIVE and not capped)
+            # Leave split characters for the next page unless the log cap cut them off.
+            next_offset = end if capped and at_end else end - pending
+            page = json.dumps(dict(job_id=job, status=status, stream=stream, offset=offset,
+                                   next_offset=next_offset, output=text, retained=size is not None, capped=capped,
+                                   log_error=stream in data.get('log_errors', ())), ensure_ascii=False)
+            if fits is None or fits(page) or len(raw) <= 4:
+                return page
+            # JSON escaping can expand the delivered page. Shrink the same read, preserving byte offsets.
+            raw = raw[:max(4, len(raw) // 2)]
 
-    def control(self, args, *, owner, subagent_id=''):
+    def control(self, args, *, owner, subagent_id='', output_fits=None):
         action, job = args.get('action', 'status'), args.get('job_id')
         if (not isinstance(job, str) or not re.fullmatch(r'host-[0-9a-f]{16}', job)
                 or action not in ('status', 'stop', 'output')
@@ -334,10 +354,6 @@ class HostJobs(JobRecords):
             if not data or not (owner or same_sub or (same_task and action != 'stop')):
                 return 'Unknown or unavailable job.', '被拒绝', job
             active = self.active.get(job)
-            if active and active.status == 'detached':
-                data['detach_state'] = 'released'
-            elif active and active.cancel.is_set():
-                data['status'] = 'stopping'
             if action == 'stop':
                 self.resumable.pop(job, None)
                 if data.get('detach_state') == 'released':
@@ -353,9 +369,5 @@ class HostJobs(JobRecords):
             size_limit = args.get('max_bytes', HOST_OUTPUT_PAGE_BYTES)
             if type(size_limit) is not int or not 4 <= size_limit <= HOST_OUTPUT_PAGE_BYTES:
                 return f'max_bytes must be between 4 and {HOST_OUTPUT_PAGE_BYTES}.', '被拒绝', job
-            output, next_offset, capped, retained = self._read_output(
-                job, stream, offset, data['status'], size_limit, data.get(f'{stream}_encoding'))
-            data = dict(job_id=job, status=data['status'], stream=stream, offset=offset,
-                        next_offset=next_offset, output=output, retained=retained, capped=capped,
-                        log_error=stream in data.get('log_errors', ()))
+            return self._output_page(data, stream, offset, size_limit, output_fits), '成功', job
         return json.dumps(data, ensure_ascii=False), '成功', job

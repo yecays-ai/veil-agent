@@ -42,6 +42,18 @@ class PendingApprovalsTests(unittest.TestCase):
         self.assertEqual(self.pending.decide(existing['id'], 'approved')['status'], 'approved')
         self.assertFalse(list(self.pending.path.parent.glob('*.tmp')))
 
+    def test_autonomous_decision_does_not_claim_a_live_execution_grant(self):
+        from veil.tools import approvals
+
+        grant = approvals.ask_now(lambda prompt: approvals.capture_deferred_action(self.pending, prompt),
+                                  kind='action', summary='test', scope={'op': 'test'}, prompt='Test?')
+        self.assertEqual(approvals.refusal(grant.reason, None, '')[1], '已暂缓')
+        item, = self.pending.list()['items']
+        decided = self.pending.decide(item['id'], 'approved')
+        self.assertEqual(decided['uses_left'], 0)
+        self.assertIn('not executed', self.pending.wake_offer()[0])
+        self.assertIn('尚未执行', self.pending.timeline_row(decided, decision=True)['content'])
+
     def test_add_list_decide_and_context(self):
         item = self.pending.add('Peter 想保存 note.txt 到桌面。', 'run-1')
         self.assertEqual(item['status'], 'pending')

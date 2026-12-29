@@ -55,6 +55,31 @@ class WebToolsTests(unittest.TestCase):
                 patch('veil.integrations.web_tools.DDGS', Mock()):
             return root, cfg, WebTools(root, cfg, worker_factory=factory), factory
 
+    def test_stop_during_search_prevents_fallback_and_reaches_fetch(self):
+        worker = Mock()
+        _, _, tools, factory = self.make_tools(worker=worker)
+        ddgs = Mock()
+        ddgs.text.return_value = []
+        with patch.object(web_tools, 'DDGS', return_value=ddgs):
+            result = tools.invoke('rabbit_hole', {'query': 'fixture'}, should_stop=lambda: ddgs.text.called)
+        self.assertEqual(result[1], '已停止')
+        self.assertEqual(ddgs.text.call_count, 1)
+        stopped = lambda: worker.call.called
+        worker.call.side_effect = TimeoutError()
+        result = tools.invoke('skim_page', {'url': 'https://example.com/page'}, should_stop=stopped)
+        self.assertEqual(result[1], '已停止')
+        self.assertIs(worker.call.call_args.kwargs['should_stop'], stopped)
+        worker.closing.is_set.return_value = True
+        replacement = factory.return_value = Mock()
+        replacement.call.return_value = 'Next page'
+        self.assertEqual(factory.call_count, 1)
+        for start in (0, 10):
+            args = {'url': 'https://example.com/next', 'start_index': start}
+            self.assertEqual(tools.invoke('skim_page', args)[1], '成功')
+        self.assertEqual(factory.call_count, 2)
+        self.assertEqual(worker.call.call_count, 1)
+        self.assertEqual(replacement.call.call_count, 2)
+
     def test_stop_before_request_does_not_call_search(self):
         _, _, tools, _ = self.make_tools()
         with patch.object(tools, '_search') as search:

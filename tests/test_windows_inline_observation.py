@@ -74,6 +74,36 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
                                                        'action': 'minimize', 'observe': 'force'})
         self.assertEqual(bad_state, '被拒绝')
 
+    def test_task_only_window_returns_frame_and_rejects_a_replaced_control(self):
+        from veil.tools.host_turn import HostWork, execution_task, host_work_scope
+
+        tools, observer, backend, _, _ = self._setup_pair()
+        backend.windows[0].update(process_path=r'C:\Program Files\FixturePlayer\player.exe',
+                                  process='player.exe', title='Player')
+        backend.manage_window = Mock(return_value={'confirmed': True, 'verification': 'foreground_window'})
+        dispatched = Mock()
+        play = dict(type='ButtonControl', name='Play', automation_id='', runtime_id=(1,), ancestor_labels=())
+        backend.visual_click_target = lambda sel, fid, pt, stop: ((), pt, play)
+
+        def click(window, *args, validate_control, **kwargs):
+            validate_control(window, dict(play, name='Pause', runtime_id=(2,)))
+            dispatched()
+
+        backend.apply_visual_input = click
+        with execution_task('player'), host_work_scope(HostWork(tools.character_id, 'play music')):
+            listing, state, _ = observer.invoke('eye_window', {'view': 'list'})
+            self.assertEqual(state, '成功', listing)
+            row = json.loads(listing.split('\n', 1)[1])['windows'][0]
+            ids = {k: row[k] for k in ('app_id', 'window_id')}
+            result, state, _ = tools.invoke('herd_window', dict(ids, action='activate', observe='force'), owner_task=True)
+            self.assertEqual(state, '成功', result)
+            frame = json.loads(result.split('\n', 1)[1])['observation']['screenshot_frame']
+            click_args = dict(ids, action='visual_click', frame_id=frame['frame_id'], x=10, y=10)
+            result, state, _ = tools.invoke('poke_control', click_args, owner_task=True)
+            self.assertNotEqual(state, '成功')
+            self.assertIn('target changed', result)
+            dispatched.assert_not_called()
+
     def test_open_app_lazy_discovers_and_observes_in_one_call(self):
         calc_wid = 'w-' + '9' * 24
         calc_exe = r'C:\Windows\System32\calc.exe'

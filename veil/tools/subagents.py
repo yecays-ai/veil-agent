@@ -444,8 +444,13 @@ class Subagents(JobRecords):
             record('进行中', name)
         try:
             if name == 'quest_check':
-                result, state, summary = (('Host jobs are unavailable.', '被拒绝', name) if self.host_jobs is None
-                                          else self.host_jobs.control(args, owner=False, subagent_id=sub_id))
+                def fits(page):
+                    return len(model_tool_result(name, page, '成功').encode()) <= SUBAGENT_RESULT_BYTES
+
+                if self.host_jobs is None:
+                    result, state, summary = 'Host jobs are unavailable.', '被拒绝', name
+                else:
+                    result, state, summary = self.host_jobs.control(args, owner=False, subagent_id=sub_id, output_fits=fits)
             elif name.startswith('mcp__'):
                 result, state, summary = mcp.invoke(
                     name, args, None, should_stop=stopped, host_task=host_access)

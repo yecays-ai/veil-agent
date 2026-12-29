@@ -921,6 +921,7 @@ def desktop_records(chat):
             continue
         status = old.get('status', 'completed')
         row = _desktop_active_task(old, read_only=True)
+        row['archived'] = True
         if status == 'completed':
             row['completed_at'] = row['updated_at']
         rows.append(row)

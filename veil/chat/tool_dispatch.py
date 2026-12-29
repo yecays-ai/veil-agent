@@ -50,7 +50,6 @@ def local_mcp_tool(chat, arguments, autonomy):
             with services.lock:
                 return f'python={sys.executable}\nrevision={services.revision}\nscript folder={folder}', '成功', 'mcp_local'
         result = change_local(services, args, chat.user_stop, folder=folder)
-        chat.refresh_tool_inventory()
         return result, '成功', 'mcp_local'
     except ValueError as exc:
         return str(exc), '被拒绝', 'mcp_local'
@@ -253,8 +252,9 @@ def _dispatch_builtin(chat, name, args, request_id, tool_call_id, autonomy, offe
         'card_action': lambda: virtual_cards.card_action(chat, args),
         'nudge': lambda: execute_message_interact(chat, args),
         'expand_capability': lambda: chat_tools.expand_capability(chat, args),
-        'mcp_status': lambda: chat.mcp_services.status_tool(args, can_request=not autonomy and any(
-            s['function']['name'] == 'beg_lan' for s in offered)),
+        'mcp_status': lambda: chat.mcp_services.status_tool(
+            args, host_task=chat.host_turn.host_access(), should_stop=_stop_check(chat, autonomy),
+            can_request=not autonomy and any(s['function']['name'] == 'beg_lan' for s in offered)),
         'mcp_local': lambda: local_mcp_tool(chat, args, autonomy),
         'swap_brain': lambda: chat.model_router.invoke_tool(
             chat.cfg, chat.budget, chat.model, args,

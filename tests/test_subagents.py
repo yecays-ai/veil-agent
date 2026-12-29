@@ -1002,6 +1002,38 @@ class ParallelSubagentTests(unittest.TestCase):
         Subagents(notices)
         self.assertEqual(len(notices.pending()), 1)
 
+    def test_child_reads_escaped_job_pages_without_skipping_and_sees_stop(self):
+        from veil.tools.host_jobs import ActiveJob, HostJobs
+        from veil.tools.job_control import job_control
+
+        cfg, store = _make_role(self.root)
+        notices = UserNotices(store.root, cfg.id)
+        host = HostJobs(notices)
+        subs = Subagents(notices, host_jobs=host)
+        job, sub_id = 'host-' + 'a' * 16, 'sub-' + 'b' * 16
+        host.root.mkdir(exist_ok=True)
+        host._save(dict(job_id=job, execution_task_id='task', subagent_id=sub_id, status='running'))
+        host.active[job] = ActiveJob()
+        host._log(job, 'stdout').write_bytes(b'a\n' * 4096)
+        deps = dict(step_cfg=cfg, store=store, mcp_services=None)
+        data = dict(subagent_id=sub_id, cwd='', execution_task_id='task')
+        offset, parts = 0, []
+        while offset < 8192:
+            args = dict(job_id=job, action='output', offset=offset)
+            text, state, *_ = subs._invoke_tool(_call('quest_check', args), {'quest_check'}, deps,
+                                               True, lambda: False, data, len(parts), 0)
+            self.assertEqual(state, '成功', text)
+            page = json.loads(next(line for line in text.splitlines() if line.startswith('{')))
+            parts.append(page['output'])
+            self.assertEqual(page['next_offset'], offset + len(page['output'].encode()))
+            self.assertGreater(page['next_offset'], offset)
+            offset = page['next_offset']
+        self.assertEqual(''.join(parts), 'a\n' * 4096)
+        host.stop_all()
+        listing = job_control(SimpleNamespace(host_jobs=host), {'action': 'list'}, owner=True)
+        self.assertEqual(json.loads(listing[0])['jobs'][0]['status'], 'stopping')
+        self.assertEqual(json.loads(host.control({'job_id': job}, owner=True)[0])['status'], 'stopping')
+
     def test_subagent_child_host_job_isolation_and_status_wait(self):
         cfg, store = _make_role(self.root, host_execution=True)
         project = self.root / 'bg-proj'

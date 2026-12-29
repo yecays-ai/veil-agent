@@ -565,7 +565,8 @@ class PausedTasks:
                 self._save(state)
                 return task
             failures = getattr(failure, 'failed_candidates', ()) if failure is not None else ()
-            retry = failure is None or bool(failures and _can_auto_resume(failures))
+            retry = failure is None or (getattr(failure, 'all_candidates_unavailable', False)
+                                        and bool(failures) and _can_auto_resume(failures))
             task['status'] = ('completed' if completed else 'exhausted'
                               if not retry or task['resume_attempts'] >= task['max_resume_attempts'] else 'waiting')
             task['updated_at'] = self.router._now().isoformat()
@@ -670,7 +671,7 @@ class PausedTasks:
         try:
             self._resume_wake(chat, task, text, send, output, runner, suspended)
         except (TooLong, RequestFailed, UserError) as exc:
-            terminal = self._finish_claim(task, False, exc, suspended=suspended())
+            terminal = self._finish_claim(task, False, exc, suspended=suspended() and not chat.turn.closing_wake)
             if terminal and (terminal['status'] == 'exhausted' or
                              terminal['status'] == 'cancelled' and terminal.get('cancel_reason') != 'user_stop'
                              and not chat.user_stop.is_set()):
@@ -679,7 +680,7 @@ class PausedTasks:
             self._finish_claim(task, False)
             raise
         else:
-            self._finish_claim(task, True, suspended=suspended())
+            self._finish_claim(task, True, suspended=suspended() and not chat.turn.closing_wake)
 
     @staticmethod
     def _resume_wake(chat, task, text, send, output, runner, suspended=None):

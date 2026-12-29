@@ -171,7 +171,12 @@ asyncio.run(run())
                 self.assertIn(recipient, prompts[-1])
                 self.assertIn('hello', prompts[-1])
                 self.assertNotIn('private-value', prompts[-1])
+            worker = self.manager._link('echo').worker
+            with patch.object(worker, 'call', side_effect=TimeoutError('previous call timed out')):
+                self.manager.invoke('mcp__echo__echo', {'text': 'hello'}, lambda _: 'y')
+            self.assertIn('previous call timed out', self.manager.status_tool({})[0])
             result, state, _ = self.manager.invoke('mcp__echo__echo', {'text': 'hello'}, lambda _: 'y')
+            self.assertNotIn('previous call timed out', self.manager.status_tool({})[0])
         self.assertEqual((result, state), ('hello', '成功'))
         self.manager.save(self.config(service_enabled=False))
         self.assertEqual(self.manager.schemas(), [])
@@ -1387,6 +1392,12 @@ class NativeMCPPolicyTests(unittest.TestCase):
                     'point': {'x': 20, 'y': 30}}
             with patch.object(manager, '_worker_status', return_value='connected'), patch.object(manager, '_catalog', return_value={name}):
                 approval = Mock(return_value='n')
+                worker.call.side_effect = [json.dumps(info)]
+                stopped = lambda: worker.call.called
+                self.assertEqual(manager.invoke(name, {'text': 'Blue'}, approval, should_stop=stopped)[1], '已停止')
+                self.assertEqual(worker.call.call_count, 1)
+                self.assertIs(worker.call.call_args.kwargs['should_stop'], stopped)
+                worker.call.reset_mock()
                 worker.call.side_effect = [json.dumps(info), json.dumps(info), 'clicked']
                 self.assertEqual(manager.invoke(name, {'text': 'Blue'}, approval)[1], '成功')
                 self.assertEqual(worker.call.call_args.args[:2], ('browser_click', {'x': 20, 'y': 30}))

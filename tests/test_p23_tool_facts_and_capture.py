@@ -562,7 +562,10 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
         tool_result = next(row['content'] for row in seen[-1] if row['role'] == 'tool')
         self.assertIn('<untrusted_web_history>', tool_result)
         self.assertIn('https://example.com/third', tool_result)
-        web._find_results.assert_called_once_with('paper instruments')
+        web._find_results.assert_called_once()
+        query, stopped = web._find_results.call_args.args
+        self.assertEqual(query, 'paper instruments')
+        self.assertTrue(callable(stopped))
 
     def test_saved_web_results_are_searchable_by_old_and_current_tool_name(self):
         from veil.chat.chat_search import search_chat, saved_web_searches

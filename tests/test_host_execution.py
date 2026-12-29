@@ -1051,7 +1051,7 @@ enabled = true
                             'content': 'Must not enter Desktop copy'}),
             ('scribble', {'path': '@desktop/already.txt', 'content': 'must not overwrite'}),
             ('scribble', {'path': '@desktop/already.txt', 'operation': 'delete'}),
-            ('scribble', {'path': '@desktop/legacy.txt', 'replace': True, 'content': 'revised legacy'}),
+            ('scribble', {'path': r'@desktop\legacy.txt', 'replace': True, 'content': 'revised legacy'}),
             ('scribble', {'path': '@desktop/legacy.txt', 'operation': 'delete'}),
             ('scribble', {'path': r'@desktop\postcard.txt', 'content': 'Good morning.'}),
             ('read_notes', {'path': r'@desktop\postcard.txt'}),
@@ -1215,9 +1215,25 @@ enabled = true
         receipts = [m['content'] for m in model.call_args.args[0] if m['role'] == 'tool']
         self.assertIn('do not replay', receipts[-1])
 
+    def test_bounded_single_and_batch_text_reads_keep_lines_and_cancellation(self):
+        path = self.tools.workspace / 'many.txt'
+        path.write_bytes(('a' * 65535 + '\r\n第二行\r\n第三行').encode('utf-8-sig'))
+        read = lambda **args: self.tools.invoke('read_notes', {'path': path.name, **args})
+        self.assertEqual(read(head=1, offset=65535)[0], '\r\n')
+        self.assertEqual(read(tail=2, offset=1)[0], '二行\r\n第三行')
+        self.assertEqual(read(offset=65537)[0], '第二行\r\n第三行')
+        result, state, _ = self.tools.invoke('read_notes', {'paths': [path.name] * 2})
+        self.assertEqual(state, '成功')
+        self.assertLessEqual(len(result.encode()), 8192)
+        self.assertEqual(result.result_state, '已截断')
+        stopped = Mock(side_effect=[False, True])
+        self.assertEqual(self.tools.invoke('read_notes', {'path': path.name, 'tail': 1}, should_stop=stopped)[1],
+                         '已停止')
+
     def test_large_deleted_backup_previews_read_only_through_the_page(self):
-        from io import BufferedReader
         import re
+        from io import BufferedReader
+
         from veil.tools import host_files
 
         path = self.tools.workspace / 'demo.txt'

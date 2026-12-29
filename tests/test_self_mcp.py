@@ -159,6 +159,9 @@ class LocalMCPTest(unittest.TestCase):
         change('install')
         first = 'mcp__self_demo__packs'
         pid = call(first)
+        self.assertNotIn(first, {s['function']['name'] for s in manager.schemas(host_task=False)})
+        self.assertIn('require an owner task', manager.status_tool({}, host_task=False)[0])
+        self.assertIn(first, tools())
         change('disable')
         _wait(lambda: _process_exited(pid))
         self.assertNotIn(first, tools())

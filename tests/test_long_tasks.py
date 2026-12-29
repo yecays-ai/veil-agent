@@ -39,6 +39,21 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual(edited['progress'][0]['text'], 'Saved evidence.')
         self.assertEqual(self.tasks.read()['updated_by'], 'user')
 
+    def test_pause_and_resume_from_life_keep_the_same_task_after_restart(self):
+        from veil.life.life_records import edit_desktop_record
+
+        task_id = self.create()
+        chat = SimpleNamespace(long_tasks=self.tasks)
+        body = {'id': 'long-task:' + task_id, 'expected_revision': 0}
+        status, result = edit_desktop_record(chat, dict(body, state='paused'))
+        self.assertEqual(status, 200, result)
+        chat.long_tasks = LongTaskStore(self.store, 'peter')
+        update = dict(action='update', task_id=task_id, progress_update='Next result.')
+        self.assertEqual(chat.long_tasks.invoke('quest_update', update)[1], '被拒绝')
+        status, result = edit_desktop_record(chat, dict(body, state='active'))
+        self.assertEqual(status, 200, result)
+        self.assertEqual(chat.long_tasks.invoke('quest_update', update)[1], '成功')
+
     def test_rejected_status_does_not_commit_a_partial_desktop_edit(self):
         from veil.life.life_records import edit_desktop_record
         task = self.create()

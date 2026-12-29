@@ -200,7 +200,7 @@ class PendingApprovals:
                 apply(item)
                 _sync_item_from_grant(item, grant)
             else:
-                item.update(status=decision, uses_left=int(approved and not is_screen_share(item)))
+                item.update(status=decision, uses_left=int(approved and item['kind'] != 'action' and not is_screen_share(item)))
             if item.get('kind') == 'budget' and (item.get('dedupe_key') or '').startswith('autonomy-budget-'):
                 if approved:
                     data.pop('autonomy_budget_denial', None)
@@ -371,6 +371,8 @@ class PendingApprovals:
     def timeline_row(self, item, *, decision=False):
         label = ({'approved': '你已同意', 'denied': '你已拒绝', 'revoked': '已撤销'}.get(item.get('status'), '已处理')
                  if decision else identity_text('{character_name} 申请', self.cfg))
+        if decision and item['kind'] == 'action' and item['status'] == 'approved' and not is_screen_share(item):
+            label = '你已表示同意，操作尚未执行'
         if decision and item['kind'] == 'enable' and item['status'] == 'revoked':
             label = '已停止重试，未更改当前开关'
         return {'role': 'system', 'origin': 'approval_receipt', 'time': item.get('decided_at' if decision else 'created_at'),
@@ -409,8 +411,9 @@ class PendingApprovals:
                 verdict = item['status']
                 if verdict == 'revoked' and item['kind'] == 'enable':
                     verdict = 'cancelled further attempts; current setting unchanged'
+                detail = ' (not executed; live approval still required)' if verdict == 'approved' and item['kind'] == 'action' else ''
                 lines.append(identity_text(
-                    f'- {{user_name}} {verdict}: {json.dumps(item["prompt"][:MAX_PROMPT], ensure_ascii=False)}', self.cfg))
+                    f'- {{user_name}} {verdict}: {json.dumps(item["prompt"][:MAX_PROMPT], ensure_ascii=False)}{detail}', self.cfg))
             return '\n'.join(lines), tuple(i['id'] for i in shown)
 
     def context(self):

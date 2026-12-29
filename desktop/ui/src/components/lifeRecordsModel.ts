@@ -17,6 +17,7 @@ export type Row = {
   created_by?: string;
   owner?: string;
   read_only?: boolean;
+  archived?: boolean;
   remind?: boolean;
   remind_before?: number;
   replies?: { id?: string; at: string; content: string }[];
@@ -119,7 +120,7 @@ export function followupLabel(check?: DayCheck, now = Date.now()) {
 }
 
 export const editAllowed = (row: Row) =>
-  !["expired", "completed"].includes(row.state) && (!row.read_only || row.source === "long_task_update");
+  !row.archived && !["expired", "completed"].includes(row.state) && (!row.read_only || row.source === "long_task_update");
 
 export function actorOf(actor: string | undefined, userName: string, peterName: string) {
   if (actor === userName || ["user", "lan", "Lan"].includes(actor || "")) return "user";
