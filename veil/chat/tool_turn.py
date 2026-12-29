@@ -2,11 +2,11 @@
 import json
 import sys
 import time
-from os.path import commonprefix
 from contextlib import nullcontext, suppress
 from copy import copy
 from functools import partial
 from itertools import count
+from os.path import commonprefix
 
 from veil import prompts
 from veil.brain.content_safety import (
