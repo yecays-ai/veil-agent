@@ -143,7 +143,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
         daily_checks:{started:fixtureYesterday,days:lifeChecks},moods:{},periods:[],auto_record_enabled:false};
     }
     else if(u.pathname==='/api/screen-pop/next') data={commands:[]};
-    else if(u.pathname==='/api/bookkeeping') data={accounts:[],transactions:[],categories:[],prefs:{bookName:"Fixture ledger",homeHeadline:"Fixture day",monthStartDay:1,walletPrefs:{}},wallet:{revision:1,pocket_cents:0,savings_cents:0,transactions:[]}};
+    else if(u.pathname==='/api/bookkeeping') data={ledger_revision:0,periods:{current:new Date().toISOString().slice(0,7)},accounts:[],transactions:[],categories:[],prefs:{bookName:"Fixture ledger",homeHeadline:"Fixture day",monthStartDay:1,walletPrefs:{}},wallet:{revision:1,pocket_cents:0,savings_cents:0,transactions:[]}};
     else if(u.pathname==='/api/budget/summary') data={schema_version:1,day:'2026-12-24',daily:cap,monthly:cap,pending_cny:0,ledger_unverified:false,categories:[],breakdown:[]};
     else if(u.pathname==='/api/wallet') data={pocket_cents:0,savings_cents:0,transactions:[]};
     else if(u.pathname==='/api/chat/together') data={today:fixtureDay,since:fixtureDay,days:1,streak:1,lit_today:true,activity:{[fixtureDay]:2}};

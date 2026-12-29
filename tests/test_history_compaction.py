@@ -64,6 +64,25 @@ class HistoryCompactionTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
+    def test_recent_tracks_appends_rewrites_and_new_conversations(self):
+        chat, _ = _make_chat(self.root)
+        _seed_rounds(chat, 5)
+        chat.store.append(chat.path, {'role': 'assistant', 'message_id': 'extra', 'content': 'second bubble'})
+        history, rounds = chat.recent()
+        self.assertEqual(rounds, 4)
+        self.assertIn('second bubble', str(history))
+        chat.store.update_record(chat.path, 10, {'role': 'assistant', 'message_id': 'extra',
+                                                 'content': 'edited bubble', 'time': '2026-12-10T10:00:00+00:00'})
+        history, _ = chat.recent()
+        self.assertIn('edited bubble', str(history))
+        self.assertNotIn('second bubble', str(history))
+        chat.start_new_conversation()
+        self.assertNotIn('edited bubble', str(chat.recent()))
+        _seed_rounds(chat, 1, prefix='new')
+        history, rounds = chat.recent()
+        self.assertEqual(rounds, 1)
+        self.assertIn('Topic new0', str(history))
+
     def test_latest_chunk_replaces_previous_without_backfilling_or_erasing_history(self):
         bg_calls = []
 

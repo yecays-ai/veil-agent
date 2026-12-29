@@ -4,20 +4,18 @@ import crimsonSilk from '../assets/images/card_bg_crimson_silk_1798053951428.jpg
 import { CardBackgroundPreset, CategoryMeta, TransactionCategory, TransactionItem } from '../types/ledger';
 
 export const localDate = (date = new Date()) => [String(date.getFullYear()).padStart(4,'0'), String(date.getMonth()+1).padStart(2,'0'), String(date.getDate()).padStart(2,'0')].join('-');
-let cycleStart=1;
-export function periodKey(dateKey:string){
-  const d=new Date(dateKey+'T12:00:00');
-  if(d.getDate()<cycleStart)d.setMonth(d.getMonth()-1,1);
-  return localDate(d).slice(0,7);
-}
-export const currentMonthKey=()=>periodKey(localDate());
+let cycleStart = 1, currentPeriod = '';
+export const currentMonthKey = () => currentPeriod;
 export function daysLeftInMonth() {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const [, end] = monthBounds();
   return Math.max(1, Math.round((end.getTime() - today.getTime()) / 86400000));
 }
-export function configurePeriod(day:number){cycleStart=day||1}
+export function configurePeriod(day: number, current: string) {
+  cycleStart = day;
+  currentPeriod = current;
+}
 export function weekStart(){const d=new Date();d.setDate(d.getDate()-((d.getDay()+6)%7));return localDate(d);}
 export function periodFilter(key: string) {
   if (key === 'today' || key === 'week') {

@@ -149,7 +149,11 @@ class BookkeepingTests(unittest.TestCase):
         preview = self.api('import_preview', backup)
         self.assertTrue(preview['restore'])
         self.assertEqual(preview['counts'], dict(categories=0, accounts=0, transactions=1))
-        self.assertEqual(self.api('import_commit', backup, token=preview['token']), backup)
+        restored = self.api('import_commit', backup, token=preview['token'])
+        self.assertEqual(restored, self.api())
+        self.assertEqual(restored.pop('ledger_revision'), 1)
+        self.assertGreater(backup.pop('ledger_revision'), 1)
+        self.assertEqual(restored, backup)
         self.api('save_category', dict(daily, label='Local'))
         self.api('import_preview', backup, status=400)
 
@@ -166,6 +170,24 @@ class BookkeepingTests(unittest.TestCase):
         self.assertEqual(result['accounts'][0]['balance_cents'], 3730)
         result = self.api('delete_transaction', id='ordinary')
         self.assertEqual(result['accounts'][0]['balance_cents'], 4730)
+
+    def test_ledger_releases_store_before_publishing_to_chat(self):
+        from concurrent.futures import ThreadPoolExecutor
+        chat = self.fixture.hub.chat
+        def read_revision():
+            if not chat.store.mutex.acquire(timeout=2):
+                return 'blocked'
+            try:
+                return chat.ledger_revision
+            finally:
+                chat.store.mutex.release()
+        observed = []
+        with ThreadPoolExecutor(1) as worker:
+            chat.interaction_updated = lambda *_a, **_kw: observed.append(worker.submit(read_revision).result())
+            saved = self.api('add_transaction', dict(title='Lunch', category='daily', memberId='lan',
+                type='expense', amount_cents=100, dateKey='2026-12-24', timeLabel='12:00'))
+        self.assertEqual(observed, [saved['ledger_revision']])
+        self.assertEqual(saved, self.api())
 
     def test_ledger_notification_is_silent_but_reward_wakes_once(self):
         from veil.chat.interactions import private_interaction_notices
@@ -531,6 +553,10 @@ class BookkeepingTests(unittest.TestCase):
             return json.loads(output.result)
         with patch('veil.life.bookkeeping.date', wraps=date) as clock:
             clock.today.return_value = date(2026,12,14)
+            periods = self.api()['periods']
+            self.assertEqual(periods['current'], '2026-11')
+            self.assertEqual(periods['2026-12-14'], periods['current'])
+            self.assertEqual(periods['2026-12-15'], '2026-12')
             first = view(memberId='lan',month='current')
             last = view(memberId='lan',month='2026-11',offset=20)
             self.assertEqual((len(first['transactions']),first['total'],first['next_offset']), (20,23,20))
@@ -576,11 +602,14 @@ class BookkeepingTests(unittest.TestCase):
         (root/'.env').write_text('',encoding='utf8')
         self.api('save_account',dict(id='cash',name='Cash',kind='cash',balance_cents=150))
         settle_transfer(self.fixture.hub.chat,{'recipient':'character','amount':'1','note':'Allowance'},'fixture','receive')
-        before=self.api()
+        before=execute(self.fixture.hub.chat)
         with TemporaryDirectory() as staging:
             destination=Path(staging)
             backup,_=create_backup(root,destination/'backups',desktop_dir=None)
             target=destination/'restored'
             restore_backup(backup,target,desktop_dir=None)
             recovered=SimpleNamespace(store=Store(target/'data'),cfg=self.fixture.cfg)
-            self.assertEqual(execute(recovered),before)
+            after = execute(recovered)
+            self.assertEqual(after.pop('ledger_revision'), 0)
+            self.assertGreater(before.pop('ledger_revision'), 0)
+            self.assertEqual(after, before)
