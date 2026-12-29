@@ -571,7 +571,7 @@ class ParallelSubagentTests(unittest.TestCase):
         files = FilesystemTools(self.root, cfg, store)
         calls, seen = [], []
         for i in range(14):
-            (files.workspace / f'{i}.txt').write_text('x' * 7400)
+            (files.workspace / f'{i}.txt').write_text('x' * 3700 + 'KEY-MIDDLE' + 'y' * 3690)
             calls.append(_call('read_notes', {'path': f'{i}.txt'}, str(i)))
 
         def model(messages, **kwargs):
@@ -589,11 +589,13 @@ class ParallelSubagentTests(unittest.TestCase):
         subs = chat.user_notices.subagents
         _wait(lambda: not subs.active)
         self.assertEqual(len(seen), len(calls))
-        self.assertTrue(all('truncated' in text for text in seen))
+        clipped = ['KEY-MIDDLE' not in text for text in seen]
+        self.assertTrue(any(clipped))
+        self.assertFalse(clipped[-1])
         rows = [r for r, _ in tool_fact_rows(store.read('test/tools.jsonl')) if r.get('subagent_id')]
         self.assertEqual(len(rows), len(calls))
-        for row in rows + subs.snapshot()[0]['recent_tools']:
-            self.assertEqual((row['state'], row.get('result_state')), ('成功', '已截断'))
+        for records in (rows, subs.snapshot()[0]['recent_tools']):
+            self.assertEqual([r.get('result_state') == '已截断' for r in records], clipped[-len(records):])
 
     def test_subagent_reads_hashes_and_moves_the_same_project_file(self):
         cfg, store = _make_role(self.root, host_execution=True)
@@ -608,13 +610,16 @@ class ParallelSubagentTests(unittest.TestCase):
 
         def model(messages, **kwargs):
             if 'background subagent' in messages[0]['content']:
-                if messages[-1]['role'] == 'tool':
-                    receipts.extend(m['content'] for m in messages if m['role'] == 'tool')
+                if messages[-1]['role'] != 'tool':
+                    return tool_response([_call('case_the_lab', {'operation': 'tree'}, 'list')]), 20, 5, 0
+                if messages[-1]['tool_call_id'] != 'list':
+                    receipts.extend(m['content'] for m in messages if m.get('tool_call_id') in ('read', 'hash'))
                     return _text_message('Done.'), 20, 5, 0
+                path = messages[-1]['content'].removeprefix('[FILE] ')
                 return tool_response([
-                    _call('read_notes', {'path': 'a.txt'}, 'read'),
-                    _call('case_the_lab', {'operation': 'hash', 'path': 'a.txt'}, 'hash'),
-                    _call('scribble', {'operation': 'move', 'path': 'a.txt', 'destination': 'b.txt'}, 'move'),
+                    _call('read_notes', {'path': path}, 'read'),
+                    _call('case_the_lab', {'operation': 'hash', 'path': path}, 'hash'),
+                    _call('scribble', {'operation': 'move', 'path': path, 'destination': 'b.txt'}, 'move'),
                     _call('scribble', {'path': '@desktop/copy.txt', 'source': 'b.txt'}, 'copy'),
                 ]), 30, 10, 0
             if messages[-1]['role'] != 'tool':

@@ -462,13 +462,14 @@ class HostCommandExecutionTests(unittest.TestCase):
         host.root.mkdir(exist_ok=True)
         for i in range(30):
             job = f'host-{i:016x}'
-            host._save(dict(job_id=job, status='done', execution_task_id='previous' if not i else 'next'))
+            host._save(dict(job_id=job, status='done', cwd=f'project-{i}', execution_task_id='previous' if not i else 'next'))
             os.utime(host._path(job), (1700000000 + i,) * 2)
         first = json.loads(job_control(jobs, {'action': 'list'}, owner=True)[0])
         last = json.loads(job_control(jobs, {'action': 'list', 'offset': first['next_offset']}, owner=True)[0])
         self.assertIsNone(last['next_offset'])
         self.assertEqual(len(first['jobs'] + last['jobs']), 30)
-        self.assertEqual(last['jobs'][-1], task_jobs(jobs, 'previous')[0])
+        self.assertEqual(last['jobs'][-1]['cwd'], 'project-0')
+        self.assertEqual(last['jobs'][-1]['job_id'], task_jobs(jobs, 'previous')[0]['job_id'])
 
     @unittest.skipUnless(os.name == 'nt', 'Windows app launch')
     def test_background_app_handoff_leaves_app_running_and_reports_late_stop(self):
@@ -1135,6 +1136,18 @@ enabled = true
             receipt, state, _ = tools.invoke('read_notes', {'path': str(sibling_doc)}, owner_host_turn=owner_turn)
             self.assertEqual(state, '被拒绝', receipt)
             self.assertNotIn('separate-role fixture', receipt)
+
+    def test_workspace_listing_paths_can_be_moved_verbatim(self):
+        for operation in ('tree', 'find'):
+            self.assertEqual(self.tools.invoke('scribble', dict(path='draft.txt', content='hello'))[1], '成功')
+            args = dict(operation=operation)
+            if operation == 'find':
+                args['pattern'] = 'draft.txt'
+            listing, state, _ = self.tools.invoke('case_the_lab', args)
+            self.assertEqual(state, '成功')
+            path = next(line.removeprefix('[FILE] ') for line in listing.splitlines() if line.endswith('draft.txt'))
+            move = dict(operation='move', path=path, destination=operation + '.txt')
+            self.assertEqual(self.tools.invoke('scribble', move)[1], '成功')
 
     def test_restore_uses_only_the_named_workspace_files_versions(self):
         def write(text):

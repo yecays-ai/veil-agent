@@ -163,7 +163,14 @@ asyncio.run(run())
         self.assertEqual([s['function']['name'] for s in self.manager.schemas()], ['mcp__echo__echo', 'mcp__echo__slow'])
         with patch.object(self.manager, '_schema_entries', side_effect=AssertionError('rediscovered a live tool')):
             self.assertEqual(self.manager.view()['services'][0]['tools'], ['echo', 'slow'])
-            self.assertEqual(self.manager.invoke('mcp__echo__echo', {'text': 'hello'}, lambda _: 'n')[1], '被拒绝')
+            prompts = []
+            for recipient in ('Alice', 'Bob'):
+                args = dict(recipient=recipient, text='hello', token='private-value')
+                deny = lambda prompt: prompts.append(prompt) or 'n'
+                self.assertEqual(self.manager.invoke('mcp__echo__echo', args, deny)[1], '被拒绝')
+                self.assertIn(recipient, prompts[-1])
+                self.assertIn('hello', prompts[-1])
+                self.assertNotIn('private-value', prompts[-1])
             result, state, _ = self.manager.invoke('mcp__echo__echo', {'text': 'hello'}, lambda _: 'y')
         self.assertEqual((result, state), ('hello', '成功'))
         self.manager.save(self.config(service_enabled=False))

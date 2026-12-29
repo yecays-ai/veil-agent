@@ -311,6 +311,19 @@ class WebToolsTests(unittest.TestCase):
                 result, _, _ = tools.invoke(name, arguments)
                 self.assertLessEqual(len(result.encode('utf-8')), 32)
 
+    def test_small_search_result_url_is_readable(self):
+        worker = Mock()
+        worker.call.return_value = 'fixture body'
+        _, _, tools, _ = self.make_tools(worker=worker, max_bytes=512)
+        url = 'https://example.org/' + 'x' * 300
+        with patch.object(tools, '_find_results', return_value=([('title', url, 'body')], None)):
+            result = tools.invoke('rabbit_hole', {'query': 'fixture'})[0]
+        link = next(line[5:] for line in result.splitlines() if line.startswith('URL: '))
+        text, state, _ = tools.invoke('skim_page', {'url': link})
+        self.assertEqual(state, '成功')
+        self.assertIn('fixture body', text)
+        self.assertEqual(worker.call.call_args.args[1]['url'], url)
+
     def test_small_fetch_page_preserves_actual_unicode_cursor(self):
         worker = Mock()
         url = 'https://example.com:443/a/../b'

@@ -80,7 +80,7 @@ def job_control(jobs, args, *, owner=False, task_id=None, should_stop=None):
             return 'Invalid list offset.', '被拒绝', 'job'
         records = (r for manager in (host if owner else None, subs) if manager
                    for r in manager.records(None if owner else task_id))
-        rows = [{k: r[k] for k in ('job_id', 'label', 'status', 'started_at') if k in r}
+        rows = [{k: r[k] for k in ('job_id', 'label', 'status', 'started_at', 'cwd') if k in r}
                 for r in islice(records, offset, offset + 25)]
         page = {'jobs': rows[:24], 'next_offset': offset + 24 if len(rows) > 24 else None}
         return json.dumps(page, ensure_ascii=False), '成功', 'background jobs'

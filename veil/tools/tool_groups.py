@@ -127,7 +127,7 @@ def grouped_schemas(schemas, configured, services, *, autonomy=False):
         group = effective_group(name, configured, services=services, autonomy=autonomy)
         groups.setdefault(group, {})[name] = schema
     directories = {g for g, entries in groups.items() if g in GITHUB_GROUPS or
-                   g and len(entries) > 1 and any(n.startswith('mcp__') for n in entries)
+                   g and any(n.startswith('mcp__') for n in entries)
                    and sum(map(schema_bytes, entries.values())) > BUDGET['group']}
     return groups, directories
 
@@ -135,6 +135,8 @@ def grouped_schemas(schemas, configured, services, *, autonomy=False):
 def expand_schema(hidden, *, directories, can_clear):
     def label(group):
         names = hidden[group]
+        if group in directories and len(names) == 1:
+            return f'{group} (select with tools: {next(iter(names))})'
         description = f'{len(names)} selectable tools' if group in directories else ', '.join(
             'minime: delegate to a subagent' if name == 'minime' else name for name in sorted(names))
         return f'{group} ({description})'

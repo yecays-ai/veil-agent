@@ -145,6 +145,26 @@ tool_groups = ["web", "github"]
             self.assertEqual(state, '被拒绝', arguments)
         self.assertNotIn('rabbit_hole', self.names())
 
+    def test_large_single_mcp_tool_can_be_selected_and_released(self):
+        from veil.tools.subagents import _build_subagent_tools
+        from veil.tools.tool_groups import grouped_schemas, offer_groups, open_groups
+
+        name = 'mcp__sample__large'
+        schemas = [{'type': 'function', 'function': {'name': name, 'description': '字' * 5000, 'parameters': {}}}]
+        mcp = Mock()
+        mcp.schemas.return_value = schemas
+        mcp.permission_for.return_value = 'allow'
+        mcp.managed_provider.return_value = None
+        groups, dirs = grouped_schemas(schemas, ['other'], mcp)
+        selected = set()
+        children = _build_subagent_tools(None, mcp, host_access=False, mode='full', has_host_jobs=False,
+                                         mcp_visibility=(['other'], selected))
+        self.assertEqual([s['function']['name'] for s in children], ['expand_capability'])
+        for choices in ([name], []):
+            self.assertEqual(open_groups(dict(groups=list(groups), tools=choices), groups, dirs, selected)[1], '成功')
+            offered = offer_groups(schemas, groups, dirs, selected)
+            self.assertEqual([s['function']['name'] for s in offered], [*choices, 'expand_capability'])
+
     def test_selected_directory_tools_share_the_request_budget(self):
         read = 'mcp__github__get_me'
         write = 'mcp__github__create_pull_request'

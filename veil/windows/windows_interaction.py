@@ -51,7 +51,7 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
     local_tool('scout_desktop',
             'Read installed app IDs and permissions (optional query by name or ID), or desktop icon IDs, positions and layout.',
             {'view': {'type': 'string', 'enum': ['apps', 'icons']}, 'query': {'type': 'string'},
-             'offset': {'type': 'integer', 'minimum': 0, 'description': 'Use next_offset for more apps.'}}, ('view',)),
+             'offset': {'type': 'integer', 'minimum': 0, 'description': 'Use next_offset for more apps or icons.'}}, ('view',)),
     local_tool('open_app',
             'Open or reuse+activate an app by app_id (auto-discovers installed apps if needed). Pass observe=auto for controls or force for controls and a clickable screenshot.',
             {'app_id': {'type': 'string', 'description': 'Exact app_id from scout_desktop (apps), approved apps, or role settings.'},
@@ -525,9 +525,9 @@ class WindowsInteractionTools:
         return result, state or '成功', summary
 
     def _scout(self, args, should_stop, summary):
-        icons = args == {'view': 'icons'}
+        icons = args.get('view') == 'icons' and 'query' not in args
         if not icons and args.get('view') != 'apps':
-            return WindowsToolResult('Use view=icons alone or view=apps with optional query.', activity_detail='参数无效。'), '被拒绝'
+            return WindowsToolResult('Use view=icons or view=apps. Only apps accept query.', activity_detail='参数无效。'), '被拒绝'
         offset = args.get('offset', 0)
         if set(args) - {'view', 'query', 'offset'} or type(offset) is not int or offset < 0 or not isinstance(args.get('query', ''), str):
             return WindowsToolResult('Invalid arguments. Optional query must be a string.', activity_detail='参数无效。'), '被拒绝'
@@ -538,8 +538,10 @@ class WindowsInteractionTools:
                 raise InteractionPaused('The autonomous activity was paused.')
             if icons:
                 data = self.desktop_icons_manager.read_desktop()
-                return self._success(data, f'读取桌面图标 {data["count"]} 个（自动排列: {"开启" if data["metrics"]["auto_arrange"] else "关闭"}）。',
-                                     f'已读取 {data["count"]} 个桌面图标布局。')
+                page = data['icons'][offset:]
+                data.update(icons=page, offset=offset, total=data['count'], count=len(page))
+                return self._success(data, f'读取桌面图标 {data["total"]} 个（自动排列: {"开启" if data["metrics"]["auto_arrange"] else "关闭"}）。',
+                                     f'已读取 {data["total"]} 个桌面图标布局。')
             items = self._discover_into_cache(stopped)
             matches = [{'app_id': i['app_id'], 'name': i['label'], 'can_launch': i['can_launch'],
                         'can_observe': i['can_observe'], 'can_interact': i['can_interact']}

@@ -361,8 +361,7 @@ class WebTools:
         return _clip_utf8(value, self.max_result_bytes)
 
     def _fetch(self, arguments):
-        url = public_http_url(arguments.get('url'),
-                              max_bytes=min(MAX_URL_BYTES, max(64, self.max_result_bytes // 2)))
+        url = public_http_url(arguments.get('url'))
         if not url:
             return self._bounded_output(
                 'Only public HTTP(S) webpages are available; local, private, malformed, or authenticated '

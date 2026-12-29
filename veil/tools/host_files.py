@@ -68,7 +68,7 @@ HOST_FILE_TOOLS = (
            'image': {'type': 'boolean'}, 'head': {'type': 'integer', 'minimum': 1}, 'tail': {'type': 'integer', 'minimum': 1},
            'offset': {'type': 'integer', 'minimum': 0, 'description': 'Character offset in the selected text.'}}),
     local_tool('scribble',
-          'Write (default), append, edit (dryRun previews), delete or mkdir. Move without overwrite. Restore a workspace file with version from case_the_lab versions. Separate calls can share one turn. Journal appends outside owner tasks need approval.',
+          'Write (default), append, edit (dryRun previews), delete or mkdir. Move within the workspace without overwrite. Restore a workspace file with version from case_the_lab versions. Separate calls can share one turn. Journal appends outside owner tasks need approval.',
           {'operation': {'type': 'string', 'enum': list(WRITE_OPERATIONS)},
            'path': {'type': 'string'},
            'version': {'type': 'string'}, 'destination': {'type': 'string'}, 'content': {'type': 'string'},
@@ -366,10 +366,15 @@ def _visible_size(path, visible, should_stop):
     return total
 
 
+def _listing_path(entry, workspace, prefix):
+    if prefix or (not current_subagent_id() and entry.is_relative_to(workspace)):
+        return prefix + entry.relative_to(workspace).as_posix()
+    return str(entry)
+
+
 def _list_dir(target, *, workspace, with_sizes=False, sort_by='name', visible=None, should_stop=None, prefix=''):
     _require_dir(target)
     entries = []
-    relative = not current_subagent_id()
     with os.scandir(target) as it:
         for entry in it:
             _check_scan(should_stop)
@@ -383,9 +388,7 @@ def _list_dir(target, *, workspace, with_sizes=False, sort_by='name', visible=No
                     size = (_visible_size(ep, visible, should_stop) if visible else 0) if is_dir else entry.stat(follow_symlinks=False).st_size
             except OSError:
                 is_dir, size = False, 0
-            path = (prefix + ep.relative_to(workspace).as_posix()
-                    if prefix or (relative and ep.is_relative_to(workspace)) else str(ep))
-            entries.append((path, is_dir, size))
+            entries.append((_listing_path(ep, workspace, prefix), is_dir, size))
     entries.sort(key=(lambda i: (-i[2], i[0].casefold())) if sort_by == 'size' else (lambda i: i[0].casefold()))
     if not entries:
         return ['(empty directory)']
@@ -609,7 +612,7 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
             entries = _matching_entries(t, pattern.strip().replace('\\', '/'), args.get('excludePatterns'),
                                         visible, scoped, should_stop)
             def render(entry):
-                path = search_prefix + entry.relative_to(workspace).as_posix() if search_prefix else str(entry)
+                path = _listing_path(entry, workspace, search_prefix)
                 if not tree:
                     return path
                 return ('[DIR] ' if entry.is_dir() else '[FILE] ') + path

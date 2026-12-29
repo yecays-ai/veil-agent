@@ -16,7 +16,7 @@ from veil.tools.tool_activity import PRIVATE_BROWSER_RESULT, private_browser_too
 from veil.tools.tool_facts import (
     is_file_overwrite, receipt_hashes, record_tool_activity, replay_receipt, replay_refusal, requires_replay_guard, tool_fact_rows,
 )
-from veil.chat.request_context import assistant_tool_turn, first_exchange_end, model_tool_result
+from veil.chat.request_context import assistant_tool_turn, first_exchange_end, model_tool_result, shorten_tool_results
 from veil.core.agent_types import RequestNotSent, SubagentResult, TruncatedToolResult, UserError, identity_names, now
 from veil.core.facts import decode_tool_arguments, request_byte_size, text_page
 from veil.core.model_routing import settle_model_call
@@ -88,7 +88,7 @@ def _subagent_mcp_tools(mcp_services, configured, host_access, mode):
     return native, groups, directories
 
 def _resolve_call_paths(name, args, cwd, workspace, host_access):
-    base = Path(cwd)
+    base = Path(cwd or workspace)
     if name == 'shell':
         value = args.get('cwd')
         if value in (None, ''):
@@ -101,7 +101,7 @@ def _resolve_call_paths(name, args, cwd, workspace, host_access):
         return
 
     def resolve(value, *, local=False):
-        if not isinstance(value, str) or not value.strip() or Path(value).is_absolute() or windows_path(value):
+        if not isinstance(value, str) or not value.strip() or windows_path(value):
             return value
         path = base / value
         return str(path.relative_to(workspace) if local or not host_access else path)
@@ -124,17 +124,17 @@ def _trim_messages_to_fit(messages, tools, cfg, budget, receipts, store):
     size = budget.input_tokens(cfg, messages, tools)
     if size <= limit:
         return size
-    for msg in messages[2:]:
-        if msg.get('role') == 'tool' and isinstance(msg.get('content'), str) and len(msg['content'].encode('utf-8')) > 600:
-            msg['content'] = truncate_utf8_middle(msg['content'], 600)
-            if receipt := receipts.pop(id(msg), None):
-                item, sub_id, call_id = receipt
-                item['result_state'] = '已截断'
-                record_tool_activity(
-                    store, cfg.id, sub_id, item['tool'], item['target'], item['state'],
-                    call_id=call_id, detail=None, stamp=now(),
-                    metadata={'subagent_id': sub_id, 'category': 'delegate', 'result_state': '已截断'})
-    size = budget.input_tokens(cfg, messages, tools)
+    for msg in shorten_tool_results(messages[2:]):
+        if receipt := receipts.pop(id(msg), None):
+            item, sub_id, call_id = receipt
+            item['result_state'] = '已截断'
+            record_tool_activity(
+                store, cfg.id, sub_id, item['tool'], item['target'], item['state'],
+                call_id=call_id, detail=None, stamp=now(),
+                metadata={'subagent_id': sub_id, 'category': 'delegate', 'result_state': '已截断'})
+        size = budget.input_tokens(cfg, messages, tools)
+        if size <= limit:
+            return size
     while len(messages) > 6 and size > limit:
         end = first_exchange_end(messages, 2, len(messages), role='assistant')
         if end >= len(messages):
@@ -395,7 +395,7 @@ class Subagents(JobRecords):
             _, groups, directories = _subagent_mcp_tools(deps['mcp_services'], configured, host_access, data['mode'])
             result, state = open_groups(args, groups, directories, selected)
             return result, state, name, [], False
-        if data['cwd']:
+        if data['cwd'] or (name in HOST_FILE_TOOL_NAMES and args.get('operation') in ('hash', 'move')):
             try:
                 _resolve_call_paths(name, args, data['cwd'], deps['workspace'], host_access)
             except ValueError:

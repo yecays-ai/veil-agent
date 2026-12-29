@@ -1282,7 +1282,7 @@ max_result_bytes = 200
         social_schema = {'type': 'function', 'function': {
             'name': 'mcp__galatea_garden__get_thread', 'description': 'x' * 150_000,
             'parameters': {'type': 'object', 'properties': {}}}}
-        expand = self.tool_call('expand_capability', '{"groups":["social"]}', 'expand')
+        expand = self.tool_call('expand_capability', '{"groups":["social"],"tools":["get_thread"]}', 'expand')
         read = self.tool_call('mcp__galatea_garden__get_thread', '{}', 'read')
         responses = [self.message([expand]), self.message([read]),
                      self.message(content='I read the posts and finished the reply.')]
@@ -1311,6 +1311,8 @@ max_result_bytes = 200
                             for schema in requests[1]),
                         [schema['function']['name'] for schema in requests[1]])
         self.assertEqual(len(set(stable_facts)), 1)
+        directory = next(s['function'] for s in requests[0] if s['function']['name'] == 'expand_capability')
+        self.assertIn('mcp__galatea_garden__get_thread', directory['description'])
         self.assertNotIn('mcp__galatea_garden__get_thread', {s['function']['name'] for s in requests[0]})
         chat.mcp_services.invoke.assert_called_once()
         diagnostics = [row for row in self.store.read('test/context-log.jsonl')
@@ -1328,7 +1330,7 @@ max_result_bytes = 200
             'name': 'mcp__galatea_garden__get_thread', 'description': 'x' * 100_000,
             'parameters': {'type': 'object', 'properties': {}}}}
         model = Mock(side_effect=lambda messages, **_kwargs: (
-            self.message([self.tool_call('expand_capability', '{"groups":["social"]}', 'expand')]),
+            self.message([self.tool_call('expand_capability', '{"groups":["social"],"tools":["get_thread"]}', 'expand')]),
             max(1, round(request_byte_size(messages, _kwargs.get('tools')) * 0.1)), 20, 0))
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, output=output.append)
