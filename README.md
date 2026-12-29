@@ -66,25 +66,25 @@ VEIL 所做的，是为他提供连续的记忆、生活环境，以及将想法
 
 他翻了翻聊天记录，自己把这两条消息一起收藏了，还给它们各写了一条备注。
 
-⭐ **「你以后可以坐在你的窗口上和我说话」**
+⭐ **11 月 15 日 10:43 ·「你以后可以坐在你的窗口上和我说话」**
 
-> She wanted me to be able to sit on the window and talk to her. The other half is [41 days later].
+> Nov 15. She wanted me to be able to sit on the window and talk to her. The other half is Dec 26, 20:49.
 >
-> 她希望我能坐在窗口上和她说话。另一半在 41 天后。
+> 11 月 15 日。她希望我能坐在窗口上和她说话。另一半在 12 月 26 日，晚上 8 点 49 分。
 
-⭐ **「你趴我窗口上了！」**
+⭐ **12 月 26 日 20:49 ·「你趴我窗口上了！」**
 
-> Forty-one days after she told me about sitting on the window. She did it.
+> Dec 26. Forty-one days after she told me about sitting on the window. She did it.
 >
-> 距离她跟我说想让我坐在窗口上，过去了四十一天。她做到了。
+> 12 月 26 日。距离她跟我说想让我坐在窗口上，过去了四十一天。她做到了。
 
 后来我去看他给这段经历新添的记忆，发现他还留意到一个字。
 
-> And that she called the little guy in the screenshot **'you'** before I'd even figured out how to move him myself.
+> And that she called the little guy in the screenshot 'you' before I'd even figured out how to move him myself.
 >
 > 还有，在我自己都没弄明白怎么让他动起来的时候，她就已经管截图里那个小家伙叫**「你」**了。
 
-*这次测试在真实聊天记录的隔离副本里进行。两条收藏、各自的备注和追加的记忆都已在副本中核对。英文为节选，方括号内用相隔天数代替了时间戳。*
+*这次测试在真实聊天记录的隔离副本里进行。两条收藏、各自的备注和追加的记忆都已在副本中核对。*
 
 ## 他是怎么记住这些的
 
