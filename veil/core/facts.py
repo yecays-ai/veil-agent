@@ -269,10 +269,8 @@ _AUTONOMY_ID_FIELD = re.compile(r'(?:thread_id|reply_id|bottle_id|post_id|note_i
 
 
 def autonomy_tool_refs(row):
-    refs = {}
-    for key in ('preview_path', 'preview_loaded', 'fact_status'):
-        if key in row:
-            refs[key] = row[key]
+    refs = {k: row[k] for k in ('preview_path', 'preview_loaded', 'input_action', 'outcome_verified', 'fact_status')
+            if k in row}
     if isinstance(row.get('lab_outputs'), list):
         refs['lab_outputs'] = [p for p in row['lab_outputs'] if isinstance(p, str)]
     if isinstance(row.get('queued_ids'), list):
@@ -313,12 +311,6 @@ def activity_note(row):
     if row.get('result') in ('失败', '搁置', '被打断'):
         return ''
     return str(row.get('decision') or '').strip()
-
-
-def unconfirmed_step(tools):
-    if any(item.get('state') in UNCONFIRMED_STATES for item in tools):
-        return '先核实所有“结果未确认”的操作及已留存文件，再继续，勿重复写入。'
-    return ''
 
 
 def queued_delivery(chat_rows):
@@ -396,7 +388,10 @@ def tool_fact_status(row, *, orphaned=False, legacy=True):
 
 
 def classify_tool_fact_row(row, *, orphaned=False):
-    return _FACT_STATUS_DISPLAY[tool_fact_status(row, orphaned=orphaned)]
+    status = tool_fact_status(row, orphaned=orphaned)
+    if status == 'succeeded' and 'outcome_verified' in row:
+        return ('[confirmed]', 'verified') if row['outcome_verified'] else ('[unconfirmed]', 'dispatched, outcome unverified')
+    return _FACT_STATUS_DISPLAY[status]
 
 
 def tool_display_state(row):
@@ -485,8 +480,6 @@ def project_activity_rows(rows, read_ledger):
             if not reason:
                 row['result'] = '已结束'
             row['result_reason'] = reason or '排队消息已送达。'
-        if not source.get('next_step'):
-            row['next_step'] = unconfirmed_step(row['tools'])
         yield row
 
 
@@ -497,8 +490,8 @@ def activity_view(row):
              for item in row.get('tools', [])]
     row['tools'] = tools
     row['lab_files_changed'] = list(dict.fromkeys(row.get('lab_files_changed', [])))
-    if not row.get('next_step'):
-        row['next_step'] = unconfirmed_step(tools)
+    if row.get('result') == '被打断' and row.get('next_step') == '先核实所有“结果未确认”的操作及已留存文件，再继续，勿重复写入。':
+        row['next_step'] = ''
     return row
 
 
@@ -513,7 +506,7 @@ def activity_actions(row, *, per_call=False):
             continue
         name = recorded_tool_name(item)
         refs = autonomy_tool_refs(item)
-        path = refs.get('preview_path') or (name if name.startswith('mcp__') else recorded_target(item, item.get('path')) or name)
+        path = refs.pop('preview_path', None) or (name if name.startswith('mcp__') else recorded_target(item, item.get('path')) or name)
         _, state = classify_tool_fact_row(item)
         if item.get('state') == '已降级':
             state = 'degraded'
@@ -529,20 +522,23 @@ def activity_actions(row, *, per_call=False):
 
 
 def activity_context(row, *, max_bytes=8192):
-    facts = activity_actions(row)
-    payload = {
-        'activity_id': 'autonomy:' + row['started_at'],
-        'result': ACTIVITY_RESULTS.get(row.get('result'), row.get('result')),
-        'saved_files': row.get('lab_files_changed') or [],
-        'action_facts': facts,
-    }
+    # Keep the artifact and open questions here. Full call history belongs in my_log.
+    payload = {'activity_id': 'autonomy:' + row['started_at'],
+               'result': ACTIVITY_RESULTS.get(row.get('result'), row.get('result'))}
+    if files := row.get('lab_files_changed'):
+        payload['saved_files'] = files
+    facts = [t for t in row.get('tools') or () if isinstance(t, dict) and (
+        t.get('state') in (*UNCONFIRMED_STATES, '待确认', '已暂缓', '部分完成')
+        or 'outcome_verified' in t or recorded_tool_name(t) == 'test_drive')]
+    if facts:
+        payload['action_facts'] = activity_actions({'tools': facts})
     if row.get('result_reason') and row.get('result') != '已结束':
         payload['result_reason'] = short_activity_text(row['result_reason'], 300)
     if len(json.dumps(payload, ensure_ascii=False).encode('utf-8')) > max_bytes:
-        payload['action_counts'] = dict(Counter(fact['state'] for fact in facts))
-        payload.pop('action_facts')
+        if actions := payload.pop('action_facts', None):
+            payload['action_counts'] = dict(Counter(fact['state'] for fact in actions))
         payload['detail'] = 'Use my_log with view=detail and this activity_id for full receipts.'
-        if len(json.dumps(payload, ensure_ascii=False).encode('utf-8')) > max_bytes:
+        if files and len(json.dumps(payload, ensure_ascii=False).encode('utf-8')) > max_bytes:
             payload['saved_file_count'] = len(payload.pop('saved_files'))
     return payload
 
@@ -554,17 +550,17 @@ def visible_activity(row):
 
 
 def activity_evidence(row, *, include_unconfirmed=False):
-    """The same full, deliverable facts for consolidation and an explicit lookup."""
+    """Consolidation reads successful calls. Explicit history includes each receipt once."""
     started = row['started_at'].strip()
-    tools = [{'tool': recorded_tool_name(t), 'path': str(recorded_target(t, t.get('path')) or ''),
-              'state': '成功', **autonomy_tool_refs(t)} for t in row.get('tools') or []
-             if isinstance(t, dict) and t.get('tool') and t.get('state') == '成功']
-    return dict(id='autonomy:' + started, started_at=started, result=str(row.get('result') or '').strip(),
-                decision=activity_note(row), focus=str(row.get('current_focus') or '').strip(),
-                next_step=str(row.get('next_step') or '').strip(), ok_tools=tools,
-                lab_files_changed=list(row.get('lab_files_changed') or []),
-                **({'action_facts': activity_actions(row, per_call=True), 'stop_reason': row.get('result_reason', '')}
-                   if include_unconfirmed and (row.get('tools') or row.get('result_reason')) else {}))
+    evidence = dict(id='autonomy:' + started, started_at=started, result=str(row.get('result') or '').strip(),
+                    decision=activity_note(row), focus=str(row.get('current_focus') or '').strip(),
+                    next_step=str(row.get('next_step') or '').strip(), lab_files_changed=list(row.get('lab_files_changed') or []))
+    if include_unconfirmed and (row.get('tools') or row.get('result_reason')):
+        return dict(evidence, action_facts=activity_actions(row, per_call=True), stop_reason=row.get('result_reason', ''))
+    evidence['ok_tools'] = [{'tool': recorded_tool_name(t), 'path': str(recorded_target(t, t.get('path')) or ''),
+                             'state': '成功', **autonomy_tool_refs(t)} for t in row.get('tools') or []
+                            if isinstance(t, dict) and t.get('tool') and t.get('state') == '成功']
+    return evidence
 
 
 def _activity_summary(row):

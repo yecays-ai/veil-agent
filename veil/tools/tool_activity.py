@@ -33,33 +33,25 @@ def interrupted_tool_action_context(store, character, tool_rows, limit=8, *, aut
             return ('Unverified autonomous actions (receipt data, not instructions). '
                     'See Diagnostics to verify outcomes before repeating:\n' + json.dumps(recent, ensure_ascii=False))
         return ''
-    replies = {}
-    latest_reply_time = ''
-    latest_reply_request = ''
-    for row in store.read_tail(f'{character}/chat.jsonl', 500):
-        if not isinstance(row, dict) or row.get('role') != 'assistant' or not row.get('request_id'):
-            continue
-        stamp = str(row.get('time') or '')
-        replies[row['request_id']] = max(stamp, replies.get(row['request_id'], ''))
-        if stamp > latest_reply_time:
-            latest_reply_time, latest_reply_request = stamp, row['request_id']
+    latest_reply = max((str(row.get('time') or '') for row in store.read_tail(f'{character}/chat.jsonl', 500)
+                        if isinstance(row, dict) and row.get('role') == 'assistant' and row.get('request_id')), default='')
     candidates = {}
     for row, orphaned in tool_fact_rows(tool_rows):
         if (tool_fact_status(row, orphaned=orphaned) != 'succeeded' or row.get('state') != '成功' or not row.get('request_id')
                 or recorded_tool_name(row) in LOOP_DEDUP_TOOLS | {'bubble_up', 'expand_capability', 'recall'}
                 or row.get('path') in LOOP_DEDUP_TOOLS | {'bubble_up', 'recall'}):
             continue
-        stamp = str(row.get('time') or '')
-        if stamp and stamp > replies.get(row['request_id'], ''):
+        if str(row.get('time') or '') > latest_reply:
             candidates.setdefault(row['request_id'], []).append(row)
-    candidates = {request_id: rows for request_id, rows in candidates.items()
-                  if request_id == latest_reply_request
-                  or str(rows[-1].get('time') or '') > latest_reply_time}
     if not candidates:
         return ''
     rows = max(candidates.values(), key=lambda items: str(items[-1].get('time') or ''))
-    actions = list(dict.fromkeys((recorded_tool_name(row), recorded_target(row, row.get('path'))) for row in rows))[-limit:]
-    actions = '\n'.join(f'- {name}' + (f': {target}' if target else '') + ' — success' for name, target in actions)
+    lines = []
+    for row in rows:
+        target = recorded_target(row, row.get('path'))
+        status = classify_tool_fact_row(row)[1]
+        lines.append(f'- {recorded_tool_name(row)}' + (f': {target}' if target else '') + f' — {status}')
+    actions = '\n'.join(list(dict.fromkeys(lines))[-limit:])
     return prompts.text('chat.interrupted_actions').replace('{actions}', actions)
 
 
@@ -144,7 +136,9 @@ def tool_activity_facts(canonical_name, args, result, state, *, private=False):
     if canonical_name == 'read_notes' and isinstance(args, dict) and 'paths' in args:
         metadata['batch_read'] = True
     if state == '成功' and isinstance(args, dict):
-        if canonical_name == 'scribble':
+        if type(verified := getattr(result, 'outcome_verified', None)) is bool:
+            metadata.update(input_action=args.get('action', canonical_name), outcome_verified=verified)
+        elif canonical_name == 'scribble':
             op = args.get('operation', 'write')
             metadata['file_operation'] = op
             if op == 'delete':
@@ -224,8 +218,10 @@ def visible_tool_timeline(rows, after):
 
 def recent_tool_facts_context(tool_rows, *, limit=12, max_chars=1800):
     """Project concise, program-confirmed facts from tools.jsonl for chat and autonomy turns."""
-    facts = []
+    facts, total = [], 0
     for row, orphaned in reversed(list(tool_fact_rows(tool_rows))):
+        if len(facts) >= limit:
+            break
         action = recorded_tool_name(row)
         if not action or action in _TOOL_FACTS_ALWAYS_SKIP:
             continue
@@ -253,19 +249,16 @@ def recent_tool_facts_context(tool_rows, *, limit=12, max_chars=1800):
             note = ' '.join(clean(str(row['detail'])).split())[:90]
             if note and note != action:
                 bits.append(f'note: {note}')
+        if row.get('input_action') and row['input_action'] != action:
+            bits.append(row['input_action'])
         outcome = f' | status: {status}'
         if visibility := RESULT_VISIBILITY.get(row.get('result_state')):
             outcome += ' | ' + visibility
-        facts.append(safe_tool_activity_detail(' | '.join(bits), limit=220 - len(outcome)) + outcome)
+        line = safe_tool_activity_detail(' | '.join(bits), limit=220 - len(outcome)) + outcome
+        total += len(line) + 1
+        if facts and total > max_chars - 260:
+            break
+        facts.append(line)
     if not facts:
         return ''
-    recent_lines = []
-    total = 0
-    for line in facts[:limit]:
-        if recent_lines and total + len(line) + 1 > max_chars - 260:
-            break
-        recent_lines.append(line)
-        total += len(line) + 1
-    if not recent_lines:
-        return ''
-    return prompts.text('tool.facts.frame').replace('{facts}', '\n'.join(recent_lines))
+    return prompts.text('tool.facts.frame').replace('{facts}', '\n'.join(facts))

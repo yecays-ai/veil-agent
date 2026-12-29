@@ -128,7 +128,7 @@ class InterruptedToolFactsTests(unittest.TestCase):
                                                'path': 'new.md', 'state': '被拒绝',
                                                'time': '2026-12-01T10:01:03+08:00'})
             context = interrupted_tool_action_context(store, 'peter', store.read_tail('peter/tools.jsonl', 500))
-            self.assertIn('scribble: new.md — success', context)
+            self.assertIn('scribble: new.md — succeeded', context)
             self.assertNotIn('old.md', context)
             self.assertNotIn('rework_in_place', context)
             store.append('peter/chat.jsonl', {'role': 'assistant', 'request_id': 'recovery',

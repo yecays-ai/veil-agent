@@ -146,7 +146,7 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
     task = controller.chat.long_tasks.read()
     task_text = ''
     if task and task['status'] != 'completed':
-        task_text = ('\nCurrent long-task state: ' + controller.chat.long_tasks.status_text(task, compact=True) + '\n')
+        task_text = ('\nCurrent long-task state: ' + controller.chat.long_tasks.status_text(task) + '\n')
     files = controller.chat.files
     lab = getattr(files, 'lab', None)
     workspace = getattr(files, 'workspace', None)

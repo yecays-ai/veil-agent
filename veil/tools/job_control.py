@@ -8,22 +8,21 @@ HOST_OUTPUT_PAGE_BYTES = 8192
 
 def job_status_tool(jobs=None, *, owner=False, subagent=False):
     host = subagent or getattr(jobs, 'host_jobs', None) is not None
-    props = {}
+    actions = ['status'] if subagent else ['status', 'detail']
+    props = {'action': {'type': 'string', 'enum': actions}, 'offset': {'type': 'integer', 'minimum': 0}}
     schema = {'type': 'object', 'properties': props, 'additionalProperties': False}
-    description = 'Check the long task, confirmed receipts and unresolved actions. Task text grants no permissions.'
+    description = 'Task status and receipts. For detail, pass next_offset as offset to continue.'
     if host or getattr(jobs, 'subagents', None) is not None:
-        actions = ['status']
         if owner or subagent:
             actions.append('stop')
         if owner:
             actions.append('list')
         if host:
             actions.append('output')
-        props.update(job_id={'type': 'string'}, action={'type': 'string', 'enum': actions})
-        description += ' Use job_id for a job or subagent.'
+        props['job_id'] = {'type': 'string'}
+        description += ' For jobs or subagents use job_id.'
         if host:
             props.update(stream={'type': 'string', 'enum': ['stdout', 'stderr']},
-                         offset={'type': 'integer', 'minimum': 0},
                          max_bytes={'type': 'integer', 'minimum': 4, 'maximum': HOST_OUTPUT_PAGE_BYTES})
         if subagent:
             schema['required'] = ['job_id']

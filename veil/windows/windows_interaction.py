@@ -432,10 +432,10 @@ class WindowsInteractionTools:
         return WindowsToolResult('Windows interaction failed safely. The target was not retried.', activity_detail=f'{summary} 操作失败；未自动重试。'), '出错'
 
     def _success(self, payload, detail, summary, *, image_data_uri=None):
-        return WindowsToolResult(
-            bounded_payload_json(payload, detail, self.max_result_bytes),
-            image_data_uri=image_data_uri, activity_detail=summary,
-        )
+        result = WindowsToolResult(bounded_payload_json(payload, detail, self.max_result_bytes),
+                                   image_data_uri=image_data_uri, activity_detail=summary)
+        result.outcome_verified = payload.get('outcome_verified', payload.get('confirmed'))
+        return result
 
     def _run_observed(self, op, summary, should_stop, observe):
         def enrich(receipt, stopped):

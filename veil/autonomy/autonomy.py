@@ -17,7 +17,7 @@ from veil.core.agent_types import (
 )
 from veil.core.facts import (
     ACTIVITY_RESULTS, activity_deliveries, activity_note, activity_view, daily_activity_stats,
-    short_activity_text as _short_context_value, tool_state, unconfirmed_step,
+    short_activity_text as _short_context_value, tool_state,
 )
 from veil.core.model_settings import activity_paused
 from veil.paths import atomic_write_bytes
@@ -432,7 +432,7 @@ class AutonomyController:
             'tools': tools, 'lab_files_changed': lab_files_changed(tools),
             'result': '被打断',
             'result_reason': '后台任务中断。', 'current_focus': '',
-            'next_step': unconfirmed_step(tools),
+            'next_step': '',
             'cost_cny': str(budget.wake_cost(character, wake_id, recover_legacy=True)),
         })
         self.active_path.unlink(missing_ok=True)

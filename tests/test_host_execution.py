@@ -1372,7 +1372,7 @@ enabled = true
             deliver(chat, (notice, ids), lambda *_: None)
             self.assertEqual(len(schemas), cursor)
             self.assertTrue(status_actions)
-            self.assertTrue(all(actions == ['status', 'output'] for actions in status_actions))
+            self.assertTrue(all(actions == ['status', 'detail', 'output'] for actions in status_actions))
             self.assertEqual(chat.user_notices.claim_wake(), ('', ()))
             # Stop after the completion has claimed its work, just before chat startup
             # clears the prior turn's stop flag.

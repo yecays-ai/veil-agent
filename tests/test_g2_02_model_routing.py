@@ -1712,12 +1712,16 @@ class G202ModelRoutingTests(unittest.TestCase):
         reopened_hub.chat = restarted
         reopened = AutonomyController(restarted, reopened_hub)
         restarted.activity_enabled = activity.enabled
+        # This independent wake was already waiting when the user paused a different goal.
+        restarted.long_tasks.invoke('quest_update', {'action': 'create', 'title': 'Other', 'goal': 'Other goal'})
+        restarted.long_tasks.edit_from_desktop(restarted.long_tasks.read()['task_id'], {'state': 'paused'})
         due = restarted.paused_tasks.claim_due_paused_task(restarted)
         self.assertIsNotNone(due)
         normal_output, normal_approval = restarted.output, restarted.approval
         reopened_hub.input_coordinator.set_composing(True)
         resume_claimed(restarted, due, reopened_hub.output, runner=reopened)
         self.assertFalse(reopened_hub.autonomy_busy)
+        self.assertEqual(restarted.long_tasks.read()['status'], 'paused')
         from veil.server.activity_view import tool_activity_snapshot
         self.assertEqual(tool_activity_snapshot(reopened_hub)[0][-1]['state'], '已暂缓')
         self.assertEqual(reopened.rows[0]['result'], '搁置')
@@ -1815,8 +1819,8 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(len(harness.calls), 1)
 
     def test_user_paused_goal_holds_its_waiting_autonomous_continuation(self):
-        harness = FakeProviderHarness({})
-        _, _, _, chat, _ = self._make_chat(harness)
+        harness, files = FakeProviderHarness({}), FakeTools()
+        _, _, _, chat, _ = self._make_chat(harness, tools=files)
         chat.activity_enabled = lambda: True
         chat.long_tasks.invoke('quest_update', {'action': 'create', 'title': 'Packing', 'goal': 'Write the packing list'})
         goal = chat.long_tasks.read()
@@ -1840,6 +1844,10 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         def finish(req):
             if len(harness.calls) == 1:
+                chat.long_tasks.edit_from_desktop(goal['task_id'], {'state': 'paused'})
+                call = _tool_call('write', 'scribble', {'path': 'note.txt', 'content': 'Should not run.'})
+                return httpx.Response(200, json=_completion_json(req['model'], tool_calls=[call]))
+            if len(harness.calls) == 2:
                 call = _tool_call('finish', 'quest_update', {'action': 'update', 'task_id': goal['task_id'],
                                   'status': 'completed', 'progress_update': 'Verified fixture/result.html'})
                 return httpx.Response(200, json=_completion_json(req['model'], tool_calls=[call]))
@@ -1849,7 +1857,11 @@ class G202ModelRoutingTests(unittest.TestCase):
         harness.handlers.update(dict.fromkeys(('fake-primary', 'fake-backup'), finish))
         chat.long_tasks.edit_from_desktop(goal['task_id'], {'state': 'active'})
         resume_claimed(chat, chat.paused_tasks.claim_due_paused_task(chat), lambda *_: None)
-        self.assertEqual(len(harness.calls), 2)
+        held = chat.paused_tasks.paused_task(task['id'])
+        self.assertEqual((held['status'], held['resume_attempts'], files.invocations), ('waiting', 0, []))
+        chat.long_tasks.edit_from_desktop(goal['task_id'], {'state': 'active'})
+        resume_claimed(chat, chat.paused_tasks.claim_due_paused_task(chat), lambda *_: None)
+        self.assertEqual(len(harness.calls), 3)
         self.assertEqual(chat.long_tasks.read()['status'], 'completed')
         self.assertEqual(chat.paused_tasks.paused_task(task['id'])['status'], 'completed')
 

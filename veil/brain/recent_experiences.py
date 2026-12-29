@@ -114,15 +114,13 @@ def record_glance(store, cfg, activity):
 
 def _recent_autonomy_entries(store, cfg, *, now_stamp=None, limit=RECENT_AUTONOMY_LIMIT):
     try:
-        rows = store.read_incremental(f'{cfg.id}/autonomy.jsonl')
+        rows = store.read_tail(f'{cfg.id}/autonomy.jsonl', 12)
     except (OSError, UserError):
-        return []
-    if not rows:
         return []
     ref = aware_record_time(now_stamp) if now_stamp else None
     cutoff = (ref - timedelta(hours=RECENT_AUTONOMY_HOURS)) if ref is not None else None
     picked = []
-    for row in activity_deliveries(store, cfg, reversed(rows[-12:])):
+    for row in activity_deliveries(store, cfg, reversed(rows)):
         if not isinstance(row, dict) or (when := aware_record_time(started := row.get('started_at'))) is None:
             continue
         if ref is not None and (fin := aware_record_time(row.get('finished_at') or row.get('time'))) is not None and fin > ref:
@@ -131,7 +129,7 @@ def _recent_autonomy_entries(store, cfg, *, now_stamp=None, limit=RECENT_AUTONOM
             continue
         note = short_text(activity_note(row), 220)
         picked.append({
-            'id': 'autonomy:' + str(started), 'kind': 'autonomy', 'time': str(started),
+            'kind': 'autonomy', 'time': str(started),
             'when': local_time_label(started, now_stamp),
             **activity_context(row),
             **({'thought_then': note} if note else {}),

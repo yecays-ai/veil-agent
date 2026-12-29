@@ -338,6 +338,9 @@ class WindowsInteractionTests(unittest.TestCase):
         self.assertEqual(backend.actions, [('invoke', None)])
 
     def test_ordinary_clicks_and_selection_run_without_approval(self):
+        from veil.core.facts import activity_context
+        from veil.tools.tool_activity import tool_activity_facts
+        receipts = []
         tools, backend = self.make_tools()
         backend.control.update(name='Bold', type='ButtonControl', patterns=['invoke', 'toggle'])
         for action in ('invoke', 'toggle'):
@@ -346,6 +349,10 @@ class WindowsInteractionTests(unittest.TestCase):
                 'control_id': CONTROL_ID, 'action': action,
             })
             self.assertEqual(state, '成功', result)
+            _, meta = tool_activity_facts('poke_control', {'action': action}, result, state)
+            receipts.append(dict(tool='poke_control', path='notepad', state=state, **meta))
+        facts = activity_context({'started_at': 'wake', 'tools': receipts})['action_facts']
+        self.assertEqual([(f['input_action'], f['outcome_verified']) for f in facts], [('invoke', False), ('toggle', True)])
         backend.control.update(name='Wrap', type='ListItemControl', patterns=['select'])
         result, state, _ = self.invoke_notepad_control(tools, 'select')
         self.assertEqual(state, '成功', result)

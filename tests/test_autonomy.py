@@ -1706,8 +1706,15 @@ daily_budget_cny = "2"
             'canonical_tool': 'mcp__galatea_garden__read_thread', 'tool_target': 'thread_id=42', 'result_id': 'id=88'})
         self.assertGreater(self.budget.wake_cost('test', later), Decimal(0))
         self.assertEqual(Decimal(row['cost_cny']), self.budget.wake_cost('test', run_id))
-        self.assertIn('先核实所有“结果未确认”', row['next_step'])
+        self.assertEqual(row['next_step'], '')
         text = recovered._context()
+        self.assertIn('"state": "unconfirmed"', text)
+        row['next_step'] = '先核实所有“结果未确认”的操作及已留存文件，再继续，勿重复写入。'
+        self.store.append('test/tools.jsonl', dict(receipts[-1], request_id=request_id, call_id='wake:4',
+                                                   autonomy_run_id=run_id, state='已核实执行', verified_by='user'))
+        self.assertNotIn('"state": "unconfirmed"', recovered._context())
+        self.assertNotIn('先核实所有', recovered._context())
+        self.assertIn('verified by user', str(activity_history(self.store, self.cfg, 1)))
         self.assertIn('lab/saved.md', text)
         self.assertIn('lab/progress.md', text)
         self.assertNotIn('lab/unrelated.md', text)
@@ -1839,7 +1846,7 @@ daily_budget_cny = "2"
             'result_reason': 'ok', 'current_focus': 'f', 'next_step': 'n', 'cost_cny': '0'})
         context = AutonomyController(self.chat, self.hub)._context()
         self.assertIn('activity_id', context)
-        self.assertIn('"succeeded": 120', context)
+        self.assertNotIn('lab/' + 'x' * 150, context)
         card, = json.loads(activity_history(self.store, self.cfg, 1))['items']
         self.assertEqual(card['activity_id'], 'autonomy:2099-01-01T00:00:00+00:00')
         self.assertLessEqual(len(context.encode('utf-8')), 32 * 1024)
