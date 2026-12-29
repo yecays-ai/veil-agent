@@ -26,8 +26,7 @@ class BookkeepingBudgetUiTest(TestCase):
         fixture.hub.ready = True
         from veil.server.chat_timeline import restore_chat_timeline
         restore_chat_timeline(fixture.hub, chat)
-        chat.experience = ExperienceMemory(fixture.cfg, fixture.store, budget, fixture.model,
-                                           chat.path, None, load_settings({'enabled': True}))
+        chat.experience = ExperienceMemory(fixture.cfg, fixture.store, budget, None, load_settings({'enabled': True}))
         fixture.call('/api/models', {'limits': {'daily_cny': '10', 'monthly_cny': '25'}})
         fixture.hub.activity.bind(chat)
         day = budget.clock()[:10]
@@ -160,13 +159,7 @@ class BookkeepingBudgetUiTest(TestCase):
                     auto.get_by_role('button',name='保存自主活动').click()
                     expect(auto.get_by_role('status')).to_contain_text('已保存')
                     self.assertEqual(next(c for c in fixture.call('/api/budget/summary')[1]['categories'] if c['id']=='autonomy')['limit_cny'],'3')
-                    exp = modules.locator('form').filter(has_text='经历整理')
-                    exp.get_by_role('spinbutton',name='日额度').fill('0.75')
-                    exp.get_by_role('button',name='保存经历整理').click()
-                    expect(exp.get_by_role('status')).to_contain_text('已保存')
-                    self.assertEqual(fixture.call('/api/budget/summary')[1]['experience_memory']['daily_budget_cny'],'0.75')
-                    categories = frame.get_by_role('region', name='今日分类结算')
-                    expect(categories.get_by_text('经历整理')).to_contain_text('日上限 ¥0.75')
+                    expect(modules.locator('form').filter(has_text='经历整理')).to_have_count(0)
                     expect(modules.locator('form').filter(has_text='后台认知巩固')).to_have_count(0)
                     logs=frame.get_by_role('region',name='API 用量明细')
                     logs.get_by_role('button',name=day+'（今天）').click()
@@ -192,5 +185,4 @@ class BookkeepingBudgetUiTest(TestCase):
                     expect(overview).not_to_be_visible()
                     page.close()
                     fixture.call('/api/budget/category', {'limits': {'autonomy':'2'}})
-                    fixture.call('/api/experience-memory', {'daily_budget_cny':'1'})
             browser.close()

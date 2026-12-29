@@ -7,18 +7,19 @@ from __future__ import annotations
 
 from collections import Counter
 from contextlib import nullcontext
-from heapq import nlargest
 import json
 from pathlib import Path
 import re
 import sqlite3
 
-from veil.brain.content_safety import contains_secret
-from veil.brain.storage.brain_events import CHAT_STAGES, STAGE_EVIDENCE, chat_revisions, event_columns, read_event, read_ledger
+from veil.brain.content_safety import contains_secret, redact_event_evidence_text
+from veil.brain.storage.brain_events import (
+    CHAT_STAGES, STAGE_EVIDENCE, chat_revisions, event_columns, read_event, read_ledger, uncovered_stages_map,
+)
 from veil.brain.storage.primitives import (
-    ACTIVE_MEMORY_SQL, LIVE_CARD_SQL, LOOKUP_TYPES, SOURCE_REF, aware_record_time, created_key,
+    ACTIVE_MEMORY_SQL, LIVE_CARD_SQL, LOOKUP_TYPES, SOURCE_REF, aware_record_time,
     current_event_sql, json_fingerprint, json_load as _json, memory_edit_revision, parse_frontmatter,
-    public_memory_visible, sha256_hex, table_fingerprints,
+    public_memory_visible, render_stages, sha256_hex, table_fingerprints,
 )
 
 RAW_MARKDOWN_SQL = "CASE WHEN typeof(raw_markdown)='blob' THEN CAST(raw_markdown AS TEXT) || body ELSE raw_markdown END"
@@ -85,6 +86,27 @@ def linked_events(db, ids=None, *fields, cols=None, has_meta=True, include_retir
     return result
 
 
+def resolved_event_body(body, story, uncovered=(), *, archived=False):
+    """Single authoritative body for active memories; keep legacy archived bodies verbatim."""
+    if archived:
+        return body or ''
+    text = story or body or ''
+    if uncovered:
+        extra = render_stages(uncovered)
+        if extra and extra not in text:
+            text = (text.rstrip() + '\n\n' + extra).strip()
+    return text
+
+
+def _uncovered_for_events(conn, rows):
+    pending = {}
+    for eid, raw in rows:
+        payload = _json(raw, {}) if eid and raw else None
+        if isinstance(payload, dict) and payload.get('story_pending'):
+            pending[eid] = set(payload.get('story_coverage') or ())
+    return uncovered_stages_map(conn, pending)
+
+
 def memory_story(connection, memory_id):
     try:
         return linked_events(connection, (memory_id,), 'story').get(memory_id)
@@ -92,6 +114,36 @@ def memory_story(connection, memory_id):
         if not str(exc).startswith(('no such column:', 'no such table:')):
             raise
         return None
+
+
+def standalone_origin(db, mid, body):
+    """The first stage predates any sourced revisions to a formerly standalone card."""
+    row = db.execute("""
+        SELECT v.old_content FROM event_ledger r JOIN versions v ON v.memory_id=r.memory_id
+          AND v.seq=json_extract(r.payload_json,'$.version_seq')
+        WHERE r.memory_id=? AND r.kind='event-revision' AND r.event_id IS NULL
+          AND json_extract(r.payload_json,'$.state')='done'
+          AND EXISTS(SELECT 1 FROM json_each(v.fields_json) WHERE value='body')
+        ORDER BY v.seq LIMIT 1""", (mid,)).fetchone()
+    return parse_frontmatter(row[0])[1] if row else body
+
+
+def event_bodies(db, ids):
+    """Batch resolve legacy exceptions and return the current event owner for each card."""
+    cols = {r[1] for r in db.execute("PRAGMA table_info(events)")}
+    if not cols or not ids:
+        return {}
+    fields = ('story', 'payload_json') if 'payload_json' in cols else ('story',)
+    owners = linked_events(db, ids, *fields, cols=cols)
+    uncovered = _uncovered_for_events(db, ((v[0], v[2]) for v in owners.values() if len(v) > 2))
+    return {mid: (v[0], v[1], uncovered.get(v[0], ())) for mid, v in owners.items()}
+
+
+def effective_memory_body(connection, memory_id, body, *, archived=False):
+    if archived:
+        return body or ''
+    entry = event_bodies(connection, (memory_id,)).get(memory_id)
+    return resolved_event_body(body, *entry[1:]) if entry else body or ''
 
 
 def stage_reasons(connection, event_ids):
@@ -154,7 +206,8 @@ def _experience_sources(conn, tables, memory_ids=None):
         return {}
     stages = conn.execute(f"""
         SELECT event_id,max(coalesce(json_extract(payload_json,'$.saved_at'),at))
-        FROM ({CHAT_STAGES}) WHERE event_id IN (SELECT value FROM json_each(:ids)) GROUP BY event_id
+        FROM ({CHAT_STAGES}) WHERE event_id IN (SELECT value FROM json_each(:ids))
+          AND json_extract(payload_json,'$.source_key') LIKE 'chat:%' GROUP BY event_id
     """, {"ids": json.dumps(list(ids)), "recover": False})
     sources = {ids[eid]: {'time': stamp, 'via': 'experience'} for eid, stamp in stages}
     for eid, row in chat_revisions(conn, ids).items():
@@ -197,11 +250,11 @@ class BrainRead:
         self.close()
 
     def recall_stories(self, ids):
-        cols = {r[1] for r in self.connection.execute("PRAGMA table_info(events)")}
-        if not ids or not cols:
-            return {}
-        owners = linked_events(self.connection, ids, "story", cols=cols)
-        return {key: story for key, (_, story) in owners.items() if story}
+        owners = event_bodies(self.connection, ids)
+        missing = [mid for mid, (_, story, extra) in owners.items() if extra and not story]
+        bodies = dict(self.recall_content(missing)) if missing else {}
+        return {mid: resolved_event_body(bodies.get(mid), story, extra)
+                for mid, (_, story, extra) in owners.items() if story or extra}
 
     def recall_index_rows(self) -> sqlite3.Cursor:
         return model_recall_rows(self.connection, 'm.id,m.created,m.importance,m.title,m.body_sha256', legacy_reader=True)
@@ -262,39 +315,31 @@ class BrainRead:
                                        'WHERE m.id IN (SELECT value FROM json_each(?))', (json.dumps(ids),))
         return {r['id']: dict(r) for r in rows}
 
-    def recently_created(self, since, limit=8):
-        floor = created_key(since.isoformat())
-        rows = self.connection.execute('SELECT id,created FROM memories WHERE NOT is_deleted AND NOT is_tombstone')
-        dated = ((created_key(created), key) for key, created in rows)
-        recent = ((stamp, key) for stamp, key in dated if stamp[0] == 0 and stamp >= floor)
-        return [key for _, key in nlargest(limit, recent)]
-
-    def experience_own_saves(self, since, *, events):
+    def recent_active_memories(self, since, limit=24):
+        """Return active memories created or updated since `since`, newest first, from the single authoritative body."""
         self.connection.execute('BEGIN')
-        times = {}
-        if events:
-            for key, val in self.connection.execute(
-                f"SELECT memory_id, json_extract(payload_json, '$.last_saved_at') FROM events WHERE memory_id IS NOT NULL AND json_valid(payload_json) AND {current_event_sql()}"
-            ):
-                if (stamp := aware_record_time(val)) is not None and stamp >= times.get(key, since):
-                    times[key] = stamp
-        for key, encoded in self.connection.execute("SELECT memory_id,sources_json FROM sidecar_state WHERE COALESCE(merged_into,'')=''"):
-            for src in _json(encoded, []):
-                if isinstance(src, dict) and src.get('via') in ('hold', 'rewrite') and (stamp := aware_record_time(src.get('time'))) is not None and stamp >= times.get(key, since):
-                    times[key] = stamp
-        ordered = sorted(times, key=lambda k: (times[k], k), reverse=True)
-        return ordered + [k for k in self.recently_created(since) if k not in times]
+        tables = {r[0] for r in self.connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        has_ver = 'versions' in tables
+        has_ev = 'events' in tables
+        latest_ver = "(SELECT MAX(time) FROM versions v WHERE v.memory_id=m.id)" if has_ver else "''"
+        latest_ev = (f"(SELECT MAX(COALESCE(updated_at,last_at,'')) FROM events e WHERE e.memory_id=m.id AND {current_event_sql('e.status')})"
+                     if has_ev else "''")
+        def epoch(value):
+            stamp = aware_record_time(value)
+            return stamp.timestamp() if stamp else 0
 
-    def experience_candidates(self, keys, *, events):
-        values, active = ','.join('?' for _ in keys), current_event_sql()
-        event_join = (f"LEFT JOIN events e ON e.event_id=(SELECT event_id FROM events WHERE memory_id=m.id AND status IS NOT 'merged' "
-                      f"ORDER BY ({active}) DESC,julianday(last_at) DESC,event_id LIMIT 1)") if events else ''
-        event = 'e.event_id,e.status AS event_status,e.payload_json AS event_json,e.story AS event_story' if events else 'NULL AS event_id'
-        return {r['id']: dict(r) for r in self.connection.execute(
-            "SELECT m.id,m.title,m.name,m.body,m.bucket,m.type,m.is_deleted,m.is_tombstone,s.lan_edited,s.locked,"
-            "(SELECT COUNT(*) FROM versions v WHERE v.memory_id=m.id) AS versions,"
-            "EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending') AS delete_pending,"
-            f"{event} FROM memories m LEFT JOIN sidecar_state s ON s.memory_id=m.id {event_join} WHERE m.id IN ({values})", keys)}
+        self.connection.create_function('epoch', 1, epoch, deterministic=True)
+        selected = self.connection.execute(f"""
+            WITH recent AS (
+              SELECT m.id, max(epoch(m.created),epoch({latest_ver}),epoch({latest_ev})) AS stamp
+              FROM memories m WHERE {ACTIVE_MEMORY_SQL} AND NOT m.is_hidden
+              ORDER BY stamp DESC, m.id DESC LIMIT ?
+            )
+            SELECT m.id,m.title,m.name,m.body,m.why_remembered FROM recent JOIN memories m USING(id)
+            WHERE stamp>=? ORDER BY stamp DESC,m.id DESC
+        """, (limit, since.timestamp())).fetchall()
+        stories = self.recall_stories([r['id'] for r in selected])
+        return [dict(r, body=stories.get(r['id'], r['body'])) for r in selected]
 
     def raw(self, memory_id):
         return raw_markdown(row) if (row := self.memory(memory_id)) else None
@@ -372,9 +417,33 @@ class BrainRead:
                 previous = row['seq']
         return [r for r in rows if r['seq'] not in hidden and parse_frontmatter(r['old_content'])[1] not in discarded]
 
+    def revision_sources(self, event_id, memory_id=None):
+        """An exact patch retains the origins of text it didn't replace."""
+        rows = self.connection.execute("""
+            SELECT r.payload_json,r.id FROM events e JOIN event_ledger r USING(event_id)
+            WHERE e.event_id=? AND e.story_source IS NOT 'panel' AND r.kind='event-revision'
+              AND json_extract(r.payload_json,'$.state')='done'
+              AND r.id <= (SELECT max(id) FROM event_ledger WHERE event_id=e.event_id AND kind='event-revision'
+                AND json_extract(payload_json,'$.revision_id')=json_extract(e.payload_json,'$.revision_id'))
+            UNION ALL
+            SELECT payload_json,id FROM event_ledger WHERE memory_id=? AND event_id IS NULL
+              AND kind='event-revision' AND json_extract(payload_json,'$.state')='done'
+            ORDER BY 2 DESC""", (event_id, memory_id))
+        refs = []
+        for raw, _ in rows:
+            revision = _json(raw, {})
+            source = revision.get('source') or {}
+            refs.extend(f'[chat:{mid}]' for mid in source.get('message_ids') or ())
+            refs.extend(f'[{aid}]' for aid in source.get('activity_ids') or [source.get('activity_id')] if aid)
+            for tool in source.get('completed_tools') or ():
+                refs.append(f"{tool['tool']} ({tool['state']}): {redact_event_evidence_text(tool.get('detail') or '')}")
+            if not revision.get('patch'):
+                break
+        return list(dict.fromkeys(refs))
+
     def event_versions(self, event_id, memory_id):
         old = read_ledger(self.connection, 'event-version', event_id=event_id)
-        current = [{'at': e['time'], ('old_story' if 'story' in e['fields'] else 'old_content'): parse_frontmatter(e['old_content'])[1]}
+        current = [{'at': e['time'], ('old_story' if ('story' in e['fields'] or 'body' in e['fields']) else 'old_content'): parse_frontmatter(e['old_content'])[1]}
                    for e in (reversed(self.versions(memory_id)) if memory_id else ())
                    if f'event:{event_id}' in e['fields'] and isinstance(e['old_content'], str)]
         canonical = {(e['at'], e.get('old_story')) for e in current}
@@ -439,7 +508,8 @@ class BrainRead:
                 WHERE s.type='text' AND s.value IN wanted)
             SELECT c.key, e.event_id, e.memory_id IS c.key AS is_primary, e.status IS 'closed' AS ended,
                    e.story_source='final-import' AND NULLIF(e.story,'') IS NOT NULL AS reviewed,
-                   CASE WHEN e.memory_id=c.key OR e.story_source='final-import' THEN e.story END AS narrative
+                   CASE WHEN e.memory_id=c.key OR e.story_source='final-import' THEN e.story END AS narrative,
+                   e.payload_json AS event_payload, m.body AS mem_body
             FROM claims c JOIN events e ON e.event_id=c.event_id LEFT JOIN memories m ON m.id=e.memory_id
             WHERE CASE WHEN json_valid(e.payload_json) THEN ({current_event_sql('e.status', reason_sql)}) ELSE 0 END
                   AND (nullif(e.memory_id,'') IS NULL OR ({ACTIVE_MEMORY_SQL}))
@@ -448,13 +518,20 @@ class BrainRead:
         claims = {}
         for row in rows:
             claims.setdefault(row['key'], []).append(row)
+        uncovered = _uncovered_for_events(
+            self.connection,
+            ((g[0]['event_id'], g[0]['event_payload']) for g in claims.values() if g[0]['is_primary']),
+        )
         result = {}
         for key, group in claims.items():
             first = group[0]
             primary = bool(first['is_primary'])
             unique = primary or len(group) == 1
+            narrative = first['narrative'] if unique else None
+            if unique and primary and first['event_id'] in uncovered:
+                narrative = resolved_event_body(first['mem_body'], first['narrative'], uncovered[first['event_id']])
             result[key] = {'event_id': first['event_id'] if unique else '', 'primary': primary,
-                           'story': first['narrative'] if unique else None,
+                           'story': narrative,
                            'cold': bool(first['ended']) if primary else all(r['ended'] for r in group),
                            'reviewed': first['event_id'] if unique and first['reviewed'] else ''}
         return result
@@ -489,11 +566,10 @@ def memory_revision(db_path, memory_id, *, full=False):
     with BrainRead(db_path) as reader:
         conn = reader.connection
         conn.execute('BEGIN DEFERRED')
-        row = conn.execute('SELECT body, title, why_remembered FROM memories WHERE id=?', (memory_id,)).fetchone()
+        row = conn.execute('SELECT body, title, why_remembered, bucket FROM memories WHERE id=?', (memory_id,)).fetchone()
         if row is None:
             return None
-        ev = memory_story(conn, memory_id)
-        body = (ev[1] if ev else None) or row['body'] or ''
+        body = effective_memory_body(conn, memory_id, row['body'], archived=row['bucket'] == 'archive')
         return memory_edit_revision(body, row['title'], row['why_remembered']) if full else sha256_hex(body)
 
 
@@ -521,16 +597,25 @@ def _library_filters(conn, tables, event_schema, params, status, kind, q_norm):
             conn.create_function('trimmed_length', 1, lambda v: len((v or '').strip()), deterministic=True)
             terms.extend(('NOT coalesce(m.pinned,0)', 'trimmed_length(m.why_remembered)=0', f'{eid} IS NULL', 'trimmed_length(m.body)<40'))
         if q_norm:
-            def matches(title, why, body, mid):
+            uncovered = {}
+            if 'payload_json' in event_schema['cols'] and 'event_stages' in tables:
+                uncovered = _uncovered_for_events(conn, conn.execute(
+                    "SELECT event_id,payload_json FROM events WHERE json_valid(payload_json) AND json_extract(payload_json,'$.story_pending')"))
+            def matches(title, why, raw, mid, story, event_id, bucket):
+                if bucket == 'archive' and story and q_norm in story.casefold():
+                    return True
+                body = resolved_event_body(raw, story, uncovered.get(event_id, ()), archived=bucket == 'archive')
                 return q_norm in f"{title} {(why or '').strip()} {(body or '').strip()} {mid}".casefold()
 
             conn.create_function('trimmed', 1, lambda v: (v or '').strip(), deterministic=True)
-            conn.create_function('matches', 4, matches, deterministic=True)
+            conn.create_function('matches', 7, matches, deterministic=True)
             why = f"coalesce(nullif(trimmed(m.why_remembered),''),{stage_reason_sql(conn, eid)})"
-            terms.append(f"matches({_LIBRARY_TITLE},{why},coalesce(nullif({selected('story')},''),m.body),m.id)")
+            terms.append(f"matches({_LIBRARY_TITLE},{why},m.body,m.id,{selected('story')},{eid},m.bucket)")
             if (anchor := re.search(r'[bcdegmopqruvxz0-9\u3400-\u4dbf\u4e00-\u9fff]{3}', q_norm)) and 'library_memories' in tables:
                 params['anchor'] = '"' + anchor[0] + '"'
-                terms.append("m.id IN (SELECT m.id FROM library_memories f JOIN memories m ON m.rowid=f.rowid WHERE library_memories MATCH :anchor "
+                params['uncovered'] = json.dumps(list(uncovered))
+                terms.append("m.id IN (SELECT memory_id FROM events WHERE event_id IN (SELECT value FROM json_each(:uncovered)) "
+                             "UNION SELECT m.id FROM library_memories f JOIN memories m ON m.rowid=f.rowid WHERE library_memories MATCH :anchor "
                              "UNION SELECT e.memory_id FROM library_events f JOIN events e ON e.rowid=f.rowid WHERE library_events MATCH :anchor "
                              "UNION SELECT e.memory_id FROM library_event_stages f JOIN event_stages s ON s.rowid=f.rowid JOIN events e ON e.event_id=s.event_id WHERE library_event_stages MATCH :anchor)")
     return ''.join(' AND ' + t for t in terms)
@@ -589,7 +674,11 @@ def query_library(db_path, *, exact_id='', q='', status='active', kind='all',
             f"s.locked,s.sources_json,s.merged_into,s.lan_edited,s.peter_after_lan,{updated} AS updated,{versions} AS versions,{pending} AS pending,{confirmed} AS confirmed_delete"
             + live + ' AND m.id' + in_page, (arg,)).fetchall()
         by_id = {r['id']: r for r in rows}
-        events = linked_events(conn, ids, 'title', 'story', **event_schema) if 'events' in tables else {}
+        ev_fields = ('title', 'story', 'payload_json') if 'payload_json' in event_schema['cols'] else ('title', 'story')
+        events = linked_events(conn, ids, *ev_fields, **event_schema) if 'events' in tables else {}
+        uncovered = _uncovered_for_events(
+            conn, ((ev[0], ev[3] if len(ev) > 3 else None) for mid, ev in events.items()
+                   if mid in by_id and by_id[mid]['bucket'] != 'archive'))
         if sources_by_id is None:
             sources_by_id = _experience_sources(conn, tables, ids)
         reasons, links, back = stage_reasons(conn, [ev[0] for ev in events.values()]), {}, {}
@@ -607,20 +696,25 @@ def query_library(db_path, *, exact_id='', q='', status='active', kind='all',
         for mid in ids:
             if (r := by_id.get(mid)) is None:
                 continue
-            eid, label, story = events.get(mid, (None, None, None))
-            body, sources = story or r['body'] or '', sources_for(mid, r['sources_json'])
+            ev = events.get(mid)
+            eid, label, story = (ev[0], ev[1], ev[2]) if ev else (None, None, None)
+            archived = r['bucket'] == 'archive'
+            body = resolved_event_body(r['body'], story, uncovered.get(eid, ()), archived=archived)
+            sources = sources_for(mid, r['sources_json'])
+            extra_story = ({'archived_story': story}
+                           if archived and story and ' '.join(story.split()) != ' '.join((r['body'] or '').split()) else {})
             items.append(dict(
                 memory_id=mid, title=r['title'] or r['name'] or mid, created=r['created'] or '', updated_at=r['updated'],
                 kind=r['type'] or '', bucket=r['bucket'] or 'dynamic', importance=r['importance'] if r['importance'] is not None else '',
-                pinned=bool(r['pinned']), archived=r['bucket'] == 'archive', locked=bool(r['locked']),
+                pinned=bool(r['pinned']), archived=archived, locked=bool(r['locked']),
                 vector_state=r['vector_state'] or 'ready', merged_into=r['merged_into'],
                 delete_pending=bool(r['pending']), confirmed_delete=bool(r['confirmed_delete']),
                 lan_edited=r['lan_edited'], peter_after_lan=r['peter_after_lan'],
                 why=(r['why_remembered'] or '').strip() or reasons.get(eid, ''), recalled=recalled[mid], version_count=r['versions'],
                 source_channel=_source_channel(r['lan_edited'], r['peter_after_lan'], sources),
                 event={'event_id': eid, 'title': label or eid} if eid else None, links=links.get(mid, []), continued_by=back.get(mid, []),
-                sources=sources[-5:], body=body.strip(), body_exact=body,
-                sha256=r['body_sha256'] if r['body_sha256'] and not story else sha256_hex(body),
+                sources=sources[-5:], body=body.strip(), body_exact=body, **extra_story,
+                sha256=r['body_sha256'] if r['body_sha256'] and body == (r['body'] or '') else sha256_hex(body),
                 edit_revision=memory_edit_revision(body, r['title'], r['why_remembered']),
             ))
         return dict(items=items, total=total, filtered=len(items) if exact_id else filtered,
@@ -685,13 +779,13 @@ def read_dream_memories(db, memory_id=None, *, metadata_only=False):
         cursor.row_factory = sqlite3.Row
         rows = cursor.execute(f"""
             WITH picked AS (
-                SELECT memory_id,event_id,updated_at,status,story,
+                SELECT memory_id,event_id,updated_at,status,story,payload_json,
                    row_number() OVER (PARTITION BY memory_id ORDER BY julianday(last_at) DESC,event_id) AS n
                 FROM events WHERE memory_id IS NOT NULL AND status IS NOT 'merged' AND status IS NOT 'closed'{' AND memory_id' + scope if args else ''}
             ), stages AS (
                 SELECT event_id,COUNT(*) AS n FROM event_stages WHERE state='committed'{' AND event_id IN (SELECT event_id FROM picked WHERE n=1)' if args else ''} GROUP BY event_id
             )
-            SELECT m.id,m.title,m.body,e.story,
+            SELECT m.id,m.title,m.body,e.story,e.payload_json AS event_payload,
                 m.body_sha256,m.created,m.importance,m.pinned,m.meaning,m.why_remembered,
                 e.event_id,e.status AS event_status,e.updated_at AS event_updated_at,sc.n AS stage_count,s.locked
             FROM memories m LEFT JOIN picked e ON e.memory_id=m.id AND e.n=1
@@ -702,6 +796,7 @@ def read_dream_memories(db, memory_id=None, *, metadata_only=False):
         if not rows:
             return []
         event_ids = [r['event_id'] for r in rows if r['event_id']]
+        uncovered = _uncovered_for_events(conn, ((r['event_id'], r['event_payload']) for r in rows if r['event_id']))
         reasons = stage_reasons(conn, event_ids)
         if not metadata_only:
             revisions = chat_revisions(conn, event_ids, cards=[r['id'] for r in rows if not r['event_id']])
@@ -713,14 +808,15 @@ def read_dream_memories(db, memory_id=None, *, metadata_only=False):
             card = {key: str(row[key] or '') for key in ('id', 'title', 'created', 'meaning', 'event_id', 'event_status')}
             card.update(importance=int(row['importance'] or 5), why_remembered=why, pinned=bool(row['pinned']),
                         locked=bool(row['locked']), stage_count=int(row['stage_count'] or 0))
-            body_hash = row['body_sha256'] or sha256_hex(row['body'] or '')[:16]
+            effective_body = resolved_event_body(row['body'], row['story'], uncovered.get(ev_id, ()))
+            body_hash = (row['body_sha256'] or sha256_hex(effective_body)[:16]) if effective_body == (row['body'] or '') else sha256_hex(effective_body)
             version = dream_version_fields(card, body_hash=body_hash, updated_at=row['event_updated_at'] or '')
             card['fingerprint'] = json_fingerprint(version)[:16]
             card['title'] = card['title'] or mid
-            card['read_revision'] = memory_edit_revision(row['body'], row['title'], row['why_remembered'])
+            card['read_revision'] = memory_edit_revision(effective_body, row['title'], row['why_remembered'])
             if metadata_only:
                 # Never build chat quotes, event candidate graphs or full bodies for scheduling.
-                card['sensitive'] = contains_secret(card, row['body'], row['story'])
+                card['sensitive'] = contains_secret(card, effective_body, row['story'])
             else:
                 # Real merge transactions still reverify their source evidence.
                 revision = revisions.get(ev_id or ('memory', mid), {})
@@ -728,7 +824,7 @@ def read_dream_memories(db, memory_id=None, *, metadata_only=False):
                 revision_refs = ['chat:' + cid for cid in (revision.get('source') or {}).get('message_ids', []) if isinstance(cid, str)]
                 quotes = dict.fromkeys(revision_refs) | quotes
                 card.update(chat_refs=sorted(quotes), chat_quotes=quotes, revision_at=revision.get('at'),
-                            body=row['body'] or '', event_story=row['story'] or '')
+                            body=effective_body, event_story=row['story'] or '')
             memories.append(card)
         return memories
 
@@ -741,11 +837,11 @@ def user_stage_citations(rows, revisions, moved=None):
         if event in revisions and seq <= revisions[event]['ledger_id']:
             continue
         item = _json(raw, {})
-        if not isinstance(item, dict) or item.get('kind') != 'chat' or item.get('role') != 'user':
+        if not isinstance(item, dict) or item.get('clue') or item.get('kind') != 'chat' or item.get('role') != 'user':
             continue
         cid = item.get('message_id') or item.get('id')
         if isinstance(cid, str) and SOURCE_REF.fullmatch(f'chat:{cid}'):
-            yield event, memory, stage, cid, item.get('text')
+            yield event, memory, stage, cid, item
 
 
 def _dream_chat_evidence(db, revisions, memory_ids, event_ids):
@@ -756,7 +852,8 @@ def _dream_chat_evidence(db, revisions, memory_ids, event_ids):
         WHERE memory_id IN (SELECT value FROM json_each(?)) OR event_id IN (SELECT value FROM json_each(?))
         ORDER BY ledger_seq DESC,id DESC"""
     rows = db.execute(stage_sql, (cards, json.dumps(event_ids)))
-    for event, memory, stage, cid, text in user_stage_citations(rows, revisions):
+    for event, memory, stage, cid, proof in user_stage_citations(rows, revisions):
+        text = proof.get('text')
         ref = f'chat:{cid}'
         if memory:
             refs.setdefault(memory, {}).setdefault(ref, text)

@@ -9,30 +9,87 @@ import re
 import unicodedata
 import uuid
 
+from veil.brain.experience_memory import chat_source_version, visible_chat
 from veil.brain.memory_agent import record_memory, revise_memory
 from veil.brain.memory_lookup import MemoryLookup, bound_memory_result, date_bound
 from veil.brain.memory_tool_protocol import (
     CONTENT_LIMIT, HOLD, MEMORY_CATALOG, MEMORY_HISTORY, MEMORY_READ, MEMORY_TIMELINE,
-    MERGED_MEMORY_LIMIT_BYTES, NATIVE_TOOLS, PINNED_LIMIT, SEARCH, TITLE_LIMIT, TRACE, WHY_LIMIT, MemoryToolResult,
+    MERGED_MEMORY_LIMIT_BYTES, NATIVE_TOOLS, PINNED_LIMIT, SEARCH, TITLE_LIMIT, TRACE, WHY_LIMIT,
+    MemoryToolResult, turn_provenance,
 )
 from veil.brain.recall.brain_retrieval import SEARCH_SPARE_HITS, match_terms
 from veil.brain.recall.recall_budget import matched_excerpt
 from veil.brain.storage.brain_authority import (
-    AmbiguousMemoryPassage, EditedMemoryBody, ProjectionLocked, UnconfirmedWrite, trace_changes,
+    AmbiguousMemoryPassage, EditedMemoryBody, ProjectionLocked, UnconfirmedWrite,
 )
 from veil.brain.storage.brain_lock import write_lock
-from veil.brain.storage.brain_read import BrainRead, memory_story
-from veil.brain.storage.brain_writer import WriteConflict, connect_write, save_delete_request
-from veil.brain.storage.primitives import archived_card, card_revision, is_retired, parse_frontmatter, recall_visible
+from veil.brain.storage.brain_read import BrainRead, effective_memory_body
+from veil.brain.storage.brain_writer import MemoryCapacityError, WriteConflict, connect_write, save_delete_request
+from veil.brain.storage.primitives import archived_card, card_revision, event_clock_time, parse_frontmatter, recall_visible
 from veil.core.agent_types import identity_text
+from veil.core.facts import visible_activity
 from veil.tools import approvals
 
-DESCRIPTION = ('Memory tools are separate from file access. Use hold to save lasting experience and '
-               'recall to find a known memory; use trace_mem for edits and the catalog/timeline tools '
-               'for library status. Archived or deleted memories are withheld by the program. ')
-
+DESCRIPTION = ('Memory tools are separate from file access. Use hold to save lasting experience or append '
+               'new progress (with link_to), recall to find known memories, trace_mem for edits or stage '
+               'reassignment, and catalog/timeline tools for library status. Archived or deleted memories are withheld.')
 
 RETIRED_DELETE_FIELDS = ('hard_delete', 'deletion_request_id', 'deletion_decision')
+_SOURCE_REF = re.compile(r'^(chat|autonomy):([A-Za-z0-9_.:+-]{1,120})$')
+
+
+def _merge_provenance(memory, explicit_sources):
+    """Combine live turn provenance with optional explicit chat:/autonomy: source refs."""
+    base = turn_provenance.get()
+    out = dict(base) if isinstance(base, dict) else {}
+    refs = [raw.split(':', 1) for raw in explicit_sources or ()]
+    kinds = [out['kind']] if out.get('kind') else []
+    activities = {key for kind, key in refs if kind == 'autonomy'}
+    live = out.get('activity_id', '').removeprefix('autonomy:')
+    historical = activities - {live}
+    if historical:
+        rows = memory.store.read_incremental(f'{memory.cfg.id}/autonomy.jsonl')
+        known = {r['started_at']: r for r in rows if isinstance(r, dict) and r.get('started_at') in historical}
+        if not all(key in known and visible_activity(known[key]) for key in historical):
+            raise ProjectionLocked('Activity unavailable. Check my_log for the original activity ID.')
+    if live:
+        activities.add(live)
+    if activities:
+        out['activity_ids'] = ['autonomy:' + key for key in sorted(activities)]
+        out.setdefault('activity_id', out['activity_ids'][0])
+        kinds.append('autonomy')
+    # Explicit references date the experience. A later chat or wake can merely be when it was saved.
+    stamps = [stamp for key in (historical or activities) if (stamp := event_clock_time(key))]
+    mids = [key for kind, key in refs if kind == 'chat'] if refs else out.get('message_ids')
+    if refs:
+        out.pop('message_ids', None)
+    expected = out.pop('chat_versions', {})
+    if mids:
+        rows = memory.store.read_incremental(f'{memory.cfg.id}/chat.jsonl')
+        ids = set(mids)
+        cited = sorted(visible_chat(rows, ids=ids), key=lambda r: (r['time'], r['id']))
+        versions = {r['id']: r['version'] for r in cited}
+        if len(versions) != len(ids) or any(mid in expected and expected[mid] != versions[mid][:16] for mid in ids):
+            raise ProjectionLocked('A cited message is missing or no longer current. Check the source and retry.')
+        ids = list(versions)
+        out.update(message_ids=ids, version=chat_source_version(versions, ids), versions=versions, count=len(ids))
+        if not historical:
+            stamps.clear()
+        stamps.extend(r['time'] for r in cited)
+        kinds.append('chat')
+    if stamps:
+        out['from'], out['to'] = min(stamps).isoformat(), max(stamps).isoformat()
+    if kinds:
+        out['kind'] = '+'.join(dict.fromkeys(kinds))
+    return out or None
+
+
+def _validate_sources(raw):
+    if raw is None:
+        return None, None
+    if not isinstance(raw, list) or len(raw) > 20 or any(not isinstance(it, str) or not _SOURCE_REF.match(it.strip()) for it in raw):
+        return None, 'sources must be a list of refs like "chat:<id>" or "autonomy:<id>".'
+    return [it.strip() for it in raw], None
 
 
 class NativeMemoryTools:
@@ -44,7 +101,7 @@ class NativeMemoryTools:
         self.sidecar = memory.sidecar
         if self.events is not None:
             try:
-                self.events.dream_pass('startup')
+                self.events.recover_interrupted()
             except Exception as exc:
                 logging.getLogger(__name__).warning('startup event recovery failed (%s)', type(exc).__name__)
         self.tools = [HOLD, SEARCH, TRACE, MEMORY_HISTORY, MEMORY_CATALOG, MEMORY_READ,
@@ -70,7 +127,7 @@ class NativeMemoryTools:
 
     def preview_summary(self, name, args):
         if isinstance(args, dict):
-            if isinstance(target_id := args.get('target_id'), str):
+            if isinstance(target_id := args.get('target_id') or args.get('link_to'), str):
                 return self.memory.title_for(target_id) or target_id
             if isinstance(title := args.get('title'), str) and title:
                 return str(title)[:40]
@@ -90,7 +147,7 @@ class NativeMemoryTools:
             if name == 'trace_mem':
                 return self._trace(args, approval, should_stop=should_stop)
             return 'This tool is not authorized for the current role. Choose an available tool; permissions cannot be bypassed.', '被拒绝', self.preview_summary(name, args)
-        except ProjectionLocked as exc:
+        except (MemoryCapacityError, ProjectionLocked) as exc:
             return str(exc), '被拒绝', self.preview_summary(name, args)
         except UnconfirmedWrite as exc:
             return str(exc), '出错', self.preview_summary(name, args)
@@ -103,25 +160,38 @@ class NativeMemoryTools:
         row = self.memory._brain_read(lambda r: r.memories([memory_id], visibility_only=True).get(memory_id))
         return recall_visible(row) or (include_archive and archived_card(row))
 
+    def _effective_card(self, memory_id):
+        def read(reader):
+            row = reader.memory(memory_id)
+            if row is None:
+                return None
+            eff = effective_memory_body(reader.connection, memory_id, row['body'], archived=archived_card(row))
+            return {**row, 'body': eff}
+        return self.memory._brain_read(read)
+
+    def _mark_current(self, memory_id):
+        if card := self._effective_card(memory_id):
+            if recall_visible(card):
+                self.memory.mark_surfaced({memory_id: card_revision(card)})
+
     def panel_versions(self, memory_id, *, compare=False):
         def read(reader):
             reader.connection.execute('BEGIN')
             card = reader.memory(memory_id)
             if recall_visible(card) or archived_card(card):
-                event = memory_story(reader.connection, memory_id)
-                return reader.versions(memory_id), (event[1] if event else None), card['body']
+                eff = effective_memory_body(reader.connection, memory_id, card['body'], archived=archived_card(card))
+                return reader.versions(memory_id), eff
 
         snapshot = self.memory._brain_read(read)
         if snapshot is None:
             return None
-        versions, story, current = snapshot
-        current = story or current
+        versions, current = snapshot
         out = []
         for index, row in enumerate(r for r in reversed(versions) if isinstance(r['old_content'], str)):
             meta, body = parse_frontmatter(row['old_content'])
             out.append({'index': index, 'time': row.get('time', ''), 'reason': row.get('operation_reason') or '',
                         'title': meta.get('title') or meta.get('name') or '', 'body': body,
-                        'restorable': not story or 'story' in row['fields']})
+                        'restorable': True})
         if compare:
             from veil.brain.brain_growth import compute_line_diff
             for row in out:
@@ -134,11 +204,11 @@ class NativeMemoryTools:
             return False, '找不到这个旧版本。'
         if not self._visible_id(memory_id):
             return False, '这条记忆已归档或不可用。'
-        if not chosen['restorable']:
-            return False, '这个旧版本只剩检索摘要，不能用它覆盖完整记忆。'
         if len(chosen['body'].encode('utf-8')) > MERGED_MEMORY_LIMIT_BYTES:
-            return False, '这个旧版本超过记忆库能保存的长度，没有恢复。'
-        args = {'bucket_id': memory_id, 'content': chosen['body'],
+            with BrainRead(self.memory.brain_authority.db_path) as reader:
+                if not any(parse_frontmatter(r['old_content'])[1] == chosen['body'] for r in reader.versions(memory_id)):
+                    return False, '找不到对应的历史原文，没有恢复。'
+        args = {'bucket_id': memory_id, 'content': chosen['body'], '_restoring': True,
                 **({'title': chosen['title']} if chosen['title'] else {}),
                 **({'expected_sha256': expected_sha256} if expected_sha256 else {}),
                 'edit_reason': identity_text('{user_name} restored an earlier version on the memory page.', self.memory.cfg)}
@@ -188,10 +258,8 @@ class NativeMemoryTools:
         too_long = [k for k, limit in limits.items() if len(fields.get(k, '')) > limit]
         content = fields.get('content', '')
         if len(content) > CONTENT_LIMIT:
-            with BrainRead(self.memory.brain_authority.db_path) as reader:
-                story = memory_story(reader.connection, memory_id)
-                previous = story[1] if story else reader.body(memory_id)
-            if len(content.encode('utf-8')) > MERGED_MEMORY_LIMIT_BYTES or (not story and len(content) > len(previous or '')):
+            previous = self.memory.content_for(memory_id) or ''
+            if not (self.events and self.events.event_for_memory(memory_id)) and len(content) > len(previous):
                 too_long.append('content')
         if too_long:
             names = {'title': '标题', 'content': '内容', 'why_remembered': '为什么记'}
@@ -245,9 +313,43 @@ class NativeMemoryTools:
         if len(already) >= PINNED_LIMIT:
             return f'{PINNED_LIMIT} memories are already pinned. Unpin one first with trace_mem pinned=false.'
 
+    def _regroup_stage(self, card, memory_id, args, summary, edit_reason):
+        move_stage, move_to, split_stages = args.get('move_stage'), args.get('move_to'), args.get('split_stages')
+        if move_stage and split_stages:
+            return 'Use either move_stage+move_to or split_stages, not both.', '被拒绝', summary
+        if self.events is None or not (event_id := self.events.event_for_memory(memory_id)):
+            return 'This memory has no experience stages to move or split.', '被拒绝', summary
+        if self.memory.surfaced_versions.get(memory_id) != card_revision(card):
+            return 'This memory changed or has not been read. Read it again before moving or splitting stages.', '被拒绝', summary
+        why = edit_reason.strip() or '纠正归组'
+        if move_stage:
+            if not isinstance(move_stage, str) or not isinstance(move_to, str) or not move_to.strip():
+                return 'move_stage requires move_to (a shown target memory_id or event_id).', '被拒绝', summary
+            target = move_to.strip()
+            target_mid = (ev.get('memory_id') if (ev := self.events.event(target)) else target)
+            if not target_mid or target_mid not in self.memory.surfaced_versions or not self.memory.refresh_visibility(target_mid):
+                return 'move_to must be a shown active memory_id or event_id. Read or search it first.', '被拒绝', summary
+            if not self.events.move_stage(move_stage.strip(), target, why=why, source_id=event_id):
+                return 'Not moved. Check the source, target, locks and whether the stage is a separate paragraph.', '被拒绝', summary
+            self._mark_current(memory_id)
+            self._mark_current(target_mid)
+            return MemoryToolResult(f'Moved stage {move_stage.strip()} to {target} (provenance preserved).', target_mid, edited=True), '成功', f'{summary}（移出阶段）'
+        if not isinstance(split_stages, list) or not split_stages or any(not isinstance(s, str) or not s.strip() for s in split_stages):
+            return 'split_stages must be a non-empty list of stage IDs from memory_timeline.', '被拒绝', summary
+        title = args['title'].strip()[:TITLE_LIMIT] if isinstance(args.get('title'), str) and args['title'].strip() else ''
+        new_eid = self.events.split_event(event_id, [s.strip() for s in split_stages], title=title, why=why)
+        if not new_eid:
+            return 'Not split. Choose intact paragraphs from one unlocked, unedited memory.', '被拒绝', summary
+        new_ev = self.events.event(new_eid) or {}
+        new_mid = new_ev.get('memory_id') or ''
+        self._mark_current(memory_id)
+        if new_mid:
+            self._mark_current(new_mid)
+        return MemoryToolResult(f'Split stages into new memory {new_mid} (event {new_eid}, provenance preserved).', new_mid or memory_id, edited=True), '成功', f'{summary}（拆分经历）'
+
     def _trace(self, args, approval, *, should_stop=None):
         memory_id = args.get('bucket_id')
-        card = self.memory._brain_read(lambda r: r.memory(memory_id)) if isinstance(memory_id, str) else None
+        card = self._effective_card(memory_id) if isinstance(memory_id, str) else None
         summary = card and (card['title'] or card['name'])
         if any(args.get(k) not in (None, False, '', [], {}) for k in RETIRED_DELETE_FIELDS):
             return 'This delete operation or argument combination is not available. Use the supported delete flow and its required confirmation.', '被拒绝', str(summary or 'trace_mem')
@@ -263,6 +365,9 @@ class NativeMemoryTools:
         edit_reason = args.get('edit_reason', '')
         if not isinstance(edit_reason, str) or len(edit_reason) > WHY_LIMIT:
             return f'edit_reason must be text within the {WHY_LIMIT}-character limit.', '被拒绝', summary
+        explicit_sources, src_err = _validate_sources(args.get('sources'))
+        if src_err:
+            return src_err, '被拒绝', summary
         reason = args.get('delete_reason', '')
         if delete and (not isinstance(reason, str) or not reason.strip() or len(reason) > WHY_LIMIT):
             return f'A delete request must include a reason within the {WHY_LIMIT}-character limit.', '被拒绝', summary
@@ -270,6 +375,8 @@ class NativeMemoryTools:
             if self._is_autonomous():
                 return self._queue_delete(memory_id, summary, reason)
             return self._approve_delete(memory_id, summary, reason, approval, should_stop)
+        if args.get('move_stage') or args.get('split_stages'):
+            return self._regroup_stage(card, memory_id, args, summary, edit_reason)
         close_event = args.get('close_event', False)
         if type(close_event) is not bool:
             return 'close_event must be a Boolean.', '被拒绝', summary
@@ -281,8 +388,8 @@ class NativeMemoryTools:
         patch = isinstance(old_str, str) and bool(old_str) and isinstance(new_str, str)
         if (old_str or new_str) and (not patch or args.get('content')):
             return 'Use either content or one old_str/new_str pair, never both.', '被拒绝', summary
-        replacement = old.replace(old_str, new_str, 1) if patch else args.get('content')
-        if isinstance(replacement, str) and (too_long := self._too_long(replacement.strip())):
+        submitted = new_str if patch else args.get('content')
+        if isinstance(submitted, str) and (too_long := self._too_long(submitted.strip())):
             return f'content would be {too_long[0]} characters; the most this model can write in one answer is about {too_long[1]}. Nothing was changed.', '被拒绝', summary
         pin = args.get('pinned')
         if type(pin) in (str, int):
@@ -290,20 +397,20 @@ class NativeMemoryTools:
             args = {**args, 'pinned': pin}
         if error := self._priority_error(pin, args.get('importance'), edit_reason, memory_id):
             return error, '被拒绝', summary
-        body_edit = old_str != new_str if patch else isinstance(replacement, str) and replacement not in ('', old)
         editing = patch or bool(args.get('content')) or 'title' in args or 'why_remembered' in args
         revision = self.memory.surfaced_versions.get(memory_id) if editing else None
         if editing and revision != card_revision(card):
             return 'This memory changed or has not been read. Read it again before editing.', '被拒绝', summary
-        if self.events is not None and body_edit and (event_id := self.events.event_for_memory(memory_id)):
-            result = self._trace_event_story(card, event_id, args, summary, patch, should_stop, revision)
-        else:
-            result = self._apply_trace({**args, 'expected_sha256': revision} if revision else args, summary, by_lan=False)
-            card.update(trace_changes(args))
-            if patch:
-                card['body'] = replacement
-        if revision and result[1] == '成功':
-            self.memory.mark_surfaced({memory_id: card_revision(card)})
+        provenance = _merge_provenance(self.memory, explicit_sources)
+        trace_args = {**args, **({'expected_sha256': revision} if revision else {})}
+        if editing and provenance:
+            trace_args['_source_versions'] = provenance.pop('versions', None)
+            trace_args['_revision'] = {'source': provenance}
+            if patch or not args.get('content'):
+                trace_args['_revision']['patch'] = True
+        result = self._apply_trace(trace_args, summary, by_lan=False)
+        if result[1] == '成功':
+            self._mark_current(memory_id)
         return result
 
     def _close_event(self, card, memory_id, args, summary, edit_reason):
@@ -330,16 +437,17 @@ class NativeMemoryTools:
         expected_sha = args.get('expected_sha256') if isinstance(args.get('expected_sha256'), str) else ''
         try:
             safe_args = {
-                **{k: v for k, v in args.items() if not k.startswith('_') and k not in (*RETIRED_DELETE_FIELDS, 'edit_reason', 'delete', 'expected_sha256')},
+                **{k: v for k, v in args.items() if not k.startswith('_') and k not in (*RETIRED_DELETE_FIELDS, 'edit_reason', 'delete', 'expected_sha256', 'sources', 'move_stage', 'move_to', 'split_stages')},
                 'delete': False, '_panel_edit': by_lan, 'edit_reason': edit_reason, 'archive_raw': True,
-                **({'_panel_summary_chars': self.events.settings.get('summary_chars', 0)} if by_lan and self.events is not None else {}),
+                **({'_restoring': True} if by_lan and args.get('_restoring') else {}),
                 **({'expected_sha256': expected_sha} if expected_sha else {}),
+                **{k: args[k] for k in ('_revision', '_source_versions') if isinstance(args.get(k), dict)},
             }
             edited = not by_lan and any(args.get(k) not in (None, '') for k in ('content', 'title', 'old_str', 'new_str'))
             result = self.memory.call('trace_mem', safe_args, via='edit' if edited else None)
         except WriteConflict:
             return '这段记忆在你编辑期间已被更新，请刷新核对后再保存（你的草稿仍保留）。', '冲突', summary
-        except (AmbiguousMemoryPassage, ProjectionLocked) as exc:
+        except (AmbiguousMemoryPassage, MemoryCapacityError, ProjectionLocked) as exc:
             return str(exc), '被拒绝', summary
         except UnconfirmedWrite as exc:
             return str(exc), '出错', summary
@@ -365,38 +473,6 @@ class NativeMemoryTools:
         if self._delete(memory_id):
             return 'Deletion was not confirmed. Check the memory state before retrying.', '出错', summary
         return identity_text('{user_name} approved; the memory and its saved old versions were erased.', self.memory.cfg), '成功', f'{summary}（已彻底删除）'
-
-    def _trace_event_story(self, card, event_id, args, summary, patch, should_stop, revision):
-        memory_id, seen_body = args['bucket_id'], card['body']
-        event = self.events.story.event(event_id) or {}
-        story = event.get('story') or ''
-        if is_retired(event) or not story:
-            return 'There is no current experience story to revise.', '被拒绝', summary
-        if any(n in args and args[n] is not None and (args[n] not in (False, '') or n == 'pinned')
-               for n in ('pinned', 'importance', 'why_remembered', 'archive', 'restore', 'merge_into')):
-            return 'Change story text and memory metadata separately; nothing was changed.', '被拒绝', summary
-        if patch and (seen_body or '').split() not in (story.split(), self.events.story.projection(story).split()):
-            return f'The current memory already differs from this story. Compare read_memory with memory_timeline {event_id} before revising; nothing was changed.', '被拒绝', summary
-        if patch:
-            passage = re.compile(r'\s+'.join(map(re.escape, args['old_str'].split())))
-            hit = passage.search(story)
-            if not hit or not hit.group() or passage.search(story, hit.start() + 1):
-                return f'The passage must appear exactly once in the full story. Read memory_timeline with event_id {event_id}, then retry; nothing was changed.', '被拒绝', summary
-            text = story[:hit.start()] + args['new_str'] + story[hit.end():]
-        else:
-            if story.split() != (seen_body or '').split():
-                return f'This memory is a view of a longer or different story. Read memory_timeline with event_id {event_id}, then use hold with target_id {memory_id} to rewrite the whole story. Nothing was changed.', '被拒绝', summary
-            header, body = parse_frontmatter(args['content'])
-            text = body if header.get('id') == memory_id else args['content']
-        if callable(should_stop) and should_stop():
-            return 'Stopped before revision; nothing was changed.', '被拒绝', summary
-        title = args['title'].strip()[:TITLE_LIMIT] if isinstance(args.get('title'), str) else ''
-        if self.events.revise(event_id, text, title, seen=seen_body,
-                              why=args.get('edit_reason') or 'trace', seen_story=story, archive_raw=True,
-                              expected_revisions={memory_id: revision}) != 'revised':
-            return 'The story could not be revised (changed, locked, or invalid); nothing was changed.', '被拒绝', summary
-        card.update(body=self.events.story.projection(text), title=title or card['title'])
-        return MemoryToolResult('Experience story and its memory view revised together; old version saved.', memory_id, edited=True), '成功', summary
 
     def _save_delete_request(self, row):
         with write_lock(self.memory.store, self.memory.cfg.id), closing(connect_write(self.memory.brain_authority.db_path)) as conn:
@@ -466,69 +542,72 @@ class NativeMemoryTools:
         except Exception:
             return 'The deletion was not confirmed. Check its state before retrying with /delete.'
 
-    def _related(self, title, content, exclude=()):
-        try:
-            hits = self.memory.search(f'{title}\n{content}'[:1000], limit=3 + SEARCH_SPARE_HITS)
-            rows = self.memory.visible_records(h['id'] for h in hits if h['id'] not in exclude)
-        except Exception:
-            return []
-        found = list(rows)[:3]
-        # An ID-only hint must not refresh an earlier read of the text.
-        self.memory.mark_surfaced({k: card_revision(rows[k]) for k in found if k not in self.memory.surfaced_versions})
-        return found
-
     @staticmethod
     def _event_note(saved):
-        return ((' Story revision pending.' if saved.get('story_pending') else '')
-                + (' The text is saved, but its search index is pending and will be retried.' if saved.get('index_pending') else ''))
+        return ' The text is saved, but its search index is pending and will be retried.' if saved.get('index_pending') else ''
 
     def _hold(self, args):
         summary = self.preview_summary('hold', args)
         content, title, target_id, link_to, why = args.get('content'), args.get('title'), args.get('target_id'), args.get('link_to'), args.get('why_remembered', '')
-        if not isinstance(content, str) or not content.strip() or not isinstance(why, str) or (target_id is None and (not isinstance(title, str) or not title.strip())):
+        needs_title = target_id is None and link_to is None
+        if not isinstance(content, str) or not content.strip() or not isinstance(why, str) or (needs_title and (not isinstance(title, str) or not title.strip())):
             return 'To create a memory, provide content and title. To update one, provide content.', '被拒绝', summary
         if target_id is None and args.get('merge_ids'):
             return 'Retrieved memories can be merged only when target_id is explicitly specified.', '被拒绝', summary
         if target_id is not None and link_to is not None:
-            return 'Use target_id to rewrite the same event, or link_to for a new memory that continues one; not both.', '被拒绝', summary
+            return 'Use target_id to rewrite the same event, or link_to to append new progress to it; not both.', '被拒绝', summary
         if too_long := self._too_long(content.strip()):
             return f'The memory is {too_long[0]} characters; the most this model can write in one answer is about {too_long[1]}. Save it as a shorter whole memory, or split it into stages with link_to. Nothing was saved.', '被拒绝', summary
         if len(why) > WHY_LIMIT or (isinstance(title, str) and len(title) > TITLE_LIMIT):
             return 'The title or why_remembered is too long. Shorten it and save again.', '被拒绝', summary
+        explicit_sources, src_err = _validate_sources(args.get('sources'))
+        if src_err:
+            return src_err, '被拒绝', summary
         importance, pinned = args.get('importance'), args.get('pinned')
         if target_id is not None:
             if importance is not None or pinned is not None:
                 return 'importance and pinned apply only to a new memory. Change an existing one with trace_mem.', '被拒绝', summary
-            return self._rewrite(args, summary)
+            return self._rewrite(args, summary, explicit_sources=explicit_sources)
         if error := self._priority_error(pinned, importance, why):
             return error, '被拒绝', summary
         if link_to is not None and (not isinstance(link_to, str) or link_to not in self.memory.surfaced_versions
                                     or not self.memory.refresh_visibility(link_to)):
             return 'link_to must be a memory you were shown: an automatic recall, a recall result or one the program offered. Search again and use its ID.', '被拒绝', summary
-        fields = {k: v for k, v in dict(content=content.strip(), title=title.strip(), why_remembered=why.strip(),
-                                        meaning=' '.join(str(args.get('interpretation') or '').split())[:300],
-                                        pinned=pinned, importance=importance, link_to=link_to).items() if v}
-        saved = record_memory(self.memory, fields, events=self.events, via='hold')
-        if event_id := saved.get('event_id'):
-            if saved.get('pending'):
-                return 'The stage is saved but not yet committed; the program will finish it. Do not save it again.', '出错', summary
-            if saved.get('duplicate') and not saved.get('changed'):
-                return f'This stage is already saved (event {event_id}). Nothing changed.', '成功', summary
-            if link_to:
-                return f'Added to experience {event_id}.{self._event_note(saved)}', '成功', summary
-            if saved.get('locked'):
-                return identity_text('{user_name} locked this memory or it is archived, so its story was not rewritten; the stage is saved.', self.memory.cfg), '成功', summary
-            if not saved.get('changed'):
-                return 'The stage is saved; the story projection will be retried later.', '出错', summary
-            head = 'Continued the same experience' if saved.get('updated') else 'New experience'
-            return f"{head}: 《{saved['title']}》 (event {event_id}). Later parts of the same thing update this one; use memory_timeline to read it from the start.{self._event_note(saved)}", '成功', f'故事：{summary}'
+        fields = {k: v for k, v in dict(
+            content=content.strip(),
+            title=title.strip() if isinstance(title, str) else '',
+            why_remembered=why.strip(),
+            meaning=' '.join(str(args.get('interpretation') or '').split())[:300],
+            pinned=pinned, importance=importance, link_to=link_to,
+        ).items() if v}
+        source = _merge_provenance(self.memory, explicit_sources)
+        saved = record_memory(self.memory, fields, events=self.events, via='hold', source=source)
         memory_id = saved['memory_id']
-        related = self._related(fields['title'], fields['content'], exclude=(memory_id,)) if link_to is None else []
+        self._mark_current(memory_id)
+        if saved.get('duplicate') and not saved.get('changed'):
+            return MemoryToolResult(f'This entry is already saved (memory {memory_id}). Nothing changed.', memory_id), '成功', summary
+        if event_id := saved.get('event_id'):
+            stage_id = saved.get('stage_id') or ''
+            if saved.get('duplicate') and saved.get('changed'):
+                return MemoryToolResult(f'Updated interpretation for stage {stage_id} in memory {memory_id}.',
+                                        memory_id, edited=True), '成功', f'修订理解：{summary}'
+            if saved.get('separate_linked'):
+                return MemoryToolResult(
+                    f'Target memory {link_to} is locked; saved as a separate linked memory {memory_id} (event {event_id}, stage {stage_id}).{self._event_note(saved)}',
+                    memory_id), '成功', f'新建：{summary}（接着 {link_to}）'
+            if link_to:
+                return MemoryToolResult(
+                    f'Updated memory {memory_id} (event {event_id}, stage {stage_id}): appended new progress.{self._event_note(saved)}',
+                    memory_id, edited=True), '成功', f'续记：{summary}'
+            return MemoryToolResult(
+                f"Saved memory {memory_id} 《{saved['title']}》 (event {event_id}, stage {stage_id}).{self._event_note(saved)}",
+                memory_id), '成功', f'新建：{summary}'
         linked = f'，接着「{self.memory.title_for(link_to) or link_to}」' if link_to and link_to != memory_id else ''
-        hint = f" Related visible memories: {', '.join(related)}; use target_id or link_to on a later save if they belong together." if related else ''
-        return f'Memory saved. memory_id: {memory_id}' + (f' It continues {link_to}.' if linked else '') + hint, '成功', f'新建：{summary}{linked}'
+        return MemoryToolResult(
+            f'Memory saved. memory_id: {memory_id}' + (f' It continues {link_to}.' if linked else ''),
+            memory_id), '成功', f'新建：{summary}{linked}'
 
-    def _rewrite(self, args, summary):
+    def _rewrite(self, args, summary, *, explicit_sources=None):
         target_id, content, why, title = args.get('target_id'), args['content'].strip(), args.get('why_remembered', ''), args.get('title')
         merge_ids = args.get('merge_ids', [])
         if not isinstance(merge_ids, list) or any(not isinstance(k, str) for k in merge_ids) or len(set(merge_ids)) != len(merge_ids):
@@ -538,7 +617,7 @@ class NativeMemoryTools:
             return 'target_id must be a memory you were shown. Search again and use its ID.', '被拒绝', summary
         source_ids = [k for k in merge_ids if k != target_id]
         ids = [target_id, *source_ids]
-        cards = self.memory.visible_records(ids)
+        cards = self.memory.visible_records(ids, with_story=True)
         if any(k not in seen for k in source_ids) or len(cards) != len(ids):
             return 'Use only memories you were shown and can still read. Search again before retrying.', '被拒绝', summary
         if locked := [key for key in ids if cards[key]['locked']]:
@@ -548,11 +627,12 @@ class NativeMemoryTools:
         if any(card_revision(cards[key]) != seen[key] for key in ids):
             return 'A memory changed after you read it. Read it again before rewriting or merging.', '被拒绝', summary
         sources = {key: cards[key]['body'] for key in source_ids}
+        provenance = _merge_provenance(self.memory, explicit_sources)
         try:
             reason, event_id, receipt = revise_memory(
                 self.memory, target_id, content, cards[target_id]['body'], events=self.events, via='rewrite',
                 reason='hold(target_id) 重写', title=title.strip()[:TITLE_LIMIT] if isinstance(title, str) else '',
-                why=why.strip(), sources=sources, archive_raw=True,
+                why=why.strip(), sources=sources, source=provenance, archive_raw=True,
                 expected_revisions={key: seen[key] for key in ids})
         except WriteConflict as exc:
             return f"{'The target' if exc.args == (target_id,) else 'A source memory'} changed after search. Nothing was updated; search again before retrying.", '出错', summary
@@ -567,17 +647,19 @@ class NativeMemoryTools:
                 'merge_blocked': 'A memory selected for merging is closed, merged, or edited by {user_name}; nothing was updated.',
             }
             return identity_text(msgs.get(reason, 'This experience was changed by {user_name} or is locked; nothing was rewritten.'), self.memory.cfg), '被拒绝', summary
-        # The receipt confirms a write, not a read. The target is still valid for link_to.
         with self.memory.mutex:
             for key in source_ids:
                 self.memory.surfaced_versions.pop(key, None)
+        self._mark_current(target_id)
         if event_id:
-            return f'Experience story rewritten (event {event_id}).' + (f' Archived duplicates: {", ".join(sources)}.' if sources else ''), '成功', summary
+            return MemoryToolResult(
+                f'Memory {target_id} rewritten (event {event_id}).' + (f' Archived duplicates: {", ".join(sources)}.' if sources else ''),
+                target_id, edited=True), '成功', summary
         result = (identity_text('The memory was rewritten; its previous version was archived and {user_name} can restore it.', self.memory.cfg)
                   if isinstance(receipt, EditedMemoryBody) else 'The requested changes were saved.')
         if source_ids:
             result += f' Archived as copies of it: {", ".join(source_ids)}.'
-        return result, '成功', f'重写：{summary}（{target_id}）' + (f'；归档 {len(source_ids)} 条重复' if source_ids else '')
+        return MemoryToolResult(result, target_id, edited=True), '成功', f'重写：{summary}（{target_id}）' + (f'；归档 {len(source_ids)} 条重复' if source_ids else '')
 
     def _search(self, args):
         query = args.get('query')
@@ -596,13 +678,14 @@ class NativeMemoryTools:
         found = list(rows)[:3]
         rendered = []
         for key in found:
-            body = rows[key].get('story') or rows[key]['body']
+            body = rows[key]['body']
             title = rows[key]['title'] or rows[key]['name'] or '标题未登记'
             event_id = rows[key].get('event_id') if self.events else None
             timeline = f' | memory_timeline event_id: {event_id}' if event_id else ''
             rendered.append((f'[Memory ID: {key} | Title: {title}{timeline}]', body))
         separator = '\n---\n'
         result = separator.join(f'{h}\n{d}' for h, d in rendered) if rendered else 'No relevant memories were found.'
+        completed_ids = set(found)
         if rendered and len(result.encode('utf-8')) > self.max_result_bytes:
             marker = '\n[已截断]'
             remaining, picked = self.max_result_bytes - len(marker.encode('utf-8')), []
@@ -612,16 +695,19 @@ class NativeMemoryTools:
                 if cost <= remaining:
                     remaining -= cost
                     picked.append((key, header, display))
-            chunks, shown = [], []
+            chunks, shown, completed_ids = [], [], set()
             for i, (key, header, display) in enumerate(picked):
                 space = remaining // (len(picked) - i)
                 excerpt = display.encode('utf-8')[:space].decode('utf-8', errors='ignore')
                 excerpt = matched_excerpt(display, terms, excerpt, lambda s, n=space: len(s.encode('utf-8')) <= n) or excerpt
                 if excerpt.strip():
                     shown.append(key)
+                    if excerpt == display:
+                        completed_ids.add(key)
                 remaining -= len(excerpt.encode('utf-8'))
                 chunks.append(f'{header}\n{excerpt}')
             result = separator.join(chunks) + marker
             found = shown
         self.memory.mark_surfaced({key: card_revision(rows[key]) for key in found})
-        return result, '成功', query.strip()[:40]
+        wrapped = MemoryToolResult(result, found[0] if found else '', complete_read=len(completed_ids) == len(found), completed_ids=completed_ids)
+        return wrapped, '成功', query.strip()[:40]

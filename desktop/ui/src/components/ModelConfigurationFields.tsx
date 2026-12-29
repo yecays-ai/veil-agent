@@ -36,7 +36,6 @@ export type ModelDraft = {
   max_input_tokens: string;
   reasoning_field: string;
   wake_boundary: string;
-  story_thinking: string;
   cny_per_call: string;
   input_cny_per_million: string;
   cached_input_cny_per_million: string;
@@ -67,7 +66,6 @@ export const modelDraft = (endpoint: string, m?: Model, auth?: "chatgpt_plan"): 
   max_input_tokens: String(m?.max_input_tokens || 32768),
   reasoning_field: m?.reasoning_field || "",
   wake_boundary: typeof m?.requires_user_wake === "boolean" ? String(m.requires_user_wake) : "",
-  story_thinking: typeof m?.story_thinking === "string" ? m.story_thinking : "",
   cny_per_call: m?.cny_per_call || "",
   input_cny_per_million: m?.input_cny_per_million || "",
   cached_input_cny_per_million: m?.cached_input_cny_per_million || "",
@@ -94,16 +92,11 @@ export function ProtocolOptions<T extends ModelDraft>({ value, onChange }: { val
       </label>
       <details>
         <summary className="text-sm cursor-pointer">高级兼容选项</summary>
-        <div className="grid grid-cols-2 gap-2 mt-2">
+        <div className="grid grid-cols-1 gap-2 mt-2">
           {selectField("系统唤醒边界", value, onChange, "wake_boundary", [
             ["", "自动"],
             ["true", "加一条唤醒消息"],
             ["false", "不加"],
-          ])}
-          {selectField("事件故事推理", value, onChange, "story_thinking", [
-            ["", "自动"],
-            ["enabled", "沿用开启"],
-            ["disabled", "关闭"],
           ])}
         </div>
       </details>
@@ -156,8 +149,6 @@ function commonModelParameters(form: ModelDraft) {
 function applyCompatibility(next: Record<string, unknown>, form: ModelDraft) {
   if (form.wake_boundary) next.requires_user_wake = form.wake_boundary === "true";
   else delete next.requires_user_wake;
-  if (form.story_thinking) next.story_thinking = form.story_thinking;
-  else delete next.story_thinking;
 }
 
 export function customModelConfig(modelForm: ModelDraft, previous: Model | undefined, fetched: FetchedModel[]): Model {

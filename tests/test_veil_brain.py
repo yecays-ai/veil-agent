@@ -50,6 +50,10 @@ class VeilBrainTests(unittest.TestCase):
 
         with closing(sqlite3.connect(str(self.db))) as conn:
             conn.execute("UPDATE memories SET body='Alpha body.' WHERE id='m1'")
+            conn.execute(
+                'CREATE TABLE IF NOT EXISTS experience_recoveries('
+                'source_key TEXT PRIMARY KEY, memory_id TEXT NOT NULL, event_id TEXT NOT NULL, '
+                'stage_id TEXT NOT NULL, created_at TEXT NOT NULL)')
             conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('digest', ?)",
                          (veil_brain.canonical_digest(conn),))
             conn.commit()
@@ -117,7 +121,8 @@ class VeilBrainTests(unittest.TestCase):
                 self.assertEqual(json.loads(db.execute(
                     "SELECT value FROM meta WHERE key='digest'").fetchone()[0]), expected)
         scans = [call.args[1] for call in stream.call_args_list]
-        self.assertEqual(scans, list(expected) * 2)  # one upgrade pass, one explicit verification
+        existing = [t for t in expected if t != 'experience_recoveries']
+        self.assertEqual(scans, existing * 2)  # one upgrade pass, one explicit verification
 
     def test_receipt_write_does_not_resave_or_scan_canonical_digest(self):
         with closing(brain_writer.connect_write(self.db)) as db:

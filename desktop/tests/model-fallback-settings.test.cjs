@@ -95,8 +95,6 @@ function fixture(name, api, props = {}, globals = {}) {
                   ? { default: "cropper" }
                   : id === "react-easy-crop/react-easy-crop.css"
                     ? {}
-                    : id === "./MemoryReviewDialog"
-                    ? { MemoryReviewDialog: "memory-review-dialog" }
                     : [
                           "./MemoryCognitionPanel",
                           "./MemoryGrowthPanel",
@@ -304,6 +302,7 @@ if (require.main === module) {
     await f.act(f.button("场景分配"));
     await change(f, f.find((n) => n.type === "select" && n.props.value === "a"), "b");
     assert.match(f.text(f.tree), /日历自动记事.*最近对话.*a · Fixture Relay.*单独计费/);
+    assert.doesNotMatch(f.text(f.tree), /经历整理|事件故事/);
   });
   test("conflict replaces stale model catalog before another write", async () => {
     const { f, sent } = await setup("desktop", (p, b, view, requests) => {

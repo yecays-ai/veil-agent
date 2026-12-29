@@ -152,8 +152,8 @@ class AuthorityTests(unittest.TestCase):
         memory_id = created['memory_id']
         with self.assertRaises(sqlite3.OperationalError):
             self.authority.commit_event_bundle(
-                event={'event_id': 'e-lock-err', 'memory_id': memory_id, 'story': 'overwrite', 'status': 'open'},
-                projection='overwrite',
+                event={'event_id': 'e-lock-err', 'memory_id': memory_id, 'status': 'open'},
+                body='overwrite',
             )
         connection = sqlite3.connect(self.db)
         try:

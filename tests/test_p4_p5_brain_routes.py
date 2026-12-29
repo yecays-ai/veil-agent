@@ -244,13 +244,12 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertFalse(report['incomplete'])
 
     def test_health_keeps_latest_failure_visible_after_an_unrelated_dismissal(self):
-        status = {
-            'enabled': True, 'available': True, 'pending_chars': 100,
-            'last': {'kind': 'error', 'time': '2026-11-26T10:00:00+00:00'},
-            'recovery': {'historical': 1, 'last_terminal_time': '2026-11-26T11:00:00+00:00'},
-        }
-        report = brain_health.run_health_scan(self.data_root, 'peter', self.db_path,
-                                              experience_status=status, persist=False)
+        report = brain_health.run_health_scan(
+            self.data_root, 'peter', self.db_path,
+            judge_status={'enabled': True, 'breaker_open': True},
+            experience_status={'enabled': True, 'available': True, 'pending_chat': 3},
+            persist=False,
+        )
         self.assertEqual('warn', next(c['severity'] for c in report['checks'] if c['id'] == 'H-9'))
 
     def test_library_counts_confirmed_recall_not_planned_or_rolled_back(self):

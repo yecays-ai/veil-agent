@@ -15,7 +15,7 @@ from veil.brain.recall.recall_judge import load_settings as judge_settings
 from veil.brain.recall.recall_rotation import Cooldown, select_blocks
 from veil.brain.recall.recall_rotation import settings as recall_settings
 from veil.brain.storage import brain_events
-from veil.brain.storage.brain_read import BrainRead, linked_events
+from veil.brain.storage.brain_read import BrainRead, event_bodies, resolved_event_body
 from veil.brain.storage.primitives import load_json_dict, recall_visible
 from veil.core.agent_types import UserError
 from veil.paths import atomic_write_bytes
@@ -110,8 +110,9 @@ class RecallLifecycle:
             reader.connection.execute('BEGIN')
             rows = reader.memories(ids)
             try:
-                for key, (event_id, story) in linked_events(reader.connection, rows, 'story').items():
-                    rows[key].update(story=story, event_id=event_id)
+                for key, (event_id, story, extra) in event_bodies(reader.connection, rows).items():
+                    eff = resolved_event_body(rows[key]['body'], story, extra, archived=rows[key]['bucket'] == 'archive')
+                    rows[key].update(body=eff, story=eff, event_id=event_id)
             except (OSError, sqlite3.Error, UserError) as exc:
                 self.retrieval_failure('event_ownership', exc)
             return rows

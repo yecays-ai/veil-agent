@@ -22,6 +22,7 @@ type Story = {
   dirty?: boolean;
   story_pending?: boolean;
   pending_stages?: number;
+  revision_sources?: string[];
   versions?: { at?: string; old_story: string | null; old_content: string | null }[];
   belief_history?: { at?: string; belief: string }[];
   related?: { event_id: string; title?: string }[];
@@ -29,7 +30,7 @@ type Story = {
     stage_id: string;
     stage_title?: string;
     at?: string;
-    evidence?: { text: string }[];
+    evidence?: { text: string; clue?: boolean }[];
     narrative?: string;
     text?: string;
     summary?: string;
@@ -83,7 +84,7 @@ export function MemoryEventsPanel({
     await run(async () => {
       const data = await api<{ event_id?: string }>(
         "/api/memory/event/" + (move ? "move" : "split"),
-        move ? { id: stageIds[0], to: stageTarget } : { id: story.event_id, stage_ids: stageIds },
+        move ? { id: stageIds[0], from: story.event_id, to: stageTarget } : { id: story.event_id, stage_ids: stageIds },
       );
       reload();
       await openStory(move ? stageTarget : data.event_id || story.event_id);
@@ -104,7 +105,10 @@ export function MemoryEventsPanel({
         !!story.pending_stages && `${story.pending_stages} 个阶段待修复`,
       ].filter(Boolean)
     : [];
-  const allSources = story?.stages?.flatMap((stage) => stage.evidence || []) || [];
+  const allSources = [
+    ...(story?.revision_sources || []),
+    ...(story?.stages || []).flatMap((stage) => (stage.evidence || []).map((e) => e.clue ? "附近线索 · " + e.text : e.text)),
+  ];
 
   return (
     <div className="flex-1 min-h-0 flex flex-col gap-2 px-6 pb-6">
@@ -189,7 +193,7 @@ export function MemoryEventsPanel({
                 <summary className="cursor-pointer">原始来源与证据</summary>
                 {allSources.map((e, i) => (
                   <p key={i} className="mt-2 whitespace-pre-wrap text-ink-muted">
-                    {e.text}
+                    {e}
                   </p>
                 ))}
               </details>

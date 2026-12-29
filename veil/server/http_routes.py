@@ -11,7 +11,6 @@ from veil.brain.profile_maintenance import cognition_budget_for
 from veil.brain.recall import recall_reports
 from veil.core.agent_types import UserError, identity_text, user_name
 from veil.persona import persona_versions
-from veil.server import settings_notices
 from veil.server.http_chat import ChatRoutes
 from veil.server.http_transport import MAX_BODY, http_response
 from veil.server.http_workspace import WorkspaceRoutes
@@ -145,14 +144,14 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
                 new_id = (events.split_event(memory_id, stage_ids, body.get('title') or '')
                           if events is not None and isinstance(stage_ids, list) else None)
                 if not new_id:
-                    return http_response(409, {'error': '没有可拆出的阶段。'})
+                    return http_response(409, {'error': '无法拆分。请检查锁定状态和所选阶段，改写过的内容须保留为独立段落。'})
                 return http_response(200, {'ok': True, 'message': '', 'event_id': new_id})
             elif path == '/api/memory/event/move':
                 events = getattr(tools, 'events', None)
-                moved = (events.move_stage(memory_id, body.get('to'))
+                moved = (events.move_stage(memory_id, body.get('to'), source_id=body.get('from'))
                          if events is not None and isinstance(body.get('to'), str) else False)
                 if not moved:
-                    error = identity_text('暂时不能移动。请等续写保存完毕，再确认这段经历是否被 {user_name} 修改或锁定。', getattr(self.hub.chat, 'cfg', None))
+                    error = identity_text('无法移动。请确认来源和目标未被 {user_name} 修改或锁定，且所选阶段仍是独立段落。', getattr(self.hub.chat, 'cfg', None))
                     return http_response(409, {'error': error})
                 return http_response(200, {'ok': True, 'message': ''})
             else:
@@ -164,29 +163,21 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
             return http_response(409, {'error': message})
         return http_response(200, {'ok': True, 'message': message})
 
-    def _memory_review(self, body=None):
-        return http_response(*settings_notices.memory_review_action(self.hub, body))
-
     def _post_experience_memory(self, body):
         enabled = body.get('enabled')
         experience = getattr(self.hub.chat, 'experience', None)
         if experience is None:
             return http_response(409, {'error': 'unavailable'})
-        else:
-            try:
-                if 'daily_budget_cny' in body:
-                    cap = experience.set_daily_budget(body['daily_budget_cny'], previous=body.get('previous_daily_budget_cny'))
-                    if cap is None:
-                        return http_response(409, {'error': '预算已在另一端修改，请核对后再保存。'})
-                elif isinstance(enabled, bool):
-                    experience.set_enabled(enabled)
-                else:
-                    return http_response(400, {'error': 'enabled or daily_budget_cny required'})
-                return http_response(200, {'ok': True, 'experience': experience.status()})
-            except ValueError as exc:
-                return http_response(400, {'error': str(exc)})
-            except (OSError, UserError) as exc:
-                return http_response(500, {'error': str(exc)})
+        try:
+            if isinstance(enabled, bool):
+                experience.set_enabled(enabled)
+            else:
+                return http_response(400, {'error': 'enabled required'})
+            return http_response(200, {'ok': True, 'experience': experience.status()})
+        except ValueError as exc:
+            return http_response(400, {'error': str(exc)})
+        except (OSError, UserError) as exc:
+            return http_response(500, {'error': str(exc)})
 
     def _get_brain(self, query):
         url = self.request.url

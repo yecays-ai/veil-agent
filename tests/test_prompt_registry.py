@@ -24,9 +24,7 @@ class PlaceholderTests(unittest.TestCase):
             self.assertEqual(store.text('life.time_gap'), edited)
 
     def test_memory_writers_and_judges_allow_local_edits(self):
-        ids = ('memory.experience.prompt', 'memory.experience.format_repair',
-               'memory.event.group', 'memory.event.story', 'memory.event.story.merge',
-               'memory.consolidation.prompt', 'memory.judge.prompt', 'memory.judge.wake')
+        ids = ('memory.consolidation.prompt', 'memory.judge.prompt', 'memory.judge.wake')
         with tempfile.TemporaryDirectory() as tmp:
             store = PromptStore(prompts.DEFAULTS, tmp)
             for entry_id in ids:
@@ -34,8 +32,6 @@ class PlaceholderTests(unittest.TestCase):
                     edited = 'Local wording.\n' + store.default(entry_id).rstrip('\n')
                     self.assertTrue(store.save(entry_id, edited)['overridden'])
                     self.assertEqual(store.text(entry_id).strip(), edited)
-            with self.assertRaisesRegex(Exception, '花括号'):
-                store.save(ids[0], '{example_date} {max_entries} {not_a_variable}')
 
     def test_edited_guidance_reaches_the_next_gap_text(self):
         from datetime import datetime, timedelta, timezone

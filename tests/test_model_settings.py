@@ -989,24 +989,7 @@ output_cny_per_million = "2"
         self.assertEqual(restarted.max_output_tokens, 500)
         self.assertEqual(hub.chat.cfg.max_output_tokens, restarted.max_output_tokens)
 
-    def test_experience_request_uses_model_capacity_not_chat_bubble_limit(self):
-        from veil.brain.experience_memory import ExperienceMemory, load_settings
-        cfg = load_character(self.root, 'test')
-        cfg.models.save({'output_limits': {'chat': 1024, 'tools': 40960},
-                         'builtin_overrides': {'fake': {'max_output_tokens': 4000}}})
-        cfg = load_character(self.root, 'test')
-        seen = []
-        with _capture_model_requests(seen):
-            clients, model = make_model(self.root, cfg)
-            with clients:
-                model([{'role': 'user', 'content': 'chat'}])
-                store = Store(self.root / 'data')
-                feature = ExperienceMemory(cfg, store, Budget(store), model, 'test/chat.jsonl', None, load_settings(None))
-                feature._request([{'role': 'user', 'content': 'tidy'}], {})
-        self.assertEqual([_request_payload(r)['max_tokens'] for r in seen], [1024, 4000])
-
     def test_advanced_options_reach_the_selected_purpose_request(self):
-        from veil.brain.experience_memory import ExperienceMemory, load_settings
         cfg = load_character(self.root, 'test')
         cfg.models.save({'request_options': {'peter': {'temperature': 0.3, 'top_p': 0.9,
             'max_tokens': 25, 'reasoning_effort': 'xhigh', 'extra_body': {'vendor_mode': 'fast'},
@@ -1019,11 +1002,7 @@ output_cny_per_million = "2"
                 model([{'role': 'user', 'content': 'test'}])
                 model([{'role': 'user', 'content': 'test'}], _purpose='background')
                 model([{'role': 'user', 'content': 'test'}], _purpose='background', max_tokens=777)
-                store = Store(self.root / 'data')
-                experience = ExperienceMemory(cfg, store, Budget(store), model, 'test/chat.jsonl',
-                                              None, load_settings(None))
-                experience._request([{'role': 'user', 'content': 'tidy'}], {})
-        first, background, explicit, tidy = map(_request_payload, seen)
+        first, background, explicit = map(_request_payload, seen)
         self.assertEqual(seen[0].headers['x-route'], 'local')
         self.assertEqual((first['temperature'], first['top_p'], first['max_tokens']), (0.3, 0.9, 25))
         self.assertEqual(first['vendor_mode'], 'fast')
@@ -1032,11 +1011,6 @@ output_cny_per_million = "2"
         self.assertNotIn('vendor_mode', background)
         self.assertNotIn('reasoning_effort', background)
         self.assertEqual(explicit['max_tokens'], 777)
-        self.assertEqual(seen[3].headers['x-route'], 'local')
-        self.assertEqual(tidy['model'], first['model'])
-        self.assertEqual(tidy['max_tokens'], 25)
-        self.assertEqual(tidy['vendor_mode'], 'fast')
-
 
     def test_settings_page_requests_save_switch_and_never_return_the_key(self):
         import urllib.error
@@ -1151,21 +1125,19 @@ output_cny_per_million = "2"
             'endpoints': [{k: v for k, v in x.items() if k in ('id', 'name', 'base_url')}
                           for x in view['endpoints']],
             'models': [custom],
-            'builtin_overrides': {'other': {'story_thinking': 'disabled', 'requires_user_wake': False}},
+            'builtin_overrides': {'other': {'requires_user_wake': False}},
         })
         saved = models.path.read_bytes()
         self.assertIn(b'requires_user_wake', saved)
-        self.assertIn(b'story_thinking', saved)
         with patch.object(models, '_write', side_effect=OSError('fixture write failed')):
             with self.assertRaises(OSError):
                 models.save({'builtin_overrides': {}})
         self.assertEqual(models.path.read_bytes(), saved)
         models = load_character(self.root, 'test').models
         self.assertIs(models._provider(models.data, 'builtin:other')['requires_user_wake'], False)
-        self.assertEqual(models._provider(models.data, 'builtin:other')['story_thinking'], 'disabled')
         self.assertIs(models._provider(models.data, custom['id'])['requires_user_wake'], True)
         models.save({'builtin_overrides': {}})
-        self.assertNotIn('story_thinking', load_character(self.root, 'test').models.data['builtin_overrides'].get('other', {}))
+        self.assertNotIn('requires_user_wake', load_character(self.root, 'test').models.data['builtin_overrides'].get('other', {}))
 
     def test_separate_autonomy_model_uses_its_own_output_limit(self):
         (self.root / '.env').write_text('FAKE_KEY=fake\nOTHER_KEY=other\n', encoding='utf-8')

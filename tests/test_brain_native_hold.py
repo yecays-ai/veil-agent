@@ -3,7 +3,6 @@ import sqlite3
 from contextlib import closing
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
 
 from test_p3_1_brain_only import BrainFixture
 from veil.brain.event_memory import EventMemory
@@ -38,11 +37,19 @@ class NativeHoldAuthorityTests(BrainFixture):
                       [(r.get('outer_sender'), r.get('message_id'), r['text']) for r in evidence])
 
     def test_startup_recovers_uncommitted_hold_with_event_model_disabled(self):
+        from test_native_memory import fixture_event_append
         self.cfg.memory['events'] = {'enabled': False}
-        tools = NativeMemoryTools(self.memory)
-        with patch.object(self.memory.brain_authority, 'commit_event_bundle', side_effect=sqlite3.OperationalError):
-            reply, _, _ = tools.invoke('hold', {'title': 'Ferry', 'content': 'The ferry bell sounded blue.'})
-        self.assertIn('not yet committed', reply)
+        fixture_event_append(self.memory, 'event-stages', {
+            'stage_id': 's-legacy-pending',
+            'event_id': 'ev-legacy-pending',
+            'event_row': {'event_id': 'ev-legacy-pending', 'title': 'Ferry', 'status': 'open'},
+            'at': '2026-11-25T10:05:00+08:00',
+            'saved_at': '2026-11-25T10:05:00+08:00',
+            'title': 'Ferry',
+            'text': 'The ferry bell sounded blue.',
+            'state': 'pending',
+            'why': 'interrupted write',
+        })
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute('SELECT state FROM event_stages').fetchall(), [('pending',)])
 

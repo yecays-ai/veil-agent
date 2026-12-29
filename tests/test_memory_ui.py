@@ -110,13 +110,14 @@ window.veilDesktop = new Proxy({
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         events = fixture.native.events
-        events.model = fixtures.StoryModel()
+        event_id = ''
         for day, text in enumerate(['We argued about the charcoal note.',
                                     'Later the charcoal note said meh.',
                                     'The charcoal note stayed on the desk.'], 20):
-            result = events.record(text, 'The charcoal note', at=f'2026-11-{day}T12:00:00+08:00')
+            result = events.record(text, 'The charcoal note', at=f'2026-11-{day}T12:00:00+08:00',
+                                   event_id=event_id or None)
             self.assertTrue(result)
-        event_id = next(iter(events.events()))
+            event_id = result['event_id']
         memory_id = events.events()[event_id]['memory_id']
         self.assertEqual(len(events.stages(event_id)), 3)
         hub, request, requests, edit_statuses = self.serve_brain(fixture, memory_id)
@@ -280,35 +281,22 @@ window.veilDesktop = new Proxy({
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         events = fixture.native.events
-        events.settings['summary_chars'] = 120
         tale = 'The familiar observatory open at night. ' + 'x' * 170 + (
             '\n\nThe middle says indigo, not red.\n\n') + 'z' * 215 + ' The anniversary ended calmly.'
         result = events.record(tale, '[one,two]', source_key='chat:fixture-message:entry:0')
         memory_id, event_id = result['memory_id'], result['event_id']
-        full = events.events()[event_id]['story']
-        index = fixture.memory.content_for(memory_id)
-        self.assertNotIn('indigo', index)
+        full = fixture.memory.content_for(memory_id)
         self.assertIn('indigo', full)
         _, request, _, _ = self.serve_brain(fixture, memory_id)
 
         page, _, errors = self.open_page(browser, '', detached=True, request=request)
         page.on('dialog',lambda d:d.accept())
         current=request('/api/memory/library?id='+memory_id)['data']['items'][0]
-        page.get_by_role('tab', name='记忆档案').click()
-        source = page.get_by_role('button', name='记忆来源')
-        source.click()
-        page.get_by_role('option', name='经历整理').click()
-        page.get_by_role('button').filter(has_text=current['title']).first.click()
-        page.get_by_text('原始文件与来源', exact=True).click()
-        expect(page.get_by_text('来源 · 经历整理', exact=True)).to_be_visible()
-        page.get_by_role('button', name='返回列表').click()
-        source.click()
-        page.get_by_role('option', name='全部来源').click()
         editor=self.open_memory(page,current['title'])
         expect(editor).to_have_value(full)
         from veil.brain.storage.brain_writer import memory_edit_revision
-        old = request('/api/memory/edit', {'id': memory_id, 'changes': {'content': index.replace('calmly', 'early')},
-                      'expected_sha256': memory_edit_revision(index, '[one,two]', '')})
+        old = request('/api/memory/edit', {'id': memory_id, 'changes': {'content': full.replace('calmly', 'early')},
+                      'expected_sha256': memory_edit_revision('stale body', '[one,two]', '')})
         self.assertEqual((409, True), (old['status'], old['data']['conflict']))
         expect(editor).to_have_value(full)
         title = page.get_by_role('textbox', name='记忆标题', exact=True)
@@ -317,19 +305,18 @@ window.veilDesktop = new Proxy({
         page.wait_for_function("async id => (await window.fixtureRequest('/api/memory/library?id=' + id)).data.items[0].title === 'Observatory instance'", arg=memory_id)
         page.get_by_role('button',name='编辑',exact=True).click()
         expect(editor).to_have_value(full)
-        self.assertEqual(index, fixture.memory.content_for(memory_id))
-        self.assertEqual(full, events.events()[event_id]['story'])
+        self.assertEqual(full, fixture.memory.content_for(memory_id))
 
-        # A second owner session edits the omitted middle without changing the search card.
+        # A second owner session edits the body; stale editor sees 409 conflict and reloads cleanly.
         newer = full.replace('indigo', 'purple')
         current = request('/api/memory/library?id=' + memory_id)['data']['items'][0]
         update = {'id': memory_id, 'changes': {'content': newer}, 'expected_sha256': current['edit_revision']}
         self.assertEqual(200, request('/api/memory/edit', update)['status'])
-        self.assertEqual(index, fixture.memory.content_for(memory_id))
+        self.assertEqual(newer, fixture.memory.content_for(memory_id))
         editor.fill(full.replace('indigo', 'silver'))
         page.get_by_role('button', name='保存', exact=True).click()
         page.get_by_text('保存失败，草稿仍在。',exact=False).wait_for()
-        self.assertEqual(newer, events.events()[event_id]['story'])
+        self.assertEqual(newer, fixture.memory.content_for(memory_id))
         page.get_by_role('button',name='读取最新版本').click()
         page.get_by_text('查看服务器最新版本').wait_for()
         page.get_by_role('button',name='取消',exact=True).click()
@@ -368,9 +355,9 @@ window.veilDesktop = new Proxy({
         expect(raw.locator("xpath=..//pre")).not_to_contain_text("The changed observatory")
         edit.click()
         expect(editor).to_have_value(full)
-        self.assertEqual(events.events()[event_id]['story'], full)
+        self.assertEqual(fixture.memory.content_for(memory_id), full)
         self.assertEqual(400, request('/api/memory/edit', {'id': memory_id, 'changes': {'content': 'not saved'}})['status'])
-        self.assertEqual(events.events()[event_id]['story'], full)
+        self.assertEqual(fixture.memory.content_for(memory_id), full)
         page.get_by_role('button', name='取消', exact=True).click()
         page.get_by_role('button', name='归档', exact=True).click()
         edit = page.get_by_role('button', name='编辑', exact=True)
@@ -406,12 +393,11 @@ window.veilDesktop = new Proxy({
         notices = UserNotices(root, role)
         notices.maintenance_transition([('fixture', 'warning', 'Fictional receipt needs review.')])
         chat_path = f'{role}/chat.jsonl'
-        worker = ExperienceMemory(SimpleNamespace(id=role, memory={}), fixture.store, SimpleNamespace(clock=now), None, chat_path, None, load_settings({}))
-        fixture.store.append(worker.path, {'kind': 'manual-review', 'source_key': 'fixture-draft',
+        fixture.store.append(f'{role}/experience-memory.jsonl', {'kind': 'manual-review', 'source_key': 'fixture-draft',
             'time': now(), 'items': [{'ref': 'fixture-ref', 'kind': 'entry', 'title': 'Fictional draft',
                                       'draft': 'Fictional review content'}]})
         migrate_role(fixture.store, role)
-        worker = ExperienceMemory(SimpleNamespace(id=role, memory={}), fixture.store, SimpleNamespace(clock=now), None, chat_path, None, load_settings({}))
+        worker = ExperienceMemory(SimpleNamespace(id=role), fixture.store, SimpleNamespace(clock=now), None, load_settings({}))
         notices.maintenance_transition([('experience_review', 'review', 'One fictional draft needs review.')])
         target = 'Lab/' + 'a' * 150 + '.txt'
         fixture.store.append(f'{role}/tools.jsonl', {
@@ -516,17 +502,6 @@ window.veilDesktop = new Proxy({
         self.assertEqual(fixture.store.read(f'{role}/tools.jsonl')[0]['state'],'结果未确认')
 
         health, _, errors = self.open_page(browser, '', request=rpc, view='brain-health', detached=True)
-        health.get_by_role('button', name='待核查草稿').click()
-        dialog = health.get_by_role('dialog', name='待核查的记忆草稿')
-        draft = dialog.locator('article').filter(has_text='Fictional draft')
-        draft.get_by_text('查看草稿').click()
-        expect(draft.get_by_text('Fictional review content')).to_be_visible()
-        health.once('dialog', lambda d: d.accept())
-        draft.get_by_role('button', name='关闭草稿').click()
-        expect(dialog.get_by_text('没有待核查的草稿')).to_be_visible()
-        self.assertFalse(rpc('/api/diagnostics/memory-review')['data']['items'])
-        dialog.get_by_role('button', name='关闭', exact=True).click()
-
         health.get_by_text('按日期范围巡检').click()
         health.get_by_label('巡检开始日期').fill('2026-12-15')
         health.get_by_label('巡检结束日期').fill('2026-12-16')
@@ -618,7 +593,7 @@ window.veilDesktop = new Proxy({
               let data = {};
               if(p==='/api/events') data={events:[],ready:true,busy:false,started_at:1,character_name:'Fixture',user_name:'Owner'};
               else if(p==='/api/peter-page') data=path.includes('view=cognition') ? {learned:{sections:{facts:{text:'Fixture cognition'},growth:{text:'Fixture growth'}}}} : {persona:{text:'Fixture persona'},background:{text:'Fixture background'}};
-              else if(p==='/api/memory/library') data={items:[{memory_id:'m1',title:'Fixture memory'}],filtered:1};
+              else if(p==='/api/memory/library') data={items:[{memory_id:'m1',title:'Fixture memory',archived:true,body:'Original A',archived_story:'Story B'}],filtered:1};
               else if(p==='/api/memory/events') data={items:[{event_id:'e1',title:'Fixture event'}],count:1};
               else if(p==='/api/message/action') data={relationship:{user:{blocked:false},character:{blocked:false}}};
               else if(p==='/api/stickers') data={packs:[]};
@@ -627,7 +602,9 @@ window.veilDesktop = new Proxy({
           };
         """)
         open_renderer(page, '?view=memory')
-        expect(page.get_by_text('Fixture memory',exact=True)).to_be_visible()
+        page.get_by_text('Fixture memory',exact=True).click()
+        page.get_by_text('归档时的另一份故事原文',exact=True).click()
+        expect(page.get_by_text('Story B',exact=True)).to_be_visible()
         page.get_by_role('tab',name='共同经历').click()
         expect(page.get_by_text('Fixture event',exact=True)).to_be_visible()
         page.get_by_role('tab',name='习得认知').click()

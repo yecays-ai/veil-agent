@@ -142,7 +142,6 @@ export function SystemWorkbenchView({
           active={tab === "diagnostics"}
           isMobile={isMobile}
           refreshTick={refreshTick}
-          showReviewDialog={!scope || scope === "diagnostics"}
           onStatus={onDiagnosticsStatus}
         />
       )}

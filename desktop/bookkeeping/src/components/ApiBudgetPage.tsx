@@ -43,7 +43,6 @@ export type BudgetSummary = {
     max_tool_steps: number;
     glance_max_steps: number;
   };
-  experience_memory?: { daily_budget_cny: Money };
 };
 type Draft = Record<string, string | boolean>;
 const categoryNames: Record<string, string> = {
@@ -190,7 +189,7 @@ const categoryLimits = (limits: Draft, previous_limits: Draft) => ({limits, prev
 
 function ModuleBudgets({ data, onRefresh }: BudgetProps) {
   const [modulesOpen, setModulesOpen] = useState(false);
-  const {autonomy_limits: activity, experience_memory: exp} = data;
+  const {autonomy_limits: activity} = data;
   const cap = (id: string) => data.categories.find((c) => c.id === id)?.limit_cny;
   const autonomy = cap('autonomy');
   const glance = cap('glance');
@@ -238,18 +237,8 @@ function ModuleBudgets({ data, onRefresh }: BudgetProps) {
             onRefresh={onRefresh}
           />
         )}
-        {exp && (
-          <ModuleEditor
-            name="经历整理"
-            base={{ daily_budget_cny: String(exp.daily_budget_cny) }}
-            fields={[quota('daily_budget_cny', '日额度')]}
-            endpoint="/api/experience-memory"
-            body={(changes, previous) => ({...changes, previous_daily_budget_cny: previous.daily_budget_cny})}
-            onRefresh={onRefresh}
-          />
-        )}
         <p className="text-[10.5px] text-ledger-ink-muted pt-3">
-          所有调用共用总预算。自主活动、瞄一眼、经历整理和认知巩固另有日上限。自主活动按剩余次数分配额度，停止开工具后仍可能有收尾费用。
+          所有调用共用总预算。自主活动和瞄一眼另有日上限，认知巩固共享总预算。自主活动按剩余次数分配额度，停止开工具后仍可能有收尾费用。
         </p>
       </div>
     </section>

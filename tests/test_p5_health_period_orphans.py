@@ -405,37 +405,15 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.assertEqual('当前运行平稳（历史窗口 2 次）', restarted['status_label'])
 
     def test_health_distinguishes_resolved_backlog_pending_items_and_last_run_error(self):
-        self.write_rows('experience-memory-failures.jsonl', [
-            {'time': f'2026-11-{20 + index % 5:02d}T09:00:00+08:00', 'stage': 'fix',
-             'what': 'unfixed_draft', 'kind': 'entry', 'title': f'old {index}',
-             'draft': f'draft {index}', 'problem': 'word for word'}
-            for index in range(20)
-        ])
-        for status, severity, label in (
-            (self._status(recovered=16, covered=4), 'good', ''),
-            (self._status(pending=3), 'warn', '待处理 3 条'),
-            (self._status(last_kind='error'), 'warn', '最近一次整理失败'),
-        ):
-            with self.subTest(status=status['last']['kind'], pending=status['recovery']['pending']):
-                report = self.run_scan(experience_status=status)
-                h8, h9 = (self.check(report, key) for key in ('H-8', 'H-9'))
-                self.assertEqual(h9['severity'], severity)
-                self.assertIn(label, h9['status_label'])
-                self.assertEqual(h8['severity'], 'good', 'backlog must not raise a separate recall alarm')
-                pending = status['recovery']['pending']
-                self.assertIn(f'当前待处理 {pending} 条', h9['impact'])
-                self.assertIn('当前恢复待办见 H-9', h8['impact'])
-                self.assertNotIn('recovery', h8['breakdown'])
-                if severity == 'good':
-                    self.assertIn('失败日志保留 20 行（上限 20，其中草稿 10 条）', h9['impact'])
-                    self.assertNotIn('留存失败草稿=20', h9['impact'])
-                    self.assertIn('运行代码', h9['impact'])
-                    self.assertTrue(h9['runtime']['code_version'])
-                    self.assertTrue(h9['runtime']['process_started_at'])
-                    self.assertIn('已恢复 16', h9['impact'])
-                    self.assertIn('已覆盖 4', h9['impact'])
-                if status['last']['kind'] == 'error':
-                    self.assertIn('最近一次整理：error', h9['impact'])
+        report = self.run_scan(experience_status={'enabled': True, 'available': True, 'pending_chat': 5})
+        h9 = self.check(report, 'H-9')
+        self.assertEqual(h9['severity'], 'good')
+        self.assertIn('待 Dream 补查聊天 5 条', h9['impact'])
+        warn_report = self.run_scan(
+            judge_status={'enabled': True, 'breaker_open': True},
+            experience_status={'enabled': True, 'available': True, 'pending_chat': 5},
+        )
+        self.assertEqual(self.check(warn_report, 'H-9')['severity'], 'warn')
 
     def test_maintenance_callback_runs_even_when_periodic_scan_is_skipped(self):
         from types import SimpleNamespace
