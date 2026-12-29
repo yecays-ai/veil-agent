@@ -775,6 +775,9 @@ class ChatSendUITests(unittest.TestCase):
             self.assertEqual(next(a['balance_cents'] for a in ledger['accounts'] if a['id'] == 'alipay'), -40)
 
     def test_report_drilldown_keeps_the_billing_year(self):
+        from datetime import date
+        billing = self.enterContext(patch('veil.life.bookkeeping.date', wraps=date))
+        billing.today.return_value = date(2027, 1, 5)
         fixture, token, request = self.paired_chat()
         with chat_browser(fixture, token, mobile=False) as (browser, _, expect):
             # The first days of January are still in December's billing cycle.
@@ -785,7 +788,7 @@ class ChatSendUITests(unittest.TestCase):
                 self.assertTrue(request('/api/bookkeeping', {'action': 'add_transaction', 'data': tx})['ok'])
             desktop = desktop_page(browser, request, '?view=bookkeeping&detached=1')
             dfr = desktop.frame_locator('iframe[title="我们的账本"]')
-            desktop.clock.set_fixed_time('2027-01-05T12:00:00+08:00')
+            desktop.clock.install(time='2027-01-05T12:00:00+08:00')
             desktop.reload()
             expect(dfr.get_by_text('2026年12月', exact=True)).to_be_visible()
             dfr.get_by_text('收支报表', exact=True).click()
@@ -805,7 +808,8 @@ class ChatSendUITests(unittest.TestCase):
             expect(main.get_by_text('Meal 2026', exact=True)).to_be_visible()
             main.get_by_role('button', name='回到本月').click()
             expect(main.get_by_text('2026年12月', exact=True)).to_be_visible()
-            desktop.clock.set_fixed_time('2027-01-15T12:00:00+08:00')
+            billing.today.return_value = date(2027, 1, 15)
+            desktop.clock.fast_forward(10 * 86400000)
             expect(main.get_by_text('2027年1月', exact=True)).to_be_visible(timeout=10000)
             summary = dfr.get_by_role('region', name='双人周期收支汇总')
             expect(summary).to_contain_text('01-15')

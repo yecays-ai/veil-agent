@@ -1,4 +1,4 @@
-import {newId, DEFAULT_BACKGROUNDS, CARD_BACKGROUND_PRESETS, periodKey, configurePeriod} from './ledger';
+import {newId, DEFAULT_BACKGROUNDS, CARD_BACKGROUND_PRESETS, configurePeriod} from './ledger';
 import type {
   CardBackgroundPreset, CategoryMeta, MemberId, PeterReceiptItem, PeterWalletState, RealAccount, TransactionItem,
 } from '../types/ledger';
@@ -54,6 +54,7 @@ export type WalletData = {
 };
 
 export type LedgerData = {
+  periods: Record<string, string>;
   accounts: Array<Omit<RealAccount, 'balance' | 'original'> & {balance_cents: number; opening_cents: number}>;
   transactions: Array<Omit<TransactionItem, 'amount' | 'monthKey' | 'dateLabel' | 'dateGroupLabel' | 'original' | 'accountId'>
     & TransactionItem['original'] & {accountId?: string | null}>;
@@ -69,13 +70,13 @@ export type LedgerData = {
 };
 
 export function snapshotToView(raw: LedgerData): LedgerSnapshot {
-  configurePeriod(raw.prefs.monthStartDay);
+  configurePeriod(raw.prefs.monthStartDay, raw.periods.current);
   const accounts = raw.accounts.map(a => ({...a, original: a, balance: a.balance_cents / 100}));
   const transactions = raw.transactions.map(t => {
     const date = new Date(t.dateKey + 'T12:00:00');
     const day = date.toLocaleDateString('zh-CN', {month: 'long', day: 'numeric'});
     return {
-      ...t, original: t, accountId: t.accountId ?? undefined, amount: t.amount_cents / 100, monthKey: periodKey(t.dateKey),
+      ...t, original: t, accountId: t.accountId ?? undefined, amount: t.amount_cents / 100, monthKey: raw.periods[t.dateKey],
       dateLabel: day, dateGroupLabel: day + ' · ' + date.toLocaleDateString('zh-CN', {weekday: 'short'}),
       accountName: t.accountName || accounts.find(a => a.id === t.accountId)?.name || '未指定账户',
     };

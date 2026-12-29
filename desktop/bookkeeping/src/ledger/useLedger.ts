@@ -35,9 +35,17 @@ function useLedgerHost(refresh: () => void, loaded: {current: number | undefined
         else style.removeProperty(`--veil-ledger-${key}`);
       }
     };
+    let midnight: number;
+    function nextDay() {
+      const end = new Date();
+      end.setHours(24, 0, 0, 0);
+      midnight = window.setTimeout(() => { refresh(); nextDay(); }, end.getTime() - Date.now());
+    }
+    nextDay();
     window.addEventListener('focus', refresh);
     window.addEventListener('message', onMessage);
     return () => {
+      window.clearTimeout(midnight);
       window.removeEventListener('focus', refresh);
       window.removeEventListener('message', onMessage);
     };
@@ -169,7 +177,7 @@ export function useLedger() {
 
   const handleExportData = async () => {
     try {
-      const {wallet, transactions, ...ledger} = await request<LedgerData>('/api/bookkeeping');
+      const {wallet, transactions, periods, ...ledger} = await request<LedgerData>('/api/bookkeeping');
       const backup = {
         ...ledger,
         transactions: transactions.filter(tx => !tx.linkedReceiptId),

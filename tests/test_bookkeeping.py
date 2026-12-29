@@ -531,6 +531,10 @@ class BookkeepingTests(unittest.TestCase):
             return json.loads(output.result)
         with patch('veil.life.bookkeeping.date', wraps=date) as clock:
             clock.today.return_value = date(2026,12,14)
+            periods = self.api()['periods']
+            self.assertEqual(periods['current'], '2026-11')
+            self.assertEqual(periods['2026-12-14'], periods['current'])
+            self.assertEqual(periods['2026-12-15'], '2026-12')
             first = view(memberId='lan',month='current')
             last = view(memberId='lan',month='2026-11',offset=20)
             self.assertEqual((len(first['transactions']),first['total'],first['next_offset']), (20,23,20))
@@ -576,7 +580,7 @@ class BookkeepingTests(unittest.TestCase):
         (root/'.env').write_text('',encoding='utf8')
         self.api('save_account',dict(id='cash',name='Cash',kind='cash',balance_cents=150))
         settle_transfer(self.fixture.hub.chat,{'recipient':'character','amount':'1','note':'Allowance'},'fixture','receive')
-        before=self.api()
+        before=execute(self.fixture.hub.chat)
         with TemporaryDirectory() as staging:
             destination=Path(staging)
             backup,_=create_backup(root,destination/'backups',desktop_dir=None)

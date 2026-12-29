@@ -357,6 +357,20 @@ BOOKKEEPING_TOOL = {'type':'function','function':{
 }}
 
 
+def period_key(key, start_day):
+    if int(key[8:]) >= start_day:
+        return key[:7]
+    year, month = int(key[:4]), int(key[5:7])
+    return f'{year - (month == 1):04d}-{month - 1 or 12:02d}'
+
+
+def period_keys(state):
+    start = state['prefs']['monthStartDay']
+    dates = {row['dateKey'] for row in state['transactions']}
+    return {'current': period_key(date.today().isoformat(), start),
+            **{key: period_key(key, start) for key in dates}}
+
+
 def invoke(chat, args, record_id):
     if isinstance(args, dict) and args.get('action') == 'add_transaction' and not record_id:
         record_id = uuid4().hex
@@ -375,14 +389,7 @@ def invoke(chat, args, record_id):
     prefs = result.pop('prefs')
     start_day = prefs['monthStartDay']
 
-    def period_key(key):
-        year, month_number, day = map(int, key.split('-'))
-        if day < start_day:
-            year -= month_number == 1
-            month_number = month_number - 1 or 12
-        return f'{year:04d}-{month_number:02d}'
-
-    current = period_key(date.today().isoformat())
+    current = period_key(date.today().isoformat(), start_day)
     month = current if month == 'current' else month
     if month is not None:
         try:
@@ -393,7 +400,7 @@ def invoke(chat, args, record_id):
     page, spent = [], Counter()
     income = total = 0
     for row in result['transactions']:
-        if (member and row['memberId'] != member) or (month and period_key(row['dateKey']) != month):
+        if (member and row['memberId'] != member) or (month and period_key(row['dateKey'], start_day) != month):
             continue
         if offset <= total < offset + 20:
             page.append(row)
