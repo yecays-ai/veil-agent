@@ -134,7 +134,7 @@ export function HealthArchive({ open }: { open: (id: string) => void }) {
         <p className="text-sm leading-6 opacity-75">{mode === "draft"
           ? "下方全文将原样导出。请自行删去私人信息和内部编号，导出不会自动发布。"
           : mode === "notes" ? "用与报告相同的 ## 小标题把批注贴在对应段落，也可以直接写总评。"
-          : "导入 Markdown，用 # 写标题、## 分条、[[记忆编号]] 关联原文。表格按项目列出一到两组同单位数字，即可切换图表。"}</p>
+          : "导入 Markdown，用 # 写标题、## 分条、[[记忆编号]] 关联原文。表格首列写项目，其余列按指标填写数字，可切换图表。"}</p>
         {mode !== "draft" && <input type="file" accept=".md,.txt" className="w-full text-sm" onChange={async e => {
           const file = e.target.files?.[0];
           if (!file) return;
@@ -147,7 +147,7 @@ export function HealthArchive({ open }: { open: (id: string) => void }) {
         <textarea style={surface} className={fieldFull} rows={13} aria-label={labels[mode]} value={text} onChange={e => setText(e.target.value)}/>
         <div className="flex flex-wrap gap-2">
           <MemoryButton active disabled={mode === "create" && (!day || !number || !text.trim())}
-            onClick={() => request(mode, mode === "create" ? day + "-" + String(Number(number)).padStart(3,"0") : key)}>保存</MemoryButton>
+            onClick={() => request(mode, mode === "create" ? day + "-" + number.padStart(3,"0") : key)}>保存</MemoryButton>
           {mode === "draft" && <MemoryButton disabled={!text.trim()} onClick={() => downloadMarkdown(text, "VEIL-" + key + ".md")}>导出 Markdown</MemoryButton>}
         </div>
       </>}

@@ -34,3 +34,18 @@
   .exam-paper { animation: exam-open .24s ease-out; }
   @keyframes exam-open { from { opacity: .5; transform: translateY(6px); } }
 }
+.exam-graphs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); gap: 24px 32px; }
+.exam-graphs > div { border-top: 1px solid var(--veil-border); padding-top: 12px; }
+.exam-paper code { font-size: .9em; color: var(--veil-ink-secondary); }
+.exam-table :is(td, th) { padding: 9px 12px; vertical-align: top; min-width: 6em; }
+.exam-table tr { border-bottom: 1px solid var(--veil-border); }
+.exam-table td:first-child { font-weight: 600; min-width: 9em; }
+@container (max-width: 600px) {
+  .exam-table, .exam-table tbody, .exam-table tr { display: block; }
+  .exam-table thead { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden; }
+  .exam-table tr { padding: 10px 0; }
+  .exam-table td { display: grid; grid-template-columns: minmax(4em, 26%) 1fr; gap: 10px; padding: 4px 0; }
+  .exam-table td::before { content: attr(data-label); color: var(--veil-ink-secondary); font-size: 12px; }
+  .exam-table td:first-child { display: block; background: var(--veil-surface-muted); padding: 5px 8px; margin-bottom: 6px; }
+  .exam-table td:first-child::before { display: none; }
+}

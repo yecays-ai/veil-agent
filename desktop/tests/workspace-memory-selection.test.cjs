@@ -240,3 +240,18 @@ test("体检报告按同单位画图，表格保留原值和混合单位", async
   await f.act(f.button("看图"));
   assert.equal(tables().length, 1);
 });
+
+test("体检报告保留引文和图注，跨单位按列对比，原表可回看", async () => {
+  const f = fixture("ReportBody", null, { text: [
+    "> 备注<br>**译文**", "", "版本 | 请求 | 输入 Token | 输出 Token | 耗时",
+    "---|---|---|---|---", "旧 | 11 | 269,993 | 1,206 | 85.59 秒", "新 | 10 | 366,344 | 1,680 | 97.83 秒",
+    "", "回放 | 第一问 | 追问", "---|---|---",
+    "之前 | 8,162 字节，未带出 | 7,844 字节，未带出", "之后 | 3,407 字节，包含原话 | 3,075 字节，包含原话",
+  ].join("\n") });
+  await f.settle();
+  for (const type of ["blockquote","br","strong"]) f.find(n => n.type === type);
+  assert.equal(f.all().filter(n => n.props.role === "group").length, 6);
+  assert.match(f.text(f.tree), /3,407 字节包含原话/);
+  await f.act(f.button("看表"));
+  assert.match(f.text(f.find(n => n.type === "table")), /366,3441,68097.83 秒/);
+});
