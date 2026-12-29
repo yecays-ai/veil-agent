@@ -151,7 +151,7 @@ asyncio.run(run())
         self.assertEqual(expand_capability(chat, json.dumps({**group, 'tools': [f'item_{i}' for i in range(64)]}))[1], '被拒绝')
         self.assertEqual(plugin_tools(), chosen)
         children = _build_subagent_tools(None, self.manager, mode='full', host_access=True, has_host_jobs=False,
-                                         mcp_visibility=(chat.tool_groups, chat.expanded_groups))
+                                         mcp_visibility=(chat.tool_groups, chat.turn.expanded_groups))
         self.assertEqual({s['function']['name'] for s in children}, {*chosen, 'expand_capability'})
 
     def test_discovery_call_and_switches(self):

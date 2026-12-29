@@ -42,7 +42,7 @@ from veil.persona import persona_versions
 from veil.persona.background import append_context_log, context_chars, request_kind
 from veil.persona.voice_style import VoiceStyle
 from veil.system.ledger_recovery import Store as Store
-from veil.tools.tool_activity import interrupted_tool_action_context as interrupted_tool_action_context, visible_tool_timeline
+from veil.tools.tool_activity import visible_tool_timeline
 
 _CHANNEL_HOOKS = frozenset({
     'message_receipt_output', 'sticker_library', 'claim_steer', 'steer_pending', 'screen_pop_handler',
@@ -101,8 +101,7 @@ class Chat:
         self.thoughts, self.autonomy_controller = ThoughtIndex(store, cfg.id), None
         self.task_tools_enabled = bool(cfg.tools and cfg.tools.get('max_steps', 1) != 1)
         self.tool_mode = bool((cfg.tools and cfg.tools.get('enabled', True)) or (tools and tools.tools) or self.task_tools_enabled)
-        self.tool_groups, self.expanded_groups = tuple((cfg.tools or {}).get('tool_groups', ())), {}
-        self._saved_chat_expanded_groups = None
+        self.tool_groups = tuple((cfg.tools or {}).get('tool_groups', ()))
         self.voice_style = VoiceStyle(store, cfg.id, cfg.voice_style, cfg.name, cfg.user_name) if getattr(cfg, 'voice_style', None) else None
         self.activity_enabled, self._active_capability_schemas = (lambda: False), None
         for hook in (*_CHANNEL_HOOKS - {'activity_enabled', 'glance_enabled'}, 'publish_timeline', 'interaction_updated'):
@@ -464,6 +463,7 @@ class Chat:
                 return self._send(text, visible_text, autonomy=autonomy, **kwargs)
             finally:
                 self._active_capability_schemas, self.turn.captures = None, {}
+                self.turn.expanded_groups.clear()
                 vars(self.model_router.turn).clear()
                 if self.turn.force_reply and self.turn.reply_later_batch and self.turn.delivered:
                     chat_cadence.cancel_reply_later(self, answered_batch=self.turn.reply_later_batch)
@@ -510,25 +510,14 @@ class Chat:
             self.memory.release_recall([ref for r in replaced_replies for ref in r.get('memory_refs') or [] if isinstance(ref, str)])
         context = start_request(self, visible_text, opening_turn=opening_turn, memory_query=memory_query)
         received, stamp = processing.incoming_times(self, message_id, user_events)
-        previous_groups = self.expanded_groups, self._saved_chat_expanded_groups
-        try:
-            if self.tool_mode:
-                chat_tools._tick_expanded_groups(self, autonomy)
-            context.tool_schema = chat_tools.current_request_tool_schemas(self)
-            capabilities = None
-            if context.tool_schema or self.tools is not None or (isinstance(context.cfg.tools, dict) and context.cfg.tools.get('enabled', True)):
-                capabilities = chat_tools.current_capability_snapshot(self, context.tool_schema, include_names=False)
-            facts = prepare_request(
-                self, context, text, dropped=dropped, stamp=stamp, persist_user=persist_user, system_event=system_event,
-                reaction_notice=reaction_notice, extra_context=extra_context, media=media, message_id=message_id,
-                user_events=user_events, transient_images=transient_images, event_time=event_time,
-                capability_snapshot=capabilities,
-            )
-            request_id = self.model_router.reserve_for_turn(
-                self, context.role, context.messages, context.tool_schema, tool_turn=context.tool_schema is not None)
-        except BaseException:
-            self.expanded_groups, self._saved_chat_expanded_groups = previous_groups
-            raise
+        context.tool_schema = chat_tools.current_request_tool_schemas(self)
+        facts = prepare_request(
+            self, context, text, dropped=dropped, stamp=stamp, persist_user=persist_user, system_event=system_event,
+            reaction_notice=reaction_notice, extra_context=extra_context, media=media, message_id=message_id,
+            user_events=user_events, transient_images=transient_images, event_time=event_time,
+        )
+        request_id = self.model_router.reserve_for_turn(
+            self, context.role, context.messages, context.tool_schema, tool_turn=context.tool_schema is not None)
         turn = None
         try:
             processing.commit_input(self, context, request_id, received, stamp, persist_user, on_input_committed)

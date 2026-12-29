@@ -1,9 +1,5 @@
-"""Declarative tool schemas, capability visibility, group expansion, and argument parsing."""
-import ast
+"""Declarative tool schemas, capability visibility, and group expansion."""
 from copy import deepcopy
-import hashlib
-import json
-import re
 
 from veil import prompts
 from veil.chat.interactions import MESSAGE_INTERACT_TOOL
@@ -11,10 +7,8 @@ from veil.core.agent_types import identity_text
 from veil.core.budget import ActivityState
 from veil.core.facts import decode_tool_arguments
 from veil.core.model_routing import MODEL_ROUTING_TOOL
-from veil.tools import pending_approvals as approval_requests, tool_failures
+from veil.tools import pending_approvals as approval_requests
 from veil.tools.subagents import subagent_schema
-
-_ESC_MAP = {'\n': '\\n', '\r': '\\r', '\t': '\\t'}
 
 
 def render_tool_identity(schema, cfg):
@@ -170,49 +164,6 @@ def connection_schemas(chat, inventory):
     return tools
 
 
-def _repair_tool_arguments(raw):
-    if not isinstance(raw, str) or not raw.lstrip().startswith(('{', '[')):
-        return None
-    text = raw.replace('\u201c', '"').replace('\u201d', '"') if '"' not in raw else raw
-    out, in_str, esc = [], False, False
-    for ch in text:
-        if in_str:
-            if esc or ch not in '\\"\r\n\t':
-                out.append(ch)
-                esc = False
-            elif ch == '\\':
-                out.append(ch)
-                esc = True
-            elif ch == '"':
-                out.append(ch)
-                in_str = False
-            else:
-                out.append(_ESC_MAP[ch])
-        else:
-            in_str = ch == '"'
-            out.append(ch)
-    return re.sub(r',(\s*[}\]])', r'\1', ''.join(out))
-
-
-def tool_arguments(raw):
-    if isinstance(raw, dict):
-        return raw
-    raw = raw or '{}'
-    for fn in (json.loads, ast.literal_eval):
-        try:
-            return fn(raw)
-        except (ValueError, SyntaxError, TypeError):
-            pass
-    if (repaired := _repair_tool_arguments(raw)) is not None:
-        try:
-            return json.loads(repaired)
-        except (ValueError, TypeError):
-            pass
-    if isinstance(raw, str) and not raw.lstrip().startswith(('{', '[')):
-        return raw
-    raise tool_failures.ArgumentError('invalid tool arguments')
-
-
 def _available_schemas(chat, configurable):
     from veil.autonomy.thoughts import THOUGHT_TOOL
     from veil.chat.chat_search import TOOL_SCHEMA as CHAT_SEARCH
@@ -311,11 +262,11 @@ def tool_schemas(chat, inventory=False, full=False):
                 schemas[i] = schema
     if chat.tool_groups and not configurable and not chat.turn.dream:
         groups, directories = grouped_schemas(schemas, chat.tool_groups, chat.mcp_services, autonomy=chat.turn.autonomy)
-        schemas = offer_groups(schemas, groups, directories, chat.expanded_groups)
+        schemas = offer_groups(schemas, groups, directories, chat.turn.expanded_groups)
     if inventory:
         from veil.tools.tool_groups import inventory as tool_inventory
         return tool_inventory(schemas, chat.tool_groups,
-                              services=chat.mcp_services, selected=chat.expanded_groups)
+                              services=chat.mcp_services, selected=chat.turn.expanded_groups)
     return schemas
 
 
@@ -329,68 +280,48 @@ def _render_schemas(chat, schemas):
 
 
 def expand_capability(chat, arguments):
-    from veil.tools.tool_groups import CHAT_WARM_REQUESTS, grouped_schemas, open_groups
+    from veil.tools.tool_groups import grouped_schemas, open_groups
 
     schemas = _render_schemas(chat, _available_schemas(chat, False))
     groups, directories = grouped_schemas(schemas, chat.tool_groups, chat.mcp_services, autonomy=chat.turn.autonomy)
     args = decode_tool_arguments(arguments)
-    text, state = open_groups(args, groups, directories, chat.expanded_groups,
-                              ttl=1 if chat.turn.autonomy else CHAT_WARM_REQUESTS + 1)
+    text, state = open_groups(args, groups, directories, chat.turn.expanded_groups)
     if ('Tool directory' in text and chat.mcp_services.github_work
             and any(g in ('github', 'github_write') for g in args['groups'])):
         text += f'\nLocal checkout: {chat.mcp_services.github_work[0]}.'
     return text, state, 'expand_capability'
 
 
-def _tick_expanded_groups(chat, autonomy):
-    if autonomy:
-        if chat._saved_chat_expanded_groups is None:
-            chat._saved_chat_expanded_groups = chat.expanded_groups
-        chat.expanded_groups = {}
-        return
-    saved = chat._saved_chat_expanded_groups
-    chat._saved_chat_expanded_groups = None
-    source = saved if saved is not None else chat.expanded_groups
-    chat.expanded_groups = {g: n - 1 for g, n in source.items() if n > 1}
-
-
 def current_request_tool_schemas(chat):
     return tool_schemas(chat) if chat.tool_mode and (chat.cfg.tools or {}).get('max_steps', 1) != 1 else []
 
 
-def current_capability_snapshot(chat, schemas=None, *, include_names=True):
+def current_capability_snapshot(chat, schemas=None):
     from veil.tools.tool_access import capability_policy_label, tool_policy
     if schemas is None:
         active = chat._active_capability_schemas
         schemas = active if active is not None else current_request_tool_schemas(chat)
-    groups, offered_names = {}, []
-    for s in schemas:
-        if not isinstance(name := s.get('function', {}).get('name'), str):
-            continue
-        offered_names.append(name)
+    groups = {}
+    for schema in schemas:
+        name = schema['function']['name']
         policy = chat.mcp_services.permission_for(name) if name.startswith('mcp__') else tool_policy(name)
-        label = capability_policy_label(policy, name, chat.cfg)
-        if include_names:
-            groups.setdefault(label, []).append(name)
-        else:
-            groups[label] = groups.get(label, 0) + 1
-    fp = hashlib.sha256('\n'.join(sorted(offered_names)).encode('utf-8')).hexdigest()[:12]
-    total = sum(len(v) for v in groups.values()) if include_names else sum(groups.values())
-    rows = ([f'- Current attached tool definitions: {total} callable tools (set {fp}).',
-             *(f'- {k}: {", ".join(v)}.' if include_names else f'- {k}: {v} tools.' for k, v in groups.items())]
-            if groups else ['- No callable tools are currently offered to the model.'] + (
-                ['- Tools are enabled for this role, but this request has no tool manager.']
-                if isinstance(chat.cfg.tools, dict) and chat.cfg.tools.get('enabled', True) and chat.tools is None else []))
+        groups.setdefault(capability_policy_label(policy, name, chat.cfg), []).append(name)
+    rows = [f'- Current attached tool definitions: {len(schemas)} callable tools.' if schemas else
+            '- No callable tools are currently offered to the model.']
+    rows.extend(f'- {label}: {", ".join(names)}.' for label, names in groups.items())
     if not getattr(chat.files, 'tools', None):
         if getattr(chat.files, 'startup_notice', None):
             rows.append('- File tools: currently unavailable for this role or request.')
         elif chat.tools and getattr(chat.files, 'enabled', True) is False:
             rows.append('- File tools: disabled by this role configuration.')
-    activity = True if chat.bg is not None else (chat.activity_enabled() if callable(chat.activity_enabled) else False)
+    return 'CURRENT CAPABILITIES (live runtime):\n' + '\n'.join(rows) + '\n' + activity_status(chat)
+
+
+def activity_status(chat):
+    activity = chat.bg is not None or chat.activity_enabled()
     glance = chat.glance_enabled() if callable(getattr(chat, 'glance_enabled', None)) else False
-    rows.extend((f'- Autonomous activity: {"enabled" if activity else "paused or unavailable"}.',
-                 f'- Glance: {"enabled" if glance else "paused or unavailable"}.', '- VEIL enforces permissions; this list grants none.'))
-    return 'CURRENT CAPABILITIES (live runtime):\n' + '\n'.join(rows)
+    return (f'Autonomous activity: {"enabled" if activity else "paused or unavailable"}. '
+            f'Glance: {"enabled" if glance else "paused or unavailable"}.')
 
 
 def capability_history_record(chat):
@@ -416,15 +347,6 @@ def set_activity_enabled(chat, activity, enabled):
         activity.set(previous)
         raise
     return True
-
-
-def _refresh_request_capabilities(chat, messages, schemas, *, include_names=True):
-    chat._active_capability_schemas = schemas or []
-    snapshot = current_capability_snapshot(chat, chat._active_capability_schemas, include_names=include_names)
-    for msg in messages:
-        if msg.get('role') == 'system' and msg.get('content', '').startswith('CURRENT CAPABILITIES'):
-            msg['content'] = snapshot
-            break
 
 
 def _tool_step_limits(chat, autonomy):

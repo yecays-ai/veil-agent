@@ -25,7 +25,6 @@ from veil.core.veil_agent import (
     Chat,
     Budget,
     Store,
-    interrupted_tool_action_context,
     load_character,
     make_model,
     run_chat,
@@ -111,29 +110,15 @@ def _lab_digest_turn():
 
 
 class InterruptedToolFactsTests(unittest.TestCase):
-    def test_only_actions_after_an_interrupted_reply_are_recovered(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            store = Store(Path(tmp))
-            store.append('peter/chat.jsonl', {'role': 'assistant', 'request_id': 'complete',
-                                              'time': '2026-12-01T10:00:02+08:00'})
-            store.append('peter/tools.jsonl', {'request_id': 'complete', 'tool': 'scribble',
-                                               'path': 'old.md', 'state': '成功',
-                                               'time': '2026-12-01T10:00:01+08:00'})
-            store.append('peter/chat.jsonl', {'role': 'assistant', 'request_id': 'interrupted',
-                                              'time': '2026-12-01T10:01:01+08:00'})
-            store.append('peter/tools.jsonl', {'request_id': 'interrupted', 'tool': 'scribble',
-                                               'path': 'new.md', 'state': '成功',
-                                               'time': '2026-12-01T10:01:02+08:00'})
-            store.append('peter/tools.jsonl', {'request_id': 'interrupted', 'tool': 'rework_in_place',
-                                               'path': 'new.md', 'state': '被拒绝',
-                                               'time': '2026-12-01T10:01:03+08:00'})
-            context = interrupted_tool_action_context(store, 'peter', store.read_tail('peter/tools.jsonl', 500))
-            self.assertIn('scribble: new.md — succeeded', context)
-            self.assertNotIn('old.md', context)
-            self.assertNotIn('rework_in_place', context)
-            store.append('peter/chat.jsonl', {'role': 'assistant', 'request_id': 'recovery',
-                                              'time': '2026-12-01T10:02:00+08:00'})
-            self.assertEqual(interrupted_tool_action_context(store, 'peter', store.read_tail('peter/tools.jsonl', 500)), '')
+    def test_interrupted_actions_are_in_the_normal_receipts_once(self):
+        from veil.tools.tool_activity import recent_tool_facts_context
+        rows = [{'request_id': 'interrupted', 'tool': 'scribble', 'path': 'new.md', 'state': '成功'},
+                {'request_id': 'interrupted', 'tool': 'rework_in_place', 'path': 'new.md', 'state': '被拒绝'}]
+        context = recent_tool_facts_context(rows)
+        self.assertEqual(context.count('scribble'), 1)
+        self.assertIn('new.md', context)
+        self.assertIn('status: succeeded', context)
+        self.assertIn('status: rejected', context)
 
 
 class UsageAndProtocolTests(unittest.TestCase):
@@ -148,22 +133,15 @@ class UsageAndProtocolTests(unittest.TestCase):
         self.assertEqual(record, {'reasoning': 'provider words'})
         self.assertIsNone(message_field(SimpleNamespace(), 'reasoning'))
 
-    def test_retry_turn_keeps_only_the_explicit_reasoning_field(self):
-        message = SimpleNamespace(content='x', reasoning_content='legacy', reasoning='other')
-        from veil.chat.request_context import assistant_retry_turn
-        self.assertEqual(assistant_retry_turn(message, 'again')['reasoning_content'], 'legacy')
-        self.assertNotIn('reasoning', assistant_retry_turn(message, 'again'))
-        self.assertEqual(assistant_retry_turn(message, 'again', 'reasoning')['reasoning'], 'other')
-        self.assertNotIn('reasoning_content', assistant_retry_turn(message, 'again', 'reasoning'))
-
 
 class ToolArgumentTests(unittest.TestCase):
-    def test_literal_newlines_inside_a_string_are_repaired(self):
+    def test_literal_newlines_inside_a_string_are_preserved(self):
+        from veil.core.facts import decode_tool_arguments
         # models send a passage verbatim, with real newlines instead of \n.
-        self.assertEqual(chat_tools.tool_arguments('{"text": "first line\nsecond line"}'),
+        self.assertEqual(decode_tool_arguments('{"text": "first line\nsecond line"}'),
                          {'text': 'first line\nsecond line'})
         raw = json.dumps({'text': 'first "quoted" line\nsecond line', 'path': 'C:\\notes.txt'})
-        self.assertEqual(chat_tools.tool_arguments(raw.replace(r'\nsecond', '\nsecond')),
+        self.assertEqual(decode_tool_arguments(raw.replace(r'\nsecond', '\nsecond')),
                          json.loads(raw))
 
 
@@ -742,7 +720,7 @@ class ChatTests(unittest.TestCase):
                      if row.get('message_id') == processing.latest_reply_message_id(chat))
         self.assertEqual(reply['request_id'], rows[0]['request_id'])
 
-    def test_tools_enabled_without_runtime_manager_is_explained(self):
+    def test_text_only_request_reports_no_attached_tools(self):
         model = Mock(return_value=(SimpleNamespace(content='A fictional reply.', tool_calls=[]),
                                    100, 20, 0))
         chat = Chat(replace(self.cfg, tools={'enabled': True, 'max_steps': 1}),
@@ -751,12 +729,10 @@ class ChatTests(unittest.TestCase):
         chat.send('A fictional message.')
 
         sent = model.call_args.args[0]
-        capability = next(row['content'] for row in sent
-                          if str(row.get('content')).startswith('CURRENT CAPABILITIES'))
         facts = next(row['content'] for row in sent
                      if str(row.get('content')).startswith('SYSTEM FACTS'))
-        self.assertIn('no tool manager', capability)
-        self.assertIn('tool runtime is not available', facts)
+        self.assertNotIn('CURRENT CAPABILITIES', str(sent))
+        self.assertIn('no tools attached', facts)
 
     def test_send_message_can_send_a_sticker_as_its_text_marker(self):
         from veil.chat.stickers import StickerLibrary
@@ -1163,11 +1139,7 @@ class ChatTests(unittest.TestCase):
         calls = []
         sent_messages = []
         def fake_model(messages, **kwargs):
-            live = next(str(item.get('content')) for item in messages
-                        if str(item.get('content')).startswith('CURRENT CAPABILITIES'))
-            offered_names = {item['function']['name'] for item in (kwargs.get('tools') or [])}
-            self.assertEqual(f'{len(offered_names)} callable tools' in live,
-                             bool(offered_names))
+            self.assertNotIn('CURRENT CAPABILITIES', str(messages))
             sent_messages.append([dict(item) for item in messages])
             calls.append((chat_tools.current_capability_snapshot(chat), kwargs.get('tools')))
             return (first if len(calls) == 1 else final), 100, 20, 0
@@ -1263,16 +1235,20 @@ class ChatTests(unittest.TestCase):
             capped.reserve(self.cfg, category='delegate')
 
     def test_api_tool_loop_offers_subagent_and_retires_old_delegate(self):
-        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 2, 'tool_groups': ('lab',)},
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 3, 'tool_groups': ('lab',)},
                       provider={**self.cfg.provider, 'max_input_tokens': 12000})
         from veil.tools.tools_agent import FilesystemTools
         tools = FilesystemTools(self.root, cfg, self.store)
-        chat = Chat(cfg, self.store, self.budget, Mock(return_value=(
-            SimpleNamespace(content='ok', tool_calls=[], model_dump=lambda **kw: {'role': 'assistant', 'content': 'ok'}),
-            100, 20, 0)), **file_tool_options(tools), output=lambda _: None)
-        chat_tools.expand_capability(chat, '{"groups":["lab"]}')
+        chat = Chat(cfg, self.store, self.budget, Mock(side_effect=[
+            (_tool_message(('expand', 'expand_capability', {'groups': ['lab']})), 100, 20, 0),
+            (_text_message('ok'), 100, 20, 0),
+            (_text_message('next'), 100, 20, 0)]), **file_tool_options(tools), output=lambda _: None)
         chat.send('Check tools.')
-        offered = {item['function']['name'] for item in chat.model.call_args_list[0].kwargs['tools']}
+        chat.send('A new question.')
+        first, second, next_turn = chat.model.call_args_list
+        self.assertNotIn('minime', {t['function']['name'] for t in next_turn.kwargs['tools']})
+        self.assertNotIn('minime', {t['function']['name'] for t in first.kwargs['tools']})
+        offered = {item['function']['name'] for item in second.kwargs['tools']}
         self.assertIn('minime', offered)
         self.assertNotIn('delegate', offered)
 

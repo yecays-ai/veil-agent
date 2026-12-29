@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from veil.tools.tool_groups import origin_note
+from veil.chat.autonomy_messages import origin_note
 from veil.core.veil_agent import Budget, Character, Chat, Store
 
 NOW = '2026-11-12T09:00:00+08:00'
@@ -12,16 +12,16 @@ OK = '成功'
 
 
 class OriginNoteTests(unittest.TestCase):
-    def test_garden_tools_become_a_place(self):
+    def test_receipt_names_the_action_without_copying_its_target(self):
         tools = [{'tool': 'mcp__galatea_garden__create_reply', 'path': 'x', 'state': OK},
                  {'tool': 'bubble_up', 'path': 'hi', 'state': OK}]
-        self.assertEqual(origin_note(tools), 'the garden forum')
+        self.assertEqual(origin_note(tools), 'mcp__galatea_garden__create_reply')
 
     def test_island_and_forum_both_named_failed_tools_ignored(self):
         tools = [{'tool': 'mcp__galatea_garden__nostos_status', 'path': '', 'state': OK},
                  {'tool': 'mcp__galatea_garden__list_threads', 'path': '', 'state': OK},
                  {'tool': 'rabbit_hole', 'path': '', 'state': '出错'}]
-        self.assertEqual(origin_note(tools), 'the garden forum, the garden island game')
+        self.assertEqual(origin_note(tools), 'mcp__galatea_garden__nostos_status, mcp__galatea_garden__list_threads')
 
     def test_nothing_notable_gives_no_note(self):
         self.assertEqual(origin_note([{'tool': 'bubble_up', 'path': '', 'state': OK}]), '')
@@ -30,16 +30,16 @@ class OriginNoteTests(unittest.TestCase):
     def test_lab_write_and_unknown_service(self):
         tools = [{'tool': 'scribble', 'path': 'a.md', 'state': OK},
                  {'tool': 'mcp__newthing__do', 'path': '', 'state': OK}]
-        self.assertEqual(origin_note(tools), 'another service, your lab')
+        self.assertEqual(origin_note(tools), 'scribble, mcp__newthing__do')
 
     def test_always_on_print_still_leaves_a_service_origin(self):
         printed = {'tool': 'mcp__printer__print_note', 'state': OK}
-        self.assertEqual(origin_note([printed]), 'another service')
+        self.assertEqual(origin_note([printed]), 'mcp__printer__print_note')
         self.assertEqual(origin_note([dict(printed, state='\u51fa\u9519')]), '')
 
     def test_alias_is_resolved(self):
-        tools = [{'tool': 'scribble', 'path': '', 'state': OK}]
-        self.assertEqual(origin_note(tools), 'your lab')
+        tools = [{'tool': 'write_file', 'path': '', 'state': OK}]
+        self.assertEqual(origin_note(tools), 'scribble')
 
 
 class HistoryTests(unittest.TestCase):

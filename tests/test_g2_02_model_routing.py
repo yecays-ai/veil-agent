@@ -576,7 +576,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(len(harness.calls), 43)
         self.assertEqual((files.workspace / 'part-42.txt').read_text(encoding='utf-8'), 'done')
 
-    def test_automatic_steps_pause_a_repeated_read_without_another_request(self):
+    def test_uncapped_steps_pause_alternating_unchanged_reads_without_another_request(self):
         self._write_character(CHARACTER_TOML.replace('max_steps = 6', 'max_steps = 0'))
 
         def reply(_request):
@@ -584,17 +584,18 @@ class G202ModelRoutingTests(unittest.TestCase):
             if current == 10:
                 return _fixture_reply('fake-primary', 'Gave up.')
             return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=[
-                _tool_call(f'read-{current}', 'read_notes', {'path': 'unchanged.txt'}),
+                _tool_call(f'read-{current}', 'read_notes', {'path': f'unchanged-{current % 2}.txt'}),
             ]))
 
         harness = FakeProviderHarness({'fake-primary': reply})
         _, _, budget, chat, _ = self._make_chat(harness, authorized=[], real_files=True)
         files = chat.files
-        (files.workspace / 'unchanged.txt').write_text('No changes.', encoding='utf-8')
+        for index in (0, 1):
+            (files.workspace / f'unchanged-{index}.txt').write_text('No changes.', encoding='utf-8')
         with self.assertRaisesRegex(RequestFailed, '已暂停'):
             chat.send('Find out what changed.')
         self.assertEqual([r['role'] for r in chat.store.read(chat.path)], ['user'])
-        self.assertEqual(len(harness.calls), 7)
+        self.assertEqual(len(harness.calls), 8)
         self.assertEqual(budget.totals()[2], Decimal(0))
 
     def test_failed_command_loop_pauses_without_publishing_the_existing_bubble_twice(self):
@@ -623,69 +624,43 @@ class G202ModelRoutingTests(unittest.TestCase):
                              for row in store.read('test/chat.jsonl')), 1)
         self.assertEqual(budget.totals()[2], Decimal(0))
 
-    def test_reasoning_only_autonomy_cutoff_recovers_with_one_tool_free_receipt(self):
+    def test_autonomy_cutoff_keeps_receipts_without_a_second_request(self):
         self._primary_provider("deepseek-flash", "https://api.deepseek.com")
-
-        def primary(request):
-            if len(harness.calls) == 1:
-                return _reasoning_cutoff('deepseek-flash', 'reasoning_content', completion_tokens=128)
-            self.assertIsNone(request['tools'])
-            self.assertEqual(request['thinking'], {'type': 'disabled'})
-            self.assertLessEqual(request['max_tokens'], 512)
-            return _fixture_reply('deepseek-flash', 'No files changed.')
-
-        harness = FakeProviderHarness({'deepseek-flash': primary})
-        _, _, budget, chat, _ = self._make_chat(harness, authorized=[])
-        self.assertEqual(chat.send('Check what can be done.', autonomy=True), 'No files changed.')
-        self.assertEqual(len(harness.calls), 2)
-        self.assertTrue(harness.calls[0]['tools'])
-        self.assertFalse(chat.turn.tool_stop_reason)
+        harness = FakeProviderHarness({
+            'deepseek-flash': lambda _: _reasoning_cutoff('deepseek-flash', 'reasoning_content', completion_tokens=128),
+            'fake-backup': lambda _: self.fail('An output limit is not a provider outage.'),
+        })
+        _, store, budget, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
+        self.assertEqual(chat.send('Check what can be done.', autonomy=True), '')
+        self.assertEqual(len(harness.calls), 1)
+        self.assertTrue(chat.turn.tool_stop_reason)
+        self.assertEqual(sum(row['type'] == 'dispatch' for row in store.read('costs.jsonl')), 1)
         self.assertEqual(budget.totals()[2], Decimal(0))
 
-    def test_tight_deepseek_wake_can_run_a_tool_before_closing(self):
+    def test_autonomy_respects_model_thinking_and_stops_at_tool_limit(self):
         self._primary_provider("deepseek-flash", "https://api.deepseek.com")
         tools = FakeTools()
 
         def primary(request):
-            self.assertEqual(request['thinking'], {'type': 'disabled'})
-            if request['tools']:
-                step = len(harness.calls)
-                self.assertEqual(request['max_tokens'], 4096 if step == 1 else 8192)
-                cfg.models.data['output_limits']['tools'] = 8192
-                return httpx.Response(200, json=_completion_json('deepseek-flash', tool_calls=[
-                    _tool_call(f'save-{step}', 'scribble', {'path': f'note-{step}.txt', 'content': 'done'}),
-                ]))
-            self.assertLessEqual(request['max_tokens'], 512)
-            return _fixture_reply('deepseek-flash', 'Saved the notes.')
+            self.assertNotEqual(request.get('thinking'), {'type': 'disabled'})
+            self.assertTrue(request['tools'])
+            step = len(harness.calls)
+            self.assertEqual(request['max_tokens'], 4096 if step == 1 else 8192)
+            cfg.models.data['output_limits']['tools'] = 8192
+            return httpx.Response(200, json=_completion_json('deepseek-flash', tool_calls=[
+                _tool_call(f'save-{step}', 'scribble', {'path': f'note-{step}.txt', 'content': 'done'}),
+            ]))
 
         harness = FakeProviderHarness({'deepseek-flash': primary})
-        cfg, _, _, chat, _ = self._make_chat(harness, authorized=[], tools=tools)
+        cfg, _, budget, chat, _ = self._make_chat(harness, authorized=[], tools=tools)
         cfg.models.data['output_limits']['tools'] = 4096
         cfg.autonomy['max_tool_steps'] = 2
-        self.assertEqual(chat.send('Write the note.', autonomy=True), 'Saved the notes.')
+        self.assertEqual(chat.send('Write the note.', autonomy=True), '')
         self.assertEqual(tools.invocations, [
             ('scribble', {'path': f'note-{step}.txt', 'content': 'done'}) for step in (1, 2)])
-        self.assertEqual(len(harness.calls), 3)
-
-    def test_truncated_autonomy_receipt_does_not_pay_for_provider_failover(self):
-        self._primary_provider("deepseek-flash")
-
-        def primary(request):
-            if len(harness.calls) == 1:
-                return _reasoning_cutoff('deepseek-flash', 'reasoning_content', completion_tokens=20)
-            self.assertIsNone(request['tools'])
-            self.assertLessEqual(request['max_tokens'], 512)
-            return httpx.Response(429, json={'error': {'message': 'rate limited'}})
-
-        harness = FakeProviderHarness({
-            'deepseek-flash': primary,
-            'fake-backup': lambda _: self.fail('A short receipt must not try the backup provider.'),
-        })
-        _, store, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
-        with self.assertRaises(RequestFailed):
-            chat.send('Check what can be done.', autonomy=True)
-        self.assertEqual([call['model'] for call in harness.calls], ['deepseek-flash', 'deepseek-flash'])
-        self.assertEqual(len([row for row in store.read('costs.jsonl') if row['type'] == 'dispatch']), 2)
+        self.assertEqual(len(harness.calls), 2)
+        self.assertEqual(chat.turn.autonomy_limit, 'steps')
+        self.assertEqual(budget.totals()[2], Decimal(0))
 
     def test_glance_truncation_does_not_send_a_second_request(self):
         self._primary_provider("deepseek-flash")
@@ -2258,12 +2233,8 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         def primary(request):
             if len(harness.calls) == 1:
+                self.assertEqual(request['thinking'], {'type': 'enabled'})
                 return _reasoning_cutoff('custom-think', 'reasoning', completion_tokens=128)
-            if len(harness.calls) == 2:
-                self.assertIsNone(request['tools'])
-                self.assertEqual(request['thinking'], {'type': 'disabled'})
-                self.assertLessEqual(request['max_tokens'], 512)
-                return _fixture_reply('custom-think', 'Relay done.')
             return _fixture_reply('custom-think', 'Noted.')
 
         harness = FakeProviderHarness({'custom-think': primary})
@@ -2271,10 +2242,11 @@ class G202ModelRoutingTests(unittest.TestCase):
         cfg.models.save({'request_options': {'autonomy': {
             'extra_body': {'thinking': {'type': 'enabled'}},
         }}})
-        self.assertEqual(chat.send('Check relay work.', autonomy=True), 'Relay done.')
+        self.assertEqual(chat.send('Check relay work.', autonomy=True), '')
+        self.assertEqual(len(harness.calls), 1)
         # System notice after assistant also gets user wake boundary because thinking=enabled
         chat.send('Background task finished.', system_event=True, persist_user=False)
-        self.assertEqual(len(harness.calls), 3)
+        self.assertEqual(len(harness.calls), 2)
         self.assertEqual(harness.calls[-1]['messages'][-1]['role'], 'user')
         self.assertIn('not a user message', harness.calls[-1]['messages'][-1]['content'])
 

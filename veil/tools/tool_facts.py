@@ -22,15 +22,6 @@ from veil.tools.windows_file_scope import windows_path
 
 DEFAULT_RESULT_BYTES = 8192
 
-# Only deterministic read-only tools are compacted when a repeat returns the exact same result.
-# Every call still executes, so a changed file/window/page is never hidden behind a stale cache.
-LOOP_DEDUP_TOOLS = frozenset({
-    'read_notes', 'read_multiple_files', 'case_the_lab', 'list_directory_with_sizes',
-    'directory_tree', 'search_files', 'get_file_info', 'file_hash', 'stickers',
-    'read_memory', 'mem_shelf', 'memory_history', 'my_log', 'patch_notes',
-    'quest_check', 'dig_back',
-})
-
 
 def _clip_result(text, limit):
     raw = text.encode('utf-8')

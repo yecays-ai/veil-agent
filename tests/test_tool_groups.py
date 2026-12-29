@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from veil.tools.tool_groups import CHAT_WARM_REQUESTS, group_of
+from veil.tools.tool_groups import group_of
 from veil.core.agent_types import UserError
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 
@@ -141,17 +141,6 @@ tool_groups = ["web", "github"]
             self.assertEqual(state, '被拒绝', arguments)
         self.assertNotIn('rabbit_hole', self.names())
 
-    def test_chat_groups_age_out_and_a_wake_starts_closed(self):
-        chat_tools.expand_capability(self.chat, json.dumps({'groups': ['web']}))
-        for _ in range(CHAT_WARM_REQUESTS):
-            chat_tools._tick_expanded_groups(self.chat, False)
-            self.assertIn('rabbit_hole', self.names())
-        chat_tools._tick_expanded_groups(self.chat, False)
-        self.assertNotIn('rabbit_hole', self.names())
-        chat_tools.expand_capability(self.chat, json.dumps({'groups': ['web']}))
-        chat_tools._tick_expanded_groups(self.chat, True)
-        self.assertNotIn('rabbit_hole', self.names())
-
     def test_selected_directory_tools_share_the_request_budget(self):
         read = 'mcp__github__get_me'
         write = 'mcp__github__create_pull_request'
@@ -190,7 +179,7 @@ tool_groups = ["web", "github"]
             load_character(root, 'test')
 
 
-    def test_background_wakes_preserve_hot_groups_before_context_budgeting(self):
+    def test_tool_selection_belongs_to_one_turn_only(self):
 
         self.chat.cfg.provider['max_input_tokens'] = 32768
         browser = 'mcp__chrome_bridge__browser_snapshot'
@@ -205,8 +194,8 @@ tool_groups = ["web", "github"]
         self.chat.send('Continue')
         schemas = [{s['function']['name'] for s in call.kwargs['tools']} for call in self.chat.model.call_args_list]
         self.assertEqual([browser in group for group in schemas[:2]], [False, False])
-        self.assertIn('rabbit_hole', schemas[-1])
-        self.assertEqual(self.chat.expanded_groups['web'], CHAT_WARM_REQUESTS)
+        self.assertNotIn('rabbit_hole', schemas[-1])
+        self.assertIn('expand_capability', schemas[-1])
 
 
 if __name__ == '__main__':

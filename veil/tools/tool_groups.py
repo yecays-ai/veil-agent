@@ -3,7 +3,6 @@
 import json
 
 from veil.integrations.mcp_local import split_tool_name
-from veil.tools.recorded_tools import recorded_tool_name
 
 
 ALWAYS_ON = frozenset({
@@ -58,9 +57,6 @@ TOOL_GROUPS = (
 )
 # A role may still choose the combined social group instead of its parts.
 SOCIAL_PARTS = ('garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere')
-# A group stays open for the request that opened it and this many later chat requests; an
-# autonomous wake keeps it until that wake ends.
-CHAT_WARM_REQUESTS = 3
 EXPAND_TOOL_NAME = 'expand_capability'
 SERVICE_GROUP_PREFIX = 'mcp_'
 # Definition bytes as sent: per-tool is advisory; always-on and group budgets retain their existing limits.
@@ -156,16 +152,16 @@ def expand_schema(hidden, *, directories, can_clear):
 def offer_groups(schemas, groups, directories, expanded):
     hidden = {group: names for group, entries in groups.items()
               if group and (group in directories or group not in expanded)
-              and (names := entries.keys() - expanded.keys())}
+              and (names := entries.keys() - expanded)}
     if not hidden:
         return schemas
     omitted = set().union(*hidden.values())
-    can_clear = sorted(g for g in directories if groups[g].keys() & expanded.keys())
+    can_clear = sorted(g for g in directories if groups[g].keys() & expanded)
     return [s for s in schemas if s['function']['name'] not in omitted] + [
         expand_schema(hidden, directories=directories, can_clear=can_clear)]
 
 
-def open_groups(args, groups, directories, expanded, *, ttl):
+def open_groups(args, groups, directories, expanded):
     requested = args.get('groups') if isinstance(args, dict) else None
     if (not isinstance(requested, list) or not requested or set(args) - {'groups', 'reason', 'tools'}
             or any(not isinstance(group, str) for group in requested)):
@@ -177,8 +173,8 @@ def open_groups(args, groups, directories, expanded, *, ttl):
         return 'No tools in those groups are currently available. Choose a group from the offered directory.', '被拒绝'
     catalog_groups = directories.intersection(opened)
     choices = {name: schema for g in opened if g in catalog_groups for name, schema in groups[g].items()}
-    ordinary = {g: ttl for g in opened if g not in directories}
-    changes, released, listing = dict(ordinary), [], ''
+    ordinary = set(opened) - directories
+    changes, released, listing = ordinary.copy(), [], ''
     if 'tools' in args:
         tools = args['tools']
         lookup = {name: name for name in choices}
@@ -193,7 +189,7 @@ def open_groups(args, groups, directories, expanded, *, ttl):
             offered = {**prior, **{n: choices[n] for n in selected}}
             if len(offered) > 1 and sum(map(schema_bytes, offered.values())) > BUDGET['group']:
                 return ('Group byte budget exceeded. Release choices with tools=[]. Selected: ' + ', '.join(prior)), '被拒绝'
-            changes.update({n: 1 for n in choices if n in selected})
+            changes.update(selected)
         elif choices:
             released = [n for n in choices if n in expanded]
             if not released and not ordinary:
@@ -201,10 +197,9 @@ def open_groups(args, groups, directories, expanded, *, ttl):
     elif choices:
         listing = 'Tool directory (choose exact names with tools): ' + ', '.join(choices)
     added, already = [], []
-    for key in changes:
+    for key in sorted(changes):
         (already if key in expanded else added).extend(groups[key] if key in ordinary else (key,))
-    for key in released:
-        del expanded[key]
+    expanded.difference_update(released)
     expanded.update(changes)
     return '\n'.join(filter(None, (
         'Opened: ' + ', '.join(added) if added else '',
@@ -234,27 +229,3 @@ def inventory(schemas, configured, *, services=None, selected=()):
     rows.sort(key=lambda row: (row['group'] is not None, row['group'] or '', -row['bytes']))
     return {'rows': rows, 'always_on_bytes': always_on, 'group_bytes': group_bytes, 'budget': dict(BUDGET),
             'over': over}
-
-
-# Expose the source category without copying private activity into chat.
-ORIGIN_LABELS = (
-    ('garden_forum', 'the garden forum'), ('garden_play', 'the garden island game'),
-    ('garden_games', 'garden board games'), ('garden_more', 'the garden'), ('nowhere', 'a Nowhere trip'),
-    ('web', 'browsing the web'), ('github', 'reading GitHub'), ('desktop_control', 'using desktop apps'))
-
-
-def origin_note(tool_summaries):
-    """Kinds of places Peter used successfully so far in this wake, as a short phrase ('' when none)."""
-    seen = set()
-    for item in tool_summaries or ():
-        if isinstance(item, dict) and item.get('state') == '成功':
-            name = recorded_tool_name(item)
-            group = group_of(name) or _service_group(name)
-            if group is None and name in ('scribble',):
-                seen.add('your lab')
-            elif group:
-                seen.add(next((label for key, label in ORIGIN_LABELS if key == group), None)
-                         or ('another service' if group.startswith('mcp_') else None))
-    labels = [label for _, label in ORIGIN_LABELS if label in seen]
-    labels += sorted(seen - set(labels) - {None})
-    return ', '.join(labels[:3])

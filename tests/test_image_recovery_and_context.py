@@ -156,8 +156,7 @@ max_steps = 2
             'type': 'object', 'properties': {'field': {'type': 'string', 'description': 'y' * 1000}}})
             for name in ('case_the_lab', 'read_notes', 'scribble', 'look_pic',
                          'hold', 'trace_mem', 'read_memory', 'mem_shelf')]
-        self.chat.tools = ToolDirectory([ToolBinding(lambda: large_tools, Mock(), lambda n, a: n)],
-                                        description='Large tools')
+        self.chat.tools = ToolDirectory([ToolBinding(lambda: large_tools, Mock(), lambda n, a: n)])
 
         # Mock memory with several recalled memories
         self.chat.memory = SimpleNamespace(

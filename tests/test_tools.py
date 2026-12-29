@@ -15,7 +15,6 @@ from tests.file_tool_fixture import file_tool_options
 from veil.tools import tool_failures
 from veil.tools.tools_agent import FilesystemTools, checked_path
 from veil.tools.tool_access import LOCAL_TOOL_POLICIES, permitted_tools, tool_policy
-from veil.chat.reply_text import join_reply_continuation
 from veil.core.facts import stable_hash
 from veil.core.veil_agent import (Budget, Chat, RequestFailed, Store, request_byte_size,
                         run_chat)
@@ -628,7 +627,7 @@ max_result_bytes = 200
         tool_text = [message.get('content') or '' for message in third if message.get('role') == 'tool']
         self.assertFalse(any('Same result as step' in text for text in tool_text))
 
-    def test_no_progress_nudge_after_two_empty_batches(self):
+    def test_repeated_read_preserves_receipts_without_deciding_the_next_action(self):
         call = self.tool_call('read_notes', '{"path":"one.txt"}', 'one')
         responses = [self.message([call]), self.message([call]), self.message([call]),
                      self.message(content='Done.')]
@@ -639,10 +638,10 @@ max_result_bytes = 200
         results = [m['content'] for m in fourth if m.get('role') == 'tool']
         self.assertEqual(sum('one contents' in text for text in results), 3)
         self.assertFalse(any('Same result as step' in text for text in results))
-        self.assertTrue(any('No new information in the last two tool batches' in (message.get('content') or '')
+        self.assertFalse(any('No new information in the last two tool batches' in (message.get('content') or '')
                             for message in fourth if message.get('role') == 'system'))
 
-    def test_bounded_chat_detects_repeated_native_github_read_after_service_renaming(self):
+    def test_repeated_native_github_read_receives_no_special_instruction(self):
         name = 'mcp__fixture_github__get_me'
         call = self.tool_call(name, '{}', 'read')
         chat, _ = self._tool_loop([self.message([call]) for _ in range(3)] + [self.message(content='Done.')],
@@ -654,7 +653,7 @@ max_result_bytes = 200
              patch.object(chat.mcp_services, 'invoke', return_value=('unchanged', '成功', name)) as invoke:
             self.assertEqual(chat.send('check again'), 'Done.')
         self.assertEqual(invoke.call_count, 3)
-        self.assertTrue(any('No new information in the last two tool batches' in (m.get('content') or '')
+        self.assertFalse(any('No new information in the last two tool batches' in (m.get('content') or '')
                             for m in chat.model.call_args.args[0] if m['role'] == 'system'))
 
     def test_first_self_preview_shows_tools_and_capability_notice(self):
@@ -667,11 +666,10 @@ max_result_bytes = 200
         output = []
         run_chat(chat, Mock(side_effect=['/self', '/quit']), output.append)
         self.assertNotIn('Capability update:', '\n'.join(output))
-        self.assertIn('You can read files in workspace.', '\n'.join(output))
+        self.assertIn('read_notes', '\n'.join(output))
         model.assert_not_called()
 
-    def test_hold_receipt_marks_unsent_draft_only_for_continuation(self):
-        notice = 'The reply text you wrote alongside the tool call was not sent to'
+    def test_hold_receipt_does_not_instruct_the_model_about_a_private_draft(self):
         for index, draft in enumerate(('The answer before saving.', '')):
             with self.subTest(has_draft=bool(draft)):
                 hold = self.tool_call('hold', '{"content":"A test experience."}', f'hold-{index}')
@@ -686,8 +684,9 @@ max_result_bytes = 200
                 self.assertEqual(chat.send('What happened?'), final.content)
                 tool_result = next(m['content'] for m in model.call_args.args[0] if m['role'] == 'tool')
                 self.assertIn('Memory saved.', tool_result)
-                self.assertEqual(notice in tool_result, bool(draft))
-                self.assertNotIn(notice, self.store.read('test/tools.jsonl')[-1].get('detail', ''))
+                self.assertNotIn('In your final reply', tool_result)
+                if draft:
+                    self.assertNotIn(draft, [r.get('content') for r in self.store.read('test/chat.jsonl')])
                 self.assertEqual(self.store.read('test/chat.jsonl')[-1]['content'], final.content)
 
     def test_multi_step_parallel_calls_and_chat_log_roles(self):
@@ -813,7 +812,20 @@ max_result_bytes = 200
         self.assert_completed_tool_calls(self.store.read('test/tools.jsonl'), 1)
         self.assertEqual(self.budget.totals()[2], 0)
 
-    def test_output_recovery_respects_remaining_steps(self):
+    def test_autonomy_does_not_retry_or_run_an_incomplete_batch(self):
+        self.cfg.autonomy['max_tool_steps'] = 5
+        partial = self.message([self.tool_call('scribble', '{"path":"a","content":"ok"}', 'one'),
+                                self.tool_call('scribble', '{', 'bad')])
+        model = Mock(return_value=(partial, 100, 50, 0, 'length'))
+        tools = stub_tools('scribble')
+        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
+        chat.send('continue', autonomy=True)
+        self.assertIn('本步工具没有执行', chat.turn.tool_stop_reason)
+        model.assert_called_once()
+        tools.invoke.assert_not_called()
+        self.assertEqual(self.budget.totals()[2], 0)
+
+    def test_output_limit_respects_remaining_steps(self):
         self.cfg.tools['max_steps'] = 1
         partial = self.message([self.tool_call('scribble', '{', 'bad')])
         model = Mock(return_value=(partial, 100, 50, 0, 'length'))
@@ -874,12 +886,6 @@ max_result_bytes = 200
         self.assertEqual(len([row for row in rows if row.get('type') == 'settle'
                               and row.get('accounting') != 'request-not-sent']), 1)
         self.assertEqual(self.budget.totals()[2], 0)
-
-    def test_long_continuation_overlap_is_removed(self):
-        repeated = 'already said ' * 200
-        self.assertEqual(join_reply_continuation('Before. ' + repeated,
-                                                 repeated + 'and finished.'),
-                         'Before. ' + repeated + 'and finished.')
 
     def test_chat_permission_still_needs_terminal_y_and_shows_refusal(self):
         self.cfg.user_name = 'Lan'
@@ -1272,14 +1278,12 @@ max_result_bytes = 200
                      self.message(content='I read the posts and finished the reply.')]
         requests = []
         stable_facts = []
-        capability_states = []
 
         def model(messages, *, tools=None, **_kwargs):
             requests.append(tools)
             stable_facts.append(next(row['content'] for row in messages
                                      if str(row.get('content')).startswith('SYSTEM FACTS')))
-            capability_states.append(next(row['content'] for row in messages
-                                          if str(row.get('content')).startswith('CURRENT CAPABILITIES')))
+            self.assertNotIn('CURRENT CAPABILITIES', str(messages))
             answer = responses[len(requests) - 1]
             prompt_tokens = round(request_byte_size(messages, tools) * 0.2)
             return answer, prompt_tokens, 20, 0
@@ -1297,8 +1301,7 @@ max_result_bytes = 200
                             for schema in requests[1]),
                         [schema['function']['name'] for schema in requests[1]])
         self.assertEqual(len(set(stable_facts)), 1)
-        self.assertNotEqual(capability_states[0], capability_states[1])
-        self.assertIn(f'{len(requests[1])} callable tools', capability_states[1])
+        self.assertNotIn('mcp__galatea_garden__get_thread', {s['function']['name'] for s in requests[0]})
         chat.mcp_services.invoke.assert_called_once()
         diagnostics = [row for row in self.store.read('test/context-log.jsonl')
                        if row.get('kind') == 'tool_step_context']
@@ -1388,13 +1391,14 @@ max_result_bytes = 200
             # Report a prompt size that matches the request, as a real provider would.
             return responses[len(requests) - 1], min(7000, len(json.dumps(messages, ensure_ascii=False).encode('utf-8')) + 256 * len(messages) + 500), 20, 0
         tools = stub_tools('read_notes')
-        tools.invoke.return_value = ('test data ' * 80, '成功', 'test.txt')
+        payload = 'test data ' * 260  # Fits alone but not alongside the older exchange.
+        tools.invoke.return_value = (payload, '成功', 'test.txt')
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
         self.assertEqual(chat.send('read test.txt'), 'The file has test data.')
         first_request, second_request = requests
         self.assertTrue(any(timeline_payload(m.get('content')).startswith('old ') for m in first_request))
         self.assertFalse(any(timeline_payload(m.get('content')).startswith('old ') for m in second_request))
-        self.assertEqual(second_request[-1]['content'], 'test data ' * 80)
+        self.assertEqual(second_request[-1]['content'], payload)
         from veil.system.request_snapshots import for_request
         steps = for_request(self.store.root, self.cfg.id, chat.turn.request_id)['steps']
         self.assertTrue(steps[-1]['trim_note'])
@@ -1534,7 +1538,8 @@ class MultiMessageTests(unittest.TestCase):
             self.assertEqual(chat.send('hello'), 'retrying in words')
             self.assertEqual(chat.turn.bubbles_since_input, ['retrying in words'])
             self.assertEqual([r['content'] for r in self.store.read(chat.path)[-2:]], ['hello', 'retrying in words'])
-            self.assertIn('bubble_up requires non-empty text', model.call_args.args[0][-1]['content'])
+            expected = 'not a valid JSON object' if arguments in ('{bad', '[]') else 'bubble_up requires non-empty text'
+            self.assertIn(expected, model.call_args.args[0][-1]['content'])
 
     def test_assistant_first_old_history_is_read_without_rewriting(self):
         self.store.append('test/chat.jsonl', {'role': 'assistant', 'content': 'I can start.'})

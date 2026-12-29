@@ -689,8 +689,8 @@ daily_budget_cny = "2"
         messages = self.store.read(chat.path)
         self.assertEqual([row['content'] for row in messages], ['写了点东西。', '你看看。'])
         self.assertEqual([row['autonomy_tool_call_id'].rsplit(':', 1)[-1] for row in messages], ['0', '1'])
-        self.assertEqual(messages[0]['autonomy_origin'], 'your lab')
-        self.assertIn('on your own during an autonomous wake, after: your lab]', chat.recent()[0][0]['content'])
+        self.assertEqual(messages[0]['autonomy_origin'], 'scribble')
+        self.assertIn('on your own during an autonomous wake, after: scribble]', chat.recent()[0][0]['content'])
         tools = [row for row in self.store.read('test/tools.jsonl') if row['state'] != '进行中']
         self.assertEqual([row['tool'] for row in tools], ['scribble', 'bubble_up', 'read_notes'])
         self.assertTrue(all(row['state'] == '成功' for row in tools))
@@ -765,7 +765,7 @@ daily_budget_cny = "2"
             controller, tools, model = self.wake_with_endless_reads(
                 {'run_budget_cny': Decimal('0.01'), 'max_tool_steps': 60}, 50, limits)
             steps.append(tools.invoke.call_count)
-            self.assertIsNone(model.call_args_list[-1].kwargs['tools'])
+            self.assertEqual(model.call_count, tools.invoke.call_count)
             self.assertIn('动态分配', controller.rows[-1]['result_reason'])
         self.assertGreater(steps[1], steps[0])
         self.assertGreater(steps[2], steps[1])
@@ -905,7 +905,7 @@ daily_budget_cny = "2"
             limits={'autonomy': '3', 'daily_max_runs': 12})
         self.assertGreater(tools.invoke.call_count, 5)
         self.assertLess(tools.invoke.call_count, 10)
-        self.assertIsNone(model.call_args_list[-1].kwargs['tools'])
+        self.assertEqual(model.call_count, tools.invoke.call_count)
         row = controller.rows[-1]
         self.assertEqual(row['result'], '搁置')
         self.assertIn('0.250000', row['result_reason'])
@@ -941,8 +941,8 @@ daily_budget_cny = "2"
     def test_without_a_run_budget_the_configured_step_limit_still_applies(self):
         controller, tools, model = self.wake_with_endless_reads({}, completion=1, batch=2)
         self.assertEqual(tools.invoke.call_count, 20)
-        self.assertEqual(model.call_count, 11)
-        self.assertIsNone(model.call_args.kwargs['tools'])
+        self.assertEqual(model.call_count, 10)
+        self.assertTrue(model.call_args.kwargs['tools'])
         self.assertIn('20', controller.rows[-1]['result_reason'])
 
     def test_autonomous_message_gate_and_recovery_never_duplicate_a_saved_call(self):
@@ -1448,10 +1448,6 @@ daily_budget_cny = "2"
                 self.assertEqual(self.hub.submit('first note', 'first').status, 'accepted')
                 self.assertEqual(self.hub.submit('second note', 'second').status, 'accepted')
                 return (final if outcome == 'end' else read), 100, 20, 0
-            if outcome == 'limit':
-                self.assertIsNone(kwargs.get('tools'))
-                self.assertFalse(any('first note' in content for content in contents))
-                return final, 100, 20, 0
             self.assertTrue({'bubble_up', 'reply_later', 'stay_silent'} <= {
                 item['function']['name'] for item in kwargs['tools']})
             self.assertTrue(any('first note' in content and 'second note' in content for content in contents))
@@ -1479,7 +1475,7 @@ daily_budget_cny = "2"
                   patch.object(glance, '_desktop_is_open', return_value=True)):
                 glance.run()
 
-        self.assertEqual(model.call_count, 1 if outcome == 'end' else 2)
+        self.assertEqual(model.call_count, 1 if outcome in ('end', 'limit') else 2)
         self.assertFalse(any(event['kind'] == 'message_read' for event in self.hub.snapshot(0)['events']))
         self.assertFalse(any(row.get('read_message_id') for row in self.store.read('test/message-processing.jsonl')))
         stored = {row['message_id'] for row in self.store.read(chat.path) if row.get('message_id')}

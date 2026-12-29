@@ -53,13 +53,13 @@ def permitted_tools(server_tools, *, host_execution=True):
         if isinstance(parameters, dict) and '$schema' in parameters:
             parameters = {k: v for k, v in parameters.items() if k != '$schema'}
         description = tool.description or tool.name
-        if not host_execution and tool.name in ('case_the_lab', 'read_notes', 'scribble', 'look_pic'):
-            description = (description.replace('any host path (absolute or relative to workspace)', 'a workspace path')
-                           .replace('any host path', 'a workspace path').replace('any host folder', 'a workspace folder'))
-            props = parameters.get('properties', {}) if isinstance(parameters, dict) else {}
-            if 'Absolute path or relative to workspace.' in (path := props.get('path', {})).get('description', ''):
-                parameters = {**parameters, 'properties': {**props, 'path': {**path, 'description':
-                    path['description'].replace('Absolute path or relative to workspace.', 'Path relative to workspace.')}}}
+        if tool.name in ('case_the_lab', 'read_notes', 'scribble', 'look_pic') and isinstance(parameters, dict):
+            props = parameters.get('properties', {})
+            if 'path' in props:
+                scope = 'Absolute path or relative to workspace.' if host_execution else 'Path relative to workspace.'
+                path = props['path']
+                path = {**path, 'description': (scope + ' ' + path.get('description', '')).strip()}
+                parameters = {**parameters, 'properties': {**props, 'path': path}}
         result.append({'type': 'function', 'function': {'name': tool.name, 'description': description, 'parameters': parameters}})
     return result
 
@@ -151,9 +151,8 @@ class ToolBinding:
 class ToolDirectory:
     """One name-to-executor contract. Each service owns its own schemas and flags."""
     def __init__(self, bindings: Iterable[ToolBinding], *,
-                 description='', begin=None, startup_notice=None):
+                 begin=None, startup_notice=None):
         self.bindings = list(bindings)
-        self.description = description
         self._begin = begin
         self.startup_notice = startup_notice
 

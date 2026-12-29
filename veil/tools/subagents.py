@@ -18,7 +18,7 @@ from veil.tools.tool_facts import (
 )
 from veil.chat.request_context import assistant_tool_turn, first_exchange_end, model_tool_result
 from veil.core.agent_types import RequestNotSent, SubagentResult, TruncatedToolResult, UserError, identity_names, now
-from veil.core.facts import request_byte_size
+from veil.core.facts import decode_tool_arguments, request_byte_size
 from veil.core.model_routing import settle_model_call
 from veil.core.model_settings import SettingsError
 from veil.paths import atomic_write_bytes
@@ -83,7 +83,7 @@ def _build_subagent_tools(tools, mcp_services, *, host_access, mode, has_host_jo
         schemas.append(function_schema(job_status_tool(subagent=True)))
     configured, selected = mcp_visibility
     native, groups, directories = _subagent_mcp_tools(mcp_services, configured, allow_host, mode)
-    expanded = dict.fromkeys((*selected, *(g for g in groups if g not in directories)), 1)
+    expanded = set(selected) | (groups.keys() - directories)
     return schemas + offer_groups(native, groups, directories, expanded)
 
 
@@ -301,7 +301,7 @@ class Subagents(JobRecords):
         messages = [{'role': 'system', 'content': prompts.text('subagent.system')},
                     {'role': 'user', 'content': f'Working directory: {data["cwd"]}\n\n{task}' if data['cwd'] else task}]
         configured, inherited = deps.get('mcp_visibility', ((), ()))
-        selected = dict.fromkeys(inherited, 1)
+        selected = set(inherited)
         router, route = deps.get('router'), deps.get('route')
         previous_batch, repeated = None, 0
         receipts = {}
@@ -375,7 +375,7 @@ class Subagents(JobRecords):
                 data['tool_calls'] += 1
                 result_text, state, summary, images, waiting = self._invoke_tool(
                     call, allowed_names, deps, host_access, stopped, data, step, index, visibility=(configured, selected))
-                if not waiting:
+                if max_steps == float('inf') and not waiting:
                     batch.append((call.function.name, call.function.arguments, result_text))
                 msg = {'role': 'tool', 'tool_call_id': call.id, 'content': result_text}
                 messages.append(msg)
@@ -399,7 +399,7 @@ class Subagents(JobRecords):
         if name not in allowed_names:
             return 'Tool not available to this subagent.', '被拒绝', name, [], False
         try:
-            args = deps['parse_args'](call.function.arguments)
+            args = decode_tool_arguments(call.function.arguments)
             args = {} if args is None else args
             if not isinstance(args, dict):
                 raise ValueError('arguments must be an object')
@@ -408,7 +408,7 @@ class Subagents(JobRecords):
         if name == EXPAND_TOOL_NAME and visibility is not None:
             configured, selected = visibility
             _, groups, directories = _subagent_mcp_tools(deps['mcp_services'], configured, host_access, data['mode'])
-            result, state = open_groups(args, groups, directories, selected, ttl=1)
+            result, state = open_groups(args, groups, directories, selected)
             return result, state, name, [], False
         if data['cwd']:
             try:

@@ -45,6 +45,7 @@ class TurnState:
     transient_image_rejected: bool = False
     omit_chat_decoration: bool = False
 
+    expanded_groups: set = field(default_factory=set)
     tool_summaries: list = field(default_factory=list)
     tool_stop_reason: str = ''
     autonomy_interrupted: bool = False
@@ -126,7 +127,7 @@ class TurnState:
     def allows_empty_reply(self):
         if self.autonomy:
             return bool(self.has_private_update or self.delivery_rejected or self.autonomy_interrupted
-                        or self.tool_summaries or self.tool_stop_reason or self.autonomy_limit == 'steps')
+                        or self.tool_summaries or self.tool_stop_reason or self.autonomy_limit)
         # Reacting to an older message can end this step without marking the new input read.
         return self.sent_since_input or (not self.force_reply and bool(
             self.reply_later_called or self.ending == 'silent' or self.interaction_reply_ids))

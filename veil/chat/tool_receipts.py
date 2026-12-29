@@ -22,7 +22,6 @@ from veil.tools.tool_activity import (
     visible_tool_timeline,
 )
 from veil.tools.tool_facts import (
-    LOOP_DEDUP_TOOLS,
     append_tool_receipt,
     autonomous_receipt_metadata,
     call_effect,
@@ -48,7 +47,6 @@ class TurnJournal:
         self.checkpoint = chat.investigation
         self.retry_of_request_id = retry_of_request_id
         self.interrupted = False
-        self.seen = set()
         task = chat.long_tasks.read() if self.turn.autonomy and not self.turn.dream else None
         self.replay_task_id = task['task_id'] if task and task.get('status') == 'active' else None
         self.turn.execution_task_id = (
@@ -168,11 +166,8 @@ class ToolAttempt:
                     self.summary = summary
             except (ValueError, TypeError, AttributeError):
                 pass
-        if name.startswith('mcp__'):
-            self.effect = chat.mcp_services.needs_checkpoint(name, self.args)
-            self.github_read = self.effect is False and chat.mcp_services.managed_provider(name) == 'github'
-        else:
-            self.effect, self.github_read = call_effect(name, self.args), False
+        self.effect = (chat.mcp_services.needs_checkpoint(name, self.args) if name.startswith('mcp__')
+                       else call_effect(name, self.args))
         self.side_effect = self.effect if self.effect is not None else name in SIDE_EFFECT_TOOLS
         self.replay_effect = replay_has_side_effect(name, self.effect)
         self.job = isinstance(self.args, dict) and (
@@ -291,18 +286,8 @@ class ToolAttempt:
             detail = execution.failure_detail or detail
         return detail
 
-    def _advances(self, state, raw_result, result_hash, bounded):
-        key = (self.name, self.hashes['arguments_hash'], result_hash, state)
-        fresh = key not in self.journal.seen
-        self.journal.seen.add(key)
-        if fresh or (state == '成功' and (self.offered_name in LOOP_MESSAGE_TOOLS or self.replay_effect)):
-            return True
-        return (bounded and self.offered_name not in LOOP_DEDUP_TOOLS and not self.github_read
-                or is_live_job_poll(self.offered_name, self.args, raw_result))
-
-    def finish(self, execution, result_state, message, *, bounded):
+    def finish(self, execution, result_state, message):
         result_hash = stable_hash(execution.result)
-        advances = self._advances(execution.state, execution.result, result_hash, bounded)
         detail = self._activity_detail(execution, result_state)
         receipt = {'tool': self.name, 'path': execution.summary, 'state': execution.state}
         if result_state:
@@ -319,4 +304,7 @@ class ToolAttempt:
         key = id(message) if message is not None else self.id
         self.journal.results[key] = receipt, {**self.started, **row}
         self.journal.trace(display_call(self.journal.cfg, row), 'tool')
-        return advances
+        if ((execution.state == '成功' and (self.replay_effect or self.name in LOOP_MESSAGE_TOOLS))
+                or is_live_job_poll(self.name, self.args, execution.result)):
+            return None
+        return self.name, self.hashes['arguments_hash'], execution.state, result_hash

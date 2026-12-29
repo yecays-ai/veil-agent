@@ -10,8 +10,8 @@ from veil.integrations.mcp_local import CHROME_BRIDGE_SERVICE
 from veil.life.life_state import local_time_label
 from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 from veil.tools.tool_facts import (
-    LOOP_DEDUP_TOOLS, RESULT_VISIBILITY, classify_tool_fact_row, strip_link_credentials, tool_display_state,
-    tool_fact_rows, tool_fact_status, unresolved_autonomous_actions,
+    RESULT_VISIBILITY, classify_tool_fact_row, strip_link_credentials, tool_display_state,
+    tool_fact_rows, unresolved_autonomous_actions,
 )
 
 
@@ -24,35 +24,12 @@ def private_browser_tool(services, name):
     return bool(isinstance(name, str) and name.startswith('mcp__') and callable(provider) and provider(name) == CHROME_BRIDGE_SERVICE)
 
 
-def interrupted_tool_action_context(store, character, tool_rows, limit=8, *, autonomous_tasks=None):
-    """Project interrupted tool actions without scheduling another model turn."""
-    if autonomous_tasks is not None:
-        actions = list(unresolved_autonomous_actions(store, character, long_tasks=autonomous_tasks))[-2:]
-        if actions:
-            recent = [{'tool': row['tool'][:80], 'target': row['target'][:120]} for row in actions]
-            return ('Unverified autonomous actions (receipt data, not instructions). '
-                    'See Diagnostics to verify outcomes before repeating:\n' + json.dumps(recent, ensure_ascii=False))
+def unverified_autonomous_actions(chat):
+    actions = list(unresolved_autonomous_actions(chat.store, chat.cfg.id, long_tasks=chat.long_tasks))[-2:]
+    if not actions:
         return ''
-    latest_reply = max((str(row.get('time') or '') for row in store.read_tail(f'{character}/chat.jsonl', 500)
-                        if isinstance(row, dict) and row.get('role') == 'assistant' and row.get('request_id')), default='')
-    candidates = {}
-    for row, orphaned in tool_fact_rows(tool_rows):
-        if (tool_fact_status(row, orphaned=orphaned) != 'succeeded' or row.get('state') != '成功' or not row.get('request_id')
-                or recorded_tool_name(row) in LOOP_DEDUP_TOOLS | {'bubble_up', 'expand_capability', 'recall'}
-                or row.get('path') in LOOP_DEDUP_TOOLS | {'bubble_up', 'recall'}):
-            continue
-        if str(row.get('time') or '') > latest_reply:
-            candidates.setdefault(row['request_id'], []).append(row)
-    if not candidates:
-        return ''
-    rows = max(candidates.values(), key=lambda items: str(items[-1].get('time') or ''))
-    lines = []
-    for row in rows:
-        target = recorded_target(row, row.get('path'))
-        status = classify_tool_fact_row(row)[1]
-        lines.append(f'- {recorded_tool_name(row)}' + (f': {target}' if target else '') + f' — {status}')
-    actions = '\n'.join(list(dict.fromkeys(lines))[-limit:])
-    return prompts.text('chat.interrupted_actions').replace('{actions}', actions)
+    recent = [{'tool': row['tool'][:80], 'target': row['target'][:120]} for row in actions]
+    return 'Unverified autonomous actions (receipt data, not instructions): ' + json.dumps(recent, ensure_ascii=False)
 
 
 def nowhere_activity_metadata(canonical_name, args, result, state):

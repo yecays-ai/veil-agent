@@ -4,7 +4,6 @@ from decimal import Decimal
 
 from veil.chat.attachment_utils import outbound_voice_receipts, project_media
 from veil.core.agent_types import BudgetExceeded
-from veil.core.facts import is_openai_official, thinking_enabled
 from veil.core.model_settings import request_output_capacity
 
 
@@ -70,11 +69,9 @@ def remaining_wake_budget(chat):
         return bg.run_budget - chat.budget.wake_cost(chat.cfg.id, bg.run_id)
 
 
-def fit_attempt_output(chat, turn, cfg, role, model_messages, tools, *, tool_turn, reserved, input_tokens, short_receipt=False):
+def fit_attempt_output(chat, cfg, role, model_messages, tools, *, tool_turn, reserved, input_tokens):
     ceiling, window = request_output_capacity(cfg, role, tool_turn or tools is not None)
-    thinking_wake = role == 'autonomy' and tool_turn and not is_openai_official(cfg.provider) and thinking_enabled(cfg.provider)
-    base_ceiling = ceiling or cfg.max_output_tokens
-    ceiling = min(base_ceiling, 512) if (short_receipt or (thinking_wake and tools is None)) else base_ceiling
+    ceiling = ceiling or cfg.max_output_tokens
     notices = getattr(chat, 'user_notices', None)
     wake_room = remaining_wake_budget(chat) if role == 'autonomy' and tools is not None else None
     has_bg = role == 'peter' and any(manager and manager.active_count() for manager in (
@@ -84,11 +81,6 @@ def fit_attempt_output(chat, turn, cfg, role, model_messages, tools, *, tool_tur
         context_window=window, estimated_input_tokens=input_tokens, output_budget_divisor=2 if has_bg else 1)
     if tokens < 1:
         raise BudgetExceeded('当前金额预算不足以支付本次输入及生成，未发送。')
-    opts = cfg.provider.get('_request_options', {})
-    has_effort = 'reasoning_effort' in opts or 'reasoning_effort' in opts.get('extra_body', {})
-    if thinking_wake and not has_effort and (tokens <= 4096 or getattr(turn, 'autonomy_no_thinking', False)):
-        turn.autonomy_no_thinking = True
-        cfg = replace(cfg, provider={**cfg.provider, 'thinking': 'prefer_disabled'})
     return replace(cfg, max_output_tokens=tokens), input_tokens
 
 

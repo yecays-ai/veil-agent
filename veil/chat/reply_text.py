@@ -74,15 +74,6 @@ def split_bubbles(text, tools, *, sent=()):
     return [''.join(kept).rstrip()]
 
 
-def join_reply_continuation(previous, continuation):
-    if not previous or not continuation:
-        return previous + continuation
-    for k in range(min(len(previous), len(continuation)), 0, -1):
-        if previous.endswith(continuation[:k]):
-            return previous + continuation[k:]
-    return previous + continuation
-
-
 def manage_thought(chat, arguments):
     if chat.turn.thought_sources is None:
         chat.turn.thought_sources = interactions.private_note_sources(chat)

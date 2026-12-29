@@ -394,7 +394,7 @@ tool_groups = [{groups}]
         self.assertEqual(choose('github_write', tools=['create_issue'])[1], '成功')
         self.assertIn(write, self.names())
         self.assertIn(official, self.names())
-        chat_tools._tick_expanded_groups(self.chat, False)
+        self.assertEqual(choose('github_write', tools=[])[1], '成功')
         self.assertNotIn(write, self.names())
         chat_tools.expand_capability(self.chat, json.dumps({'groups': ['mcp_github']}))
         self.assertIn(custom, self.names())

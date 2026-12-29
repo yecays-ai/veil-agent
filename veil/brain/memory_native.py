@@ -27,11 +27,6 @@ from veil.brain.storage.primitives import archived_card, card_revision, is_retir
 from veil.core.agent_types import identity_text
 from veil.tools import approvals
 
-DESCRIPTION = ('Memory tools are separate from file access. Use hold to save lasting experience and '
-               'recall to find a known memory; use trace_mem for edits and the catalog/timeline tools '
-               'for library status. Archived or deleted memories are withheld by the program. ')
-
-
 RETIRED_DELETE_FIELDS = ('hard_delete', 'deletion_request_id', 'deletion_decision')
 
 
@@ -39,7 +34,7 @@ class NativeMemoryTools:
     def __init__(self, memory, max_result_bytes=8192, model=None):
         self.memory, self.max_result_bytes = memory, max_result_bytes
         self.lookup, self.model = MemoryLookup(memory), model if callable(model) else None
-        self.description, self.autonomy_mode = DESCRIPTION, False
+        self.autonomy_mode = False
         self.events = memory.event_memory(self.model)
         self.sidecar = memory.sidecar
         if self.events is not None:
