@@ -167,6 +167,21 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertFalse(cons.status()['effective']['has_pending_commit'])
         self.assertEqual(cons.status()['effective']['pending_memories'], 1)
 
+    def test_stop_before_tool_response_does_not_execute_a_new_action(self):
+        from tests.chat_fixture import _tool_message
+
+        store, cfg, budget, memory, profile, native = self.brain()
+        self.hold(native, 'Stamp', 'I kept an old stamp.')
+
+        def reply(messages, **kwargs):
+            chat.consolidation.control('stop')
+            call = _tool_message(('late', 'thought', dict(action='create', text='Should not be written')))
+            return call, 100, 30, 0, 'tool_calls'
+
+        chat = Chat(cfg, store, budget, reply, memory=memory, tools=native)
+        self.assertEqual(chat.consolidation.run_once()['reason'], 'stopped')
+        self.assertFalse(chat.thoughts._read())
+
     def test_manual_empty_after_failure_reports_result_without_calling_again(self):
         store, cfg, budget, memory, profile, native = self.brain()
         model = Mock(return_value=('not JSON', 100, 5, 0, 'stop'))
@@ -350,40 +365,64 @@ class Phase4M3DreamTests(unittest.TestCase):
         restarted.send('Wake up', autonomy=True)
         self.assertIn(idea, str(wake.calls[0]))
         self.assertEqual(restarted.thoughts._read()[0]['touches'], 1)
-        store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=budget.clock(), note='I found a violet stamp.'))
-        self.hold(native, 'Stamp', 'A violet stamp from the railway.')
+        store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=budget.clock(), decision='I found a violet stamp.',
+                     result='完成', result_reason='', current_focus='', reason='', next_step='', tools=[], lab_files_changed=[]))
+        embedded = []
+        memory.embedder = lambda: lambda text: embedded.append(text) or [1.0, 0.0]
+        self.hold(native, 'Stamp', 'First sketch of a ticket stamp.')
+        eid, = native.events.events()
+        self.assertEqual(native.events.revise(eid, 'A violet stamp from the railway.'), 'revised')
         lesson = 'I collect stamps for the journeys I can imagine.'
-        original = None
+        original = idea_id = None
 
         def reflect(messages, **kw):
-            nonlocal original
+            nonlocal original, idea_id
             self.assertGreater(kw['max_tokens'], 2048)
             self.assertNotIn('thinking', kw)
             self.assertNotIn('request_timeout', kw)
             i = sum(m['role'] == 'tool' for m in messages)
             payload = json.loads(messages[1]['content'])
             mid = payload['new_experiences'][0]['memory_id']
-            activity = payload['autonomous_experiences'][0]['ref']
             if i == 2:
-                original = re.search(r'\[chat:([\w-]+)\] An old railway ticket', messages[-1]['content'])[1]
+                original = re.search(r'\[(chat:[\w-]+)\] An old railway ticket', messages[-1]['content'])[1]
+            if i == 5:
+                idea_id = re.search(r'- (\w+) \[kept', messages[-1]['content'])[1]
+            event = payload['new_experiences'][0]['event_ref'].removeprefix('event:')
             calls = [('my_log', dict(query='violet')), ('dig_back', dict(keywords='railway ticket')),
-                     ('dig_back', dict(message_id=original)), ('read_memory', dict(memory_id=mid))]
+                     ('dig_back', dict(message_id=original)), ('read_memory', dict(memory_id=mid)),
+                     ('thought', dict(action='list')), ('thought', dict(action='touch', thought_id=idea_id, memory_id=mid)),
+                     ('recall', dict(query='postage')), ('expand_capability', dict(groups=['memory_admin'])),
+                     ('memory_history', dict(memory_id=mid)), ('memory_timeline', dict(event_id=event)),
+                     ('mem_shelf', {})]
             if i < len(calls):
                 name, args = calls[i]
-                self.assertIn(name, {s['function']['name'] for s in kw['tools']})
+                names = {s['function']['name'] for s in kw['tools']}
+                self.assertIn(name, names)
+                self.assertFalse(names & {'swap_brain', 'shell', 'bubble_up'})
                 reply = _tool_message((str(i), name, args))
                 reply.reasoning_content = 'fixture'
                 return reply, 100, 3200, CacheUsage(0, 'reported', None, 3100), 'tool_calls'
             results = [r['content'] for r in messages if r['role'] == 'tool']
-            for part, text in zip(('violet stamp', 'railway ticket', 'railway ticket', 'violet stamp'), results, strict=True):
+            for part, text in zip(('violet stamp', 'railway ticket', 'railway ticket', 'violet stamp',
+                                   idea, idea, 'violet stamp', 'memory_history'), results[:8], strict=True):
                 self.assertIn(part, text)
+            self.assertIn('First sketch', results[8])
+            self.assertIn('violet stamp', results[9])
+            self.assertIn(mid, results[10])
             update = rewrite('growth', lesson, mid, 'A new stamp brought back the railway.')
-            update['evidence_refs'] = ['chat:' + original, activity]
+            update['evidence_refs'] = [original]
             return json.dumps({'cognition_updates': [update]}), 150, 50, 0, 'stop'
 
-        result = self.dream(memory, profile, reflect).run_once()
+        cfg.tools['tool_groups'] = ['memory_admin']
+        owner = Chat(cfg, store, budget, reflect, memory=memory, tools=native, memory_tools=native)
+        memory.surfaced_versions.clear()
+        result = owner.consolidation.run_once()
         self.assertTrue(result['ok'], result)
-        self.assertEqual(result['completion_tokens'], 12850)
+        self.assertEqual(memory.surfaced_versions, {})
+        self.assertEqual(owner.expanded_groups, {})
+        self.assertEqual(owner.thoughts._read()[0]['memory_ids'], result['inputs']['new_memory_ids'])
+        self.assertIn('postage', embedded)
+        self.assertEqual(result['completion_tokens'], 35250)
         self.assertEqual(result['results']['cognition_updates'][0]['governance_outcome'], 'accepted')
         for auto in (False, True):
             model = _ScriptedModel()
@@ -474,7 +513,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             return [m for m in pool if m['id'] == old['id']]
         with patch('veil.brain.cognitive_consolidation.dream_anchors', side_effect=rank), \
              patch.object(cons.evidence, 'memories', wraps=cons.evidence.memories) as reads:
-            batch = cons.select_batch({'processed_memories': {old['id']: old['fingerprint']}}, cons.settings())
+            batch = cons.select_batch({'processed_memories': {old['id']: old['fingerprint']}})
         self.assertEqual([call.args for call in reads.call_args_list], [(), ([old['id']],)])
         self.assertEqual(batch['anchor_memories'], [])
         sent = dream_batch.fit_messages('dream', batch, 20000, as_of=cons._now(), calibration=0.4)[-1]
@@ -486,7 +525,6 @@ class Phase4M3DreamTests(unittest.TestCase):
             native.events.record(title, title, at='2026-11-01T10:00:00+08:00' if title.startswith('Old') else '2026-12-02T10:00:00+08:00')
         old_eid = next(iter(native.events.events()))
         cons = self.dream(memory, profile, now_fn=budget.clock)
-        values = cons.settings()
         _record_user_evidence(cons, old_eid, 'garden-progress', 'The garden plan remains in progress.')
         memories = cons.evidence.memories()
         old = next(m for m in memories if m['event_id'] == old_eid)
@@ -499,7 +537,7 @@ class Phase4M3DreamTests(unittest.TestCase):
 
         with patch('veil.brain.cognitive_consolidation.dream_anchors', side_effect=rank_without_reader):
             batch = cons.select_batch({'processed_memories': {old['id']: old['fingerprint']},
-                                       'totals': {'completed': 0}}, values)
+                                       'totals': {'completed': 0}})
         self.assertIn(old['id'], [m['id'] for m in batch['anchor_memories']])
         single = dict(batch, anchor_memories=batch['anchor_memories'][:1], autonomy_items=[])
         sent = dream_batch.fit_messages('dream', single, 20000, as_of=cons._now(), calibration=0.4)[-1]
@@ -531,23 +569,10 @@ class Phase4M3DreamTests(unittest.TestCase):
         dream.model.assert_called_once()
 
     def test_one_quiet_anchor_rotates_through_even_sized_pool(self):
-        now = ['2026-12-03T23:40:00+08:00']
-        store, cfg, budget, memory, profile = self.brain(now, make=_make_env)
-        cons = self.dream(memory, profile)
-        memories = [
-            {'id': key, 'fingerprint': f'fp-{key}', 'title': title, 'body': title, 'importance': 5,
-             'pinned': False, 'event_id': f'event-{key}', 'event_status': 'open', 'chat_refs': [],
-             'event_story': '', 'stage_count': 1, 'meaning': '', 'why_remembered': '',
-             'created': now[0], 'last_active': now[0], 'deliveries': 0}
-            for key, title in [('a', 'Garden path'), ('b', 'Coat repair'), ('c', 'A new telescope')]
-        ]
-        known = {m['id']: m['fingerprint'] for m in memories[:2]}
-        with patch.object(cons.evidence, 'memories', side_effect=lambda ids=None: (
-                [dict(m) for m in memories if m['id'] in ids] if ids is not None else [dict(m) for m in memories])):
-            batches = [cons.select_batch({'processed_memories': known, 'totals': {'completed': i}},
-                                         {**cons.settings(), 'max_anchor_memories': 1}) for i in (0, 1)]
-        self.assertEqual({b['anchor_memories'][0]['id'] for b in batches}, set(known))
-        self.assertNotEqual(batches[0]['batch_key'], batches[1]['batch_key'])
+        pool = [dict(id=key, event_id=key, event_status='open', pinned=False, importance=5,
+                     last_active='', created='2026-12-01') for key in ('a', 'b')]
+        anchors = [dream_batch.dream_anchors(None, [], pool, [], {}, 1, i)[0] for i in (0, 1)]
+        self.assertEqual(anchors, pool)
 
     def test_payload_trimming_keeps_an_anchor_before_extra_new_items(self):
         store, cfg, budget, memory, profile = self.brain(make=_make_env)
@@ -611,7 +636,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertEqual(cons.run_once(trigger='scheduled')['reason'], 'outside_dream_window')
             self.assertEqual(calls, [])
             now[0] = f'{today}T23:30:00+08:00'
-            batch = cons.select_batch(cons._load_state(), cons.settings())
+            batch = cons.select_batch(cons._load_state())
             self.assertIsNone(cons._previous_night_note({'last_success_at': f'{previous}T23:45:00+08:00'}, batch))
             self.assertIsNone(cons._previous_night_note({}, {'new_memories': [], 'autonomy_items': []}))
             cons._append_run({'started_at': f'{previous}T23:45:00+08:00',
@@ -741,7 +766,7 @@ class Phase4M3DreamTests(unittest.TestCase):
                     native.sidecar.link(events.events()[saved['event_id']]['memory_id'],
                                         events.events()[linked]['memory_id'])
                     with patch.object(cons.evidence, 'source_chats', return_value={}):
-                        fallback = cons.select_batch(cons._load_state(), cons.settings())['anchor_memories']
+                        fallback = cons.select_batch(cons._load_state())['anchor_memories']
                     if action == 'recall':
                         (store.root / cfg.id / 'chat.jsonl').write_text(
                             json.dumps({**row, 'recalled': True}) + '\n', encoding='utf-8')
@@ -803,31 +828,21 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertCountEqual(batches[0], batches[1] + batches[2])
         self.assertFalse(restarted._load_state()['batch_retry'])
 
-    def test_empty_backlog_accepts_one_fresh_activity(self):
-        for stop in ('stop', 'length'):
-            with self.subTest(stop=stop):
-                now = ['2026-12-01T23:40:00+08:00']
-                store, cfg, budget, memory, profile, native = self.brain(now)
-                for title in ('Oslo train', 'Quantum lecture', 'Art conference'):
-                    self.hold(native, title, title + ' yesterday.')
-                model = Mock(return_value=('{"cognition_updates":[]}', 120, 20, 0, stop))
-                cons = self.dream(memory, profile, model, now_fn=budget.clock)
-                cons.update_settings({'enabled': True})
-                first = cons.tick()
-                self.assertEqual(first['status'], 'completed' if stop == 'stop' else 'failed')
-                waiting = {e['memory_id'] for e in native.events.events().values()}
-                if stop == 'stop':
-                    waiting.difference_update(first['inputs']['new_memory_ids'])
-                self.assertEqual(len(waiting), 0 if stop == 'stop' else 3)
-                for mid in waiting:
-                    self.assertTrue(native.panel_delete(mid)[0])
-
-                now[0] = '2026-12-02T23:40:00+08:00'
-                self.assertEqual(self.dream(memory, profile, model, now_fn=budget.clock).tick()['reason'], 'no_new_material')
-                now[0] = '2026-12-03T23:40:00+08:00'
-                store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=now[0], result='完成', note='A new painting.'))
-                self.assertEqual(self.dream(memory, profile, model, now_fn=budget.clock).tick()['reason'], 'output_truncated' if stop == 'length' else '')
-                self.assertEqual(model.call_count, 2)
+    def test_deleted_backlog_does_not_strand_a_fresh_activity(self):
+        now = ['2026-12-01T23:40:00+08:00']
+        store, cfg, budget, memory, profile, native = self.brain(now)
+        self.hold(native, 'Train ticket', 'I found my ticket.')
+        model = Mock(side_effect=[('{', 120, 20, 0, 'length'), ('{"cognition_updates":[]}', 120, 20, 0, 'stop')])
+        cons = self.dream(memory, profile, model, now_fn=budget.clock)
+        cons.update_settings({'enabled': True})
+        failed = cons.tick()
+        self.assertEqual(failed['reason'], 'output_truncated')
+        self.assertTrue(native.panel_delete(failed['inputs']['new_memory_ids'][0])[0])
+        now[0] = '2026-12-02T23:40:00+08:00'
+        self.assertEqual(cons.tick()['reason'], 'no_new_material')
+        store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=now[0], note='A new painting.'))
+        self.completed(self.dream(memory, profile, model, now_fn=budget.clock))
+        self.assertEqual(model.call_count, 2)
 
     def test_a_successful_small_batch_releases_space_for_activity_and_new_arrivals(self):
         now = ['2026-12-03T23:41:00+08:00']
@@ -846,7 +861,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         restarted = self.dream(memory, profile, model, now_fn=budget.clock)
         self.assertEqual(restarted.tick()['status'], 'completed')
         self.assertIn('I drew a crane.', str(model.call_args))
-        self.assertEqual(restarted.select_batch(restarted._load_state(), restarted.settings())['new_count'], 0)
+        self.assertEqual(restarted.select_batch(restarted._load_state())['new_count'], 0)
 
     def test_individual_cutoffs_do_not_alternate_forever_or_reset_on_unrelated_success(self):
         now = ['2026-12-01T23:40:00+08:00']
@@ -1142,7 +1157,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         result = restarted.tick()
         self.assertEqual((result['cost_cny'], model.call_count, result['results']['rejected_ungrounded']), (0, 1, 1))
         self.assertNotIn('waiting', profile.status()['sections']['growth']['text'])
-        current, = restarted.select_batch(restarted._load_state(), restarted.settings())['autonomy_items']
+        current, = restarted.select_batch(restarted._load_state())['autonomy_items']
         self.assertEqual(current['result'], '完成')
 
     def test_old_apply_retry_is_free_and_leaves_tonights_dream_available(self):
@@ -1483,7 +1498,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         source = {'kind': 'chat', 'message_ids': ['first', 'last', 'reply']}
         self.assertEqual(native.events.revise(eid, 'Reopened.', source=source), 'revised')
         def sent():
-            return dream_batch.build_payload(cons.select_batch(cons._load_state(), cons.settings()), as_of=cons._now())['new_experiences'][0]
+            return dream_batch.build_payload(cons.select_batch(cons._load_state()), as_of=cons._now())['new_experiences'][0]
         item = sent()
         self.assertEqual(item['ending_evidence'], {'chat:last': 'Broken again.'})
         self.assertEqual(item['user_chat_refs'], ['chat:last', 'chat:first'])
@@ -1549,10 +1564,10 @@ class Phase4M3DreamTests(unittest.TestCase):
         cons.update_settings({'enabled': True})
         _record_user_evidence(cons, eid, ref, quote)
         row = {'message_id': ref, 'role': 'user', 'content': quote}
-        missing = cons.select_batch(cons._load_state(), cons.settings())
+        missing = cons.select_batch(cons._load_state())
         self.assertNotIn(ref, str(dream_batch.build_payload(missing, as_of=cons._now())))
         store.append(f'{cfg.id}/chat.jsonl', row)
-        batch = cons.select_batch(cons._load_state(), cons.settings())
+        batch = cons.select_batch(cons._load_state())
         sent = dream_batch.fit_messages('dream', batch, 20000, as_of=cons._now(), calibration=0.4)[-1]
         for edit in ({'recalled': True}, {'content': 'The router issue is still open.'}, {}):
             (store.root / cfg.id / 'chat.jsonl').write_text(json.dumps({**row, **edit}) + '\n', encoding='utf8')
@@ -1738,39 +1753,17 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(set(parsed), {'cognition_updates', 'event_moves', 'event_closures', 'event_revisions'})
 
     def test_select_batch_boosts_sidecar_linked_historical_anchor(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            now = ['2026-12-01T10:00:00+08:00']
-            store, cfg, budget, memory, profile, native = _make_native(root, now_ref=now)
-            self.addCleanup(memory.__exit__, None, None, None)
-            self.hold(native, 'Alpha notebook', 'Bought an orange stationery notebook at the corner shop.',
-                why_remembered='Everyday note', importance=4)
-            now[0] = '2026-12-09T23:30:00+08:00'
-            self.hold(native, 'Oslo rainfall',
-                'Unexpected thunder shower started near Oslo harbour at midnight.',
-                why_remembered='Weather log', importance=4)
-
-            db_path = root / 'data' / cfg.id / 'brain.db'
-            with closing(sqlite3.connect(db_path)) as conn:
-                ids = [r[0] for r in conn.execute('SELECT id FROM memories ORDER BY created ASC, id ASC')]
-                self.assertEqual(len(ids), 2)
-                old_id, new_id = ids[0], ids[1]
-                conn.execute("UPDATE events SET status='uncertain' WHERE memory_id=?", (old_id,))
-                conn.commit()
-            native.sidecar.link(new_id, old_id)
-
-            cons = self.dream(memory, profile, lambda *a, **kw: ('{}', 0, 0, 0, 'stop'), now_fn=lambda: '2026-12-09T23:30:00+08:00')
-            memories = cons.evidence.memories()
-            by_id = {m['id']: m for m in memories}
-            self.assertIn(old_id, by_id[new_id]['links'])
-            self.assertIn(new_id, by_id[old_id]['links'])
-
-            state = cons._load_state()
-            state['processed_memories'][old_id] = by_id[old_id]['fingerprint']
-            batch = cons.select_batch(state, cons.settings())
-            self.assertEqual([m['id'] for m in batch['new_memories']], [new_id])
-            self.assertIn(old_id, [m['id'] for m in batch['anchor_memories']])
-
+        _, _, _, memory, profile, native = self.brain()
+        cons = self.dream(memory, profile)
+        native.events.record('Bought a notebook.', 'Notebook', at='2026-12-01T10:00:00+08:00')
+        native.events.record('Unexpected thunder shower.', 'Oslo', at='2026-12-09T23:30:00+08:00')
+        new, old = cons.evidence.memories()
+        native.sidecar.link(new['id'], old['id'])
+        batch = cons.select_batch({'processed_memories': {old['id']: old['fingerprint']}})
+        current, = batch['new_memories']
+        anchor, = batch['anchor_memories']
+        self.assertIn(old['id'], current['links'])
+        self.assertIn(new['id'], anchor['links'])
 
     def test_growth_fact_from_quote_and_tight_rewrite_collapses_blank_lines(self):
         store, cfg, budget, memory, profile, native = self.brain(['2026-12-04T23:45:00+08:00'])

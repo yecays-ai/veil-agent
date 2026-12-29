@@ -69,7 +69,7 @@ def invoke_mcp(chat, name, args, request_id, tool_call_id, autonomy):
     approval, should_stop = turn_approval(chat, autonomy), _stop_check(chat, autonomy)
     bg = chat.bg if autonomy else None
     if (bg and (runner := getattr(chat, 'autonomy_controller', None)) and not bg.is_glance
-            and chat.mcp_services.managed_provider(name) in ('github', 'chrome_bridge')):
+            and chat.mcp_services.managed_provider(name) in ('github', 'chrome_bridge') and not chat.turn.dream):
         wake_stop = should_stop
         def should_stop():
             return chat.bg is not bg or wake_stop()

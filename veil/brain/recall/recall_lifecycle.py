@@ -495,8 +495,20 @@ class RecallLifecycle:
         return {id(msg): 'memory.opening' if name == 'opening' else 'memory.recalled'
                 for name, (msg, _) in self._shown.items()}
 
+    @contextmanager
+    def isolated_reads(self):
+        # A background read cannot authorize editing a newer version in the foreground.
+        self._turn_local.isolated = {}
+        try:
+            yield self._turn_local.isolated
+        finally:
+            del self._turn_local.isolated
+
     def mark_surfaced(self, revisions):
         """Keep the revision at delivery, even for an excerpt."""
+        if (isolated := getattr(self._turn_local, 'isolated', None)) is not None:
+            isolated.update(revisions)
+            return
         with self.mutex:
             for key, revision in revisions.items():
                 self.surfaced_versions.pop(key, None)

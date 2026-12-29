@@ -49,7 +49,7 @@ class TurnJournal:
         self.retry_of_request_id = retry_of_request_id
         self.interrupted = False
         self.seen = set()
-        task = chat.long_tasks.read() if self.turn.autonomy else None
+        task = chat.long_tasks.read() if self.turn.autonomy and not self.turn.dream else None
         self.replay_task_id = task['task_id'] if task and task.get('status') == 'active' else None
         self.turn.execution_task_id = (
             current_execution_task() or self.replay_task_id or self.retry_of_request_id or self.turn.request_id
@@ -104,6 +104,8 @@ class TurnJournal:
 
     def log(self, tool, path, state, call_id=None, detail=None, **metadata):
         metadata['execution_task_id'] = self.turn.execution_task_id
+        if self.turn.dream:
+            path, detail = tool, None
         if self.turn.steered_message_ids:
             metadata['chat_message_ids'] = list(self.turn.steered_message_ids)
             metadata['chat_elapsed'] = round(time.monotonic() - self.trace_started, 1)
@@ -177,7 +179,7 @@ class ToolAttempt:
             name == 'minime' or (name == 'quest_check' and ('job_id' in self.args or self.args.get('action') == 'list'))
         )
         self.omit_detail = self.phone_lookup or name in ('dig_back', 'decorate_chat')
-        self.private = self.job or self.omit_detail or name == 'thought' or self.mcp_detail is not None
+        self.private = self.journal.turn.dream or self.job or self.omit_detail or name == 'thought' or self.mcp_detail is not None
 
     def _checkpoint(self, state, summary, evidence, *, refused=False):
         journal = self.journal

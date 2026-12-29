@@ -9,20 +9,6 @@ from veil.brain.storage.primitives import json_fingerprint
 from veil.core.facts import estimate_request_tokens, request_byte_size
 
 
-def read_tools():
-    from veil.brain.memory_tool_protocol import MEMORY_CATALOG, MEMORY_READ
-    from veil.chat.tool_schemas import _fn
-    from veil.tools.tool_access import function_schema
-
-    field = {'type': 'string'}
-    return [function_schema(MEMORY_CATALOG), function_schema(MEMORY_READ),
-            _fn('recall', description='Search visible memories by text.', props={'query': field}, req=['query']),
-            _fn('dig_back', description='Find messages by keywords/date range. Read by message_id for exact, citable chat evidence.',
-                props=dict.fromkeys(('keywords', 'since', 'until', 'message_id'), field)),
-            _fn('my_log', description='Find autonomous experiences by date, text or activity ID.',
-                props={'query': field}, req=['query'])]
-
-
 def dream_anchors(db, chosen_new, old_mems, chosen_auto, sources, anchor_limit, completed):
     pool = {m['id']: m for m in old_mems}
     linked_ids = {key for m in chosen_new for key in m.get('links') or ()}

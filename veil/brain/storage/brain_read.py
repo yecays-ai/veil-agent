@@ -738,7 +738,8 @@ def read_dream_memories(db, memory_id=None):
             version = dream_version_fields(card, body_hash=body_hash, updated_at=row['event_updated_at'] or '')
             card['fingerprint'] = json_fingerprint(version)[:16]
             card['title'] = card['title'] or mid
-            card.update(body=row['body'] or '', event_story=row['story'] or '')
+            card.update(body=row['body'] or '', event_story=row['story'] or '',
+                        read_revision=memory_edit_revision(row['body'], row['title'], row['why_remembered']))
             memories.append(card)
 
         return memories

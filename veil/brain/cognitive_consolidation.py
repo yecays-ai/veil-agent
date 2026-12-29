@@ -9,6 +9,7 @@ import uuid
 from contextlib import nullcontext
 from datetime import datetime, timedelta
 from dataclasses import replace
+from itertools import count
 from pathlib import Path
 
 from openai import APITimeoutError
@@ -24,6 +25,7 @@ from veil.brain.consolidation_state import (
 from veil.brain.content_safety import contains_secret as _contains_secret, redact_text
 from veil.brain.dream_profile import DreamProfile
 from veil.brain.dream_batch import dream_anchors
+from veil.brain.recall.brain_retrieval import DEFAULTS as RETRIEVAL_DEFAULTS
 from veil.brain.storage.brain_lock import write_lock
 from veil.core.agent_types import BudgetExceeded, RequestNotSent, UserError, format_cny, identity_text
 from veil.core.budget import UsageUnavailable
@@ -40,15 +42,15 @@ def _now():
 class CognitiveConsolidator:
     """Schedule, select, dispatch and recover one character’s Dream runs."""
 
-    def __init__(self, cfg, store, budget, model, *, memory=None, profile=None, now_fn=None):
+    def __init__(self, cfg, store, budget, model, *, memory=None, profile=None, now_fn=None, chat=None):
         self.cfg, self.store, self.budget, self.model = cfg, store, budget, model
-        self._now = now_fn or _now
+        self.chat, self._now = chat, now_fn or _now
         self.state_file = f'{cfg.id}/cognitive-consolidation-state.json'
         self.log_file = f'{cfg.id}/cognitive-consolidation-runs.jsonl'
         self.evidence = DreamProfile(cfg, store, memory, profile)
         self.mutex, self._run_lock, self._scheduler = threading.RLock(), threading.Lock(), None
         self.cancel, self.chat_active = threading.Event(), threading.Event()
-        self._manual = None
+        self._manual = self._running_counts = None
         self.recover_interrupted()
 
     # Paths & settings
@@ -242,25 +244,19 @@ class CognitiveConsolidator:
         success = _parse_dt(state.get('last_success_at'))
         if success and previous <= success < end:
             return None
-        latest = None
+        detail = 'No Dream run was recorded. The reason is not known.'
         for run in self.recent_runs(limit=30):
-            started = _parse_dt(run.get('started_at'))
-            if not started or not previous <= started < end:
-                continue
-            if run.get('status') == 'completed':
-                return None
-            latest = run
-            break
-        if latest is None:
-            detail = 'No Dream run was recorded. The reason is not known.'
-        elif latest.get('status') == 'budget_exhausted':
-            detail = 'A Dream run was skipped because the memory budget was unavailable.'
-        else:
-            detail = 'A Dream run did not finish successfully.'
+            stamp = _parse_dt(run.get('started_at'))
+            if stamp and previous <= stamp < end:
+                if run['status'] == 'completed':
+                    return None
+                detail = ('A Dream run was skipped because the memory budget was unavailable.'
+                          if run['status'] == 'budget_exhausted' else 'A Dream run did not finish successfully.')
+                break
         return {'date': previous.date().isoformat(), 'summary': detail}
 
     # Incremental batch selection
-    def _backlog(self, state):
+    def select_batch(self, state, *, retry=False, counts_only=False):
         memories = self.evidence.memories()
         sources = self.evidence.source_chats(memories)
         wakes, audit = self.evidence.activities()
@@ -278,18 +274,20 @@ class CognitiveConsolidator:
                     if blocked.get(item['id']) in (version, item.get('legacy', '')):
                         paused.append(item['id'])
             pending.append(waiting)
-        return memories, wakes, sources, audit, pending, [k for k in blocked if k in paused], upgrades
-
-    def select_batch(self, state, values, *, retry_id=None):
-        memories, wakes, sources, audit, (changed, new_auto), paused, upgrades = self._backlog(state)
+        dates = [m['created'] for m in pending[0]] + [a['started_at'] for a in pending[1]]
+        counts = dict(pending_memories=len(pending[0]), pending_autonomy=len(pending[1]),
+                      oldest=min(dates, default=''), paused_items=len(paused))
+        if counts_only:
+            return counts
+        self._running_counts = counts
+        changed, new_auto = pending
         if upgrades:
             with self.mutex:
                 current = self._load_state()
                 for group, updates in upgrades.items():
                     current[group].update({k: v for k, v in updates.items() if current[group].get(k) == state[group][k]})
                 self._save_state(current)
-        if retry_id is True:
-            retry_id = paused[0] if paused else None
+        retry_id = next((key for key in blocked if key in paused), None) if retry else None
 
         turn = state.get('totals', {}).get('completed', 0)
 
@@ -310,8 +308,8 @@ class CognitiveConsolidator:
         sources = {m['id']: sources[m['id']] for m in chosen if m['id'] in sources}
         anchors = []
         if pool and not retry_id:
-            anchors = dream_anchors(self.evidence.db_path, chosen, pool, activity, sources,
-                                    values.get('max_anchor_memories', 6), turn)
+            retrieval = getattr(self.evidence.memory, 'retrieval_settings', RETRIEVAL_DEFAULTS)
+            anchors = dream_anchors(self.evidence.db_path, chosen, pool, activity, sources, retrieval['candidate_k'], turn)
         if anchors:
             live = self.evidence.memories([m['id'] for m in anchors])
             self.evidence.source_chats(live)
@@ -325,10 +323,11 @@ class CognitiveConsolidator:
         return dict(batch, new_count=len(chosen) + len(activity), batch_key=dream_batch.batch_key(batch))
 
     # Model request and accounting
-    def _request_dream(self, batch, values, stopped):
-        from veil.chat.request_context import assistant_tool_turn, first_exchange_end
-        from veil.chat.tool_schemas import tool_arguments
-        from veil.tools.tool_access import valid_call_ids
+    def _request_dream(self, batch, values, stopped, run_id):
+        from veil.chat.request_context import first_exchange_end
+        from veil.chat.tool_turn import ToolTurn
+        from veil.core.model_request import prepare_request
+        from veil.tools.host_turn import execution_task
 
         if self.model is None:
             return batch, dict(reason='model_unavailable')
@@ -336,20 +335,26 @@ class CognitiveConsolidator:
             cfg = request_config(self.cfg, 'dream', None, chat_limit=False)
         except SettingsError:
             return batch, dict(reason='model_unavailable')
-        tools = dream_batch.read_tools()
+        turn = ToolTurn.dream(self.chat, cfg, run_id, stopped, self.cancel) if self.chat else None
         _, window = native_token_limits(cfg.provider)
         limit = min(cfg.provider['max_input_tokens'], window - 1 if window else float('inf'))
         system = identity_text(prompts.text(PROMPT_ID), self.cfg)
-        calibration = conservative_token_ratio(self.budget.input_token_ratio(cfg))
+        calibration = turn.context.calibration if turn else conservative_token_ratio(self.budget.input_token_ratio(cfg))
 
-        def prepare():
-            return dream_batch.fit_messages(system, batch, limit, as_of=self._now(), calibration=calibration, tools=tools)
-
-        messages, _, _, error, prepared = prepare()
-        if error:
-            return prepared or batch, dict(reason=error)
         usage = dict(cost_cny=0.0, prompt_tokens=0, completion_tokens=0)
-        while not stopped():
+        prepared, messages = batch, None
+        for index in turn.steps() if turn else count():
+            if stopped():
+                break
+            tools = turn.offered if turn else None
+            if messages is None:
+                messages, _, _, error, prepared = dream_batch.fit_messages(
+                    system, batch, limit, as_of=self._now(), calibration=calibration, tools=tools)
+                if error:
+                    return prepared or batch, dict(reason=error)
+            if turn:
+                turn.messages = turn.context.messages = messages
+                turn.context.limit = limit
             while self.chat_active.is_set():
                 if stopped():
                     return prepared, dict(usage, status='skipped', reason='stopped')
@@ -363,11 +368,16 @@ class CognitiveConsolidator:
                 size = self.budget.input_tokens(cfg, messages, tools)
             if size > limit:
                 return prepared, dict(usage, reason='context_limit')
+            error, request = prepare_request(cfg, self.budget, 'dream', messages, tools, is_default=True,
+                                             precomputed_tokens=size, media_dir=self.store.root / cfg.id / 'media')
+            if error:
+                return prepared, dict(usage, reason=error)
+            _, _, outbound, size, _ = request
             models = getattr(self.cfg, 'models', None)
             if self.settings() != values or (models and models.revision != cfg.provider['_settings_revision']):
                 return prepared, dict(usage, status='skipped', reason='settings_changed')
             try:
-                tokens, size = self.budget.fit_request(cfg, cfg.max_output_tokens, messages=messages, tools=tools,
+                tokens, size = self.budget.fit_request(cfg, cfg.max_output_tokens, messages=outbound, tools=tools,
                                                        context_window=window, estimated_input_tokens=size)
                 if tokens < 1:
                     raise BudgetExceeded('共享预算不足')
@@ -376,9 +386,8 @@ class CognitiveConsolidator:
             except BudgetExceeded:
                 if not usage['prompt_tokens'] and len(prepared['new_memories'] + prepared['autonomy_items']) > 1:
                     batch['batch_limit'] = len(prepared['new_memories'] + prepared['autonomy_items']) // 2
-                    messages, _, _, error, prepared = prepare()
-                    if not error:
-                        continue
+                    messages = None
+                    continue
                 return prepared, dict(usage, status='budget_exhausted', reason='budget_exhausted', limits=self._budget_snapshot())
             except UserError:
                 return prepared, dict(usage, reason='ledger_unavailable')
@@ -394,11 +403,12 @@ class CognitiveConsolidator:
                 raise
             try:
                 response, settled = self.budget.dispatch_reserved_model(
-                    rid, step, self.model, messages, role='dream', stopped=stopped, tools=tools,
-                    accounting=COST_CATEGORY, category=COST_CATEGORY, input_bytes=request_byte_size(messages, tools),
+                    rid, step, self.model, outbound, role='dream', stopped=stopped, tools=tools,
+                    accounting=COST_CATEGORY, category=COST_CATEGORY, input_bytes=request_byte_size(outbound, tools),
                     accept_unknown_usage=False, message_output=True, detail=True)
             except RequestNotSent:
                 with self.mutex:
+                    state = self._load_state()
                     state['in_flight']['phase'] = 'not_sent'
                     self._save_state(state)
                 self.budget.release_not_sent(rid)
@@ -431,20 +441,14 @@ class CognitiveConsolidator:
                 except (ValueError, RecursionError):
                     return prepared, dict(usage, reason='invalid_response')
                 return prepared, dict(usage, ok=True, parsed=parsed)
-            if not valid_call_ids(calls):
+            if not turn:
                 return prepared, dict(usage, reason='invalid_tool_calls')
-            messages.append(assistant_tool_turn(message, cfg.provider))
-            for call in calls:
-                if stopped():
-                    break
-                try:
-                    result = self.evidence.lookup(call.function.name, tool_arguments(call.function.arguments),
-                                                  prepared, limit)
-                    if _contains_secret(result):
-                        result = 'Sensitive material omitted.'
-                except (KeyError, TypeError, ValueError, UserError):
-                    result = 'Cannot read that source. Check the tool name and arguments.'
-                messages.append(dict(role='tool', tool_call_id=call.id, content=result))
+            turn.context.observe_tool = lambda *args: self.evidence.observe(prepared, *args)
+            with execution_task(run_id):
+                if not turn.execute_tool_calls(index, message):
+                    if stopped():
+                        break
+                    return prepared, dict(usage, reason=turn.turn.tool_stop_reason or 'tool_failure')
         return prepared, dict(usage, status='skipped', reason='stopped')
 
     def run_once(self, *, trigger='manual', force=False, stopped=lambda: False):
@@ -476,7 +480,7 @@ class CognitiveConsolidator:
             run = dict(run_id='cons-' + uuid.uuid4().hex[:10], started_at=self._now(), trigger=trigger)
             retry = state['batch_retry']
             try:
-                batch = self.select_batch(state, values, retry_id=trigger == 'manual' or force)
+                batch = self.select_batch(state, retry=trigger == 'manual' or force)
             except (OSError, sqlite3.Error, UserError) as exc:
                 if stopped():
                     return dict(ok=False, status='skipped', reason='stopped')
@@ -500,6 +504,7 @@ class CognitiveConsolidator:
 
             return self._run_batch(batch, values, stopped, run)
         finally:
+            self._running_counts = None
             self._run_lock.release()
 
     def _run_batch(self, batch, values, stopped, run):
@@ -510,7 +515,7 @@ class CognitiveConsolidator:
             state['in_flight'] = dict(run, phase='starting', counted_run=False, inputs=inputs_summary_for(batch))
             self._save_state(state)
 
-        prepared, response = self._request_dream(batch, values, stopped)
+        prepared, response = self._request_dream(batch, values, stopped, run['run_id'])
         run['batch_key'] = prepared['batch_key']
         inputs = prepared.get('inputs_summary') or inputs_summary_for(prepared)
         finished_at, duration_ms = self._now(), int((time.monotonic() - start) * 1000)
@@ -574,12 +579,11 @@ class CognitiveConsolidator:
         runs_today = state['runs_today'] if state.get('day') == today else 0
         running = self._run_lock.locked() or bool(self._manual and self._manual.is_alive())
         try:
-            _, _, _, _, (memories, wakes), paused, _ = self._backlog(state)
+            counts = (running and self._running_counts) or self.select_batch(state, counts_only=True)
         except (OSError, sqlite3.Error, UserError):
             return dict(available=False, error='整理材料暂不可读', budget=budget_info, settings=values,
                         recent_runs=self.recent_runs(runs_limit), effective=dict(last_status=state['last_status'],
                         last_reason=state['last_reason'], consecutive_failures=state['consecutive_failures']))
-        dates = [m['created'] for m in memories] + [a['started_at'] for a in wakes]
         try:
             provider = request_config(self.cfg, 'dream', None, chat_limit=False).provider
             options = provider.get('_request_options', {})
@@ -599,8 +603,8 @@ class CognitiveConsolidator:
             eff_code, eff_text = 'budget_exhausted', '共享预算不足'
         else:
             eff_code, eff_text = 'active', '已启用'
-        if paused:
-            eff_text += f' · {len(paused)} 条材料已暂停，点「整理一次」优先重试'
+        if paused := counts['paused_items']:
+            eff_text += f' · {paused} 条材料已暂停，点「整理一次」优先重试'
         exps = [dict(r) for r in reversed(state.get('experience_candidates') or []) if isinstance(r, dict)]
         page, limit = max(1, int(experience_page or 1)), max(1, min(500, int(experience_limit or 100)))
         start = (page - 1) * limit
@@ -609,8 +613,7 @@ class CognitiveConsolidator:
             'settings': values, 'settings_revision': revision, 'defaults': dict(DEFAULTS),
             'effective': {
                 'code': eff_code, 'status_text': eff_text, 'running': running,
-                'runs_today': runs_today, **route, 'pending_memories': len(memories),
-                'pending_autonomy': len(wakes), 'oldest': min(dates, default=''), 'paused_items': len(paused),
+                'runs_today': runs_today, **route, **counts,
                 'processed_memories': len(state.get('processed_memories') or {}),
                 'processed_autonomy': len(state.get('processed_autonomy') or {}),
                 'last_run_at': state.get('last_run_at') or '', 'last_success_at': state.get('last_success_at') or '',

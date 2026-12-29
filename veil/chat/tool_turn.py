@@ -2,17 +2,20 @@
 import json
 import sys
 import time
-from contextlib import suppress
+from contextlib import nullcontext, suppress
+from copy import copy
 from functools import partial
 from itertools import count
 
 from veil import prompts
+from veil.brain.content_safety import contains_secret
 from veil.chat import interactions as chat_interactions
 from veil.chat import processing, reply_text
 from veil.chat import tool_schemas as chat_tools
 from veil.chat.attachment_utils import voice_recording
 from veil.chat.request_context import (
     OMITTED_RESULT,
+    TurnContext,
     accept_steer,
     assistant_retry_turn,
     assistant_tool_turn,
@@ -22,6 +25,7 @@ from veil.chat.request_context import (
     reasoning_field_for,
 )
 from veil.chat.tool_receipts import ToolAttempt, TurnJournal
+from veil.chat.turn import BackgroundContext, TurnState
 from veil.core.agent_types import (
     BudgetExceeded,
     ChatOutput,
@@ -31,6 +35,7 @@ from veil.core.agent_types import (
     RequestNotSent,
     TooLong,
     UserError,
+    _ToolExecution,
     identity_text,
     now,
 )
@@ -62,6 +67,24 @@ def _bind_voice_delivery(messages, rows):
 
 
 class ToolTurn:
+    @classmethod
+    def dream(cls, owner, cfg, run_id, stopped, cancel):
+        from veil.tools.approvals import capture_deferred_action
+        from veil.tools.host_turn import HostTurn
+
+        # Share the role's live services, never a foreground turn, host grant or outbox.
+        chat = copy(owner)
+        chat.cfg, chat.host_turn, chat.expanded_groups = cfg, HostTurn(cfg.id), {}
+        chat.turn = TurnState(request_id=run_id, autonomy=True, dream=True)
+        chat.bg = BackgroundContext(run_id=run_id, should_yield=stopped, output=lambda *_: None,
+                                    approval=lambda prompt: capture_deferred_action(chat.pending_approvals, prompt, run_id))
+        chat.claim_steer = chat.outbox = None
+        chat.user_stop = cancel
+        context = TurnContext('', role='dream', cfg=cfg, memory=None, history=[], opening_turn=False,
+                              observed_ratio=chat.budget.input_token_ratio(cfg), turn=chat.turn, memory_query=None)
+        context.rows = []
+        return cls(chat, context, retry_of_request_id=None, kind='dream')
+
     def __init__(self, chat, context, *, retry_of_request_id, kind):
         self.chat, self.context = chat, context
         self.turn = context.turn
@@ -80,7 +103,8 @@ class ToolTurn:
         self.output_recovered = self.short_receipt = False
         self.snapshot_step_no, self.autonomy_tool_steps = int(self.tools_enabled), self.journal.resumed_steps
         self.no_progress_batches = self.no_progress_nudges = 0
-        self.turn.next_reservation = self.turn.request_id
+        if not self.turn.dream:
+            self.turn.next_reservation = self.turn.request_id
 
     def _log_step_context(self, offered, step, estimated_tokens, **extra):
         defaults = dict.fromkeys(('completion_tokens', 'cached_tokens', 'latency_seconds', 'actual_input_tokens', 'actual_input_bytes',
@@ -217,33 +241,37 @@ class ToolTurn:
         except BudgetExceeded:
             return False
 
+    def steps(self):
+        for step in count():
+            if step >= self.max_steps:
+                if not self.turn.autonomy and self.tools_enabled:
+                    self._stop_tools('step_limit', LIMIT_MESSAGE)
+                break
+            if step == 0 and not self.turn.autonomy:
+                while (prepared := self._claim_steer()) is not None:
+                    self._take_steer(prepared)
+            if self._stopped_by_user():
+                break
+            if self.tools_enabled and self.turn.autonomy and self.autonomy_tool_steps >= self.autonomy_tool_limit:
+                self.turn.autonomy_limit = 'steps'
+            if self._yielded('Autonomous activity stopped before this tool step.'):
+                break
+            offer_tools = (
+                self.tools_enabled and step < self.max_steps - 1 and not self.turn.autonomy_limit
+                and not self.continuation_prefix
+                and not self.short_receipt
+            )
+            if offer_tools and self.turn.autonomy and (steered := self._claim_steer(wait=False)) is not None:
+                self._take_steer(steered)
+            self.offered = chat_tools.tool_schemas(self.chat) if offer_tools else None
+            yield step
+
     def run(self):
         try:
             if self.tools_enabled:
                 self.snapshots.step(1, self.context.messages, self.context.tool_schema, sent=False)
             with execution_task(self.turn.execution_task_id):
-                for step in count():
-                    if step >= self.max_steps:
-                        if not self.turn.autonomy and self.tools_enabled:
-                            self._stop_tools('step_limit', LIMIT_MESSAGE)
-                        break
-                    if step == 0 and not self.turn.autonomy:
-                        while (prepared := self._claim_steer()) is not None:
-                            self._take_steer(prepared)
-                    if self._stopped_by_user():
-                        break
-                    if self.tools_enabled and self.turn.autonomy and self.autonomy_tool_steps >= self.autonomy_tool_limit:
-                        self.turn.autonomy_limit = 'steps'
-                    if self._yielded('Autonomous activity stopped before this tool step.'):
-                        break
-                    offer_tools = (
-                        self.tools_enabled and step < self.max_steps - 1 and not self.turn.autonomy_limit
-                        and not self.continuation_prefix
-                        and not self.short_receipt
-                    )
-                    if offer_tools and self.turn.autonomy and (steered := self._claim_steer(wait=False)) is not None:
-                        self._take_steer(steered)
-                    self.offered = chat_tools.tool_schemas(self.chat) if offer_tools else None
+                for step in self.steps():
                     if (response := self._request_step(step)) is None or not self._handle_response(step, *response):
                         break
                 if self.turn.autonomy and not self.final.strip() and not self.turn.allows_empty_reply:
@@ -376,7 +404,7 @@ class ToolTurn:
                         return True
                 return self._stop_tools('output_limit', failed)
             message.content = reply_text.separate_heart(self.turn, message.content)
-            return self._execute_tool_calls(step, message)
+            return self.execute_tool_calls(step, message)
         return self._handle_text(step, message, prompt, completion, finish, field)
 
     def _handle_text(self, step, message, prompt, completion, finish, field):
@@ -447,7 +475,7 @@ class ToolTurn:
 
     def _stop_tools(self, reason, message):
         self.journal.interrupt(reason)
-        self.turn.tool_stop_reason = message
+        self.turn.tool_stop_reason = reason if self.turn.dream else message
         if self.turn.autonomy:
             self.final = message
             self.journal.output(message)
@@ -481,7 +509,11 @@ class ToolTurn:
             attempt.refuse(refusal)
             return False, unsent_reply
 
-        execution = attempt.execute(self.chat, self.offered, self.messages, refusal)
+        reads = self.chat.memory.isolated_reads() if self.turn.dream and self.chat.memory else nullcontext({})
+        with reads as revisions:
+            execution = attempt.execute(self.chat, self.offered, self.messages, refusal)
+        if self.turn.dream and contains_secret(execution.result):
+            execution = _ToolExecution('Sensitive material omitted.', '被拒绝', attempt.name)
         message = result_state = None
         if not overflow:
             note = ''
@@ -494,6 +526,8 @@ class ToolTurn:
             result_state = self.context.append_tool_result(
                 attempt.call.id, execution, attempt.name, next_offered, reply_note=note, private_browser=attempt.private_browser)
             message = self.messages[-1]
+            if self.turn.dream and execution.state == '成功' and not result_state:
+                self.context.observe_tool(attempt, message['content'], revisions)
             if execution.state == '成功' and (replay := getattr(execution.result, 'voice_replay', None)):
                 self._append_voice_replay(replay)
         advances = attempt.finish(execution, result_state, message, bounded=self.max_steps != float('inf'))
@@ -518,7 +552,7 @@ class ToolTurn:
         del self.messages[-len(placeholders):]
         return placeholders if can_report else None
 
-    def _execute_tool_calls(self, step, message):
+    def execute_tool_calls(self, step, message):
         if self.offered is None:
             return self._stop_tools('step_limit', LIMIT_MESSAGE)
         if not valid_call_ids(message.tool_calls):
@@ -535,7 +569,7 @@ class ToolTurn:
                         and first.args.get('action') in ('select', 'reset'))
         next_offered = self._next_step_tools(step)
         try:
-            if not text_only and not route_change:
+            if not self.turn.dream and not text_only and not route_change:
                 self._reserve_next_step(next_offered)
         except BudgetExceeded as exc:
             if self.turn.autonomy:
@@ -561,7 +595,7 @@ class ToolTurn:
                                          for slot in placeholders[idx:])
                     self._take_steer(steered)
                     return True
-            if self._stopped_by_user():
+            if self._stopped_by_user() or self._yielded('Stopped before dispatching the next tool.'):
                 return False
             blocked = budget_refusal or (overflow if attempt.offered_name != 'bubble_up' else None)
             if self.turn.autonomy and not blocked:

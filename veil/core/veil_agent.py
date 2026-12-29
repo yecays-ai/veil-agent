@@ -136,7 +136,7 @@ class Chat:
         if store is not None and self.budget is not None:
             from veil.brain.cognitive_consolidation import CognitiveConsolidator
             self.consolidation = CognitiveConsolidator(
-                cfg, store, self.budget, self.model, memory=self.memory, profile=self.profile)
+                cfg, store, self.budget, self.model, memory=self.memory, profile=self.profile, chat=self)
 
     def start_memory_background_tasks(self):
         for task in (self.experience, self.consolidation):

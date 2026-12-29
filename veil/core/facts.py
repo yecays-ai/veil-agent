@@ -396,6 +396,24 @@ def activity_view(row):
     return row
 
 
+def visible_activity(row):
+    audit = row.get('output_audit') or {}
+    return not (row.get('deleted') or row.get('withdrawn') or row.get('retracted')
+                or isinstance(audit, dict) and (audit.get('clean') is False or audit.get('issues')))
+
+
+def activity_evidence(row):
+    """The same full, deliverable facts for consolidation and an explicit lookup."""
+    started = row['started_at'].strip()
+    tools = [{'tool': recorded_tool_name(t), 'path': str(recorded_target(t, t.get('path')) or ''),
+              'state': '成功', **autonomy_tool_refs(t)} for t in row.get('tools') or []
+             if isinstance(t, dict) and t.get('tool') and t.get('state') == '成功']
+    return dict(id='autonomy:' + started, started_at=started, result=str(row.get('result') or '').strip(),
+                decision=activity_note(row), focus=str(row.get('current_focus') or '').strip(),
+                next_step=str(row.get('next_step') or '').strip(), ok_tools=tools,
+                lab_files_changed=list(row.get('lab_files_changed') or []))
+
+
 def _activity_summary(row):
     required = ('started_at', 'decision', 'reason', 'tools', 'lab_files_changed',
                 'result', 'result_reason', 'current_focus', 'next_step')
@@ -461,8 +479,13 @@ def daily_activity_stats(rows, day=None):
             'least': entry(min(ranked, key=lambda item: (item[1], item[0])) if ranked else None)}
 
 
-def activity_history(store, cfg, count=3):
-    rows = store.read(f'{cfg.id}/autonomy.jsonl')
+def activity_history(store, cfg, count=3, query=''):
+    rows = [r for r in store.read_incremental(f'{cfg.id}/autonomy.jsonl') if r.get('started_at') and visible_activity(r)]
+    if query:
+        term = query.removeprefix('autonomy:').casefold()
+        rows = [r for r in rows if term in r['started_at'].casefold() or term in activity_note(r).casefold()]
+        return json.dumps([activity_evidence(r) for r in activity_deliveries(store, cfg, reversed(rows[-count:]))],
+                          ensure_ascii=False)
     if not rows:
         return 'No autonomous activity is recorded yet.'
     lines = []

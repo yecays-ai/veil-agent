@@ -10,6 +10,7 @@ class TurnState:
     """Per-turn temporary state and delivery outcome; created fresh on every send()."""
     request_id: str = ''
     autonomy: bool = False
+    dream: bool = False
     force_reply: bool = False
     reply_later_batch: str | None = None
     regeneration_parent_message_id: str | None = None

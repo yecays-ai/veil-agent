@@ -34,7 +34,7 @@ def _p(typ, *, description=None, **kw):
     return {'type': typ, **({'description': description} if description else {}), **kw}
 
 
-_COUNT = {'count': _p('integer')}
+_COUNT = {'count': _p('integer'), 'query': _p('string', description='Filter activity by date, ID or note text.')}
 CAPABILITY_HISTORY = _fn('patch_notes', description='Look up the dated record of when your abilities were added or changed. Read-only; it grants nothing.')
 AUTONOMY_HISTORY = _fn('my_log', description='Activity or today’s tool counts.',
     props={'view': _p('string', enum=['recent', 'today_stats']), **_COUNT})
@@ -288,6 +288,11 @@ def _available_schemas(chat, configurable):
 def tool_schemas(chat, inventory=False, full=False):
     configurable = inventory or full
     schemas = _available_schemas(chat, configurable)
+    if chat.turn.dream:
+        # No live conversation to deliver to. Only the verified Dream commit can edit cognition.
+        excluded = {'bubble_up', 'stay_silent', 'reply_later', 'unsend', 'card_action', 'nudge', 'decorate_chat',
+                    'ambush_screen', 'swap_brain', 'hold', 'trace_mem', 'jot_about_lan', 'ongoing'}
+        schemas = [s for s in schemas if s['function']['name'] not in excluded]
     if chat.tool_groups and not configurable:
         from veil.tools.tool_groups import expand_schema, grouped_schemas
         groups, directories = grouped_schemas(schemas, chat.tool_groups, chat.mcp_services, autonomy=chat.turn.autonomy)
@@ -434,6 +439,8 @@ def _refresh_request_capabilities(chat, messages, schemas, *, include_names=True
 
 
 def _tool_step_limits(chat, autonomy):
+    if chat.turn.dream:
+        return float('inf'), float('inf')
     steps = (chat.cfg.tools or {}).get('max_steps', 1)
     if (owner := getattr(chat, 'activity_settings', None) or getattr(chat.budget, 'activity_settings', None)) is None:
         owner = ActivityState(chat.store.root / chat.cfg.id / 'resident-state.json')

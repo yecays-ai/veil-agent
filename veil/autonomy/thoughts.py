@@ -9,8 +9,6 @@ from veil.core.agent_types import UserError
 from veil.paths import atomic_write_bytes
 
 MAX_TEXT_CHARACTERS = 160
-MAX_ACTIVE = 40
-MAX_CLOSED = 30
 KEEP_AFTER_TOUCHES = 3
 PASSING_FADES_AFTER = timedelta(days=3)
 CLOSED_FORGOTTEN_AFTER = timedelta(days=30)
@@ -20,8 +18,8 @@ STATES = ('passing', 'kept', 'done', 'dropped')
 
 THOUGHT_TOOL = {'type': 'function', 'function': {
     'name': 'thought',
-    'description': (
-        'Create an independent idea or wish with text (keep=true for lasting ones). List, revisit or revise with touch, keep, finish or drop by ID.'),
+    'description': ('Create an idea with text (keep=true to retain). List, touch to revisit or edit, '
+                    'keep, finish or drop by ID.'),
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['create', 'touch', 'keep', 'done', 'drop', 'list']},
         'text': {'type': 'string', 'description': f'One line, at most {MAX_TEXT_CHARACTERS} characters.'},
@@ -72,29 +70,11 @@ class ThoughtIndex:
         data = (json.dumps({'thoughts': thoughts}, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
         atomic_write_bytes(self.path, data, mode=None, sync_parent=False)
 
-    def _settle(self, thoughts, stamp, sources=None):
-        """Passing thoughts left alone fade; old closed ones are forgotten. Ombre is untouched."""
-        kept = []
-        for item in thoughts:
-            age = stamp - _parse(item['last_touched'])
-            if item['state'] == 'passing' and age > PASSING_FADES_AFTER:
-                continue
-            if item['state'] in ('done', 'dropped') and age > CLOSED_FORGOTTEN_AFTER:
-                continue
-            kept.append(item)
-        active = [item for item in kept if item['state'] in ('passing', 'kept') and self._visible(item, sources)]
-        while len(active) > MAX_ACTIVE:
-            weakest = min((item for item in active if item['state'] == 'passing'),
-                          key=lambda item: (item['touches'], item['last_touched']), default=None)
-            if weakest is None:
-                break
-            active.remove(weakest)
-            kept.remove(weakest)
-        closed = sorted((item for item in kept if item['state'] in ('done', 'dropped')),
-                        key=lambda item: item['last_touched'])
-        for item in closed[:max(len(closed) - MAX_CLOSED, 0)]:
-            kept.remove(item)
-        return kept
+    def _settle(self, stamp):
+        # Retained ideas never compete for slots with older or withdrawn ones.
+        ages = {'passing': PASSING_FADES_AFTER, 'done': CLOSED_FORGOTTEN_AFTER, 'dropped': CLOSED_FORGOTTEN_AFTER}
+        return [item for item in self._read() if item['state'] == 'kept'
+                or stamp - _parse(item['last_touched']) <= ages[item['state']]]
 
     @staticmethod
     def _visible(item, sources):
@@ -108,7 +88,7 @@ class ThoughtIndex:
         action = args.get('action')
         with self.lock:
             stamp = self.clock()
-            thoughts = self._settle(self._read(), stamp, sources)
+            thoughts = self._settle(stamp)
             active = [item for item in thoughts if self._visible(item, sources)]
             if action == 'list':
                 self._save(thoughts)
@@ -130,8 +110,6 @@ class ThoughtIndex:
                     return 'Create needs text and optionally keep=true.', '被拒绝', 'thought'
                 item = next((t for t in active if t['state'] in ('passing', 'kept') and t['text'] == text), None)
                 if item is None:
-                    if sum(t['state'] == 'kept' for t in active) >= MAX_ACTIVE:
-                        return 'No space; finish or drop an older idea first.', '被拒绝', 'thought'
                     item = dict(id=uuid.uuid4().hex[:8], text=text, state='passing', touches=1,
                                 created_at=stamp.isoformat(), last_touched=stamp.isoformat(), memory_ids=[])
                     if source:
@@ -167,10 +145,7 @@ class ThoughtIndex:
                 item['state'] = 'kept'
             elif action in ('done', 'drop'):
                 item['state'] = 'done' if action == 'done' else 'dropped'
-            retained = self._settle(thoughts, stamp, sources)
-            if item not in retained:
-                return 'No space; finish or drop an older idea first.', '被拒绝', 'thought'
-            self._save(retained)
+            self._save(thoughts)
             return f'Thought {item["id"]} is now {item["state"]}: {item["text"]}', '成功', f'thought {item["id"]}'
 
     @staticmethod
@@ -192,7 +167,7 @@ class ThoughtIndex:
         with self.lock:
             stamp = self.clock()
             try:
-                thoughts = self._settle(self._read(), stamp, sources)
+                thoughts = self._settle(stamp)
             except (UserError, OSError):
                 return {}
             thoughts = [item for item in thoughts if self._visible(item, sources)]

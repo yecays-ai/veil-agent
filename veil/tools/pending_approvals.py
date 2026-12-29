@@ -474,7 +474,10 @@ def read_activity(chat, args):
     count = args.get('count', 3)
     if type(count) is not int or not 1 <= count <= AUTONOMY_HISTORY_LIMIT:
         return f'count must be an integer from 1 to {AUTONOMY_HISTORY_LIMIT}.', '被拒绝', name
-    return activity_history(chat.store, chat.cfg, count), '成功', name
+    query = args.get('query', '')
+    if not isinstance(query, str):
+        return 'Use a date, activity ID or text.', '被拒绝', name
+    return activity_history(chat.store, chat.cfg, count, query.strip()), '成功', name
 
 
 def request_screen_share(chat, args):

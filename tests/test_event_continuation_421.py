@@ -1359,7 +1359,7 @@ class BackgroundFlowTests(Fixture):
         chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
         dream = CognitiveConsolidator(self.cfg, self.store, feature.budget, Mock(),
                                      memory=self.memory, profile=chat.profile, now_fn=feature.budget.clock)
-        payload = build_payload(dream.select_batch(dream._load_state(), dream.settings()), as_of=feature.budget.clock())
+        payload = build_payload(dream.select_batch(dream._load_state()), as_of=feature.budget.clock())
         item = next(m for m in payload['new_experiences'] if m['ref'] == 'memory:' + mid)
         self.assertIn('chat:first', item['user_chat_refs'])
         self.assertNotIn('chat:later', item['user_chat_refs'])
