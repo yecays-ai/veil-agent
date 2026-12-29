@@ -54,7 +54,7 @@ const CHAT_GET = new Map([
     (p, keys) => onlyKeys('q', 'id', 'offset', 'day', 'favorites', 'favorite_owner', 'kind', 'sender')(p, keys)
       && optional(p, 'kind', /^(all|media|files|links|keepsakes)$/)
       && optional(p, 'sender', /^(user|assistant)$/),
-    MAIN_ONLY,
+    p => p.get('id') && [...p.keys()].every(k => k === 'id' || k === 'offset') ? ['memory'] : MAIN_ONLY,
   ]],
   ['/api/memory/events', [noQuery, MEMORY_VIEWS]],
   ['/api/memory/event', [

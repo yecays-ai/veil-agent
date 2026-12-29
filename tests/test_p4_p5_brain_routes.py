@@ -381,12 +381,21 @@ class P4P5BrainRoutesTest(TestCase):
             rebuilt = write('create', report=original)
             current = rebuilt['archive_id']
             self.assertNotEqual(current, old)
-            for action in ('notes', 'delete'):
+            for action in ('notes', 'delete', 'artwork', 'resolve', 'append'):
                 write(action, 409, archive_id=old, revision=1, text='旧页面')
                 write(action, 409, revision=1, text='无编号页面')
                 self.assertEqual(write('read'), rebuilt)
             write('notes', archive_id=current, revision=1, text='新批注')
-            write('delete', archive_id=current, revision=2)
+            self.assertTrue(client.get(url).json()['covers'][key]['annotated'])
+            image = 'data:image/svg+xml;base64,PHN2Zy8+'
+            write('artwork', 400, archive_id=current, revision=2, artwork=['https://example.invalid/x'])
+            write('artwork', archive_id=current, revision=2, artwork=[image])
+            write('resolve', 409, archive_id=current, revision=2, index=0)
+            write('resolve', archive_id=current, revision=3, index=0)
+            self.assertEqual(write('read')['resolved'], [0])
+            self.assertEqual(write('read')['artwork'], [image])
+            self.assertEqual(write('resolve', archive_id=current, revision=4, index=0)['resolved'], [])
+            write('delete', archive_id=current, revision=5)
             self.assertEqual(client.get(url).json()['issues'], [])
             key = '../other'
             write('create', 400, report='test')

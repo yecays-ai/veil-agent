@@ -69,7 +69,7 @@ BODY_LIMITS = dict.fromkeys(PAGE_WRITES, 256 * 1024) | {'/api/peter-page': PETER
                '/api/life': 20_000, '/api/wallet': 20_000, '/api/bookkeeping': PETER_PAGE_BODY_LIMIT, '/api/request-reply': 32,
                '/api/chat/translate': 40 * 1024, '/api/message/action': 128 * 1024,
                '/api/models/use': 2048, '/api/chat/together': 1024,
-               '/api/memory/edit': MEMORY_EDIT_BODY_LIMIT}
+               '/api/brain/health/archive': PETER_PAGE_BODY_LIMIT, '/api/memory/edit': MEMORY_EDIT_BODY_LIMIT}
 UPSTREAM_TIMEOUT = dict.fromkeys(PAGE_WRITES, 27) | {'/api/send': 27, '/api/request-reply': 27, '/api/life': 27,
                     '/api/brain/health/scan': 115,
                     '/api/media': 27, '/api/voice': 13, '/api/voice/retry': 55,

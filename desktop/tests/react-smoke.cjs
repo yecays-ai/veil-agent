@@ -65,7 +65,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
       let raw='';for await(const chunk of req)raw+=chunk;
       const body=JSON.parse(raw); assert.equal(req.headers.origin,'http://127.0.0.1:'+server.address().port);
       events.push({id:events.length+1,kind:'user',text:body.text,message_id:body.request_id,request_id:body.request_id,time:new Date().toISOString()});
-    } else if(u.pathname==='/api/chat/search') data={items:[],more:false};
+    } else if(u.pathname==='/api/chat/search') data={items:u.searchParams.get('id')==='sample'?[{id:'sample',sender:'user',text:'Archive context',time:'2026-12-30T00:00:00Z'}]:[],more:false};
     else if(u.pathname==='/api/windows-apps') {
       const app={app_id:'fixture-app',label:'Fixture application'};
       if(req.method==='POST'){
@@ -121,6 +121,16 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     else if(u.pathname==='/api/diagnostics/issues') {const h=u.searchParams.get('hours')||'72';data={items:[{id:'iss-'+h,title:'异常-'+h+'h',module_label:'chat',request_id:'tr-'+h}]};}
     else if(u.pathname==='/api/diagnostics/trace') data={chain:{request_id:u.searchParams.get('request_id'),note:'trace-'+u.searchParams.get('request_id')}};
     else if(u.pathname==='/api/diagnostics/memory-review') data={items:[{ref:'r1',source_key:'k1',title:'核查草稿1',draft:'草稿正文',status:'pending',reason:'测试',message_count:2,time:'2026-12-26T10:00:00Z'}]};
+    else if(u.pathname==='/api/brain/health/archive'){
+      const issues=['2027-01-08-002','2027-01-01-001'];
+      if(req.method==='GET') data={issues,covers:Object.fromEntries(issues.map(key=>[key,{title:key,summary:'Cover preview'}]))};
+      else {
+        let raw=''; for await(const chunk of req) raw+=chunk;
+        const {key,action,index}=JSON.parse(raw);
+        data={archive_id:key,revision:1,report:'# Checkup '+key+'\n## Recall\n[chat:sample]',notes:'## Recall\nMargin note',
+          artwork:['data:image/svg+xml;base64,PHN2Zy8+'],resolved:action==='resolve'?[index]:[]};
+      }
+    }
     else if(u.pathname==='/api/memory/library') data={items:[{memory_id:'mem_fixture',title:'Fictional memory title',body:'Fictional memory detail'}],filtered:1};
     else if(u.pathname==='/api/memory/events') data={items:[{event_id:'evt_fixture',title:'Fictional event'}],count:1};
     else if(u.pathname==='/api/brain/overview') data={counts:{active:1,archived:0},layers:[]};
@@ -450,7 +460,19 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   await itemButton('Fictional completed item','编辑');await cog.call(`(()=>{const e=document.querySelector('[aria-label="进行中正文"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(e,"Fictional edited ongoing");e.dispatchEvent(new Event("input",{bubbles:true}));})()`);await cog.call('[...document.querySelectorAll("button")].find(b=>b.textContent==="保存").click()');await wait(()=>cog.call('document.body.textContent.includes("Fictional edited ongoing")'),'ongoing edit not rendered');
   await closeView('brain-cognition',cog);
   const mem=await openView('memory','/api/memory/library','Fictional memory title');
-  await mem.call('[...document.querySelectorAll("button")].find(b=>b.textContent.includes("Fictional memory title")).click()');await wait(()=>viewCalls('memory').some(c=>c.path==='/api/memory/library?id=mem_fixture'&&c.status===200),'memory detail not loaded');await wait(()=>mem.call('document.body.textContent.includes("Fictional memory detail")'),'memory detail not visible');assert.deepEqual(viewCalls('memory').filter(c=>c.status!==200),[]);await closeView('memory',mem);
+  await mem.call('[...document.querySelectorAll("button")].find(b=>b.textContent.includes("Fictional memory title")).click()');await wait(()=>viewCalls('memory').some(c=>c.path==='/api/memory/library?id=mem_fixture'&&c.status===200),'memory detail not loaded');await wait(()=>mem.call('document.body.textContent.includes("Fictional memory detail")'),'memory detail not visible');assert.deepEqual(viewCalls('memory').filter(c=>c.status!==200),[]);await mem.call(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='体检').click()`);
+  const visibleInMemory = text => wait(()=>mem.call('document.body.textContent.includes('+JSON.stringify(text)+')'),text);
+  await visibleInMemory('Cover preview');
+  await mem.call('document.querySelector(".exam-folder").click()');
+  await visibleInMemory('Margin note');
+  await mem.call('document.querySelector(".exam-resolve").click()');
+  await visibleInMemory('✓ 已处理');
+  await mem.call('document.querySelector(".exam-chat summary").click()');
+  await visibleInMemory('Archive context');
+  await mem.call(`(()=>{const s=document.querySelector('select[aria-label="对照期号"]');s.selectedIndex=1;s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await visibleInMemory('Checkup 2027-01-01-001');
+  assert.equal(await mem.call('document.querySelectorAll(".exam-compare .exam-art img").length'),2);
+  await closeView('memory',mem);
   for(const [view,route,text] of [
     ['workspace-events','/api/memory/events','Fictional event'],['brain-health','/api/brain/health','Fictional health status'],['brain-recall','/api/brain/recall-turns','fictional-recall-model'],['brain-cognition','/api/peter-page','Fictional retained fact'],['life','/api/life',null],['chat','/api/events','Fictional saved history']
    ]){const current=await openView(view,route,text);

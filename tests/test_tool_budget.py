@@ -125,6 +125,33 @@ tool_groups = [{groups}]
             schema('mcp__nowhere__walk'), schema('mcp__weather__today')]
         self.chat.mcp_services.has_stateful_services.return_value = False
 
+    def test_checkup_tool_reads_and_appends_to_local_issue(self):
+        from veil.brain.checkups import archive
+        from veil.chat.tool_dispatch import _execute_tool_call
+        key = '2027-01-01-000'
+        root, role = self.chat.store.root, self.chat.cfg.id
+        status, _ = archive(root, role, dict(action='create', key=key, report='# Test\n## Recall\nHello',
+                                             artwork=['data:image/svg+xml;base64,PHN2Zy8+']))
+        self.assertEqual(status, 200)
+        chat_tools.expand_capability(self.chat, {'groups': ['memory_admin']})
+        name = 'memory_checkup'
+        self.assertIn(name, self.names())
+
+        def call(action, **args):
+            request = SimpleNamespace(id=name, function=SimpleNamespace(name=name, arguments=json.dumps(dict(action=action, **args))))
+            return _execute_tool_call(self.chat, request, 'probe', name, False, offered=chat_tools.tool_schemas(self.chat))
+
+        self.assertEqual(json.loads(call('list').result)[0]['title'], 'Test')
+        item = json.loads(call('read', key=key).result)
+        self.assertNotIn('artwork', item)
+        fields = dict(key=key, revision=item['revision'], archive_id=item['archive_id'])
+        self.assertEqual(call('append', text='## Recall\nMy note', **fields).state, '成功')
+        self.assertEqual(call('append', text='stale', **fields).state, '被拒绝')
+        self.assertNotEqual(call('delete', **dict(fields, revision=2)).state, '成功')
+        saved = archive(root, role, dict(action='read', key=key))[1]
+        self.assertEqual(saved['notes'], '## Recall\nMy note')
+        self.assertEqual(saved['report'], item['report'])
+
     def test_phone_tools_are_available_only_when_paired_without_expansion(self):
         from veil.chat.tool_dispatch import _execute_tool_call
         from veil.phone_activity import activity
