@@ -2,8 +2,10 @@
 
 import json
 import logging
+import re
 import sqlite3
 import threading
+from datetime import date
 
 from veil.brain import brain_health
 from veil.brain import brain_p4_api as brain
@@ -21,6 +23,7 @@ from veil.tools.tool_facts import (
 )
 
 logger = logging.getLogger(__name__)
+_archive_lock = threading.Lock()
 profile_page_write_lock = threading.Lock()
 
 MEMORY_FLAGS = {
@@ -182,6 +185,8 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
     def _get_brain(self, query):
         url = self.request.url
         path = url.path
+        if path == '/api/brain/health/archive':
+            return self._health_archive()
         if path in ('/api/brain/health', '/api/brain/health/export'):
             return self._get_brain_health(query, export=path.endswith('/export'))
         params = {key: values[0] for key, values in query.items()}
@@ -249,6 +254,53 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
 
     def _health_context(self):
         return brain_health.health_target(self.hub) or (None, None, None, None)
+
+    def _health_archive(self, body=None):
+        chat, root, role, _ = self._health_context()
+        if chat is None:
+            return http_response(503, {'error': '服务尚未就绪。'})
+        folder = brain_health.health_reports_dir(root, role) / 'archive'
+        try:
+            with _archive_lock:
+                if body is None:
+                    issues = sorted((p.stem for p in folder.glob('*.json')
+                                     if re.fullmatch(r'\d{4}-\d{2}-\d{2}-\d{3,6}', p.stem)), reverse=True)
+                    return http_response(200, {'issues': issues})
+                key = body.get('key')
+                if not isinstance(key, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}-\d{3,6}', key):
+                    raise ValueError
+                date.fromisoformat(key[:10])
+                path = folder / (key + '.json')
+                action = body.get('action')
+                if action == 'create':
+                    if path.exists():
+                        return http_response(409, {'error': '该期已有报告，请打开原档案。'})
+                    report = body.get('report')
+                    if not isinstance(report, str) or not report.strip():
+                        raise ValueError
+                    folder.mkdir(parents=True, exist_ok=True)
+                    item = {'report': report, 'notes': '', 'draft': '', 'revision': 1}
+                else:
+                    if not path.exists():
+                        return http_response(404, {'error': '档案不存在，请刷新。'})
+                    item = json.loads(path.read_text(encoding='utf-8'))
+                    if action == 'read':
+                        return http_response(200, item)
+                    if body.get('revision') != item['revision']:
+                        return http_response(409, {'error': '另一端已更新，请复制未保存的文字后重新打开。'})
+                    if action == 'delete':
+                        path.unlink()
+                        return http_response(200, {'deleted': True})
+                    if action not in ('notes', 'draft') or not isinstance(body.get('text'), str):
+                        raise ValueError
+                    item[action] = body['text']
+                    item['revision'] += 1
+                brain_health._write_json(path, item)
+                return http_response(200, item)
+        except ValueError:
+            return http_response(400, {'error': '请检查日期、期号和报告内容。'})
+        except OSError:
+            return http_response(500, {'error': '体检档案读写失败，请检查磁盘权限。'})
 
     def _get_brain_health(self, query, *, export=False):
         chat, root, role, _db = self._health_context()

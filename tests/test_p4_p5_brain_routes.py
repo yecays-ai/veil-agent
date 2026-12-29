@@ -350,6 +350,37 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertEqual([1, 1, 1], [growth['summary']['actual_' + key]
                                      for key in ('archived', 'restored', 'deleted')])
 
+    def test_health_archive_shared_history(self):
+        from starlette.applications import Starlette
+        from starlette.testclient import TestClient
+        app = Starlette(routes=type(self.req).routes(self.req.server))
+        url = '/api/brain/health/archive'
+        key = '2027-01-01-000'
+        with TestClient(app, base_url='http://127.0.0.1:65100', headers=self.req.headers) as client:
+            def write(action, status=200, **fields):
+                response = client.post(url, json=dict(action=action, key=key, **fields))
+                self.assertEqual(response.status_code, status, response.text)
+                return response.json()
+
+            self.assertEqual(client.get(url).json()['issues'], [])
+            original = '## 检查\n[[m1]] 私人内容'
+            write('create', report=original)
+            write('create', 409, report='覆盖')
+            self.assertEqual(client.get(url).json()['issues'], [key])
+            self.hub.chat.cfg.id = 'other'
+            self.assertEqual(client.get(url).json()['issues'], [])
+            write('read', 404)
+            self.hub.chat.cfg.id = 'peter'
+            write('notes', revision=1, text='批注')
+            write('draft', 409, revision=1, text='旧稿')
+            write('draft', revision=2, text='可公开')
+            self.assertEqual(write('read'), dict(report=original, notes='批注', draft='可公开', revision=3))
+            write('delete', revision=3)
+            self.assertEqual(client.get(url).json()['issues'], [])
+            key = '../other'
+            write('create', 400, report='test')
+        self.assertEqual(self.before_db_bytes, self.db_path.read_bytes())
+
     def test_health_scan_is_strictly_read_only_and_exports_sanitized_report(self):
         response = self.req._post_brain_health_scan({})
         status, payload = response.status_code, json.loads(response.body)

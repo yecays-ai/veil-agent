@@ -40,7 +40,7 @@ const detached = Boolean(detachedView);
 const chatScope = !detached || detachedView === "chat";
 const profileScope = chatScope || detachedView === "peter" || detachedView === "my-profile";
 
-const MEMORY_VIEWS = { memories: "memory", cognition: "brain-cognition", events: "workspace-events" } as const;
+const MEMORY_VIEWS = { archive: "memory", memories: "memory", cognition: "brain-cognition", events: "workspace-events" } as const;
 const ENGINE_VIEWS = { overview: "brain-home", recall: "brain-recall", health: "brain-health" } as const;
 type MemoryTab = keyof typeof MEMORY_VIEWS;
 type EngineTab = keyof typeof ENGINE_VIEWS;

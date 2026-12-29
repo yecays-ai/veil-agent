@@ -1,6 +1,7 @@
 'use strict';
 
 const MEMORY_POSTS = [
+  '/api/brain/health/archive',
   '/api/memory/edit', '/api/memory/delete', '/api/memory/versions', '/api/memory/restore-version',
   '/api/memory/archive', '/api/memory/unarchive', '/api/memory/lock', '/api/memory/seen',
   '/api/memory/event/split', '/api/memory/event/move', '/api/work-checkpoint',
@@ -62,6 +63,7 @@ const CHAT_GET = new Map([
   ]],
   ['/api/config/overview', [noQuery, SETTINGS_VIEWS]],
   ['/api/budget/summary', [noQuery, BUDGET_VIEWS]],
+  ['/api/brain/health/archive', [noQuery, MEMORY_VIEWS]],
   ['/api/brain/overview', [noQuery, MEMORY_VIEWS]],
   ['/api/brain/consolidation', [
     (p, keys) => onlyKeys('limit', 'experience_page', 'experience_limit')(p, keys)

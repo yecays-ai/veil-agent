@@ -116,6 +116,7 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
         '/api/windows-apps': (ApiRoutes._post_windows_apps, JSON_BODY),
         '/api/peter-page': (ApiRoutes._post_peter_page, LARGE_JSON_BODY),
         '/api/exit': (ApiRoutes._post_exit, JSON_BODY),
+        '/api/brain/health/archive': (ApiRoutes._health_archive, JSON_BODY),
         '/api/brain/health/scan': (ApiRoutes._post_brain_health_scan, JSON_BODY),
         '/api/brain/health/settings': (ApiRoutes._post_brain_health_settings, JSON_BODY),
         '/api/brain/layer-toggle': (ApiRoutes._post_layer_toggle, JSON_BODY),
