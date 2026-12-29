@@ -170,14 +170,17 @@ def requires_replay_guard(name, arguments, side_effect):
     return replay_has_side_effect(name, side_effect)
 
 
+FILE_OVERWRITES = ('write', 'restore')
+
+
 def is_file_overwrite(name, args):
-    return name == 'scribble' and isinstance(args, dict) and args.get('operation', 'write') in ('write', 'restore')
+    return name == 'scribble' and isinstance(args, dict) and args.get('operation', 'write') in FILE_OVERWRITES
 
 
 def _overwrite_superseded(target_hash, hashes, prior, current):
     # A later replacement supersedes an old version. Appends must survive a retry.
     for row, _ in reversed([*prior, *current]):
-        if row.get('file_operation') != 'write' or row.get('state') != '成功':
+        if row.get('file_operation') not in FILE_OVERWRITES or row.get('state') != '成功':
             continue
         if (row.get('target_hash') or _target_hash(row.get('path'))) == target_hash:
             return not _same_action(row, **hashes)

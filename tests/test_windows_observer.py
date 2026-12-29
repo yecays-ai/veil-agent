@@ -242,6 +242,9 @@ class WindowsObserverTests(unittest.TestCase):
                 self.assertEqual(state, '成功')
                 self.assertLessEqual(len(result.encode()), 8192)
                 page = payload(result)
+                self.assertEqual(page['offset'], len(seen))
+                if key == 'windows':
+                    self.assertEqual((page['count'], page['total']), (len(page[key]), len(expected)))
                 seen.extend(r[field] for r in page[key])
                 if page.get('next_offset') is None:
                     break

@@ -544,7 +544,9 @@ class WindowsInteractionTools:
             matches = [{'app_id': i['app_id'], 'name': i['label'], 'can_launch': i['can_launch'],
                         'can_observe': i['can_observe'], 'can_interact': i['can_interact']}
                        for i in items if not query or query in i['app_id'].lower() or query in i['label'].lower()]
-            return self._success({'count': len(matches), 'applications': matches[offset:], 'offset': offset, 'query': query or None},
+            page = matches[offset:]
+            return self._success({'applications': page, 'offset': offset, 'count': len(page),
+                                  'total': len(matches), 'query': query or None},
                                  f'发现 Windows 软件 {len(matches)} 款（可启动 {sum(m["can_launch"] for m in matches)} 款）。',
                                  f'已发现 {len(matches)} 款可用应用。')
 

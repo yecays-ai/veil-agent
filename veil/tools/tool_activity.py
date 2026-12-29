@@ -10,7 +10,7 @@ from veil.integrations.mcp_local import CHROME_BRIDGE_SERVICE
 from veil.life.life_state import local_time_label
 from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 from veil.tools.tool_facts import (
-    RESULT_VISIBILITY, classify_tool_fact_row, strip_link_credentials, tool_display_state,
+    FILE_OVERWRITES, RESULT_VISIBILITY, classify_tool_fact_row, strip_link_credentials, tool_display_state,
     tool_fact_rows, unresolved_autonomous_actions,
 )
 
@@ -122,7 +122,7 @@ def tool_activity_facts(canonical_name, args, result, state, *, private=False):
                 metadata.update(lab_outputs=[args['destination']], lab_removed=args['path'])
             elif op == 'delete':
                 metadata['lab_removed'] = args['path']
-            elif op in ('write', 'append', 'edit') and not args.get('dryRun'):
+            elif op in (*FILE_OVERWRITES, 'append', 'edit') and not args.get('dryRun'):
                 metadata['lab_outputs'] = [args['path']]
         elif canonical_name == 'test_drive':
             metadata['preview_path'] = args['path']

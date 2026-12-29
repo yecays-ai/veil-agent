@@ -840,6 +840,8 @@ idle_seconds = 3
             result, state, _ = tools.invoke('scout_desktop', args)
             self.assertEqual(state, '成功')
             page = json.loads(result.split('\n', 1)[1])
+            self.assertEqual(page['offset'], len(ids))
+            self.assertEqual((page['count'], page['total']), (len(page['applications']), 100))
             ids.extend(row['app_id'] for row in page['applications'])
             if page.get('next_offset') is None:
                 break

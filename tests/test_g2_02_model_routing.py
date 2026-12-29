@@ -1324,6 +1324,37 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual((rows[2]['fact_status'], rows[2]['result_state']), ('succeeded', '已截断'))
         self._assert_ended_after_restart()
 
+    def test_backup_can_rewrite_after_version_restore(self):
+        import re
+
+        def endpoint(req):
+            step = len(harness.calls)
+            if step == 3:
+                return httpx.Response(503, json={'error': {'message': 'offline'}})
+            if step > 4:
+                return _ok_reply(req, 'Done.')
+            draft = {'path': 'draft.txt'}
+            if step == 1:
+                calls = [_tool_call(letter, 'scribble', dict(draft, content=letter)) for letter in 'AB']
+                calls.append(_tool_call('versions', 'case_the_lab', dict(draft, operation='versions')))
+            elif step == 2:
+                listing = next(m['content'] for m in req['messages'] if m.get('tool_call_id') == 'versions')
+                stamp = re.search(r'\d{8}T\d{12}', listing).group()
+                calls = [_tool_call('restore', 'scribble', dict(draft, operation='restore', version=stamp))]
+            else:
+                calls = [_tool_call('rewrite', 'scribble', dict(draft, content='B'))]
+            return httpx.Response(200, json=_completion_json(req['model'], tool_calls=calls))
+
+        harness = FakeProviderHarness(dict.fromkeys(['fake-primary', 'fake-backup'], endpoint))
+        cfg, store, _, chat, _ = self._make_chat(harness, real_files=True)
+        cfg.autonomy['max_tool_steps'] = 8
+        self._activity_runner(chat).run()
+        self.assertEqual(harness.calls[-1]['model'], 'fake-backup')
+        rows = [r for r in store.read('test/tools.jsonl') if r.get('file_operation')]
+        self.assertEqual([r['file_operation'] for r in rows], ['write', 'write', 'restore', 'write'])
+        self.assertEqual((chat.files.workspace / 'draft.txt').read_text(), 'B')
+        self.assertEqual(rows[2]['lab_outputs'], ['draft.txt'])
+
     def test_missing_file_can_be_created_and_edited_once_across_failover(self):
         def edit(nl):
             return {'operation': 'edit', 'path': 'note.txt',

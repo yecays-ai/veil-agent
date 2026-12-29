@@ -518,7 +518,7 @@ class Subagents(JobRecords):
         with self.lock:
             data = self._record(sub_id)
             same_task = bool(task_id and data and data.get('execution_task_id') == task_id)
-            if not data or not (owner or (same_task and (action == 'status' or task_control))):
+            if not data or not (owner or (same_task and (action in ('status', 'detail') or task_control))):
                 return 'Unknown or unavailable subagent.', '被拒绝', sub_id
             done = self.active[sub_id][1] if sub_id in self.active else None
         if action == 'detail':

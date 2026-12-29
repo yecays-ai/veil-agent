@@ -518,17 +518,36 @@ class ParallelSubagentTests(unittest.TestCase):
                                              wait_seconds=10), owner=True)
         self.assertEqual(state, '成功')
         self.assertIn('read_result', json.loads(result))
-        subs = Subagents(UserNotices(store.root, cfg.id))
-        args = dict(action='detail', job_id=json.loads(raw)['job_id'])
+        from veil.autonomy.long_tasks import LongTaskStore
+        from veil.tools.host_turn import HostTurn, host_work_scope
+
+        notices = UserNotices(store.root, cfg.id)
+        notices.subagents = Subagents(notices)
+        ids = [item['id'] for item in notices.pending()]
+        task = notices.execution_task_for_batch(ids)
+        self.assertEqual(task, 'task-report')
+        turn = HostTurn(cfg.id)
+        chat = SimpleNamespace(cfg=cfg, bg=None, user_notices=notices)
+        tasks = LongTaskStore(store, cfg.id)
+        args = dict(action='detail', job_id=ids[0])
+        with execution_task('another-task'):
+            self.assertEqual(tasks.invoke('quest_check', args, jobs=notices)[1], '被拒绝')
         parts = []
-        while True:
-            raw, state, _ = subs.control(args, owner=True)
+        with notices.host_resume(ids, task) as work, execution_task(task), host_work_scope(work), turn.scope(
+                chat, 'notice', False, dict(system_event=True, persist_user=False)):
+            access = dict(jobs=notices, owner=turn.owner_job_controls(), task_control=turn.host_access())
+            status, state, _ = tasks.invoke('quest_check', dict(args, action='status'), **access)
             self.assertEqual(state, '成功')
-            page = json.loads(raw)
-            parts.append(page['text'])
-            if page['next_offset'] is None:
-                break
-            args['offset'] = page['next_offset']
+            self.assertIn(ids[0], json.loads(status)['read_result'])
+            self.assertEqual(tasks.invoke('quest_check', dict(args, action='stop'), **access)[1], '被拒绝')
+            while True:
+                raw, state, _ = tasks.invoke('quest_check', args, **access)
+                self.assertEqual(state, '成功')
+                page = json.loads(raw)
+                parts.append(page['text'])
+                if page['next_offset'] is None:
+                    break
+                args['offset'] = page['next_offset']
         self.assertEqual(''.join(parts), answer)
 
     def test_subagent_logs_what_fit_in_its_own_tool_reply(self):

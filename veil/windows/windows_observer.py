@@ -95,6 +95,8 @@ def bounded_payload_json(payload, text, max_bytes):
                 if compact:
                     owner[key].append(compact)
             owner['next_offset'] = start + len(owner[key]) if owner[key] and len(owner[key]) < len(rows) else None
+            if key in ('windows', 'applications'):
+                owner['count'] = len(owner[key])
             raw = encode(bounded)
             if len(raw.encode('utf-8')) <= budget:
                 break
@@ -336,8 +338,9 @@ class WindowsObservationTools:
             return after, '成功', 'post-action state'
         if args.get('view') == 'list':
             offset = args.get('offset', 0)
-            return self._success({'windows': [self._window_row(i) for i in safe[offset:]], 'offset': offset,
-                                  'count': len(safe), 'truncated': False},
+            page = [self._window_row(i) for i in safe[offset:]]
+            return self._success({'windows': page, 'offset': offset, 'count': len(page),
+                                  'total': len(safe), 'truncated': False},
                                  '普通应用窗口列表。', '已列出普通应用窗口。'), '成功', 'open application windows'
         if args.get('view') == 'foreground':
             selected = next((i for i in safe if i.get('foreground')), None)
