@@ -171,7 +171,7 @@ def requires_replay_guard(name, arguments, side_effect):
 
 
 def is_file_overwrite(name, args):
-    return name == 'scribble' and isinstance(args, dict) and args.get('operation', 'write') == 'write'
+    return name == 'scribble' and isinstance(args, dict) and args.get('operation', 'write') in ('write', 'restore')
 
 
 def _overwrite_superseded(target_hash, hashes, prior, current):

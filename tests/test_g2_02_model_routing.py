@@ -1739,6 +1739,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertFalse(ordinary.get('autonomy_run_id'))
 
     def test_resumed_autonomy_charges_the_same_wake(self):
+        self._write_character(CHARACTER_TOML + '\n[autonomy]\nmax_tool_steps = 24\n')
         harness = FakeProviderHarness({'fake-primary': lambda _: httpx.Response(
             200, json=_completion_json('fake-primary', 'Finished.'))})
         _, store, budget, chat, _ = self._make_chat(harness)
@@ -1752,21 +1753,29 @@ class G202ModelRoutingTests(unittest.TestCase):
         with chat.background_turn(wake_id, run_budget=Decimal('0.05')):
             reserve = budget.reserve_amount(chat.cfg.id, 'fake-primary', Decimal('0.01'), 'test')
             budget.settle_estimate(reserve, 'test')
+            for index in range(17):
+                store.append('test/tools.jsonl', dict(tool='read_notes' if index < 16 else 'scribble',
+                             path=f'note-{index}', state='成功', result_state='已截断', autonomy_run_id=wake_id))
             with budget.granted(grant):
                 chat.paused_tasks.save_paused_task(
                     chat, role='autonomy', autonomy=True, request_id='original-request',
                     goal='Finish the note', input_text='Finish the note',
-                    completed_results=[dict(tool='read_notes', path='note', state='成功', result_state='已截断')],
                     failure_reason='retry after cooldown',
                 )
         self.assertIsNone(chat.bg)
         task = chat.paused_tasks.paused_task()
-        prior, = json.loads(chat.paused_tasks.resume_context(task))['prior_tools']
+        self.assertNotIn('completed_results', task)
+        context = json.loads(chat.paused_tasks.resume_context(task))
+        prior = context['prior_tools'][-1]
+        self.assertEqual((context['prior_tool_count'], prior['tool']), (17, 'scribble'))
+        page = chat.long_tasks.invoke('quest_check', {'action': 'detail', 'wake': True}, wake_id=wake_id)[0]
+        self.assertEqual(len(json.loads(json.loads(page)['text'])), 17)
         self.assertEqual((prior['state'], prior['result_state']), ('succeeded', '已截断'))
         self.assertEqual(Decimal(task['autonomy_base_budget']), 0)
         self.assertEqual(task['autonomy_run_id'], wake_id)
         resume_claimed(chat, task, lambda *_: None)
         self.assertEqual(len(harness.calls), 1)
+        self.assertIn('note-16', json.dumps(harness.calls[0]))
         self.assertTrue(any(row.get('wake_id') == wake_id for row in store.read('costs.jsonl')))
         self.assertGreater(budget.wake_cost(chat.cfg.id, wake_id), Decimal('0.01'))
         self.assertEqual(budget.current_grant(), 0)
@@ -1802,7 +1811,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         with chat.background_turn('fixture-wake'):
             task = chat.paused_tasks.save_paused_task(
                 chat, role='autonomy', autonomy=True, request_id='original', goal=goal['goal'],
-                task_id=goal['task_id'], input_text=goal['goal'], completed_results=[],
+                task_id=goal['task_id'], input_text=goal['goal'],
                 failure_reason='provider unavailable', failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
         chat.long_tasks.edit_from_desktop(goal['task_id'], {'state': 'paused'})
         self._advance(3600)
@@ -1852,7 +1861,7 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         task = chat.paused_tasks.save_paused_task(
             chat, role='peter', autonomy=False, request_id='original',
-            goal='Please reply', input_text='Please reply', completed_results=[],
+            goal='Please reply', input_text='Please reply',
             failure_reason='provider unavailable',
             failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
         self._advance(3600)

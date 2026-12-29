@@ -228,6 +228,26 @@ class WindowsObserverTests(unittest.TestCase):
         self.assertEqual(backend.read_calls, 1)
         self.assertEqual(backend.capture_calls, 1)
 
+    def test_continue_windows_and_controls_by_visible_offsets(self):
+        windows = [dict(window('a', title='蓝' * 130), id=f'w-{i:024x}') for i in range(45)]
+        controls = [control(f'行{i}') for i in range(190)]
+        tools = self.make_tools(FakeBackend(windows=windows, controls=controls))
+        for args, key, field, expected in [
+            ({'view': 'list'}, 'windows', 'window_id', [w['id'] for w in windows]),
+            ({'window_id': windows[-1]['id']}, 'controls', 'name', [c['name'] for c in controls]),
+        ]:
+            seen = []
+            for _ in range(len(expected)):
+                result, state, _ = tools.invoke('eye_window', args)
+                self.assertEqual(state, '成功')
+                self.assertLessEqual(len(result.encode()), 8192)
+                page = payload(result)
+                seen.extend(r[field] for r in page[key])
+                if page.get('next_offset') is None:
+                    break
+                args['offset'] = page['next_offset']
+            self.assertEqual(seen, expected)
+
     def test_results_stay_bounded_valid_json_and_permissions_are_read_only(self):
         backend = FakeBackend(windows=[
             {'id': 'w-' + f'{index:024x}', 'app': 'Editor', 'process': 'editor.exe',

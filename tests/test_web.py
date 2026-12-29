@@ -2293,7 +2293,7 @@ class WebTests(unittest.TestCase):
             with chat.background_turn(wake):
                 task = chat.paused_tasks.save_paused_task(
                     chat, role='autonomy', autonomy=True, request_id=wake, goal=wake,
-                    input_text=wake, completed_results=[], failure_reason='offline')
+                    input_text=wake, failure_reason='offline')
                 ids.append(task['id'])
         self.assertTrue(self.call('/api/events')[1]['has_paused_tasks'])
         self.assertEqual(self.call('/api/stop', {'scope': 'reply'})[0], 409)

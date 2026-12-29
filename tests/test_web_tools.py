@@ -81,6 +81,20 @@ class WebToolsTests(unittest.TestCase):
         ddgs.text.assert_called_once_with(
             'Shanghai weather', backend='brave', max_results=8)
 
+    def test_search_distinguishes_capacity_from_no_results(self):
+        _, _, tools, _ = self.make_tools(worker=Mock(), max_bytes=512)
+        long = ('长', 'https://example.org/' + 'x' * 600, '摘要')
+        short = ('短', 'https://example.org/short', '摘要')
+        with patch.object(tools, '_find_results', return_value=([long] * 4 + [short], None)):
+            text, state, _ = tools.invoke('rabbit_hole', {'query': 'query'})
+            self.assertIn(short[1], text)
+            self.assertIn('omitted', text)
+            self.assertLessEqual(len(text.encode()), 512)
+        with patch.object(tools, '_find_results', return_value=([long], None)):
+            self.assertIn('none fit', tools.invoke('rabbit_hole', {'query': 'query'})[0])
+        with patch.object(tools, '_find_results', return_value=([], None)):
+            self.assertIn('No usable', tools.invoke('rabbit_hole', {'query': 'query'})[0])
+
     def test_query_validation_and_network_failure_are_bounded(self):
         _, _, tools, _ = self.make_tools(worker=Mock())
         with patch('veil.integrations.web_tools.DDGS') as ddgs:
@@ -230,7 +244,7 @@ class WebToolsTests(unittest.TestCase):
         self.assertEqual(request.full_url, 'https://api.deepseek.com/v1/tools/search')
         self.assertEqual(request.get_header('Authorization'), 'Bearer sk-k')
         sent = json.loads(request.data)
-        self.assertEqual(sent, {'query': '查' * 128, 'count': 8, 'need_content': False})
+        self.assertEqual(sent, {'query': '查' * 300, 'count': 8, 'need_content': False})
         self.assertEqual(opener.open.call_args.kwargs['timeout'], 7)
         response.read.return_value = b'{"error": 1}'
         with patch('veil.integrations.web_tools.urllib.request.build_opener', return_value=opener), \

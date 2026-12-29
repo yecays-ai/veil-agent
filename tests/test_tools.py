@@ -627,6 +627,16 @@ max_result_bytes = 200
         tool_text = [message.get('content') or '' for message in third if message.get('role') == 'tool']
         self.assertFalse(any('Same result as step' in text for text in tool_text))
 
+    def test_verification_after_write_starts_a_fresh_repeat_window(self):
+        reads = [self.message([self.tool_call('read_notes', json.dumps({'path': str(i)}), f'r{i}')])
+                 for i in range(6)]
+        write = self.message([self.tool_call('scribble', '{"path":"draft","content":"new"}', 'save')])
+        chat, tools = self._tool_loop(reads + [write] + reads + [self.message(content='Verified.')],
+                                      ('ok', '成功', 'draft'), tool_names=('read_notes', 'scribble'))
+        self.cfg.tools['max_steps'] = 0
+        self.assertEqual(chat.send('Compare, write, verify.'), 'Verified.')
+        self.assertEqual(tools.invoke.call_count, 13)
+
     def test_repeated_read_preserves_receipts_without_deciding_the_next_action(self):
         call = self.tool_call('read_notes', '{"path":"one.txt"}', 'one')
         responses = [self.message([call]), self.message([call]), self.message([call]),

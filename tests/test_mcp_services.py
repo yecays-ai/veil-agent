@@ -113,7 +113,7 @@ server = Server('paged')
 @server.list_tools()
 async def listing(request: ListToolsRequest):
     page = range(40, 64) if request.params and request.params.cursor == 'page-two' else range(40)
-    return ListToolsResult(tools=[Tool(name=f'item_{i}', description='Fictional inventory entry. ' * 8, inputSchema={'type':'object'}) for i in page],
+    return ListToolsResult(tools=[Tool(name=f'item_{i}', description='Fictional inventory entry. ' * 21 + 'Use the published ID.', inputSchema={'type':'object'}) for i in page],
                            nextCursor=None if page.start else 'page-two')
 @server.call_tool()
 async def call(name, arguments):
@@ -146,6 +146,8 @@ asyncio.run(run())
         selected = ['item_60', 'item_61', 'item_62', 'mcp__echo__item_63']
         self.assertEqual(expand_capability(chat, json.dumps({**group, 'tools': selected}))[1], '成功')
         chosen = plugin_tools()
+        selected_tool = next(s['function'] for s in tool_schemas(chat) if s['function']['name'] == chosen[-1])
+        self.assertTrue(selected_tool['description'].endswith('Use the published ID.'))
         self.assertEqual(set(chosen), {f'mcp__echo__item_{i}' for i in range(60, 64)})
         self.assertEqual(invoke_mcp(chat, 'mcp__echo__item_63', {}, 'fixture-request', 'call-last-item', False)[:2], ('item_63', '成功'))
         self.assertEqual(expand_capability(chat, json.dumps({**group, 'tools': [f'item_{i}' for i in range(64)]}))[1], '被拒绝')

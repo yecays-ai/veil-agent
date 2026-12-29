@@ -829,6 +829,23 @@ idle_seconds = 3
         self.assertIn('app_paint', str(filtered_result))
         self.assertNotIn('app_calc', str(filtered_result))
 
+    def test_app_directory_continues_past_first_page(self):
+        tools, _ = self.make_tools()
+        tools.discovery.discover_applications.return_value = [
+            dict(app_id=f'app_{i}', label=f'Editor {i}', can_launch=True, can_observe=True, can_interact=True)
+            for i in range(100)]
+        ids = []
+        args = {'view': 'apps'}
+        for _ in range(100):
+            result, state, _ = tools.invoke('scout_desktop', args)
+            self.assertEqual(state, '成功')
+            page = json.loads(result.split('\n', 1)[1])
+            ids.extend(row['app_id'] for row in page['applications'])
+            if page.get('next_offset') is None:
+                break
+            args['offset'] = page['next_offset']
+        self.assertCountEqual(ids, [f'app_{i}' for i in range(100)])
+
     def test_windows_launch_discovered_application_and_window_reuse(self):
         backend = FakeInteractionBackend()
         tools = WindowsInteractionTools(True, {}, backend=backend, platform_enabled=True,

@@ -132,8 +132,10 @@ tool_groups = ["web", "github"]
         self.assertEqual(dispatch('expand_capability', {'groups': ['github']}, 2).state, '成功')
         self.assertNotIn('mcp__github__get_me', self.names())
         self.assertEqual(dispatch('expand_capability', {'groups': ['github'], 'tools': ['get_me']}, 3).state, '成功')
-        self.assertNotIn('expand_capability', self.names())
         self.assertIn('mcp__github__get_me', self.names())
+        self.assertIn('github', groups())
+        self.assertEqual(dispatch('expand_capability', {'groups': ['github'], 'tools': []}, 4).state, '成功')
+        self.assertNotIn('mcp__github__get_me', self.names())
         self.assertNotIn('github_read', self.names())
 
     def test_bad_expand_requests_are_rejected(self):

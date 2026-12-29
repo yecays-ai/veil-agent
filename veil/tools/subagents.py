@@ -18,7 +18,7 @@ from veil.tools.tool_facts import (
 )
 from veil.chat.request_context import assistant_tool_turn, first_exchange_end, model_tool_result
 from veil.core.agent_types import RequestNotSent, SubagentResult, TruncatedToolResult, UserError, identity_names, now
-from veil.core.facts import decode_tool_arguments, request_byte_size
+from veil.core.facts import decode_tool_arguments, request_byte_size, text_page
 from veil.core.model_routing import settle_model_call
 from veil.core.model_settings import SettingsError
 from veil.paths import atomic_write_bytes
@@ -29,7 +29,7 @@ from veil.tools.host_turn import (
     current_execution_task, current_host_work, execution_task, host_work_scope,
     subagent_scope,
 )
-from veil.tools.job_control import is_live_job_poll, job_status_tool
+from veil.tools.job_control import HOST_OUTPUT_PAGE_BYTES, is_live_job_poll, job_status_tool
 from veil.tools.tool_access import tools_with, valid_call_ids
 from veil.tools.tool_groups import EXPAND_TOOL_NAME, grouped_schemas, offer_groups, open_groups
 from veil.tools.windows_file_scope import windows_path
@@ -38,7 +38,7 @@ from veil.windows.windows_observer import observation_image_message
 ACTIVE = ('running', 'stopping')
 RESUME_STATES = ('done', 'failed', 'timed_out')
 MAX_TASK_CHARS, MAX_LABEL_CHARS, MAX_CONCURRENT_SUBAGENTS = 4000, 60, 6
-MAX_RESULT_CHARS, MAX_TOOL_RESULT_BYTES, MAX_RECENT_TOOLS, MODEL_REQUEST_TIMEOUT = 16000, 12000, 12, 180
+MAX_TOOL_RESULT_BYTES, MAX_RECENT_TOOLS, MODEL_REQUEST_TIMEOUT = 12000, 12, 180
 LOG = logging.getLogger(__name__)
 
 SUBAGENT_READONLY_NAMES = tools_with('d')
@@ -254,11 +254,6 @@ class Subagents(JobRecords):
         try:
             with execution_task(data['execution_task_id']), host_work_scope(work), subagent_scope(sub_id):
                 status, result_text, error_text = self._run_loop(data, task, deps, stopped)
-            if len(result_text) > MAX_RESULT_CHARS:
-                marker = '\n[truncated]\n'
-                head = (MAX_RESULT_CHARS - len(marker)) // 2
-                result_text = result_text[:head] + marker + result_text[-head:]
-                data['result_state'] = '已截断'
             data.update(status=status, result=result_text,
                         summary=(error_text or result_text or status)[:300], error=error_text)
         except Exception:
@@ -365,8 +360,8 @@ class Subagents(JobRecords):
                 data['tool_calls'] += 1
                 result_text, state, summary, images, waiting = self._invoke_tool(
                     call, allowed_names, deps, host_access, stopped, data, step, index, visibility=(configured, selected))
-                if max_steps == float('inf') and not waiting:
-                    batch.append((call.function.name, call.function.arguments, result_text))
+                if max_steps == float('inf'):
+                    batch.append(None if waiting else (call.function.name, call.function.arguments, result_text))
                 msg = {'role': 'tool', 'tool_call_id': call.id, 'content': result_text}
                 messages.append(msg)
                 item = {'tool': call.function.name, 'target': str(summary)[:120], 'state': state}
@@ -379,7 +374,7 @@ class Subagents(JobRecords):
                 self._save(data)
                 pending_images.extend(images)
             messages.extend(pending_images)
-            repeated = repeated + 1 if batch and batch == previous_batch else 0
+            repeated = repeated + 1 if batch and None not in batch and batch == previous_batch else 0
             if repeated >= 2:
                 return 'failed', '', 'Repeated the same tool results without progress.'
             previous_batch = batch
@@ -517,15 +512,22 @@ class Subagents(JobRecords):
 
     def control(self, args, *, owner, task_control=False, should_stop=None):
         action, task_id, sub_id = args.get('action'), current_execution_task(), args.get('job_id')
-        allowed_keys = {'action', 'job_id'} | ({'wait_seconds'} if action == 'status' else set())
-        if action not in ('status', 'stop') or not isinstance(sub_id, str) or not re.fullmatch(r'sub-[0-9a-f]{16}', sub_id) or set(args) - allowed_keys:
-            return 'Use a valid job_id with status or stop.', '被拒绝', 'quest_check'
+        allowed_keys = {'action', 'job_id'} | ({'wait_seconds'} if action == 'status' else {'offset'} if action == 'detail' else set())
+        if action not in ('status', 'stop', 'detail') or not isinstance(sub_id, str) or not re.fullmatch(r'sub-[0-9a-f]{16}', sub_id) or set(args) - allowed_keys:
+            return 'Use a valid job_id with status, detail or stop.', '被拒绝', 'quest_check'
         with self.lock:
             data = self._record(sub_id)
             same_task = bool(task_id and data and data.get('execution_task_id') == task_id)
             if not data or not (owner or (same_task and (action == 'status' or task_control))):
                 return 'Unknown or unavailable subagent.', '被拒绝', sub_id
             done = self.active[sub_id][1] if sub_id in self.active else None
+        if action == 'detail':
+            raw, offset = data.get('result', ''), args.get('offset', 0)
+            if type(offset) is not int or not 0 <= offset <= len(raw):
+                return 'Invalid result offset.', '被拒绝', sub_id
+            page = text_page(sub_id, raw, offset, data.get('ended_at'), HOST_OUTPUT_PAGE_BYTES,
+                             id_field='job_id', metadata={'status': data['status'], 'result_state': data.get('result_state')})
+            return SubagentResult(page), '成功', sub_id
         if action == 'stop':
             data = self.stop_one(sub_id)
         else:
@@ -538,6 +540,10 @@ class Subagents(JobRecords):
                     done.wait(0.25)
                 with self.lock:
                     data = self._record(sub_id) or data
+        if len(data.get('result', '').encode('utf-8')) > HOST_OUTPUT_PAGE_BYTES:
+            data = dict(data)
+            del data['result']
+            data['read_result'] = 'Use quest_check(action=detail, job_id=' + sub_id + ') for the full result.'
         result = SubagentResult(json.dumps(data, ensure_ascii=False))
         if data.get('result_state'):
             result.result_state = data['result_state']

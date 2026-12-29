@@ -5,7 +5,6 @@ import base64
 from datetime import datetime, timezone
 import fnmatch
 from io import BytesIO
-import json
 import os
 from pathlib import Path
 import re
@@ -22,8 +21,6 @@ from veil.tools.tool_access import local_tool
 from veil.tools.tool_failures import ArgumentError
 
 DEFAULT_MAX_RESULT_BYTES = 8192
-MAX_TREE_ENTRIES = 1000
-MAX_SEARCH_RESULTS = 500
 GIFT_PREFIXES = {'@desktop': 'desktop', '@documents': 'documents', '@pictures': 'pictures'}
 GIFT_SUFFIXES = {'.txt', '.md', '.html', '.htm', '.svg', '.csv', '.json', '.css', '.xml',
                  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.pdf'}
@@ -32,19 +29,21 @@ MAX_DOCUMENT_BYTES = MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_IMAGE_PIXELS = 25_000_000
 _IMAGE_MIMES = {'JPEG': 'image/jpeg', 'PNG': 'image/png', 'WEBP': 'image/webp', 'GIF': 'image/gif'}
 BROWSE_OPERATIONS = {'list': 'case_the_lab', 'sizes': 'list_directory_with_sizes',
-                     'tree': 'directory_tree', 'find': 'search_files', 'info': 'get_file_info', 'hash': 'file_hash'}
+                     'tree': 'directory_tree', 'find': 'search_files', 'info': 'get_file_info', 'hash': 'file_hash', 'versions': 'file_versions'}
 WRITE_OPERATIONS = {'write': 'scribble', 'append': 'append_file', 'edit': 'edit_file',
-                    'delete': 'delete_file', 'mkdir': 'create_directory', 'move': 'shove_it'}
+                    'delete': 'delete_file', 'mkdir': 'create_directory', 'move': 'shove_it', 'restore': 'restore_file'}
 _ALLOWED_FILE_TOOL_KEYS = {
-    'case_the_lab': frozenset({'path'}),
-    'list_directory_with_sizes': frozenset({'path', 'sortBy'}),
-    'directory_tree': frozenset({'path', 'excludePatterns'}),
-    'search_files': frozenset({'path', 'pattern', 'excludePatterns'}),
+    'case_the_lab': frozenset({'offset', 'path'}),
+    'list_directory_with_sizes': frozenset({'offset', 'path', 'sortBy'}),
+    'directory_tree': frozenset({'offset', 'path', 'excludePatterns'}),
+    'search_files': frozenset({'offset', 'path', 'pattern', 'excludePatterns'}),
     'get_file_info': frozenset({'path'}),
     'read_notes': frozenset({'path', 'head', 'tail', 'offset'}),
     'read_multiple_files': frozenset({'paths'}),
     'shove_it': frozenset({'path', 'destination'}),
     'file_hash': frozenset({'path'}),
+    'file_versions': frozenset({'path', 'offset'}),
+    'restore_file': frozenset({'path', 'version'}),
     'look_pic': frozenset({'path'}),
     'create_directory': frozenset({'path'}),
     'scribble': frozenset({'path', 'content'}),
@@ -56,9 +55,10 @@ _ALLOWED_FILE_TOOL_KEYS = {
 
 HOST_FILE_TOOLS = (
     local_tool('case_the_lab',
-          'List reusable paths, inspect or find by glob. hash checks workspace file size and SHA-256.',
+          'List paths, tree paths or glob matches. hash checks workspace SHA-256. versions lists backup IDs for a workspace file.',
           {'operation': {'type': 'string', 'enum': list(BROWSE_OPERATIONS)},
            'path': {'type': 'string', 'description': 'Defaults to workspace except info/hash.'},
+           'offset': {'type': 'integer', 'minimum': 0, 'description': 'Continue a listing at the returned entry offset.'},
            'sortBy': {'type': 'string', 'enum': ['name', 'size']},
            'pattern': {'type': 'string', 'description': 'Glob for find, e.g. **/*.md.'},
            'excludePatterns': {'type': 'array', 'items': {'type': 'string'}}}),
@@ -68,10 +68,10 @@ HOST_FILE_TOOLS = (
            'image': {'type': 'boolean'}, 'head': {'type': 'integer', 'minimum': 1}, 'tail': {'type': 'integer', 'minimum': 1},
            'offset': {'type': 'integer', 'minimum': 0, 'description': 'Character offset in the selected text.'}}),
     local_tool('scribble',
-          'Write (default), append, edit (dryRun previews), delete or mkdir. Move a workspace file to destination without overwrite. Separate calls can share one turn. Journal appends outside owner tasks need approval.',
+          'Write (default), append, edit (dryRun previews), delete or mkdir. Move without overwrite. Restore a workspace file with version from case_the_lab versions. Separate calls can share one turn. Journal appends outside owner tasks need approval.',
           {'operation': {'type': 'string', 'enum': list(WRITE_OPERATIONS)},
            'path': {'type': 'string'},
-           'destination': {'type': 'string'}, 'content': {'type': 'string'},
+           'version': {'type': 'string'}, 'destination': {'type': 'string'}, 'content': {'type': 'string'},
            'edits': {'type': 'array', 'minItems': 1, 'items': {
                'type': 'object', 'required': ['oldText', 'newText'], 'additionalProperties': False,
                'properties': {'oldText': {'type': 'string', 'description': 'Exact text to find; must appear once.'},
@@ -176,8 +176,24 @@ def workspace_relative_path(workspace, target):
         return str(target)
 
 
-def _limited_listing(text, limit):
-    return TruncatedToolResult(f'[已截断，仅返回前 {limit} 项，请缩小查找范围。]\n{text}')
+def listing_page(rows, offset, capacity):
+    if type(offset) is not int or offset < 0:
+        raise ValueError('Use a non-negative entry offset.')
+    page, used = [], 0
+    for i, row in enumerate(rows):
+        if i < offset:
+            continue
+        size = len(row.encode('utf-8')) + bool(page)
+        if used + size > capacity:
+            while page:
+                marker = f'\n[已截断; continue with offset={offset + len(page)}]'
+                if used + len(marker.encode('utf-8')) <= capacity:
+                    return TruncatedToolResult('\n'.join(page) + marker)
+                used -= len(page.pop().encode('utf-8')) + bool(page)
+            raise ValueError('A listing entry exceeds the result capacity. Narrow the path or pattern.')
+        page.append(row)
+        used += size
+    return '\n'.join(page) or 'No matches found.'
 
 
 def _truncate_result(text, max_result_bytes, *, offset=None):
@@ -372,54 +388,12 @@ def _list_dir(target, *, workspace, with_sizes=False, sort_by='name', visible=No
             entries.append((path, is_dir, size))
     entries.sort(key=(lambda i: (-i[2], i[0].casefold())) if sort_by == 'size' else (lambda i: i[0].casefold()))
     if not entries:
-        return '(empty directory)'
-    return '\n'.join(
+        return ['(empty directory)']
+    return (
         f'{"[DIR]" if d else "[FILE]"} {n} ({s} bytes)' if with_sizes and (not d or visible)
         else f'{"[DIR]" if d else "[FILE]"} {n}'
         for n, d, s in entries
     )
-
-
-def _build_tree(root, exclude_patterns, visible, *, scoped=False, should_stop=None):
-    _require_dir(root)
-    count = 0
-
-    def walk(folder):
-        nonlocal count
-        nodes = []
-        with os.scandir(folder) as entries:
-            items = sorted(entries, key=lambda e: e.name.casefold())
-        for entry in items:
-            _check_scan(should_stop)
-            ep = Path(entry.path)
-            if _matches_any(ep.relative_to(root).as_posix(), entry.name, exclude_patterns) or (scoped and not _walk_entry(ep, visible)):
-                continue
-            count += 1
-            if count > MAX_TREE_ENTRIES:
-                break
-            try:
-                is_dir = entry.is_dir(follow_symlinks=False)
-            except OSError:
-                is_dir = False
-            nodes.append({'name': entry.name, 'type': 'directory', 'children': walk(ep)} if is_dir and _walk_entry(ep, visible)
-                         else {'name': entry.name, 'type': 'file'})
-        return nodes
-
-    tree = json.dumps(walk(root), ensure_ascii=False, indent=2)
-    return _limited_listing(tree, MAX_TREE_ENTRIES) if count > MAX_TREE_ENTRIES else tree
-
-
-def _search_files(root, pattern, exclude_patterns, visible, *, scoped=False, prefix='', display_base=None, should_stop=None):
-    _require_dir(root)
-    if not isinstance(pattern, str) or not pattern.strip():
-        raise ValueError('pattern must be a non-empty string.')
-    pat = pattern.strip().replace('\\', '/')
-    matches = []
-    for entry in _matching_entries(root, pat, exclude_patterns, visible, scoped, should_stop):
-        if len(matches) == MAX_SEARCH_RESULTS:
-            return _limited_listing('\n'.join(matches), MAX_SEARCH_RESULTS)
-        matches.append(prefix + entry.relative_to(display_base or root).as_posix() if prefix else str(entry))
-    return '\n'.join(matches) if matches else 'No matches found.'
 
 
 def _matching_entries(root, pat, exclude_patterns, visible, scoped, should_stop):
@@ -460,13 +434,7 @@ def _file_info(target):
     return f'path: {target}\ntype: {kind}\nsize: {info.st_size}\nmodified: {fmt(info.st_mtime)}\ncreated: {fmt(info.st_ctime)}'
 
 
-def _handle_write(target, summary, args, version_hook):
-    content = args.get('content')
-    if not isinstance(content, str):
-        return 'Content must be text. No content was written.', '被拒绝', summary
-    data, err = _encode_utf8(content)
-    if err:
-        return err, '被拒绝', summary
+def write_workspace_bytes(target, summary, data, version_hook):
     if target.exists() and target.is_dir():
         return f'Cannot write file because path is a directory: {target}', '被拒绝', summary
     existed = target.is_file()
@@ -630,16 +598,24 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
             text = _list_dir(t, workspace=Path(workspace), with_sizes=name == 'list_directory_with_sizes',
                              sort_by=sort_by, visible=visible if scoped else None,
                              should_stop=should_stop, prefix=search_prefix)
-            return _truncate_result(text, max_result_bytes), '成功', s
-        if name == 'directory_tree':
+            return listing_page(text, args.get('offset', 0), max_result_bytes), '成功', s
+        if name in ('directory_tree', 'search_files'):
             t, s = target('.')
-            tree = _build_tree(t, args.get('excludePatterns'), visible, scoped=scoped, should_stop=should_stop)
-            return _truncate_result(tree, max_result_bytes), '成功', s
-        if name == 'search_files':
-            t, s = target('.')
-            matches = _search_files(t, args.get('pattern'), args.get('excludePatterns'), visible,
-                                    scoped=scoped, prefix=search_prefix, display_base=workspace, should_stop=should_stop)
-            return _truncate_result(matches, max_result_bytes), '成功', s
+            tree = name == 'directory_tree'
+            pattern = '*' if tree else args.get('pattern')
+            if not isinstance(pattern, str) or not pattern.strip():
+                raise ValueError('pattern must be a non-empty string.')
+            _require_dir(t)
+            entries = _matching_entries(t, pattern.strip().replace('\\', '/'), args.get('excludePatterns'),
+                                        visible, scoped, should_stop)
+            def render(entry):
+                path = search_prefix + entry.relative_to(workspace).as_posix() if search_prefix else str(entry)
+                if not tree:
+                    return path
+                return ('[DIR] ' if entry.is_dir() else '[FILE] ') + path
+
+            rows = map(render, entries)
+            return listing_page(rows, args.get('offset', 0), max_result_bytes), '成功', s
         if name == 'get_file_info':
             t, s = target()
             return _file_info(t), '成功', s
@@ -663,7 +639,12 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
             return f'Directory ready: {t}', '成功', s
         if name == 'scribble':
             t, s = target()
-            return _handle_write(t, s, args, version_hook)
+            if not isinstance(content := args.get('content'), str):
+                return 'Content must be text. No content was written.', '被拒绝', s
+            data, err = _encode_utf8(content)
+            if err:
+                return err, '被拒绝', s
+            return write_workspace_bytes(t, s, data, version_hook)
         if name == 'append_file':
             t, s = target()
             return _handle_append(t, s, args)

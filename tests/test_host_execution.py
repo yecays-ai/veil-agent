@@ -454,6 +454,22 @@ class HostCommandExecutionTests(unittest.TestCase):
         self.assertEqual(record['status'], 'unknown')
         self.assertIn('Check the app', record['error'])
 
+    def test_job_list_continues_and_task_scope_precedes_limit(self):
+        from veil.tools.host_jobs import HostJobs
+        from veil.tools.job_control import job_control, task_jobs
+        host = HostJobs(SimpleNamespace(path=self.root / 'notices.json'))
+        jobs = SimpleNamespace(host_jobs=host)
+        host.root.mkdir(exist_ok=True)
+        for i in range(30):
+            job = f'host-{i:016x}'
+            host._save(dict(job_id=job, status='done', execution_task_id='previous' if not i else 'next'))
+            os.utime(host._path(job), (1700000000 + i,) * 2)
+        first = json.loads(job_control(jobs, {'action': 'list'}, owner=True)[0])
+        last = json.loads(job_control(jobs, {'action': 'list', 'offset': first['next_offset']}, owner=True)[0])
+        self.assertIsNone(last['next_offset'])
+        self.assertEqual(len(first['jobs'] + last['jobs']), 30)
+        self.assertEqual(last['jobs'][-1], task_jobs(jobs, 'previous')[0])
+
     @unittest.skipUnless(os.name == 'nt', 'Windows app launch')
     def test_background_app_handoff_leaves_app_running_and_reports_late_stop(self):
         from veil.tools.host_jobs import HostJobs
@@ -631,24 +647,22 @@ class RealHostFileToolsTests(unittest.TestCase):
         self.assertFalse(link.is_symlink())
         self.assertEqual(original.read_text(encoding='utf-8'), 'keep me')
 
-    def test_directory_limits_only_mark_an_incomplete_result(self):
-        folder = self.workspace / 'limit'
-        folder.mkdir()
-        for name in ('one', 'two'):
-            (folder / name).touch()
-        for operation, bound, args in [('search_files', 'MAX_SEARCH_RESULTS', {'pattern': '*'}),
-                                       ('directory_tree', 'MAX_TREE_ENTRIES', {})]:
-            with self.subTest(operation=operation), patch('veil.tools.host_files.' + bound, 2):
-                def listing():
-                    return invoke_host_file_tool(self.workspace, operation, dict(args, path='limit'))[0]
-                self.assertNotIn('已截断', listing())
-                third = folder / 'zzz'
-                third.touch()
-                result = listing()
-                self.assertEqual(result.result_state, '已截断')
-                self.assertIn('前 2 项', result)
-                self.assertNotIn('zzz', result)
-                third.unlink()
+    def test_directory_pages_preserve_complete_paths(self):
+        import re
+        for i in range(230):
+            (self.workspace / (str(i) + '蓝' * 20 + '.txt')).touch()
+        for operation in ('case_the_lab', 'search_files', 'directory_tree'):
+            args = {'pattern': '*.txt'} if operation == 'search_files' else {}
+            names = []
+            while True:
+                result, state, _ = invoke_host_file_tool(self.workspace, operation, args)
+                self.assertEqual(state, '成功')
+                names.extend(Path(line.removeprefix('[FILE] ')).name for line in result.splitlines() if line.endswith('.txt'))
+                match = re.search(r'continue with offset=(\d+)', result)
+                if not match:
+                    break
+                args['offset'] = int(match[1])
+            self.assertCountEqual(names, [p.name for p in self.workspace.glob('*.txt')])
 
     def test_batch_read_with_no_files_read_returns_error(self):
         result = invoke_host_file_tool(self.workspace, 'read_multiple_files', {
@@ -1121,6 +1135,18 @@ enabled = true
             receipt, state, _ = tools.invoke('read_notes', {'path': str(sibling_doc)}, owner_host_turn=owner_turn)
             self.assertEqual(state, '被拒绝', receipt)
             self.assertNotIn('separate-role fixture', receipt)
+
+    def test_restore_uses_only_the_named_workspace_files_versions(self):
+        def write(text):
+            self.assertEqual(self.tools.invoke('scribble', dict(path='draft.txt', content=text))[1], '成功')
+        write('初稿')
+        write('二稿')
+        version, state, _ = self.tools.invoke('case_the_lab', dict(operation='versions', path='draft.txt'))
+        self.assertEqual(state, '成功')
+        restore = dict(operation='restore', version=version)
+        self.assertEqual(self.tools.invoke('scribble', dict(restore, path='other.txt'))[1], '被拒绝')
+        self.assertEqual(self.tools.invoke('scribble', dict(restore, path='draft.txt'))[1], '成功')
+        self.assertEqual(self.tools.invoke('read_notes', dict(path='draft.txt'))[0], '初稿')
 
     def test_workspace_large_file_requires_backup_but_delete_has_no_edit_size_limit(self):
         path = self.tools.workspace / 'draft.txt'

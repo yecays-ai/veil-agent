@@ -502,11 +502,11 @@ class ParallelSubagentTests(unittest.TestCase):
         self.assertFalse((files.workspace / 'unsent.txt').exists())
         self.assertIn('failed', chat.user_notices.claim_wake()[0])
 
-    def test_long_subagent_answer_keeps_the_ending_and_reports_truncation(self):
+    def test_long_subagent_answer_is_readable_after_restart(self):
         cfg, store = _make_role(self.root, host_execution=False)
         files = FilesystemTools(self.root, cfg, store)
         subs = Subagents(UserNotices(store.root, cfg.id))
-        answer = 'Start' + 'x' * 16000 + 'End'
+        answer = '甲' * 9000 + 'KEY-EVIDENCE' + '乙' * 9000
         with execution_task('task-report'):
             raw = subs.start('Report', deps={
                 'model': Mock(return_value=(_text_message(answer), 20, 2000, 0)),
@@ -516,10 +516,20 @@ class ParallelSubagentTests(unittest.TestCase):
             })
         result, state, _ = subs.control(dict(action='status', job_id=json.loads(raw)['job_id'],
                                              wait_seconds=10), owner=True)
-        self.assertEqual((state, result.result_state), ('成功', '已截断'))
-        text = json.loads(result)['result']
-        self.assertTrue(text.startswith('Start') and text.endswith('End'))
-        self.assertIn('[truncated]', text)
+        self.assertEqual(state, '成功')
+        self.assertIn('read_result', json.loads(result))
+        subs = Subagents(UserNotices(store.root, cfg.id))
+        args = dict(action='detail', job_id=json.loads(raw)['job_id'])
+        parts = []
+        while True:
+            raw, state, _ = subs.control(args, owner=True)
+            self.assertEqual(state, '成功')
+            page = json.loads(raw)
+            parts.append(page['text'])
+            if page['next_offset'] is None:
+                break
+            args['offset'] = page['next_offset']
+        self.assertEqual(''.join(parts), answer)
 
     def test_subagent_logs_what_fit_in_its_own_tool_reply(self):
         cfg, store = _make_role(self.root)
