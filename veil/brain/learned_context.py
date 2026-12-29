@@ -415,7 +415,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             if operation and block == before[section]:
                 return
             block['updated_at'] = stamp
-            if not operation:
+            if operation != 'lock_relationship':
                 vetoes = _owner_vetoes(data)
                 for name in SECTIONS:
                     old, new = before[name], data[name]
@@ -547,6 +547,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                         'sources': list(source_item.get('sources') or []), 'restored_from': item_id,
                         'created_at': stamp, 'updated_at': stamp}
             for row in to_retire:
+                _veto_text(block, row['text'], stamp, 'lan_corrected', row['id'])
                 row.update(status='outdated', superseded_by=new_item['id'], updated_at=stamp)
             items.append(new_item)
             _lift_exact_veto(block, text)

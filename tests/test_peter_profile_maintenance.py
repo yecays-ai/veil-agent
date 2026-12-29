@@ -147,6 +147,33 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.assertEqual('成功', add_note(other, 'facts', old)[1])
         self.assertNotIn(current, other.build_prompt()['notes'])
 
+    def test_owner_restores_relationship_without_reviving_the_rejected_replacement(self):
+        self.seed()
+        chat = self.chat()
+        old, newer = 'We meet on Sundays.', 'We meet on Mondays.'
+        exception = 'On holidays the old note said: ' + newer
+        for section, text in [('relationship', old), ('facts', newer), ('growth', exception)]:
+            self.assertEqual('成功', add_note(chat.profile, section, text)[1])
+        first = self.entry(chat, 'relationship', old)
+        result = self.run_tool(chat, 'jot_about_lan', {'section': 'relationship', 'ops': [
+            {'op': 'replace', 'id': first['id'], 'text': newer}]})
+        self.assertEqual('成功', result.state, result.result)
+        second = self.entry(chat, 'relationship', newer)
+
+        persona_versions.save_peter_page(chat, {'action': 'restore_relationship', 'id': first['id']})
+        chat.send('Hello.')
+        prompt = '\n'.join(r['content'] for r in self.requests[-1] if r['role'] == 'system')
+        self.assertIn(old, prompt)
+        self.assertIn(exception, prompt)
+        self.assertNotIn(newer, prompt.replace(exception, ''))
+        self.assertEqual([], self.manifest(chat, 'facts')['facts']['entries'])
+        self.assertEqual('被拒绝', add_note(chat.profile, 'growth', newer)[1])
+
+        page = persona_versions.save_peter_page(chat, {'action': 'restore_relationship', 'id': second['id']})
+        self.assertEqual([old], [r['text'] for r in page['learned']['relationship']['vetoed']])
+        self.assertEqual([newer], [r['text'] for r in self.manifest(chat, 'relationship')['relationship']['entries']])
+        self.assertEqual('被拒绝', add_note(chat.profile, 'facts', old)[1])
+
     def test_retiring_a_relationship_is_not_a_veto_on_an_independent_note(self):
         self.seed()
         chat = self.chat()
