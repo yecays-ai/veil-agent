@@ -255,3 +255,35 @@ test("体检报告保留引文和图注，跨单位按列对比，原表可回�
   await f.act(f.button("看表"));
   assert.match(f.text(f.find(n => n.type === "table")), /366,3441,68097.83 秒/);
 });
+
+test("收录第二期后可立即对照第一期", async () => {
+  const first = "2027-01-01-001";
+  const f = fixture("HealthArchive", async (_, body) => body
+    ? { report: body.report || "# 第一期", notes: "" }
+    : { issues: [first], covers: { [first]: { title: "第一期", summary: "" } } });
+  await f.settle();
+  await f.act(f.button("＋ 放入报告"));
+  await change(f, "收录报告", "# 第二期");
+  await f.act(f.button("保存"));
+  await change(f, "对照期号", first);
+  assert.match(f.text(f.tree), /第二期.*第一期/);
+});
+
+test("导入纯文本总评不串到上一条批注，保留后续分条", async () => {
+  const key = "2027-01-01-001";
+  const f = fixture("HealthArchive", async (_, body) => body
+    ? { report: "# 周报\n## 召回\n正文", notes: body.text ?? "## 召回\n原批注" }
+    : { issues: [key], covers: { [key]: { title: "周报", summary: "" } } });
+  await f.settle();
+  await f.act(f.find(n => n.props.className === "exam-folder"));
+  await f.act(f.button("录入批注"));
+  for (const raw of ["全篇感想", "## 召回\n追加批注"]) {
+    await f.act(f.find(n => n.props.accept === ".md,.txt"), "onChange",
+      { target: { files: [{ text: async () => raw }] } });
+  }
+  await f.act(f.button("保存"));
+  const margin = f.text(f.find(n => n.type === "aside"));
+  assert.match(margin, /原批注.*追加批注/);
+  assert.doesNotMatch(margin, /全篇感想/);
+  assert.match(f.text(f.tree), /角色总评全篇感想/);
+});

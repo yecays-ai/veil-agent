@@ -123,6 +123,7 @@ export function HealthArchive({ open }: { open: (id: string) => void }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const list = useMemoryRead<Catalog>(mode === "list" ? url : null, setCatalog, setError);
+  const alternatives = issues.filter(id => id !== key);
   const dirty = mode === "create" ? !!text || !!images.length : mode === "artwork"
     ? images !== item?.artwork && !!(images.length || item?.artwork?.length) : mode === "notes" && text !== item?.notes;
   const prompt = "放弃未保存的改动？";
@@ -194,10 +195,10 @@ export function HealthArchive({ open }: { open: (id: string) => void }) {
             <MemoryButton onClick={() => show("artwork")}>管理作品</MemoryButton>
           </>}
           {other && <span className="exam-swipe">左右滑动对照</span>}
-          {issues.length > 1 && <select style={surface} className="rounded-xl p-2 min-w-0 max-w-full" aria-label="对照期号"
+          {alternatives.length > 0 && <select style={surface} className="rounded-xl p-2 min-w-0 max-w-full" aria-label="对照期号"
             value={other?.id ?? ""} onChange={e => e.target.value ? request("compare", e.target.value) : setOther(undefined)}>
             <option value="">{other ? "退出对照" : "选择另一期对照"}</option>
-            {issues.filter(id => id !== key).map(id => <option key={id} value={id}>No.{id.slice(11)} · {id.slice(0,10)}</option>)}
+            {alternatives.map(id => <option key={id} value={id}>No.{id.slice(11)} · {id.slice(0,10)}</option>)}
           </select>}
         </div>
         <div className={other ? "exam-compare" : ""}>
@@ -221,7 +222,15 @@ export function HealthArchive({ open }: { open: (id: string) => void }) {
           if (!file) return;
           e.target.value = "";
           setBusy(true);
-          try { const raw = await file.text(); setText(old => [old,raw].filter(Boolean).join("\n\n")); }
+          try {
+            const raw = await file.text();
+            if (!raw.trim()) return;
+            const content = mode === "notes" ? raw.trim() : raw;
+            setText(old => {
+              const general = mode === "notes" && /^## +/m.test(old) && !content.startsWith("## ");
+              return [old, general ? "## 角色总评\n" + content : content].filter(Boolean).join("\n\n");
+            });
+          }
           catch (e) { setError(errorText(e)); }
           finally { setBusy(false); }
         }}/>
