@@ -484,6 +484,22 @@ class FormationFlowTests(unittest.TestCase):
         self.assertEqual(self.memory.content_for(key), 'Waiting.')
         self.assertEqual(self.memory.title_for(key), 'Original')
 
+    def test_withdrawing_two_sources_does_not_revive_the_first_title_or_reason(self):
+        self.env(None)
+        saved = self.native.invoke('hold', {'title': 'Order', 'content': 'Waiting.'})[0]
+        key = saved.memory_receipt[0]
+        for ref, title in [('A', 'Shipped'), ('B', 'Delivered')]:
+            self.store.append(self.chat.path, _msg_row(ref, 'user', title, datetime.now().astimezone()))
+            self.native.invoke('read_memory', {'memory_id': key})
+            reply, status, _ = self.native.invoke('trace_mem', {
+                'bucket_id': key, 'title': title, 'why_remembered': title, 'sources': ['chat:' + ref]})
+            self.assertEqual(status, '成功', reply)
+        delete_messages(self.chat, ['A'])
+        self.assertEqual(self.memory.title_for(key), 'Delivered')
+        delete_messages(self.chat, ['B'])
+        card = self.memory.visible_records([key])[key]
+        self.assertEqual((card['title'], card['why_remembered'] or ''), ('Order', ''))
+
     def test_dream_merge_inherits_revision_sources_and_withdraws_them(self):
         def model(messages, **kwargs):
             directory = json.loads(messages[2]['content'])
@@ -774,6 +790,13 @@ class Stage1AcceptanceTests(unittest.TestCase):
 
         found = brain_read.query_library(db_path, q='未合并的新进展')
         self.assertEqual([r['memory_id'] for r in found['items']], [mid_legacy])
+
+        self._append_chat(_msg_row('rename', 'user', 'Rename', self.now))
+        renamed = self.native.invoke('trace_mem', {'bucket_id': mid_legacy, 'title': 'Renamed', 'sources': ['chat:rename']})
+        self.assertEqual(renamed[1], '成功', renamed)
+        self.events.retire_chat_drafts(['rename'])
+        self.assertEqual(self.memory.title_for(mid_legacy), '旧库事件')
+        self.assertIn('旧阶段二：未合并的新进展', self.memory.content_for(mid_legacy))
 
         # 4b. Seed a legacy ARCHIVED memory where memories.body and events.story diverged: BOTH preserved!
         r_arch, _, _ = self.native.invoke('hold', {'title': '旧归档分歧', 'content': '归档原始正文A'})

@@ -179,18 +179,19 @@ _claimed_writes, _claims_guard = WeakValueDictionary(), Lock()
 def _sync_event_metadata(conn, event_id, title, body_changed, stamp, panel_edit):
     if not (title or body_changed):
         return False
-    # Single authoritative body lives in memories.body; clear any legacy events.story on edit.
-    story_sql = ",story=NULL,payload_json=json_remove(COALESCE(payload_json,'{}'),'$.story_pending','$.dirty','$.pending_review','$.story_coverage','$.story_through_id')" if body_changed else ''
-    changed = conn.execute(
-        f'UPDATE events SET title=coalesce(?,title),updated_at=?{story_sql} WHERE event_id=?',
-        (title, stamp, event_id)).rowcount
-    if changed and panel_edit:
-        if body_changed:
-            conn.execute("UPDATE events SET story_source='panel' WHERE event_id=?", (event_id,))
-        if title:
-            conn.execute("UPDATE events SET payload_json=json_set(COALESCE(payload_json,'{}'),'$.title_source','panel') WHERE event_id=?",
-                         (event_id,))
-    return bool(changed)
+    event = next(iter(brain_events.read_rows(conn, 'events', event_id)), None)
+    if not event:
+        return False
+    event['updated_at'] = stamp
+    if title is not None:
+        event['title'] = title
+        if panel_edit:
+            event['title_source'] = 'panel'
+    if body_changed:
+        brain_events.use_current_body(event)
+        if panel_edit:
+            event['story_source'] = 'panel'
+    return brain_events.upsert_event(conn, event, commit=False, ensure=False)
 
 
 def trace_changes(args):
@@ -470,8 +471,9 @@ class BrainAuthority:
                     event = {**event, 'memory_id': memory_id}
             if merge_sources:
                 self._apply_event_merge(conn, event, merge_sources)
-            event = {k: v for k, v in event.items() if k not in ('story_pending', 'dirty', 'pending_review', 'story_coverage', 'story_through_id')}
-            event['story'] = None
+            if body:
+                event = event.copy()
+                brain_events.use_current_body(event)
             brain_events.upsert_event(conn, event, commit=False, ensure=False)
             for item in (*stages, *([stage] if stage is not None else ())):
                 brain_events.upsert_stage(conn, item, commit=False, ensure=False)

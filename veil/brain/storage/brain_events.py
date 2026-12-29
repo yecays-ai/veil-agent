@@ -230,57 +230,63 @@ def legacy_panel_edits(db, event):
     return 'body' in fields or 'event:' + event['event_id'] in fields, 'title' in fields
 
 
+def _undo_body_change(before, after, value, rolled_back, remaining):
+    """Undo a local edit while preserving independent edits made afterwards."""
+    if value == after:
+        return before
+    start = len(commonprefix((before, after)))
+    end = len(commonprefix((before[start:][::-1], after[start:][::-1])))
+    stop = len(after) - end
+    if stop <= len(commonprefix((after, value))):
+        pos = start
+    elif len(after) - start <= len(commonprefix((after[::-1], value[::-1]))):
+        pos = len(value) - (len(after) - start)
+    elif start < stop and value.count(after[start:stop]) == 1:
+        pos = value.index(after[start:stop])
+    elif rolled_back:
+        # A snapshot predating another withdrawal can contain invalid facts.
+        return render_stages(remaining) if remaining is not None else value
+    else:
+        return before
+    return value[:pos] + before[start:len(before) - end] + value[pos + stop - start:]
+
+
 def undo_revisions(db, mid, revisions, *, remaining=None):
-    """Apply only the changes supported by a withdrawn source, using the existing version history."""
-    current = db.execute('SELECT body,title,why_remembered FROM memories WHERE id=?', (mid,)).fetchone()
-    if not current:
+    """Walk the history once, newest first. Each snapshot predates its own change."""
+    current = db.execute('SELECT body FROM memories WHERE id=?', (mid,)).fetchone()
+    if not current or not revisions:
         return {}
-    live = dict(zip(('body', 'title', 'why_remembered'), current))
+    withdrawn = {r.get('version_seq') for r in revisions}
+    retired = {seq for seq, in db.execute("""
+        SELECT json_extract(payload_json,'$.version_seq') FROM event_ledger
+        WHERE kind='event-revision' AND json_extract(payload_json,'$.state')='superseded'
+          AND (memory_id=? OR event_id IN (SELECT event_id FROM events WHERE memory_id=?))""", (mid, mid))}
     changes = {}
-    for revision in revisions:
-        seq = revision.get('version_seq')
-        saved = db.execute('SELECT fields_json,old_content FROM versions WHERE memory_id=? AND seq=?',
-                           (mid, seq)).fetchone()
-        if not saved:
-            return None
-        meta, old_body = parse_frontmatter(saved[1])
-        for field in live.keys() & set(json.loads(saved[0])):
-            later = db.execute("""
-                SELECT old_content, operation_reason FROM versions WHERE memory_id=? AND seq>?
-                AND EXISTS (SELECT 1 FROM json_each(fields_json) WHERE value=?) ORDER BY seq""", (mid, seq, field)).fetchall()
-            if any((reason or '').endswith(' the memory page.') for _, reason in later):
-                continue
-            before = old_body if field == 'body' else meta.get(field) or ''
-            value = changes.get(field, live[field]) or ''
-            if not later:
-                changes[field] = before
-                continue
-            info, body = parse_frontmatter(later[0][0])
-            after = body if field == 'body' else info.get(field) or ''
-            if value == after:
-                changes[field] = before
-            elif field == 'body':
-                # Whole-body writes can still represent one local correction.
-                start = len(commonprefix((before, after)))
-                end = len(commonprefix((before[start:][::-1], after[start:][::-1])))
-                # Locate the changed span in a prefix or suffix untouched by subsequent edits.
-                stop = len(after) - end
-                if stop <= len(commonprefix((after, value))):
-                    pos = start
-                elif len(after) - start <= len(commonprefix((after[::-1], value[::-1]))):
-                    pos = len(value) - (len(after) - start)
-                elif start < stop and value.count(after[start:stop]) == 1:
-                    pos = value.index(after[start:stop])
-                else:
-                    # A snapshot predating another withdrawal can still contain its invalid facts.
-                    if any(reason == '原消息已变更' for _, reason in later):
-                        if remaining is not None:
-                            changes[field] = render_stages(remaining)
-                    else:
-                        changes[field] = before
-                    continue
-                changes[field] = value[:pos] + before[start:len(before) - end] + value[pos + stop - start:]
-    return changes
+    metadata = {'title', 'why_remembered'}
+    after = current[0]
+    manual = rolled_back = False
+    for seq, fields, raw, reason in db.execute("""
+            SELECT seq,fields_json,old_content,operation_reason FROM versions
+            WHERE memory_id=? ORDER BY seq DESC""", (mid,)):
+        fields = set(json.loads(fields))
+        # A later valid title or reason replaces the entire field. Skip withdrawn predecessors.
+        if reason != '原消息已变更':
+            for field in metadata & fields:
+                if seq not in retired:
+                    metadata.remove(field)
+                elif seq in withdrawn or field in changes:
+                    changes[field] = parse_frontmatter(raw)[0].get(field) or ''
+        if 'body' in fields:
+            before = parse_frontmatter(raw)[1]
+            if seq in withdrawn and not manual:
+                changes['body'] = _undo_body_change(before, after, changes.get('body', current[0]), rolled_back, remaining)
+            manual |= (reason or '').endswith(' the memory page.')
+            rolled_back |= reason == '原消息已变更'
+            after = before
+        withdrawn.discard(seq)
+        if not withdrawn and not metadata.intersection(changes):
+            break
+    return None if withdrawn else changes
 
 
 def retire_chat_sources(db, event, removed, retired, preserved):
@@ -368,6 +374,13 @@ def write_state(connection, key, value):
 def read_state(connection, key):
     row = connection.execute('SELECT payload_json FROM event_state WHERE key=?', (str(key),)).fetchone()
     return json.loads(row[0]) if row is not None else {}
+
+
+def use_current_body(event):
+    """Only retire legacy story state once the replacement body has been written."""
+    for key in ('story_pending', 'dirty', 'pending_review', 'story_coverage', 'story_through_id'):
+        event.pop(key, None)
+    event['story'] = None
 
 
 def upsert_event(connection, row, *, commit=True, ensure=True):

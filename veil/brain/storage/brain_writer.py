@@ -362,7 +362,7 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
         'UPDATE memories SET body=?,body_sha256=?,raw_markdown=?,raw_sha256=?,title=COALESCE(?,title),importance=COALESCE(?,importance),'
         'pinned=COALESCE(?,pinned),why_remembered=COALESCE(?,why_remembered),vector_state=COALESCE(?,vector_state) WHERE id=?',
         (body, body_sha, card, raw_hash, changes.get('title'), changes.get('importance'), changes.get('pinned'),
-         why_remembered or None, eff_state if body_changed else None, memory_id))
+         changes.get('why_remembered'), eff_state if body_changed else None, memory_id))
     if body_changed and eff_state == 'ready' and vector:
         _store_vector(connection, memory_id, body_sha, vector)
     elif body_changed:

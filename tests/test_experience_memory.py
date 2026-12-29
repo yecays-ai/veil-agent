@@ -150,7 +150,8 @@ class ExperienceMemoryStage1Tests(unittest.TestCase):
 
         # Marking processed_chat with exact version clears pending; editing message re-surfaces it.
         processed = {'12-t1': pending2[0]['version'][:16]}
-        self.assertEqual(self.experience.pending_chat(processed)[0], [])
+        self.store.replace('fake/cognitive-consolidation-state.json', {'processed_chat': processed})
+        self.assertEqual(self.experience.pending_chat()[0], [])
 
         all_rows = self.store.read(self.chat_path)
         for item in all_rows:
@@ -163,9 +164,9 @@ class ExperienceMemoryStage1Tests(unittest.TestCase):
         )
         self.store = Store(self.root / 'data')
         self.experience.store = self.store
-        pending3, _ = self.experience.pending_chat(processed)
+        pending3, _ = self.experience.pending_chat()
         self.assertEqual([item['id'] for item in pending3], ['12-t1'])
-        self.assertEqual(self.experience.status(processed_chat=processed)['pending_chat'], 1)
+        self.assertEqual(self.experience.status()['pending_chat'], 1)
 
     def test_cursor_handles_start_event_and_anchor_fallback(self):
         rows = [

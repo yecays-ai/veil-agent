@@ -20,8 +20,6 @@ from veil.brain.storage.primitives import (
     reopened,
 )
 
-_RETIRED_EVENT_KEYS = ('story_pending', 'dirty', 'pending_review', 'story_coverage', 'story_through_id')
-
 
 def event_title(text):
     text = ' '.join((text or '').split())
@@ -31,16 +29,9 @@ def event_title(text):
     return text[:60]
 
 
-def _clean_event(event, *, stamp):
-    cleaned = {k: v for k, v in event.items() if k not in _RETIRED_EVENT_KEYS}
-    cleaned['story'] = None
-    cleaned['updated_at'] = stamp
-    return cleaned
-
-
 def _refresh_event(db, event, *, close_empty=False, remaining_body=None, appended_stages=None, reason='事件阶段调整'):
     stamp = datetime.now().astimezone().isoformat()
-    event = _clean_event(event, stamp=stamp)
+    event = dict(event, updated_at=stamp)
     stages = brain_events.ordered_stages(
         brain_events.read_rows(db, 'event-stages', event['event_id'], stage_scope='committed'))
     event.update(brain_events.stage_summary(stages))
@@ -74,6 +65,7 @@ def _refresh_event(db, event, *, close_empty=False, remaining_body=None, appende
             event['memory_id'] = created['memory_id']
             db.execute('INSERT OR IGNORE INTO event_sources(event_id,ord,memory_id,part) VALUES(?,?,?,?)',
                        (event['event_id'], 0, event['memory_id'], 'projection'))
+    brain_events.use_current_body(event)
     brain_events.upsert_event(db, event, commit=False, ensure=False)
     return len(stages)
 
@@ -235,7 +227,7 @@ def _withdraw_sources(db, event, removed, retired):
             preserved = _without_stages(db, event, stages)
     remaining, first, changes = brain_events.retire_chat_sources(db, event, removed, retired, preserved)
     stamp = datetime.now().astimezone().isoformat()
-    event = _clean_event({**event, **brain_events.stage_summary(remaining)}, stamp=stamp)
+    event.update(brain_events.stage_summary(remaining), updated_at=stamp)
     manual = event.get('story_source') == 'panel'
     if not manual and (guard := brain_read.memory_edit_guards(db, [mid]).get(mid)) and guard['lan_edited']:
         manual, titled = brain_events.legacy_panel_edits(db, event)
@@ -245,6 +237,7 @@ def _withdraw_sources(db, event, removed, retired):
         event['story_source'] = 'panel'
         changes.clear()
     elif 'body' in changes:
+        brain_events.use_current_body(event)
         if not changes['body']:
             event.update(status='closed', closed_reason='source_changed')
             brain_events.upsert_event(db, event, commit=False, ensure=False)

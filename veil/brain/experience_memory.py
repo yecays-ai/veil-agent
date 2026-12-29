@@ -24,11 +24,10 @@ from veil.brain.storage.primitives import (
 from veil.core.agent_types import character_chat_text, is_shared_chat_message, message_id_for
 
 __all__ = [
-    'BACKFILL', 'COST_CATEGORY', 'ExperienceMemory', 'chat_source_guard', 'chat_source_version',
+    'BACKFILL', 'ExperienceMemory', 'chat_source_guard', 'chat_source_version',
     'cursor', 'pending_chat', 'erase_experience_drafts', 'load_settings', 'readable_chat_text',
     'stale_chat_drafts', 'verified_versions', 'visible_chat',
 ]
-COST_CATEGORY = 'experience_memory'
 BACKFILL = timedelta(days=3)
 CONTEXT_HEADING = prompts.text('memory.experience.heading')
 
@@ -117,14 +116,10 @@ def chat_source_guard(memory, versions, *, message_ids=(), saved_at=None):
     return current
 
 
-def _has_cursor(event):
-    return event.get('kind') in ('checkpoint', 'start')
-
-
 def cursor(rows, events, now):
     """Reuse legacy experience-memory.jsonl cursor when present; otherwise backfill 3 days."""
     for event in reversed(events):
-        if not _has_cursor(event):
+        if event.get('kind') not in ('checkpoint', 'start'):
             continue
         mid = event.get('through_message_id')
         next_id = event.get('next_message_id')
@@ -206,11 +201,13 @@ def erase_experience_drafts(store, role, memory_id):
             atomic_write_bytes(path, data)
 
 
-def pending_chat(store, role, processed, started_at, *, since=None):
+def pending_chat(store, role, state, now, *, since=None):
     """Share the same source window and version checks across Dream and its status views."""
     rows = store.read_incremental(f'{role}/chat.jsonl')
     if not rows:
         return [], set()
+    processed = state['processed_chat']
+    started_at = aware_record_time(state['chat_started_at']) or now
     start = cursor(rows, store.read_incremental(f'{role}/{REVIEW_LEDGER}'), started_at)
     if since:
         end = len(rows)
@@ -249,12 +246,11 @@ class ExperienceMemory:
         clock = getattr(self.budget, 'clock', None)
         return aware_record_time(clock()) if callable(clock) else datetime.now().astimezone()
 
-    def pending_chat(self, processed_chat=None, *, since=None):
+    def pending_chat(self, *, since=None):
         if not self.enabled():
             return [], set()
         state = load_state(self.store.root / self.cfg.id / 'cognitive-consolidation-state.json')
-        processed = state['processed_chat'] if processed_chat is None else processed_chat
-        return pending_chat(self.store, self.cfg.id, processed, aware_record_time(state['chat_started_at']) or self._now(), since=since)
+        return pending_chat(self.store, self.cfg.id, state, self._now(), since=since)
 
     def context(self, *, entries=None, read_tool=None, history=()):
         if not self.enabled() or self.memory is None or not self.settings['recent_days']:
@@ -317,10 +313,10 @@ class ExperienceMemory:
             logging.getLogger(__name__).warning('Experience context unavailable (%s)', type(exc).__name__)
             return None
 
-    def status(self, *, processed_chat=None):
+    def status(self):
         pending_count = None
         try:
-            pending, _ = self.pending_chat(processed_chat)
+            pending, _ = self.pending_chat()
             pending_count = len(pending)
         except Exception as exc:
             logging.getLogger(__name__).warning('Experience pending chat unavailable: %s', type(exc).__name__)

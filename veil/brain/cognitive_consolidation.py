@@ -200,8 +200,7 @@ class CognitiveConsolidator:
         exp = getattr(self.chat, 'experience', None)
         if exp is not None and not exp.enabled():
             return [], None
-        start = _parse_dt(state.get('chat_started_at') or self._now())
-        return pending_chat(self.store, self.cfg.id, state.get('processed_chat', {}), start)
+        return pending_chat(self.store, self.cfg.id, state, _parse_dt(self._now()))
 
     def _pending_materials(self, state, *, counts_only=False):
         memories = read_dream_memories(self._db_path, metadata_only=True)
