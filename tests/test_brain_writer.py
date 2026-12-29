@@ -136,14 +136,21 @@ class WriterTests(unittest.TestCase):
             connection.execute("INSERT INTO delete_requests(request_id,memory_id,reason,status,created_at,"
                                "raw_json) VALUES('r1',?,'she said secret words','pending','t','{}')",
                                (memory_id,))
+            connection.execute(
+                'CREATE TABLE IF NOT EXISTS experience_recoveries('
+                'source_key TEXT PRIMARY KEY, memory_id TEXT NOT NULL, event_id TEXT NOT NULL, '
+                'stage_id TEXT NOT NULL, created_at TEXT NOT NULL)')
             connection.execute('INSERT INTO experience_recoveries(source_key,memory_id,event_id,stage_id,'
                                'created_at) VALUES(?,?,?,?,?)',
                                ('k', memory_id, 'e1', 's1', 't'))
             connection.execute("INSERT INTO event_ledger(ledger_seq,kind,source_file,event_id,memory_id,"
                                "payload_json) VALUES(0,'stage-evidence','live','e1',?,?)",
                                (memory_id, json.dumps({'text': 'secret body'})))
+            brain_events.write_state(connection, 'experience-pending', {'decisions': [
+                {'id': memory_id, 'text': 'secret body'}, {'id': 'unrelated'}]})
             connection.commit()
             brain_writer.hard_delete(connection, memory_id, 'erase')
+            self.assertEqual(brain_events.read_state(connection, 'experience-pending')['decisions'], [{'id': 'unrelated'}])
             self.assertEqual(0, connection.execute(
                 'SELECT COUNT(*) FROM experience_recoveries').fetchone()[0])
             self.assertEqual(0, connection.execute(

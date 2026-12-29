@@ -1,43 +1,46 @@
-"""Memory tool schemas and structured tool receipts."""
+"""Memory tool schemas, live turn provenance context, and structured tool receipts."""
+from contextvars import ContextVar
 from types import SimpleNamespace
+
+from veil.brain.storage.primitives import MERGED_MEMORY_LIMIT_BYTES as MERGED_MEMORY_LIMIT_BYTES
 
 
 PINNED_LIMIT = 8
 CONTENT_LIMIT, TITLE_LIMIT, WHY_LIMIT = 1500, 100, 500
-MERGED_MEMORY_LIMIT_BYTES = 48 * 1024
+
+turn_provenance: ContextVar[dict | None] = ContextVar('turn_provenance', default=None)
 
 HOLD = SimpleNamespace(name='hold', inputSchema={
     'type': 'object', 'required': ['content'], 'additionalProperties': False,
     'properties': {
         'content': {'type': 'string', 'description':
-            'The whole memory in your own words, noting when it happened (e.g. 11-16). Take the length it needs; '
-            'the program keeps every stage to read back. With target_id it replaces the old text '
-            'entirely: keep what still matters, drop repeats.'},
+            'Memory text in your own words, noting when it happened (e.g. 11-16). With link_to it appends '
+            'new progress directly to that memory; with target_id it rewrites the whole body.'},
         'title': {'type': 'string', 'description':
-            'Short title; required for a new memory. With target_id, a new title replaces the old one.'},
+            'Short title; required for a new memory, optional with link_to or target_id.'},
         'target_id': {'type': 'string', 'description':
-            'ID of a shown memory about the same event; its body is rewritten whole.'},
+            'ID of a shown memory about the same event; rewrites its whole body.'},
         'merge_ids': {'type': 'array', 'items': {'type': 'string'}, 'description':
-            'With target_id: other shown memories that duplicate the same event; they are archived '
-            '(the user can restore them).'},
+            'With target_id: duplicate shown memories to archive (restorable by user).'},
         'link_to': {'type': 'string', 'description':
-            'New memory only: ID of a shown memory this one continues (an earlier stage of the same experience).'},
+            'ID of a shown memory this continues: appends new progress immediately to that memory (or links separately if locked).'},
+        'sources': {'type': 'array', 'items': {'type': 'string'}, 'description':
+            'Optional provenance refs (e.g. chat:<id>, autonomy:<id>).'},
         'why_remembered': {'type': 'string', 'description': 'Optional: why this matters, in first person.'},
         'interpretation': {'type': 'string', 'description':
             'Optional: how you read it at the time; your own understanding, never a fact.'},
         'importance': {'type': 'integer', 'minimum': 1, 'maximum': 10, 'description':
-            'Optional, new memory only: 1-10, default 5; decides what surfaces first when a conversation opens.'},
+            'Optional, new memory only: 1-10, default 5; controls opening recall priority.'},
         'pinned': {'type': 'boolean', 'description':
-            'Optional, new memory only: a permanent core memory that always comes first. Very scarce: at most '
-            + str(PINNED_LIMIT) + ' exist and why_remembered is required.'},
+            'Optional, new memory only: permanent core memory (at most ' + str(PINNED_LIMIT) + ', needs why_remembered).'},
     }}, description=(
         'Save a lasting memory when YOU judge it worth keeping; the user need not say "remember". Worth keeping: '
         'shared experiences, decisions and why, the relationship, your own changes of mind, and talk about your '
         'memory, abilities or upgrades. Not memories: small talk, game records, to-dos (use life_record), '
         'status reports, transcripts, or just talking again about what you already remember. Write in first '
-        'person, keeping what changed or still matters to you. A save may show related memories. Use '
-        'target_id to rewrite your understanding of the same event, or link_to for a later stage of it, '
-        'not a side conversation that reminded you of it. Only say you remembered it if this tool succeeded.'))
+        'person, keeping what changed or still matters. Use link_to to append later progress directly onto an '
+        'earlier memory of the same thing, or target_id to rewrite it whole. Only say you remembered if this succeeded.'))
+
 SEARCH = SimpleNamespace(name='recall', inputSchema={
     'type': 'object', 'required': ['query'], 'additionalProperties': False,
     'properties': {'query': {'type': 'string'},
@@ -65,6 +68,14 @@ TRACE = SimpleNamespace(name='trace_mem', inputSchema={
             'Optional first-person note on why this matters.'},
         'edit_reason': {'type': 'string', 'description':
             'Short reason for this change, kept in VEIL history.'},
+        'sources': {'type': 'array', 'items': {'type': 'string'}, 'description':
+            'Optional provenance refs (e.g. chat:<id>, autonomy:<id>).'},
+        'move_stage': {'type': 'string', 'description':
+            'Stage ID from memory_timeline to move to another shown memory/event (use with move_to).'},
+        'move_to': {'type': 'string', 'description':
+            'Target memory_id or event_id for move_stage.'},
+        'split_stages': {'type': 'array', 'items': {'type': 'string'}, 'description':
+            'Stage IDs from memory_timeline to split into a new standalone memory.'},
         'merge_into': {'type': 'string', 'description':
             'Archive this duplicate memory into another shown memory.'},
         'restore': {'type': 'boolean', 'description':
@@ -78,13 +89,12 @@ TRACE = SimpleNamespace(name='trace_mem', inputSchema={
         'delete_reason': {'type': 'string', 'description': 'Why this memory should be deleted.'},
     }}, description=(
         'Correct or rethink an existing memory by its exact bucket_id; never guess an ID. '
-        'Do not use trace_mem to append another telling of the same event or side talk. A real later recurrence can go '
-        'in its timeline with hold/link_to. content replaces the whole body; '
+        'For new later progress on the same thing, prefer hold with link_to. content replaces the whole body; '
         'or old_str/new_str replaces one exact passage; not both. title renames it. importance 1-10 controls '
-        'how strongly it surfaces. pinned=true keeps it in the opening front row. '
-        'merge_into archives a duplicate; restore=true unarchives; close_event=true closes a finished event; '
-        'delete=true asks the user (autonomous activity creates a pending request).'
-        ' edit_reason says why you change it now and is kept only in VEIL history.'))
+        'recall priority; pinned=true keeps it in the opening front row. move_stage+move_to or split_stages '
+        'fixes mis-grouped timeline stages while keeping provenance. merge_into archives a duplicate; '
+        'restore=true unarchives; close_event=true closes a finished event; delete=true asks the user '
+        '(autonomous activity creates a pending request). edit_reason is kept in VEIL history.'))
 
 MEMORY_CATALOG = SimpleNamespace(name='mem_shelf', description=(
     'List visible memory IDs, titles and creation dates, up to count and result capacity. order: "id" '
@@ -100,8 +110,8 @@ MEMORY_CATALOG = SimpleNamespace(name='mem_shelf', description=(
             'created_from': {'type': 'string', 'description': 'YYYY-MM-DD, inclusive.'},
             'created_to': {'type': 'string', 'description': 'YYYY-MM-DD, inclusive.'}}})
 MEMORY_TIMELINE = SimpleNamespace(name='memory_timeline', description=(
-    'Read one experience: the whole story, then its stages with evidence, one page at a time. '
-    'Use a [chat:ID] evidence link with dig_back(message_id) for the original message. '
+    'Read one experience: current body, then its stages with provenance evidence, one page at a time. '
+    'Use [chat:ID] with dig_back(message_id) or [autonomy:ID] with my_log(view="detail") for original records. '
     'Use next_offset from the previous answer to continue; read only.'),
     inputSchema={
         'type': 'object', 'required': ['event_id'], 'additionalProperties': False, 'properties': {
@@ -115,10 +125,9 @@ _PAGE_SCHEMA = {
                        'version': {'type': 'string'}}}
 _PAGE_HINT = 'Use limit to choose a reading range. Pass next_offset as offset (Unicode characters) and version to continue or use another offset in the same version. Restart if version changes.'
 MEMORY_READ = SimpleNamespace(name='read_memory', inputSchema=_PAGE_SCHEMA, description=(
-    'Read a visible memory by memory_id. Use its event_id with memory_timeline for the full story. ' + _PAGE_HINT))
+    'Read a visible memory by memory_id. Use its event_id with memory_timeline for stages and provenance. ' + _PAGE_HINT))
 MEMORY_HISTORY = SimpleNamespace(name='memory_history', inputSchema=_PAGE_SCHEMA, description=(
     'Read older versions of a visible memory by memory_id, newest first. ' + _PAGE_HINT))
-
 
 
 NATIVE_TOOLS = tuple(tool.name for tool in (HOLD, SEARCH, TRACE, MEMORY_HISTORY, MEMORY_CATALOG, MEMORY_READ,
@@ -132,9 +141,11 @@ def is_memory_tool_record(row):
 
 
 class MemoryToolResult(str):
-    """Tool text plus a small, program-produced receipt for the existing activity log."""
+    """Tool text plus a small, program-produced receipt for activity logs and Dream read tracking."""
 
-    def __new__(cls, text, target_id, *, stage_count=None, edited=False):
+    def __new__(cls, text, target_id, *, stage_count=None, edited=False, complete_read=True, completed_ids=None):
         result = super().__new__(cls, text)
         result.memory_receipt = (target_id, stage_count, edited)
+        result.complete_read = complete_read
+        result.completed_ids = completed_ids
         return result

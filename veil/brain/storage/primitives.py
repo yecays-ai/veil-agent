@@ -14,6 +14,9 @@ import re
 
 # ---------- JSON, hashing & frontmatter ----------
 
+MERGED_MEMORY_LIMIT_BYTES = 48 * 1024
+
+
 def json_load(value, default):
     try:
         parsed = json.loads(value) if isinstance(value, str) else value
@@ -223,8 +226,9 @@ def event_edit_state(row, event, *, all_panel_edits=False):
     if row['locked']:
         return 'locked'
     if event is not None and row['lan_edited']:
-        edited, saved = record_time(row['lan_edited']), record_time(event.get('last_story_at'))
-        if all_panel_edits or not edited or not saved or edited.astimezone() > saved.astimezone():
+        edited = record_time(row['lan_edited'])
+        saved = record_time(event.get('last_story_at') or event.get('updated_at'))
+        if all_panel_edits or event.get('story_source') == 'panel' or not edited or not saved or edited.astimezone() >= saved.astimezone():
             return 'edited'
     return None
 
@@ -234,59 +238,31 @@ def normalize_paragraphs(text):
                        if (line := ' '.join(block.split())))
 
 
-def narrative_parts(text, limit):
-    """Prefer paragraphs, then sentence endings. Keep chat offsets stable across restarts."""
-    parts, start = [], 0
-    while len(text) - start > limit:
-        end = start + limit
-        cut = text.rfind('\n', start, end) + 1
-        if cut <= start:
-            cut = max(text.rfind(mark, start, end + 1) + 1 for mark in '。！？.!?')
-            if cut - start < max(1, limit // 3):
-                cut = end
-        parts.append(text[start:cut].rstrip())
-        start = cut
-    if start < len(text):
-        parts.append(text[start:])
-    return parts
+def direct_source_key(source, text):
+    if not source or not text:
+        return ''
+    origin = (source.get('message_ids'), source.get('activity_ids') or source.get('activity_id'))
+    if not any(origin):
+        origin = source.get('run_id')
+    return 'direct:' + json_fingerprint([origin, source.get('version'), ' '.join(text.split())]) if origin else ''
 
 
-def story_projection(story, limit):
-    text = normalize_paragraphs(story)
-    if limit <= 0:
-        return text
-    limit = max(120, limit)
-    if len(text) > limit:
-        head = int(limit * 0.65)
-        text = text[:head].rstrip() + ' … ' + text[-(limit - head - 3):].lstrip()
-    return text[:limit]
+def render_stage(stage):
+    when = record_time(stage.get('at'))
+    stamp = '（日期未知）' if stage.get('at_known') is False else (when.strftime('%m-%d %H:%M') if when else '')
+    line = f'{stamp} {stage.get("text") or ""}'.strip()
+    if stage.get('interpretation'):
+        line += f'（当时理解：{stage["interpretation"]}）'
+    return line
 
 
-# ---------- Legacy experience review ledger identifiers ----------
+def render_stages(stages):
+    return '\n\n'.join(line for stage in stages if (line := render_stage(stage)))
+
+
+# ---------- Legacy experience ledger identifier ----------
 
 REVIEW_LEDGER = 'experience-memory.jsonl'
-FAILURE_LEDGER = 'experience-memory-failures.jsonl'
-REVIEW_ARCHIVE_PREFIX = 'experience-reviews-'
-
-
-def review_slots(row):
-    for index, item in enumerate(row.get('items') or ()):
-        if not isinstance(item, dict):
-            yield index, item
-            continue
-        kind = item.get('kind') or ('update' if row.get('memory_id') else 'entry')
-        ref = item.get('ref') or f"{row.get('time') or ''}:{index}"
-        item = dict(item, ref=str(ref))
-        if kind == 'entry':
-            item.setdefault('entry_index', index)
-        yield index, item
-
-
-def legacy_failure_ref(row):
-    """Exact identifier used by older experience-recovery receipts."""
-    draft = hashlib.sha1(str(row.get('draft') or '').encode()).hexdigest()
-    fields = [str(row.get(k)) for k in ('time', 'stage', 'source_key', 'ref', 'id', 'title')]
-    return 'legacy:' + hashlib.sha1('\0'.join([*fields, draft]).encode()).hexdigest()[:16]
 
 
 # ---------- Canonical SQLite schema & content digest ----------
@@ -302,7 +278,7 @@ CREATE TABLE memories(
     frontmatter_raw TEXT NOT NULL, frontmatter_json TEXT NOT NULL,
     created TEXT, last_active TEXT, type TEXT, importance INTEGER, valence REAL, arousal REAL,
     domain_json TEXT, tags_json TEXT,
-    why_remembered TEXT, meaning TEXT, source_tool TEXT, triggered_by TEXT,
+    why_remembered TEXT, meaning TEXT, source_tool TEXT,
     is_hidden INTEGER NOT NULL DEFAULT 0, is_tombstone INTEGER NOT NULL DEFAULT 0,
     is_deleted INTEGER NOT NULL DEFAULT 0,
     erasure_mode TEXT, deleted_at TEXT, pinned INTEGER, protected INTEGER, anchor INTEGER,
@@ -330,8 +306,7 @@ CREATE TABLE quotes(
     PRIMARY KEY(memory_id, ord));
 CREATE TABLE vectors(
     memory_id TEXT PRIMARY KEY, dim INTEGER NOT NULL, vector BLOB NOT NULL,
-    vector_sha256 TEXT NOT NULL, updated_at TEXT, content_hash TEXT, meaning_dim INTEGER,
-    meaning_vector BLOB, meaning_sha256 TEXT);
+    vector_sha256 TEXT NOT NULL, updated_at TEXT, content_hash TEXT);
 CREATE TABLE events(event_id TEXT PRIMARY KEY, memory_id TEXT, source_count INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE event_sources(event_id TEXT NOT NULL, ord INTEGER NOT NULL, memory_id TEXT, part TEXT,
     PRIMARY KEY(event_id, ord));

@@ -95,8 +95,6 @@ function fixture(name, api, props = {}, globals = {}) {
                   ? { default: "cropper" }
                   : id === "react-easy-crop/react-easy-crop.css"
                     ? {}
-                    : id === "./MemoryReviewDialog"
-                    ? { MemoryReviewDialog: "memory-review-dialog" }
                     : [
                           "./MemoryCognitionPanel",
                           "./MemoryGrowthPanel",

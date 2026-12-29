@@ -25,6 +25,7 @@ from veil.brain.consolidation_state import (
     update_settings,
 )
 from veil.brain.content_safety import contains_secret, redact_text
+from veil.brain.experience_memory import pending_chat
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import read_dream_memories
 from veil.brain.storage.primitives import json_fingerprint
@@ -90,8 +91,10 @@ class CognitiveConsolidator:
     def _load_state(self):
         return load_state(Path(self.store.root) / self.state_file)
 
-    def _save_state(self, state, *, active_memory_ids=None, active_autonomy_ids=None):
-        for key, live in (('processed_memories', active_memory_ids), ('processed_autonomy', active_autonomy_ids)):
+    def _save_state(self, state, *, active_memory_ids=None, active_autonomy_ids=None, active_chat_ids=None):
+        for key, live in (('processed_memories', active_memory_ids),
+                          ('processed_autonomy', active_autonomy_ids),
+                          ('processed_chat', active_chat_ids)):
             if live is not None:
                 ids = set(live)
                 state[key] = {k: v for k, v in state[key].items() if k in ids}
@@ -193,17 +196,28 @@ class CognitiveConsolidator:
             out[item['id']] = item
         return list(out.values())
 
+    def _pending_chat(self, state):
+        exp = getattr(self.chat, 'experience', None)
+        if exp is not None and not exp.enabled():
+            return [], None
+        start = _parse_dt(state.get('chat_started_at') or self._now())
+        return pending_chat(self.store, self.cfg.id, state.get('processed_chat', {}), start)
+
     def _pending_materials(self, state, *, counts_only=False):
         memories = read_dream_memories(self._db_path, metadata_only=True)
         wakes = self._read_activities()
+        pending_chat, active_chat_ids = self._pending_chat(state)
         proc_mem = state.get('processed_memories') or {}
         proc_auto = state.get('processed_autonomy') or {}
         pending_mem = [m for m in memories if proc_mem.get(m['id']) != m['fingerprint'] and not m['sensitive']]
         pending_auto = [a for a in wakes if proc_auto.get(a['started_at']) != a['fingerprint'] and not contains_secret(a)]
         pending_mem.sort(key=lambda m: (m.get('created') or '', m['id']))
         pending_auto.sort(key=lambda a: (a.get('started_at') or '', a['id']))
-        dates = [m['created'] for m in pending_mem if m.get('created')] + [a['started_at'] for a in pending_auto if a.get('started_at')]
-        counts = {'pending_memories': len(pending_mem), 'pending_autonomy': len(pending_auto), 'oldest': min(dates, default='')}
+        dates = ([m['created'] for m in pending_mem if m.get('created')]
+                 + [a['started_at'] for a in pending_auto if a.get('started_at')]
+                 + [c['time'].isoformat() for c in pending_chat if c.get('time')])
+        counts = {'pending_memories': len(pending_mem), 'pending_autonomy': len(pending_auto),
+                  'pending_chat': len(pending_chat), 'oldest': min(dates, default='')}
         if counts_only:
             return counts
         return {
@@ -211,9 +225,22 @@ class CognitiveConsolidator:
             'last_success_at': state['last_success_at'],
             'new_memories': pending_mem,
             'autonomy_items': pending_auto,
+            'pending_chat': pending_chat,
             'active_memory_ids': [m['id'] for m in memories],
             'active_autonomy_ids': [a['started_at'] for a in wakes],
+            'active_chat_ids': active_chat_ids,
         }
+
+    @staticmethod
+    def _chat_directory(pending_chat):
+        groups = {}
+        for item in pending_chat:
+            day = item['time'].astimezone().strftime('%Y-%m-%d')
+            stamp = item['time'].astimezone().strftime('%H:%M')
+            entry = groups.setdefault(day, {'date': day, 'messages': 0, 'first_at': stamp, 'last_at': stamp, 'first_id': item['id']})
+            entry['messages'] += 1
+            entry['last_at'] = stamp
+        return list(groups.values())
 
     def _build_messages(self, materials, limit, calibration, tools):
         head = []
@@ -230,6 +257,7 @@ class CognitiveConsolidator:
             'autonomy_activities': [{'activity_id': a['id'], 'started_at': a['started_at'], 'result': a['result'],
                                      'focus': short_activity_text(a['focus'] or a['decision'], 100)}
                                     for a in materials['autonomy_items']],
+            **({'unreviewed_chat_days': self._chat_directory(materials['pending_chat'])} if materials.get('pending_chat') else {}),
         }
         # A directory is a clue, not a batch or an assertion that anything was read.
         # If the index is too large, the ordinary browsing tools remain available.
@@ -237,7 +265,7 @@ class CognitiveConsolidator:
         messages = msg({**payload, **directory})
         if (len(json.dumps(directory, ensure_ascii=False).encode('utf-8')) > (self.cfg.tools or {}).get('max_result_bytes', 8192)
                 or estimate_request_tokens(messages, tools, calibration=calibration) > limit):
-            messages = msg({**payload, 'directory': 'Use mem_shelf or my_log directory with pending_only=true to find pending material; omit it to browse older material.'})
+            messages = msg({**payload, 'directory': 'Use mem_shelf, my_log, or dig_back with pending_only=true to find pending material; omit it to browse older material.'})
         return messages
 
     # ---------- Model execution ----------
@@ -258,13 +286,17 @@ class CognitiveConsolidator:
         turn.turn.dream_pending = {
             'mem_shelf': frozenset(m['id'] for m in materials['new_memories']),
             'my_log': frozenset(a['started_at'] for a in materials['autonomy_items']),
+            'dig_back': tuple(materials.get('pending_chat') or ()),
+            'dig_back_versions': {c['id']: c['version'][:16] for c in materials.get('pending_chat') or ()},
         }
         _, window = native_token_limits(cfg.provider)
         limit = min(cfg.provider['max_input_tokens'], window - 1 if window else float('inf'))
         usage = {'cost_cny': 0.0, 'prompt_tokens': 0, 'completion_tokens': 0, 'cached_tokens': 0,
                  'model': cfg.provider['model'], 'changes': turn.context.dream_changes,
                  'edited_memories': turn.context.dream_edited_memories,
-                 'read_memories': turn.context.dream_surfaced, 'read_activities': turn.context.dream_activity_reads}
+                 'read_memories': turn.context.dream_completed_reads,
+                 'read_activities': turn.context.dream_activity_reads,
+                 'read_chats': turn.context.dream_chat_reads}
         messages = None
 
         for index in turn.steps():
@@ -380,7 +412,7 @@ class CognitiveConsolidator:
             except (OSError, sqlite3.Error, UserError) as exc:
                 return self._finish(run_id, started_at, trigger, 'failed', f'inputs_unavailable:{type(exc).__name__}')
             self._running_counts = materials['counts']
-            if trigger != 'manual' and not materials['new_memories'] and not materials['autonomy_items']:
+            if trigger != 'manual' and not materials['new_memories'] and not materials['autonomy_items'] and not materials.get('pending_chat'):
                 return {'ok': True, 'status': 'skipped', 'reason': 'no_new_material'}
 
             if hasattr(getattr(self.chat, 'profile', None), 'reverify_relationship_evidence'):
@@ -405,6 +437,8 @@ class CognitiveConsolidator:
         }
         with self.mutex:
             state = self._load_state()
+            if not state['chat_started_at']:
+                state['chat_started_at'] = started_at
             state.update(last_run_at=finished_at, last_run_id=run_id, last_status=status, last_reason=reason)
             if status == 'failed' or reason == 'no_pending_progress':
                 started = _parse_dt(started_at)
@@ -416,8 +450,10 @@ class CognitiveConsolidator:
                 if advance:
                     state['processed_memories'].update(advance['memories'])
                     state['processed_autonomy'].update(advance['autonomy'])
+                    state['processed_chat'].update(advance.get('chat') or {})
                 self._save_state(state, active_memory_ids=(active or {}).get('memories'),
-                                 active_autonomy_ids=(active or {}).get('autonomy'))
+                                 active_autonomy_ids=(active or {}).get('autonomy'),
+                                 active_chat_ids=(active or {}).get('chat'))
             else:
                 self._save_state(state)
         self.store.append(self.log_file, record)
@@ -426,22 +462,30 @@ class CognitiveConsolidator:
     def _record_outcome(self, run_id, started_at, trigger, materials, outcome, duration_ms):
         reads = outcome.get('read_memories') or {}
         activities = outcome.get('read_activities') or {}
+        chats = outcome.get('read_chats') or {}
         sent_mem = [m for m in materials['new_memories'] if reads.get(m['id']) == m['read_revision']]
         sent_auto = [a for a in materials['autonomy_items'] if activities.get(a['started_at']) == a['fingerprint']]
+        sent_chat = [c for c in (materials.get('pending_chat') or ()) if chats.get(c['id']) == c['version'][:16]]
         status = outcome.get('status') or 'failed'
         reason = outcome.get('reason') or ''
         advance = None
         edited = outcome.get('edited_memories') or {}
         if status == 'completed':
             mem_marks = {m['id']: m['fingerprint'] for m in sent_mem}
-            mem_marks.update(edited)
+            pending_ids = {m['id'] for m in materials['new_memories']}
+            # Writing a continuation doesn't show the model the rest of an unread memory.
+            mem_marks.update((mid, version) for mid, version in edited.items()
+                             if mid not in pending_ids or mid in mem_marks)
             auto_marks = {a['started_at']: a['fingerprint'] for a in sent_auto}
-            advance = {'memories': mem_marks, 'autonomy': auto_marks}
-            if trigger == 'scheduled' and not (sent_mem or sent_auto or edited.keys() & {m['id'] for m in materials['new_memories']}):
+            chat_marks = {c['id']: c['version'][:16] for c in sent_chat}
+            advance = {'memories': mem_marks, 'autonomy': auto_marks, 'chat': chat_marks}
+            if trigger == 'scheduled' and not (sent_mem or sent_auto or sent_chat):
                 reason = 'no_pending_progress'
         extra = {
             'model': outcome.get('model') or '',
-            'inputs': {'new_memory_ids': [m['id'] for m in sent_mem], 'autonomy_ids': [a['id'] for a in sent_auto]},
+            'inputs': {'new_memory_ids': [m['id'] for m in sent_mem],
+                       'autonomy_ids': [a['id'] for a in sent_auto],
+                       'chat_ids': [c['id'] for c in sent_chat]},
             'changes': list(outcome.get('changes') or []),
             'note': outcome.get('note') or '',
             'cost_cny': round(float(outcome.get('cost_cny') or 0.0), 6),
@@ -450,7 +494,9 @@ class CognitiveConsolidator:
             'cached_tokens': outcome.get('cached_tokens') or 0,
             'duration_ms': duration_ms,
         }
-        active = {'memories': [*materials['active_memory_ids'], *edited], 'autonomy': materials['active_autonomy_ids']}
+        active = {'memories': [*materials['active_memory_ids'], *edited],
+                  'autonomy': materials['active_autonomy_ids'],
+                  'chat': materials.get('active_chat_ids')}
         return self._finish(run_id, started_at, trigger, status, reason, extra=extra, advance=advance, active=active)
 
     # ---------- Status & budget ----------
@@ -510,6 +556,7 @@ class CognitiveConsolidator:
                 **route, **counts,
                 'processed_memories': len(state.get('processed_memories') or {}),
                 'processed_autonomy': len(state.get('processed_autonomy') or {}),
+                'processed_chat': len(state.get('processed_chat') or {}),
                 'last_run_at': state.get('last_run_at') or '', 'last_success_at': state.get('last_success_at') or '',
                 'last_status': state.get('last_status') or 'never', 'last_reason': state.get('last_reason') or '',
             },

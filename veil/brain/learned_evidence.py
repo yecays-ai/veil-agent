@@ -7,8 +7,8 @@ import time
 
 from veil.brain.storage.brain_events import STAGE_EVIDENCE, chat_revisions
 from veil.brain.storage.brain_read import connect_readonly, user_stage_citations
-from veil.brain.storage.primitives import SOURCE_REF, norm_text as _norm_text
-from veil.core.agent_types import character_can_read_chat, character_chat_text, identity_text, message_id_for, timeline_time, whisper_payload
+from veil.brain.storage.primitives import SOURCE_REF, norm_text as _norm_text, sha256_hex
+from veil.core.agent_types import character_chat_text, identity_text, is_shared_chat_message, message_id_for, timeline_time, whisper_payload
 
 SECTIONS = ('facts', 'growth')
 ALL_SECTIONS = ('facts', 'growth', 'relationship', 'ongoing')
@@ -76,9 +76,15 @@ def chat_unchanged_since(row, saved_at):
     return not edited or float('-inf') < timeline_time(edited) <= timeline_time(saved_at)
 
 
-def current_chat_evidence(row, quote, saved_at, limit, *, role='user'):
+def message_version(role, text, edited_at):
+    return sha256_hex(role + '\n' + ' '.join(text.split()) + ('\n' + edited_at if edited_at else ''))
+
+
+def current_chat_evidence(row, quote, saved_at, limit, *, role='user', version=None):
     if not row or row['role'] != role:
         return False
+    if version:
+        return message_version(role, row['text'], row.get('edited_at')) == version
     if quote is None:
         return chat_unchanged_since(row, saved_at)
     text = ' '.join(row['text'].split())
@@ -128,7 +134,7 @@ class LearnedEvidence:
                     if not isinstance(mid, str) or not SOURCE_REF.fullmatch(f'chat:{mid}') or (ids is not None and mid not in ids):
                         continue
                     text = character_chat_text(row.get('content', row.get('text')), mid)
-                    if (mid not in seen and not row.get('recalled') and row.get('role') in roles and character_can_read_chat(row)
+                    if (mid not in seen and row.get('role') in roles and is_shared_chat_message(row)
                             and isinstance(text, str) and text.strip() and '\ufffd' not in text):
                         seen[mid] = {'role': row['role'], 'text': text, 'edited_at': row.get('edited_at'),
                                      'time': row.get('time') if isinstance(row.get('time'), str) else '', 'seq': seq}
@@ -170,9 +176,9 @@ class LearnedEvidence:
 
     @staticmethod
     def _stage_origins(db, kind, key, memory_id, chat_index, budget, result):
-        def verify(mid, quote=None, stamp=None):
+        def verify(mid, quote=None, stamp=None, version=None):
             raw = chat_index.get(mid) if isinstance(mid, str) else None
-            if current_chat_evidence(raw, quote, stamp, None):
+            if current_chat_evidence(raw, quote, stamp, None, version=version):
                 result['infos'][mid] = raw
             else:
                 result['missing_origin'] = True
@@ -194,8 +200,8 @@ class LearnedEvidence:
             where, key = 'stage_id IN (SELECT value FROM json_each(?))', json.dumps(list(moved))
         query = f"SELECT event_id,memory_id,stage_id,payload_json,id FROM {STAGE_EVIDENCE} WHERE {where} ORDER BY ledger_seq DESC,id DESC"
         for rows in _pages(db, query, key, budget, EVIDENCE_STAGE_PAGES, EVIDENCE_PAGE_ROWS):
-            for _, _, _, mid, text in user_stage_citations(rows, revisions, moved):
-                verify(mid, ' '.join(text.split()) if isinstance(text, str) else '')
+            for _, _, _, mid, proof in user_stage_citations(rows, revisions, moved):
+                verify(mid, ' '.join((proof.get('text') or '').split()), version=proof.get('version'))
             if result['infos'] or len(rows) < EVIDENCE_PAGE_ROWS:
                 break
         else:

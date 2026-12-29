@@ -17,7 +17,6 @@ import {
 } from "./MemoryUi";
 import { HairlineSwitch, useAsyncTask } from "./uiPrimitives";
 import { MemoryGrowthPanel, type Growth } from "./MemoryGrowthPanel";
-import { MemoryReviewDialog } from "./MemoryReviewDialog";
 
 type Counts = { active?: number; archived?: number; events_total?: number; week_added?: number; week_updated?: number };
 type Layer = {
@@ -90,7 +89,7 @@ type DreamStatus = {
   settings_revision?: number;
   effective?: { status_text?: string; last_run_at?: string; last_status?: string; last_reason?: string;
     model: string; effort?: string; follow_chat: boolean; running: boolean; code: string;
-    pending_memories: number; pending_autonomy: number; oldest?: string };
+    pending_memories: number; pending_autonomy: number; pending_chat?: number; oldest?: string };
   budget?: { pending_cny?: string; spent_cny?: string | null; remaining_cny?: string; unavailable?: boolean };
   recent_runs?: {
     cost_cny: number;
@@ -315,11 +314,9 @@ export function MemoryEngineView({
   onOpenVault,
   tab,
   setTab,
-  reviewAllowed = true,
 }: {
   tab: EngineTab;
   setTab: (tab: EngineTab) => void;
-  reviewAllowed?: boolean;
   mode: "desktop" | "mobile";
   onOpenVault?: () => void;
 }) {
@@ -519,7 +516,7 @@ export function MemoryEngineView({
                   ) : dream?.available && (
                     <div className="text-xs mt-2 leading-6 text-ink-muted">
                       <p>{state?.status_text} · {state?.model} · {state?.follow_chat ? "跟随聊天" : "独立模型"} · 推理 {state?.effort || "模型默认"}</p>
-                      <p>待整理 {state?.pending_memories} 条记忆、{state?.pending_autonomy} 次自主活动 {state?.oldest && `· 最早 ${stamp(state.oldest)}`}</p>
+                      <p>待整理 {state?.pending_memories} 条记忆、{state?.pending_autonomy} 次自主活动{state?.pending_chat ? `、${state.pending_chat} 条未回顾聊天` : ""} {state?.oldest && `· 最早 ${stamp(state.oldest)}`}</p>
                       <p>{dream.budget?.spent_cny == null ? "今日账本暂不可读" : `今日 ¥${dream.budget.spent_cny} · 共享余额 ¥${dream.budget.remaining_cny}`}</p>
                       {Number(dream.budget?.pending_cny) > 0 && <p>在途预留 ¥{dream.budget?.pending_cny}，停止后按回执结算</p>}
                       {last && lastDream !== "no_new_material" && (() => {
@@ -631,7 +628,6 @@ export function MemoryEngineView({
           </div>
         )}
 
-        {tab === "health" && reviewAllowed && <MemoryReviewDialog />}
         {tab === "health" && health && (
           <div className="space-y-5 max-w-[920px]">
             <HealthSummary health={health} locked={locked} onScan={() => healthScan()} />

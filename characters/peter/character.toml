@@ -64,26 +64,15 @@ input_cny_per_million = "0"
 # vector_candidates = 8
 # breaker_failures = 3
 # breaker_seconds = 300
-# Ticket 354: the program's fallback memory. When enough new chat has piled up and you two have gone quiet,
-# the chat model (as Peter) reads only the messages you sent each other and writes down what he would remember,
-# or nothing. Lan's switch on the memory page overrides `enabled`. This table must stay below the [memory] keys.
+# Recent-experience context & Dream unreviewed-chat catch-up (no daytime background LLM calls).
 [memory.experience]
 enabled = true
-min_chars = 3000            # new visible chat needed before he tidies it (then he waits until you are quiet)
-idle_minutes = 30
-floor_chars = 200           # less than this is never looked at, even at the end of the day
-day_end = "23:30"           # after this (or once the date has changed) a smaller amount is looked at too
-day_end_idle_minutes = 10
-daily_budget_cny = "1"      # Lan 2026-11-14: chat model, at most ¥1 a day
-recent_days = 3             # entries this new are placed before the chat history; 0 = only normal recall
+day_end = "23:30"           # local boundary for the nightly Dream window
+recent_days = 3             # recent memories placed before chat history; 0 = only normal recall
 recent_chars = 1500
 
 [memory.events]
-# Ticket 421: one experience, one memory. Peter's own saves and the background tidy first look for the
-# experience a new part belongs to; a real development continues it, an unrelated thing starts a new one.
-# stage_chars = 0            # 0 keeps the whole stage; the model's real output budget is the limit
-# summary_chars = 0         # 0 keeps the whole story; chat recall still obeys its token budget
-# story_batch_chars = 12000 # long events are merged in batches, never by cutting the request JSON
+# Stage-backed event memories with a single authoritative body in brain.db.
 # timeline_page = 20
 # evidence_minutes = 30
 

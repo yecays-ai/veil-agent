@@ -25,7 +25,7 @@ ROLES = ('peter', 'autonomy', 'background', 'dream', 'glance', *OPTIONAL_ROLES)
 GLANCE_DEFAULT_MODEL = 'grok-4.6'
 PROTOCOLS = ('openai', 'gemini_native')
 INPUT_MODALITIES = ('text', 'image', 'audio', 'pdf', 'video')
-PROTOCOL_FIELDS = ('requires_user_wake', 'story_thinking')
+PROTOCOL_FIELDS = ('requires_user_wake',)
 MODEL_CAPABILITIES = ('provider_output_tokens', 'reasoning_field', 'input_modalities', *PROTOCOL_FIELDS)
 FOLLOW_CHAT = 'follow-chat'
 ROLE_LABELS = {'peter': '聊天', 'autonomy': '自主活动', 'background': '记忆后台', 'dream': 'Dream',
@@ -145,8 +145,6 @@ def _protocol_overrides(raw):
     values = {k: raw[k] for k in PROTOCOL_FIELDS if k in raw}
     if 'requires_user_wake' in values and type(values['requires_user_wake']) is not bool:
         raise SettingsError('系统唤醒边界必须是布尔值。')
-    if 'story_thinking' in values and values['story_thinking'] not in ('enabled', 'disabled'):
-        raise SettingsError('事件故事推理仅可开启或关闭。')
     return values
 
 

@@ -7,12 +7,12 @@ import json
 import re
 from sqlite3 import Error as SQLiteError
 
+from veil.brain.memory_tool_protocol import MemoryToolResult
 from veil.core.facts import text_page
 from veil.brain.storage.brain_read import (
-    BrainRead, linked_events, raw_markdown, stage_reasons,
+    BrainRead, effective_memory_body, event_bodies, raw_markdown, resolved_event_body, stage_reasons,
 )
 from veil.brain.storage.primitives import archived_card, card_revision, public_memory_visible, record_wall_time
-
 
 
 def date_bound(value, *, upper):
@@ -114,9 +114,11 @@ class MemoryLookup:
             visible = public_memory_visible(record) or (panel and archived_card(record) and not record.get('is_hidden'))
             if not visible or key in self.memory.replacing_ids:
                 return 'This memory does not exist or cannot be read.', '被拒绝', 'read_memory'
+            event = event_bodies(reader.connection, (key,)).get(key)
+            if event:
+                record['body'] = resolved_event_body(record['body'], *event[1:], archived=archived_card(record))
             revision = card_revision(record)
             title = record.get('title') or record.get('name') or key
-            event = linked_events(reader.connection, (key,)).get(key)
             if event and record['raw_markdown'] == b'' and not record['why_remembered']:
                 record['why_remembered'] = stage_reasons(reader.connection, [event[0]]).get(event[0], '')
             raw = raw_markdown(record) or ''
@@ -124,13 +126,19 @@ class MemoryLookup:
                 related = [r for r in reader.related_memory_refs(key) if r['memory_id'] not in self.memory.replacing_ids] if not offset else []
             except SQLiteError:
                 related = []
-        result = self._page(args, raw, related, result_limit, f'{title[:80]}（{key}）', event[0] if event else None)
-        if not panel and result[1] == '成功':
-            self.memory.mark_surfaced({key: revision})
+            extra = {'related_memories': related} if related else {}
+            if not offset and (refs := reader.revision_sources(event[0] if event else None, key)):
+                extra['revision_sources'] = refs
+        result = self._page(args, raw, extra, result_limit, f'{title[:80]}（{key}）', event[0] if event else None)
+        if result[1] == '成功':
+            if not panel:
+                self.memory.mark_surfaced({key: revision})
+            complete = json.loads(result[0])['next_offset'] is None
+            return MemoryToolResult(result[0], key, complete_read=complete), result[1], result[2]
         return result
 
     @staticmethod
-    def _page(args, raw, related, result_limit, summary, event_id=None):
+    def _page(args, raw, extra, result_limit, summary, event_id=None):
         key, offset = args['memory_id'], args.get('offset', 0)
         if type(offset) is not int or offset < 0:
             return 'The memory offset is invalid.', '被拒绝', summary
@@ -144,7 +152,7 @@ class MemoryLookup:
             return 'limit must be a positive integer.', '被拒绝', summary
         result = text_page(key, raw, offset, version, result_limit, id_field='memory_id', limit=limit,
                            metadata={'event_id': event_id} if event_id else None,
-                           optional={'related_memories': related} if related else None)
+                           optional=extra)
         if result is None:
             return 'The result limit is too small to return the requested memory content.', '出错', summary
         return result, '成功', summary
@@ -156,13 +164,22 @@ class MemoryLookup:
         if not isinstance(event_id, str) or not event_id.strip():
             return 'event_id is required.', '被拒绝', 'memory_timeline'
         offset = args.get('offset') or 0
-        text = events.timeline(event_id.strip(), offset=offset, limit=args.get('limit'))
-        if not text:
+        out = events.timeline(event_id.strip(), offset=offset, limit=args.get('limit'))
+        if not out:
             return 'No experience with that id; nothing was read.', '被拒绝', event_id[:40]
-        if offset == 0 and (event := events.story.event(event_id.strip())) and (mid := event.get('memory_id')):
-            if (row := self.memory._brain_read(lambda r: r.memory(mid))) and public_memory_visible(row) and mid not in self.memory.replacing_ids:
-                self.memory.mark_surfaced({mid: card_revision(row)})
-        return text[0], '成功', event_id[:40]
+        result_text = out[0]
+        # Only the first timeline page includes the current body.
+        result_text.complete_read = offset == 0
+        if offset == 0 and (event := events.event(event_id.strip())) and (mid := event.get('memory_id')):
+            def read_rev(reader):
+                row = reader.memory(mid)
+                if not row or not public_memory_visible(row) or mid in self.memory.replacing_ids:
+                    return None
+                eff = effective_memory_body(reader.connection, mid, row['body'])
+                return card_revision({**row, 'body': eff})
+            if rev := self.memory._brain_read(read_rev):
+                self.memory.mark_surfaced({mid: rev})
+        return result_text, '成功', event_id[:40]
 
     def history(self, args, result_limit):
         memory_id = args.get('memory_id')
@@ -183,4 +200,4 @@ class MemoryLookup:
             f"Why this memory matters (why_remembered): {row.get('why_remembered') or 'not provided'}\n"
             f"Complete memory before the change:\n{row['old_content']}"
             for row in rows)
-        return self._page(args, rendered, [], result_limit, f'历史：{summary}（{len(rows)} 个旧版本）')
+        return self._page(args, rendered, {}, result_limit, f'历史：{summary}（{len(rows)} 个旧版本）')

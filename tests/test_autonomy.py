@@ -854,34 +854,6 @@ daily_budget_cny = "2"
         self.controller._save_alarms(self.controller._read_alarms() + [alarm])
         self.assertTrue(self.controller.claim_due(allow_periodic=False))
 
-    def test_event_story_requests_keep_their_module_limit_during_a_wake(self):
-        from veil.brain.event_story import EventStory
-
-        category = 'experience_memory'
-        accounting = 'event-story'
-        events = SimpleNamespace(cfg=self.cfg, model=self.model, budget=self.budget,
-                                 cost_category=category, daily_cap=Decimal(0))
-        messages = [{'role': 'user', 'content': 'Fixture event story'}]
-        with self.budget.autonomous(self.cfg.id):
-            before = len(self.store.read('costs.jsonl'))
-            with self.assertRaises(BudgetExceeded):
-                EventStory.request_model(events, messages, accounting, 512)
-            self.model.assert_not_called()
-            self.assertEqual(len(self.store.read('costs.jsonl')), before)
-            events.daily_cap = self.budget.estimate_reserve_amount(self.cfg, messages=messages)
-            EventStory.request_model(events, messages, accounting, 512)
-            amount, pending = self.budget.category_totals(self.cfg.id, category=category)
-            self.assertGreater(amount, 0)
-            self.assertEqual(pending, 0)
-            events.daily_cap = amount
-            with self.assertRaises(BudgetExceeded):
-                EventStory.request_model(events, messages, accounting, 512)
-            self.model.assert_called_once()
-        restarted = Budget(self.store)
-        self.assertEqual(restarted.totals(), (amount, amount, Decimal(0)))
-        self.assertEqual(restarted.category_totals(self.cfg.id), (amount, Decimal(0)))
-        self.assertEqual(restarted.category_totals(self.cfg.id, category=category), (amount, Decimal(0)))
-
     def test_invalid_saved_wake_count_uses_character_default(self):
         self.activity.set(True)
         settings = self.activity.snapshot()

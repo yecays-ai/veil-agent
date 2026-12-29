@@ -10,16 +10,15 @@ import uuid
 from contextlib import closing
 from pathlib import Path
 
-from veil.brain.consolidation_state import experience_cap, load_experience_settings
+from veil.brain.experience_memory import chat_source_guard, erase_experience_drafts
 from veil.brain.memory_tool_protocol import MemoryToolResult
 from veil.brain.recall.recall_lifecycle import RecallLifecycle
-from veil.brain.experience_batch import chat_source_guard
 from veil.brain.storage import brain_writer
-from veil.brain.storage.brain_authority import Sidecar, attach_authority, prepare_write_receipts
+from veil.brain.storage.brain_authority import ProjectionLocked, Sidecar, attach_authority, prepare_write_receipts
 from veil.brain.storage.brain_lock import event_write_lock, write_lock
 from veil.brain.storage.brain_migrate import migrate_role
-from veil.brain.storage.brain_read import BrainRead, memory_story
-from veil.brain.storage.primitives import event_edit_state, is_retired, json_load, recall_visible
+from veil.brain.storage.brain_read import BrainRead, effective_memory_body
+from veil.brain.storage.primitives import recall_visible
 from veil.core.agent_types import RequestNotSent, UserError
 
 ERASE_NOTE = '记忆文件和程序保存的旧版本都已从硬盘抹掉。'
@@ -36,49 +35,50 @@ def memory_dir(root, character):
 
 
 def record_memory(memory, fields, *, events, via, source=None, source_key=''):
-    """Choose one write path. An explicit link to a standalone note is not an event."""
+    """Write a new experience or append new progress directly onto an existing memory."""
     link, settings = fields.get('link_to'), (memory.cfg.memory or {}).get('events')
-    target = events.event_for_memory(link) if events and link else None
-    from_experience = via == 'experience'
-    if from_experience:
-        if not events:
-            raise UserError('经历整理需要事件写入；这批消息尚未保存。')
-    elif not events or not isinstance(settings, dict) or (link and not (target and settings.get('enabled', True))):
+    if not events or not isinstance(settings, dict) or not settings.get('enabled', True):
         return {'memory_id': memory.created_id(memory.call('hold', fields, via=via))}
 
-    return events.record(fields['content'], fields['title'], event_id=target,
-                         why='经历整理' if from_experience else fields.get('why_remembered', ''),
-                         importance=fields.get('importance'), pinned=fields.get('pinned'),
-                         interpretation=fields.get('meaning', ''), at=(source or {}).get('to'),
-                         source=source, source_key=source_key, from_experience=from_experience,
-                         related_memory_id=link if not target else None)
+    locked = False
+    if link:
+        with BrainRead(memory.brain_authority.db_path) as reader:
+            locked = reader.state(link)['locked']
+        if locked and not (fields.get('title') or '').strip():
+            raise ProjectionLocked('This memory is locked; provide a title to save a separate linked memory.')
+    return events.record(
+        fields['content'], fields.get('title', ''), memory_id=None if locked else link,
+        related_memory_id=link if locked else None,
+        why=fields.get('why_remembered', ''), importance=fields.get('importance'),
+        pinned=fields.get('pinned'), interpretation=fields.get('meaning', ''),
+        at=(source or {}).get('to'), source=source, source_key=source_key,
+    ) | {'separate_linked': locked}
 
 
 def revise_memory(memory, memory_id, text, seen, *, events, via, reason, title='', why='',
                   sources=None, source=None, source_key='', archive_raw=False, expected_revisions=None):
-    """Revise event or standalone text without writing a second copy of the current body."""
-    event_id = None
-    if events and via != 'experience-rewrite':
-        event_id = events.event_for_memory(memory_id)
-    elif events and (event := events.event_row_for_memory(memory_id)) and event.get('status') != 'merged':
-        event_id = event['event_id']
+    """Revise event or standalone memory body directly without a second story copy."""
+    event_id = events.event_for_memory(memory_id) if events else None
     if event_id:
         status = events.revise(event_id, text, title, seen=seen, why=reason, why_remembered=why, merge_sources=sources,
-                               source=source, source_key=source_key, expected_revisions=expected_revisions)
+                               source=source, source_key=source_key, archive_raw=archive_raw,
+                               expected_revisions=expected_revisions)
         return status, event_id, None
     if not sources and seen.strip() == text:
         if title or why:
-            text = None  # Metadata-only; the transaction still checks the seen body.
+            text = None
         elif memory.content_for(memory_id) == seen:
             return 'unchanged', None, None
     fields = {'bucket_id': memory_id, 'content': text, 'edit_reason': reason,
               '_seen_bodies': {memory_id: seen, **(sources or {})}, 'archive_raw': archive_raw}
     if expected_revisions:
         fields['_seen_revisions'] = expected_revisions
-    if source and source.get('versions'):
-        fields['_source_versions'] = source['versions']
-        if source_key:
-            fields['_revision'] = {'source_key': source_key, 'source': {k: v for k, v in source.items() if k != 'versions'}}
+    if isinstance(source, dict):
+        if source.get('versions'):
+            fields['_source_versions'] = source['versions']
+        clean = {k: v for k, v in source.items() if k != 'versions'}
+        if clean or source_key:
+            fields['_revision'] = {**({'source_key': source_key} if source_key else {}), 'source': clean}
     fields.update((k, v) for k, v in (('title', title), ('why_remembered', why)) if v)
     return 'revised', None, memory.call('trace_mem', fields, via=via)
 
@@ -115,15 +115,7 @@ class Memory(RecallLifecycle):
         with self.mutex:
             if not hasattr(self, '_event_memory'):
                 from veil.brain.event_memory import EventMemory
-
-                def daily_cap():
-                    exp = (self.cfg.memory or {}).get('experience')
-                    fallback = load_experience_settings(exp)['daily_budget_cny'] if exp is not None else None
-                    return experience_cap(self.store, f'{self.cfg.id}/experience-memory.json', fallback)
-                self._event_memory = EventMemory(
-                    self, settings, model=(model if model is not None else self.model)
-                    if explicit and settings.get('enabled', True) else None,
-                    budget=self.budget, cost_category='experience_memory', daily_cap=daily_cap)
+                self._event_memory = EventMemory(self, settings)
                 if (self.store.root / self.cfg.id / 'chat.jsonl').is_file():
                     self.recovered_chat_changes = self._event_memory.retire_chat_drafts(None)
                     if self.recovered_chat_changes and self.reverify_relationship_evidence:
@@ -164,7 +156,6 @@ class Memory(RecallLifecycle):
         try:
             if not op_id:
                 return authority.call(name, args, embedder=embedder)
-            # A read revision is a write precondition, not part of an interrupted operation's identity.
             fingerprint_args = ({k: v for k, v in args.items() if k != 'expected_sha256'}
                                 if name == 'trace_mem' and args.get('_panel_edit') is False else args)
             legacy = (self.write_fingerprint({k: v for k, v in args.items() if k not in ('link_to', 'meaning')})
@@ -187,7 +178,10 @@ class Memory(RecallLifecycle):
         return self._brain_read(lambda r: r.title(memory_id))
 
     def content_for(self, memory_id):
-        return self._brain_read(lambda r: r.body(memory_id))
+        def read(reader):
+            row = reader.connection.execute('SELECT body, bucket FROM memories WHERE id=?', (memory_id,)).fetchone()
+            return effective_memory_body(reader.connection, memory_id, row[0], archived=row[1] == 'archive') if row else None
+        return self._brain_read(read)
 
     def deleted_for(self, memory_id):
         def deleted(reader):
@@ -205,53 +199,8 @@ class Memory(RecallLifecycle):
 
     # ---------- Visibility & diagnostics ----------
 
-    def revision_target(self, memory_id):
-        # A pending decision suspends updates without making the draft obsolete.
-        with BrainRead(self.brain_authority.db_path) as reader:
-            row = reader.memories([memory_id]).get(memory_id)
-        if row and row['delete_pending']:
-            return {'delete_pending': True}
-        return row if memory_id not in self.replacing_ids and recall_visible(row) else None
-
     def refresh_visibility(self, memory_id):
         return memory_id in self.visible_records((memory_id,), visibility_only=True)
-
-    def experience_candidates(self, keys, *, events):
-        if not keys:
-            return {}
-
-        def read(reader):
-            reader.connection.execute('BEGIN')
-            if not (candidates := reader.experience_candidates(keys, events=events)):
-                return {}
-            chains = reader.experience_links(candidates, chains=True)
-            neighbours = reader.memories((k for ch in chains.values() for k in ch[1:]), visibility_only=True)
-            offers = {}
-            for key, row in candidates.items():
-                if not (body := row['body']):
-                    continue
-                event = None
-                if row['event_id']:
-                    event = json_load(row['event_json'] or '{}', None)
-                    if not isinstance(event, dict):
-                        continue
-                    event.update(event_id=row['event_id'], status=row['event_status'], story=row['event_story'])
-                    if is_retired(event):
-                        continue
-                if event_edit_state(row, event):
-                    continue
-                stages = [{'id': o, 'title': neighbours[o]['title'] or neighbours[o]['name'] or ''}
-                          for o in chains[key][1:] if recall_visible(neighbours.get(o))]
-                item = {'id': key, 'title': row['title'] or row['name'] or '', 'written': '', 'text': body,
-                        'whole': True, 'rewritten_times': row['versions'], 'full_chars': len(body), 'stages': stages[:4]}
-                if event:
-                    item.update(event_id=event['event_id'], written=event.get('last_saved_at') or '',
-                                stage_count=event.get('stage_count'), story_pending=bool(event.get('story_pending')),
-                                whole=not (bool(event.get('story_pending')) or body.split() != (event.get('story') or '').split()))
-                offers[key] = item
-            return offers
-
-        return self._brain_read(read, default={}, on_error=lambda exc: self.retrieval_failure('experience_candidates', exc))
 
     def tool_failure(self, tool, exc, operation_id=None):
         _, error_code = self._log_failure('memory_tool_failed', exc, tool=tool)
@@ -271,15 +220,16 @@ class Memory(RecallLifecycle):
     # ---------- Erasure & slash commands ----------
 
     def erase(self, memory_id, *, expected_sha256=''):
-        from veil.brain.experience_batch import erase_experience_drafts
         with (
             event_write_lock(self.cfg.id),
             write_lock(self.store, self.cfg.id),
             closing(brain_writer.connect_write(self.brain_authority.db_path)) as conn,
         ):
             if expected_sha256:
-                event = memory_story(conn, memory_id)
-                brain_writer._check_expected_sha(conn, memory_id, expected_sha256, story=event[1] if event else None)
+                row = conn.execute('SELECT body, bucket FROM memories WHERE id=?', (memory_id,)).fetchone()
+                eff = effective_memory_body(conn, memory_id, row[0], archived=row[1] == 'archive') if row else None
+                brain_writer._check_expected_sha(conn, memory_id, expected_sha256,
+                                                 story=eff if row and eff != row[0] else None)
             if not brain_writer.confirm_delete_pending(conn, memory_id):
                 return False
             erase_experience_drafts(self.store, self.cfg.id, memory_id)

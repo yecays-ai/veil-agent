@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import json
-import sqlite3
+from os.path import commonprefix
 from datetime import datetime
 
 from veil.brain.storage.primitives import (
+    ACTIVE_MEMORY_SQL,
     current_event_sql,
     event_clock_time,
     parse_frontmatter,
+    render_stages,
     record_time,
 )
 
@@ -25,7 +27,6 @@ EVENT_LEDGER_FILES = {
     'event-dream-report.jsonl': 'event-dream-report',
 }
 EVENT_STATE_FILE = 'event-dream.json'
-PENDING_DIGEST = 'experience-pending'
 EVENT_LEDGER_SCHEMA = """
 CREATE TABLE IF NOT EXISTS event_ledger(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -163,7 +164,7 @@ def chat_revisions(connection, event_ids, *, cards=(), event_payload=True):
         JOIN events ev ON ev.event_id=e.value JOIN event_ledger r ON r.id=(
             SELECT id FROM event_ledger WHERE event_id=e.value AND kind='event-revision'
             AND json_valid(payload_json) AND json_extract(payload_json,'$.state') IN ('done','superseded')
-            AND json_extract(payload_json,'$.source.kind')='chat'{boundary}
+            AND json_array_length(payload_json,'$.source.message_ids')>0{boundary}
             ORDER BY json_extract(payload_json,'$.state')='done' DESC,id DESC LIMIT 1)
     """, (_as_json(list(event_ids)),))
     revisions = {eid: dict(json.loads(raw), ledger_id=seq) for eid, seq, raw in rows}
@@ -174,7 +175,7 @@ def chat_revisions(connection, event_ids, *, cards=(), event_payload=True):
         for mid, raw in connection.execute("""
                 SELECT memory_id,payload_json FROM event_ledger WHERE kind='event-revision' AND event_id IS NULL
                 AND memory_id IN (SELECT value FROM json_each(?)) AND json_extract(payload_json,'$.state')='done'
-                AND json_extract(payload_json,'$.source.kind')='chat' ORDER BY id DESC""", (_as_json(list(cards)),)):
+                AND json_array_length(payload_json,'$.source.message_ids')>0 ORDER BY id DESC""", (_as_json(list(cards)),)):
             revisions.setdefault(('memory', mid), json.loads(raw))
     return revisions
 
@@ -182,21 +183,18 @@ def chat_revisions(connection, event_ids, *, cards=(), event_payload=True):
 # A merged story still cites its original stages. Only recovery also visits superseded copies.
 CHAT_STAGES = """
     SELECT event_id,stage_id,at,payload_json FROM event_stages
-    WHERE state='committed' AND json_valid(payload_json) AND json_extract(payload_json,'$.source_key') LIKE 'chat:%'
+    WHERE state='committed' AND json_valid(payload_json)
     UNION ALL
     SELECT e.event_id,s.stage_id,s.at,s.payload_json
     FROM events e JOIN json_each(e.payload_json,'$.story_coverage') old JOIN event_stages s ON s.stage_id=old.value
     WHERE ((e.status='merged' AND s.state='committed')
            OR (:recover AND s.state='superseded' AND e.event_id=s.event_id))
-      AND json_valid(s.payload_json) AND json_extract(s.payload_json,'$.source_key') LIKE 'chat:%'
+      AND json_valid(s.payload_json)
 """
 
 
-def chat_drafts(db, message_ids, retry_stage=None):
+def chat_drafts(db, message_ids):
     """One source lookup for a chat change and for recovery after an interrupted change."""
-    if retry_stage:
-        yield retry_stage['event_id'], retry_stage['stage_id'], None, None, None
-        return
     rows = db.execute(f"""
         WITH drafts AS (
             SELECT event_id,stage_id,NULL AS memory_id,NULL AS seq,payload_json FROM ({CHAT_STAGES})
@@ -205,15 +203,17 @@ def chat_drafts(db, message_ids, retry_stage=None):
                    CASE WHEN r.event_id IS NULL THEN r.id ELSE json_extract(r.payload_json,'$.revision_id') END,
                    r.payload_json FROM event_ledger r
             LEFT JOIN events e ON e.event_id=r.event_id
-            WHERE r.kind='event-revision' AND json_extract(r.payload_json,'$.source_key') LIKE 'chat:%'
+            WHERE r.kind='event-revision'
               AND (json_extract(r.payload_json,'$.state')='done' OR (:recover AND e.story_source='tidy'
                    AND json_extract(r.payload_json,'$.state')='superseded'
                    AND json_extract(r.payload_json,'$.revision_id')=json_extract(e.payload_json,'$.revision_id')))
         )
         SELECT d.event_id,d.stage_id,coalesce(d.memory_id,e.memory_id),d.seq,d.payload_json
         FROM drafts d LEFT JOIN events e ON e.event_id=d.event_id
-        WHERE :recover OR EXISTS (SELECT 1 FROM json_each(d.payload_json,'$.source.message_ids')
-                                    WHERE value IN (SELECT value FROM json_each(:ids)))
+        WHERE (json_extract(d.payload_json,'$.source_key') LIKE 'chat:%'
+               OR json_extract(d.payload_json,'$.source.version') IS NOT NULL)
+          AND (:recover OR EXISTS (SELECT 1 FROM json_each(d.payload_json,'$.source.message_ids')
+                                    WHERE value IN (SELECT value FROM json_each(:ids))))
     """, {"recover": message_ids is None, "ids": _as_json(list(message_ids or ()))})
     for eid, sid, mid, seq, raw in rows:
         yield eid, sid, mid, seq, json.loads(raw or '{}') if message_ids is None else None
@@ -231,135 +231,98 @@ def legacy_panel_edits(db, event):
     return 'body' in fields or 'event:' + event['event_id'] in fields, 'title' in fields
 
 
-def _revision_sequence(db, event, revision):
-    if revision.get('version_seq') is not None:
-        return revision['version_seq']
-    # Older saves recorded a story excerpt before the transaction, sometimes a second before
-    # the version timestamp. Use the excerpt only to identify a unique full snapshot.
-    op = db.execute("""
-        SELECT json_extract(payload_json,'$.before') FROM event_ledger
-        WHERE event_id=? AND kind='event-op' AND at=? AND json_extract(payload_json,'$.op')='revise'
-    """, (event['event_id'], revision.get('at'))).fetchone()
-    if not op or not op[0]:
-        return None
-    versions = db.execute("""
-        SELECT seq,old_content FROM versions WHERE memory_id=? AND operation_reason='事件故事修订'
-          AND EXISTS (SELECT 1 FROM json_each(fields_json) WHERE value=?)
-    """, (event['memory_id'], 'event:' + event['event_id']))
-    matches = [seq for seq, raw in versions if parse_frontmatter(raw)[1][:500] == op[0]]
-    return matches[0] if len(matches) == 1 else None
+def undo_revisions(db, mid, revisions, *, remaining=None):
+    """Apply only the changes supported by a withdrawn source, using the existing version history."""
+    current = db.execute('SELECT body,title,why_remembered FROM memories WHERE id=?', (mid,)).fetchone()
+    if not current:
+        return {}
+    live = dict(zip(('body', 'title', 'why_remembered'), current))
+    changes = {}
+    for revision in revisions:
+        seq = revision.get('version_seq')
+        saved = db.execute('SELECT fields_json,old_content FROM versions WHERE memory_id=? AND seq=?',
+                           (mid, seq)).fetchone()
+        if not saved:
+            return None
+        meta, old_body = parse_frontmatter(saved[1])
+        for field in live.keys() & set(json.loads(saved[0])):
+            later = db.execute("""
+                SELECT old_content, operation_reason FROM versions WHERE memory_id=? AND seq>?
+                AND EXISTS (SELECT 1 FROM json_each(fields_json) WHERE value=?) ORDER BY seq""", (mid, seq, field)).fetchall()
+            if any((reason or '').endswith(' the memory page.') for _, reason in later):
+                continue
+            before = old_body if field == 'body' else meta.get(field) or ''
+            value = changes.get(field, live[field]) or ''
+            if not later:
+                changes[field] = before
+                continue
+            info, body = parse_frontmatter(later[0][0])
+            after = body if field == 'body' else info.get(field) or ''
+            if value == after:
+                changes[field] = before
+            elif field == 'body':
+                # Whole-body writes can still represent one local correction.
+                start = len(commonprefix((before, after)))
+                end = len(commonprefix((before[start:][::-1], after[start:][::-1])))
+                # Locate the changed span in a prefix or suffix untouched by subsequent edits.
+                stop = len(after) - end
+                if stop <= len(commonprefix((after, value))):
+                    pos = start
+                elif len(after) - start <= len(commonprefix((after[::-1], value[::-1]))):
+                    pos = len(value) - (len(after) - start)
+                elif start < stop and value.count(after[start:stop]) == 1:
+                    pos = value.index(after[start:stop])
+                else:
+                    # A snapshot predating another withdrawal can still contain its invalid facts.
+                    if any(reason == '原消息已变更' for _, reason in later):
+                        if remaining is not None:
+                            changes[field] = render_stages(remaining)
+                    else:
+                        changes[field] = before
+                    continue
+                changes[field] = value[:pos] + before[start:len(before) - end] + value[pos + stop - start:]
+    return changes
 
 
-def _revision_snapshot(db, event, revision, *, before):
-    # Every rewrite archives its previous story. Its own text is in the next story snapshot.
-    boundary = _revision_sequence(db, event, revision)
-    comparison = '=' if before else '>'
-    snapshot = db.execute(f"""
-        SELECT old_content FROM versions WHERE memory_id=? AND seq{comparison}?
-          AND EXISTS (SELECT 1 FROM json_each(fields_json) WHERE value=?)
-          AND EXISTS (SELECT 1 FROM json_each(fields_json) WHERE value='story') ORDER BY seq LIMIT 1
-    """, (event['memory_id'], boundary, 'event:' + event['event_id'])).fetchone()
-    return parse_frontmatter(snapshot[0])[1] if snapshot else ''
-
-
-def _snapshot_tail(db, event_id, revision, remaining):
-    """Return stages to append, or None when the snapshot could include a missing stage."""
-    stamp = event_clock_time(revision.get('at'))
-    if not stamp:
-        return None
-    live = {s['stage_id'] for s in remaining}
-    owned = live.copy()
-    for sid, ended in db.execute("""
-            SELECT stage_id,json_extract(payload_json,'$.superseded_at') FROM event_stages
-            WHERE event_id=? AND state='superseded'""", (event_id,)):
-        if not (end := event_clock_time(ended)) or end > stamp:
-            owned.add(sid)
-    # Replay moves backwards. A stage may have been written before it joined this event.
-    for raw, in db.execute("""
-            SELECT payload_json FROM event_ledger WHERE kind='event-op' AND id>?
-            AND ? IN (json_extract(payload_json,'$.from'), json_extract(payload_json,'$.to'),
-                      json_extract(payload_json,'$.into')) ORDER BY id DESC
-            """, (revision['ledger_id'], event_id)):
-        op = json.loads(raw)
-        ids = [op['stage']] if op.get('stage') else op.get('stages')
-        if not isinstance(ids, list):
-            return None  # Merge records contain a count, not the individual stage IDs.
-        if op.get('from') == event_id:
-            owned.update(ids)
-        else:
-            owned.difference_update(ids)
-    # A later addition that has since left cannot have contributed to this snapshot.
-    missing = owned - live
-    if missing:
-        for saved, in db.execute("""
-                SELECT json_extract(s.payload_json,'$.saved_at') FROM json_each(?) ids
-                LEFT JOIN event_stages s ON s.stage_id=ids.value""", (_as_json(list(missing)),)):
-            if not (created := event_clock_time(saved)) or created <= stamp:
-                return None
-    return [s for s in remaining
-            if s['stage_id'] not in owned or (event_clock_time(s.get('saved_at')) or stamp) > stamp]
-
-
-def _revision_base(db, event, retired, affected, remaining):
-    """Find the surviving revision and any continuation not yet in its story."""
-    current = event.get('revision_id')
-    if not current and not retired:
-        return '', remaining
-    rows = db.execute("""
-        SELECT id,payload_json FROM event_ledger WHERE kind='event-revision' AND event_id=?
-          AND json_extract(payload_json,'$.state') IN ('done','superseded') ORDER BY id DESC
-    """, (event['event_id'],))
-    prior = first = None
-    for seq, raw in rows:
-        row = json.loads(raw)
-        row['ledger_id'] = seq
-        rid = row.get('revision_id')
-        if rid in retired:
-            first = row
-            affected.append(event_clock_time(row.get('at')))
-            db.execute("UPDATE event_ledger SET payload_json=json_set(payload_json,'$.state','superseded') WHERE id=?", (seq,))
-        elif row['state'] == 'superseded' and (row.get('source_key') or '').startswith('chat:'):
-            first = row
-        elif prior is None and row['state'] == 'done' and (rid == current or current in retired):
-            prior = row
-    live_story = prior is not None and current not in retired and event.get('story_source') == 'tidy'
-    if live_story and not event.get('story_pending'):
-        return event['story'], []
-    event.pop('revision_id', None)
-    revision = prior or (first if current in retired else None)
-    if not revision:
-        return '', remaining
-    tail = _snapshot_tail(db, event['event_id'], revision, remaining)
-    if tail is None:
-        return '', remaining
-    story = event['story'] if live_story else _revision_snapshot(db, event, revision, before=not prior)
-    if not story:
-        return '', remaining
-    if prior:
-        event['revision_id'] = prior['revision_id']
-    return story, tail
-
-
-def retire_chat_sources(connection, event, removed, retired):
-    if event.get('status') == 'merged':
-        stages = read_rows(connection, 'event-stages', stage_ids=event.get('story_coverage', []), stage_scope='committed')
-    else:
-        stages = read_rows(connection, 'event-stages', event['event_id'], stage_scope='committed')
-    if removed:
-        connection.execute("""
-            UPDATE event_stages SET state='superseded',payload_json=json_set(payload_json,'$.superseded_at',?)
-            WHERE state='committed' AND stage_id IN (SELECT value FROM json_each(?))
-        """, (datetime.now().astimezone().isoformat(), _as_json(list(removed))))
+def retire_chat_sources(db, event, removed, retired, preserved):
+    """Invalidate cited writes. Only a recorded version can undo a rewrite."""
+    eid, mid = event['event_id'], event['memory_id']
+    scope = {'stage_ids': event.get('story_coverage', [])} if event.get('status') == 'merged' else {'event_id': eid}
+    stages = read_rows(db, 'event-stages', stage_scope='committed', **scope)
     affected = [event_clock_time(s.get('saved_at')) for s in stages if s['stage_id'] in removed]
     remaining = ordered_stages(s for s in stages if s['stage_id'] not in removed)
-    base, tail = _revision_base(connection, event, retired, affected, remaining)
+    if removed:
+        db.execute("UPDATE event_stages SET state='superseded' WHERE state='committed' "
+                   "AND stage_id IN (SELECT value FROM json_each(?))", (_as_json(list(removed)),))
+
+    changes = {}
+    if retired:
+        revisions = db.execute("""
+            SELECT id,payload_json FROM event_ledger WHERE kind='event-revision' AND event_id=?
+              AND json_extract(payload_json,'$.state')='done' ORDER BY id DESC""", (eid,)).fetchall()
+        withdrawn, surviving = [], []
+        for seq, raw in revisions:
+            row = json.loads(raw)
+            if row.get('revision_id') in retired:
+                withdrawn.append(row)
+                affected.append(event_clock_time(row.get('at')))
+                db.execute("UPDATE event_ledger SET payload_json=json_set(payload_json,'$.state','superseded') WHERE id=?", (seq,))
+            else:
+                surviving.append(row.get('revision_id'))
+        if event.get('revision_id') in retired:
+            event['revision_id'] = next(iter(surviving), None)
+        changes = undo_revisions(db, mid, withdrawn, remaining=remaining)
+    if removed or changes is None:
+        changes = changes or {}
+        changes['body'] = preserved if preserved is not None else render_stages(remaining)
+
     since = min(affected).replace(microsecond=0) if affected and all(affected) else None
     hidden = set(event.get('withdrawn_versions', ()))
-    for seq, stamp in connection.execute("SELECT seq,time FROM versions WHERE memory_id=?", (event['memory_id'],)):
+    for seq, stamp in db.execute("SELECT seq,time FROM versions WHERE memory_id=?", (mid,)):
         if not since or not (at := event_clock_time(stamp)) or at >= since:
             hidden.add(seq)
     event['withdrawn_versions'] = sorted(hidden)
-    return remaining, base, tail, stages[0]['stage_id'] if stages else None
+    return remaining, stages[0]['stage_id'] if stages else None, changes
 
 
 def imported_row_count(connection, source_file, sha256):
@@ -393,24 +356,6 @@ def read_ledger(connection, kind, limit=None, *, event_id=None, stage_ids=None):
         params.append(int(limit))
     rows = [json.loads(row[0]) for row in connection.execute(sql, params)]
     return rows if limit is None else list(reversed(rows))
-
-
-def experience_entry_key(source_key, index):
-    return f'{source_key}:entry:{index}' if source_key else ''
-
-
-def erase_pending_entries(db, memory_id):
-    saved = read_state(db, PENDING_DIGEST)
-    if not saved:
-        return
-    # A stage can be durable before the experience ledger receives its memory ID.
-    keys = {r[0] for r in db.execute("""
-        SELECT json_extract(s.payload_json,'$.source_key') FROM event_stages s
-        JOIN events e USING(event_id) WHERE e.memory_id=?""", (memory_id,))}
-    saved['decisions'] = [d for d in saved['decisions']
-                          if memory_id not in (d.get('id'), d.get('continues'))
-                          and (d['kind'] != 'entry' or experience_entry_key(d['source_key'], d['entry_index']) not in keys)]
-    write_state(db, PENDING_DIGEST, saved)
 
 
 def write_state(connection, key, value):
@@ -480,9 +425,6 @@ def relocate_stages(connection, source, target, stage_ids=None):
         "WHERE event_id=? AND state='committed'" + selected, args).rowcount
 
 
-_DIRTY_EVENTS = "json_extract(payload_json, '$.dirty') NOT IN (0, '', '[]', '{}')"
-_RUNNABLE_DIRTY_EVENTS = (f"{_DIRTY_EVENTS} AND NOT EXISTS (SELECT 1 FROM memories m "
-                         "WHERE m.id = events.memory_id AND m.bucket = 'archive')")
 _UNFINISHED_STAGES = "state IS NOT 'committed' AND state IS NOT 'superseded'"
 _RUNNABLE_STAGES = f"""{_UNFINISHED_STAGES} AND NOT EXISTS (
     SELECT 1 FROM memories m WHERE m.bucket='archive' AND m.id=COALESCE(
@@ -501,6 +443,18 @@ def _duplicate_memories(status):
             + current_event_sql(status) + " GROUP BY memory_id HAVING COUNT(*) > 1")
 
 
+def uncovered_stages_map(connection, pending):
+    """Read only the requested legacy events still missing a part of their story."""
+    if not pending:
+        return {}
+    grouped = {eid: [] for eid in pending}
+    for row in read_rows(connection, 'event-stages', stage_scope='committed', event_ids=list(pending)):
+        eid = row.get('event_id')
+        if eid in pending and row.get('stage_id') not in pending[eid]:
+            grouped[eid].append(row)
+    return {eid: ordered_stages(rows) for eid, rows in grouped.items() if rows}
+
+
 def read_rows(connection, table, event_id=None, *, record_stage=None, stage_ids=None, memory_id=None,
               stage_scope=None, event_scope=None, event_ids=None):
     """Read canonical rows, loading only the requested event or stages and their extensions."""
@@ -512,8 +466,6 @@ def read_rows(connection, table, event_id=None, *, record_stage=None, stage_ids=
             terms, args = ['memory_id=?', active], (memory_id,)
         elif event_ids is not None:
             terms, args = ['event_id IN (SELECT value FROM json_each(?))'], (_as_json(event_ids),)
-        elif event_scope == 'dirty':
-            terms, args = [_RUNNABLE_DIRTY_EVENTS], ()
         elif event_scope == 'duplicates':
             terms, args = [active, f"memory_id IN ({_duplicate_memories('status')})"], ()
         keys, required, order = _EVENT_KEYS, ('first_at', 'last_at'), 'event_id'
@@ -526,6 +478,9 @@ def read_rows(connection, table, event_id=None, *, record_stage=None, stage_ids=
             terms.append("state='committed'" if stage_scope == 'committed' else _UNFINISHED_STAGES)
         elif stage_scope == 'runnable':
             terms.append(_RUNNABLE_STAGES)
+        if event_ids is not None:
+            terms.append("event_id IN (SELECT value FROM json_each(?))")
+            args += (_as_json(event_ids),)
         if stage_ids is not None:
             terms.append("stage_id IN (SELECT value FROM json_each(?))")
             args += (_as_json(stage_ids),)
@@ -558,14 +513,6 @@ def retire_pending(connection, stage_ids):
         "'$.superseded_at',json_extract(payload_json,'$.saved_at')) "
         "WHERE stage_id IN (SELECT value FROM json_each(?)) AND " + _UNFINISHED_STAGES,
         (_as_json(list(stage_ids)),))
-
-
-def journal_stage(connection, stage, obsolete):
-    # The replacement and retirement of older retries are one recoverable journal write.
-    if obsolete:
-        retire_pending(connection, obsolete)
-    upsert_stage(connection, {**stage, 'state': 'pending'}, commit=False, ensure=False)
-    return event_snapshot(connection, stage['event_id'])
 
 
 def event_snapshot(connection, event_id):
@@ -612,49 +559,20 @@ def belief_history(stages):
     return history
 
 
-def revision_recorded(connection, source_key):
+def recorded_revision(connection, source_key, *, memory_id=None, event_id=None):
     if not source_key:
-        return False
-    return connection.execute("""
-        SELECT 1 FROM event_ledger WHERE kind='event-revision'
-          AND json_extract(payload_json,'$.state')='done'
-          AND json_extract(payload_json,'$.source_key')=? LIMIT 1
-    """, (source_key,)).fetchone() is not None
+        return None
+    return connection.execute(f"""
+        SELECT m.id, e.event_id FROM event_ledger r
+        LEFT JOIN events e ON e.event_id=r.event_id
+        JOIN memories m ON m.id=COALESCE(e.memory_id,r.memory_id)
+        WHERE r.kind='event-revision' AND json_extract(r.payload_json,'$.state')='done'
+          AND json_extract(r.payload_json,'$.source_key')=:source AND {ACTIVE_MEMORY_SQL}
+          AND (:event IS NULL OR e.event_id=:event) AND (:mid IS NULL OR m.id=:mid)
+        ORDER BY r.id DESC LIMIT 1
+    """, dict(source=source_key, event=event_id, mid=memory_id)).fetchone()
 
 
-_VALID_REVISION = "CASE WHEN json_valid(payload_json) THEN payload_json END"
-_REVISION_FIELDS = "json_extract({0},'$.state'),json_extract({0},'$.revision_id')"
-REVISION_INDEX = ("CREATE INDEX IF NOT EXISTS event_revision_states ON event_ledger(kind,json_valid(payload_json),"
-                  + _REVISION_FIELDS.format(_VALID_REVISION) + ") WHERE kind='event-revision'")
-
-
-def pending_revisions(connection):
-    # Pre-transaction imports can contain nonstandard JSON. Keep the normal lookup indexed.
-    legacy = connection.execute("SELECT 1 FROM event_ledger WHERE kind='event-revision' AND json_valid(payload_json)=0 LIMIT 1").fetchone()
-    fields = _REVISION_FIELDS.format('payload_json' if legacy else _VALID_REVISION)
-    rows = connection.execute(f"""
-        WITH revisions(id,seq,raw,state,rid) AS NOT MATERIALIZED (
-            SELECT id,ledger_seq,payload_json,{fields}
-            FROM event_ledger WHERE kind='event-revision' {'' if legacy else 'AND json_valid(payload_json)=1'})
-        SELECT raw FROM revisions b WHERE state='begin' AND NOT EXISTS (
-            SELECT 1 FROM revisions WHERE rid IS b.rid AND state IN ('done','superseded'))
-        ORDER BY seq,id""")
-    return [json.loads(raw) for raw, in rows]
-
-
-def has_pending_recovery(connection, *, check_duplicates=False):
-    if connection.execute(f"""
-        SELECT 1 FROM event_stages WHERE {_RUNNABLE_STAGES}
-        UNION ALL
-        SELECT 1 FROM events WHERE {_RUNNABLE_DIRTY_EVENTS}
-        LIMIT 1
-    """).fetchone():
-        return True
-    try:
-        if pending_revisions(connection):
-            return True
-    except sqlite3.OperationalError as exc:
-        if str(exc) != 'malformed JSON':
-            raise
-    return check_duplicates and connection.execute(
-        _duplicate_memories('status')).fetchone() is not None
+def has_pending_recovery(connection):
+    return connection.execute(f"SELECT 1 FROM event_stages WHERE {_RUNNABLE_STAGES} LIMIT 1").fetchone() is not None or (
+        connection.execute(_duplicate_memories('status')).fetchone() is not None)

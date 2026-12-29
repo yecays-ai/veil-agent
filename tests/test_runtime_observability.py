@@ -249,9 +249,8 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertIn('unknown', {row['call_id'] for row in diagnostic['unverified_actions']})
         self.assertNotIn('unverified_actions', {row['source'] for row in diagnostic['maintenance']})
         texts = [row['text'] for row in diagnostic['maintenance']]
-        self.assertEqual(len(texts), 5, texts)
-        for expected in ('巡检失败', '待人工核查 8 条，待补来源 7 条',
-                         'MCP 服务 fake', '费用账本待人工核实'):
+        self.assertEqual(len(texts), 3, texts)
+        for expected in ('巡检失败', 'MCP 服务 fake', '费用账本待人工核实'):
             self.assertTrue(any(expected in text for text in texts), texts)
         self.assertTrue(hub.input_coordinator.is_empty())
         self.assertEqual(hub.chat.user_notices.due_wake(), [])
@@ -324,40 +323,24 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.monitor.observe_tool('shell', '\u51fa\u9519', side_effect=True)
         settings_notices.publish_maintenance(hub)
         self.assertEqual({row['source'] for row in notices.maintenance_items()},
-                         {'service_exit', 'experience', 'health', 'runtime'})
+                         {'service_exit', 'health', 'runtime'})
         before = notices.path.read_bytes()
         with (patch('veil.tools.user_notices.write_items', side_effect=OSError('fixture failure')),
               self.assertLogs('veil.server.settings_notices', level='ERROR')):
             hub.started_at = crash.stat().st_mtime + 2
             settings_notices.publish_maintenance(hub)
         self.assertEqual(before, notices.path.read_bytes())
-        worker_state['available'] = False
-        settings_notices.publish_maintenance(hub)
-        self.assertIn('experience', {row['source'] for row in notices.maintenance_items()})
-        worker_state['available'] = True
-        worker_state.update(pending_chars=0, recovery={'pending': 0, 'needs-review': 0, 'needs-source': 0})
+        hub.started_at = crash.stat().st_mtime + 2
         report['checks'][1]['runtime'] = {'process_started_at': 'old-process'}
         _save_report(root, 'fixture', report)
         settings_notices.publish_maintenance(hub)
         self.assertEqual({row['source'] for row in notices.maintenance_items()}, {'health', 'runtime'})
-        from veil.system.diagnostics import _experience_module
         from veil.brain.brain_health import _check_background_maintenance
-        self.assertEqual('observed', _experience_module([], worker_state)['state'])
         checks = []
-        _check_background_maintenance(checks, worker_state, {})
+        _check_background_maintenance(checks, {'enabled': True, 'available': True, 'pending_chat': 0}, {})
         self.assertEqual('good', checks[0]['severity'])
         self.assertEqual(crash.read_text(encoding='utf-8'), 'historical failure')
         self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
-        worker_state.update(last={'kind': 'error'}, pending_chars=500)
-        settings_notices.publish_maintenance(hub)
-        self.assertIn('experience', {row['source'] for row in notices.maintenance_items()})
-        worker_state['last'] = {'kind': 'checkpoint'}
-        settings_notices.publish_maintenance(hub)
-        self.assertNotIn('experience', {row['source'] for row in notices.maintenance_items()})
-        worker_state['recovery']['needs-source'] = 1
-        worker_state['last'] = {'kind': 'error'}
-        settings_notices.publish_maintenance(hub)
-        self.assertTrue({'experience', 'experience_review'} <= {row['source'] for row in notices.maintenance_items()})
 
     def test_foreground_failure_needs_the_exact_receipt_not_a_later_success(self):
         from veil.tools.tool_facts import unresolved_foreground_actions
@@ -390,46 +373,6 @@ class RuntimeMonitorTests(unittest.TestCase):
         historical_user_receipt(self.store, 'fixture', 'sub-example', 'first',
                                 'executed', 'Historical file inspection.')
         self.assertEqual(list(unresolved_foreground_actions(self.store, 'fixture')), [])
-
-    def test_review_queue_exposes_only_actionable_drafts_and_closes_the_exact_item(self):
-        from veil.brain.experience_memory import ExperienceMemory
-        from veil.brain.storage.brain_migrate import migrate_role
-        from veil.brain.storage.brain_authority import initialize
-
-        cfg = SimpleNamespace(id='fixture', memory={})
-        initialize(self.store.root / cfg.id / 'brain.db')
-        worker = ExperienceMemory(cfg, self.store, SimpleNamespace(clock=now), None, '', None, {})
-        pending = {'ref': 'item-1', 'kind': 'entry', 'id': 'fixture-memory',
-                   'title': 'A real review candidate', 'draft': 'Fictional draft', 'seen': 'Old private copy'}
-        self.store.append(worker.path, {'kind': 'manual-review', 'source_key': 'synthetic-source',
-                                        'time': '2026-12-11T12:00:00Z', 'items': [pending]})
-        self.store.append(worker.path, {'kind': 'manual-review', 'source_key': 'other',
-                                        'time': '2026-12-11T11:00:00Z',
-                                        'items': [{**pending, 'draft': 'Keep the other draft'}]})
-        self.store.append(worker.failures_path, {**pending, 'source_key': 'synthetic-source', 'stage': 'fix'})
-        migrate_role(self.store, cfg.id)
-        worker = ExperienceMemory(cfg, self.store, SimpleNamespace(clock=now), None, '', None, {})
-        hub = Hub('Fixture', self.activity, media_root=self.root / 'media', data_root=self.store.root)
-        hub.chat = SimpleNamespace(cfg=SimpleNamespace(id='fixture'), experience=worker)
-        request = self._start_fixture_http(hub, '/api/diagnostics/memory-review')
-
-        with self.assertRaises(HTTPError):
-            request(token='invalid')
-        rows = request()['items']
-        self.assertEqual(len(rows), 3)
-        candidate = next(row for row in rows if row['source_key'] == 'synthetic-source' and row['ref'] == 'item-1')
-        self.assertEqual(candidate['draft'], 'Fictional draft')
-        self.assertEqual(candidate['memory_id'], 'fixture-memory')
-        action = {'action': 'dismiss', 'ref': candidate['ref'], 'source_key': candidate['source_key']}
-        self.assertTrue(request(body=action)['ok'])
-        self.assertEqual([row['draft'] for row in request()['items']], ['Keep the other draft'])
-        restart = ExperienceMemory(cfg, Store(self.store.root), SimpleNamespace(clock=now), None, '', None, {})
-        self.assertEqual(restart.recovery_summary()['historical'], 2)
-        self.assertNotIn('Fictional draft', (self.store.root / worker.path).read_text(encoding='utf-8'))
-        self.assertEqual(restart.failures(), [])
-        with self.assertRaises(HTTPError) as error:
-            request(body=action)
-        self.assertEqual(error.exception.code, 409)
 
     def test_retired_diagnostic_actions_are_not_routed(self):
         hub = Hub('Fixture', self.activity, data_root=self.store.root)

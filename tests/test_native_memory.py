@@ -37,8 +37,8 @@ def fixture_event_append(memory, name, row):
 def fixture_event_read(memory, name):
     events = EventMemory(memory)
     if name in ('events', 'event-stages'):
-        return events.story.read_events(name)
-    return events.story.read_ledger(name)
+        return events.read_events(name)
+    return events.read_ledger(name)
 
 
 def _seed_brain_md(memory, key, raw, bucket='dynamic'):
@@ -341,7 +341,7 @@ class NativeMemoryTests(Fixture):
 
     def test_search_keeps_hits_when_optional_timeline_mapping_cannot_be_read(self):
         native, entries = self._two_search_hits_with_timeline()
-        with patch('veil.brain.recall.recall_lifecycle.linked_events', side_effect=OSError('ledger unavailable')):
+        with patch('veil.brain.recall.recall_lifecycle.event_bodies', side_effect=OSError('ledger unavailable')):
             text, state, _ = native.invoke('recall', {'query': 'garden'})
         self.assertEqual(state, '成功')
         self.assertIn('Memory ID: a-002', text)

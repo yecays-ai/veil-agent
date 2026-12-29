@@ -35,23 +35,27 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
         memory.cfg.memory['events'] = {'enabled': True}
         if native_tools:
             _, chat.tools = native_chat_tools(memory)
-        projection = EventMemory(memory).story.projection(self.rows['observatory']['content'])
+        body = self.rows['observatory']['content']
         memory.brain_authority.commit_event_bundle(
-            projection=projection,
+            body=body,
             event={'event_id': 'star-night', 'memory_id': 'observatory', 'title': 'The observatory',
-                   'story': story, 'status': 'open', 'first_at': '2026-10-03T00:00:00',
+                   'status': 'open', 'first_at': '2026-10-03T00:00:00',
                    'last_at': '2026-10-04T00:00:00'},
             stage={'event_id': 'star-night', 'stage_id': 'star-stage', 'at': '2026-10-03T00:00:00',
                    'text': MIDDLE, 'state': 'committed'})
-        self.assertEqual(projection, memory.content_for('observatory'))
+        self.assertEqual(body, memory.content_for('observatory'))
         return chat, model, memory
 
     def add_recent_notes(self, chat, model, memory):
-        chat.experience = ExperienceMemory(chat.cfg, self.store, memory.budget, model, chat.path,
-                                           memory, load_settings({'enabled': True, 'recent_chars': 8000}))
-        for key, row in self.rows.items():
-            self.store.append(chat.experience.path, {'kind': 'entry', 'memory_id': key, 'title': row['title'],
-                                                       'time': memory.budget.clock()})
+        import sqlite3
+        from contextlib import closing
+        from veil.brain.storage import brain_writer
+        stamp = memory.budget.clock()
+        with closing(sqlite3.connect(memory.brain_authority.db_path)) as db, db:
+            for key in self.rows:
+                db.execute('UPDATE memories SET created=? WHERE id=?', (stamp, key))
+            brain_writer.refresh_digest(db)
+        chat.experience = ExperienceMemory(chat.cfg, self.store, memory.budget, memory, load_settings({'enabled': True, 'recent_chars': 8000}))
 
     def test_daily_and_autonomous_requests_see_the_ending_without_transcript_or_duplicate_note(self):
         chat, model, memory = self.setup_story()
@@ -92,9 +96,7 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
         model.side_effect = respond
         chat.send('Tell me the full observatory story', message_id='read')
         self.assertEqual(2, model.call_count)
-        expected = '\n\n'.join((START, QUOTE, MIDDLE, ('Details of each old argument. ' * 140).strip(),
-                                 UNDERSTANDING, RESULT))
-        self.assertEqual(expected, memory.content_for('observatory'))
+        self.assertEqual(STORY, memory.content_for('observatory'))
 
     def test_short_story_and_flattened_projection_are_one_memory(self):
         story = '\n\n'.join((START, UNDERSTANDING, RESULT))

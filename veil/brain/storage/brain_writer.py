@@ -15,21 +15,29 @@ import time
 import uuid
 
 from veil.brain.storage import brain_events
-from veil.brain.storage.brain_read import header_value, raw_markdown, retired_card_versions
+from veil.brain.storage.brain_read import effective_memory_body, header_value, raw_markdown
 from veil.brain.storage.primitives import (
-    ACTIVE_MEMORY_SQL, DIGEST_TABLES, digest_matches, memory_edit_revision, sha256_hex as _sha, split_frontmatter, table_fingerprints,
+    ACTIVE_MEMORY_SQL, DIGEST_TABLES, MERGED_MEMORY_LIMIT_BYTES, digest_matches, memory_edit_revision, sha256_hex as _sha, split_frontmatter, table_fingerprints,
 )
 
 SCHEMA_ADDITIONS = ("ALTER TABLE memories ADD COLUMN vector_state TEXT NOT NULL DEFAULT 'ready'",)
-TABLE_NAMES = ('tombstones', 'delete_requests', 'write_journal', 'experience_recoveries')
+TABLE_NAMES = ('tombstones', 'delete_requests', 'write_journal')
 TABLE_DDLS = (
     'CREATE TABLE IF NOT EXISTS tombstones(memory_id TEXT PRIMARY KEY, deleted_at TEXT, reason_hash TEXT)',
     'CREATE TABLE IF NOT EXISTS delete_requests(request_id TEXT PRIMARY KEY, memory_id TEXT, reason TEXT, status TEXT, created_at TEXT, raw_json TEXT)',
     'CREATE TABLE IF NOT EXISTS write_journal(seq INTEGER PRIMARY KEY, time TEXT, operation TEXT, memory_id TEXT, detail_json TEXT, status TEXT)',
-    'CREATE TABLE IF NOT EXISTS experience_recoveries(source_key TEXT PRIMARY KEY, memory_id TEXT NOT NULL, event_id TEXT NOT NULL, stage_id TEXT NOT NULL, created_at TEXT NOT NULL)',
 )
 SOURCES_KEPT = 20
 EMBEDDING_MODEL_META = 'embedding_model'
+
+
+class MemoryCapacityError(ValueError):
+    pass
+
+
+def _check_capacity(body, previous=''):
+    if len(body.encode('utf-8')) > max(MERGED_MEMORY_LIMIT_BYTES, len(previous.encode('utf-8'))):
+        raise MemoryCapacityError('记忆正文超出容量，未保存。请精简内容或另记一条。')
 
 
 class WriteConflict(Exception):
@@ -274,6 +282,7 @@ def apply_create_memory(connection, record, *, vector=None, state='pending', emb
     body = record.get('body') or ''
     if not body.strip():
         raise ValueError('empty memory body')
+    _check_capacity(body)
     vector, state, rejected = _vector_compat(connection, vector, state, embedder_model)
     mid, body_sha, title, created = record.get('id') or new_id(connection), _sha(body), record.get('title') or '', record.get('created') or now()
     connection.execute(
@@ -291,7 +300,7 @@ def apply_create_memory(connection, record, *, vector=None, state='pending', emb
 
 
 def apply_update_memory(connection, memory_id, changes, *, vector=None, state=None, operation_reason='',
-                        archive_raw=False, embedder_model='', archive_body=None, event_id=''):
+                        archive_raw=False, embedder_model='', event_id='', restoring=False):
     cursor = connection.cursor()
     cursor.row_factory = sqlite3.Row
     row = cursor.execute('SELECT id,title,type,created,importance,pinned,why_remembered,meaning,body,raw_markdown,vector_state '
@@ -303,18 +312,21 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
     old_state = row['vector_state']
     changes = dict(changes)
     why_remembered = changes.get('why_remembered') or ''
-    if changes.get('body') == old_body:
+    previous = effective_memory_body(connection, memory_id, old_body) if event_id and 'body' in changes else old_body
+    if changes.get('body') == old_body and previous == old_body:
         changes.pop('body', None)
     body_changed = 'body' in changes
     body = changes.get('body', old_body)
     if not isinstance(body, str) or not body.strip():
         raise ValueError('empty memory body')
 
+    if body_changed and not restoring:
+        _check_capacity(body, previous)
     eff_state = (state or 'pending') if body_changed else old_state
     rejected = ''
     if body_changed:
         vector, eff_state, rejected = _vector_compat(connection, vector, eff_state, embedder_model)
-    if not changes and archive_body is None:
+    if not changes:
         return {
             'status': 'saved' if old_state == 'ready' else 'saved_index_pending',
             'memory_id': memory_id,
@@ -324,18 +336,19 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
 
     # Snapshot the pre-edit body/card into versions before updating memories so rollback is always atomic.
     fields = sorted(changes)
-    if archive_body is not None:
-        fields.append('story')
     if event_id:
         fields.append(f'event:{event_id}')
-    archived_old = (raw_markdown(row) or old_body) if (archive_raw or archive_body is not None) else old_body
-    if archive_body is not None:
-        archived_old = _with_metadata(archived_old, {}, body=archive_body)
-    version = connection.execute(
-        'INSERT INTO versions(memory_id,time,operation_reason,why_remembered,fields_json,old_content,old_sha256) '
-        'VALUES(?,?,?,?,?,?,?)',
-        (memory_id, now(), operation_reason[:500], why_remembered[:500], json.dumps(fields), archived_old, _sha(archived_old)),
-    )
+    archived_old = (raw_markdown(row) or old_body) if archive_raw or previous != old_body else old_body
+    snapshots = [archived_old]
+    if previous != old_body:
+        fields.append('story')
+        snapshots.append(_with_metadata(archived_old, {}, body=previous))
+    for snapshot in snapshots:
+        version = connection.execute(
+            'INSERT INTO versions(memory_id,time,operation_reason,why_remembered,fields_json,old_content,old_sha256) '
+            'VALUES(?,?,?,?,?,?,?)',
+            (memory_id, now(), operation_reason[:500], why_remembered[:500], json.dumps(fields), snapshot, _sha(snapshot)),
+        )
     body_sha, raw_hash = _sha(body), ''
     if card != b'':
         metadata = {k: changes[k] for k in ('title', 'importance', 'pinned', 'why_remembered') if k in changes}
@@ -359,21 +372,15 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
 
 
 def retire_card_revisions(db, mid, removed):
-    """Undo only the automatic suffix of a standalone card. A later independent body always wins."""
+    """Use the same source-specific undo as event memories."""
+    rows = db.execute("SELECT payload_json FROM event_ledger WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id DESC",
+                      (json.dumps(removed),))
+    revisions = [json.loads(raw) for raw, in rows]
     db.executemany("UPDATE event_ledger SET payload_json=json_set(payload_json,'$.state','superseded') WHERE id=?",
                    [(seq,) for seq in removed])
-    edits, rollbacks = retired_card_versions(db, mid)
-    retired = edits | rollbacks
-    previous = None
-    for seq, old in db.execute("""
-            SELECT seq,old_content FROM versions WHERE memory_id=? AND EXISTS
-            (SELECT 1 FROM json_each(fields_json) WHERE value='body') ORDER BY seq DESC
-            """, (mid,)):
-        if seq not in retired:
-            break
-        previous = old
-    if previous:
-        saved = apply_update_memory(db, mid, {'body': previous}, operation_reason='原消息已变更')
+    changes = brain_events.undo_revisions(db, mid, revisions)
+    if changes:
+        saved = apply_update_memory(db, mid, changes, operation_reason='原消息已变更', archive_raw=True)
         if saved.get('body_changed'):
             db.execute("UPDATE event_ledger SET payload_json=json_set(payload_json,'$.rollback_seq',?) WHERE id=?",
                        (saved['version_seq'], removed[0]))
@@ -477,8 +484,23 @@ def confirm_delete_pending(connection, memory_id):
 
 
 def _erase_memory(connection, memory_id, tables):
+    keys = set()
+    if 'events' in tables and 'event_stages' in tables and connection.execute(
+            "SELECT 1 FROM pragma_table_info('event_stages') WHERE name='payload_json'").fetchone():
+        keys = {r[0] for r in connection.execute(
+            "SELECT json_extract(s.payload_json,'$.source_key') FROM event_stages s "
+            "JOIN events e USING(event_id) WHERE e.memory_id=?", (memory_id,))}
+    if 'event_ledger' in tables and 'events' in tables:
+        keys.update(k for k, in connection.execute(
+            "SELECT json_extract(payload_json,'$.source_key') FROM event_ledger WHERE kind='event-revision' "
+            "AND (memory_id=? OR event_id IN (SELECT event_id FROM events WHERE memory_id=?))", (memory_id, memory_id)))
     if 'event_state' in tables:
-        brain_events.erase_pending_entries(connection, memory_id)
+        pending = brain_events.read_state(connection, 'experience-pending')
+        if pending.get('decisions'):
+            pending['decisions'] = [d for d in pending['decisions']
+                                    if memory_id not in (d.get('id'), d.get('continues'))
+                                    and f"{d.get('source_key')}:entry:{d.get('entry_index', 0)}" not in keys]
+            brain_events.write_state(connection, 'experience-pending', pending)
     for table in ('vectors', 'versions', 'relations', 'sources', 'quotes', 'sidecar_state', 'sidecar_events',
                   'experience_recoveries', 'memory_activation', 'memory_delivery_events',
                   'memory_delivery_receipts', 'memory_importance_proposals'):
@@ -524,6 +546,7 @@ def _erase_memory(connection, memory_id, tables):
             else:
                 connection.execute('DELETE FROM events WHERE event_id=?', (eid,))
     connection.execute('DELETE FROM memories WHERE id=?', (memory_id,))
+    return sorted(k for k in keys if isinstance(k, str) and k.startswith('direct:'))
 
 
 def _purge_library_postings(db, tables):
@@ -555,11 +578,11 @@ def hard_delete(connection, memory_id, reason=''):
     connection.execute('PRAGMA secure_delete=ON')
     with _write_tx(connection):
         tables = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        _erase_memory(connection, memory_id, tables)
+        erased = _erase_memory(connection, memory_id, tables)
         _purge_library_postings(connection, tables)
         connection.execute('INSERT OR REPLACE INTO tombstones(memory_id,deleted_at,reason_hash) VALUES(?,?,?)', (memory_id, now(), reason_hash))
         connection.execute('DELETE FROM delete_requests WHERE request_id=?', ('confirmed:' + memory_id,))
-        _journal(connection, 'hard_delete', memory_id, {'reason_hash': reason_hash}, 'saved')
+        _journal(connection, 'hard_delete', memory_id, {'reason_hash': reason_hash, 'source_keys': erased}, 'saved')
     return {'status': 'saved', 'memory_id': memory_id, 'tombstone': True}
 
 

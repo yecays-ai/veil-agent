@@ -476,7 +476,6 @@ export default function App() {
     recall: (
       <MemoryEngineView
         mode={mode}
-        reviewAllowed={!detached || detachedView === "brain-health"}
         tab={navTarget.engine}
         setTab={(engine) => setNavTarget((t) => ({ ...t, engine }))}
         onOpenVault={() => nav("memory-vault")}

@@ -2357,7 +2357,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         saved = cfg.models.save({
             'endpoints': list(endpoints.values()),
             'models': [{**pricing, 'endpoint': endpoints[label]['id'], 'model': model, 'label': label,
-                        'thinking': thinking, **({'requires_user_wake': False, 'story_thinking': 'disabled'}
+                        'thinking': thinking, **({'requires_user_wake': False}
                                                  if label == 'relay' else {})}
                        for label, _, model, thinking, _ in routes],
         })
@@ -2383,18 +2383,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                     if label == 'relay':
                         model = next(m for m in reloaded.models.public()['models'] if m['label'] == label)
                         self.assertIs(model['requires_user_wake'], False)
-                        self.assertEqual(model['story_thinking'], 'disabled')
-                        events = EventMemory(SimpleNamespace(cfg=reloaded, store=store), model=call, budget=budget)
-                        events.story.request_model([{'role': 'user', 'content': 'Synthesize this event.'}],
-                                            'event-story', 2048)
-                first, second, *story = harness.calls
-                if label == 'relay':
-                    self.assertEqual(len(story), 1)
-                    self.assertEqual(story[0]['url'], expected_url)
-                    self.assertEqual(story[0]['max_tokens'], 2048)
-                    self.assertEqual(story[0]['thinking'], {'type': 'disabled'})
-                else:
-                    self.assertEqual(story, [])
+                first, second = harness.calls
                 self.assertEqual(first['url'], expected_url)
                 self.assertEqual(first['auth'], f'Bearer fixture-{label}')
                 self.assertEqual(first['thinking'], expected_thinking)

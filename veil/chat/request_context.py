@@ -799,7 +799,8 @@ def prepare_request(chat, request, text, *, dropped, stamp, persist_user, system
     ongoing = _identity_context(request, stable, chat.profile, chat.user_persona, chat.voice_style)
     request.read_tools, request.experience_entries = reading_tools(tool_schema), []
     request.experience_message = request.experience_original = (
-        chat.experience.context(entries=request.experience_entries, read_tool=request.read_tools.get('read_memory'))
+        chat.experience.context(entries=request.experience_entries, read_tool=request.read_tools.get('read_memory'),
+                                history=chat.history_events)
         if chat.experience and not request.skip_recall else None)
     if ids := chat.turn.input_message_ids:
         request.rows = [dict(r, persisted=True) for r in chat.history_events if r.get('message_id') in ids]

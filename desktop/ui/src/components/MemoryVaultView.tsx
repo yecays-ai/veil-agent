@@ -27,6 +27,7 @@ type Memory = {
   bucket?: string;
   source_channel?: string;
   archived?: boolean;
+  archived_story?: string;
   locked?: boolean;
   delete_pending?: boolean;
   confirmed_delete?: boolean;
@@ -442,6 +443,12 @@ export function MemoryVaultView({
                         {selected.why && <p className="mb-5 text-ink-muted">{selected.why}</p>}
                         {selected.body}
                       </div>
+                      {selected.archived_story && (
+                        <details className="mt-4">
+                          <summary>归档时的另一份故事原文</summary>
+                          <p className="mt-2 whitespace-pre-wrap">{selected.archived_story}</p>
+                        </details>
+                      )}
                       {selected.event && (
                         <button className="text-xs mt-4 underline" onClick={() => { setTab("events"); setInitialStoryId(selected.event!.event_id); }}>
                           关联经历：{selected.event.title}

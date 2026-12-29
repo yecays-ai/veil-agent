@@ -549,7 +549,7 @@ class S2MaintenanceClosureTests(Base):
             mcp_error_times={'garden': iso(6)},
         )
         kinds = {row['kind'] for row in issues}
-        self.assertTrue({'health_scheduler_error', 'consolidation_error', 'experience_run_error', 'crash', 'mcp_error'} <= kinds)
+        self.assertTrue({'health_scheduler_error', 'consolidation_error', 'crash', 'mcp_error'} <= kinds)
         mcp_issue = next(row for row in issues if row['kind'] == 'mcp_error')
         self.assertTrue(mcp_issue['time'])
 
@@ -562,7 +562,6 @@ class S2MaintenanceClosureTests(Base):
             self.assertNotIn(secret, text)
         for private in ('MEMORY-TITLE-TEXT', 'MEMORY-DRAFT-TEXT', 'MODEL-OUTPUT-TEXT'):
             self.assertNotIn(private, text)
-        self.assertIn('too long', text)
         self.assertIn('[已隐藏]', text)
         self.assertIn('web_service_traceback.txt', '\n'.join(str(i) for i in issues))
 

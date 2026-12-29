@@ -222,19 +222,21 @@ def overview(hub):
     profile = learned_s.get('available', False)
     degraded = learned_s.get('capacity_degraded')
     paused = judge_s.get('breaker_open')
-    pending_chars = exp_s.get('pending_chars')
+    pending_chat = exp_s.get('pending_chat')
     exp_state = experience_health(exp_s)
-    exp_warning = {'unknown': '状态未知', 'stalled': '后台已停止', 'attention': '有待审稿',
-                   'error': '整理失败 · 等待重试', 'budget': '预算不足 · 已暂停'}
+    exp_detail = (
+        f"近 {exp_s.get('recent_days', 3)} 天经历上下文 · 待 Dream 补查聊天 {pending_chat} 条（无白天后台模型调用）"
+        if pending_chat is not None else f"近 {exp_s.get('recent_days', 3)} 天经历上下文 · 由对话主动记录与夜间 Dream 补漏"
+    )
     layers = [
         layer('core', '核心记忆存储', present, '主记忆库可读' if present else '未找到主记忆库',
               reason='核心记忆存储底座，关闭将导致记忆读写不可用'),
         layer('vector', '向量混合索引', present and not pending, '语义向量 + 关键词混合检索 · 降级自动保底',
               reason='与混合检索管线绑定，异常时自动切换关键词保底',
               warning=f'待补索引 {pending} 条' if present else '主记忆库不可用'),
-        layer('experience', '自动经历整理', exp_state in ('observed', 'idle'),
-              f"待整理 {pending_chars if pending_chars is not None else '未知'} / {exp_s.get('min_chars', 3000)} 字 · 今日 ¥{exp_s.get('spent_today', '0')}",
-              enabled=bool(exp_s.get('enabled')), warning=exp_warning.get(exp_state, '暂不可用')),
+        layer('experience', '近期经历与漏记补录', exp_state in ('observed', 'idle'),
+              exp_detail,
+              enabled=bool(exp_s.get('enabled')), warning='暂不可用'),
         layer('judge', '想起判官', judge_s.get('available') and not paused, f"今日 ¥{judge_s.get('spent_today', '0')}",
               enabled=bool(judge_s.get('enabled')), warning='已熔断暂停' if paused else '暂不可用'),
         layer('cognition', '关系底座与习得认知', profile and not degraded,

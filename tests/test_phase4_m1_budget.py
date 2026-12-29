@@ -80,64 +80,11 @@ class Phase4M1BudgetTests(unittest.TestCase):
         day, _, pending = self.budget.totals()
         self.assertEqual((day, pending), (Decimal('0'), Decimal('0')))
 
-    def test_experience_memory_distinguishes_not_sent_failed_and_actual_usage(self):
-        messages = [{'role': 'user', 'content': '今天天气真好，我们去散步了。'}]
-
-        exp_settings = {'enabled': True, 'daily_budget_cny': Decimal('1')}
-
-        # 1. Not sent -> ¥0
-        def raise_not_sent(*_a, **_kw):
-            raise RequestNotSent('missing key')
-
-        exp_not_sent = ExperienceMemory(self.cfg, self.store, self.budget, raise_not_sent,
-                                        'peter/chat.jsonl', None, exp_settings)
-        with self.assertRaises(RequestNotSent):
-            exp_not_sent._request(messages, {})
-        day_after_not_sent, _, pending = self.budget.totals()
-        self.assertEqual((day_after_not_sent, pending), (Decimal('0'), Decimal('0')))
-
-        # 2. Dispatched but failed -> settled at realistic reserved upper bound
-        def raise_timeout(*_a, **_kw):
-            raise TimeoutError('upstream timeout')
-
-        exp_failed = ExperienceMemory(self.cfg, self.store, self.budget, raise_timeout,
-                                      'peter/chat.jsonl', None, exp_settings)
-        with self.assertRaises(RequestFailed):
-            exp_failed._request(messages, {})
-        day_after_fail, _, pending = self.budget.totals()
-        self.assertGreater(day_after_fail, Decimal('0'))
-        self.assertLess(day_after_fail, Decimal('0.1'))
-        self.assertEqual(pending, Decimal('0'))
-
-        # 3. Actual usage -> settled at actual token cost
-        def ok_model(*_a, **_kw):
-            return ('{"entries": []}', 50, 20, 0, 'stop')
-
-        exp_ok = ExperienceMemory(self.cfg, self.store, self.budget, ok_model,
-                                  'peter/chat.jsonl', None, exp_settings)
-        exp_ok._request(messages, {})
-        day_after_ok, _, pending = self.budget.totals()
-        self.assertEqual(pending, Decimal('0'))
-        expected_ok_cost = (Decimal(50) * Decimal('2') + Decimal(20) * Decimal('8')) / Decimal(1_000_000)
-        self.assertEqual(day_after_ok, day_after_fail + expected_ok_cost)
-
-    def test_recall_judge_and_event_memory_release_not_sent(self):
-        class FakeMemory:
-            def __init__(self, budget, cfg, store):
-                self.budget = budget
-                self.cfg = cfg
-                self.store = store
-
-        mem = FakeMemory(self.budget, self.cfg, self.store)
+    def test_recall_judge_releases_not_sent(self):
         judge = RecallJudge(self.cfg, lambda *_a, **_kw: (_ for _ in ()).throw(RequestNotSent('no key')),
                             {'timeout_seconds': 5.0}, store=self.store, budget=self.budget, embedder=None)
         with self.assertRaises(RequestNotSent):
             judge._ask([{'role': 'user', 'content': 'hi'}])
-
-        ev = EventMemory(mem, self.store,
-                         lambda *_a, **_kw: (_ for _ in ()).throw(RequestNotSent('no key')))
-        out, finish = ev.story._call_story_model([{'role': 'user', 'content': 'story'}], 400)
-        self.assertEqual((out, finish), ('', None))
 
         day, _, pending = self.budget.totals()
         self.assertEqual((day, pending), (Decimal('0'), Decimal('0')))

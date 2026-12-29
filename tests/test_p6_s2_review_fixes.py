@@ -1,30 +1,26 @@
-"""P6-S2 write, evidence and recovery regressions."""
+"""P6-S2 write, evidence, schema digest, and recovery regressions."""
 import json
 from contextlib import closing
 import sqlite3
 import tempfile
 import unittest
-from datetime import datetime
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 
 from test_brain_writer import seed_memory
 from test_native_memory import fixture_event_append
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage import brain_writer
 from veil.brain.storage import veil_brain
-from veil.brain.event_memory import EventMemory
-from veil.brain.event_story import facts
+from veil.brain.event_memory import EventMemory, facts
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
 from veil.core.veil_agent import Budget, Character, Store
-from test_p6_s2_write_and_recovery import RecoveryHistoryFixture, _init_db, _seed_memory
+from test_p6_s2_write_and_recovery import _init_db, _seed_memory
 
 
 class FakeEmbedder:
@@ -95,110 +91,24 @@ class TestEventWriteGuards(BrainMemoryFixture):
                 connection.execute("UPDATE memories SET body='Lan saved something else' WHERE id=?", (memory_id,))
             return commit(**kwargs)
 
+        from veil.brain.storage.brain_authority import ProjectionConflict
         with patch.object(authority, 'commit_event_bundle', side_effect=edit_before_commit):
-            result = self.events.record('a later stage on the same day', 'Old harbour',
-                                        at='2026-11-25T11:05:00+08:00',
-                                        event_id=saved['event_id'])
-        self.assertTrue(result.get('version_conflict'))
-        self.assertFalse(result.get('changed'))
+            with self.assertRaises(ProjectionConflict):
+                self.events.record('a later stage on the same day', 'Old harbour',
+                                   at='2026-11-25T11:05:00+08:00',
+                                   event_id=saved['event_id'])
         self.assertEqual(self.memory.content_for(memory_id), 'Lan saved something else')
 
     def test_locked_event_leaves_the_readable_body_unchanged(self):
+        from veil.brain.storage.brain_authority import ProjectionLocked
         saved = self._one_event()
         committed = self.memory.content_for(saved['memory_id'])
         self.memory.sidecar.set_locked(saved['memory_id'], True)
-        outcome = self.events.record('Lan locked this story and then Peter added a chapter',
-                                     'Old harbour', at='2026-11-25T12:05:00+08:00',
-                                     event_id=saved['event_id'])
-        self.assertTrue(outcome['locked'])
+        with self.assertRaises(ProjectionLocked):
+            self.events.record('Lan locked this story and then Peter added a chapter',
+                               'Old harbour', at='2026-11-25T12:05:00+08:00',
+                               event_id=saved['event_id'])
         self.assertEqual(self.memory.content_for(saved['memory_id']), committed)
-
-
-class TestEvidenceTimeBoundary(unittest.TestCase):
-    def test_autonomy_evidence_uses_completion_time_and_real_body_fields(self):
-        from veil.brain.storage.brain_authority import initialize
-
-        with tempfile.TemporaryDirectory() as temp:
-            store = Store(Path(temp) / 'data')
-            initialize(store.root / 'fake' / 'brain.db')
-            from veil.brain.event_story import EventStory
-            em = EventStory.__new__(EventStory)
-            em.store, em.cfg = store, SimpleNamespace(id='fake')
-            em.db_path = store.root / 'fake' / 'brain.db'
-            em.settings = {'evidence_minutes': 120, 'evidence_items': 8, 'evidence_chars': 100}
-            for field in ('note', 'decision', 'result_reason'):
-                with self.subTest(field=field):
-                    stage = {'stage_id': f'st-{field}', 'event_id': f'evt-{field}', 'at': '2026-11-25T10:00:00+08:00'}
-                    (store.root / 'fake' / 'autonomy.jsonl').write_text('', encoding='utf-8')
-                    for started, finished, text in (
-                        ('09:00', '09:10', 'earlier activity body'),
-                        ('09:20', '10:10', 'future outcome'),
-                        ('09:30', None, 'unfinished outcome'),
-                        ('06:00', '07:00', 'outside time window'),
-                        ('06:30', '09:40', 'long-running activity body'),
-                    ):
-                        store.append('fake/autonomy.jsonl', {
-                            'started_at': f'2026-11-25T{started}:00+08:00',
-                            'finished_at': f'2026-11-25T{finished}:00+08:00' if finished else None,
-                            field: text, 'result': '失败',
-                        })
-                    before = store.read('fake/autonomy.jsonl')
-                    evidence = em._capture_evidence(stage)
-                    self.assertEqual([item['message_id'] for item in evidence], [
-                        '2026-11-25T09:00:00+08:00', '2026-11-25T06:30:00+08:00'])
-                    self.assertEqual([item['at'][11:16] for item in evidence], ['09:10', '09:40'])
-                    self.assertTrue(all(item['kind'] == 'autonomy' and 'body' in item['text']
-                                        and '失败' in item['text'] for item in evidence))
-                    preview = em.evidence_preview(datetime.fromisoformat(stage['at']))
-                    self.assertEqual(preview, ['失败 earlier activity body', '失败 long-running activity body'])
-                    self.assertEqual(store.read('fake/autonomy.jsonl'), before)
-                    em.settings.update(evidence_items=1, evidence_chars=12)
-                    limited = em._capture_evidence(stage)
-                    self.assertEqual(len(limited), 1)
-                    self.assertLessEqual(len(limited[0]['text']), 12)
-                    self.assertTrue(limited[0]['text'].startswith('失败 '))
-                    self.assertEqual(em.read_ledger('stage-evidence', event_id=stage['event_id']), [])
-                    em.settings.update(evidence_items=8, evidence_chars=100)
-
-    def test_unreadable_autonomy_evidence_keeps_chat_and_logs_without_content(self):
-        from veil.brain.event_story import EventStory
-        em = EventStory.__new__(EventStory)
-        em.cfg = SimpleNamespace(id='fake')
-        em.settings = {'evidence_minutes': 120, 'evidence_items': 8}
-        now = datetime.fromisoformat('2026-11-25T10:00:00+08:00')
-
-        def read_tail(path, _limit):
-            if path.endswith('/autonomy.jsonl'):
-                raise OSError('private storage details')
-            return [{'time': now.isoformat(), 'content': 'chat still available'}]
-
-        em.store = SimpleNamespace(read_tail=read_tail)
-        with self.assertLogs('veil.brain.event_story', level='WARNING') as logs:
-            self.assertEqual(em.evidence_preview(now), ['chat still available'])
-        self.assertIn('autonomy evidence unreadable (OSError)', logs.output[0])
-        self.assertNotIn('private storage details', logs.output[0])
-
-    def test_only_explicit_quotes_can_include_chat_after_the_stage(self):
-        store = Store(Path(self.enterContext(tempfile.TemporaryDirectory())) / 'data')
-        path = 'fake/chat.jsonl'
-        for mid, clock, body in [('before', '09:50', 'earlier message'), ('late', '23:00', 'said hours later')]:
-            store.append(path, {'message_id': mid, 'role': 'user',
-                                'time': f'2026-11-25T{clock}:00+08:00', 'content': body})
-        from veil.brain.event_story import EventStory
-        em = EventStory.__new__(EventStory)
-        em.store, em.cfg = store, SimpleNamespace(id='fake')
-        em.db_path = store.root / 'fake' / 'brain.db'
-        em.settings = {'evidence_minutes': 120, 'evidence_items': 8, 'evidence_chars': 500}
-        stage = {'stage_id': 'st-a', 'event_id': 'evt-a', 'at': '2026-11-25T10:00:00+08:00'}
-        self.assertEqual([item['message_id'] for item in em._capture_evidence(stage)], ['before'])
-        stage['source'] = {'message_ids': ['late']}
-        expected = [{'message_id': 'late', 'speaker': 'user', 'text': 'said hours later'}]
-        self.assertEqual(em._explicit_user_quotes(stage), expected)
-        for index in range(45):
-            store.append(path, {'message_id': f'new-{index}', 'role': 'user', 'content': 'unrelated history'})
-        self.assertEqual(em._explicit_user_quotes(stage), expected)
-        em.store = Store(store.root)
-        self.assertEqual(em._explicit_user_quotes(stage), expected)
 
 
 class TestRetryPendingRecovery(BrainMemoryFixture):
@@ -221,8 +131,8 @@ class TestRetryPendingRecovery(BrainMemoryFixture):
             'source': {'kind': 'chat', 'message_ids': ['msg-1']},
         }
         fixture_event_append(self.events.memory, 'event-stages',
-                                 {**stage, 'state': 'pending', 'event_row': event})
-        fixed = self.events.retry_pending()
+                             {**stage, 'state': 'pending', 'event_row': event})
+        fixed = self.events.recover_interrupted()
         self.assertEqual(fixed, 1)
         with closing(sqlite3.connect(str(self.memory.brain_authority.db_path))) as connection:
             connection.row_factory = sqlite3.Row
@@ -247,7 +157,7 @@ class TestSchemaDigest(unittest.TestCase):
         db_path.parent.mkdir(parents=True)
         connection = _init_db(db_path)
         _seed_memory(connection, 'mem-digest-001', 'a kept memory')
-        connection.execute('DROP TABLE experience_recoveries')
+        connection.execute('DROP TABLE delete_requests')
         connection.commit()
         connection.close()
         self.assertFalse(veil_brain.check_db(db_path)['digest_ok'],
@@ -255,8 +165,6 @@ class TestSchemaDigest(unittest.TestCase):
 
         connection = sqlite3.connect(str(db_path), timeout=30)
         brain_writer.ensure_schema(connection)
-        # A business transaction that rolls back must leave a valid digest: only the empty table
-        # was created, and no memory data changed.
         connection.execute('BEGIN IMMEDIATE')
         connection.execute("INSERT INTO events(event_id, story) VALUES('evt-rollback','x')")
         connection.rollback()
@@ -266,14 +174,14 @@ class TestSchemaDigest(unittest.TestCase):
 
         with closing(sqlite3.connect(db_path)) as connection:
             connection.execute("UPDATE memories SET body='unexpected content' WHERE id='mem-digest-001'")
-            connection.execute('DROP TABLE experience_recoveries')
+            connection.execute('DROP TABLE delete_requests')
             connection.commit()
             with self.assertRaisesRegex(sqlite3.DatabaseError, 'trusted fingerprint'):
                 brain_writer.ensure_schema(connection)
             self.assertEqual(connection.execute("SELECT value FROM meta WHERE key='digest'").fetchone()[0],
                              result['digest'])
             self.assertIsNone(connection.execute(
-                "SELECT name FROM sqlite_master WHERE name='experience_recoveries'").fetchone())
+                "SELECT name FROM sqlite_master WHERE name='delete_requests'").fetchone())
 
 
 class TestVectorRetryGuards(BrainMemoryFixture):
@@ -283,7 +191,7 @@ class TestVectorRetryGuards(BrainMemoryFixture):
         self.connection = sqlite3.connect(str(self.db_path), timeout=30)
         self.connection.row_factory = sqlite3.Row
         seed_memory(self.connection, {'id': 'mem-vec-1', 'body': 'old body'},
-                                   embedder=lambda _text: [0.5] * 1024)
+                    embedder=lambda _text: [0.5] * 1024)
         self.connection.execute("UPDATE memories SET vector_state='pending' WHERE id='mem-vec-1'")
         brain_writer.refresh_digest(self.connection)
 
@@ -310,73 +218,15 @@ class TestVectorRetryGuards(BrainMemoryFixture):
         with patch.object(brain_writer, 'connect_write', side_effect=[connection, sqlite3.OperationalError('cannot open database')]):
             result = authority.commit_event_bundle(
                 event={'event_id': 'evt-retry-1', 'memory_id': 'mem-vec-1',
-                       'story': 'a story', 'status': 'active', 'sources': []},
-                projection='a story',
+                       'status': 'open', 'sources': []},
+                body='a story',
                 title='Retry',
                 embedder=embed, operation_reason='retry failure test')
         self.assertFalse(result['index_pending'], 'the embedder must run outside the role lock')
         self.assertEqual(result['memory_id'], 'mem-vec-1')
         row = self.connection.execute(
-            "SELECT story FROM events WHERE event_id='evt-retry-1'").fetchone()
+            "SELECT event_id FROM events WHERE event_id='evt-retry-1'").fetchone()
         self.assertIsNotNone(row, 'the bundle must stay committed when only the index retry failed')
-
-
-class TestRecoveryIdempotency(RecoveryHistoryFixture):
-    def test_equal_boundaries_share_one_key(self):
-        from p6_s2_recover_history import make_recovery_source_key
-        self.assertEqual(
-            make_recovery_source_key('m', '2026-11-25T11:00:00+08:00', '2026-11-25T13:00:00+08:00'),
-            make_recovery_source_key('m', '2026-11-25T11:00:00.000000+08:00',
-                                     '2026-11-25T13:00:00.000000+08:00'))
-        self.assertEqual(
-            make_recovery_source_key('m', '2026-11-25T04:00:00+00:00', '2026-11-25T05:00:00+00:00'),
-            make_recovery_source_key('m', '2026-11-25T12:00:00+08:00', '2026-11-25T13:00:00+08:00'))
-
-    def test_window_compares_instants_not_strings(self):
-        from p6_s2_recover_history import _load_chat_slice
-        self._chat([{'message_id': 'm1', 'role': 'user',
-                     'time': '2026-11-25T04:00:00+00:00', 'content': 'same moment'}])
-        rows = _load_chat_slice(self.role_dir / 'chat.jsonl', '2026-11-25T11:00:00+08:00',
-                                '2026-11-25T13:00:00+08:00')
-        self.assertEqual([row['message_id'] for row in rows], ['m1'])
-
-    def test_record_separator_is_a_physical_newline_only(self):
-        from p6_s2_recover_history import _load_chat_slice
-        self._chat([{'message_id': 'm2', 'role': 'user', 'time': '2026-11-25T12:00:00+08:00',
-                     'content': 'line one\u2028line two'}])
-        rows = _load_chat_slice(self.role_dir / 'chat.jsonl', '2026-11-25T11:00:00+08:00',
-                                '2026-11-25T13:00:00+08:00')
-        self.assertEqual(len(rows), 1)
-        self.assertIn('\u2028', rows[0]['content'])
-
-    def test_committed_key_is_honoured_before_the_chat_is_required(self):
-        from p6_s2_recover_history import recover_slice
-        self._chat([{'message_id': 'm3', 'role': 'user', 'time': '2026-11-25T12:00:00+08:00',
-                     'content': 'the lost slice'}])
-        first = recover_slice(self.role_dir, self.db_path, memory_id='mem-recover-001',
-                              from_time='2026-11-25T11:00:00+08:00',
-                              to_time='2026-11-25T13:00:00+08:00', dry_run=False)
-        self.assertEqual(first['status'], 'recovered')
-        (self.role_dir / 'chat.jsonl').unlink()
-        second = recover_slice(self.role_dir, self.db_path, memory_id='mem-recover-001',
-                               from_time='2026-11-25T11:00:00+08:00',
-                               to_time='2026-11-25T13:00:00+08:00', dry_run=False)
-        self.assertEqual(second['status'], 'already_recovered')
-        markers = [json.loads(line) for line in
-                   (self.role_dir / 'experience-memory.jsonl').read_text(encoding='utf-8').split('\n')
-                   if line.strip()]
-        self.assertEqual(len([row for row in markers if row.get('kind') == 'p6-s2-recovery']), 1,
-                         'the marker must be repaired, not duplicated')
-
-    def test_message_identity_uses_message_id(self):
-        from p6_s2_recover_history import recover_slice
-        self._chat([{'message_id': 'm4', 'role': 'user', 'time': '2026-11-25T12:00:00+08:00',
-                     'content': 'the lost slice'}])
-        result = recover_slice(self.role_dir, self.db_path, memory_id='mem-recover-001',
-                               from_time='2026-11-25T11:00:00+08:00',
-                               to_time='2026-11-25T13:00:00+08:00', dry_run=True)
-        self.assertEqual(result['status'], 'would_recover')
-        self.assertEqual(result['message_ids'], ['m4'])
 
 
 class TestNativeHoldKeepsOldTitle(unittest.TestCase):
@@ -392,7 +242,6 @@ class TestNativeHoldKeepsOldTitle(unittest.TestCase):
                 writer, {'body': 'the first body', 'title': 'Old title'},
                 embedder=lambda _text: [0.5] * 1024)['memory_id']
         tools = NativeMemoryTools(memory)
-        # Peter may only rewrite a memory he was shown in this conversation.
         self.assertEqual(tools.invoke('read_memory', {'memory_id': target})[1], '成功')
         result = tools._hold({'content': 'a rewritten body', 'title': 'New title', 'target_id': target})
         if result[1] == '待选择':
@@ -407,25 +256,9 @@ class TestNativeHoldKeepsOldTitle(unittest.TestCase):
 
 
 class P6S2SecondReviewFixesTests(BrainMemoryFixture):
-    def test_4_and_5_record_baseline_conflict_and_locked_preserves_last_story_at(self):
-        memory = self.open_brain()
-        em = EventMemory(memory, {'enabled': True, 'min_chars': 1}, model=Mock(),
-                         budget=memory.budget)
-        created = em.record('initial stage', 'Trip')
-        memory_id = created['memory_id']
-        # #4 concurrent panel edit during _write_story triggers ProjectionConflict
-        orig_write_story = em.story.compose
-        def sneaky_edit(*args, **kwargs):
-            memory.brain_authority.call('trace_mem', {'bucket_id': memory_id, 'content': 'Lan manual edit'})
-            return orig_write_story(*args, **kwargs)
-        with patch.object(em.story, 'compose', side_effect=sneaky_edit):
-            res = em.record('third stage', 'Trip', event_id=created['event_id'])
-        self.assertTrue(res.get('version_conflict'))
-        self.assertEqual(memory.content_for(memory_id).strip(), 'Lan manual edit')
-
     def test_6_revise_without_title_keeps_panel_edited_title(self):
         memory = self.open_brain()
-        em = EventMemory(memory, {'enabled': True}, model=Mock(), budget=memory.budget)
+        em = EventMemory(memory, {'enabled': True})
         rec = em.record('2026-11-25 went hiking', 'Old Event Title')
         mid = rec['memory_id']
         memory.brain_authority.call('trace_mem', {'bucket_id': mid, 'title': 'Panel Edited Title'})
@@ -436,27 +269,28 @@ class P6S2SecondReviewFixesTests(BrainMemoryFixture):
         self.assertEqual(ok2, 'revised')
         self.assertEqual(memory.title_for(mid), 'Explicit Title')
 
-    def test_7_retry_pending_creates_projection_and_quotes_together(self):
+    def test_7_recover_interrupted_creates_body_and_quotes_together(self):
         memory = self.open_brain()
         memory.store.append('fake/chat.jsonl', {
             'id': 'm-q1', 'message_id': 'm-q1', 'role': 'user',
             'content': 'Exact user quote to preserve',
             'time': '2026-11-25T10:00:00+08:00',
         })
-        em = EventMemory(memory, {'enabled': True}, model=Mock(), budget=memory.budget)
-        with patch.object(memory.brain_authority, 'commit_event_bundle', side_effect=RuntimeError('transient')):
-            res = em.record('First stage', 'New Event', at='2026-11-25T10:05:00+08:00',
-                            source={'kind': 'chat', 'message_ids': ['m-q1']})
-        self.assertTrue(res.get('pending'))
-        self.assertIsNone(res.get('memory_id'))
-        fixed = em.retry_pending()
+        em = EventMemory(memory, {'enabled': True})
+        fixture_event_append(memory, 'event-stages', {
+            'stage_id': 'st-pending-new', 'event_id': 'ev-pending-new',
+            'at': '2026-11-25T10:05:00+08:00', 'saved_at': '2026-11-25T10:05:00+08:00',
+            'title': 'New Event', 'text': 'First stage', 'state': 'pending',
+            'source': {'kind': 'chat', 'message_ids': ['m-q1']},
+            'event_row': {'event_id': 'ev-pending-new', 'title': 'New Event', 'status': 'open'},
+        })
+        fixed = em.recover_interrupted()
         self.assertEqual(fixed, 1)
         ev = next(iter(em.events().values()))
         self.assertTrue(ev.get('memory_id'))
         quotes = [row for stage in em.detail(ev['event_id'])['stages'] for row in stage['evidence']]
         self.assertTrue(any('Exact user quote' in row['text'] and row.get('message_id') == 'm-q1' for row in quotes))
 
-        # #9 year must belong to the matched date, not an independent order/ticket number
     def test_10_timeline_redacts_api_keys_in_evidence(self):
         memory = self.open_brain()
         secret = 'sk-' + 'x' * 32
@@ -465,29 +299,14 @@ class P6S2SecondReviewFixesTests(BrainMemoryFixture):
             'content': f'Here is my key {secret}',
             'time': '2026-11-25T10:00:00+08:00',
         })
-        em = EventMemory(memory, {'enabled': True}, model=Mock(), budget=memory.budget)
+        em = EventMemory(memory, {'enabled': True})
         rec = em.record('Discussed setup', 'Setup', at='2026-11-25T10:05:00+08:00',
                         source={'kind': 'chat', 'message_ids': ['m-sec']})
         rendered, _next, _total = em.timeline(rec['event_id'])
         self.assertNotIn(secret, rendered)
-        # Raw chat.jsonl stays untouched
         raw_chat = (memory.store.root / 'fake/chat.jsonl').read_text(encoding='utf-8')
         self.assertIn(secret, raw_chat)
 
-    def test_12_recovery_marker_handles_missing_newline_and_corrupted_tail(self):
-        import p6_s2_recover_history as rec_mod
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            role = Path(tmp) / 'role'
-            role.mkdir(parents=True)
-            exp = role / 'experience-memory.jsonl'
-            exp.write_text(json.dumps({'kind': 'note', 'id': '1'}), encoding='utf-8')  # no trailing \n
-            rec_mod._ensure_external_marker(role, {'kind': 'p6-s2-recovery', 'source_key': 'sk-1'})
-            lines = [json.loads(ln) for ln in exp.read_text(encoding='utf-8').splitlines() if ln.strip()]
-            self.assertEqual(len(lines), 2)
-            # Corrupted trailing line must refuse append
-            exp.write_text('{"broken": ', encoding='utf-8')
-            with self.assertRaises(ValueError):
-                rec_mod._ensure_external_marker(role, {'kind': 'p6-s2-recovery', 'source_key': 'sk-2'})
 
 if __name__ == '__main__':
     unittest.main()

@@ -252,9 +252,12 @@ print(json.dumps({{'active': len(active['items']), 'all': len(all_res['items'])}
         })
         self.assertEqual(state, '被拒绝')
 
-        # 2. ExperienceMemory candidate pipeline excludes locked memory completely.
-        offered = mem.experience_candidates([mid], events=False)
-        self.assertEqual(offered, {})
+        # 2. Direct hold(link_to=locked) without a new title is also refused; original body untouched.
+        _, link_state, _ = native.invoke('hold', {
+            'link_to': mid, 'content': 'Attempted append to locked memory',
+        })
+        self.assertEqual(link_state, '被拒绝')
+        self.assertEqual(mem.content_for(mid), 'User curated tea note.')
 
         # 3. EventMemory refuses to overwrite or close a locked event memory.
         with closing(brain_writer.connect_write(db_path)) as db:

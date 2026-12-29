@@ -580,15 +580,6 @@ def _memory_issues(base, history, cutoff, consolidation, health):
         elif code == 'provider_input_context_limit':
             yield _issue(when, 'memory', 'memory_limit', 'notice',
                           '模型输入超过上限（记忆侧记录）', detail=row.get('model'))
-    for when, row in _recent(_rows(base / 'experience-memory-failures.jsonl', 40), cutoff):
-        # Only technical labels may enter a report; the file can also hold drafts and model output.
-        safe = ' · '.join(_text(row.get(key)) for key in ('stage', 'problem', 'finish_reason', 'model') if row.get(key))
-        yield _issue(when, 'memory_tidy', 'experience_failed', 'error', '后台记忆整理失败',
-                      detail=safe)
-    for when, row in _recent(history[EXPERIENCE_LOG], cutoff):
-        if row.get('kind') == 'error':
-            yield _issue(when, 'memory_tidy', 'experience_run_error', 'error', '经历整理周期异常',
-                          detail=_text(row.get('reason') or row.get('detail')))
     cons_eff, cons_failed = _consolidation_failure(consolidation)
     if cons_failed:
         when = _parse_time(cons_eff.get('last_run_at'))
