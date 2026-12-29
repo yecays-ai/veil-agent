@@ -119,7 +119,10 @@ class Phase4M2MemoryTests(unittest.TestCase):
         story = 'It was a quick reminder, not anger.'
         merge = {'target_id': main_id, 'merge_ids': [copy_id], 'title': primary['title'], 'content': story}
         with patch.object(brain_writer, 'apply_merge_into', side_effect=OSError('test archive failure')):
-            self.assertEqual(native.invoke('hold', merge)[1], '被拒绝')
+            reply, state, _ = native.invoke('hold', merge)
+            self.assertEqual(state, '出错', reply)
+            self.assertIn('nothing was written', reply)
+            self.assertNotIn('test archive failure', reply)
         self.assertIn('thought', memory.content_for(main_id))
         self.assertTrue(memory.refresh_visibility(copy_id))
         self.assertEqual([len(native.events.stages(e['event_id'])) for e in (primary, copy)], [1, 1])
