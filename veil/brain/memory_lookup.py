@@ -34,21 +34,25 @@ def bound_memory_result(result, result_limit):
 
 
 class MemoryReadPage(MemoryToolResult):
-    def __new__(cls, page, proof):
+    def __new__(cls, page, proof=None):
         result = super().__new__(cls, json.dumps(page, ensure_ascii=False), page['memory_id'],
-                                 complete_read=proof.spans == ((0, proof.size),))
+                                 complete_read=bool(proof and proof.spans == ((0, proof.size),)))
         result.page, result.proof = page, proof
+        if proof is None:
+            result.memory_receipt = None
         return result
 
     def clip_page(self, length):
         page, start = self.page, self.page['offset']
         if not length:
-            return f"Retry read_memory(memory_id={page['memory_id']!r}, limit=1)."
+            tool = 'read_memory' if self.proof else 'memory_history'
+            return f"Retry {tool}(memory_id={page['memory_id']!r}, limit=1)."
         chunk = page['text'][:length]
         end = start + len(chunk)
         fields = {k: v for k, v in page.items() if k not in ('related_memories', 'revision_sources')}
-        return MemoryReadPage(dict(fields, text=chunk, next_offset=end if end < self.proof.size else None),
-                              self.proof._replace(spans=((start, end),)))
+        next_offset = end if len(chunk) < len(page['text']) else page['next_offset']
+        proof = self.proof._replace(spans=((start, end),)) if self.proof else None
+        return MemoryReadPage(dict(fields, text=chunk, next_offset=next_offset), proof)
 
 
 class MemoryLookup:
@@ -151,17 +155,14 @@ class MemoryLookup:
             extra = {'related_memories': related} if related else {}
             if not offset and (refs := reader.revision_sources(event[0] if event else None, key)):
                 extra['revision_sources'] = refs
-        result = self._page(args, raw, extra, result_limit, f'{title[:80]}（{key}）', event[0] if event else None)
-        if result[1] == '成功':
-            page = json.loads(result[0])
-            proof = ReadPages(revision, page['version'], len(raw), ((offset, offset + len(page['text'])),))
-            if not panel:
-                self.memory.mark_surfaced({key: proof})
-            return MemoryReadPage(page, proof), result[1], result[2]
+        result = self._page(args, raw, extra, result_limit, f'{title[:80]}（{key}）', event[0] if event else None,
+                            revision=revision)
+        if result[1] == '成功' and not panel:
+            self.memory.mark_surfaced({key: result[0].proof})
         return result
 
     @staticmethod
-    def _page(args, raw, extra, result_limit, summary, event_id=None):
+    def _page(args, raw, extra, result_limit, summary, event_id=None, *, revision=None):
         key, offset = args['memory_id'], args.get('offset', 0)
         if type(offset) is not int or offset < 0:
             return 'The memory offset is invalid.', '被拒绝', summary
@@ -178,7 +179,9 @@ class MemoryLookup:
                            optional=extra)
         if result is None:
             return 'The result limit is too small to return the requested memory content.', '出错', summary
-        return result, '成功', summary
+        page = json.loads(result)
+        proof = ReadPages(revision, version, len(raw), ((offset, offset + len(page['text'])),)) if revision else None
+        return MemoryReadPage(page, proof), '成功', summary
 
     def timeline(self, args, events):
         event_id = args.get('event_id')

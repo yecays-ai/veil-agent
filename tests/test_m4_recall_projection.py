@@ -2,6 +2,7 @@
 import json
 import re
 import unittest
+from unittest.mock import Mock
 
 from test_recall_budget_419 import ChatAssemblyFixture, message_text, native_chat_tools
 
@@ -142,6 +143,58 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
         model.side_effect = respond
         chat.send('Check the shelf.', message_id='read-page')
         self.assertEqual(model.call_count, 6)
+
+    def test_clipped_history_pages_resume_without_edit_permission(self):
+        story = ('Along the "north" ridge.\n' * 200).strip()
+        chat, model, memory = self.setup_story(10000, story=story, history=False)
+        chat.cfg.tools['max_steps'] = 7
+        chat.cfg.memory['recall']['enabled'] = False
+        native, chat.tools = native_chat_tools(memory)
+        self.assertEqual(native.invoke('read_memory', {'memory_id': 'observatory'})[1], '成功')
+        update = native.invoke('hold', {'target_id': 'observatory', 'content': 'Current understanding.'})
+        self.assertEqual(update[1], '成功', update)
+        full = json.loads(native.invoke('memory_history', {'memory_id': 'observatory'})[0])
+        self.assertIsNone(full['next_offset'])
+        memory.surfaced_versions.clear()
+        memory.search_candidates = Mock(return_value=[])  # isolate direct reading from automatic recall
+        chat.experience = None
+        pages = []
+
+        def respond(messages, **kwargs):
+            last = messages[-1]['content']
+            match messages[-1].get('tool_call_id'):
+                case None:
+                    call = ('shelf', 'mem_shelf', {})
+                case 'shelf':
+                    key = next(x['memory_id'] for x in json.loads(last)['items'] if x['title'] == 'The observatory')
+                    call = ('first', 'memory_history', {'memory_id': key})
+                case 'first':
+                    page = json.loads(last)
+                    pages.append(page)
+                    self.assertIn('Along the "north" ridge.\n', page['text'])
+                    self.assertLess(page['next_offset'], len(full['text']))
+                    self.assertEqual(page['next_offset'], len(page['text']))
+                    call = ('second', 'memory_history', {'memory_id': page['memory_id'], 'offset': page['next_offset'],
+                                                        'version': page['version'], 'limit': 32})
+                case 'second':
+                    page = json.loads(last)
+                    pages.append(page)
+                    old = json.loads(next(m['content'] for m in messages if m.get('tool_call_id') == 'first'))
+                    self.assertLess(len(old['text']), len(pages[0]['text']))
+                    self.assertEqual(old['next_offset'], len(old['text']))
+                    self.assertEqual((page['offset'], page['version']), (pages[0]['next_offset'], pages[0]['version']))
+                    self.assertEqual(''.join(p['text'] for p in pages), full['text'][:page['next_offset']])
+                    call = ('rewrite', 'hold', {'target_id': page['memory_id'], 'content': 'Do not write this.'})
+                case 'rewrite':
+                    self.assertNotIn('observatory', memory.surfaced_versions)
+                    self.assertIn('memory you were shown', last)
+                    return _text_message('Done.'), 100, 10, 0
+            return _tool_message(call), {2: 8800, 3: 9950}.get(model.call_count, 6200), 20, 0
+
+        model.side_effect = respond
+        chat.send('Check the shelf history.', message_id='read-history-page')
+        self.assertEqual(model.call_count, 5)
+        self.assertEqual(memory.content_for('observatory'), 'Current understanding.')
 
     def test_short_story_and_flattened_projection_are_one_memory(self):
         story = '\n\n'.join((START, UNDERSTANDING, RESULT))
