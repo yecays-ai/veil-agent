@@ -34,13 +34,23 @@ def _p(typ, *, description=None, **kw):
     return {'type': typ, **({'description': description} if description else {}), **kw}
 
 
-_COUNT = {'count': _p('integer'), 'query': _p('string', description='Filter activity by date, ID or note text.')}
+_ACTIVITY_READ = {
+    'count': _p('integer', minimum=1, description='Maximum entries to browse; directory defaults to result capacity.'),
+    'query': _p('string', description='Filter by date, ID or note text.'),
+    'after': _p('string', description='Continue from next_after with the same filters.'),
+    'created_from': _p('string', description='YYYY-MM-DD, inclusive.'),
+    'created_to': _p('string', description='YYYY-MM-DD, inclusive.'),
+    'activity_id': _p('string', description='Exact ID for detail.'),
+    'offset': _p('integer', minimum=0), 'version': _p('string'), 'limit': _p('integer', minimum=1),
+}
+_ACTIVITY_DESCRIPTION = ('Browse past activity: directory returns IDs, times and short focus; recent gives short summaries. '
+                         'Choose detail with activity_id for real evidence, next_offset and version to continue. '
+                         'Choose count and date range; next_after continues a directory within result capacity.')
 CAPABILITY_HISTORY = _fn('patch_notes', description='Look up the dated record of when your abilities were added or changed. Read-only; it grants nothing.')
-AUTONOMY_HISTORY = _fn('my_log', description='Activity or today’s tool counts.',
-    props={'view': _p('string', enum=['recent', 'today_stats']), **_COUNT})
-AUTONOMY_HISTORY_WITH_STATUS = _fn(
-    'my_log', description='Activity, tool counts or wake quota.',
-    props={'view': _p('string', enum=['recent', 'wakes_today', 'today_stats']), **_COUNT})
+AUTONOMY_HISTORY = _fn('my_log', description=_ACTIVITY_DESCRIPTION,
+    props={'view': _p('string', enum=['recent', 'directory', 'detail', 'today_stats']), **_ACTIVITY_READ})
+AUTONOMY_HISTORY_WITH_STATUS = _fn('my_log', description=_ACTIVITY_DESCRIPTION + ' Also wakes_today for wake quota.',
+    props={'view': _p('string', enum=['recent', 'directory', 'detail', 'wakes_today', 'today_stats']), **_ACTIVITY_READ})
 AUTONOMY_SET_NEXT_WAKE = _fn(
     'set_my_alarm',
     description=('Set an alarm to wake yourself at an exact local time, with a short note to your future self about why '

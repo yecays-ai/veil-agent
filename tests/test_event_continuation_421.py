@@ -1357,9 +1357,14 @@ class BackgroundFlowTests(Fixture):
         dream = chat.consolidation
         materials = dream._pending_materials(dream._load_state())
         item = next(m for m in materials['new_memories'] if m['id'] == mid)
-        self.assertIn('chat:first', item['chat_refs'])
-        self.assertNotIn('chat:later', item['chat_refs'])
-        self.assertIn('Meet on Friday.', item['event_story'])
+        self.assertNotIn('body', item)
+        text, state, _ = self.native.invoke('memory_timeline', {'event_id': item['event_id']})
+        self.assertEqual(state, '成功')
+        self.assertIn('chat:first', text)
+        self.assertNotIn('chat:later', text)
+        body, state, _ = self.native.invoke('read_memory', {'memory_id': mid})
+        self.assertEqual(state, '成功')
+        self.assertIn('Meet on Friday.', json.loads(body)['text'])
         self.assertEqual(add_note(chat.profile, 'relationship', 'Meet on Friday.', status='confirmed',
                                   sources=['memory:' + mid])[1], '成功')
         self.assertEqual(chat.profile.relationship_items()[0]['status'], 'confirmed')

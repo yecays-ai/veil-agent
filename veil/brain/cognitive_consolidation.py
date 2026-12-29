@@ -51,30 +51,6 @@ PROMPT_ID = 'memory.consolidation.prompt'
 TICK_SECONDS = 300
 
 
-def _pack_memory(item, *, omit_body=False):
-    out = {'memory_id': item['id'], 'title': item['title'], 'created': item['created']}
-    if item.get('event_id'):
-        out['event_id'] = item['event_id']
-        out['event_status'] = item.get('event_status') or 'open'
-    if item.get('locked'):
-        out['locked'] = True
-    if item.get('chat_refs'):
-        out['chat_refs'] = item['chat_refs']
-    if omit_body:
-        out['body_omitted'] = 'Use read_memory with next_offset and version to page through this memory.'
-    else:
-        out['text'] = item.get('event_story') or item.get('body') or ''
-    return out
-
-
-def _pack_activity(item):
-    out = {'id': item['id'], 'time': item['started_at'], 'result': item['result']}
-    for key in ('focus', 'decision', 'ok_tools', 'lab_files_changed'):
-        if item.get(key):
-            out[key] = item[key]
-    return out
-
-
 class CognitiveConsolidator:
     """Schedule Dream, gather pending memories/activities, run the model with generic tools, and log results."""
 
@@ -215,11 +191,11 @@ class CognitiveConsolidator:
         return list(out.values())
 
     def _pending_materials(self, state, *, counts_only=False):
-        memories = read_dream_memories(self._db_path)
+        memories = read_dream_memories(self._db_path, metadata_only=True)
         wakes = self._read_activities()
         proc_mem = state.get('processed_memories') or {}
         proc_auto = state.get('processed_autonomy') or {}
-        pending_mem = [m for m in memories if proc_mem.get(m['id']) != m['fingerprint'] and not contains_secret(m)]
+        pending_mem = [m for m in memories if proc_mem.get(m['id']) != m['fingerprint'] and not m['sensitive']]
         pending_auto = [a for a in wakes if proc_auto.get(a['started_at']) != a['fingerprint'] and not contains_secret(a)]
         pending_mem.sort(key=lambda m: (m.get('created') or '', m['id']))
         pending_auto.sort(key=lambda a: (a.get('started_at') or '', a['id']))
@@ -237,41 +213,28 @@ class CognitiveConsolidator:
         }
 
     def _build_messages(self, materials, limit, calibration, tools):
-        memories, wakes = materials['new_memories'], materials['autonomy_items']
         head = []
         if persona := getattr(self.cfg, 'persona', None):
             head.append({'role': 'system', 'content': persona})
         head.append({'role': 'system', 'content': identity_text(prompts.text(PROMPT_ID), self.cfg)})
-
-        timeline = sorted(
-            [('m', m.get('created') or '', m) for m in memories] + [('a', a.get('started_at') or '', a) for a in wakes],
-            key=lambda row: row[1],
-        )
-        as_of = self._now()
-        count = count_total = len(timeline)
-        while count > 0:
-            picked = timeline[:count]
-            sel_mem = [item for kind, _, item in picked if kind == 'm']
-            sel_auto = [item for kind, _, item in picked if kind == 'a']
-            payload = {
-                'as_of': as_of,
-                'last_success_at': materials['last_success_at'],
-                'remaining_after_batch': count_total - count,
-                'new_memories': [_pack_memory(m) for m in sel_mem],
-                'autonomy_activities': [_pack_activity(a) for a in sel_auto],
-            }
-            messages = [*head, {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False, allow_nan=False)}]
-            if estimate_request_tokens(messages, tools, calibration=calibration) <= limit:
-                return messages, sel_mem, sel_auto, True
-            if count == 1:
-                # Never get permanently stuck on one huge item; send metadata so the model can inspect with tools.
-                payload['new_memories'] = [_pack_memory(m, omit_body=True) for m in sel_mem]
-                messages = [*head, {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False, allow_nan=False)}]
-                if estimate_request_tokens(messages, tools, calibration=calibration) <= limit:
-                    return messages, sel_mem, sel_auto, False
-                return None, [], [], False
-            count = max(1, count // 2)
-        return None, [], [], False
+        previous = next((r['note'] for r in self.recent_runs() if r.get('status') == 'completed' and r.get('note')), '')
+        payload = {'as_of': self._now(), 'last_success_at': materials['last_success_at'],
+                   'last_review': previous, **materials['counts']}
+        directory = {
+            'new_memories': [{'memory_id': m['id'], 'title': m['title'], 'created': m['created'],
+                              **({'event_id': m['event_id']} if m.get('event_id') else {}),
+                              **({'locked': True} if m.get('locked') else {})} for m in materials['new_memories']],
+            'autonomy_activities': [{'activity_id': a['id'], 'started_at': a['started_at'], 'result': a['result']}
+                                    for a in materials['autonomy_items']],
+        }
+        # A directory is a clue, not a batch or an assertion that anything was read.
+        # If the index is too large, the ordinary browsing tools remain available.
+        msg = lambda content: [*head, {'role': 'user', 'content': json.dumps(content, ensure_ascii=False, allow_nan=False)}]
+        messages = msg({**payload, **directory})
+        if (len(json.dumps(directory, ensure_ascii=False).encode('utf-8')) > (self.cfg.tools or {}).get('max_result_bytes', 8192)
+                or estimate_request_tokens(messages, tools, calibration=calibration) > limit):
+            messages = msg({**payload, 'directory': 'Use mem_shelf and my_log to browse pending and older material.'})
+        return messages
 
     # ---------- Model execution ----------
 
@@ -292,31 +255,23 @@ class CognitiveConsolidator:
         limit = min(cfg.provider['max_input_tokens'], window - 1 if window else float('inf'))
         usage = {'cost_cny': 0.0, 'prompt_tokens': 0, 'completion_tokens': 0, 'cached_tokens': 0,
                  'model': cfg.provider['model'], 'changes': turn.context.dream_changes,
-                 'edited_memories': turn.context.dream_edited_memories}
-        sent_mem, sent_auto, messages = [], [], None
-        next_offset, version = 0, None
+                 'edited_memories': turn.context.dream_edited_memories,
+                 'read_memories': turn.context.dream_surfaced, 'read_activities': turn.context.dream_activity_reads}
+        messages = None
 
         for index in turn.steps():
             if stopped():
-                return {**usage, 'status': 'skipped', 'reason': 'stopped', 'sent_mem': sent_mem, 'sent_auto': sent_auto}
+                return {**usage, 'status': 'skipped', 'reason': 'stopped'}
             tools = turn.offered
             if messages is None:
-                messages, sent_mem, sent_auto, inlined = self._build_messages(
-                    materials, limit, turn.context.calibration, tools,
-                )
-                if messages is None:
-                    return {**usage, 'status': 'failed', 'reason': 'context_limit', 'sent_mem': [], 'sent_auto': []}
+                messages = self._build_messages(materials, limit, turn.context.calibration, tools)
                 turn.messages = turn.context.messages = messages
                 turn.context.limit = limit
                 turn.context.dream_base = len(messages)
-                if inlined:
-                    for item in sent_mem:
-                        if not item.get('event_id') or item['body'].strip() == item['event_story'].strip():
-                            turn.context.dream_surfaced[item['id']] = item['read_revision']
 
             while self.chat_active.is_set():
                 if stopped():
-                    return {**usage, 'status': 'skipped', 'reason': 'stopped', 'sent_mem': sent_mem, 'sent_auto': sent_auto}
+                    return {**usage, 'status': 'skipped', 'reason': 'stopped'}
                 self.cancel.wait(0.25)
 
             base = turn.context.dream_base
@@ -324,32 +279,17 @@ class CognitiveConsolidator:
             turn.context.fit_history(tools)
             size = self.budget.input_tokens(cfg, messages, tools)
             if size > limit:
-                return {**usage, 'status': 'failed', 'reason': 'context_limit', 'sent_mem': sent_mem, 'sent_auto': sent_auto}
+                return {**usage, 'status': 'failed', 'reason': 'context_limit'}
             error, request = prepare_request(
                 cfg, self.budget, 'dream', messages, tools, is_default=True,
                 precomputed_tokens=size, media_dir=self.store.root / cfg.id / 'media',
             )
             if error:
-                return {**usage, 'status': 'failed', 'reason': error, 'sent_mem': sent_mem, 'sent_auto': sent_auto}
+                return {**usage, 'status': 'failed', 'reason': error}
             _, _, outbound, size, _ = request
-            # Only count intact pages actually included in a request, even after history trimming.
-            if not inlined and next_offset is not None:
-                for row in outbound:
-                    if row.get('role') != 'tool':
-                        continue
-                    try:
-                        page = json.loads(row['content'])
-                    except (ValueError, TypeError):
-                        continue
-                    if (isinstance(page, dict) and page.get('memory_id') == sent_mem[0]['id']
-                            and page.get('offset') == next_offset and 'next_offset' in page
-                            and page.get('version') and (not version or page['version'] == version)):
-                        next_offset, version = page['next_offset'], page['version']
-                        if next_offset is None:
-                            break
             models = getattr(self.cfg, 'models', None)
             if self.settings() != values or (models and models.revision != cfg.provider['_settings_revision']):
-                return {**usage, 'status': 'skipped', 'reason': 'settings_changed', 'sent_mem': sent_mem, 'sent_auto': sent_auto}
+                return {**usage, 'status': 'skipped', 'reason': 'settings_changed'}
             try:
                 tokens, size = self.budget.fit_request(
                     cfg, cfg.max_output_tokens, messages=outbound, tools=tools,
@@ -360,9 +300,9 @@ class CognitiveConsolidator:
                 step = replace(cfg, max_output_tokens=tokens)
                 rid, _ = self.budget.reserve(step, estimated_input_tokens=size, category=COST_CATEGORY, accounting=COST_CATEGORY)
             except BudgetExceeded:
-                return {**usage, 'status': 'budget_exhausted', 'reason': 'budget_exhausted', 'sent_mem': sent_mem, 'sent_auto': sent_auto}
+                return {**usage, 'status': 'budget_exhausted', 'reason': 'budget_exhausted'}
             except UserError:
-                return {**usage, 'status': 'failed', 'reason': 'ledger_unavailable', 'sent_mem': sent_mem, 'sent_auto': sent_auto}
+                return {**usage, 'status': 'failed', 'reason': 'ledger_unavailable'}
 
             try:
                 response, settled = self.budget.dispatch_reserved_model(
@@ -372,46 +312,43 @@ class CognitiveConsolidator:
                 )
             except RequestNotSent:
                 self.budget.release_not_sent(rid)
-                return {**usage, 'status': 'failed', 'reason': 'request_not_sent', 'sent_mem': sent_mem, 'sent_auto': sent_auto}
+                return {**usage, 'status': 'failed', 'reason': 'request_not_sent'}
             except Exception as exc:
                 self.budget.settle_upper_bound(rid, accounting=COST_CATEGORY + '-recovered')
                 usage['cost_cny'] += float(self.budget.settlement(rid)[0])
                 reason = ('invalid_usage' if isinstance(exc, UsageUnavailable) else
                           'timeout' if isinstance(exc, (TimeoutError, APITimeoutError)) else
                           f'provider_error: {type(exc).__name__}: {redact_text(str(exc))[:160]}')
-                return {**usage, 'status': 'failed', 'reason': reason, 'sent_mem': sent_mem, 'sent_auto': sent_auto}
+                return {**usage, 'status': 'failed', 'reason': reason}
 
             if response is None:
-                return {**usage, 'status': 'skipped', 'reason': 'stopped', 'sent_mem': sent_mem, 'sent_auto': sent_auto}
+                return {**usage, 'status': 'skipped', 'reason': 'stopped'}
             usage['cost_cny'] += float(self.budget.settlement(rid)[0])
             if settled is False:
-                return {**usage, 'status': 'failed', 'reason': 'settlement_conflict', 'sent_mem': sent_mem, 'sent_auto': sent_auto}
+                return {**usage, 'status': 'failed', 'reason': 'settlement_conflict'}
             message, prompt, completion, cache, finish = response
+            turn.accept_dream_reads(outbound)
             usage['prompt_tokens'] += prompt
             usage['completion_tokens'] += completion
             usage['cached_tokens'] += int(getattr(cache, 'tokens', 0) or 0)
             if stopped():
-                return {**usage, 'status': 'skipped', 'reason': 'stopped', 'sent_mem': sent_mem, 'sent_auto': sent_auto}
+                return {**usage, 'status': 'skipped', 'reason': 'stopped'}
 
             if finish == 'length':
                 exhausted = completion and getattr(cache, 'reasoning_tokens', None) == completion
-                return {**usage, 'status': 'failed', 'reason': 'reasoning_exhausted' if exhausted else 'output_truncated',
-                        'sent_mem': sent_mem, 'sent_auto': sent_auto}
+                return {**usage, 'status': 'failed', 'reason': 'reasoning_exhausted' if exhausted else 'output_truncated'}
             calls = getattr(message, 'tool_calls', None)
             if not calls:
                 note = redact_text(str(getattr(message, 'content', '') or '').strip())[:400]
-                if not note or (not inlined and next_offset is not None):
-                    return {**usage, 'status': 'failed', 'reason': 'empty_response' if not note else 'incomplete_read',
-                            'sent_mem': sent_mem, 'sent_auto': sent_auto}
-                return {**usage, 'ok': True, 'status': 'completed', 'reason': '', 'note': note,
-                        'sent_mem': sent_mem, 'sent_auto': sent_auto}
+                if not note:
+                    return {**usage, 'status': 'failed', 'reason': 'empty_response'}
+                return {**usage, 'ok': True, 'status': 'completed', 'reason': '', 'note': note}
             with execution_task(run_id):
                 if not turn.execute_tool_calls(index, message):
                     if stopped():
-                        return {**usage, 'status': 'skipped', 'reason': 'stopped', 'sent_mem': sent_mem, 'sent_auto': sent_auto}
-                    return {**usage, 'status': 'failed', 'reason': turn.turn.tool_stop_reason or 'tool_failure',
-                            'sent_mem': sent_mem, 'sent_auto': sent_auto}
-        return {**usage, 'status': 'skipped', 'reason': 'stopped', 'sent_mem': sent_mem, 'sent_auto': sent_auto}
+                        return {**usage, 'status': 'skipped', 'reason': 'stopped'}
+                    return {**usage, 'status': 'failed', 'reason': turn.turn.tool_stop_reason or 'tool_failure'}
+        return {**usage, 'status': 'skipped', 'reason': 'stopped'}
 
     def run_once(self, *, trigger='manual', force=False, stopped=lambda: False):
         if not self._run_lock.acquire(blocking=False):
@@ -435,9 +372,7 @@ class CognitiveConsolidator:
             except (OSError, sqlite3.Error, UserError) as exc:
                 return self._finish(run_id, started_at, trigger, 'failed', f'inputs_unavailable:{type(exc).__name__}')
             self._running_counts = materials['counts']
-            if not materials['new_memories'] and not materials['autonomy_items']:
-                if trigger == 'manual':
-                    return self._finish(run_id, started_at, trigger, 'skipped', 'no_new_material')
+            if trigger != 'manual' and not materials['new_memories'] and not materials['autonomy_items']:
                 return {'ok': True, 'status': 'skipped', 'reason': 'no_new_material'}
 
             if hasattr(getattr(self.chat, 'profile', None), 'reverify_relationship_evidence'):
@@ -478,14 +413,16 @@ class CognitiveConsolidator:
         return dict(record, ok=status == 'completed' or reason == 'no_new_material')
 
     def _record_outcome(self, run_id, started_at, trigger, materials, outcome, duration_ms):
-        sent_mem = outcome.get('sent_mem') or []
-        sent_auto = outcome.get('sent_auto') or []
+        reads = outcome.get('read_memories') or {}
+        activities = outcome.get('read_activities') or {}
+        sent_mem = [m for m in materials['new_memories'] if reads.get(m['id']) == m['read_revision']]
+        sent_auto = [a for a in materials['autonomy_items'] if activities.get(a['started_at']) == a['fingerprint']]
         status = outcome.get('status') or 'failed'
         reason = outcome.get('reason') or ''
         advance = None
         edited = outcome.get('edited_memories') or set()
         if status == 'completed':
-            refreshed = {m['id']: m['fingerprint'] for m in read_dream_memories(self._db_path, list(edited))} if edited else {}
+            refreshed = {m['id']: m['fingerprint'] for m in read_dream_memories(self._db_path, list(edited), metadata_only=True)} if edited else {}
             mem_marks = {m['id']: refreshed.get(m['id'], m['fingerprint']) for m in sent_mem}
             mem_marks.update(refreshed)
             auto_marks = {a['started_at']: a['fingerprint'] for a in sent_auto}

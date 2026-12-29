@@ -101,7 +101,11 @@ class ToolFirstDreamTests(unittest.TestCase):
                 self.assertIn('Morning walk follow-up', by_title)
                 self.assertIn('Lost umbrella', by_title)
                 self.assertEqual(len(payload['autonomy_activities']), 1)
+                self.assertTrue(all('text' not in m for m in by_title.values()))
                 return _tool_msg([
+                    ('read-p', 'read_memory', {'memory_id': by_title['Morning walk']['memory_id']}),
+                    ('read-d', 'read_memory', {'memory_id': by_title['Morning walk follow-up']['memory_id']}),
+                    ('read-a', 'my_log', {'view': 'detail', 'activity_id': payload['autonomy_activities'][0]['activity_id']}),
                     ('c1', 'dig_back', {'message_id': 'u1'}),
                     ('c2', 'memory_timeline', {'event_id': by_title['Lost umbrella']['event_id']}),
                     ('c3', 'profile_sheet', {}),
@@ -192,10 +196,13 @@ class ToolFirstDreamTests(unittest.TestCase):
         self.assertIn('Merged walk memories', out['note'])
         self.assertEqual(cons.recent_runs(1)[0]['changes'], out['changes'])
 
-        # Next run does not re-process the same materials (including Dream's own edits).
+        # Only successful, delivered reads and writes advance progress. A manual review is still available.
+        self.assertEqual(cons.status()['effective']['pending_memories'], 0)
+        self.assertEqual(cons.status()['effective']['pending_autonomy'], 0)
+        self.assertEqual(cons.tick()['reason'], 'no_new_material')
         again = cons.run_once(trigger='manual')
         self.assertTrue(again['ok'])
-        self.assertEqual(again['reason'], 'no_new_material')
+        self.assertEqual(again['status'], 'completed')
 
     def test_dream_respects_locks_user_authorship_and_source_truthfulness(self):
         receipts = {}
@@ -206,6 +213,9 @@ class ToolFirstDreamTests(unittest.TestCase):
             if step['n'] == 1:
                 payload = json.loads(messages[-1]['content'])
                 mid = payload['new_memories'][0]['memory_id']
+                return _tool_msg([('read', 'read_memory', {'memory_id': mid})]), 100, 10, 0, 'tool_calls'
+            if step['n'] == 2:
+                mid = json.loads(messages[2]['content'])['new_memories'][0]['memory_id']
                 return _tool_msg([
                     ('c1', 'trace_mem', {'bucket_id': mid, 'content': 'Try editing locked memory', 'edit_reason': 'test'}),
                     ('c2', 'trace_mem', {'bucket_id': mid, 'close_event': True, 'edit_reason': 'test'}),
@@ -249,7 +259,10 @@ class ToolFirstDreamTests(unittest.TestCase):
             step['n'] += 1
             if step['n'] == 1:
                 mid = json.loads(messages[-1]['content'])['new_memories'][0]['memory_id']
-                # Simulate user editing the memory while Dream is thinking.
+                return _tool_msg([('read', 'read_memory', {'memory_id': mid})]), 100, 10, 0, 'tool_calls'
+            if step['n'] == 2:
+                mid = json.loads(messages[2]['content'])['new_memories'][0]['memory_id']
+                # Simulate user editing after the model received the old version.
                 ok, _ = native.panel_edit(mid, {'content': 'Lan updated this memory herself.'})
                 self.assertTrue(ok)
                 return _tool_msg([
@@ -295,6 +308,9 @@ class ToolFirstDreamTests(unittest.TestCase):
                 started.set()
                 release.wait(2)
                 return _text_msg('should not commit'), 100, 20, 0, 'stop'
+            if messages[-1]['role'] == 'user':
+                mid = json.loads(messages[-1]['content'])['new_memories'][0]['memory_id']
+                return _tool_msg([('read', 'read_memory', {'memory_id': mid})]), 100, 10, 0, 'tool_calls'
             return _text_msg('Done cleanly.'), 100, 20, 0, 'stop'
 
         _, _, budget, _, native, chat = self._build_env(model, models_json=models_json)
@@ -359,51 +375,40 @@ class ToolFirstDreamTests(unittest.TestCase):
         self.assertEqual(pending, 0)
         self.assertEqual(float(spent), out['cost_cny'])
 
-    def test_dream_scheduling_backlog_slicing_and_oversized_memory_fallback(self):
-        seen_payloads = []
+    def test_directory_does_not_advance_and_manual_review_needs_no_backlog(self):
+        packets = []
         mode = 'ignore'
 
         def model(messages, **kwargs):
-            data = json.loads(messages[-1]['content'])
             if messages[-1]['role'] == 'user':
-                seen_payloads.append(data)
-                if mode == 'ignore':
-                    return _text_msg('Reviewed batch.'), 80, 10, 0, 'stop'
-                args = {'memory_id': data['new_memories'][0]['memory_id']}
-            elif data['next_offset'] is not None and mode == 'all':
-                args = {'memory_id': data['memory_id'], 'offset': data['next_offset'], 'version': data['version']}
-            else:
-                return _text_msg('Reviewed batch.'), 80, 10, 0, 'stop'
-            return _tool_msg([('page' + str(args.get('offset', 0)), 'read_memory', args)]), 80, 10, 0, 'tool_calls'
+                data = json.loads(messages[-1]['content'])
+                packets.append(data)
+                if mode == 'read':
+                    return _tool_msg([('page', 'read_memory', {'memory_id': data['new_memories'][0]['memory_id'], 'limit': 80})]), 80, 10, 0, 'tool_calls'
+            return _text_msg('Reviewed what mattered.'), 80, 10, 0, 'stop'
 
         _, _, _, _, native, chat = self._build_env(model, max_input_tokens=8000, persona='Short.')
-        # One long memory (~10.2k est tokens with tools) that cannot fit inline in an 8000-token window,
-        # while its metadata-only representation (~5.9k est tokens) fits comfortably.
         huge = '窗外下了一整夜的雨，檐角一直在滴水。' * 200
         self.assertEqual(native.invoke('hold', {'title': 'Long rainy night', 'content': huge})[1], '成功')
         cons = chat.consolidation
-
-        # Disabled by default for scheduled ticks.
         self.assertEqual(cons.run_once(trigger='scheduled')['reason'], 'disabled')
         cons.update_settings({'enabled': True, 'interval_hours': 48})
-        # Outside dream window (afternoon) skips scheduled run.
         cons._now = lambda: '2026-12-28T14:00:00+08:00'
         self.assertEqual(cons.run_once(trigger='scheduled')['reason'], 'outside_dream_window')
-
-        # Inside dream window runs and falls back to metadata-only for the huge memory instead of failing.
         cons._now = lambda: '2026-12-28T23:50:00+08:00'
-        out = cons.run_once(trigger='scheduled')
-        self.assertEqual(out['reason'], 'incomplete_read')
-        self.assertEqual(cons.tick()['reason'], 'skipped_night')
-        self.assertIn('body_omitted', seen_payloads[0]['new_memories'][0])
-        mode = 'partial'
-        self.assertEqual(cons.run_once()['reason'], 'incomplete_read')
-        mode = 'all'
-        out = cons.run_once()
-        self.assertTrue(out['ok'], out)
-        self.assertEqual(cons.run_once()['reason'], 'no_new_material')
-
-        # Next night within 48h interval is skipped.
+        self.assertTrue(cons.run_once(trigger='scheduled')['ok'])
+        self.assertNotIn('text', packets[-1]['new_memories'][0])
+        self.assertNotIn(huge, json.dumps(packets[-1], ensure_ascii=False))
+        self.assertEqual(cons.status()['effective']['pending_memories'], 1)
+        # A genuine page is enough to make progress; Peter may stop without reading the rest.
+        mode = 'read'
+        self.assertTrue(cons.run_once()['ok'])
+        self.assertEqual(cons.status()['effective']['pending_memories'], 0)
+        self.assertEqual(cons.tick()['reason'], 'no_new_material')
+        mode = 'ignore'
+        self.assertTrue(cons.run_once()['ok'])
+        self.assertEqual(packets[-1]['new_memories'], [])
+        self.assertEqual(packets[-1]['last_review'], 'Reviewed what mattered.')
         self.assertEqual(native.invoke('hold', {'title': 'Next day note', 'content': 'Sunny morning.'})[1], '成功')
         cons._now = lambda: '2026-12-29T23:50:00+08:00'
         self.assertEqual(cons.run_once(trigger='scheduled')['reason'], 'interval_not_elapsed')
@@ -432,7 +437,39 @@ class ToolFirstDreamTests(unittest.TestCase):
         native.invoke('hold', {'title': 'Sun', 'content': 'Warm day.'})
         self.assertTrue(cons.run_once()['ok'])
         self.assertEqual(packets[-1]['last_success_at'], cons._now())
-        self.assertEqual(packets[-1]['remaining_after_batch'], 0)
+        self.assertEqual(len(packets[-1]['new_memories']), 2)
+
+    def test_my_log_directory_range_and_versioned_detail_use_shared_capacity(self):
+        from veil.tools.pending_approvals import read_activity
+        from veil.brain.storage.primitives import json_fingerprint
+        from veil.core.facts import activity_evidence
+
+        _, store, _, _, _, chat = self._build_env(lambda *_a, **_k: None)
+        for i in range(15):
+            row = {'started_at': f'2026-12-28T15:{i:02}:00+08:00', 'result': '完成',
+                   'decision': 'A detailed note ' + '长记录' * 3500}
+            store.append('probe/autonomy.jsonl', row)
+        result, state, _ = read_activity(chat, {'view': 'directory', 'count': 12, 'created_from': '2026-12-28'})
+        self.assertEqual(state, '成功')
+        directory = json.loads(result)
+        self.assertEqual(len(directory['items']), 12)
+        self.assertNotIn('detailed note ' + '长记录' * 100, result)
+        self.assertEqual(len(json.loads(read_activity(chat, {'view': 'directory', 'after': directory['next_after'], 'created_from': '2026-12-28'})[0])['items']), 3)
+        mid = directory['items'][0]['activity_id']
+        args = {'view': 'detail', 'activity_id': mid}
+        parts = []
+        while True:
+            raw, state, _ = read_activity(chat, args)
+            self.assertEqual(state, '成功')
+            self.assertLessEqual(len(raw.encode('utf-8')), 8192)
+            page = json.loads(raw)
+            parts.append(page['text'])
+            if page['next_offset'] is None:
+                break
+            args.update(offset=page['next_offset'], version=page['version'])
+        self.assertGreater(len(parts), 1)
+        self.assertEqual(json.loads(''.join(parts)), activity_evidence(row))
+        self.assertEqual(page['version'], json_fingerprint(activity_evidence(row))[:24])
 
     def test_trace_mem_close_event_contract(self):
         _, _, _, memory, native, _ = self._build_env(lambda *a, **k: (_text_msg('ok'), 10, 5, 0, 'stop'))

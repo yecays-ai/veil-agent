@@ -84,6 +84,7 @@ class ToolTurn:
                               observed_ratio=chat.budget.input_token_ratio(cfg), turn=chat.turn, memory_query=None)
         context.rows = []
         context.dream_surfaced, context.dream_changes, context.dream_edited_memories, context.dream_base = {}, [], set(), 2
+        context.dream_read_receipts, context.dream_activity_reads = {}, {}
         return cls(chat, context, retry_of_request_id=None, kind='dream')
 
     def __init__(self, chat, context, *, retry_of_request_id, kind):
@@ -510,7 +511,9 @@ class ToolTurn:
             attempt.refuse(refusal)
             return False, unsent_reply
 
-        reads = (self.chat.memory.isolated_reads(self.context.dream_surfaced)
+        source_read = self.turn.dream and attempt.name in ('recall', 'read_memory', 'memory_timeline')
+        revisions = {} if source_read else self.context.dream_surfaced if self.turn.dream else {}
+        reads = (self.chat.memory.isolated_reads(revisions)
                  if self.turn.dream and self.chat.memory else nullcontext({}))
         with reads:
             execution = attempt.execute(self.chat, self.offered, self.messages, refusal)
@@ -530,6 +533,17 @@ class ToolTurn:
             message = self.messages[-1]
             if self.turn.dream and execution.state == '成功':
                 self._record_dream_change(attempt, execution)
+                if (source_read and revisions or attempt.name == 'my_log') and result_state not in ('已截断', '结果过长'):
+                    activity = {}
+                    if attempt.name == 'my_log':
+                        try:
+                            page = json.loads(execution.result)
+                            if isinstance(page, dict) and page.get('text') and page.get('activity_id', '').startswith('autonomy:'):
+                                activity[page['activity_id'].removeprefix('autonomy:')] = page['version']
+                        except (ValueError, TypeError, KeyError):
+                            pass
+                    if source_read and revisions or activity:
+                        self.context.dream_read_receipts[attempt.call.id] = (message['content'], revisions if source_read else {}, activity)
             if execution.state == '成功' and (replay := getattr(execution.result, 'voice_replay', None)):
                 self._append_voice_replay(replay)
         advances = attempt.finish(execution, result_state, message, bounded=self.max_steps != float('inf'))
@@ -539,6 +553,19 @@ class ToolTurn:
             if attempt.name in ('stay_silent', 'reply_later') or (attempt.name == 'bubble_up' and attempt.args.get('done') is True):
                 processing.finish_steer(self.chat)
         return advances, unsent_reply
+
+    def accept_dream_reads(self, outbound):
+        # A catalog, failed lookup or receipt clipped before dispatch never authorizes a write or advances progress.
+        for row in outbound:
+            if row.get('role') != 'tool':
+                continue
+            key = row.get('tool_call_id')
+            receipt = self.context.dream_read_receipts.get(key)
+            if receipt is not None and receipt[0] == row.get('content'):
+                _, revisions, activity = receipt
+                self.context.dream_surfaced.update(revisions)
+                self.context.dream_activity_reads.update(activity)
+        self.context.dream_read_receipts.clear()
 
     def _record_dream_change(self, attempt, execution):
         name, args = attempt.name, attempt.args if isinstance(attempt.args, dict) else {}

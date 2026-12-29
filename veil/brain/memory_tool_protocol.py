@@ -1,5 +1,4 @@
 """Memory tool schemas and structured tool receipts."""
-import json
 from types import SimpleNamespace
 
 
@@ -88,7 +87,7 @@ TRACE = SimpleNamespace(name='trace_mem', inputSchema={
         ' edit_reason says why you change it now and is kept only in VEIL history.'))
 
 MEMORY_CATALOG = SimpleNamespace(name='mem_shelf', description=(
-    'List visible memory IDs, titles and creation dates, five per page, from local metadata. order: "id" '
+    'List visible memory IDs, titles and creation dates, up to count and result capacity. order: "id" '
     '(default, stable ID order), "newest" or "oldest" by creation time. created_from / created_to '
     '(YYYY-MM-DD, inclusive, optional) keep only memories created in that period; use them to walk a time '
     'span. Each result has total (all matches), items and next_after; pass next_after as after, with the same '
@@ -96,6 +95,7 @@ MEMORY_CATALOG = SimpleNamespace(name='mem_shelf', description=(
     'memory_history contains only older versions.'), inputSchema={
         'type': 'object', 'additionalProperties': False, 'properties': {
             'after': {'type': 'string'},
+            'count': {'type': 'integer', 'minimum': 1},
             'order': {'type': 'string', 'enum': ['id', 'newest', 'oldest']},
             'created_from': {'type': 'string', 'description': 'YYYY-MM-DD, inclusive.'},
             'created_to': {'type': 'string', 'description': 'YYYY-MM-DD, inclusive.'}}})
@@ -110,8 +110,10 @@ MEMORY_TIMELINE = SimpleNamespace(name='memory_timeline', description=(
             'limit': {'type': 'integer', 'minimum': 1, 'maximum': 60}}})
 _PAGE_SCHEMA = {
         'type': 'object', 'required': ['memory_id'], 'additionalProperties': False,
-        'properties': {'memory_id': {'type': 'string'}, 'offset': {'type': 'integer', 'minimum': 0}, 'version': {'type': 'string'}}}
-_PAGE_HINT = 'Pass next_offset as offset (Unicode characters) and version to continue. Stop at null. Restart if version changes.'
+        'properties': {'memory_id': {'type': 'string'}, 'offset': {'type': 'integer', 'minimum': 0},
+                       'limit': {'type': 'integer', 'minimum': 1, 'description': 'Maximum characters wanted; defaults to the available result capacity.'},
+                       'version': {'type': 'string'}}}
+_PAGE_HINT = 'Use limit to choose a reading range. Pass next_offset as offset (Unicode characters) and version to continue or use another offset in the same version. Restart if version changes.'
 MEMORY_READ = SimpleNamespace(name='read_memory', inputSchema=_PAGE_SCHEMA, description=(
     'Read a visible memory by memory_id. Use its event_id with memory_timeline for the full story. ' + _PAGE_HINT))
 MEMORY_HISTORY = SimpleNamespace(name='memory_history', inputSchema=_PAGE_SCHEMA, description=(
@@ -121,28 +123,6 @@ MEMORY_HISTORY = SimpleNamespace(name='memory_history', inputSchema=_PAGE_SCHEMA
 
 NATIVE_TOOLS = tuple(tool.name for tool in (HOLD, SEARCH, TRACE, MEMORY_HISTORY, MEMORY_CATALOG, MEMORY_READ,
                                              MEMORY_TIMELINE))
-
-
-def render_memory_read_page(key, raw, offset, version, related, result_limit, event_id=None):
-    from veil.brain.recall.recall_rotation import MEMORY_READ_PAGE_CHARS
-
-    end = min(len(raw), offset + MEMORY_READ_PAGE_CHARS)
-    while end > offset or end == len(raw):
-        page = {'memory_id': key, 'offset': offset, 'text': raw[offset:end],
-                'next_offset': end if end < len(raw) else None, 'version': version}
-        if event_id:
-            page['event_id'] = event_id
-        result = json.dumps(page, ensure_ascii=False)
-        if len(result.encode('utf-8')) <= result_limit:
-            if related:
-                with_links = json.dumps(dict(page, related_memories=related), ensure_ascii=False)
-                if len(with_links.encode('utf-8')) <= result_limit:
-                    return with_links
-            return result
-        if end == offset:
-            break
-        end = offset + (end - offset) // 2
-    return None
 
 
 def is_memory_tool_record(row):

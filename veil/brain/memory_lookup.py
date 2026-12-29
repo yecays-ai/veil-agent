@@ -7,13 +7,12 @@ import json
 import re
 from sqlite3 import Error as SQLiteError
 
-from veil.brain.memory_tool_protocol import render_memory_read_page
+from veil.core.facts import text_page
 from veil.brain.storage.brain_read import (
     BrainRead, linked_events, raw_markdown, stage_reasons,
 )
 from veil.brain.storage.primitives import archived_card, card_revision, public_memory_visible, record_wall_time
 
-CATALOG_PAGE = 5
 
 
 def date_bound(value, *, upper):
@@ -55,6 +54,9 @@ class MemoryLookup:
         return ', '.join(parts)
 
     def catalog(self, args, result_limit):
+        count = args.get('count')
+        if count is not None and (type(count) is not int or count < 1):
+            return 'count must be a positive integer.', '被拒绝', 'mem_shelf'
         after = args.get('after', '')
         if not isinstance(after, str) or (after and not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', after)):
             return 'The memory catalog cursor is invalid. Restart the listing without a cursor.', '被拒绝', 'mem_shelf'
@@ -86,7 +88,7 @@ class MemoryLookup:
                             'Restart the listing without a cursor.'), '被拒绝', 'mem_shelf'
                 keys = keys[keys.index(after) + 1:]
         page, result = [], None
-        for key in keys[:CATALOG_PAGE]:
+        for key in keys[:count]:
             stamp = stamps[key]
             item = {'memory_id': key, 'title': records[key][0][:80], 'created': stamp.strftime('%Y-%m-%d') if stamp else ''}
             candidate = page + [item]
@@ -135,7 +137,12 @@ class MemoryLookup:
             return 'The memory changed or its version is missing. Re-read it from offset=0, then retry.', '被拒绝', summary
         if offset > len(raw):
             return 'The requested offset is beyond the current memory length. Re-read it from offset=0.', '被拒绝', summary
-        result = render_memory_read_page(key, raw, offset, version, related, result_limit, event_id)
+        limit = args.get('limit')
+        if limit is not None and (type(limit) is not int or limit < 1):
+            return 'limit must be a positive integer.', '被拒绝', summary
+        result = text_page(key, raw, offset, version, result_limit, id_field='memory_id', limit=limit,
+                           metadata={'event_id': event_id} if event_id else None,
+                           optional={'related_memories': related} if related else None)
         if result is None:
             return 'The result limit is too small to return the requested memory content.', '出错', summary
         return result, '成功', summary

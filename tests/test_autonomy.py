@@ -132,10 +132,10 @@ daily_budget_cny = "2"
         from veil.core.facts import activity_history
 
         dream = self.chat.consolidation
-        self.assertEqual(dream.evidence.activities()[0], [])
+        self.assertEqual(dream._read_activities(), [])
         restarted = AutonomyController(self.chat, self.hub)
         self.assertNotIn(restarted.rows[-1]['decision'], restarted._context())
-        history = json.loads(activity_history(self.store, self.cfg).splitlines()[-1])
+        history = json.loads(activity_history(self.store, self.cfg))['items'][0]
         self.assertEqual((history['decision'], history['next_step']), ('', ''))
         self.assertIn('Failed', history['result'])
         later = (datetime.fromisoformat(first) + timedelta(minutes=1)).isoformat()
@@ -143,7 +143,7 @@ daily_budget_cny = "2"
         recovered = AutonomyController(self.chat, self.hub)
         self.assertEqual(recovered.rows[-1]['result'], '失败')
         self.assertEqual(recovered.rows[-1]['next_step'], '')
-        self.assertEqual(dream.evidence.activities()[0], [])
+        self.assertEqual(dream._read_activities(), [])
         self.assertEqual(approvals.next_budget_grant('autonomy')['id'], grant['id'])
         self.assertTrue(self.activity.enabled())
 
