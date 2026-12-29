@@ -231,14 +231,21 @@ class EventMemory:
             with BrainRead(self.db_path) as reader:
                 refs = reader.revision_sources(event_id, event.get("memory_id"))
         evidence = self._evidence_by_stage(chunk)
+        memory_id = event.get('memory_id')
         lines = [
             f"{event.get('title') or event_id}",
+            *(['memory:' + memory_id] if memory_id else []),
             f"{event.get('status')} · {str(event.get('first_at') or '')[:16]} → {str(event.get('last_at') or '')[:16]}"
             + ('' if event.get('first_at_known', True) and event.get('last_at_known', True) else '（有日期未知的段）'),
-            f"stages {offset + 1}-{offset + len(chunk)} of {len(stages)}" if chunk else f"stages {len(stages)}", '',
-            *([body, *refs, ''] if offset == 0 else []), '— stages —',
+            f"requested stages {offset + 1}-{offset + len(chunk)} of {len(stages)}" if chunk else f"stages {len(stages)}", '',
         ]
-        for stage in chunk:
+        body_start = len('\n'.join(lines)) + 1
+        if offset == 0:
+            lines.extend([body, *refs, ''])
+        lines.append('— stages —')
+        boundaries, start = [], len('\n'.join(lines)) + 1
+        for index, stage in enumerate(chunk, offset):
+            first = len(lines)
             stamp = str(stage.get('at'))[:16] if stage.get('at_known', True) else f"日期未知（记于 {str(stage.get('saved_at') or '')[:16]}）"
             lines.append(f"- [{stage.get('stage_id')}] {stamp} {stage.get('text')}")
             if isinstance(src := stage.get('source'), dict) and src:
@@ -253,13 +260,16 @@ class EventMemory:
             if extra.get('files') or extra.get('numbers'):
                 lines.append(f"  facts: {', '.join((extra.get('files') or []) + (extra.get('numbers') or []))[:300]}")
             lines.extend(format_timeline_evidence(p) for p in evidence.get(stage.get('stage_id'), []))
+            stop = start + len('\n'.join(lines[first:]))
+            boundaries.append((start, stop, index))
+            start = stop + 1
         next_offset = offset + len(chunk) if offset + len(chunk) < len(stages) else None
-        lines.append('' if next_offset is None else f"… 下一段从 offset={next_offset} 继续")
-        if event.get('memory_id'):
-            lines.append('memory:' + event['memory_id'])
-        lines.append(f'next_offset: {next_offset}' if next_offset is not None else f'next_offset: None\ntotal: {len(stages)}')
-        result = MemoryToolResult('\n'.join(lines), event_id, stage_count=len(stages), complete_read=offset == 0)
-        result.read_revision = (event['memory_id'], revision) if revision else None
+        tail = f'\nnext_offset: {next_offset}' if next_offset is not None else f'\nnext_offset: None\ntotal: {len(stages)}'
+        text = '\n'.join(lines)
+        result = MemoryToolResult(text + tail, event_id, stage_count=len(stages), complete_read=offset == 0)
+        result.read_revision = (memory_id, revision) if revision else None
+        result.read_bounds = {memory_id: (body_start, body_start + len(body))} if revision else {}
+        result.recall_page, result.recall_tail = boundaries, (len(text), tail)
         return result, next_offset, len(stages)
 
     # --- provenance & evidence ---
