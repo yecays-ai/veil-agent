@@ -1,4 +1,4 @@
-"""Rotate comparable recall candidates without collapsing linked stages of an experience."""
+"""Render distinct memories and their linked stages in retrieval order."""
 import re
 
 from veil.brain.recall.brain_retrieval import format_hit
@@ -7,12 +7,10 @@ from veil.brain.storage.primitives import card_revision, created_key
 DEFAULTS = {
     'dedup': True,
     'excerpt_chars': 0,
-    'rotation_candidates': 8,
     'directory': True,
     'directory_members': 6,
     'association_enabled': True,
 }
-HISTORY_LIMIT = 400
 
 
 def settings(memory_cfg):
@@ -22,9 +20,9 @@ def settings(memory_cfg):
     result = dict(DEFAULTS)
     if raw.get('enabled') is False:
         return {**result, 'dedup': False, 'excerpt_chars': 0,
-                'rotation_candidates': 0, 'directory': False,
+                'directory': False,
                 'association_enabled': False}
-    for key, lo, hi in (('excerpt_chars', 0, 10_000), ('rotation_candidates', 0, 10_000), ('directory_members', 2, 12)):
+    for key, lo, hi in (('excerpt_chars', 0, 10_000), ('directory_members', 2, 12)):
         if type(value := raw.get(key)) is int and lo <= value <= hi:
             result[key] = value
     for key in ('dedup', 'directory', 'association_enabled'):
@@ -57,14 +55,6 @@ def directory_line(key, entries, size):
             + ' → '.join(parts) + after + '. Titles and dates only.)')
 
 
-def rotate(candidates, metas, history):
-    """Higher importance first; among equals, the one shown longest ago (or never) first."""
-    def importance(key):
-        value = metas.get(key, {}).get('importance')
-        return value if type(value) is int else 0
-    return sorted(candidates, key=lambda key: (-importance(key), history.get(key, -1)))
-
-
 _SENTENCE_END = re.compile(r'''[.!?](?:["’”'»）)\]}」』】〕］〉》]+|(?=\s|$))|[。！？]["’”'»）)\]}」』】〕］〉》]*''')
 
 
@@ -81,8 +71,7 @@ def sentence_parts(text):
         yield tail
 
 
-# Shared with the native reader: automatic recall offers a preview of records
-# that would need paging anyway, without introducing another size setting.
+CARD_CHARS = 300
 MEMORY_READ_PAGE_CHARS = 1000
 
 
@@ -120,59 +109,16 @@ def bookends(text, fits):
     return prefix + tail if tail else ''
 
 
-class Cooldown:
-    """Turn counter and the last turn each memory was shown automatically. IDs only, no text."""
-
-    def __init__(self, state=None):
-        state = state if isinstance(state, dict) else {}
-        turn = state.get('turn')
-        self.turn = turn if type(turn) is int and turn >= 0 else 0
-        last = state.get('last')
-        self.last = {key: value for key, value in (last.items() if isinstance(last, dict) else [])
-                     if isinstance(key, str) and type(value) is int and 0 <= value <= self.turn}
-        # Old association fields are intentionally ignored; `last` remains readable across upgrades.
-
-    def mark(self, keys):
-        for key in keys:
-            self.last.pop(key, None)
-            self.last[key] = self.turn
-        while len(self.last) > HISTORY_LIMIT:
-            self.last.pop(next(iter(self.last)))
-
-    def forget(self, key):
-        self.last.pop(key, None)
-
-    def snapshot(self):
-        return {'turn': self.turn, 'last': dict(self.last)}
-
-
-def select_blocks(normal, opening, cards, recall_cfg, *, rotation, judge, widen, wake):
-    """Rank IDs, then render the current text from the post-judge snapshot just once."""
+def select_blocks(normal, opening, cards, recall_cfg, *, suggestions, wake):
     candidates = list(dict.fromkeys(normal))
-    if widen and not wake:
-        candidates = rotate(candidates, cards, rotation)
-    vector_hits = set(candidates).intersection(judge.get('vector', ()))
-    pinned_keys = {key for key in set(candidates).union(opening)
-                   if cards[key]['pinned'] or '核心准则' in (opening.get(key) or '')
-                   or (key not in vector_hits and '核心准则' in (cards[key]['title'] or ''))}
-    ordered = [k for k in opening if k in pinned_keys]
-    if wake or judge['status'] not in ('chosen', 'empty'):
-        ordered.extend(rotate([k for k in opening if k not in pinned_keys], cards, rotation))
-
-    outage = not wake and (judge.get('reason') == 'breaker_open' or judge['status'] == 'failed')
-    # Reserve pinned narratives first, but charge the fallback limit only for retained hits.
+    pinned_keys = {key for key in set(candidates).union(opening) if cards[key]['pinned']}
     dropped, kept, opening_shown = [], [], []
     source_only, owners = set(), {}
-    for key in candidates + ordered:
+    for key in candidates + list(opening):
         if key in pinned_keys and (event := cards[key].get('reviewed')):
             owners.setdefault(event, key)
-    for key in dict.fromkeys(candidates + ordered):
+    for key in dict.fromkeys(candidates + list(opening)):
         direct = key in candidates
-        if direct and outage and len(kept) >= 3 and key not in pinned_keys:
-            dropped.append({'id': key, 'reason': 'judge_unavailable'})
-            if key not in ordered:
-                continue
-            direct = False
         card = cards[key]
         event = card.get('reviewed')
         if recall_cfg['dedup'] and event and owners.setdefault(event, key) != key:
@@ -182,28 +128,29 @@ def select_blocks(normal, opening, cards, recall_cfg, *, rotation, judge, widen,
                 dropped.append({'id': key, 'reason': 'same_event'})
                 continue
         (kept if direct else opening_shown).append(key)
-    limit = recall_cfg['excerpt_chars']
 
     def resolved(key):
         meta = cards[key]
         event_id, story = meta.get('event_id', ''), meta.get('story')
+        title = meta['title'] or meta['name'] or ''
+        text = format_hit({'id': key, 'title': title, 'body': meta['display']})
         if story and meta.get('primary'):
-            return f'[bucket_id:{key}]\n{story}', event_id, ''
-        body = meta['body'] or ''
-        if key in vector_hits:
-            text = f'[bucket_id:{key}]\n{body.strip()}'
-        else:
-            text = format_hit({'id': key, 'title': meta['title'] or meta['name'] or '', 'body': body})
+            return text, event_id, ''
         related = f'Related reviewed event [{event_id}]:\n{story}' if story and key not in source_only else ''
         return text, event_id, related
 
-    search_kind = 'relevant' if wake else ('rotation' if widen else 'search')
+    search_kind = 'relevant' if wake else 'search'
     blocks = []
     for group, entries in (('recall', kept), ('opening', opening_shown)):
         for index, key in enumerate(entries):
             text, event_id, related = resolved(key)
             kind = search_kind if group == 'recall' else 'opening'
             pinned = key in pinned_keys
+            limit = recall_cfg['excerpt_chars']
+            if key in suggestions:
+                text = '(Possible association) ' + text
+                limit = min(limit or CARD_CHARS, CARD_CHARS)
+                kind = 'suggestion'
             priority = 0 if pinned else (10 if group == 'recall' else 500) + index
             directory = [(mid, str(row['created'] or ''), str(row['title'] or row['name'] or ''))
                          for mid in cards[key].get('chain', ()) if (row := cards.get(mid))]

@@ -1,4 +1,4 @@
-"""Ticket 353: automatic recall cooldown, same-event dedup, excerpts and rotation.
+"""Same-event dedup, excerpts and experience directories.
 
 Deterministic: real BrainAuthority over fictional SQLite memories, a seeded random source, no network.
 """
@@ -15,8 +15,7 @@ from unittest.mock import Mock
 
 from veil.brain.memory_agent import Memory
 from veil.brain.storage.brain_authority import Sidecar
-from veil.brain.recall.recall_rotation import (Cooldown, directory_line,
-                             rotate, settings)
+from veil.brain.recall.recall_rotation import directory_line, settings
 from veil.core.veil_agent import Budget, Character, Store
 
 
@@ -83,6 +82,11 @@ ROWS = {
 }
 
 
+class FakeEmbedder:
+    def embed(self, text):
+        return [1., 0., 0.]
+
+
 class RecallMemoryFixture:
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -110,36 +114,35 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
         return self.open_memory(rows, **options)
 
 
-    def test_judge_receives_the_recent_exchange_and_bound_candidate_pool_once(self):
-        from types import SimpleNamespace
+    def test_previous_topic_never_boosts_a_weaker_vector_above_the_current_hit(self):
+        from unittest.mock import patch
 
+        memory = self.memory({'rose': {'content': '玫瑰花 开了吗 玫瑰'}, 'flight': {'content': '关西航空票务'}},
+                             recall={'association_enabled': False})
+        recent = [{'role': 'user', 'content': '玫瑰花开了吗？'}]
+        query = '帮我估算一下下个月去大阪的往返机票价格。'
+        with patch.object(memory.recall_index, '_vector_scores', return_value={'rose': .45, 'flight': .80}):
+            memory.context(query, recent=recent, include_opening=False)
+            self.assertEqual(memory.last_context_refs, ['flight', 'rose'])
+            memory.retrieval_settings['candidate_k'] = 1
+            memory.context(query, recent=recent, include_opening=False)
+            self.assertEqual(memory.last_recall_debug['relevant_recall'], ['flight'])
+            self.assertEqual(memory.last_context_kinds['rose'], 'suggestion')
+        memory.context(query, recent=recent, include_opening=False)
+        self.assertEqual(memory.last_context_kinds, {'rose': 'suggestion'})
+        self.assertFalse(memory.last_recall_debug['relevant_recall'])
+
+    def test_context_restores_a_topic_without_overriding_a_new_one(self):
         memory = self.memory(recall={'association_enabled': False})
-        recent = [{'role': 'user', 'content': 'we are talking about roses'}]
-        vector = [0.4, 0.6]
-        calls = []
-
-        def prepare(query, *, wake):
-            return vector, {'status': 'skipped', 'embedding_wait_ms': 30}
-
-        def choose(query, pool, report, **options):
-            report.update(status='chosen', picked=['garden'])
-            calls.append((query, pool, options))
-            return [key for key in pool if key == 'garden']
-
-        memory.judge = SimpleNamespace(active=lambda: True, prepare=prepare, choose=choose,
-                                       vector_candidates=Mock(return_value=[]),
-                                       close=Mock(), settings={'ombre_candidates': 10, 'timeout_seconds': 1})
-        result = memory.context('roses', recent=recent, include_opening=False)
-        (query, pool, options), = calls
-        self.assertEqual(query, 'roses')
-        self.assertIs(memory.judge.vector_candidates.call_args.args[0], vector)
-        self.assertEqual(memory.last_recall_debug['judge']['hybrid_limit'], 10)
-        self.assertEqual(options, dict(wake=False, recent=recent, associate=False))
-        self.assertIn('garden', pool)
-        self.assertIn('garden roses planted together in spring', str(result))
-        self.assertFalse(memory.last_recall_debug['failure'])
-        self.assertEqual(memory.last_recall_debug['retrieval']['embedding_wait_ms'], 30)
-        self.assertTrue(any('[bucket_id:garden]' in msg['content'] for msg in result))
+        recent = [{'role': 'user', 'content': 'garden roses'}, {'role': 'tool', 'content': 'movie'},
+                  {'role': 'user', 'content': 'umbrella', 'recalled': True}]
+        self.assertIn('garden roses', str(memory.context('又来了', recent=recent, include_opening=False)))
+        repeated = recent + [{'role': 'user', 'content': 'keyboard'}]
+        self.assertNotIn('garden roses', str(memory.context('keyboard', recent=repeated, include_opening=False)))
+        changed = str(memory.context('train', recent=recent, include_opening=False))
+        self.assertIn('train trip', changed)
+        self.assertNotIn('garden roses', changed)
+        self.assertNotIn('garden roses', str(memory.context('又来了', recent=recent, wake=True, include_opening=False)))
 
     @staticmethod
     def recall(memory, query, **kwargs):
@@ -285,14 +288,6 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(directory_line('4', entries[:1], 4), '')
         self.assertIn('2025-12-30 old [o]', directory_line('n', [('o', '2025-12-30', 'old'), ('n', '2026-01-02', 'new')], 6))
 
-    def test_rotate(self):
-        metas = {'a': {'importance': 5}, 'b': {'importance': 5}, 'c': {'importance': 9}}
-        order = rotate(['a', 'b', 'c'], metas, {'a': 3})
-        self.assertEqual(order, ['c', 'b', 'a'])
-
-    def test_cooldown_ignores_damaged_state(self):
-        state = Cooldown({'turn': 'x', 'last': {'a': 99, 'b': 'y'}})
-        self.assertEqual(state.snapshot(), {'turn': 0, 'last': {}})
 
 if __name__ == '__main__':
     unittest.main()

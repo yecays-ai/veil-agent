@@ -3,7 +3,6 @@ import unittest
 
 from veil.brain.background_tick import PeriodicBackgroundTick
 from veil.brain.storage.primitives import parse_json_object
-from veil.brain.recall.recall_rotation import Cooldown
 
 
 class P8MemorySubtractionTests(unittest.TestCase):
@@ -28,14 +27,6 @@ class P8MemorySubtractionTests(unittest.TestCase):
     def test_parser_rejects_ambiguous_objects_and_reads_fenced_json(self):
         self.assertIsNone(parse_json_object('draft {"entries": []} then {"entries": [1]}'))
         self.assertEqual(parse_json_object('```json\n{"entries": []}\n```'), {'entries': []})
-
-    def test_legacy_association_state_is_readable_but_not_rewritten(self):
-        state = Cooldown({
-            'turn': 4, 'last': {'m1': 3},
-            'association': {'key': 'm1', 'turn': 3, 'repeat': 2},
-            'leisure_association': {'key': 'm2', 'turn': 2, 'repeat': 1},
-        })
-        self.assertEqual(state.snapshot(), {'turn': 4, 'last': {'m1': 3}})
 
 
 if __name__ == '__main__':

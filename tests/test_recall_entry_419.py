@@ -1,16 +1,120 @@
 """Recall across tool steps, history trimming and chat restarts."""
+import re
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock
 
 from test_recall_budget_419 import CAT_STAGES, ChatAssemblyFixture, message_text, native_chat_tools
 
 
 from tests.chat_fixture import _text_message, _tool_message
 from veil.brain.memory_native import NativeMemoryTools
+from veil.chat.request_context import TurnContext
+from veil.chat.turn import TurnState
 from veil.core.veil_agent import Store
 
 
 class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
+    def test_continues_search_from_offered_offset_then_reads_a_late_hit(self):
+        self.rows = {f'jar{i}': {'title': f'Jar {i}', 'content': f'Apricot jar number {i}.'} for i in range(10)}
+        chat, model, memory = self.build(30000)
+        chat.opening_pending = False
+        chat.cfg.tools['max_steps'] = 4
+        _, chat.tools = native_chat_tools(memory)
+        pages = []
+
+        def respond(messages, **kwargs):
+            results = [m['content'] for m in messages if m['role'] == 'tool']
+            if not results:
+                schema = next(t['function'] for t in kwargs['tools'] if t['function']['name'] == 'recall')
+                self.assertIn('offset', schema['parameters']['properties'])
+                return _tool_message(('find', 'recall', {'query': 'apricot'})), 100, 10, 0
+            last = results[-1]
+            if len(results) <= 2:
+                pages.extend(re.findall(r'Memory ID: (\w+)', last))
+                if match := re.search(r'next_offset: (\d+)', last):
+                    return _tool_message(('more', 'recall', {'query': 'apricot', 'offset': int(match[1])})), 100, 10, 0
+                return _tool_message(('read', 'read_memory', {'memory_id': pages[-1]})), 100, 10, 0
+            self.assertIn(self.rows[pages[-1]]['content'], last)
+            return _text_message('Found the jar.'), 100, 10, 0
+
+        model.side_effect = respond
+        chat.send('Check the pantry', message_id='pantry')
+        self.assertCountEqual(pages, self.rows)
+        self.assertEqual(model.call_count, 4)
+
+    def test_tight_request_resumes_at_first_unseen_hit(self):
+        for limit in (9500, 11000):
+            with self.subTest(limit=limit):
+                self._resume_tight_page(limit)
+
+    def _resume_tight_page(self, limit):
+        self.rows = {f'jar{i}': {'title': f'Jar {i}', 'content': f'Apricot jar number {i}. ' * 120} for i in range(10)}
+        chat, model, memory = self.build(limit)
+        chat.opening_pending = False
+        chat.cfg.tools['max_steps'] = 4
+        _, chat.tools = native_chat_tools(memory)
+        seen = []
+
+        def respond(messages, **kwargs):
+            pages = [m['content'] for m in messages if m['role'] == 'tool']
+            if not pages:
+                return _tool_message(('first', 'recall', {'query': 'apricot'})), 100, 10, 0
+            ids = re.findall(r'Memory ID: (\w+)', pages[-1])
+            self.assertTrue(ids)
+            self.assertFalse(set(ids).intersection(seen))
+            seen.extend(ids)
+            if len(pages) == 1:
+                self.assertLess(len(ids), 8)
+                cursor = int(re.search(r'next_offset: (\d+)', pages[-1])[1])
+                self.assertEqual(cursor, len(ids))
+                return _tool_message(('next', 'recall', {'query': 'apricot', 'offset': cursor})), 100, 10, 0
+            self.assertEqual(ids[0], f'jar{len(seen) - len(ids)}')
+            return _text_message('Found the next jar.'), 100, 10, 0
+
+        model.side_effect = respond
+        chat.send('Check the pantry', message_id='tight')
+
+    def test_another_tool_in_the_same_batch_can_shorten_the_page_again(self):
+        self.rows = {f'jar{i}': {'title': f'Jar {i}', 'content': 'Apricot jar. ' * 200} for i in range(10)}
+        _, _, memory = self.build(11000)
+        native = NativeMemoryTools(memory)
+        raw, state, _ = native.invoke('recall', {'query': 'apricot'})
+        ctx = TurnContext('', role='peter', cfg=SimpleNamespace(provider={'max_input_tokens': 1600}),
+                          memory=None, history=[], observed_ratio=1.0, opening_turn=False, turn=TurnState(), memory_query=None)
+        ctx.bind_tool_loop(Mock())
+        ctx.request_size = lambda _: sum(len(m['content']) for m in ctx.messages)
+        ctx.append_tool_result('page', SimpleNamespace(result=raw, state=state), 'recall', [])
+        self.assertIn('next_offset: 2', ctx.messages[0]['content'])
+        ctx.append_tool_result('other', SimpleNamespace(result='x' * 900, state='成功'), 'my_log', [])
+        page = ctx.messages[0]['content']
+        self.assertEqual(re.findall(r'Memory ID: (\w+)', page), ['jar0'])
+        self.assertIn('next_offset: 1', page)
+
+    def test_main_model_gets_association_clue_and_reads_the_middle(self):
+        self.rows = {f'jar{i}': {'title': f'Jar {i}', 'content': f'Apricot jar {i}.', 'vector': [1, 0, 0]} for i in range(8)}
+        self.rows['ribbon'] = {'title': 'Kitchen ribbon', 'content': 'Yellow fruit. ' * 80 +
+                               'I changed my mind.' + ' The sun rose.' * 80, 'vector': [1, 0.1, 0]}
+        chat, model, memory = self.build(30000)
+        chat.opening_pending = False
+        memory.set_association_enabled(True)
+        memory.retrieval_settings.update(weight_vector=0, weight_keyword=1)
+        _, chat.tools = native_chat_tools(memory)
+
+        def respond(messages, **kwargs):
+            sent = message_text(messages)
+            if model.call_count == 1:
+                self.assertNotIn('I changed my mind.', sent)
+                key = re.search(r'read_memory with memory_id "([^"]+)"', sent)[1]
+                return _tool_message(('detail', 'read_memory', {'memory_id': key})), 100, 10, 0
+            self.assertIn('I changed my mind.', sent)
+            return _text_message('I remember changing my mind.'), 100, 10, 0
+
+        model.side_effect = respond
+        chat.send('apricot', message_id='fruit')
+        self.assertIn('ribbon', memory.last_recall_debug['lifecycle']['received'])
+        self.assertEqual(model.call_count, 2)
+
     def test_a_large_tool_result_does_not_push_out_the_memory_or_the_recent_exchange(self):
         self.seed_history()
         chat, model, memory = self.build(9000)
@@ -42,24 +146,20 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
 
 
 class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
-    def test_single_character_survives_unbroken_text_in_judge_chat_and_active_search(self):
+    def test_single_character_survives_unbroken_text_in_chat_and_active_search(self):
         self.rows = {'long': {'title': 'Outing', 'vector': [1, 0, 0],
                               'content': '前面的一些细节' * 180 + '她把那只猫带回了家' + '后面的一些细节' * 180}}
         chat, model, memory = self.build(6500)
-        memory.judge.model.pick = ['她把那只猫带回了家']
         chat.send('那只猫呢？', message_id='cat')
-        self.assertIn('她把那只猫带回了家', memory.judge.model.calls[0][0][1]['content'])
         self.assertIn('她把那只猫带回了家', message_text(model.call_args.args[0]))
         native = NativeMemoryTools(memory, max_result_bytes=230)
         self.assertIn('她把那只猫带回了家', native.invoke('recall', {'query': '猫'})[0])
 
-    def test_middle_match_reaches_judge_and_chat(self):
+    def test_middle_match_reaches_chat(self):
         self.rows = {'trip': {'title': 'Kyoto', 'vector': [1, 0, 0],
                               'content': '我记得天气很好。' + '出发了。' * 170 + '\n\n她选了振袖。\n\n' + '回家了。' * 170}}
         chat, model, memory = self.build(30000)
-        memory.judge.model.pick = ['她选了振袖。']
         chat.send('你还记得那件振袖吗？', message_id='trip')
-        self.assertIn('她选了振袖。', memory.judge.model.calls[0][0][1]['content'])
         sent = message_text(model.call_args.args[0])
         self.assertIn('她选了振袖。', sent)
         self.assertIn('trip', chat.turn.memory_refs)
@@ -85,7 +185,6 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
         memory.brain_authority.write_event_rows(add_events)
         chat.send('How did I feel about the picnic by the river?', message_id='picnic')
         sent = message_text(model.call_args.args[0])
-        self.assertCountEqual(memory.last_recall_debug['judge']['picked'], self.rows)
         self.assertCountEqual(chat.turn.memory_refs, self.rows)
         self.assertCountEqual([it['event'] for it in memory.last_recall_debug['items']], ['picnic-early', 'picnic-later'])
         for key, row in self.rows.items():
@@ -105,8 +204,6 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
                   'content': 'I copied the notation:\n\n[bucket_id:a] a quotation, not another hit.'},
         }
         chat, model, memory = self.build(30000)
-        memory.judge.close()
-        memory.judge = None
         chat.opening_pending = False
         chat.send('observatory window telescope', message_id='search-example')
         sent = '\n'.join(m['content'] for m in model.call_args.args[0] if m['role'] == 'system')
@@ -138,8 +235,6 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
                 }, index, commit=False, ensure=False)
             brain_writer.apply_digest(db)
         # Only the middle stage is a search hit. The ending must arrive through the tool.
-        memory.judge.close()
-        memory.judge = None
         memory.cfg.memory['events'] = {'enabled': True}
         memory.cfg.memory.setdefault('recall', {})['association_enabled'] = False
         native, chat.tools = native_chat_tools(memory)
@@ -183,7 +278,7 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
 class RealChatRestartSequenceTests(ChatAssemblyFixture, unittest.TestCase):
     def test_topic_switch_history_trim_return_and_new_chat_memory(self):
         self.seed_history(rounds=20)
-        chat, _, memory = self.build(9000, cooldown=3)
+        chat, model, memory = self.build(9000, cooldown=3)
         first = chat.send('video night brass lamp', message_id='seq-1')
         self.assertTrue(first)
         self.assertTrue(memory.last_context_refs)
@@ -195,9 +290,12 @@ class RealChatRestartSequenceTests(ChatAssemblyFixture, unittest.TestCase):
         saved, state, _ = NativeMemoryTools(memory).invoke('hold', {'title': 'Silverleaf film', 'content': body})
         self.assertEqual(state, '成功', saved)
         memory_id = saved.split('memory_id: ')[1].split()[0]
-        for index, unrelated in enumerate(('那我当时是什么反应？', '今天吃什么'), 2):
-            chat.send(unrelated, message_id=f'seq-{index}')
-            self.assertEqual(memory.last_context_refs, [])
+        chat.send('那我当时是什么反应？', message_id='seq-2')
+        self.assertTrue(memory.last_recall_debug['retrieval']['previous_candidate'])
+        self.assertIn('[bucket_id:', message_text(model.call_args.args[0]))
+        self.assertTrue(memory.last_context_refs)
+        chat.send('今天吃什么', message_id='seq-3')
+        self.assertEqual(memory.last_context_refs, [])
         chat.send('video night brass lamp', message_id='seq-4')
         self.assertTrue(memory.last_context_refs)
         chat.mcp_services.close()

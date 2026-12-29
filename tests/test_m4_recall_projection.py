@@ -28,8 +28,6 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
             self.store.append('peter/chat.jsonl', {'role': 'assistant', 'content': 'Which part?',
                                                   'message_id': 'reply-to-quote'})
         chat, model, memory = self.build(limit)
-        memory.judge.close()
-        memory.judge = None
         chat.opening_pending = False
         memory.cfg.memory['events'] = {'enabled': True}
         if native_tools:
@@ -72,17 +70,19 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
                 sent = message_text(args[0])
                 for passage in (START, UNDERSTANDING, RESULT):
                     self.assertEqual(1, sent.count(passage), passage)
-                self.assertNotIn(MIDDLE, sent)
+                self.assertEqual(not autonomy, MIDDLE in sent)
                 self.assertIn('read_memory with memory_id "observatory"', sent)
                 self.assertIn('memory_timeline with event_id "star-night"', sent)
-                self.assertEqual(1, sent.count(QUOTE))
+                self.assertEqual(1, sum(row['content'].count(QUOTE) for row in args[0] if row['role'] == 'user'))
+                self.assertEqual(int(not autonomy), sum(row['content'].count(QUOTE) for row in args[0] if row['role'] == 'system'))
                 self.assertIn('An unrelated handmade ceramic figure.', sent)
                 self.assertIn('read_memory', {tool['function']['name'] for tool in kwargs['tools']})
                 item, = [row for row in memory.last_recall_debug['items'] if row['id'] == 'observatory']
-                self.assertFalse(item['complete'])
+                self.assertEqual(not autonomy, item['complete'])
 
     def test_deliberate_read_uses_the_id_from_the_actual_timeline_pointer(self):
         chat, model, memory = self.setup_story()
+        memory.recall_settings['excerpt_chars'] = 320
         def respond(messages, **kwargs):
             if len(model.call_args_list) == 1:
                 sent = message_text(messages)
@@ -174,12 +174,12 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
         self.assertIn(STORY, sent)
         self.assertTrue(next(item for item in memory.last_recall_debug['items'] if item['id'] == 'observatory')['complete'])
 
-    def test_roomy_wake_keeps_auxiliary_context_with_a_preview(self):
+    def test_roomy_wake_keeps_full_story_and_auxiliary_context(self):
         chat, model, memory = self.setup_story(history=False)
         chat.send('wake', autonomy=True, memory_query='observatory',
                   extra_context='A moth is on the porch. AUXILIARY_WAKE_FACT')
         sent = message_text(model.call_args_list[0].args[0])
         self.assertIn(UNDERSTANDING, sent)
-        self.assertNotIn(STORY, sent)
+        self.assertIn(STORY, sent)
         self.assertIn('AUXILIARY_WAKE_FACT', sent)
         self.assertEqual('fits', memory.last_memory_budget['reason'])

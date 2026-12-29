@@ -96,7 +96,7 @@ class P4P5BrainRoutesTest(TestCase):
         store = SimpleNamespace(root=self.data_root, read_tail=lambda *_a: [])
         cfg = SimpleNamespace(id='peter')
         auth = SimpleNamespace(db_path=self.db_path)
-        memory = SimpleNamespace(brain_authority=auth, judge=SimpleNamespace(status=lambda: {'enabled': True, 'available': True, 'breaker_open': False, 'spent_today': '0.02'}))
+        memory = SimpleNamespace(brain_authority=auth)
         chat = SimpleNamespace(cfg=cfg, store=store, memory=memory, experience=SimpleNamespace(status=lambda: {'enabled': True, 'available': True, 'pending_chars': 120, 'min_chars': 3000, 'spent_today': '0.01'}), profile=SimpleNamespace(status=lambda **_kw: {'available': True, 'bytes': 200, 'max_bytes': 3000}))
         self.hub = SimpleNamespace(name='Peter', ready=True, stopped=False, data_root=self.data_root, chat=chat, memory_tools=None)
         self.req = web_agent.LocalRequestHandler.__new__(web_agent.LocalRequestHandler)
@@ -157,7 +157,7 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertEqual(activity['content'], current)
         self.assertEqual(activity['diff'][-2:], ['-旧版内容', f'+{current}'])
         self.assertEqual(self.db_path.read_bytes(), before)
-        self.assertEqual(5, len(overview['layers']))
+        self.assertEqual(4, len(overview['layers']))
         standalone = self.get('/api/brain/growth?range=7d')
         summary = standalone['summary']
         self.assertEqual({'days', 'summary'}, set(standalone))
@@ -189,7 +189,6 @@ class P4P5BrainRoutesTest(TestCase):
         chat = self.hub.chat
         chat.memory.brain_authority.db_path = self.role_dir / 'missing.db'
         chat.profile = None
-        chat.memory.judge.status = lambda: {'enabled': True, 'available': True, 'breaker_open': True}
         chat.experience.status = lambda: {'enabled': True, 'available': False}
         overview = self.get('/api/brain/overview')
         for layer in overview['layers'] + overview['recall_association']['controls']:
@@ -246,8 +245,7 @@ class P4P5BrainRoutesTest(TestCase):
     def test_health_keeps_latest_failure_visible_after_an_unrelated_dismissal(self):
         report = brain_health.run_health_scan(
             self.data_root, 'peter', self.db_path,
-            judge_status={'enabled': True, 'breaker_open': True},
-            experience_status={'enabled': True, 'available': True, 'pending_chat': 3},
+            experience_status={'enabled': True, 'available': False, 'pending_chat': 3},
             persist=False,
         )
         self.assertEqual('warn', next(c['severity'] for c in report['checks'] if c['id'] == 'H-9'))
@@ -608,7 +606,7 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertFalse(recall_reports.recall_turn_report(self.hub, 'w*')['ok'])
 
     def test_layer_toggle_persistence_and_shared_budget_consistency(self):
-        for layer, enabled in (('association', True), ('experience', False), ('judge', True)):
+        for layer, enabled in (('association', True), ('experience', False)):
             with self.subTest(layer=layer):
                 result = brain_p4_api.toggle_layer(self.hub, layer, enabled)
                 self.assertFalse(result['ok'])

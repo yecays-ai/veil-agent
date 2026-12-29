@@ -23,15 +23,13 @@ class PlaceholderTests(unittest.TestCase):
             store.save('life.time_gap', edited)
             self.assertEqual(store.text('life.time_gap'), edited)
 
-    def test_memory_writers_and_judges_allow_local_edits(self):
-        ids = ('memory.consolidation.prompt', 'memory.judge.prompt', 'memory.judge.wake')
+    def test_memory_writer_allows_local_edits(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = PromptStore(prompts.DEFAULTS, tmp)
-            for entry_id in ids:
-                with self.subTest(entry_id=entry_id):
-                    edited = 'Local wording.\n' + store.default(entry_id).rstrip('\n')
-                    self.assertTrue(store.save(entry_id, edited)['overridden'])
-                    self.assertEqual(store.text(entry_id).strip(), edited)
+            key = 'memory.consolidation.prompt'
+            edited = 'Local wording.\n' + store.default(key).rstrip('\n')
+            self.assertTrue(store.save(key, edited)['overridden'])
+            self.assertEqual(store.text(key).strip(), edited)
 
     def test_edited_guidance_reaches_the_next_gap_text(self):
         from datetime import datetime, timedelta, timezone
