@@ -624,7 +624,7 @@ class ToolTurn:
         name, args = attempt.name, attempt.args if isinstance(attempt.args, dict) else {}
         if name not in ('hold', 'trace_mem', 'jot_about_lan', 'ongoing', 'thought'):
             return
-        if name in ('ongoing', 'thought') and args.get('action') == 'list':
+        if name in ('ongoing', 'thought') and args.get('action') in ('list', 'list_closed'):
             return
         self.context.dream_changes.append({
             'tool': name,

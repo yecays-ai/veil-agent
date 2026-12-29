@@ -89,19 +89,19 @@ def invoke_mcp(chat, name, args, request_id, tool_call_id, autonomy):
             host_task=not autonomy and chat.host_turn.host_access())
 
 
-def _approve_profile(chat, autonomy, op, section, preview, denied_text):
+def _approve_profile(chat, autonomy, op, section, preview):
     approval = turn_approval(chat, autonomy)
     if autonomy or approval is None:
-        return preview.get('approval_message') or "Nothing changed; night maintenance does not rewrite the user's text.", '被拒绝'
-    prompt = '\n'.join(p for p in (preview.get('approval_prompt') or '', preview.get('diff') or '', 'Allow this one change? y/N') if p)
+        return "User approval required. Nothing changed.", '被拒绝'
+    prompt = f"Change user-authored {section}?\n{preview['diff']}\nAllow this one change? y/N"
     try:
         approvals.authorize_now(
             approval, kind='action', summary=(preview.get('summary') or op)[:200],
-            scope={'op': op, 'section': section, 'change': (preview.get('base') or {}).get('fingerprint', '')},
+            scope={'op': op, 'section': section, 'change': preview['base']},
             prompt=prompt, should_stop=lambda: bool(getattr(chat, 'user_stop', None) and chat.user_stop.is_set()))
         return None
     except approvals.ApprovalDenied as exc:
-        return approvals.refusal(exc.reason, chat.cfg, denied_text)
+        return approvals.refusal(exc.reason, chat.cfg, 'Nothing changed: the user did not approve changing her text.')
     except UserError as exc:
         return str(exc), '被拒绝'
 
@@ -111,31 +111,14 @@ def execute_profile_tool(chat, name, arguments, *, autonomy, request_id, tool_ca
         args = chat_tools.tool_arguments(arguments)
     except ValueError:
         return 'arguments must be an object.', '被拒绝', name
-    if name == 'profile_sheet':
-        return chat.profile.invoke('profile_sheet', args if isinstance(args, dict) else {})
-    if not isinstance(args, dict):
-        return 'arguments must be an object.', '被拒绝', name
-    if name == 'ongoing':
-        preview = chat.profile.preview_ongoing(args)
-        if not preview.get('ok'):
-            return preview.get('message', 'Nothing was changed.'), '被拒绝', name
-        approved = False
-        if preview.get('needs_approval'):
-            if refusal := _approve_profile(chat, autonomy, name, 'ongoing', preview, 'Nothing changed: the user did not approve changing her text.'):
-                return *refusal, name
-            approved = True
-        base = preview.get('base') or {}
-        return chat.profile.invoke(name, args, operation_id=f'{request_id}:{tool_call_id}' if tool_call_id else None,
-                                   allow_protected=approved, expected_updated_at=base.get('updated_at'), expected_fingerprint=base.get('fingerprint'))
-    if not isinstance(result := chat.profile.profile_edit(args, approval_preview=True), dict):
+    operation = f'{request_id}:{tool_call_id}' if tool_call_id else None
+    result = chat.profile.invoke(name, args, operation_id=operation, approval_preview=True)
+    if not isinstance(result, dict):
         return result
-    refusal = _approve_profile(
-        chat, autonomy, 'jot_about_lan', args['section'], result,
-        'Nothing changed: the user did not approve replacing her text.',
-    )
-    if refusal:
-        return *refusal, 'jot_about_lan'
-    return chat.profile.profile_edit(args, approved_base=result['base'])
+    section = 'ongoing' if name == 'ongoing' else args['section']
+    if refusal := _approve_profile(chat, autonomy, name, section, result):
+        return *refusal, name
+    return chat.profile.invoke(name, args, operation_id=operation, approved_base=result['base'])
 
 
 def _invoke_generate_image(chat, args, autonomy):

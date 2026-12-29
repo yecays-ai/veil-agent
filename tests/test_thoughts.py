@@ -67,7 +67,9 @@ class ThoughtIndexTests(unittest.TestCase):
         self.assertIn('horoscope', result)
         self.assertEqual(self.index.invoke({'action': 'drop', 'thought_id': thought})[1], '成功')
         self.assertIn('No thoughts', self.index.invoke({'action': 'list'})[0])
-        self.assertEqual(self.index.invoke({'action': 'touch', 'thought_id': thought})[1], '成功')
+        history = self.index.invoke({'action': 'list_closed'})[0]
+        self.assertIn('horoscope', history)
+        self.assertEqual(self.index.invoke({'action': 'touch', 'thought_id': history.split()[1]})[1], '成功')
         self.assertEqual(self.saved()[0]['state'], 'passing')
         self.assertEqual(self.index.invoke({'action': 'done', 'thought_id': thought})[1], '成功')
 
@@ -78,6 +80,7 @@ class ThoughtIndexTests(unittest.TestCase):
         for mid in links:
             self.index.invoke(dict(action='touch', thought_id=key, memory_id=mid))
         self.assertEqual(self.saved()[0]['memory_ids'], links)
+        self.assertIn('memory:mem-6', self.index.offer(set())[key])
         self.assertIn(text, self.index.invoke({'action': 'list'})[0])
         self.assertEqual(self.index.invoke(dict(action='create', text=' '))[1], '被拒绝')
         self.assertEqual(self.index.invoke(dict(action='touch', thought_id='missing'))[1], '被拒绝')

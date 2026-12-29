@@ -146,7 +146,7 @@ class LearnedContextTests(unittest.TestCase):
     def test_finished_items_are_not_injected_but_their_count_is(self):
         # archived is gone; finished items leave the context but he is told how many exist.
         self.ctx.invoke('ongoing', {'action': 'add', 'text': 'unfinished'})
-        item_id = self.ctx.read()['ongoing']['items'][0]['id']
+        item_id = self.ctx.build_prompt()['ongoing'].split('[active ')[1].split(']')[0]
         self.ctx.invoke('ongoing', {'action': 'complete', 'id': item_id})
         dynamic = self.ctx.build_prompt()['ongoing']
         self.assertNotIn('unfinished', dynamic)

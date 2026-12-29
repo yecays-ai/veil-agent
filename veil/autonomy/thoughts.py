@@ -12,12 +12,12 @@ STATES = ('passing', 'kept', 'done', 'dropped')
 
 THOUGHT_TOOL = {'type': 'function', 'function': {
     'name': 'thought',
-    'description': 'Private ideas: create, list, touch/edit, keep, done or drop.',
+    'description': 'Private ideas. Touch edits or reopens. List open or recently closed ideas.',
     'parameters': {'type': 'object', 'properties': {
-        'action': {'type': 'string', 'enum': ['create', 'touch', 'keep', 'done', 'drop', 'list']},
+        'action': {'type': 'string', 'enum': ['create', 'touch', 'keep', 'done', 'drop', 'list', 'list_closed']},
         'text': {'type': 'string'},
         'keep': {'type': 'boolean'},
-        'thought_id': {'type': 'string', 'description': 'ID from an idea or list.'},
+        'thought_id': {'type': 'string'},
         'memory_id': {'type': 'string', 'description': 'Source memory ID.'},
     }, 'required': ['action'], 'additionalProperties': False}}}
 
@@ -80,8 +80,11 @@ class ThoughtIndex:
             stamp = self.clock()
             thoughts = self._settle(stamp)
             active = [item for item in thoughts if self._visible(item, sources)]
-            if action == 'list':
-                return self._list_text(active), '成功', 'thought list'
+            if action in ('list', 'list_closed'):
+                lines = [f"- {i['id']} [{i['state']}, {i['last_touched']}] {i['text']}"
+                         + (f" (memory {', '.join(i['memory_ids'])})" if i['memory_ids'] else '')
+                         for i in active if (i['state'] in ('done', 'dropped')) == (action == 'list_closed')]
+                return '\n'.join(lines) or 'No thoughts here.', '成功', 'thought list'
             text = args.get('text')
             if text is not None:
                 if not isinstance(text, str) or not text.strip():
@@ -110,7 +113,7 @@ class ThoughtIndex:
                         item.pop('source_request')
                         item.pop('other_source_requests', None)
             elif action not in ('touch', 'keep', 'done', 'drop'):
-                return 'Choose create, touch, keep, done, drop or list.', '被拒绝', 'thought'
+                return 'Choose an action from the thought tool.', '被拒绝', 'thought'
             else:
                 target = args.get('thought_id')
                 item = next((entry for entry in active if entry['id'] == target), None)
@@ -130,17 +133,11 @@ class ThoughtIndex:
             self._save(thoughts)
             return f'Thought {item["id"]} is now {item["state"]}: {item["text"]}', '成功', f'thought {item["id"]}'
 
-    @staticmethod
-    def _list_text(thoughts):
-        lines = [f"- {item['id']} [{item['state']}, {item['last_touched']}] {item['text']}"
-                 + (f" (memory {', '.join(item['memory_ids'])})" if item['memory_ids'] else '')
-                 for item in thoughts if item['state'] in ('passing', 'kept')]
-        return 'Your thoughts:\n' + '\n'.join(lines) if lines else 'No thoughts are carrying on right now.'
-
     def offer(self, sources):
         with self.lock:
             try:
-                return {item['id']: [item['last_touched'], item['state'], item['text']]
+                return {item['id']: [item['last_touched'], item['state'], item['text'],
+                                     *('memory:' + mid for mid in item['memory_ids'] if isinstance(mid, str))]
                         for item in self._read() if item['state'] in ('kept', 'passing') and self._visible(item, sources)}
             except (UserError, OSError):
                 return {}

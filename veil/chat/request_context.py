@@ -401,20 +401,6 @@ class TurnContext:
     def mids(self):
         return tuple(r['message_id'] for r in self.rows if r.get('message_id'))
 
-    def _sync_capture(self, messages, insert_at=None):
-        refs, capture = self.mids, None
-        if self.can_capture_relationship and refs and all(isinstance(r, str) and MESSAGE_ID_RE.fullmatch(r) for r in refs):
-            capture = {'role': 'system', 'content': prompts.text('memory.relationship.capture') + ' ' + ', '.join('chat:' + r for r in refs)}
-        prev = getattr(self, 'relationship_capture', None)
-        if prev in messages:
-            i = messages.index(prev)
-            messages[i:i + 1] = [capture] if capture else []
-        elif capture is not None:
-            messages.insert(len(messages) if insert_at is None else insert_at, capture)
-        self.relationship_capture = capture
-        if capture is not None:
-            self.labels[id(capture)] = 'memory.relationship.capture'
-
     def payload(self):
         return [*self.head, *self.history, *self.auxiliary_context, *self.recalled_memories, *self.runtime_required, self.user]
 
@@ -516,11 +502,14 @@ class TurnContext:
         return res
 
     def add_quote_targets(self, messages, rows, index=None):
-        if not (ids := [r['message_id'] for r in rows if r.get('message_id') and r.get('persisted')]):
+        ids = [row['message_id'] for row in rows if row.get('message_id')
+               and (self.can_capture_relationship or row.get('persisted'))]
+        if not ids or not all(isinstance(mid, str) and MESSAGE_ID_RE.fullmatch(mid) for mid in ids):
             return None
-        header = 'Current user message IDs in order (bubble_up.reply_to / nudge): '
-        block = {'role': 'system', 'content': header + ', '.join('chat:' + m for m in ids)}
-        self.labels[id(block)] = 'quote_targets'
+        header = (prompts.text('memory.relationship.capture') if self.can_capture_relationship
+                  else 'Current user message IDs in order:')
+        block = {'role': 'system', 'content': header + ' ' + ', '.join('chat:' + mid for mid in ids)}
+        self.labels[id(block)] = 'memory.relationship.capture' if self.can_capture_relationship else 'quote_targets'
         messages.insert(len(messages) if index is None else index, block)
         return block
 
@@ -569,8 +558,6 @@ class TurnContext:
             self.rows.extend(new_rows)
             if self.tool_schema:
                 self.refresh_quote_targets(self.rows)
-            if self.can_capture_relationship:
-                self._sync_capture(sent_messages, len(sent_messages) - 1)
         replaced = {id(m) for m in (*self.recalled_memories, self.background_message) if m is not None}
         sent_messages[:] = [m for m in sent_messages if id(m) not in replaced]
         self.background_message, _ = background_context(self.cfg.background, self.current_text, history)
@@ -829,12 +816,12 @@ def prepare_request(chat, request, text, *, dropped, stamp, persist_user, system
             'history_compaction', 'Historical data only; use dig_back for exact quotes.', block,
         )
         request.add(request.auxiliary_context, ('history.compacted', wrapped))
-    request.quote_targets = request.add_quote_targets(request.auxiliary_context, request.rows) if tool_schema else None
     req = request.runtime_required
     request.add(req, ('memory.heart', request.heart_message), ('memory.experience', request.experience_message), ('capability_state', capability_snapshot))
     request.can_capture_relationship = not autonomy and persist_user and chat.profile is not None and any(
         t['function']['name'] == 'jot_about_lan' for t in tool_schema or ())
-    request._sync_capture(req)
+    targets = req if request.can_capture_relationship else request.auxiliary_context
+    request.quote_targets = request.add_quote_targets(targets, request.rows) if tool_schema else None
     if autonomy and chat.bg and chat.bg.run_id and chat.profile:
         request.add(req, ('memory.activity', f'Current activity reference: autonomy:{chat.bg.run_id}'))
     if (cfg.tools or {}).get('enabled', True) and isinstance(prob := chat.mcp_services.problem_note(), str):

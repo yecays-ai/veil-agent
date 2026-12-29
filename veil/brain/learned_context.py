@@ -287,7 +287,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                 if rejected(item['text'], item.get('lan_text') is True):
                     projection['cross_section_conflicts'].append('ongoing:' + item['id'])
                 else:
-                    ongoing.append(f'- [{item["status"]}] {item["text"].strip()}')
+                    ongoing.append(f'- [{item["status"]} {item["id"]}] {item["text"].strip()}')
         lines = [prompts.text('memory.ongoing.header'), *ongoing] if ongoing else []
         if done:
             lines.append(prompts.text('memory.ongoing.done').format(count=done))
@@ -701,7 +701,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             if name == 'profile_sheet':
                 return self.profile_manifest(args)
             if name == 'jot_about_lan':
-                return self.profile_edit(args)
+                return self.profile_edit(args, **kwargs)
             if name == 'ongoing':
                 return self._invoke_ongoing(args, operation_id, **kwargs)
             return 'Unknown profile tool.', '被拒绝', name

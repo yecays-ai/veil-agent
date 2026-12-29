@@ -114,7 +114,7 @@ PROFILE_MANIFEST = _fn(
 PROFILE_EDIT = _fn(
     'jot_about_lan',
     description='Atomic edit. Read profile_sheet for IDs. Ops: add (text), replace (id, text, optional inherit_from), retire (id). To merge, replace one with inherit_from and retire the others. Omit sources to inherit, cite fresh sources for corrections. Personal reflections need no proof. User-authored entries need approval; locked entries cannot change.',
-    props={'section': SECTION_PARAM, 'ops': _p('array', minItems=1, maxItems=20, items={
+    props={'section': SECTION_PARAM, 'ops': _p('array', minItems=1, items={
         'type': 'object', 'required': ['op'], 'additionalProperties': False, 'properties': {
             'op': _p('string', enum=['add', 'replace', 'retire']), 'id': _p('string', description='Manifest id for replace/retire.'),
             'text': _p('string', description='Entry text for add/replace.'), 'status': RELATIONSHIP_STATUS, 'sources': RELATIONSHIP_SOURCES,
