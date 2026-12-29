@@ -222,7 +222,7 @@ def first_exchange_end(messages, start, stop, role='user'):
 
 
 def fit_messages(messages, history_start, history_count, over_limit, *, cfg, ratio, image_tokens,
-                 history_allowance=None, auxiliary_allowance=None, search_evidence=None, auxiliary=None, keep_hearts=False):
+                 history_allowance=None, auxiliary_allowance=None, search_evidence=None, auxiliary=None, keep_hearts=False, exchange_role="user"):
     def trim_history(exceeds):
         history = messages[history_start:history_start + history_count]
         for message in history:
@@ -233,7 +233,7 @@ def fit_messages(messages, history_start, history_count, over_limit, *, cfg, rat
             return 0
         if auxiliary is not None:
             auxiliary[:] = [m for m in auxiliary if not is_interaction_states_note(m)]
-        ends = [i for i in range(1, len(history)) if history[i]['role'] == 'user'] + [len(history)]
+        ends = [i for i in range(1, len(history)) if history[i]['role'] == exchange_role] + [len(history)]
         if keep_hearts and any(map(is_private_heart, history)):
             end = ends[0]
             messages[history_start:history_start + history_count] = history[end:] + [m for m in history[:end] if is_private_heart(m)]
@@ -619,7 +619,8 @@ class TurnContext:
             self.messages[:] = [m for m in self.messages if m is not self.interaction_note]
         before = self.history_count
         self.history_count = fit_messages(self.messages, self.history_start, self.history_count, lambda: self.request_size(offered) > self.limit,
-                                          cfg=self.cfg, ratio=self.calibration, image_tokens=self.image_tokens, keep_hearts=True)
+                                          cfg=self.cfg, ratio=self.calibration, image_tokens=self.image_tokens, keep_hearts=True,
+                                          exchange_role='assistant' if self.turn.dream else 'user')
         if self.history_count < before and not self.trim_note:
             self.trim_note = (f'（工具调用后的上下文估算为 {self.request_size(offered)} / {self.limit} tokens，'
                               f'已裁到最近 {sum(m["role"] == "user" for m in self.history_slice())} 轮；完整聊天仍保存在本机。）')

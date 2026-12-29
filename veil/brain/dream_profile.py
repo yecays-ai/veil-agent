@@ -58,7 +58,7 @@ def expand_sources(refs, mem_by_id, *, section):
                     add(cref)
             elif section != 'relationship':
                 add(ref)
-    return list(s3_sources)[:8]
+    return list(s3_sources)
 
 
 class DreamProfile:
@@ -108,19 +108,45 @@ class DreamProfile:
         from veil.chat.interactions import _clean_message_id
 
         checked = batch.setdefault('checked', {})
-        if attempt.name == 'dig_back' and (mid := _clean_message_id(attempt.args.get('message_id'))):
-            row = self._chats({mid}).get(mid)
-            if row and f'[chat:{mid}] ' + row['text'] in text:
-                checked['chat:' + mid] = json_fingerprint(row['text'])
+        if attempt.name == 'dig_back':
+            quotes = dict(getattr(text, 'quotes', {}))
+            if mid := _clean_message_id(attempt.args.get('message_id')):
+                row = self._chats({mid}).get(mid)
+                if row and f'[chat:{mid}] ' + row['text'] in text:
+                    quotes[mid] = row['text']
+            checked.update({'chat:' + key: json_fingerprint(value) for key, value in quotes.items()})
         elif attempt.name == 'my_log' and attempt.args.get('query') and text.startswith('['):
             checked.update({item['id']: json_fingerprint(item)[:24] for item in json.loads(text)})
-        if revisions:
-            rows = self.memories([mid for mid in revisions if 'memory:' + mid not in batch['batch_refs']])
+        timeline = getattr(text, 'story_read', None)
+        if revisions or timeline:
+            anchors = {m['id']: m for m in batch['anchor_memories']}
+            rows = self.memories([timeline[0]] if timeline else list(revisions))
             self.source_chats(rows)
             for item in rows:
-                if item['read_revision'] == revisions[item['id']]:
-                    batch['anchor_memories'].append(dict(item, whole=False))
-                    batch['batch_refs'].append('memory:' + item['id'])
+                mid = item['id']
+                if timeline:
+                    if timeline != (mid, item['event_id'], item['event_story']):
+                        continue
+                elif item['read_revision'] != revisions[mid]:
+                    continue
+                anchor = anchors.get(mid)
+                if not anchor:
+                    if 'memory:' + mid in batch['batch_refs']:
+                        continue
+                    anchor = dict(item, whole=False, ending_evidence={})
+                    batch['anchor_memories'].append(anchor)
+                    batch['batch_refs'].append('memory:' + mid)
+                if anchor['whole'] or anchor['fingerprint'] != item['fingerprint']:
+                    continue
+                if timeline:
+                    anchor['whole'] = True
+                elif attempt.name == 'read_memory':
+                    page = json.loads(text)
+                    if not page['offset'] or anchor.get('cursor') == [page['version'], page['offset']]:
+                        anchor['cursor'] = [page['version'], page['next_offset']]
+                        anchor['whole'] = page['next_offset'] is None and item['body'].strip() == item['event_story'].strip()
+                if anchor['whole'] and item['event_id']:
+                    batch['batch_refs'].append('event:' + item['event_id'])
         batch['batch_refs'] = sorted(set(batch['batch_refs']).union(checked))
 
     def snapshot(self):

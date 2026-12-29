@@ -253,12 +253,8 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
         return http_response(200 if res.get('ok') else int(res.get('status_code') or 400), res)
 
     def _post_consolidation_run(self, body):
-        force = body.get('force', False)
-        if type(force) is not bool:
-            return http_response(400, {'ok': False, 'error': 'force 必须是布尔值。'})
-        res = brain.run_consolidation(self.hub, force=force, action=body.get('action'))
-        completed = res.get('ok') or res.get('status') in ('skipped', 'budget_exhausted')
-        return http_response(200 if completed else int(res.get('status_code') or 500), res)
+        res = brain.run_consolidation(self.hub, body.get('action'))
+        return http_response(200 if res.get('ok') else res.get('status_code', 400), res)
 
     def _health_context(self):
         return brain_health.health_target(self.hub) or (None, None, None, None)

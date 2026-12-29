@@ -82,7 +82,7 @@ class ToolTurn:
         chat.user_stop = cancel
         context = TurnContext('', role='dream', cfg=cfg, memory=None, history=[], opening_turn=False,
                               observed_ratio=chat.budget.input_token_ratio(cfg), turn=chat.turn, memory_query=None)
-        context.rows = []
+        context.rows, context.dream_reads = [], []
         return cls(chat, context, retry_of_request_id=None, kind='dream')
 
     def __init__(self, chat, context, *, retry_of_request_id, kind):
@@ -527,7 +527,7 @@ class ToolTurn:
                 attempt.call.id, execution, attempt.name, next_offered, reply_note=note, private_browser=attempt.private_browser)
             message = self.messages[-1]
             if self.turn.dream and execution.state == '成功' and not result_state:
-                self.context.observe_tool(attempt, message['content'], revisions)
+                self.context.dream_reads.append((message, attempt, execution.result, revisions))
             if execution.state == '成功' and (replay := getattr(execution.result, 'voice_replay', None)):
                 self._append_voice_replay(replay)
         advances = attempt.finish(execution, result_state, message, bounded=self.max_steps != float('inf'))
@@ -545,6 +545,9 @@ class ToolTurn:
                 'role': 'system',
                 'content': 'Tool steps are finished. Reply with confirmed results and say what is unfinished. No more tools.',
             })
+        if self.turn.dream:
+            # Only earlier complete exchanges may leave the window. Keep the source packet and current call.
+            self.context.history_start, self.context.history_count = 2, len(self.messages) - 2
         self.messages.append(assistant_record)
         placeholders = [{'role': 'tool', 'tool_call_id': c.id, 'content': OMITTED_RESULT} for c in message.tool_calls]
         self.messages.extend(placeholders)
@@ -628,7 +631,7 @@ class ToolTurn:
         return self.max_steps == float('inf') and (self.turn.autonomy or self.no_progress_nudges >= 2)
 
     def _finish_tool_batch(self, step, final_bubbles, batch_start, batch_new_info):
-        if self._batch_stalled(step, batch_new_info):
+        if not self.turn.dream and self._batch_stalled(step, batch_new_info):
             return self._stop_tools('tool_failure', '工具结果反复没有变化，已暂停；已有进度保留。')
         if self.turn.autonomy_interrupted or self.turn.autonomy_limit == 'steps':
             self.context.pending_image_messages.clear()

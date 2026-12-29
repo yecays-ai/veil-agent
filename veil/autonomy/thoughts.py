@@ -8,8 +8,6 @@ from datetime import datetime, timedelta
 from veil.core.agent_types import UserError
 from veil.paths import atomic_write_bytes
 
-MAX_TEXT_CHARACTERS = 160
-KEEP_AFTER_TOUCHES = 3
 PASSING_FADES_AFTER = timedelta(days=3)
 CLOSED_FORGOTTEN_AFTER = timedelta(days=30)
 KEPT_RESURFACES_AFTER = timedelta(days=2)
@@ -18,12 +16,12 @@ STATES = ('passing', 'kept', 'done', 'dropped')
 
 THOUGHT_TOOL = {'type': 'function', 'function': {
     'name': 'thought',
-    'description': ('Create an idea with text (keep=true to retain). List, touch to revisit or edit, '
+    'description': ('Create a passing idea (expires after 3 idle days) or keep=true to retain. List, touch to revisit or edit, '
                     'keep, finish or drop by ID.'),
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['create', 'touch', 'keep', 'done', 'drop', 'list']},
-        'text': {'type': 'string', 'description': f'One line, at most {MAX_TEXT_CHARACTERS} characters.'},
-        'keep': {'type': 'boolean'},
+        'text': {'type': 'string'},
+        'keep': {'type': 'boolean', 'description': 'Keep on creation or when revisiting.'},
         'thought_id': {'type': 'string', 'description': 'Except create/list: ID from a shown idea or list.'},
         'memory_id': {'type': 'string', 'description': 'Source memory ID.'},
     }, 'required': ['action'], 'additionalProperties': False}}}
@@ -91,26 +89,24 @@ class ThoughtIndex:
             thoughts = self._settle(stamp)
             active = [item for item in thoughts if self._visible(item, sources)]
             if action == 'list':
-                self._save(thoughts)
                 return self._list_text(active, stamp), '成功', 'thought list'
             text = args.get('text')
             if text is not None:
                 if not isinstance(text, str) or not text.strip():
-                    return 'The thought needs one short line of text.', '被拒绝', 'thought'
-                text = ' '.join(text.split())
-                if len(text) > MAX_TEXT_CHARACTERS:
-                    return (f'Keep a thought to one line of at most {MAX_TEXT_CHARACTERS} characters; '
-                            'the full story belongs in memory.'), '被拒绝', 'thought'
+                    return 'The idea needs text.', '被拒绝', 'thought'
+                text = text.strip()
             memory_id = args.get('memory_id')
             if memory_id is not None and (not isinstance(memory_id, str) or not memory_id.strip()
                                           or len(memory_id) > 80):
                 return 'memory_id must be a valid memory ID.', '被拒绝', 'thought'
+            if 'keep' in args and (action not in ('create', 'touch') or type(args['keep']) is not bool):
+                return 'Use keep=true with create or touch.', '被拒绝', 'thought'
             if action == 'create':
-                if not text or type(args.get('keep', False)) is not bool or args.get('thought_id'):
+                if not text or args.get('thought_id'):
                     return 'Create needs text and optionally keep=true.', '被拒绝', 'thought'
                 item = next((t for t in active if t['state'] in ('passing', 'kept') and t['text'] == text), None)
                 if item is None:
-                    item = dict(id=uuid.uuid4().hex[:8], text=text, state='passing', touches=1,
+                    item = dict(id=uuid.uuid4().hex[:8], text=text, state='passing', touches=0,
                                 created_at=stamp.isoformat(), last_touched=stamp.isoformat(), memory_ids=[])
                     if source:
                         item['source_request'] = source
@@ -121,10 +117,8 @@ class ThoughtIndex:
                     else:
                         item.pop('source_request')
                         item.pop('other_source_requests', None)
-                if args.get('keep'):
-                    item['state'] = 'kept'
             elif action not in ('touch', 'keep', 'done', 'drop'):
-                return 'Choose touch, keep, done, drop or list.', '被拒绝', 'thought'
+                return 'Choose create, touch, keep, done, drop or list.', '被拒绝', 'thought'
             else:
                 target = args.get('thought_id')
                 item = next((entry for entry in active if entry['id'] == target), None)
@@ -133,15 +127,13 @@ class ThoughtIndex:
             if text is not None:
                 item['text'] = text
             if memory_id and memory_id.strip() not in item['memory_ids']:
-                item['memory_ids'] = (item['memory_ids'] + [memory_id.strip()])[-5:]
+                item['memory_ids'].append(memory_id.strip())
             item['last_touched'] = stamp.isoformat()
             if action == 'touch':
                 item['touches'] += 1
                 if item['state'] in ('done', 'dropped'):
                     item['state'] = 'passing'
-                if item['state'] == 'passing' and item['touches'] >= KEEP_AFTER_TOUCHES:
-                    item['state'] = 'kept'
-            elif action == 'keep':
+            if action == 'keep' or args.get('keep'):
                 item['state'] = 'kept'
             elif action in ('done', 'drop'):
                 item['state'] = 'done' if action == 'done' else 'dropped'

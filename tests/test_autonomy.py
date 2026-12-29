@@ -129,10 +129,9 @@ daily_budget_cny = "2"
         first = self.controller.rows[-1]['started_at']
         self.assertEqual(self.budget.wake_cost('test', first), Decimal(0))
         self.assertFalse(self.budget.wake_paid_dispatched('test', first))
-        from veil.brain.cognitive_consolidation import CognitiveConsolidator
         from veil.core.facts import activity_history
 
-        dream = CognitiveConsolidator(self.cfg, self.store, self.budget, self.model)
+        dream = self.chat.consolidation
         self.assertEqual(dream.evidence.activities()[0], [])
         restarted = AutonomyController(self.chat, self.hub)
         self.assertNotIn(restarted.rows[-1]['decision'], restarted._context())

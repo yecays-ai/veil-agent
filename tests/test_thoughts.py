@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
-from veil.autonomy.thoughts import ThoughtIndex, THOUGHT_TOOL
+from veil.autonomy.thoughts import ThoughtIndex
 
 
 def seed_legacy_idea(index, text, **metadata):
@@ -38,24 +38,27 @@ class ThoughtIndexTests(unittest.TestCase):
                                   clock=self.clock, rng=random.Random(1))
 
     def note(self, text, **extra):
-        return seed_legacy_idea(self.index, text, **extra)
+        result, state, _ = self.index.invoke(dict(action='create', text=text, **extra))
+        self.assertEqual(state, '成功', result)
+        return result.split()[1]
 
     def saved(self):
         return json.loads((Path(self.temp.name) / 'peter' / 'thoughts.json').read_text(encoding='utf-8'))['thoughts']
 
-    def test_passing_thought_fades_but_one_he_returns_to_stays(self):
+    def test_only_explicitly_kept_thought_outlives_the_passing_one(self):
         fleeting = self.note('Why do pigeons bob their heads?')
-        lasting = self.note('Build a tiny web-slinging physics toy', memory_ids=['mem-1'])
+        lasting = self.note('Build a tiny web-slinging physics toy', memory_id='mem-1')
         for _ in range(2):
             self.clock.advance(days=1)
             self.assertEqual(self.index.invoke({'action': 'touch', 'thought_id': lasting})[1], '成功')
-        self.assertEqual({item['id']: item['state'] for item in self.saved()}[lasting], 'kept')
+        self.assertEqual({item['id']: item['state'] for item in self.saved()}[lasting], 'passing')
+        self.index.invoke({'action': 'keep', 'thought_id': lasting})
         self.clock.advance(days=10)
         listing, state, _ = self.index.invoke({'action': 'list'})
         self.assertEqual(state, '成功')
         self.assertIn(lasting, listing)
         self.assertNotIn(fleeting, listing)
-        self.assertEqual(self.saved()[0]['memory_ids'], ['mem-1'])
+        self.assertEqual(next(i for i in self.saved() if i['id'] == lasting)['memory_ids'], ['mem-1'])
 
     def test_he_can_change_finish_drop_and_pick_up_again(self):
         thought = self.note('Write Lan a fake weather report')
@@ -66,16 +69,19 @@ class ThoughtIndexTests(unittest.TestCase):
         self.assertEqual(self.index.invoke({'action': 'drop', 'thought_id': thought})[1], '成功')
         self.assertIn('No thoughts', self.index.invoke({'action': 'list'})[0])
         self.assertEqual(self.index.invoke({'action': 'touch', 'thought_id': thought})[1], '成功')
-        # Third time he comes back to it, so it stays.
-        self.assertEqual(self.saved()[0]['state'], 'kept')
+        self.assertEqual(self.saved()[0]['state'], 'passing')
         self.assertEqual(self.index.invoke({'action': 'done', 'thought_id': thought})[1], '成功')
 
-    def test_line_stays_short_so_the_index_is_not_a_second_memory(self):
-        key = self.note('small idea')
-        self.assertEqual(self.index.invoke({'action': 'touch', 'thought_id': key, 'text': 'x' * 161})[1], '被拒绝')
-        self.assertNotIn('note', THOUGHT_TOOL['function']['parameters']['properties']['action']['enum'])
-        self.assertEqual(self.index.invoke({'action': 'touch', 'thought_id': 'missing'})[1], '被拒绝')
-        self.assertEqual(self.index.invoke({'action': 'note'})[1], '被拒绝')
+    def test_idea_keeps_its_text_and_all_links(self):
+        text = 'An idea with room for detail. ' * 8 + '\nSomething I still want to try.'
+        key = self.note(text, keep=True)
+        links = [f'mem-{n}' for n in range(7)]
+        for mid in links:
+            self.index.invoke(dict(action='touch', thought_id=key, memory_id=mid))
+        self.assertEqual(self.saved()[0]['memory_ids'], links)
+        self.assertIn(text, self.index.invoke({'action': 'list'})[0])
+        self.assertEqual(self.index.invoke(dict(action='create', text=' '))[1], '被拒绝')
+        self.assertEqual(self.index.invoke(dict(action='touch', thought_id='missing'))[1], '被拒绝')
 
     def test_shared_offer_keeps_the_existing_cooldown_per_entry(self):
         self.assertEqual(self.index.offer('shown_at', set()), {})
@@ -94,7 +100,7 @@ class ThoughtIndexTests(unittest.TestCase):
         self.assertIn(kept, self.index.offer('shown_at', set()))
 
     def test_legacy_multiple_sources_still_control_visibility(self):
-        key = self.note('Try a new fold', source_request='first', other_source_requests=['second'])
+        key = seed_legacy_idea(self.index, 'Try a new fold', source_request='first', other_source_requests=['second'])
         self.assertNotIn(key, self.index.invoke({'action': 'list'}, sources=set())[0])
         self.assertIn(key, self.index.offer('shown_at', {'second'}))
         self.assertIn(key, self.index.offer('shown_at', {'first'}))

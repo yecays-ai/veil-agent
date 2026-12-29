@@ -135,8 +135,7 @@ class Chat:
             self.experience = ExperienceMemory(cfg, store, self.budget, self.model, self.path, memory, load_settings(exp_cfg))
         if store is not None and self.budget is not None:
             from veil.brain.cognitive_consolidation import CognitiveConsolidator
-            self.consolidation = CognitiveConsolidator(
-                cfg, store, self.budget, self.model, memory=self.memory, profile=self.profile, chat=self)
+            self.consolidation = CognitiveConsolidator(self)
 
     def start_memory_background_tasks(self):
         for task in (self.experience, self.consolidation):

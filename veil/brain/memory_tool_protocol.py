@@ -111,7 +111,7 @@ _PAGE_SCHEMA = {
         'properties': {'memory_id': {'type': 'string'}, 'offset': {'type': 'integer', 'minimum': 0}, 'version': {'type': 'string'}}}
 _PAGE_HINT = 'Pass next_offset as offset (Unicode characters) and version to continue. Stop at null. Restart if version changes.'
 MEMORY_READ = SimpleNamespace(name='read_memory', inputSchema=_PAGE_SCHEMA, description=(
-    'Read a visible memory and its metadata by memory_id from mem_shelf. Read-only; no model or embeddings. ' + _PAGE_HINT))
+    'Read a visible memory by memory_id. Use its event_id with memory_timeline for the full story. ' + _PAGE_HINT))
 MEMORY_HISTORY = SimpleNamespace(name='memory_history', inputSchema=_PAGE_SCHEMA, description=(
     'Read older versions of a visible memory by memory_id, newest first. ' + _PAGE_HINT))
 
@@ -121,13 +121,15 @@ NATIVE_TOOLS = tuple(tool.name for tool in (HOLD, SEARCH, TRACE, MEMORY_HISTORY,
                                              MEMORY_TIMELINE))
 
 
-def render_memory_read_page(key, raw, offset, version, related, result_limit):
+def render_memory_read_page(key, raw, offset, version, related, result_limit, event_id=None):
     from veil.brain.recall.recall_rotation import MEMORY_READ_PAGE_CHARS
 
     end = min(len(raw), offset + MEMORY_READ_PAGE_CHARS)
     while end > offset or end == len(raw):
         page = {'memory_id': key, 'offset': offset, 'text': raw[offset:end],
                 'next_offset': end if end < len(raw) else None, 'version': version}
+        if event_id:
+            page['event_id'] = event_id
         result = json.dumps(page, ensure_ascii=False)
         if len(result.encode('utf-8')) <= result_limit:
             if related:

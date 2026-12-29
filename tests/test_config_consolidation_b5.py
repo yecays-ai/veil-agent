@@ -112,7 +112,6 @@ def _boot(root: Path, *, acceptance_limits=None, bind_budget=True):
         budget.bind_model_settings(cfg.models, acceptance_limits=acceptance_limits)
     clients, model = make_model(root, cfg)
     chat = Chat(cfg, store, budget, model)
-    chat.consolidation = CognitiveConsolidator(cfg, store, budget, model)
     activity = ActivityState(store.root / cfg.id / 'resident-state.json')
     hub = Hub(cfg.name, activity, media_root=store.root / cfg.id / 'media',
               data_root=store.root, config_root=root)
@@ -134,7 +133,9 @@ class ConfigConsolidationB5Tests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             cfg = SimpleNamespace(id='fixture')
-            first, second = [CognitiveConsolidator(cfg, Store(tmp), None, None) for _ in range(2)]
+            store = Store(tmp)
+            chat = SimpleNamespace(cfg=cfg, store=store, budget=Budget(store), model=None, profile=None, memory=None)
+            first, second = CognitiveConsolidator(chat), CognitiveConsolidator(chat)
             start = threading.Barrier(2)
 
             def save(actor, hours):

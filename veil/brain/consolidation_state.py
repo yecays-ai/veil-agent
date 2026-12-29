@@ -111,9 +111,9 @@ def _empty_state():
     return {
         'version': 1, 'processed_memories': {}, 'processed_autonomy': {},
         'in_flight': None, 'pending_commit': None, 'last_run_at': '', 'last_success_at': '',
-        'last_run_id': '', 'last_status': 'never', 'last_reason': '', 'skip_night': '', 'day': '', 'runs_today': 0,
-        'consecutive_failures': 0, 'cooldown_until': '', 'budget_backoff_streak': 0,
-        'budget_exhausted_snapshot': None, 'experience_candidates': [], 'batch_retry': {},
+        'last_run_id': '', 'last_status': 'never', 'last_reason': '', 'skip_night': '',
+        'consecutive_failures': 0, 'cooldown_until': '',
+        'experience_candidates': [], 'paused_items': {},
         'totals': dict.fromkeys(('runs', 'completed', 'skipped', 'failed', 'budget_exhausted',
                                  'cognition_written', 'cognition_revised', 'cognition_blocked'), 0),
     }
@@ -122,6 +122,8 @@ def _empty_state():
 def load_state(path):
     raw = load_json_dict(path, {})
     state = _empty_state()
+    if isinstance(raw.get('batch_retry'), dict) and isinstance(old := raw['batch_retry'].get('blocked'), dict):
+        state['paused_items'] = old
     for key, default in state.items():
         value = raw.get(key)
         if key == 'totals' and isinstance(value, dict):
@@ -131,49 +133,19 @@ def load_state(path):
     return state
 
 
-def count_dispatch(state, day):
-    state.update(day=day, runs_today=(int(state['runs_today'] or 0) if state['day'] == day else 0) + 1)
-
-
-def record_truncation(state, batch):
-    retry = state['batch_retry']
-    sent = batch['new_memories'] + batch['autonomy_items']
-    retry['limit'] = max(1, len(sent) // 2)
-    if len(sent) == 1 and not batch['inputs_summary']['anchor_memory_ids']:
-        item, = sent
-        # A failed manual retry goes behind the other paused items.
-        blocked = retry.setdefault('blocked', {})
-        blocked.pop(item['id'], None)
-        blocked[item['id']] = item['fingerprint']
-
-
-def finish_batch(state, batch=None):
-    """End the previous retry on success or when no material remains."""
-    retry = state['batch_retry']
-    retry.pop('limit', None)
-    retry.pop('continuation', None)
-    if batch is None:
-        return
-
+def finish_batch(state, batch):
     revised_anchors = [m for m in batch['anchor_memories'] if m.get('revised')]
     for item in batch['new_memories'] + revised_anchors:
         state['processed_memories'][item['id']] = item['fingerprint']
     for wake in batch['autonomy_items']:
         state['processed_autonomy'][wake['started_at']] = wake['fingerprint']
-    inputs = batch['inputs_summary']
-    trimmed = inputs.get('trimmed_new_count') or inputs.get('trimmed_auto_count')
-    if trimmed or batch.get('more'):
-        retry['continuation'] = True
-    if blocked := retry.get('blocked'):
-        for item in batch['new_memories'] + batch['autonomy_items']:
-            blocked.pop(item['id'], None)
-        if not blocked:
-            del retry['blocked']
+    for item in batch['new_memories'] + batch['autonomy_items']:
+        state['paused_items'].pop(item['id'], None)
 
 
-def record_failure(state, streak, stamp, *, backoff=True, max_doublings=3):
+def record_failure(state, streak, stamp, *, max_doublings=3):
     state[streak] = int(state.get(streak) or 0) + 1
-    if backoff and (now := _parse_dt(stamp)) is not None:
+    if (now := _parse_dt(stamp)) is not None:
         state['cooldown_until'] = (now + timedelta(minutes=15 * 2 ** min(state[streak] - 1, max_doublings))).isoformat(timespec='seconds')
 
 

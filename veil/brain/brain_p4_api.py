@@ -88,10 +88,8 @@ def set_consolidation_settings(hub, values, *, expected_revision=None):
     return _with_consolidator(hub, lambda c: {**c.update_settings(values, expected_revision=expected_revision), 'status': c.status()})
 
 
-def run_consolidation(hub, *, force=False, action=None):
-    if action is not None:
-        return _with_consolidator(hub, lambda c: c.control(action))
-    return _with_consolidator(hub, lambda c: {**c.run_once(trigger='manual', force=bool(force)), 'consolidation': c.status()})
+def run_consolidation(hub, action):
+    return _with_consolidator(hub, lambda c: c.control(action))
 
 
 def memory_sha256(hub, memory_id, *, full=False):

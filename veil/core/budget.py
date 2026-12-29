@@ -667,12 +667,12 @@ class Budget:
             highest = ratio if highest is None else max(highest, ratio)
         return highest
 
-    def fit_background(self, cfg, messages, category, category_daily=None, *, input_tokens=None, context_window=None):
+    def fit_background(self, cfg, messages, category, category_daily=None, *, input_tokens=None, context_window=None, tools=None):
         _, window = native_token_limits(cfg.provider)
         room = None
         if category_daily is not None and (cap := category_daily() if callable(category_daily) else category_daily) is not None:
             room = Decimal(str(cap)) - sum(self.category_totals(cfg.id, category=category))
-        tokens, in_tok = self.fit_request(cfg, cfg.max_output_tokens, messages=messages, tools=None,
+        tokens, in_tok = self.fit_request(cfg, cfg.max_output_tokens, messages=messages, tools=tools,
                                           context_window=window or context_window, remaining_cny=room, estimated_input_tokens=input_tokens)
         if tokens < 1:
             raise BudgetExceeded('后台请求超过模型窗口或可用预算，未发送。')

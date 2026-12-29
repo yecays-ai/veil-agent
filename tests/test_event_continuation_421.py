@@ -1340,7 +1340,6 @@ class BackgroundFlowTests(Fixture):
     def test_withdrawn_revision_restores_valid_evidence_for_dream_and_relationship(self):
         from test_learned_context import add_note
 
-        from veil.brain.cognitive_consolidation import CognitiveConsolidator
         from veil.brain.dream_batch import build_payload
 
         self.cfg.profile = {'file': 'learned-context.json', 'learned': True}
@@ -1357,8 +1356,7 @@ class BackgroundFlowTests(Fixture):
         delete_messages(chat, ['later'])
         self.open_memory(feature.budget)
         chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
-        dream = CognitiveConsolidator(self.cfg, self.store, feature.budget, Mock(),
-                                     memory=self.memory, profile=chat.profile, now_fn=feature.budget.clock)
+        dream = chat.consolidation
         payload = build_payload(dream.select_batch(dream._load_state()), as_of=feature.budget.clock())
         item = next(m for m in payload['new_experiences'] if m['ref'] == 'memory:' + mid)
         self.assertIn('chat:first', item['user_chat_refs'])

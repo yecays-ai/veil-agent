@@ -10,7 +10,7 @@ from veil import prompts
 from veil.tools.recorded_tools import recorded_tool_name
 from veil.brain.content_safety import redact_event_evidence_text
 from veil.brain.learned_evidence import LearnedEvidence, current_chat_evidence
-from veil.brain.memory_tool_protocol import is_memory_tool_record
+from veil.brain.memory_tool_protocol import MemoryToolResult, is_memory_tool_record
 from veil.brain.storage import brain_events
 from veil.brain.storage.brain_read import BrainRead
 from veil.brain.storage.primitives import (
@@ -193,7 +193,13 @@ class EventStory:
             lines.extend(format_timeline_evidence(p) for p in evidence.get(stage.get('stage_id'), []))
         next_offset = offset + len(chunk) if offset + len(chunk) < len(stages) else None
         lines.append('' if next_offset is None else f"… 下一段从 offset={next_offset} 继续")
-        return '\n'.join(lines), next_offset, len(stages)
+        if event.get('memory_id'):
+            lines.append('memory:' + event['memory_id'])
+        lines.append(f'next_offset: {next_offset}' if next_offset is not None else f'next_offset: None\ntotal: {len(stages)}')
+        rendered = MemoryToolResult('\n'.join(lines), event_id, stage_count=len(stages))
+        if offset == 0 and event.get('memory_id'):
+            rendered.story_read = (event['memory_id'], event_id, story)
+        return rendered, next_offset, len(stages)
 
     def compose(self, stages, fallback, event=None):
         event = event or {}

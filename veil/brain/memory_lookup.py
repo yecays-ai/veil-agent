@@ -7,7 +7,7 @@ import json
 import re
 from sqlite3 import Error as SQLiteError
 
-from veil.brain.memory_tool_protocol import MemoryToolResult, render_memory_read_page
+from veil.brain.memory_tool_protocol import render_memory_read_page
 from veil.brain.storage.brain_read import (
     BrainRead, linked_events, raw_markdown, stage_reasons,
 )
@@ -112,21 +112,21 @@ class MemoryLookup:
                 return 'This memory does not exist or cannot be read.', '被拒绝', 'read_memory'
             revision = card_revision(record)
             title = record.get('title') or record.get('name') or key
-            if record['raw_markdown'] == b'' and not record['why_remembered']:
-                if event := linked_events(reader.connection, (key,)).get(key):
-                    record['why_remembered'] = stage_reasons(reader.connection, [event[0]]).get(event[0], '')
+            event = linked_events(reader.connection, (key,)).get(key)
+            if event and record['raw_markdown'] == b'' and not record['why_remembered']:
+                record['why_remembered'] = stage_reasons(reader.connection, [event[0]]).get(event[0], '')
             raw = raw_markdown(record) or ''
             try:
                 related = [r for r in reader.related_memory_refs(key) if r['memory_id'] not in self.memory.replacing_ids] if not offset else []
             except SQLiteError:
                 related = []
-        result = self._page(args, raw, related, result_limit, f'{title[:80]}（{key}）')
+        result = self._page(args, raw, related, result_limit, f'{title[:80]}（{key}）', event[0] if event else None)
         if not panel and result[1] == '成功':
             self.memory.mark_surfaced({key: revision})
         return result
 
     @staticmethod
-    def _page(args, raw, related, result_limit, summary):
+    def _page(args, raw, related, result_limit, summary, event_id=None):
         key, offset = args['memory_id'], args.get('offset', 0)
         if type(offset) is not int or offset < 0:
             return 'The memory offset is invalid.', '被拒绝', summary
@@ -135,7 +135,7 @@ class MemoryLookup:
             return 'The memory changed or its version is missing. Re-read it from offset=0, then retry.', '被拒绝', summary
         if offset > len(raw):
             return 'The requested offset is beyond the current memory length. Re-read it from offset=0.', '被拒绝', summary
-        result = render_memory_read_page(key, raw, offset, version, related, result_limit)
+        result = render_memory_read_page(key, raw, offset, version, related, result_limit, event_id)
         if result is None:
             return 'The result limit is too small to return the requested memory content.', '出错', summary
         return result, '成功', summary
@@ -150,9 +150,7 @@ class MemoryLookup:
                                limit=args.get('limit'))
         if not text:
             return 'No experience with that id; nothing was read.', '被拒绝', event_id[:40]
-        rendered, next_offset, total = text
-        feedback = rendered + f'\nnext_offset: {next_offset}' + ('' if next_offset is not None else f'\ntotal: {total}')
-        return MemoryToolResult(feedback, event_id.strip(), stage_count=total), '成功', event_id[:40]
+        return text[0], '成功', event_id[:40]
 
     def history(self, args, result_limit):
         memory_id = args.get('memory_id')

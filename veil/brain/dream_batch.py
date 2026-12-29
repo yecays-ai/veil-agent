@@ -69,7 +69,6 @@ def build_payload(batch, *, as_of):
     existing, source_chats = batch['existing_cognition'], batch.get('source_chats') or {}
     return {
         'as_of': as_of,
-        **({'previous_night': batch['previous_night']} if batch.get('previous_night') else {}),
         'existing_cognition': {
             'facts': existing['facts'], 'growth': existing['growth'],
             'section_capacity': existing.get('section_capacity') or {}, 'lan_text': existing.get('lan_text') or {},
@@ -88,18 +87,22 @@ def build_payload(batch, *, as_of):
 def fit_messages(system, batch, max_tokens, *, as_of, calibration, tools=None):
     memories, wakes = batch['new_memories'], batch['autonomy_items']
     limit = min(len(memories) + len(wakes), batch.get('batch_limit', float('inf')))
+    timeline = sorted(wakes + memories, key=lambda item: item.get('created') or item['started_at'])
     while limit:
-        activity = min(len(wakes), max((limit + batch.get('prefer_activity', False)) // 2, limit - len(memories)))
-        new = min(len(memories), limit - activity)
+        # Take both ends of one timeline. A one-item window alternates between them.
+        old = (limit + batch.get('oldest_first', 0)) // 2
+        picked = {m['id'] for m in timeline[:old] + timeline[len(timeline) - limit + old:]}
+        new = [m for m in memories if m['id'] in picked]
+        activity = [a for a in wakes if a['id'] in picked]
         anchors = batch['anchor_memories']
         if 'batch_limit' in batch:
             anchors = anchors[:limit - 1]
-        selected = dict(batch, new_memories=memories[:new], autonomy_items=wakes[:activity], anchor_memories=anchors)
+        selected = dict(batch, new_memories=new, autonomy_items=activity, anchor_memories=anchors)
         payload = build_payload(selected, as_of=as_of)
         messages = [{'role': 'system', 'content': system},
                     {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False, allow_nan=False)}]
         tokens = estimate_request_tokens(messages, tools, calibration=calibration)
-        sent = _delivery_receipt(selected, payload, trimmed_new=len(memories) - new, trimmed_auto=len(wakes) - activity)
+        sent = _delivery_receipt(selected, payload, trimmed_new=len(memories) - len(new), trimmed_auto=len(wakes) - len(activity))
         if tokens <= max_tokens:
             if contains_secret(payload, system):
                 return None, 0, 0, 'sensitive_payload', sent
@@ -132,5 +135,5 @@ def _delivery_receipt(selected, payload, *, trimmed_new, trimmed_auto):
             if 'source_chat' in shown:
                 refs.add(shown['source_chat']['ref'])
     summary = inputs_summary_for(dict(selected, trimmed_new_count=trimmed_new, trimmed_auto_count=trimmed_auto))
-    return dict(receipt, batch_key=batch_key(selected), batch_refs=sorted(refs), more=selected.get('more', False),
+    return dict(receipt, batch_key=batch_key(selected), batch_refs=sorted(refs),
                 existing_cognition={k: selected['existing_cognition'][k] for k in ('facts', 'growth')}, inputs_summary=summary)

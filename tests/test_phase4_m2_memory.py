@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_event_memory import StubModel
 from veil.brain.storage import brain_writer
-from veil.brain.cognitive_consolidation import CognitiveConsolidator, parse_consolidation_output
+from veil.brain.cognitive_consolidation import parse_consolidation_output
 from veil.brain.learned_context import LearnedContext
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
@@ -70,9 +70,10 @@ class Phase4M2MemoryTests(unittest.TestCase):
                 ]
                 return json.dumps({'cognition_updates': updates}), 100, 30, 0, 'stop'
 
-            cons = CognitiveConsolidator(cfg, store, budget, model, memory=memory, profile=profile,
-                                         now_fn=lambda: '2026-12-03T23:40:00+08:00')
-            cons.update_settings({'enabled': True, 'min_new_items': 1})
+            cfg.profile = {'learned': True, 'file': 'learned-context.json'}
+            cons = Chat(cfg, store, budget, model, memory=memory).consolidation
+            cons._now = lambda: '2026-12-03T23:40:00+08:00'
+            cons.update_settings({'enabled': True})
             out = cons.run_once(trigger='scheduled')
             self.assertTrue(out['ok'], out)
             growth = profile.status(with_text=True)['sections']['growth']['text']
