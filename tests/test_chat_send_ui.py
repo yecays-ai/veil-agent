@@ -1029,7 +1029,9 @@ class ChatSendUITests(unittest.TestCase):
         def scenario(_):
             try:
                 with chat_browser(fixture, token) as (browser, port, expect):
-                    page = browser.new_page(viewport={'width': 390, 'height': 844}, has_touch=True, is_mobile=True)
+                    # Keep the real pet visible and interactive, without random ambient walks covering click targets.
+                    page = browser.new_page(viewport={'width': 390, 'height': 844}, has_touch=True, is_mobile=True,
+                                            reduced_motion='reduce')
                     page.set_default_timeout(5000)
                     open_phone_chat(page, port, token)
                     box, send = page.get_by_placeholder('和 ',exact=False), page.get_by_role('button',name='发送',exact=True)

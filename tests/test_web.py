@@ -14,6 +14,7 @@ import ssl
 import sys
 import tempfile
 import threading
+import traceback
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -2413,8 +2414,8 @@ class WebTests(unittest.TestCase):
         def client():
             try:
                 scenario(result)
-            except BaseException as exc:  # reported in the main thread
-                result['error'] = repr(exc)
+            except BaseException:  # reported in the main thread
+                result['error'] = traceback.format_exc()
             finally:
                 self.hub.request_stop()
 
