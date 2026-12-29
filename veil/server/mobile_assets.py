@@ -42,7 +42,10 @@ class MobileAssets:
         if re.fullmatch(r'ui/dist/assets/[A-Za-z0-9_-]+\.(?:css|js|webp)', name):
             path = UI_DIST / 'assets' / name.rsplit('/', 1)[1]
             if path.is_file():
-                return FileResponse(path, media_type=ASSET_TYPES[path.suffix], headers=SECURITY_HEADERS)
+                headers = SECURITY_HEADERS
+                if path.suffix == '.webp' and path.name.startswith('pet-'):
+                    headers = {**headers, 'Cache-Control': 'private, max-age=31536000, immutable'}
+                return FileResponse(path, media_type=ASSET_TYPES[path.suffix], headers=headers)
             return http_response(404, {'error': 'asset not available'})
         if name == 'bookkeeping/dist/index.html' or re.fullmatch(r'bookkeeping/dist/assets/[A-Za-z0-9_.-]+\.(?:css|js|jpg)', name):
             path = ROOT / 'desktop' / name

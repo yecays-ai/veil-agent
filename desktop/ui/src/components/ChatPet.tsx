@@ -9,205 +9,200 @@ const durations = {
 type PetAction = keyof typeof durations;
 const files = import.meta.glob<string>("../assets/pet/*.webp", { eager: true, query: "?url", import: "default" });
 const url = (action: PetAction) => files["../assets/pet/pet-" + action + (action === "walk" || action === "run" ? "-front" : "") + "-48fps.webp"];
-const ambient = (Object.keys(durations) as PetAction[]).filter(a => !["sit", "carry", "lift", "turn"].includes(a));
+const shows: PetAction[] = ["groove", "twirl", "heart", "moon", "flow", "cat", "spin", "jump", "roll", "nuzzle"];
+const ambient: PetAction[] = ["walk", "run", "look", "side", "lean", "doze", "idle", "ledge", "rub", "belly", "wave", ...shows];
 
-export function ChatPet() {
+export function ChatPet({ name }: { name: string }) {
   const railRef = useRef<HTMLDivElement>(null);
-  const petRef = useRef<HTMLButtonElement>(null);
-  const imageRef = useRef<HTMLImageElement>(null);
   useEffect(() => {
-    const rail = railRef.current!, pet = petRef.current!, image = imageRef.current!;
+    const rail = railRef.current!, pet = rail.querySelector("button")!, image = pet.querySelector("img")!;
+    const scroll = rail.closest("main")!.querySelector<HTMLElement>("[data-chat-scroll]")!;
     const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-    let timer = 0, request = 0, disposed = false, mode: PetAction = "sit", bag: PetAction[] = [];
-    let perch: HTMLElement | null = null;
     const fingers = new Map<number, PointerEvent>();
-    let dragging = false, pressX = 0, pressY = 0, pinchDistance = 0, pinchSize = 0;
-    const scroll = rail.closest("main")?.querySelector<HTMLElement>("[data-chat-scroll]");
-    pet.dataset.pose = mode;
+    let timer = 0, request = 0, lastTap = -Infinity, dragging = false;
+    let perch: HTMLElement | null = null, motion: Animation | undefined;
+    let gripX = 0, gripY = 0, pinch = 0, size = 0, pressX = 0, pressY = 0;
     const limit = () => Math.max(0, rail.clientWidth - pet.offsetWidth);
     const position = () => pet.getBoundingClientRect().left - rail.getBoundingClientRect().left;
     const place = (x: number, y?: number) => {
       pet.style.setProperty("--pet-x", Math.max(0, Math.min(limit(), x)) + "px");
       if (y !== undefined) pet.style.setProperty("--pet-y", y + "px");
     };
-    const perchHeight = () => perch ? perch.getBoundingClientRect().top - rail.getBoundingClientRect().top : 0;
-    const perchBounds = () => {
-      const box = perch!.getBoundingClientRect(), origin = rail.getBoundingClientRect().left;
-      return [box.left - origin - pet.offsetWidth / 2, box.right - origin - pet.offsetWidth / 2];
-    };
-    function play(action: PetAction) {
-      if (mode === action) return;
-      mode = action;
+    function stop() {
+      ++request;
+      clearTimeout(timer);
+      if (motion) place(position());
+      motion?.cancel();
+      motion = undefined;
+    }
+    function play(action: PetAction, left = false) {
+      pet.classList.toggle("left", left);
       pet.dataset.pose = action;
       image.src = url(action);
     }
-    function still() {
-      const x = position();
-      pet.style.transition = "none";
-      place(x);
-      void pet.offsetWidth;
-      return x;
-    }
-    function later(fn: () => void, ms: number) {
-      clearTimeout(timer);
-      timer = window.setTimeout(fn, ms);
-    }
     function rest() {
-      still();
-      pet.classList.remove("left");
+      motion = undefined;
       play("sit");
-      later(choose, perch ? 3500 + Math.random() * 3000 : 1800 + Math.random() * 1800);
+      timer = window.setTimeout(choose, 600 + Math.random() * 900);
+    }
+    const pick = (pool: PetAction[]) => pool[Math.floor(Math.random() * pool.length)];
+    function choose() {
+      if (document.hidden || reduced.matches || dragging) return;
+      const action = pick(Math.random() < .35 ? shows : ambient);
+      void perform(perch && perch.offsetWidth < 45 && ["walk", "run"].includes(action) ? "look" : action);
     }
     async function perform(action: PetAction) {
       if (dragging) return;
-      clearTimeout(timer);
-      const id = ++request;
+      stop();
+      const id = request;
       const next = new Image();
       next.src = url(action);
-      try { await next.decode(); } catch { if (!disposed && id === request) rest(); return; }
-      if (disposed || id !== request) return;
-      const x = still();
-      pet.classList.remove("left");
+      try { await next.decode(); } catch { if (id === request) rest(); return; }
+      if (id !== request) return;
       if (action === "walk" || action === "run") {
-        const [left, right] = perch ? perchBounds() : [limit() * .14, limit() * .82];
-        const to = Math.max(0, Math.min(limit(), x < (left + right) / 2 ? right : left));
-        const speed = pet.offsetWidth * (action === "run" ? .393 * 48 / 28 : .31);
-        const duration = Math.max(700, Math.abs(to - x) / speed * 1000);
-        pet.classList.toggle("left", to < x);
-        play(action);
-        pet.style.transition = "translate " + duration + "ms linear";
-        place(to);
-        later(rest, duration);
+        const x = position(), box = perch?.getBoundingClientRect();
+        const origin = rail.getBoundingClientRect().left + pet.offsetWidth / 2;
+        const left = box ? box.left - origin : limit() * .14;
+        const right = box ? box.right - origin : limit() * .82;
+        const stride = pet.offsetWidth * (action === "run" ? .674 : .31);
+        const target = x < (left + right) / 2 ? Math.min(limit(), right) : Math.max(0, left);
+        const dx = Math.sign(target - x) * Math.min(Math.abs(target - x), stride * 3);
+        play(action, dx < 0);
+        place(x + dx);
+        // Only animate the horizontal offset. Scroll updates the anchor independently.
+        motion = pet.animate([{ transform: `translateX(${-dx}px)` }, { transform: "translateX(0)" }],
+          { composite: "add", duration: Math.max(400, Math.abs(dx) / stride * 1000) });
+        motion.onfinish = rest;
       } else {
         play(action);
-        later(rest, durations[action]);
+        const chain = action !== "sit" && Math.random() < .35;
+        timer = window.setTimeout(() => chain && !document.hidden && !reduced.matches ? choose() : rest(), durations[action]);
       }
     }
-    function choose() {
-      if (reduced.matches || document.hidden) { later(choose, 2000); return; }
-      if (perch) {
-        if (perch.getBoundingClientRect().width > 45) void perform("walk");
-        else later(choose, 4000);
-        return;
-      }
-      if (!bag.length) {
-        bag = [...ambient];
-        for (let i = bag.length - 1; i > 0; i--) {
-          const j = Math.floor(Math.random() * (i + 1));
-          [bag[i], bag[j]] = [bag[j], bag[i]];
-        }
-      }
-      void perform(bag.pop()!);
-    }
-    function drop() {
-      perch = null;
-      ++request;
-      clearTimeout(timer);
-      const x = still();
-      play("fall");
-      pet.style.transition = "translate 650ms cubic-bezier(.45,.05,.85,.6)";
-      place(x, 0);
-      later(rest, 700);
+    function land(bubble: HTMLElement | null) {
+      const before = pet.getBoundingClientRect(), origin = rail.getBoundingClientRect();
+      stop();
+      perch = bubble;
+      const box = bubble?.getBoundingClientRect();
+      const center = before.left + before.width / 2;
+      const x = box ? Math.max(box.left, Math.min(box.right, center)) : center;
+      play(box ? "sit" : "fall");
+      place(x - origin.left - before.width / 2, box ? box.top - origin.top : 0);
+      const after = pet.getBoundingClientRect(), dy = before.top - after.top;
+      const duration = box ? 160 : Math.max(160, Math.min(620, Math.sqrt(Math.abs(dy)) * 24));
+      motion = pet.animate([
+        { transform: `translate(${before.left - after.left}px,${dy}px)`, easing: box ? "ease-out" : "ease-in" },
+        { transform: "translateY(0)", offset: .8 },
+        { transform: `translateY(${box ? 0 : -Math.min(6, Math.abs(dy) / 15)}px)`, offset: .9 },
+        { transform: "translateY(0)" },
+      ], { composite: "add", duration: reduced.matches ? 0 : duration });
+      motion.onfinish = rest;
     }
     function syncPerch() {
-      if (!perch || dragging) return;
-      const box = perch.getBoundingClientRect(), view = scroll?.getBoundingClientRect();
-      if (!perch.isConnected || !view || box.bottom <= view.top || box.top >= view.bottom) {
-        drop();
-        return;
-      }
-      pet.style.setProperty("--pet-y", perchHeight() + "px");
+      if (!perch) return;
+      const box = perch.getBoundingClientRect(), view = scroll.getBoundingClientRect();
+      if (!perch.isConnected || box.bottom <= view.top || box.top >= view.bottom) land(null);
+      else pet.style.setProperty("--pet-y", box.top - rail.getBoundingClientRect().top + "px");
     }
-    const down = (event: PointerEvent) => {
-      if (event.button !== 0) return;
+    function grip(a: PointerEvent, b = a) {
+      const box = pet.getBoundingClientRect();
+      size = box.width;
+      pinch = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      pressX = (a.clientX + b.clientX) / 2;
+      pressY = (a.clientY + b.clientY) / 2;
+      gripX = (pressX - box.left) / size;
+      gripY = (pressY - box.top) / size;
+    }
+    function down(event: PointerEvent) {
+      if (event.button !== 0 || fingers.size >= 2) return;
       event.preventDefault();
       pet.setPointerCapture(event.pointerId);
       fingers.set(event.pointerId, event);
-      if (fingers.size === 1) {
-        pressX = event.clientX; pressY = event.clientY;
-        dragging = false; pinchDistance = 0;
-      } else if (fingers.size === 2) {
-        const [a, b] = [...fingers.values()];
-        pinchDistance = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-        pinchSize = pet.offsetWidth;
+      const [a, b] = fingers.values();
+      grip(a, b);
+      if (b) move(event);
+    }
+    function move(event: PointerEvent) {
+      if (!fingers.has(event.pointerId)) return;
+      fingers.set(event.pointerId, event);
+      const [a, b] = fingers.values();
+      if (!dragging) {
+        if (!b && Math.hypot(a.clientX - pressX, a.clientY - pressY) < 5) return;
         dragging = true;
-        ++request; clearTimeout(timer); still(); perch = null;
+        lastTap = -Infinity;
+        stop();
+        perch = null;
         play("lift");
       }
-    };
-    const move = (event: PointerEvent) => {
-      if (!fingers.has(event.pointerId)) return;
-      event.preventDefault();
-      fingers.set(event.pointerId, event);
-      if (!dragging && Math.hypot(event.clientX - pressX, event.clientY - pressY) < 5) return;
-      if (!dragging) {
-        dragging = true; ++request; clearTimeout(timer); still(); perch = null;
-        pet.classList.remove("left"); play("lift");
-      }
-      const [a, b] = [...fingers.values()];
-      if (b && pinchDistance > 0) {
-        const distance = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-        pet.style.setProperty("--pet-size", Math.round(Math.max(64, Math.min(200, pinchSize * distance / pinchDistance))) + "px");
+      if (!b && !reduced.matches && !image.getAnimations().length && Math.abs(event.movementX) > 3) {
+        const tilt = -Math.sign(event.movementX) * 8;
+        image.animate({ rotate: ["0deg", tilt + "deg", "0deg"] }, { duration: 240, easing: "ease-out" });
       }
       const x = b ? (a.clientX + b.clientX) / 2 : a.clientX;
       const y = b ? (a.clientY + b.clientY) / 2 : a.clientY;
       const origin = rail.getBoundingClientRect();
-      place(x - origin.left - pet.offsetWidth / 2, y - origin.top + pet.offsetHeight * .35);
-    };
-    const up = (event: PointerEvent) => {
-      if (!fingers.delete(event.pointerId) || fingers.size) return;
-      if (!dragging) { void perform("wave"); return; }
+      const scale = b && pinch ? Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) / pinch : 1;
+      const width = Math.max(64, Math.min(200, size * scale));
+      if (b) pet.style.setProperty("--pet-size", width + "px");
+      place(x - origin.left - gripX * width, y - origin.top + (.86875 - gripY) * width);
+    }
+    function up(event: PointerEvent) {
+      if (!fingers.delete(event.pointerId)) return;
+      const [remaining] = fingers.values();
+      if (remaining) return grip(remaining);
+      if (!dragging) {
+        if (event.type === "pointercancel") return;
+        const double = event.timeStamp - lastTap <= 330;
+        lastTap = double ? -Infinity : event.timeStamp;
+        void perform(double ? pick(shows) : "wave");
+        return;
+      }
       dragging = false;
-      if (event.type === "pointercancel") { drop(); return; }
-      const view = scroll?.getBoundingClientRect();
-      const bubble = [...(scroll?.querySelectorAll<HTMLElement>("[data-message-bubble]") || [])].filter(node => {
-        const box = node.getBoundingClientRect();
-        return view && box.bottom > view.top && box.top < view.bottom &&
-          event.clientX >= box.left - 24 && event.clientX <= box.right + 24 &&
-          event.clientY >= box.top - pet.offsetHeight * .65 && event.clientY <= box.bottom + 12;
-      }).sort((a, b) => Math.abs(a.getBoundingClientRect().top - event.clientY) - Math.abs(b.getBoundingClientRect().top - event.clientY))[0];
-      if (!bubble) { drop(); return; }
-      perch = bubble;
-      const [left, right] = perchBounds();
-      const perchedX = Math.max(left, Math.min(right, event.clientX - rail.getBoundingClientRect().left - pet.offsetWidth / 2));
-      play("sit");
-      place(perchedX, perchHeight());
-      later(choose, 4500);
-    };
-    const shared = (event: Event) => {
+      if (event.type === "pointercancel") return land(null);
+      const view = scroll.getBoundingClientRect(), height = pet.offsetHeight;
+      let nearest = null, distance = Infinity;
+      for (const node of scroll.querySelectorAll<HTMLElement>("[data-message-bubble]")) {
+        const box = node.getBoundingClientRect(), dy = event.clientY - box.top;
+        if (box.bottom > view.top && box.top < view.bottom && Math.abs(dy) < distance &&
+            event.clientX >= box.left - 24 && event.clientX <= box.right + 24 &&
+            dy >= -height * .65 && event.clientY <= box.bottom + 12) {
+          nearest = node;
+          distance = Math.abs(dy);
+        }
+      }
+      land(nearest);
+    }
+    const resize = new ResizeObserver(() => {
+      if (!dragging && !motion) place(position());
+      syncPerch();
+    });
+    resize.observe(scroll);
+    place(limit() * .78);
+    rest();
+    const listeners = new AbortController();
+    const { signal } = listeners;
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && !dragging && pet.dataset.pose === "sit" && !motion) choose();
+    }, { signal });
+    window.addEventListener("veil:pet-action", event => {
       const action = (event as CustomEvent<PetAction>).detail;
       if (Object.hasOwn(durations, action)) void perform(action);
-    };
-    const resize = new ResizeObserver(() => {
-      still();
-      syncPerch();
-      if (!dragging && (mode === "walk" || mode === "run")) rest();
-    });
-    resize.observe(rail);
-    place(limit() * .78);
-    later(choose, 2600);
-    window.addEventListener("veil:pet-action", shared);
-    pet.addEventListener("pointerdown", down);
-    pet.addEventListener("pointermove", move);
-    pet.addEventListener("pointerup", up);
-    pet.addEventListener("pointercancel", up);
-    scroll?.addEventListener("scroll", syncPerch, { passive: true });
+    }, { signal });
+    pet.addEventListener("pointerdown", down, { signal });
+    pet.addEventListener("pointermove", move, { signal });
+    pet.addEventListener("pointerup", up, { signal });
+    pet.addEventListener("pointercancel", up, { signal });
+    scroll.addEventListener("scroll", syncPerch, { signal, passive: true });
     return () => {
-      disposed = true;
-      clearTimeout(timer);
+      stop();
       resize.disconnect();
-      window.removeEventListener("veil:pet-action", shared);
-      pet.removeEventListener("pointerdown", down);
-      pet.removeEventListener("pointermove", move);
-      pet.removeEventListener("pointerup", up);
-      pet.removeEventListener("pointercancel", up);
-      scroll?.removeEventListener("scroll", syncPerch);
+      listeners.abort();
     };
   }, []);
   return (
     <div className="veil-chat-pet" ref={railRef}>
-      <button type="button" ref={petRef} className="veil-chat-pet-body" aria-label="摸摸 Peter">
-        <img ref={imageRef} src={url("sit")} alt="Peter 桌宠" draggable={false} />
+      <button type="button" className="veil-chat-pet-body" aria-label={`摸摸 ${name}，双击表演`}>
+        <img src={url("sit")} alt="" draggable={false} />
       </button>
     </div>
   );
