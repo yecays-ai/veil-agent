@@ -101,7 +101,7 @@ class ToolTurn:
         self.journal = TurnJournal(chat, context.current_text, retry_of_request_id)
         context.bind_tool_loop(self.journal)
         self.messages = context.messages
-        self.read_receipts = {}
+        self.read_receipts, self.profile_versions = {}, {}
         _bind_voice_delivery(self.messages, context.rows)
         self.autonomy_tool_limit, self.max_steps = (
             chat_tools._tool_step_limits(chat, self.turn.autonomy) if self.tools_enabled else (0, float('inf'))
@@ -452,7 +452,6 @@ class ToolTurn:
     def _live_memory_provenance(self):
         if self.turn.dream:
             return {'kind': 'dream', 'run_id': self.turn.request_id,
-                    'profile_versions': self.turn.dream_pending.setdefault('profile_versions', {}),
                     'chat_versions': self.turn.dream_pending.get('dig_back_versions', {})}
         if self.turn.autonomy:
             from veil.brain.memory_tool_protocol import is_memory_tool_record
@@ -482,13 +481,16 @@ class ToolTurn:
             return None
 
         source_read = attempt.name in ('recall', 'read_memory', 'memory_timeline') and callable(getattr(self.chat.memory, 'isolated_reads', None))
-        revisions = {} if source_read else self.context.dream_surfaced if self.turn.dream else {}
+        sheet = attempt.name == 'profile_sheet'
+        revisions = {} if source_read or sheet else self.context.dream_surfaced if self.turn.dream else {}
         reads = (self.chat.memory.isolated_reads(revisions)
                  if (source_read or self.turn.dream) and self.chat.memory else nullcontext())
         from veil.brain.memory_tool_protocol import turn_provenance
         from veil.brain.storage.brain_authority import dream_writes
         writes = {} if self.turn.dream and attempt.name in ('hold', 'trace_mem') else None
         prov = self._live_memory_provenance() if attempt.name in ('hold', 'trace_mem', 'profile_sheet', 'jot_about_lan', 'ongoing') else None
+        if sheet or attempt.name in ('jot_about_lan', 'ongoing'):
+            prov = {**(prov or {}), 'profile_versions': revisions if sheet else self.profile_versions}
         token = dream_writes.set(writes)
         prov_token = turn_provenance.set(prov)
         try:
@@ -508,7 +510,7 @@ class ToolTurn:
                 if writes:
                     self.context.dream_edited_memories.update(writes)
                 self._record_dream_change(attempt, execution)
-            if execution.state == '成功' and source_read and revisions:
+            if execution.state == '成功' and (source_read or sheet) and revisions:
                 self.read_receipts[attempt.call.id] = (execution.result, attempt.name, execution.result, revisions)
             elif self.turn.dream and execution.state == '成功' and attempt.name in ('my_log', 'dig_back') and result_state not in ('已截断', '结果过长'):
                 self.read_receipts[attempt.call.id] = (message['content'], attempt.name, execution.result, {})
@@ -532,6 +534,10 @@ class ToolTurn:
                 continue
             expected, name, result, revisions = receipt
             shown = row.get('content')
+            if name == 'profile_sheet':
+                prefix = commonprefix((expected, shown or ''))
+                self.profile_versions.update({k: v for k, v in revisions.items() if f'"{k}":{{' in prefix})
+                continue
             if name == 'read_memory' and (proof := getattr(shown, 'proof', None)):
                 revisions = {shown.page['memory_id']: proof} if shown.page['text'] else {}
             elif shown != expected:
