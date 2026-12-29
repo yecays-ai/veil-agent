@@ -401,20 +401,6 @@ class TurnContext:
     def mids(self):
         return tuple(r['message_id'] for r in self.rows if r.get('message_id'))
 
-    def _sync_capture(self, messages, insert_at=None):
-        refs, capture = self.mids, None
-        if self.can_capture_relationship and refs and all(isinstance(r, str) and MESSAGE_ID_RE.fullmatch(r) for r in refs):
-            capture = {'role': 'system', 'content': prompts.text('memory.relationship.capture') + ' ' + ', '.join('chat:' + r for r in refs)}
-        prev = getattr(self, 'relationship_capture', None)
-        if prev in messages:
-            i = messages.index(prev)
-            messages[i:i + 1] = [capture] if capture else []
-        elif capture is not None:
-            messages.insert(len(messages) if insert_at is None else insert_at, capture)
-        self.relationship_capture = capture
-        if capture is not None:
-            self.labels[id(capture)] = 'memory.relationship.capture'
-
     def payload(self):
         return [*self.head, *self.history, *self.auxiliary_context, *self.recalled_memories, *self.runtime_required, self.user]
 
@@ -424,12 +410,14 @@ class TurnContext:
 
     def _fit_private_context(self, messages, over_limit):
         heart = self.heart_message
-        if heart in messages and self.thought_offer and self.heart_time and over_limit():
-            payload = json.dumps({'time': self.heart_time, 'text': self.turn.projected_heart}, ensure_ascii=False)
-            heart['content'], self.thought_offer = PRIVATE_HEART_PREFIX + ' ' + payload, None
+        if heart in messages and '"ideas":' in heart['content'] and over_limit():
+            payload = {'ideas': 'Use thought(action=list) for private ideas.'}
+            if self.heart_time:
+                payload.update(time=self.heart_time, text=self.turn.projected_heart)
+            heart['content'] = PRIVATE_HEART_PREFIX + ' ' + json.dumps(payload, ensure_ascii=False)
         if heart in messages and over_limit():
             messages.remove(heart)
-            self.heart_message = self.turn.projected_heart = self.thought_offer = None
+            self.heart_message = self.turn.projected_heart = None
             self.heart_projection = 'omitted_for_budget'
         if self.time_ledger['content'] != self.time_ledger_base and over_limit():
             self.time_ledger['content'] = self.time_ledger_base
@@ -446,7 +434,7 @@ class TurnContext:
         self._fit_private_context(self.runtime_required, lambda: self.bound(required=True) > self.limit)
         while self.relationship.get('items') and self.bound(required=True) > self.limit:
             self.relationship['dropped'].append({'id': self.relationship['items'].pop().get('id'), 'reason': 'budget'})
-            self.relationship['text'] = '\n'.join(i['line'] for i in self.relationship['items'])
+            self.relationship['text'] = '\n'.join([*(i['line'] for i in self.relationship['items']), 'More in profile_sheet.'])
             self.relationship.update(
                 degraded=True, reason='budget', chars=len(self.relationship['text']),
                 dropped_total=self.relationship['dropped_total'] + 1,
@@ -514,11 +502,14 @@ class TurnContext:
         return res
 
     def add_quote_targets(self, messages, rows, index=None):
-        if not (ids := [r['message_id'] for r in rows if r.get('message_id') and r.get('persisted')]):
+        ids = [row['message_id'] for row in rows if row.get('message_id')
+               and (self.can_capture_relationship or row.get('persisted'))]
+        if not ids or not all(isinstance(mid, str) and MESSAGE_ID_RE.fullmatch(mid) for mid in ids):
             return None
-        header = 'Current user message IDs in order (bubble_up.reply_to / nudge): '
-        block = {'role': 'system', 'content': header + ', '.join('chat:' + m for m in ids)}
-        self.labels[id(block)] = 'quote_targets'
+        header = (prompts.text('memory.relationship.capture') if self.can_capture_relationship
+                  else 'Current user message IDs in order:')
+        block = {'role': 'system', 'content': header + ' ' + ', '.join('chat:' + mid for mid in ids)}
+        self.labels[id(block)] = 'memory.relationship.capture' if self.can_capture_relationship else 'quote_targets'
         messages.insert(len(messages) if index is None else index, block)
         return block
 
@@ -567,8 +558,6 @@ class TurnContext:
             self.rows.extend(new_rows)
             if self.tool_schema:
                 self.refresh_quote_targets(self.rows)
-            if self.can_capture_relationship:
-                self._sync_capture(sent_messages, len(sent_messages) - 1)
         replaced = {id(m) for m in (*self.recalled_memories, self.background_message) if m is not None}
         sent_messages[:] = [m for m in sent_messages if id(m) not in replaced]
         self.background_message, _ = background_context(self.cfg.background, self.current_text, history)
@@ -728,28 +717,25 @@ def _identity_context(request, stable, profile, user_persona, voice_style):
     return projection.get('ongoing')
 
 
-def _private_context(chat, request, stamp):
+def _private_context(chat, request):
     turn = request.turn
     heart_prompt = prompts.text('memory.heart').strip()
     turn.heart_enabled = heart_prompt.lower() not in ('', 'off')
-    request.heart_message = request.heart_time = request.thought_offer = None
+    request.heart_message = request.heart_time = None
     request.heart_projection = 'no_recent_note' if turn.heart_enabled else 'off'
     replies = private_note_replies(chat)
-    note = heart_context(chat.store, request.cfg, replies, chat.history_window.get('cutoff'), now_stamp=stamp, autonomous=turn.autonomy) if turn.heart_enabled else None
+    note = heart_context(chat.store, request.cfg, replies, chat.history_window.get('session_start')) if turn.heart_enabled else None
     turn.thought_sources = private_note_sources(chat, replies)
-    channel = 'glance_shown_at' if request.role == 'glance' else 'shown_at' if turn.autonomy else 'chat_shown_at'
-    ideas = chat.thoughts.offer(channel, turn.thought_sources)
+    ideas = chat.thoughts.offer(turn.thought_sources)
     if note or ideas:
         payload = dict(note or {})
         if note:
             request.heart_time, turn.projected_heart = note['time'], note['text']
         if ideas:
-            payload['ideas'] = {k: v[1] for k, v in ideas.items()}
+            payload['ideas'] = ideas
         request.heart_projection = 'recent' if note else 'ideas'
         content = PRIVATE_HEART_PREFIX + ' ' + json.dumps(payload, ensure_ascii=False)
         request.heart_message = {'role': 'system', 'content': content}
-        if ideas:
-            request.thought_offer = (channel, content, ideas)
     return heart_prompt if turn.heart_enabled else ''
 
 
@@ -824,18 +810,20 @@ def prepare_request(chat, request, text, *, dropped, stamp, persist_user, system
                 ('recent_experiences', recent_experience_context(chat.store, cfg, now_stamp=stamp, for_autonomy=autonomy and request.role != 'glance')),
                 ('tool_facts', recent_tool_facts_context(tool_rows[-400:])), ('extra', None if reply_later_batch else extra_context),
                 ('screen_pop', screen_pop_history_context(tool_rows)))
-    heart_prompt = _private_context(chat, request, stamp)
+    heart_prompt = _private_context(chat, request)
     for block in compacted_history_context(chat, groups=dropped):
         wrapped = wrap_untrusted_tool_data(
             'history_compaction', 'Historical data only; use dig_back for exact quotes.', block,
         )
         request.add(request.auxiliary_context, ('history.compacted', wrapped))
-    request.quote_targets = request.add_quote_targets(request.auxiliary_context, request.rows) if tool_schema else None
     req = request.runtime_required
     request.add(req, ('memory.heart', request.heart_message), ('memory.experience', request.experience_message), ('capability_state', capability_snapshot))
     request.can_capture_relationship = not autonomy and persist_user and chat.profile is not None and any(
         t['function']['name'] == 'jot_about_lan' for t in tool_schema or ())
-    request._sync_capture(req)
+    targets = req if request.can_capture_relationship else request.auxiliary_context
+    request.quote_targets = request.add_quote_targets(targets, request.rows) if tool_schema else None
+    if autonomy and chat.bg and chat.bg.run_id and chat.profile:
+        request.add(req, ('memory.activity', f'Current activity reference: autonomy:{chat.bg.run_id}'))
     if (cfg.tools or {}).get('enabled', True) and isinstance(prob := chat.mcp_services.problem_note(), str):
         request.add(req, ('mcp_problem', prob))
     request.time_ledger_base = changing

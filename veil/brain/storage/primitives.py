@@ -157,7 +157,7 @@ def created_key(created):
 
 # ---------- Source references and text ----------
 
-SOURCE_REF = re.compile(r'^(chat|memory|event|long_task):[A-Za-z0-9_-]{1,100}$')
+SOURCE_REF = re.compile(r'^(?:(?:chat|memory|event|long_task):[A-Za-z0-9_-]{1,100}|autonomy:[A-Za-z0-9_.:+-]{1,120})$')
 
 
 def short_text(value, limit):

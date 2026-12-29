@@ -254,6 +254,24 @@ class ToolFirstDreamTests(unittest.TestCase):
         with BrainRead(chat.memory.brain_authority.db_path) as reader:
             self.assertEqual(reader.memory(mid)['body'], 'User protected entry.')
 
+    def test_profile_read_does_not_authorize_overwriting_a_later_manual_edit(self):
+        receipts = []
+        def model(messages, **kwargs):
+            if messages[-1]['role'] == 'user':
+                return _tool_msg([('sheet', 'profile_sheet', {'section': 'facts'})]), 100, 10, 0, 'tool_calls'
+            if messages[-1].get('tool_call_id') == 'sheet':
+                chat.profile.save_section('facts', 'I prefer roses.')
+                return _tool_msg([('edit', 'jot_about_lan', {'section': 'facts', 'ops': [
+                    {'op': 'add', 'text': 'She likes orchids.'}]})]), 100, 10, 0, 'tool_calls'
+            receipts.append(messages[-1]['content'])
+            return _text_msg('Done.'), 100, 10, 0, 'stop'
+
+        *_, native, chat = self._build_env(model)
+        native.invoke('hold', {'title': 'Plants', 'content': 'I saw orchids.'})
+        self.assertTrue(chat.consolidation.run_once()['ok'])
+        self.assertIn('changed since reading', receipts[-1])
+        self.assertEqual(chat.profile.read()['facts']['text'], 'I prefer roses.')
+
     def test_concurrent_user_edit_blocks_stale_dream_write_and_reenters_next_run(self):
         step = {'n': 0}
 

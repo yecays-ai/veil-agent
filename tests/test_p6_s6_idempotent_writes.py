@@ -35,7 +35,7 @@ class IdempotentWriteTests(unittest.TestCase):
         self.profile.section_budgets['ongoing'] = 350
         args = {'action': 'add', 'text': 'Original fact.'}
         first = self.write('ongoing', args, 'original')
-        self.assertNotIn('bytes remain', first[0])
+        self.assertIn('336 UTF-8 bytes remain', first[0])
         key, legacy_fingerprint = self.profile._operation_identity('ongoing_update', args, 'original')
         self.assertEqual(self.profile.read()['idempotency'][key]['args'], legacy_fingerprint)
         self.write('ongoing', {'action': 'add', 'text': 'X' * 300}, 'other')

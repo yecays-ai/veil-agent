@@ -1029,8 +1029,9 @@ class WebTests(unittest.TestCase):
         def model(messages, **kwargs):
             seen.append([m.get('content') for m in messages if m['role'] == 'assistant'])
             if len(seen) == 1:
-                ids = next(m['content'] for m in messages if str(m.get('content')).startswith('Current user message IDs'))
-                target = ids.split('): ', 1)[1]
+                refs, = (m['content'] for m in messages if m['role'] == 'system'
+                         and str(m.get('content')).startswith('Current user message '))
+                target = refs.split(': ', 1)[1]
                 return _tool_message(('q', 'bubble_up', {'text': early, 'reply_to': target, 'done': False})), 100, 20, 0
             return _text_message(early + '\nLast fact.' if len(seen) == 2 else 'OK'), 100, 20, 0
 
@@ -1077,9 +1078,9 @@ class WebTests(unittest.TestCase):
         def model(messages, **kwargs):
             requests.append(str(messages))
             if len(requests) == 1:
-                quote = next(m['content'] for m in messages if str(m.get('content', '')).startswith(
-                    'Current user message IDs'))
-                target = quote.split('): ', 1)[1]
+                refs, = (m['content'] for m in messages if m['role'] == 'system'
+                         and str(m.get('content')).startswith('Current user message '))
+                target = refs.split(': ', 1)[1]
                 self.assertIn('Fictional original', str(messages[-1]['content']))
                 tool = next(t['function'] for t in kwargs['tools'] if t['function']['name'] == 'bubble_up')
                 self.assertIn('reply_to', tool['parameters']['properties'])

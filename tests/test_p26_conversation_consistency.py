@@ -242,7 +242,7 @@ class ConversationConsistencyTests(ChatTestCase):
         def model(messages, **kwargs):
             self.assertIn('jot_about_lan', {tool['function']['name'] for tool in kwargs['tools']})
             sources.append([m['content'].splitlines()[-1] for m in messages
-                            if m['role'] == 'system' and 'Current user message references' in m['content']])
+                            if m['role'] == 'system' and 'chat:source-first' in m['content']])
             if len(sources) == 1:
                 hub.submit('以后别猜我的心情，直接问。', 'source-later')
             return _text_message('好。'), 10, 2, 0
