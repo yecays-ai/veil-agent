@@ -786,7 +786,7 @@ class Budget:
             raise UserError(ledger_recovery.LEDGER_UNREADABLE)
         # Module caps can overlap activity caps. Count each request under its primary category only.
         spend = {key: (Decimal(0), Decimal(0)) for key in caps}
-        for key, row in run.reserves.items():
+        for key, row in run.report_rows(stamp[:10]):
             settled = run.settles.get(key)
             if settled is not None and row['period'][:10] != stamp[:10]:
                 continue

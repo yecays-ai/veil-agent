@@ -770,7 +770,7 @@ class MetricsGatewayTests(unittest.TestCase):
     def test_day_close_recovers_offline_days_and_keeps_failed_progress(self):
         self.admin('metrics_settings', enabled=['steps', 'heart'])
         for _ in range(14):
-            stamp = self.now.strftime('%Y年%m月%d日 %H:%M')
+            stamp = f'{self.now:%Y}年{self.now:%m}月{self.now:%d}日 {self.now:%H:%M}'
             self.report(event=f'快照 心率步数\n步数日期：{stamp}\n步数： 300\n心率时间：{stamp}\n心率： 74')
             self.now += timedelta(days=1)
         self.assertEqual(self.admin('metrics_query', topic='steps', period='30d')['current']['valid'], 0)
@@ -875,6 +875,9 @@ class MetricsGatewayTests(unittest.TestCase):
         def jobs():
             return self.report(sync=request)['jobs']
 
+        def day_label(t):
+            return f'{t:%Y}年{t:%m}月{t:%d}日'
+
         def fill(job):
             row = job['row']
             d = datetime.fromisoformat(row['day'])
@@ -882,7 +885,7 @@ class MetricsGatewayTests(unittest.TestCase):
             self.assertNotIn('value', row)
             if row['metric'] == 'sleep':
                 spans = [
-                    f'{t - timedelta(days=1):%Y年%m月%d日} 23:00→{t:%Y年%m月%d日} 05:00 Core'
+                    f'{day_label(t - timedelta(days=1))} 23:00→{day_label(t)} 05:00 Core'
                     for t in (d - timedelta(days=1), d, d + timedelta(days=1))
                     if t.date() <= self.now.date()
                 ]

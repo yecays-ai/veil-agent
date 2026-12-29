@@ -120,6 +120,7 @@ jobs:
         if: needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || (matrix.os == 'windows-latest' && matrix.python == '3.12') || (matrix.os == 'ubuntu-latest' && matrix.python == '3.11'))
         env:
           VEIL_REQUIRE_MEMORY_UI: ${{ matrix.os == 'windows-latest' && matrix.python == '3.12' && '1' || '0' }}
+          VEIL_REQUIRE_CHAT_UI: ${{ matrix.os == 'windows-latest' && matrix.python == '3.12' && '1' || '0' }}
         run: python -m unittest discover -s tests -v
 
   windows-pr-shards:
@@ -162,6 +163,7 @@ jobs:
       - name: Run Windows regression shard
         env:
           VEIL_REQUIRE_MEMORY_UI: '1'
+          VEIL_REQUIRE_CHAT_UI: '1'
           SHARD: ${{ matrix.shard }}
         run: python scripts/run_windows_shard.py --shard $env:SHARD --report "$env:RUNNER_TEMP/shard.json"
       - uses: actions/upload-artifact@v4
