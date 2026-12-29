@@ -254,8 +254,7 @@ class RecallLifecycle:
         if chat:
             previous = next((row['content'][-600:] for row in reversed(recent or ())
                              if row.get('role') == 'user' and not row.get('recalled')
-                             and isinstance(row.get('content'), str) and row['content'].strip()
-                             and row['content'] != query), '')
+                             and isinstance(row.get('content'), str) and row['content'].strip()), '')
         candidates = [r['id'] for r in self.search_candidates(
             query, self.retrieval_settings['candidate_k'], previous=previous)]
         debug = self.last_recall_debug

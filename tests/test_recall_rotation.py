@@ -119,6 +119,8 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
         recent = [{'role': 'user', 'content': 'garden roses'}, {'role': 'tool', 'content': 'movie'},
                   {'role': 'user', 'content': 'umbrella', 'recalled': True}]
         self.assertIn('garden roses', str(memory.context('又来了', recent=recent, include_opening=False)))
+        repeated = recent + [{'role': 'user', 'content': 'keyboard'}]
+        self.assertNotIn('garden roses', str(memory.context('keyboard', recent=repeated, include_opening=False)))
         changed = str(memory.context('train', recent=recent, include_opening=False))
         self.assertIn('train trip', changed)
         self.assertNotIn('garden roses', changed)

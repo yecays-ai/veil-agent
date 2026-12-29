@@ -691,7 +691,8 @@ class NativeMemoryTools:
             rendered.append((pos, key, header, body))
         if not rendered:
             return 'No relevant memories were found.' + more, '成功', query.strip()[:40]
-        result = separator.join(f'{h}\n{d}' for _, _, h, d in rendered) + more
+        chunks = [f'{h}\n{d}' for _, _, h, d in rendered]
+        result = separator.join(chunks) + more
         found = list(rows)
         completed_ids = set(found)
         if len(result.encode()) > self.max_result_bytes:
@@ -721,4 +722,11 @@ class NativeMemoryTools:
             result = separator.join(chunks) + marker + more
         self.memory.mark_surfaced({key: card_revision(rows[key]) for key in found})
         wrapped = MemoryToolResult(result, found[0] if found else '', complete_read=len(completed_ids) == len(found), completed_ids=completed_ids)
+        # A later request-budget cut must resume at the first ID not shown.
+        start = 0
+        wrapped.recall_page = []
+        for (pos, _, header, _), chunk in zip(rendered, chunks):
+            wrapped.recall_page.append((start, start + len(header), offset + pos))
+            start += len(chunk) + len(separator)
+        wrapped.recall_tail = (start - len(separator), more)
         return wrapped, '成功', query.strip()[:40]

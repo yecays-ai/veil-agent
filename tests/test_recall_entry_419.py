@@ -40,6 +40,38 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
         self.assertCountEqual(pages, self.rows)
         self.assertEqual(model.call_count, 4)
 
+    def test_tight_request_resumes_at_first_unseen_hit(self):
+        for limit in (9500, 11000):
+            with self.subTest(limit=limit):
+                self._resume_tight_page(limit)
+
+    def _resume_tight_page(self, limit):
+        self.rows = {f'jar{i}': {'title': f'Jar {i}', 'content': f'Apricot jar number {i}. ' * 120} for i in range(10)}
+        chat, model, memory = self.build(limit)
+        chat.opening_pending = False
+        chat.cfg.tools['max_steps'] = 4
+        _, chat.tools = native_chat_tools(memory)
+        seen = []
+
+        def respond(messages, **kwargs):
+            pages = [m['content'] for m in messages if m['role'] == 'tool']
+            if not pages:
+                return _tool_message(('first', 'recall', {'query': 'apricot'})), 100, 10, 0
+            ids = re.findall(r'Memory ID: (\w+)', pages[-1])
+            self.assertTrue(ids)
+            self.assertFalse(set(ids).intersection(seen))
+            seen.extend(ids)
+            if len(pages) == 1:
+                self.assertLess(len(ids), 8)
+                cursor = int(re.search(r'next_offset: (\d+)', pages[-1])[1])
+                self.assertEqual(cursor, len(ids))
+                return _tool_message(('next', 'recall', {'query': 'apricot', 'offset': cursor})), 100, 10, 0
+            self.assertEqual(ids[0], f'jar{len(seen) - len(ids)}')
+            return _text_message('Found the next jar.'), 100, 10, 0
+
+        model.side_effect = respond
+        chat.send('Check the pantry', message_id='tight')
+
     def test_main_model_gets_association_clue_and_reads_the_middle(self):
         self.rows = {f'jar{i}': {'title': f'Jar {i}', 'content': f'Apricot jar {i}.', 'vector': [1, 0, 0]} for i in range(8)}
         self.rows['ribbon'] = {'title': 'Kitchen ribbon', 'content': 'Yellow fruit. ' * 80 +

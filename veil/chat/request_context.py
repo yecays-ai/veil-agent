@@ -48,6 +48,15 @@ RAW_MESSAGE_BATCH = re.compile(r'\A(?=[\s\S]*\[\s*message\s+1\s*\])(?=[\s\S]*\[\
 
 
 def _clip_tool_text(text, end, notice):
+    if page := getattr(text, 'recall_page', None):
+        # Use the tool's own boundaries. Body text can contain arbitrary IDs.
+        for start, header_end, offset in page:
+            if end < header_end:
+                if not start:
+                    return notice
+                return text[:min(end, start)].rstrip() + notice + f'\nnext_offset: {offset}'
+        body_end, more = text.recall_tail
+        return text[:min(end, body_end)] + notice + more
     prefix, closing = text[:end], _UNTRUSTED_END.search(text)
     if closing and f'<{closing[1]}>' in prefix and end < closing.end():
         return f'{prefix[:closing.start()]}{notice}\n{closing.group().strip()}'
