@@ -1324,6 +1324,37 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual((rows[2]['fact_status'], rows[2]['result_state']), ('succeeded', '已截断'))
         self._assert_ended_after_restart()
 
+    def test_backup_can_rewrite_after_version_restore(self):
+        import re
+
+        def endpoint(req):
+            step = len(harness.calls)
+            if step == 3:
+                return httpx.Response(503, json={'error': {'message': 'offline'}})
+            if step > 4:
+                return _ok_reply(req, 'Done.')
+            draft = {'path': 'draft.txt'}
+            if step == 1:
+                calls = [_tool_call(letter, 'scribble', dict(draft, content=letter)) for letter in 'AB']
+                calls.append(_tool_call('versions', 'case_the_lab', dict(draft, operation='versions')))
+            elif step == 2:
+                listing = next(m['content'] for m in req['messages'] if m.get('tool_call_id') == 'versions')
+                stamp = re.search(r'\d{8}T\d{12}', listing).group()
+                calls = [_tool_call('restore', 'scribble', dict(draft, operation='restore', version=stamp))]
+            else:
+                calls = [_tool_call('rewrite', 'scribble', dict(draft, content='B'))]
+            return httpx.Response(200, json=_completion_json(req['model'], tool_calls=calls))
+
+        harness = FakeProviderHarness(dict.fromkeys(['fake-primary', 'fake-backup'], endpoint))
+        cfg, store, _, chat, _ = self._make_chat(harness, real_files=True)
+        cfg.autonomy['max_tool_steps'] = 8
+        self._activity_runner(chat).run()
+        self.assertEqual(harness.calls[-1]['model'], 'fake-backup')
+        rows = [r for r in store.read('test/tools.jsonl') if r.get('file_operation')]
+        self.assertEqual([r['file_operation'] for r in rows], ['write', 'write', 'restore', 'write'])
+        self.assertEqual((chat.files.workspace / 'draft.txt').read_text(), 'B')
+        self.assertEqual(rows[2]['lab_outputs'], ['draft.txt'])
+
     def test_missing_file_can_be_created_and_edited_once_across_failover(self):
         def edit(nl):
             return {'operation': 'edit', 'path': 'note.txt',
@@ -1739,9 +1770,24 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertFalse(ordinary.get('autonomy_run_id'))
 
     def test_resumed_autonomy_charges_the_same_wake(self):
-        harness = FakeProviderHarness({'fake-primary': lambda _: httpx.Response(
-            200, json=_completion_json('fake-primary', 'Finished.'))})
-        _, store, budget, chat, _ = self._make_chat(harness)
+        self._write_character(CHARACTER_TOML + '\n[autonomy]\nmax_tool_steps = 24\n')
+
+        pages = []
+
+        def endpoint(req):
+            if len(harness.calls) > 1:
+                receipt = next(m['content'] for m in reversed(req['messages']) if m.get('role') == 'tool')
+                pages.append(json.loads(next(line for line in receipt.splitlines() if line.startswith('{'))))
+            offset = pages[-1]['next_offset'] if pages else 0
+            if offset is None and sum(p['next_offset'] is None for p in pages) < 2:
+                offset = 0
+            if offset is not None:
+                call = _tool_call(f'history-{len(pages)}', 'quest_check', dict(action='detail', wake=True, offset=offset))
+                return httpx.Response(200, json=_completion_json(req['model'], tool_calls=[call]))
+            return _ok_reply(req, 'Finished.')
+
+        harness = FakeProviderHarness({'fake-primary': endpoint})
+        _, store, budget, chat, _ = self._make_chat(harness, real_files=True)
         wake_id = 'wake-original'
         item = chat.pending_approvals.add('Wake grant', kind='budget', amount_cny='1',
                                           target={'activity': 'autonomy'})
@@ -1752,21 +1798,31 @@ class G202ModelRoutingTests(unittest.TestCase):
         with chat.background_turn(wake_id, run_budget=Decimal('0.05')):
             reserve = budget.reserve_amount(chat.cfg.id, 'fake-primary', Decimal('0.01'), 'test')
             budget.settle_estimate(reserve, 'test')
+            for index in range(17):
+                store.append('test/tools.jsonl', dict(tool='read_notes' if index < 16 else 'scribble',
+                             path=f'note-{index}' + '文' * 150, state='成功', result_state='已截断', autonomy_run_id=wake_id))
             with budget.granted(grant):
                 chat.paused_tasks.save_paused_task(
                     chat, role='autonomy', autonomy=True, request_id='original-request',
                     goal='Finish the note', input_text='Finish the note',
-                    completed_results=[dict(tool='read_notes', path='note', state='成功', result_state='已截断')],
                     failure_reason='retry after cooldown',
                 )
         self.assertIsNone(chat.bg)
         task = chat.paused_tasks.paused_task()
-        prior, = json.loads(chat.paused_tasks.resume_context(task))['prior_tools']
+        self.assertNotIn('completed_results', task)
+        context = json.loads(chat.paused_tasks.resume_context(task))
+        prior = context['prior_tools'][-1]
+        self.assertEqual((context['prior_tool_count'], prior['tool']), (17, 'scribble'))
         self.assertEqual((prior['state'], prior['result_state']), ('succeeded', '已截断'))
         self.assertEqual(Decimal(task['autonomy_base_budget']), 0)
         self.assertEqual(task['autonomy_run_id'], wake_id)
         resume_claimed(chat, task, lambda *_: None)
-        self.assertEqual(len(harness.calls), 1)
+        self.assertIn('note-16', json.dumps(harness.calls[0]))
+        half = len(pages) // 2
+        self.assertGreater(half, 1)
+        self.assertEqual(pages[:half], pages[half:])
+        actions = json.loads(''.join(page['text'] for page in pages[:half]))
+        self.assertEqual([a['tool'] for a in actions], ['read_notes'] * 16 + ['scribble'])
         self.assertTrue(any(row.get('wake_id') == wake_id for row in store.read('costs.jsonl')))
         self.assertGreater(budget.wake_cost(chat.cfg.id, wake_id), Decimal('0.01'))
         self.assertEqual(budget.current_grant(), 0)
@@ -1802,7 +1858,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         with chat.background_turn('fixture-wake'):
             task = chat.paused_tasks.save_paused_task(
                 chat, role='autonomy', autonomy=True, request_id='original', goal=goal['goal'],
-                task_id=goal['task_id'], input_text=goal['goal'], completed_results=[],
+                task_id=goal['task_id'], input_text=goal['goal'],
                 failure_reason='provider unavailable', failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
         chat.long_tasks.edit_from_desktop(goal['task_id'], {'state': 'paused'})
         self._advance(3600)
@@ -1852,7 +1908,7 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         task = chat.paused_tasks.save_paused_task(
             chat, role='peter', autonomy=False, request_id='original',
-            goal='Please reply', input_text='Please reply', completed_results=[],
+            goal='Please reply', input_text='Please reply',
             failure_reason='provider unavailable',
             failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
         self._advance(3600)

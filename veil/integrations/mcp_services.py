@@ -670,6 +670,7 @@ class MCPServices:
         page_bound = provider == CHROME_BRIDGE_SERVICE and tool_name != 'browser_new_tab'
         if policy_ask:
             from veil.tools import approvals
+            from veil.tools.tool_failures import redact
             if page_bound and not (policy_info.get('document') or policy_info.get('tab')):
                 return failure('无法识别实际浏览器页面；请重新观察，没有执行操作。')
             scope = {'op': 'mcp_call', 'service': sid, 'tool': tool_name, 'args': call_args}
@@ -677,7 +678,8 @@ class MCPServices:
                 scope['target'] = policy_info
             prompt = (self._approval_prompt(provider, tool_name, call_args, policy_info, worker)
                       if provider in (GITHUB_SERVICE, CHROME_BRIDGE_SERVICE) else
-                      identity_text(f'{{character_name}} 想调用 MCP 服务 {sid} 的 {tool_name}。同意吗？y/N ', self.cfg))
+                      identity_text(f'{{character_name}} 想调用 MCP 服务 {sid} 的 {tool_name}。', self.cfg)
+                      + f'\n参数（数据） {redact(call_args)}\n同意吗？y/N ')
             grant = approvals.ask_now(approval, kind='action', summary=name, scope=scope, should_stop=should_stop, prompt=prompt)
             if grant.status != approvals.STATUS_APPROVED:
                 return approval_denied(grant.reason)
