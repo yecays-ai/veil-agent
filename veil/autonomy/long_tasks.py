@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import uuid
 
 from veil.core.agent_types import identity_text, RequestFailed, TooLong, UserError, now
-from veil.core.facts import activity_actions, text_page
+from veil.core.facts import activity_actions
 from veil.core.model_routing import (
     RATE_LIMIT_COOLDOWN_BASE_SECONDS, _can_auto_resume, _parse_iso, _redact,
     read_routing_state, save_routing_state,
@@ -18,7 +18,7 @@ from veil.core.model_routing import (
 from veil.core.model_settings import activity_paused
 from veil.system import ledger_recovery
 from veil.tools.host_turn import current_execution_task
-from veil.tools.job_control import HOST_OUTPUT_PAGE_BYTES, job_control, job_status_tool, task_jobs
+from veil.tools.job_control import detail_page, job_control, task_jobs
 from veil.tools.tool_activity import recent_tool_facts_context
 from veil.tools.tool_facts import interrupted_wake_tools
 
@@ -59,10 +59,6 @@ class LongTaskStore:
         self.character_id = character_id
         self.path = Path(store.root) / character_id / 'long-task.json'
         self.revision = 0
-
-    @staticmethod
-    def offered_tools(*, owner, jobs=None, task_control=False):
-        return [job_status_tool(jobs, owner=owner, task_control=task_control), TASK_UPDATE_TOOL]
 
     def handles(self, name):
         return name in ('quest_check', 'quest_update')
@@ -189,7 +185,7 @@ class LongTaskStore:
             if 'job_id' in args or args.get('action') == 'list':
                 return job_control(jobs, args, owner=owner, task_id=current_execution_task() if task_control else None, should_stop=should_stop)
             task, task_id = self.read(), current_execution_task()
-            if args.get('action') == 'detail' and args.keys() <= {'action', 'wake', 'offset'}:
+            if args.get('action') == 'detail' and args.keys() <= {'action', 'wake', 'offset', 'limit'}:
                 if args.get('wake') is True and wake_id:
                     raw = json.dumps(wake_actions(self.store, self.character_id, wake_id), ensure_ascii=False)
                     key, field, version, label = wake_id, 'wake_id', wake_id, name
@@ -198,10 +194,7 @@ class LongTaskStore:
                     key, field, version, label = task['task_id'], 'task_id', task['updated_at'], task['title']
                 else:
                     return 'No matching task or current wake.', '被拒绝', name
-                offset = args.get('offset', 0)
-                if type(offset) is not int or not 0 <= offset <= len(raw):
-                    return 'Invalid detail offset.', '被拒绝', name
-                return text_page(key, raw, offset, version, HOST_OUTPUT_PAGE_BYTES, id_field=field), '成功', label
+                return detail_page(args, key, raw, version, field, label)
             if args and args != {'action': 'status'}:
                 return 'Use status, detail for an existing task, or job_id for a job.', '被拒绝', name
             if not task_id:

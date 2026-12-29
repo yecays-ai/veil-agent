@@ -114,6 +114,11 @@ class LongTaskTests(unittest.TestCase):
         self.assertTrue(short and len(short) < len(progress))
         self.assertEqual(short[-1], progress[-1])
         page = json.loads(self.tasks.invoke('quest_check', {'action': 'detail'})[0])
+        shorter = {'action': 'detail', 'limit': 120}
+        first = json.loads(self.tasks.invoke('quest_check', shorter)[0])
+        second = json.loads(self.tasks.invoke('quest_check', dict(shorter, offset=first['next_offset']))[0])
+        self.assertEqual(first['text'] + second['text'], page['text'][:240])
+        self.assertEqual(self.tasks.invoke('quest_check', dict(shorter, limit=0))[1], '被拒绝')
         all_steps = json.loads(page['text'])['progress']
         self.assertEqual([r['text'] for r in all_steps], [f'Step {i} done.' for i in range(MAX_PROGRESS_ITEMS + 2)])
         self.assertEqual(len(progress), MAX_PROGRESS_ITEMS)
@@ -149,7 +154,9 @@ class LongTaskTests(unittest.TestCase):
         }
         self.tasks.path.write_text(json.dumps(legacy), encoding='utf-8')
         reopened = LongTaskStore(self.store, 'peter')
-        status, update = reopened.offered_tools(owner=True)
+        from veil.autonomy.long_tasks import TASK_UPDATE_TOOL as update
+        from veil.tools.job_control import job_status_tool
+        status = job_status_tool(owner=True)
         self.assertEqual(status.inputSchema['properties']['action']['enum'], ['status', 'detail'])
         self.assertEqual(reopened.invoke('quest_check', {'action': 'status'})[1], '成功')
         update_properties = update.inputSchema['properties']

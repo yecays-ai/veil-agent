@@ -1775,6 +1775,8 @@ class G202ModelRoutingTests(unittest.TestCase):
         pages = []
 
         def endpoint(req):
+            check = next(t['function'] for t in req['tools'] if t['function']['name'] == 'quest_check')
+            self.assertIn('wake', check['parameters']['properties'])
             if len(harness.calls) > 1:
                 receipt = next(m['content'] for m in reversed(req['messages']) if m.get('role') == 'tool')
                 pages.append(json.loads(next(line for line in receipt.splitlines() if line.startswith('{'))))

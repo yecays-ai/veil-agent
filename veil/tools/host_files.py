@@ -42,7 +42,7 @@ _ALLOWED_FILE_TOOL_KEYS = {
     'read_multiple_files': frozenset({'paths'}),
     'shove_it': frozenset({'path', 'destination'}),
     'file_hash': frozenset({'path'}),
-    'file_versions': frozenset({'path', 'offset'}),
+    'file_versions': frozenset({'path', 'offset', 'version'}),
     'restore_file': frozenset({'path', 'version'}),
     'look_pic': frozenset({'path'}),
     'create_directory': frozenset({'path'}),
@@ -55,10 +55,11 @@ _ALLOWED_FILE_TOOL_KEYS = {
 
 HOST_FILE_TOOLS = (
     local_tool('case_the_lab',
-          'List paths, tree paths or glob matches. hash checks workspace SHA-256. versions lists backup IDs for a workspace file.',
+          'List paths, tree paths or glob matches. hash checks workspace SHA-256. versions requires a workspace file path. Omit version to list backup IDs or supply one to preview text without restoring.',
           {'operation': {'type': 'string', 'enum': list(BROWSE_OPERATIONS)},
-           'path': {'type': 'string', 'description': 'Defaults to workspace except info/hash.'},
-           'offset': {'type': 'integer', 'minimum': 0, 'description': 'Continue a listing at the returned entry offset.'},
+           'path': {'type': 'string', 'description': 'Defaults to workspace except info/hash/versions.'},
+           'version': {'type': 'string'},
+           'offset': {'type': 'integer', 'minimum': 0, 'description': 'Continue at the returned offset (entries, or characters for preview).'},
            'sortBy': {'type': 'string', 'enum': ['name', 'size']},
            'pattern': {'type': 'string', 'description': 'Glob for find, e.g. **/*.md.'},
            'excludePatterns': {'type': 'array', 'items': {'type': 'string'}}}),
@@ -297,6 +298,14 @@ def _read_single_text(target, head=None, tail=None, *, text_limit=None):
             lines = text.splitlines(keepends=True)
             return ''.join(lines[:value] if is_head else lines[-value:])
     return text
+
+
+def read_text_page(target, args, capacity, *, scoped=False):
+    offset = args.get('offset', 0)
+    if type(offset) is not int or offset < 0:
+        raise ValueError('offset must be a non-negative integer.')
+    text = _read_single_text(target, args.get('head'), args.get('tail'), text_limit=512 * 1024 if scoped else None)
+    return _truncate_result(text, capacity, offset=offset)
 
 
 def _read_single_image(target):
@@ -624,11 +633,7 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
             return _file_info(t), '成功', s
         if name == 'read_notes':
             t, s = target()
-            offset = args.get('offset', 0)
-            if type(offset) is not int or offset < 0:
-                raise ValueError('offset must be a non-negative integer.')
-            text = _read_single_text(t, head=args.get('head'), tail=args.get('tail'), text_limit=512 * 1024 if scoped else None)
-            return _truncate_result(text, max_result_bytes, offset=offset), '成功', s
+            return read_text_page(t, args, max_result_bytes, scoped=scoped), '成功', s
         if name == 'read_multiple_files':
             return _handle_read_multiple(workspace, args, max_result_bytes, resolve_path, should_stop, read_item)
         if name == 'look_pic':

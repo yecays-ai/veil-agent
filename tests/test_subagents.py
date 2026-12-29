@@ -569,10 +569,12 @@ class ParallelSubagentTests(unittest.TestCase):
             self.assertEqual(state, '成功')
             self.assertIn(ids[0], json.loads(status)['read_result'])
             self.assertEqual(tasks.invoke('quest_check', dict(args, action='stop'), **access)[1], '被拒绝')
+            args['limit'] = 701
             while True:
                 raw, state, _ = tasks.invoke('quest_check', args, **access)
                 self.assertEqual(state, '成功')
                 page = json.loads(raw)
+                self.assertLessEqual(len(page['text']), args['limit'])
                 parts.append(page['text'])
                 if page['next_offset'] is None:
                     break
@@ -640,6 +642,8 @@ class ParallelSubagentTests(unittest.TestCase):
         def model(messages, **kwargs):
             if 'background subagent' in messages[0]['content']:
                 if messages[-1]['role'] != 'tool':
+                    read = next(s['function'] for s in kwargs['tools'] if s['function']['name'] == 'read_notes')
+                    self.assertIn('working directory', read['parameters']['properties']['path']['description'])
                     return tool_response([_call('case_the_lab', {'operation': 'tree'}, 'list')]), 20, 5, 0
                 if messages[-1]['tool_call_id'] != 'list':
                     receipts.extend(m['content'] for m in messages if m.get('tool_call_id') in ('read', 'hash'))

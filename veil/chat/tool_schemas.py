@@ -159,6 +159,12 @@ def connection_schemas(chat, inventory):
     return tools
 
 
+def task_access(chat, autonomy):
+    return dict(jobs=chat.user_notices, wake_id=chat.bg.run_id if autonomy and chat.bg else None,
+                owner=not autonomy and chat.host_turn.owner_job_controls(),
+                task_control=not autonomy and chat.host_turn.host_access())
+
+
 def _available_schemas(chat, configurable):
     from veil.autonomy.thoughts import THOUGHT_TOOL
     from veil.chat.chat_search import TOOL_SCHEMA as CHAT_SEARCH
@@ -173,11 +179,13 @@ def _available_schemas(chat, configurable):
     tcfg = chat.cfg.tools or {}
     tools_on = tcfg.get('enabled', True)
     host_on = tools_on and tcfg.get('host_execution') is True
-    owner = configurable or chat.host_turn.host_access()
-    job_controls = configurable or chat.host_turn.owner_job_controls()
-    schemas = permitted_tools(chat.tools.tools if chat.tools else [], host_execution=host_on and owner)
+    access = (dict(jobs=chat.user_notices, owner=True, task_control=True) if configurable
+              else task_access(chat, chat.turn.autonomy))
+    schemas = permitted_tools(chat.tools.tools if chat.tools else [], host_execution=host_on and access['task_control'])
     if chat.task_tools_enabled:
-        schemas.extend(function_schema(t) for t in chat.long_tasks.offered_tools(owner=job_controls, jobs=chat.user_notices, task_control=owner and not chat.turn.autonomy))
+        from veil.autonomy.long_tasks import TASK_UPDATE_TOOL
+        from veil.tools.job_control import job_status_tool
+        schemas.extend((function_schema(job_status_tool(**access)), function_schema(TASK_UPDATE_TOOL)))
     if (chat.cfg.tools and tools_on) or (chat.tools and chat.tools.tools):
         from veil.life.virtual_cards import CARD_ACTION
         schemas.extend([
@@ -226,7 +234,7 @@ def _available_schemas(chat, configurable):
     schemas.extend(connection_schemas(chat, configurable and host_on))
     if not chat.tool_mode or (chat.bg and chat.bg.is_glance):
         return schemas
-    if tools_on and job_controls and not chat.turn.autonomy and getattr(chat.user_notices, 'subagents', None) is not None:
+    if tools_on and access['owner'] and not chat.turn.autonomy and getattr(chat.user_notices, 'subagents', None) is not None:
         schemas.append(subagent_schema())
     if getattr(chat.cfg, 'models', None) is not None:
         if chat.tool_groups or chat.cfg.models.data.get('authorized_models') or configurable:

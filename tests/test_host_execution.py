@@ -466,6 +466,8 @@ class HostCommandExecutionTests(unittest.TestCase):
             os.utime(host._path(job), (1700000000 + i,) * 2)
         first = json.loads(job_control(jobs, {'action': 'list'}, owner=True)[0])
         last = json.loads(job_control(jobs, {'action': 'list', 'offset': first['next_offset']}, owner=True)[0])
+        small = json.loads(job_control(jobs, {'action': 'list', 'limit': 2}, owner=True)[0])
+        self.assertEqual(small, {'jobs': first['jobs'][:2], 'next_offset': 2})
         self.assertIsNone(last['next_offset'])
         self.assertEqual(len(first['jobs'] + last['jobs']), 30)
         self.assertEqual(last['jobs'][-1]['cwd'], 'project-0')
@@ -1156,6 +1158,11 @@ enabled = true
         write('二稿')
         version, state, _ = self.tools.invoke('case_the_lab', dict(operation='versions', path='draft.txt'))
         self.assertEqual(state, '成功')
+        preview = dict(operation='versions', path='draft.txt', version=version)
+        self.assertEqual(self.tools.invoke('case_the_lab', preview)[0], '初稿')
+        self.assertEqual(self.tools.invoke('case_the_lab', dict(preview, offset=1))[0], '稿')
+        self.assertEqual(self.tools.invoke('case_the_lab', dict(preview, path='other.txt'))[1], '被拒绝')
+        self.assertEqual(self.tools.invoke('read_notes', dict(path='draft.txt'))[0], '二稿')
         restore = dict(operation='restore', version=version)
         self.assertEqual(self.tools.invoke('scribble', dict(restore, path='other.txt'))[1], '被拒绝')
         self.assertEqual(self.tools.invoke('scribble', dict(restore, path='draft.txt'))[1], '成功')
@@ -1323,9 +1330,11 @@ enabled = true
             nonlocal seq
             offered = {tool['function']['name'] for tool in kwargs.get('tools') or []}
             schemas.append(offered)
-            status_actions.extend(tool['function']['parameters']['properties']['action']['enum']
-                                  for tool in kwargs.get('tools') or []
-                                  if tool['function']['name'] == 'quest_check')
+            for tool in kwargs.get('tools') or []:
+                if tool['function']['name'] == 'quest_check':
+                    props = tool['function']['parameters']['properties']
+                    self.assertNotIn('wake', props)
+                    status_actions.append(props['action']['enum'])
             if messages[-1]['role'] == 'tool':
                 result = messages[-1]['content']
                 results.append(result)
