@@ -1,6 +1,7 @@
 """Chat, approvals, media and interactive content served to desktop and phone."""
 
 import base64
+import json
 import re
 import time
 from urllib.parse import unquote
@@ -71,6 +72,15 @@ class ChatRoutes:
                 snapshot['life_revision'] = records.revision + chat.long_tasks.revision
             snapshot['ledger_revision'] = getattr(chat, 'ledger_revision', 0)
             snapshot['footprint_revision'] = activity_revision(chat.store.root / chat.cfg.id)
+            try:
+                with (chat.store.root / chat.cfg.id / 'workspace/mcp-local/.pet-action.json').open(encoding='utf-8') as stream:
+                    pet = json.loads(stream.read(256))
+                if (isinstance(pet, dict) and isinstance(pet.get('action'), str)
+                        and re.fullmatch(r'[a-z]{1,16}', pet['action'])
+                        and type(pet.get('at')) in (int, float) and 0 <= time.time() - pet['at'] <= 15):
+                    snapshot['pet_action'] = {'action': pet['action'], 'at': pet['at']}
+            except (OSError, ValueError):
+                pass
         return http_response(200, snapshot)
 
     def _post_send(self, body):

@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ChevronLeft, MoreHorizontal, Search } from "lucide-react";
+import { ChevronLeft, ChevronRight, MoreHorizontal, Search } from "lucide-react";
 import { FavoritesSoftIcon, PeterAvatar, SparkFlameIcon } from "./icons/VeilIcons";
 import { formatCurrency, useDismiss, VEIL_MUTED } from "./uiPrimitives";
 import type { Together } from "./lifeRecordsModel";
@@ -49,48 +49,48 @@ export function ChatHeader({
   useDismiss(sparkOpen, () => setSparkOpen(false), sparkRef);
 
   return (
-    <div className="relative flex items-center justify-between px-3 sm:px-8 pt-1.5 pb-1.5 sm:pt-3 sm:pb-2 shrink-0">
-      <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
+    <header className="veil-floating-chat-header">
+      <div className="veil-chat-header-controls">
         {compactMobile && onBackMobile && (
-          <button
-            type="button"
-            aria-label="返回主页"
-            onClick={onBackMobile}
-            className="w-9 h-9 -ml-1.5 rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer active:scale-92 transition-transform text-ink-secondary"
-          >
+          <button type="button" aria-label="返回主页" onClick={onBackMobile} className="veil-chat-header-button">
             <ChevronLeft size={22} strokeWidth={2.1} />
           </button>
         )}
-        <div className="flex items-center gap-2 text-[13px] whitespace-nowrap relative" ref={sparkRef}>
-          <button
-            type="button"
-            onClick={onOpenPeterProfile}
-            className="inline-flex items-center gap-2 cursor-pointer group focus-visible:outline-none active:opacity-75 transition-opacity"
-            title={`查看 ${peterName} 主页`}
-          >
-            <PeterAvatar src={peterAvatarUrl} name={peterName} className="w-7 h-7 rounded-full transition-transform group-hover:scale-105" />
-            <span className="font-semibold text-[15px] tracking-[-0.01em] group-hover:opacity-75 transition-opacity">{peterName}</span>
-          </button>
-          {isBlocked && (
-            <span className="px-1.5 py-0.5 rounded-full text-[10.5px] font-medium" style={{ backgroundColor: "rgba(184, 75, 67, 0.12)", color: "#B84B43" }}>
-              已拉黑
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={() => setSparkOpen((v) => !v)}
-            className="veil-streak-pill inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full font-mono-num text-[11.5px] font-semibold cursor-pointer transition-transform hover:scale-105 active:scale-95"
-            data-lit={streakLitToday ? "true" : "false"}
-            title={`火花 · 连续 ${streakDays} 天（${streakLitToday ? "今日已点亮" : "今日待点亮"}）`}
-            aria-label={`火花连续 ${streakDays} 天`}
-          >
+        {!compactMobile && (
+          <div className="flex flex-col gap-1.5 text-[11.5px]">
+            <button type="button" onClick={onToggleAutonomous} aria-pressed={autonomousMode}
+              style={VEIL_MUTED} className="text-left cursor-pointer hover:underline" title="切换自主活动">
+              {autonomousMode ? "自主活动已开启" : "静默模式"}
+            </button>
+            <div className="hidden lg:flex items-center gap-2 text-ink-muted">
+              <button type="button" onClick={onOpenJournal} className="cursor-pointer hover:opacity-80 text-ink-secondary" title="打开日记与生活记录">
+                在一起 <span className="font-mono-num">{daysTogether}</span> 天
+              </button>
+              <button type="button" onClick={onOpenLedger} className="font-mono-num underline decoration-dotted underline-offset-4 cursor-pointer text-accent">
+                {formatCurrency(allowanceBalance)}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+      <div className="veil-chat-header-portrait" ref={sparkRef}>
+        <button type="button" onClick={onOpenPeterProfile} className="veil-chat-header-avatar" title={`查看 ${peterName} 主页`}>
+          <PeterAvatar src={peterAvatarUrl} name={peterName} className="w-full h-full rounded-full" />
+        </button>
+        <div className="veil-chat-header-name">
+          <button type="button" onClick={onOpenPeterProfile} className="font-semibold cursor-pointer">{peterName}</button>
+          {isBlocked && <span className="text-[10px] text-danger">已拉黑</span>}
+          <button type="button" onClick={() => setSparkOpen(v => !v)}
+            className="veil-streak-pill inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full font-mono-num text-[11.5px] font-semibold cursor-pointer"
+            data-lit={streakLitToday ? "true" : "false"} title={`火花 · 连续 ${streakDays} 天`} aria-label={`火花 ${streakDays} 天`}>
             <SparkFlameIcon className="w-3.5 h-3.5 shrink-0" active={streakLitToday} />
             <span>{streakDays}</span>
           </button>
-
+          <ChevronRight size={14} strokeWidth={2.3} className="opacity-45" aria-hidden="true" />
+        </div>
           {sparkOpen && (
             <div
-              className="veil-pop-enter absolute top-[calc(100%+8px)] left-0 z-40 w-[236px] rounded-[20px] p-3.5 text-left"
+              className="veil-pop-enter absolute top-[calc(100%+8px)] left-1/2 -translate-x-1/2 z-40 w-[236px] rounded-[20px] p-3.5 text-left"
               style={{ backgroundColor: "var(--veil-shell-solid)", border: "1px solid var(--veil-border)", boxShadow: "var(--veil-shadow-float)" }}
             >
               <div className="flex items-center justify-between gap-2">
@@ -121,46 +121,8 @@ export function ChatHeader({
             </div>
           )}
 
-          <span className="hidden sm:inline text-ink-faint" aria-hidden="true">·</span>
-          <button
-            type="button"
-            onClick={onToggleAutonomous}
-            aria-pressed={autonomousMode}
-            style={VEIL_MUTED}
-            className="hidden sm:inline cursor-pointer hover:underline"
-            title="切换自主活动"
-          >
-            {autonomousMode ? "自主活动已开启" : "静默陪伴"}
-          </button>
-        </div>
       </div>
-
-      <div className="hidden lg:flex flex-col items-center pointer-events-none select-none">
-        <div className="flex items-center gap-3 text-[11.5px] text-ink-muted">
-          <span className="w-10 h-px bg-hairline" />
-          <span className="tracking-wide">
-            <button
-              type="button"
-              onClick={onOpenJournal}
-              className="pointer-events-auto cursor-pointer hover:opacity-80 transition-opacity text-ink-secondary"
-              title="打开生活记录与纪念日"
-            >
-              在一起第 <span className="font-mono-num">{daysTogether}</span> 天
-            </button>{" "}
-            · 账本{" "}
-            <button
-              type="button"
-              onClick={onOpenLedger}
-              className="pointer-events-auto font-mono-num underline decoration-dotted underline-offset-4 cursor-pointer transition-colors hover:opacity-80 text-accent"
-            >
-              {formatCurrency(allowanceBalance)}
-            </button>
-          </span>
-          <span className="w-10 h-px bg-hairline" />
-        </div>
-      </div>
-
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="veil-chat-header-controls justify-end">
         {[
           { action: onOpenFavorites, icon: <FavoritesSoftIcon className="w-[18px] h-[18px]" />, label: "打开收藏页面", title: "收藏" },
           { action: onToggleSearch, icon: <Search className="w-4 h-4" />, label: "查找聊天记录", title: "查找聊天记录 (⌘K)", active: searchOpen },
@@ -172,9 +134,9 @@ export function ChatHeader({
               type="button"
               key={label}
               onClick={action}
-              className="veil-focus-ring w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 hover:bg-black/[0.04]"
+              className="veil-chat-header-button veil-focus-ring"
               style={{
-                backgroundColor: active === undefined ? undefined : active ? "var(--veil-accent-soft)" : "transparent",
+                backgroundColor: active === undefined ? undefined : active ? "var(--veil-accent-soft)" : undefined,
                 color: active ? "var(--veil-accent)" : "var(--veil-ink-muted)",
               }}
               aria-label={label}
@@ -184,6 +146,6 @@ export function ChatHeader({
             </button>
           ))}
       </div>
-    </div>
+    </header>
   );
 }

@@ -32,7 +32,7 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
   const [queuedReplies, setQueuedReplies] = useState(0);
   const flushReplies = useRef(() => {});
   const cursor = useRef(0),
-    started = useRef(0);
+    started = useRef(0), petAction = useRef(0);
   useEffect(() => {
     let lifeVersion: number | undefined, ledgerVersion: number | undefined;
     let togetherDirty = true, today = new Date().toDateString(),
@@ -132,6 +132,10 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
           "/api/events?after=" + cursor.current + (full ? "&context=none" : "&compact=1"),
         );
         if (stopped) return;
+        if (data.pet_action && data.pet_action.at > petAction.current) {
+          petAction.current = data.pet_action.at;
+          window.dispatchEvent(new CustomEvent("veil:pet-action", { detail: data.pet_action.action }));
+        }
         const reset = started.current !== 0 && started.current !== data.started_at;
         if (reset) {
           clearTimeout(revealTimer);
