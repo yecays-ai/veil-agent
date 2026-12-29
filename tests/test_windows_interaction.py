@@ -338,6 +338,9 @@ class WindowsInteractionTests(unittest.TestCase):
         self.assertEqual(backend.actions, [('invoke', None)])
 
     def test_ordinary_clicks_and_selection_run_without_approval(self):
+        from veil.core.facts import activity_context
+        from veil.tools.tool_activity import tool_activity_facts
+        receipts = []
         tools, backend = self.make_tools()
         backend.control.update(name='Bold', type='ButtonControl', patterns=['invoke', 'toggle'])
         for action in ('invoke', 'toggle'):
@@ -346,6 +349,10 @@ class WindowsInteractionTests(unittest.TestCase):
                 'control_id': CONTROL_ID, 'action': action,
             })
             self.assertEqual(state, '成功', result)
+            _, meta = tool_activity_facts('poke_control', {'action': action}, result, state)
+            receipts.append(dict(tool='poke_control', path='notepad', state=state, **meta))
+        facts = activity_context({'started_at': 'wake', 'tools': receipts})['action_facts']
+        self.assertEqual([(f['input_action'], f['outcome_verified']) for f in facts], [('invoke', False), ('toggle', True)])
         backend.control.update(name='Wrap', type='ListItemControl', patterns=['select'])
         result, state, _ = self.invoke_notepad_control(tools, 'select')
         self.assertEqual(state, '成功', result)
@@ -680,17 +687,15 @@ class WindowsInteractionTests(unittest.TestCase):
 
     def test_program_policy_marks_interactions_as_controlled(self):
         self.assertEqual(tool_policy('open_app'), 'desktop_control')
-        self.assertEqual(tool_policy('snooping_around'), 'desktop_read')
-        self.assertEqual(tool_policy('scout_apps'), 'desktop_read')
-        self.assertEqual(tool_policy('scout_icons'), 'desktop_read')
+        self.assertEqual(tool_policy('eye_window'), 'desktop_read')
+        self.assertEqual(tool_policy('scout_desktop'), 'desktop_read')
         self.assertEqual(tool_policy('tidy_icons'), 'desktop_control')
-        self.assertEqual(tool_policy('restore_icons'), 'desktop_control')
         self.assertEqual(tool_policy('poke_canvas'), 'desktop_control')
         offered = permitted_tools(WINDOWS_INTERACTION_TOOL_SCHEMAS)
         self.assertEqual({item['function']['name'] for item in offered}, {
-            'scout_apps', 'open_app', 'herd_window', 'poke_control',
+            'open_app', 'herd_window', 'poke_control',
             'poke_canvas',
-            'scout_icons', 'tidy_icons', 'restore_icons',
+            'scout_desktop', 'tidy_icons',
         })
 
     def test_chat_uses_configured_windows_adapter_without_leaking_typed_text(self):
@@ -781,7 +786,7 @@ idle_seconds = 3
                 raw = {'name': 'Fixture Chrome', 'target': path, 'args': '', 'source': 'registry_app_paths'}
                 with patch.object(tools.discovery, 'discover_raw_candidates', return_value=[raw]), \
                         patch.object(tools.discovery.backend, 'file_exists', return_value=True):
-                    self.assertEqual(tools.invoke('scout_apps', {'query': 'Fixture Chrome'})[1], '成功')
+                    self.assertEqual(tools.invoke('scout_desktop', {'view': 'apps', 'query': 'Fixture Chrome'})[1], '成功')
                 row, = tools.discovered_applications.values()
                 self.assertTrue(row['can_launch'])
                 self.assertFalse(row['can_interact'])
@@ -812,14 +817,14 @@ idle_seconds = 3
             {'app_id': 'app_calc', 'label': 'Calculator', **capabilities},
         ]
 
-        result, state, summary = tools.invoke('scout_apps', {})
+        result, state, summary = tools.invoke('scout_desktop', {'view': 'apps'})
         self.assertEqual(state, '成功')
         self.assertIn('发现 Windows 软件 2 款', str(result))
         self.assertEqual(len(tools.discovered_applications), 2)
         self.assertIn('app_paint', tools.discovered_applications)
 
         # Test query filter
-        filtered_result, f_state, _ = tools.invoke('scout_apps', {'query': 'paint'})
+        filtered_result, f_state, _ = tools.invoke('scout_desktop', {'view': 'apps', 'query': 'paint'})
         self.assertEqual(f_state, '成功')
         self.assertIn('app_paint', str(filtered_result))
         self.assertNotIn('app_calc', str(filtered_result))
@@ -978,7 +983,8 @@ idle_seconds = 3
             with self.subTest(action=action):
                 result, state, _ = perform(action, **args)
                 self.assertEqual(state, '成功')
-                self.assertIn('画布操作已执行', result)
+                self.assertTrue(json.loads(result.split('\n', 1)[1])['dispatch_confirmed'])
+                self.assertFalse(json.loads(result.split('\n', 1)[1])['outcome_verified'])
                 self.assertEqual(backend.actions[-1], (action, args))
 
         lab_path = 'drawings/sun.png'
@@ -1113,9 +1119,29 @@ idle_seconds = 3
 
         # Successful click calls MoveTo, PressMouse, and ReleaseMouse in finally
         res = backend.apply_canvas_action({'handle': 12345}, 'click', {'x': 50, 'y': 60}, lambda: False, monitor, None)
-        self.assertTrue(res['confirmed'])
+        self.assertEqual(res['action'], 'click')
         self.assertTrue(fake_uia.pressed)
         self.assertTrue(fake_uia.released)
+
+        from veil.windows.windows_input import InteractionUncertain
+        press = fake_uia.PressMouse
+        for foreground_change in (True, False):
+            with self.subTest(foreground_change=foreground_change):
+                fake_uia.moves.clear()
+                fake_uia.pressed = fake_uia.released = False
+                def lose_target(x, y):
+                    press(x, y)
+                    backend._foreground_window = lambda: 67890 if foreground_change else 12345
+                    monitor.changed_since = lambda _snapshot: not foreground_change
+                fake_uia.PressMouse = lose_target
+                with self.assertRaisesRegex(InteractionUncertain, 'Canvas input was attempted'):
+                    backend.apply_canvas_action({'handle': 12345}, 'drag',
+                                                {'x': 50, 'y': 60, 'to_x': 75, 'to_y': 90},
+                                                lambda: False, monitor, None)
+                self.assertEqual(fake_uia.moves, [(150, 160)])
+                self.assertTrue(fake_uia.released)
+                backend._foreground_window = lambda: 12345
+                monitor.changed_since = lambda _snapshot: False
 
         # Stroke with fewer than 2 points raises ObservationError
         with self.assertRaises(ObservationError):

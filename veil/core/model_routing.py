@@ -486,7 +486,7 @@ class ModelRouter:
             raise ModelStopped('Autonomous activity yielded before retry.')
 
     def dispatch_step(self, chat, *, role, messages, tools, request_id, autonomy, tool_turn, precomputed_tokens=None,
-                      reservation=None, previous_usage=(None, None), short_receipt=False, prepare_step=None,
+                      reservation=None, previous_usage=(None, None), prepare_step=None,
                       voice_listener=None):
         attempted, failed, hold = [], [], reservation
         budget_err = prov_fail = not_sent_err = None
@@ -494,8 +494,6 @@ class ModelRouter:
             chat.budget.totals()
             previous_route = getattr(self.turn, 'route_key', None)
             ordered = self._ordered_candidates(chat.cfg, role)
-            if short_receipt:
-                ordered = [c for c in ordered if c['id'] == getattr(self.turn, 'candidate_id', None)]
             has_real = self._should_check_key(chat.cfg, chat.model)
             run_id = str((chat.bg.run_id if chat.bg else '') or '') if autonomy else ''
             source = 'glance' if run_id.startswith('glance:') else 'autonomy' if run_id else 'chat'
@@ -530,8 +528,8 @@ class ModelRouter:
                         chat.budget.release_not_sent(hold)
                         hold = None
                     cand_cfg, tokens = fit_attempt_output(
-                        chat, self.turn, cand_cfg, role, model_msgs, tools, tool_turn=tool_turn, reserved=reserved,
-                        input_tokens=tokens, short_receipt=short_receipt)
+                        chat, cand_cfg, role, model_msgs, tools, tool_turn=tool_turn, reserved=reserved,
+                        input_tokens=tokens)
                     attempt_res, _ = chat.budget.reserve(cand_cfg, estimated_input_tokens=tokens, hold=hold)
                     hold = None
                 except BudgetExceeded as exc:
@@ -557,7 +555,7 @@ class ModelRouter:
                 except RequestNotSent:
                     attempted.pop()
                     chat.turn.actual_model = previous_model
-                    if not autonomy or short_receipt or not has_real or len(ordered) == 1:
+                    if not autonomy or not has_real or len(ordered) == 1:
                         raise
                     failed.append((cid, 'not_sent'))
                     continue
@@ -565,7 +563,7 @@ class ModelRouter:
                     exc, kind, allow = err
                     prov_fail = (kind, request_failed(chat, exc, cand_cfg.provider, kind, len(attempted)))
                     failed.append((cid, kind))
-                    if not autonomy or short_receipt or not allow:
+                    if not autonomy or not allow:
                         break
                     continue
                 if resp is None and not autonomy and chat.user_stop.is_set():
@@ -590,7 +588,7 @@ class ModelRouter:
         if not_sent_err and all(reason == 'not_sent' for _, reason in failed):
             raise not_sent_err
         raise _dispatch_failure(chat, role, failed, prov_fail, attempts=len(attempted),
-                                resumable=autonomy and not short_receipt)
+                                resumable=autonomy)
 
 
 def _dispatch_failure(chat, role, failed, prov_fail, *, attempts, resumable):

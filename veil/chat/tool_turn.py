@@ -21,7 +21,6 @@ from veil.chat.request_context import (
     OMITTED_RESULT,
     TurnContext,
     accept_steer,
-    assistant_retry_turn,
     assistant_tool_turn,
     content_parts,
     message_field,
@@ -36,7 +35,6 @@ from veil.core.agent_types import (
     EmptyReplyError,
     ModelStopped,
     RequestFailed,
-    RequestNotSent,
     TooLong,
     UserError,
     _ToolExecution,
@@ -78,7 +76,7 @@ class ToolTurn:
 
         # Share the role's live services, never a foreground turn, host grant or outbox.
         chat = copy(owner)
-        chat.cfg, chat.host_turn, chat.expanded_groups = cfg, HostTurn(cfg.id), {}
+        chat.cfg, chat.host_turn = cfg, HostTurn(cfg.id)
         chat.turn = TurnState(request_id=run_id, autonomy=True, dream=True)
         chat.bg = BackgroundContext(run_id=run_id, should_yield=stopped, output=lambda *_: None,
                                     approval=lambda prompt: capture_deferred_action(chat.pending_approvals, prompt, run_id))
@@ -107,10 +105,9 @@ class ToolTurn:
             chat_tools._tool_step_limits(chat, self.turn.autonomy) if self.tools_enabled else (0, float('inf'))
         )
         self.offered = self.pending_steer = None
-        self.final = self.continuation_prefix = ''
-        self.output_recovered = self.short_receipt = False
+        self.final = ''
         self.snapshot_step_no, self.autonomy_tool_steps = int(self.tools_enabled), self.journal.resumed_steps
-        self.no_progress_batches = self.no_progress_nudges = 0
+        self.seen_results, self.repeats = set(), 0
         if not self.turn.dream:
             self.turn.next_reservation = self.turn.request_id
 
@@ -222,12 +219,6 @@ class ToolTurn:
             return True
         return False
 
-    def _report_continuation_failure(self, reason):
-        self.journal.interrupt('output_limit')
-        self.turn.record_stop_reason(self.turn.request_id, reason)
-        self.journal.output(ChatOutput(reason, request_id=self.turn.request_id, is_error=True))
-        return reply_text.separate_heart(self.turn, self.continuation_prefix)
-
     def _next_step_tools(self, step):
         return chat_tools.tool_schemas(self.chat) if self.tools_enabled and step + 1 < self.max_steps - 1 else None
 
@@ -236,9 +227,9 @@ class ToolTurn:
             self.chat, self.context.role, self.messages, tools, tool_turn=self.tools_enabled,
         )
 
-    def _try_reserve(self, step, *, text_only=False):
+    def _try_reserve(self, step):
         try:
-            self._reserve_next_step(None if text_only else self._next_step_tools(step))
+            self._reserve_next_step(self._next_step_tools(step))
             return True
         except BudgetExceeded:
             return False
@@ -256,13 +247,10 @@ class ToolTurn:
                 break
             if self.tools_enabled and self.turn.autonomy and self.autonomy_tool_steps >= self.autonomy_tool_limit:
                 self.turn.autonomy_limit = 'steps'
+                break
             if self._yielded('Autonomous activity stopped before this tool step.'):
                 break
-            offer_tools = (
-                self.tools_enabled and step < self.max_steps - 1 and not self.turn.autonomy_limit
-                and not self.continuation_prefix
-                and not self.short_receipt
-            )
+            offer_tools = self.tools_enabled and step < self.max_steps - 1
             if offer_tools and self.turn.autonomy and (steered := self._claim_steer(wait=False)) is not None:
                 self._take_steer(steered)
             self.offered = chat_tools.tool_schemas(self.chat) if offer_tools else None
@@ -295,21 +283,20 @@ class ToolTurn:
         if step and not self.turn.autonomy and (update := self.chat.user_notices.chat_context(jobs_only=True)):
             self.messages.append({'role': 'system', 'content': update})
         self.context.fit_decoration(self.offered)
-        chat_tools._refresh_request_capabilities(self.chat, self.messages, self.offered, include_names=False)
         estimated = self.context.fit_old_tool_results(self.offered) if self.tools_enabled else self.context.request_size(self.offered)
         if self.offered and self.context.role == 'autonomy' and not self.chat.model_router.wake_tool_route_fits(
             self.chat, self.context.cfg, self.messages, self.offered,
         ):
-            self.turn.autonomy_limit, self.offered = 'cost', None
-            chat_tools._refresh_request_capabilities(self.chat, self.messages, None, include_names=False)
-            estimated = self.context.request_size(None)
+            self.turn.autonomy_limit = 'cost'
+            return None
+        self.chat._active_capability_schemas = self.offered or []
         try:
             hold, self.turn.next_reservation = self.turn.next_reservation, None
             response, step_cfg, sent_bytes, latency, model_messages, switched = self.chat.model_router.dispatch_step(
                 self.chat, role=self.context.role, messages=self.messages, tools=self.offered, request_id=self.turn.request_id,
                 autonomy=self.turn.autonomy, tool_turn=self.tools_enabled, precomputed_tokens=estimated, reservation=hold,
                 previous_usage=(self.context.measured_tokens, self.context.measured_bytes),
-                short_receipt=self.short_receipt, prepare_step=self._prepare_model_step,
+                prepare_step=self._prepare_model_step,
                 voice_listener=partial(chat_interactions.record_character_voice_listen, self.chat))
         except TooLong:
             self._log_step_context(self.offered, step, estimated, sent=False, usage_status='preflight',
@@ -322,16 +309,7 @@ class ToolTurn:
         except ModelStopped:
             if not self._yielded('Autonomous activity yielded before the next model request.'):
                 self.journal.interrupt('user_stop')
-                if self.continuation_prefix and not self.chat.user_stop.is_set():
-                    self.final = self._report_continuation_failure('回复续接已中断，已保留此前生成的内容。')
-                else:
-                    self.final = self._end_turn_here()
-            return None
-        except (KeyboardInterrupt, EOFError, RequestNotSent, BudgetExceeded, RequestFailed) as exc:
-            if not self.continuation_prefix:
-                raise
-            self.final = self._report_continuation_failure('回复续接已中断，已保留此前生成的内容。' if isinstance(exc, (KeyboardInterrupt, EOFError))
-                                                           else '回复续接未发送，已保留此前生成的内容。' if isinstance(exc, RequestNotSent) else str(exc))
+                self.final = self._end_turn_here()
             return None
         if switched:
             self.journal.route_changed()
@@ -389,22 +367,7 @@ class ToolTurn:
             self.journal.trace(thought, 'thought')
         if message.tool_calls:
             if finish == 'length':
-                failed = '模型输出达到长度上限，本步工具没有执行，已完成的操作保留。'
-                if self.turn.autonomy and not self.output_recovered and step + 1 < self.max_steps:
-                    try:
-                        self._reserve_next_step(self._next_step_tools(step))
-                    except BudgetExceeded as exc:
-                        self.turn.autonomy_budget_reason = str(exc)
-                    else:
-                        self.output_recovered, self.turn.tool_stop_reason = True, ''
-                        self.messages.append({'role': 'system', 'content': prompts.text('chat.loop.output_recovery')})
-                        self._diagnostic(
-                            'tool_output_recovery', attempt=1, prompt_tokens=prompt,
-                            completion_tokens=completion, tool_count=len(message.tool_calls),
-                        )
-                        self.journal.output('This step was too long, so no tool ran; the request is being shortened for one retry.')
-                        return True
-                return self._stop_tools('output_limit', failed)
+                return self._stop_tools('output_limit', '模型输出达到长度上限，本步工具没有执行，已完成的操作保留。')
             message.content = reply_text.separate_heart(self.turn, message.content)
             return self.execute_tool_calls(step, message)
         return self._handle_text(step, message, prompt, completion, finish, field)
@@ -413,34 +376,9 @@ class ToolTurn:
         content = message.content or ''
         if finish == 'length':
             self.turn.tool_stop_reason = LENGTH_STOP_MESSAGE
-            if content.strip() or self.continuation_prefix or self.turn.autonomy:
-                short_wake = self.turn.autonomy and self.context.role != 'glance' and bool(message_field(message, field))
-                if (
-                    self.turn.autonomy and (content.strip() or short_wake) and not self.output_recovered
-                    and step + 1 < self.max_steps and self._try_reserve(step, text_only=True)
-                ):
-                    self.output_recovered, self.turn.tool_stop_reason = True, ''
-                    if content.strip():
-                        self.continuation_prefix = content
-                        self.messages.append(assistant_retry_turn(message, content, field))
-                        inst = (
-                            'Your reply reached the output limit. Continue from the exact end of your previous '
-                            'message without repeating its words. Finish the sentence and complete the reply; '
-                            'do not call tools in this continuation.'
-                        )
-                    else:
-                        self.short_receipt = True
-                        inst = 'Finish briefly from the confirmed tool results. Do not use tools or claim unfinished work.'
-                    self.messages.append({'role': 'system', 'content': inst})
-                    self._diagnostic('reply_output_continuation', attempt=1, prompt_tokens=prompt, completion_tokens=completion)
-                    return True
-                self.journal.interrupt('output_limit')
-                self.journal.output(LENGTH_STOP_MESSAGE if self.turn.autonomy else ChatOutput(LENGTH_STOP_MESSAGE, request_id=self.turn.request_id, is_error=True))
-        if self.continuation_prefix:
-            content = reply_text.join_reply_continuation(self.continuation_prefix, content)
-            self.continuation_prefix = ''
-            if finish != 'length':
-                self.turn.tool_stop_reason = ''
+            self.journal.interrupt('output_limit')
+            self.journal.output(LENGTH_STOP_MESSAGE if self.turn.autonomy else ChatOutput(
+                LENGTH_STOP_MESSAGE, request_id=self.turn.request_id, is_error=True))
         content = reply_text.separate_heart(self.turn, content)
         if not self.turn.autonomy and not content.strip() and not self.turn.allows_empty_reply:
             reasoning = message_field(message, field)
@@ -531,11 +469,11 @@ class ToolTurn:
             return {'kind': 'chat', 'message_ids': mids}
         return {'kind': 'chat', 'run_id': self.turn.request_id} if mids else None
 
-    def _run_batch_call(self, attempt, refusal, overflow, next_offered, unsent_reply):
+    def _run_batch_call(self, attempt, refusal, overflow, next_offered):
         attempt.prepare(self.chat)
         if refusal and not overflow:
             attempt.refuse(refusal)
-            return False, unsent_reply
+            return None
 
         source_read = self.turn.dream and attempt.name in ('recall', 'read_memory', 'memory_timeline')
         revisions = {} if source_read else self.context.dream_surfaced if self.turn.dream else {}
@@ -557,15 +495,8 @@ class ToolTurn:
             execution = _ToolExecution('Sensitive material omitted.', '被拒绝', attempt.name)
         message = result_state = None
         if not overflow:
-            note = ''
-            if unsent_reply and attempt.name == 'hold' and execution.state == '成功':
-                note = identity_text(
-                    "\n\nThe reply text you wrote alongside the tool call was not sent to {user_name}. "
-                    "In your final reply, answer {user_name}'s original question in full.", self.context.cfg,
-                )
-                unsent_reply = False
             result_state = self.context.append_tool_result(
-                attempt.call.id, execution, attempt.name, next_offered, reply_note=note, private_browser=attempt.private_browser)
+                attempt.call.id, execution, attempt.name, next_offered, private_browser=attempt.private_browser)
             message = self.messages[-1]
             if self.turn.dream and execution.state == '成功':
                 if writes:
@@ -576,13 +507,13 @@ class ToolTurn:
                         message['content'], attempt.name, execution.result, revisions if source_read else {})
             if execution.state == '成功' and (replay := getattr(execution.result, 'voice_replay', None)):
                 self._append_voice_replay(replay)
-        advances = attempt.finish(execution, result_state, message, bounded=self.max_steps != float('inf'))
+        receipt = attempt.finish(execution, result_state, message)
         # A queued final bubble ends the conversation segment before delivery.
         if self.turn.steered_message_ids and (execution.state == '成功' or
                                               (execution.state == '已暂缓' and execution.queued_ids)):
             if attempt.name in ('stay_silent', 'reply_later') or (attempt.name == 'bubble_up' and attempt.args.get('done') is True):
                 processing.finish_steer(self.chat)
-        return advances, unsent_reply
+        return receipt
 
     def accept_dream_reads(self, outbound):
         """Only consecutive pages of one version actually sent to the model count as a full read."""
@@ -637,7 +568,7 @@ class ToolTurn:
         if not self.turn.autonomy and step + 1 == self.max_steps - 1:
             self.messages.append({
                 'role': 'system',
-                'content': 'Tool steps are finished. Reply with confirmed results and say what is unfinished. No more tools.',
+                'content': 'Tool steps are finished. No more tools are available this turn.',
             })
         if self.turn.dream:
             # Only earlier complete tool exchanges may leave the window; keep system + source packet.
@@ -678,12 +609,8 @@ class ToolTurn:
             if placeholders is None:
                 overflow = '本轮工具结果仍超过输入长度上限；未执行的工具已停止。'
                 next_offered = None
-        batch_new_info = False
+        batch = []
         batch_start = len(self.turn.tool_summaries)
-        unsent_reply = (
-            not (self.turn.autonomy or self.context.role == 'glance' or self.turn.sent_since_input)
-            and bool((message.content or '').strip()) and not any(a.offered_name == 'bubble_up' for a in attempts)
-        )
         for idx, attempt in enumerate(attempts):
             if idx and not budget_refusal and self._lan_wrote_meanwhile(step):
                 if overflow or self.turn.reply_later_called:
@@ -699,11 +626,9 @@ class ToolTurn:
             if self.turn.autonomy and not blocked:
                 if self.autonomy_tool_steps >= self.autonomy_tool_limit:
                     self.turn.autonomy_limit = 'steps'
-                    self.final = f'Autonomous activity reached the {self.autonomy_tool_limit}-tool-step limit for this run.'
                     break
                 self.autonomy_tool_steps += 1
-            adv, unsent_reply = self._run_batch_call(attempt, blocked, overflow, next_offered, unsent_reply)
-            batch_new_info |= adv
+            batch.append(self._run_batch_call(attempt, blocked, overflow, next_offered))
             if self._yielded('Autonomous activity yielded after this step to let chat or a control action proceed.'):
                 break
         if budget_refusal:
@@ -712,22 +637,15 @@ class ToolTurn:
             return self._stop_tools('context_limit', overflow)
         if self._stopped_by_user():
             return False
-        return self._finish_tool_batch(step, final_bubbles, batch_start, batch_new_info)
+        # Only uncapped loops need a brake. A fresh result, a write or a live job resets it.
+        if self.max_steps == float('inf') and not self.turn.dream and not self.turn.turn_done:
+            self.repeats = self.repeats + 1 if None not in batch and self.seen_results.issuperset(batch) else 0
+            self.seen_results.update(batch)
+            if self.repeats >= (2 if self.turn.autonomy else 6):
+                return self._stop_tools('tool_failure', '工具结果反复没有变化，已暂停；已有进度保留。')
+        return self._finish_tool_batch(step, final_bubbles, batch_start)
 
-    def _batch_stalled(self, step, advanced):
-        self.no_progress_batches = 0 if advanced else self.no_progress_batches + 1
-        if self.no_progress_batches < 2 or self.turn.turn_done or self.turn.autonomy_interrupted or self.chat.user_stop.is_set():
-            return False
-        if not self.turn.autonomy and self.no_progress_nudges < 2 and step + 1 < self.max_steps:
-            self.messages.append({'role': 'system', 'content': prompts.text('chat.loop.no_progress')})
-            self.no_progress_batches = 0
-            self.no_progress_nudges += 1
-            return False
-        return self.max_steps == float('inf') and (self.turn.autonomy or self.no_progress_nudges >= 2)
-
-    def _finish_tool_batch(self, step, final_bubbles, batch_start, batch_new_info):
-        if not self.turn.dream and self._batch_stalled(step, batch_new_info):
-            return self._stop_tools('tool_failure', '工具结果反复没有变化，已暂停；已有进度保留。')
+    def _finish_tool_batch(self, step, final_bubbles, batch_start):
         if self.turn.autonomy_interrupted or self.turn.autonomy_limit == 'steps':
             self.context.pending_image_messages.clear()
             return False

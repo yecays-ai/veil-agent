@@ -3,7 +3,6 @@ from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta
 from decimal import Decimal
 import json
-import os
 import random
 import threading
 import uuid
@@ -17,15 +16,14 @@ from veil.core.agent_types import (
     character_chat_text, identity_text, now,
 )
 from veil.core.facts import (
-    activity_deliveries, activity_note, activity_view, daily_activity_stats,
-    short_activity_text as _short_context_value, tool_state, unconfirmed_step,
+    ACTIVITY_RESULTS, activity_deliveries, activity_note, activity_view, daily_activity_stats,
+    short_activity_text as _short_context_value, tool_state,
 )
 from veil.core.model_settings import activity_paused
 from veil.paths import atomic_write_bytes
 from veil.tools import approvals
 
 MAX_CONTEXT_BYTES = 32 * 1024
-WAKE_PREVIOUS_TOOL_LIMIT = 10
 MAX_ALARM_DAYS = 7
 MAX_ALARM_REASON_CHARS = 300
 ALARM_STATES = {'pending', 'consumed', 'missed', 'cancelled'}
@@ -36,9 +34,6 @@ QUIETER_FACTOR = 2.5
 MIN_RHYTHM_MINUTES, MAX_RHYTHM_MINUTES = 15, 72 * 60
 MIN_CUSTOM_INTERVAL, MAX_CUSTOM_INTERVAL = 30, 360
 MIN_NATURAL_GAP = 20
-LAB_LIST_LIMIT, LAB_PREVIEW_BYTES, LAB_PREVIEW_HEAD_BYTES = 12, 600, 300
-EARLIER_ACTIVITY_COUNT = 2
-STALE_TASK_DAYS = 3
 
 
 class BackgroundRunState:
@@ -170,7 +165,7 @@ class AutonomyController:
         for row in self.rows:
             try:
                 if (not isinstance(row, dict) or any(k not in row for k in required)
-                        or row['result'] not in ('完成', '部分完成', '搁置', '失败', '被打断')
+                        or row['result'] not in ACTIVITY_RESULTS
                         or not isinstance(row['tools'], list)
                         or not all(isinstance(i, dict) and all(isinstance(i.get(k), str) for k in ('tool', 'path', 'state')) for i in row['tools'])
                         or not isinstance(row['lab_files_changed'], list) or not all(isinstance(i, str) for i in row['lab_files_changed'])
@@ -435,9 +430,9 @@ class AutonomyController:
         self._append({
             'started_at': wake_id, 'finished_at': now(), 'note': '', 'decision': '服务异常停止，本次不会自动重试。', 'reason': '',
             'tools': tools, 'lab_files_changed': lab_files_changed(tools),
-            'result': '部分完成' if any(i['state'] in ('成功', '已降级', '部分完成', '结果未确认') for i in tools) else '失败',
+            'result': '被打断',
             'result_reason': '后台任务中断。', 'current_focus': '',
-            'next_step': unconfirmed_step(tools),
+            'next_step': '',
             'cost_cny': str(budget.wake_cost(character, wake_id, recover_legacy=True)),
         })
         self.active_path.unlink(missing_ok=True)
@@ -572,47 +567,6 @@ class AutonomyController:
             'scheduled_wakes': [{'id': a['alarm_id'], 'at': a['at'], 'note': a['reason']} for a in self._pending_alarms()],
         }
 
-    @staticmethod
-    def _task_is_stale(task, stamp):
-        if task.get('pending_action'):
-            return False
-        try:
-            return stamp - datetime.fromisoformat(task['updated_at']) > timedelta(days=STALE_TASK_DAYS)
-        except (KeyError, TypeError, ValueError):
-            return False
-
-    def _lab_context(self):
-        lab = getattr(self.chat.files, 'lab', None)
-        if not lab or not lab.is_dir() or lab.is_symlink():
-            return ''
-        try:
-            root = lab.resolve(strict=True)
-            candidates = sorted(((p.stat().st_mtime, p) for p in root.rglob('*')
-                                 if p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(root)), reverse=True)
-            if not candidates:
-                return ''
-            lines = [f'- {p.relative_to(root).as_posix()} ({p.stat().st_size} bytes, changed {datetime.fromtimestamp(mt).astimezone().strftime("%Y-%m-%d %H:%M")})'
-                     for mt, p in candidates[:LAB_LIST_LIMIT]]
-            newest = candidates[0][1]
-            more = len(candidates) - LAB_LIST_LIMIT
-            listing = prompts.text('autonomy.lab.frame') + '\n' + '\n'.join(lines)
-            if more > 0:
-                listing += '\n' + prompts.fill(prompts.text('autonomy.lab.more'), {'count': more})
-            limit = LAB_PREVIEW_HEAD_BYTES + LAB_PREVIEW_BYTES
-            with newest.open('rb') as stream:
-                raw = stream.read(limit + 1)
-                if b'\x00' in raw:
-                    return listing
-                if len(raw) > limit:
-                    stream.seek(-LAB_PREVIEW_BYTES, 2)
-                    raw = raw[:LAB_PREVIEW_HEAD_BYTES] + b'\n...\n' + stream.read(LAB_PREVIEW_BYTES)
-            if b'\x00' in raw:
-                return listing
-            name = newest.relative_to(root).as_posix()
-            return listing + '\n' + prompts.fill(prompts.text('autonomy.lab.newest'), {'name': name}) + '\n' + raw.decode('utf-8', errors='replace')
-        except OSError:
-            return ''
-
     def _recall_query(self, wake_reason=None):
         stamp = datetime.now().astimezone()
         today = stamp.date().isoformat()
@@ -630,7 +584,7 @@ class AutonomyController:
             if prior_user:
                 last_user = f'\nLast user message: {snippet(prior_user, 80)}'
         task = self.chat.long_tasks.read()
-        active_task = task.get('title', '')[:80] if task and task.get('status') != 'completed' and not self._task_is_stale(task, stamp) else '(none)'
+        active_task = task.get('title', '')[:80] if task and task.get('status') != 'completed' else '(none)'
         prev = activity_view(self.rows[-1]) if self.rows else {}
         focus = _short_context_value(prev.get('current_focus') or activity_note(prev), 80)
         next_step = _short_context_value(prev.get('next_step'), 80)
@@ -650,18 +604,6 @@ class AutonomyController:
         return (f'Recent chat:\n{recent}{last_user}{reason_line}\nActive long task: {active_task}'
                 f'\nPrevious wake focus: {focus or "(none)"}\nPrevious wake next step: {next_step or "(none)"}{life_line}')[:800]
 
-    def _reads_text(self):
-        if not self.chat.cfg.autonomy.get('threads', True) or not self.rows:
-            return ''
-        workspace = getattr(self.chat.files, 'workspace', None)
-        if not isinstance(workspace, (str, os.PathLike)):
-            return ''
-        try:
-            tool_rows = self.chat.store.read_tail(f'{self.chat.cfg.id}/tools.jsonl', 3000)
-        except (OSError, UserError, ValueError):
-            return ''
-        return wake_context.reads_text(wake_context.unchanged_read_lines(self.rows, tool_rows, workspace))
-
     def _capture_approval(self, prompt):
         bg = getattr(self.chat, 'bg', None)
         return approvals.capture_deferred_action(getattr(self.chat, 'pending_approvals', None), prompt, bg.run_id if bg else None)
@@ -669,7 +611,7 @@ class AutonomyController:
     def _context(self, wake_reason=None):
         return wake_context.build_wake_context(
             self, stamp=datetime.now().astimezone(), wake_reason=wake_reason,
-            max_context_bytes=MAX_CONTEXT_BYTES, previous_tool_limit=WAKE_PREVIOUS_TOOL_LIMIT, earlier_activity_count=EARLIER_ACTIVITY_COUNT)
+            max_context_bytes=MAX_CONTEXT_BYTES)
 
     def _missed_alarm_text(self):
         try:
@@ -720,12 +662,17 @@ class AutonomyController:
         delivery, grant, bg = ExitStack(), Decimal(0), None
         interrupted, budget_exhausted, answer = False, False, None
         try:
+            starting_task = self.chat.long_tasks.read()
+
+            def should_yield():
+                return self.should_yield() or self.chat.long_tasks.user_paused(starting_task)
+
             bg = delivery.enter_context(self.chat.background_turn(
                 started_at,
                 background_state=self._background_state(),
                 message_lock=getattr(self.hub, 'cond', None),
                 composing_active=getattr(self.hub, 'is_user_composing', None),
-                should_yield=self.should_yield,
+                should_yield=should_yield,
                 approval=self._capture_approval,
             ))
             atomic_write_bytes(self.active_path, (json.dumps({'started_at': started_at}) + '\n').encode('utf-8'))
@@ -738,7 +685,7 @@ class AutonomyController:
             if bg is not None:
                 bg.run_budget = run_budget
             record['allocated_cny'] = str(run_budget)
-            interrupted = self.should_yield()
+            interrupted = should_yield()
             if interrupted:
                 answer = ''
             else:
@@ -798,7 +745,7 @@ def _activity_history(chat, rows):
     if not rows:
         return []
     receipts = chat.budget.wake_receipts(chat.cfg.id, (r.get('started_at') for r in rows))
-    return [{**activity_view(r), **receipts.get(r.get('started_at'), {})} for r in activity_deliveries(chat.store, chat.cfg, rows)]
+    return [{**r, **receipts.get(r.get('started_at'), {})} for r in activity_deliveries(chat.store, chat.cfg, rows)]
 
 
 def activity_command(chat, controller=None):

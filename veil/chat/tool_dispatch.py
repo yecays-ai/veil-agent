@@ -108,7 +108,7 @@ def _approve_profile(chat, autonomy, op, section, preview):
 
 def execute_profile_tool(chat, name, arguments, *, autonomy, request_id, tool_call_id):
     try:
-        args = chat_tools.tool_arguments(arguments)
+        args = decode_tool_arguments(arguments)
     except ValueError:
         return 'arguments must be an object.', '被拒绝', name
     operation = f'{request_id}:{tool_call_id}' if tool_call_id else None
@@ -166,11 +166,11 @@ def _invoke_subagent_tool(chat, args, autonomy):
     if (subagents := getattr(chat.user_notices, 'subagents', None)) is None:
         return 'Subagents are unavailable for this role.', '被拒绝', 'minime'
     is_glance = bool(chat.bg and chat.bg.is_glance)
-    host_access = not autonomy and not is_glance and chat.host_turn.host_access()
-    owner_controls = not autonomy and not is_glance and chat.host_turn.owner_job_controls()
-    should_stop = _stop_check(chat, autonomy)
-
-    def start_fn(start_args):
+    if autonomy or is_glance or not chat.host_turn.owner_job_controls() or not (chat.cfg.tools or {}).get('enabled'):
+        return 'Subagents require an active owner chat task.', '被拒绝', 'minime'
+    if not isinstance(args, dict) or set(args) - {'task', 'label', 'cwd', 'mode'}:
+        return 'Give task and optional label, cwd, mode.', '被拒绝', 'minime'
+    try:
         models = chat.cfg.models
         preferred = (getattr(chat.model_router.turn, 'override', None) or {}).get('id')
         selected = chat.cfg
@@ -183,22 +183,21 @@ def _invoke_subagent_tool(chat, args, autonomy):
         step_cfg = replace(selected, max_output_tokens=tool_out or chat.cfg.tools.get('max_output_tokens', chat.cfg.max_output_tokens))
         deps = {'model': chat.model, 'step_cfg': step_cfg, 'context_window': window, 'router': chat.model_router,
                 'route': route, 'preferred': preferred, 'budget': chat.budget, 'store': chat.store, 'tools': chat.tools,
-                'mcp_services': chat.mcp_services if (chat.cfg.tools or {}).get('enabled') else None,
-                'mcp_visibility': (chat.tool_groups, frozenset(chat.expanded_groups)),
+                'mcp_services': chat.mcp_services,
+                'mcp_visibility': (chat.tool_groups, frozenset(chat.turn.expanded_groups)),
                 'workspace': getattr(chat.files, 'workspace', Path(chat.store.root) / chat.cfg.id / 'workspace'),
-                'host_access': bool(host_access and getattr(chat.files, 'host_execution_enabled', False) is True),
-                'max_steps': (chat.cfg.tools or {}).get('max_steps', 0), 'parse_args': chat_tools.tool_arguments}
-        return subagents.start(start_args.get('task'), label=start_args.get('label', ''), cwd=start_args.get('cwd', ''),
-                               mode=start_args.get('mode', 'full'), deps=deps, should_stop=should_stop)
+                'host_access': getattr(chat.files, 'host_execution_enabled', False) is True,
+                'max_steps': (chat.cfg.tools or {}).get('max_steps', 0)}
+        result = subagents.start(args.get('task'), label=args.get('label', ''), cwd=args.get('cwd', ''),
+                                 mode=args.get('mode', 'full'), deps=deps, should_stop=_stop_check(chat, autonomy))
+        return result, '成功', str(args.get('label') or 'minime')[:60]
+    except (ValueError, UserError) as exc:
+        return str(exc), '被拒绝', 'minime'
 
-    return subagents.control(args, owner=owner_controls, allow_start=owner_controls and (chat.cfg.tools or {}).get('enabled'),
-                             task_control=host_access, start_fn=start_fn, should_stop=should_stop)
 
-
-def _dispatch_builtin(chat, name, arguments, request_id, tool_call_id, autonomy, offered, messages):
-    jargs = lambda: decode_tool_arguments(arguments)
+def _dispatch_builtin(chat, name, args, request_id, tool_call_id, autonomy, offered, messages):
     if name == 'unsend':
-        if not isinstance(mid := (a.get('message_id') if isinstance(a := jargs(), dict) else None), str):
+        if not isinstance(mid := args.get('message_id'), str):
             return 'This recall request is not available.', '被拒绝', name
         try:
             from veil.chat.interactions import recall_message
@@ -207,75 +206,67 @@ def _dispatch_builtin(chat, name, arguments, request_id, tool_call_id, autonomy,
         except RecallRejected as exc:
             return f'Not withdrawn: {exc} The message stays as it is.', '被拒绝', name
     if name == 'ambush_screen':
-        if not isinstance(args := jargs(), dict) or not callable(chat.display_tool):
+        if not callable(chat.display_tool):
             return 'VEIL Desktop shell is not open; nothing was shown.', '出错', name
         return chat.display_tool(args, request_id=request_id, call_id=f'{request_id}:{tool_call_id}',
                                  autonomy_run_id=chat.bg.run_id if autonomy and chat.bg else None, handler=chat.screen_pop_handler)
     if name in ('set_my_alarm', 'adjust_my_clock'):
-        args = jargs()
-        if name == 'set_my_alarm' and not isinstance(args, dict):
-            return 'The scheduled wake was not changed because the arguments are invalid.', '被拒绝', name
         if chat.autonomy_controller is None:
             return ('Scheduled wakes' if name == 'set_my_alarm' else 'Wake rhythm') + ' are unavailable in this session.', '被拒绝', name
         return getattr(chat.autonomy_controller, name)(args)
     if name == 'stickers':
         from veil.chat import stickers
-        try:
-            sargs = jargs()
-        except ValueError:
-            sargs = None
         send_name = 'bubble_up'
         has_send = any(s.get('function', {}).get('name') == send_name for s in offered)
         return (*stickers.run_tool(
-            chat.sticker_library, sargs, chat.attachment_reader,
+            chat.sticker_library, args, chat.attachment_reader,
             send_tool=send_name if has_send else None, author=chat.cfg.id,
         ), name)
     if name == 'dig_back':
         from veil.chat.chat_search import query_chat_history
-        return (*query_chat_history(chat, jargs(), wrap_untrusted_tool_data, tool_call_id=tool_call_id), name)
+        return (*query_chat_history(chat, args, wrap_untrusted_tool_data, tool_call_id=tool_call_id), name)
     if chat.profile and name in ('profile_sheet', 'jot_about_lan', 'ongoing'):
-        return execute_profile_tool(chat, name, arguments, autonomy=autonomy, request_id=request_id, tool_call_id=tool_call_id)
+        return execute_profile_tool(chat, name, args, autonomy=autonomy, request_id=request_id, tool_call_id=tool_call_id)
     if name == 'life_record':
-        args = jargs()
-        if (isinstance(args, dict) and args.get('kind') == 'care' and args.get('action') != 'list'
+        if (args.get('kind') == 'care' and args.get('action') != 'list'
                 and (autonomy or not chat.host_turn.owner_job_controls())):
             return 'Only an explicit owner request can change sleep care.', '被拒绝', '睡眠约定'
         return chat.life_records.invoke(args)
     if name == 'decorate_chat':
         from veil.chat.chat_appearance import invoke
-        return invoke(chat, jargs())
+        return invoke(chat, args)
     if name == 'check_phone':
         from veil.phone_activity import query_history
-        return query_history(chat.store.root / chat.cfg.id, jargs(), autonomy=autonomy,
+        return query_history(chat.store.root / chat.cfg.id, args, autonomy=autonomy,
                              should_stop=_stop_check(chat, autonomy))
     if name == 'peek_phone_screen':
-        return approval_requests.request_screen_share(chat, jargs())
+        return approval_requests.request_screen_share(chat, args)
     if name == 'ledger':
         from veil.life.bookkeeping import invoke
-        return invoke(chat, jargs(), f'{request_id}:{tool_call_id}' if request_id and tool_call_id else None)
+        return invoke(chat, args, f'{request_id}:{tool_call_id}' if request_id and tool_call_id else None)
     if name == 'pocket':
         from veil.life.wallet import invoke
-        return invoke(chat, jargs(), f'{request_id}:{tool_call_id}' if request_id and tool_call_id else None)
+        return invoke(chat, args, f'{request_id}:{tool_call_id}' if request_id and tool_call_id else None)
     simple = {
-        'reply_later': lambda: chat_cadence.reply_later(chat, arguments),
+        'reply_later': lambda: chat_cadence.reply_later(chat, args),
         'stay_silent': lambda: chat_cadence.stay_silent(chat),
-        'card_action': lambda: virtual_cards.card_action(chat, arguments),
-        'nudge': lambda: execute_message_interact(chat, arguments),
-        'expand_capability': lambda: chat_tools.expand_capability(chat, arguments),
-        'mcp_status': lambda: chat.mcp_services.status_tool(arguments, can_request=not autonomy and any(
+        'card_action': lambda: virtual_cards.card_action(chat, args),
+        'nudge': lambda: execute_message_interact(chat, args),
+        'expand_capability': lambda: chat_tools.expand_capability(chat, args),
+        'mcp_status': lambda: chat.mcp_services.status_tool(args, can_request=not autonomy and any(
             s['function']['name'] == 'beg_lan' for s in offered)),
-        'mcp_local': lambda: local_mcp_tool(chat, arguments, autonomy),
+        'mcp_local': lambda: local_mcp_tool(chat, args, autonomy),
         'swap_brain': lambda: chat.model_router.invoke_tool(
-            chat.cfg, chat.budget, chat.model, jargs(),
+            chat.cfg, chat.budget, chat.model, args,
             role='glance' if (chat.bg and chat.bg.is_glance) else 'autonomy' if autonomy else 'peter',
             messages=messages, tools=offered, autonomy=chat.turn.autonomy, actual_model=chat.turn.actual_model,
             find_paused_task=chat.paused_tasks.find, hold=chat.turn.next_reservation),
         'patch_notes': lambda: (chat_tools.capability_history_record(chat) or 'No capability changes are recorded yet.', '成功', name),
-        'my_log': lambda: approval_requests.read_activity(chat, chat_tools.tool_arguments(arguments)),
-        'beg_lan': lambda: approval_requests.request(chat, jargs()),
-        'thought': lambda: reply_text.manage_thought(chat, jargs()),
-        'minime': lambda: _invoke_subagent_tool(chat, jargs(), autonomy),
-        'generate_image': lambda: _invoke_generate_image(chat, jargs(), autonomy),
+        'my_log': lambda: approval_requests.read_activity(chat, args),
+        'beg_lan': lambda: approval_requests.request(chat, args),
+        'thought': lambda: reply_text.manage_thought(chat, args),
+        'minime': lambda: _invoke_subagent_tool(chat, args, autonomy),
+        'generate_image': lambda: _invoke_generate_image(chat, args, autonomy),
     }
     return simple[name]() if name in simple else None
 
@@ -290,24 +281,22 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
         return _ToolExecution('The program rejected this call because the current step has no available tools.', '被拒绝', name)
     if not any(schema['function']['name'] == name for schema in offered):
         return _ToolExecution('That tool is not offered on this step. Use a listed tool or open an available group.', '被拒绝', name)
-    if not isinstance(arguments, dict):
-        arguments = call.function.arguments
     activity_detail = failure_detail = None
     queued = ()
     if private_browser is None:
         private_browser = private_browser_tool(getattr(chat, 'mcp_services', None), name)
     try:
+        if arguments is None:
+            arguments = decode_tool_arguments(call.function.arguments)
+        if not isinstance(arguments, dict):
+            raise tool_failures.ArgumentError('arguments must be an object')
         if name == 'bubble_up':
             queued = []
             result, state, summary = bubbles.send_message(chat, arguments, request_id, tool_call_id, queued=queued)
         elif (dispatched := _dispatch_builtin(chat, name, arguments, request_id, tool_call_id, autonomy, offered, messages)) is not None:
             result, state, summary = dispatched
         else:
-            args = decode_tool_arguments(arguments)
-            if args is None:
-                args = {}
-            if not isinstance(args, dict):
-                raise ValueError('arguments must be an object')
+            args = arguments
             if name.startswith('mcp__'):
                 result, state, summary = invoke_mcp(chat, name, args, request_id, tool_call_id, autonomy)
                 if private_browser and isinstance(result, tool_failures.Refusal):
@@ -315,6 +304,7 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
             elif chat.long_tasks.handles(name):
                 result, state, summary = chat.long_tasks.invoke(
                     name, args, jobs=chat.user_notices, owner=not autonomy and chat.host_turn.owner_job_controls(),
+                    task_control=not autonomy and chat.host_turn.host_access(), should_stop=_stop_check(chat, autonomy),
                 )
             elif chat.tools:
                 if name == 'mem_shelf':

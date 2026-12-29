@@ -978,7 +978,6 @@ def self_facts(cfg, budget, memory=False, capabilities=None, voice=False):
     """(stable, changing): stable prefix is cacheable; changing tail carries time and budget."""
     stamp = budget.clock()
     weekday = ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday')[datetime.fromisoformat(stamp).weekday()]
-    tools_on = bool(cfg.tools and cfg.tools.get('enabled', True))
     stable = fill(identity_text(prompts.text('system.facts'), cfg), {
         'name': json.dumps(cfg.name, ensure_ascii=False), 'provider': json.dumps(cfg.provider_name, ensure_ascii=False),
         'model': json.dumps(cfg.provider['model'], ensure_ascii=False), 'rounds': str(cfg.history_rounds),
@@ -986,23 +985,12 @@ def self_facts(cfg, budget, memory=False, capabilities=None, voice=False):
                                  '"remember"); relevant memories are also recalled automatically each turn; '
                                  '{user_name} can read, edit and delete them on the memory page. ', cfg)
                    if memory else 'You have no long-term memory; after restart you know only restored recent rounds. '),
-        'tools': ('' if capabilities else
-                  'Tools are enabled for this role, but the tool runtime is not available in this request; no tools can be called. '
-                  if tools_on else 'You have no tools (cannot open files/folders or run scripts). '),
+        'tools': '' if capabilities else 'There are no tools attached to this request. ',
         'voice': 'You can speak in voice messages with bubble_up voice: true. ' if voice and capabilities else 'You have no voice. ',
-        'capabilities': (
-            'Your callable tools are the ones defined for this request; patch_notes has the dated record of changes. '
-            if capabilities else ''
-        ),
+        'capabilities': '',
         'maintenance': '',
     })
     return stable, f'Local time: {stamp} ({weekday}).\n' + budget.context_line(stamp, cfg.id)
-
-
-def build_self_description(cfg, budget, memory=False, capabilities=None, voice=False):
-    stable, changing = self_facts(cfg, budget, memory, capabilities, voice)
-    live = (getattr(capabilities, 'description', '') or '').strip() if capabilities else ''
-    return stable + '\n' + ((live + '\n') if live else '') + changing
 
 
 def read_receipts(chat, records=None):

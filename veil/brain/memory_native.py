@@ -30,10 +30,6 @@ from veil.core.agent_types import identity_text
 from veil.core.facts import visible_activity
 from veil.tools import approvals
 
-DESCRIPTION = ('Memory tools are separate from file access. Use hold to save lasting experience or append '
-               'new progress (with link_to), recall to find known memories, trace_mem for edits or stage '
-               'reassignment, and catalog/timeline tools for library status. Archived or deleted memories are withheld.')
-
 RETIRED_DELETE_FIELDS = ('hard_delete', 'deletion_request_id', 'deletion_decision')
 _SOURCE_REF = re.compile(r'^(chat|autonomy):([A-Za-z0-9_.:+-]{1,120})$')
 
@@ -96,7 +92,7 @@ class NativeMemoryTools:
     def __init__(self, memory, max_result_bytes=8192, model=None):
         self.memory, self.max_result_bytes = memory, max_result_bytes
         self.lookup, self.model = MemoryLookup(memory), model if callable(model) else None
-        self.description, self.autonomy_mode = DESCRIPTION, False
+        self.autonomy_mode = False
         self.events = memory.event_memory(self.model)
         self.sidecar = memory.sidecar
         if self.events is not None:

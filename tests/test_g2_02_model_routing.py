@@ -576,7 +576,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(len(harness.calls), 43)
         self.assertEqual((files.workspace / 'part-42.txt').read_text(encoding='utf-8'), 'done')
 
-    def test_automatic_steps_pause_a_repeated_read_without_another_request(self):
+    def test_uncapped_steps_pause_alternating_unchanged_reads_without_another_request(self):
         self._write_character(CHARACTER_TOML.replace('max_steps = 6', 'max_steps = 0'))
 
         def reply(_request):
@@ -584,17 +584,18 @@ class G202ModelRoutingTests(unittest.TestCase):
             if current == 10:
                 return _fixture_reply('fake-primary', 'Gave up.')
             return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=[
-                _tool_call(f'read-{current}', 'read_notes', {'path': 'unchanged.txt'}),
+                _tool_call(f'read-{current}', 'read_notes', {'path': f'unchanged-{current % 2}.txt'}),
             ]))
 
         harness = FakeProviderHarness({'fake-primary': reply})
         _, _, budget, chat, _ = self._make_chat(harness, authorized=[], real_files=True)
         files = chat.files
-        (files.workspace / 'unchanged.txt').write_text('No changes.', encoding='utf-8')
+        for index in (0, 1):
+            (files.workspace / f'unchanged-{index}.txt').write_text('No changes.', encoding='utf-8')
         with self.assertRaisesRegex(RequestFailed, '已暂停'):
             chat.send('Find out what changed.')
         self.assertEqual([r['role'] for r in chat.store.read(chat.path)], ['user'])
-        self.assertEqual(len(harness.calls), 7)
+        self.assertEqual(len(harness.calls), 8)
         self.assertEqual(budget.totals()[2], Decimal(0))
 
     def test_failed_command_loop_pauses_without_publishing_the_existing_bubble_twice(self):
@@ -623,69 +624,43 @@ class G202ModelRoutingTests(unittest.TestCase):
                              for row in store.read('test/chat.jsonl')), 1)
         self.assertEqual(budget.totals()[2], Decimal(0))
 
-    def test_reasoning_only_autonomy_cutoff_recovers_with_one_tool_free_receipt(self):
+    def test_autonomy_cutoff_keeps_receipts_without_a_second_request(self):
         self._primary_provider("deepseek-flash", "https://api.deepseek.com")
-
-        def primary(request):
-            if len(harness.calls) == 1:
-                return _reasoning_cutoff('deepseek-flash', 'reasoning_content', completion_tokens=128)
-            self.assertIsNone(request['tools'])
-            self.assertEqual(request['thinking'], {'type': 'disabled'})
-            self.assertLessEqual(request['max_tokens'], 512)
-            return _fixture_reply('deepseek-flash', 'No files changed.')
-
-        harness = FakeProviderHarness({'deepseek-flash': primary})
-        _, _, budget, chat, _ = self._make_chat(harness, authorized=[])
-        self.assertEqual(chat.send('Check what can be done.', autonomy=True), 'No files changed.')
-        self.assertEqual(len(harness.calls), 2)
-        self.assertTrue(harness.calls[0]['tools'])
-        self.assertFalse(chat.turn.tool_stop_reason)
+        harness = FakeProviderHarness({
+            'deepseek-flash': lambda _: _reasoning_cutoff('deepseek-flash', 'reasoning_content', completion_tokens=128),
+            'fake-backup': lambda _: self.fail('An output limit is not a provider outage.'),
+        })
+        _, store, budget, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
+        self.assertEqual(chat.send('Check what can be done.', autonomy=True), '')
+        self.assertEqual(len(harness.calls), 1)
+        self.assertTrue(chat.turn.tool_stop_reason)
+        self.assertEqual(sum(row['type'] == 'dispatch' for row in store.read('costs.jsonl')), 1)
         self.assertEqual(budget.totals()[2], Decimal(0))
 
-    def test_tight_deepseek_wake_can_run_a_tool_before_closing(self):
+    def test_autonomy_respects_model_thinking_and_stops_at_tool_limit(self):
         self._primary_provider("deepseek-flash", "https://api.deepseek.com")
         tools = FakeTools()
 
         def primary(request):
-            self.assertEqual(request['thinking'], {'type': 'disabled'})
-            if request['tools']:
-                step = len(harness.calls)
-                self.assertEqual(request['max_tokens'], 4096 if step == 1 else 8192)
-                cfg.models.data['output_limits']['tools'] = 8192
-                return httpx.Response(200, json=_completion_json('deepseek-flash', tool_calls=[
-                    _tool_call(f'save-{step}', 'scribble', {'path': f'note-{step}.txt', 'content': 'done'}),
-                ]))
-            self.assertLessEqual(request['max_tokens'], 512)
-            return _fixture_reply('deepseek-flash', 'Saved the notes.')
+            self.assertNotEqual(request.get('thinking'), {'type': 'disabled'})
+            self.assertTrue(request['tools'])
+            step = len(harness.calls)
+            self.assertEqual(request['max_tokens'], 4096 if step == 1 else 8192)
+            cfg.models.data['output_limits']['tools'] = 8192
+            return httpx.Response(200, json=_completion_json('deepseek-flash', tool_calls=[
+                _tool_call(f'save-{step}', 'scribble', {'path': f'note-{step}.txt', 'content': 'done'}),
+            ]))
 
         harness = FakeProviderHarness({'deepseek-flash': primary})
-        cfg, _, _, chat, _ = self._make_chat(harness, authorized=[], tools=tools)
+        cfg, _, budget, chat, _ = self._make_chat(harness, authorized=[], tools=tools)
         cfg.models.data['output_limits']['tools'] = 4096
         cfg.autonomy['max_tool_steps'] = 2
-        self.assertEqual(chat.send('Write the note.', autonomy=True), 'Saved the notes.')
+        self.assertEqual(chat.send('Write the note.', autonomy=True), '')
         self.assertEqual(tools.invocations, [
             ('scribble', {'path': f'note-{step}.txt', 'content': 'done'}) for step in (1, 2)])
-        self.assertEqual(len(harness.calls), 3)
-
-    def test_truncated_autonomy_receipt_does_not_pay_for_provider_failover(self):
-        self._primary_provider("deepseek-flash")
-
-        def primary(request):
-            if len(harness.calls) == 1:
-                return _reasoning_cutoff('deepseek-flash', 'reasoning_content', completion_tokens=20)
-            self.assertIsNone(request['tools'])
-            self.assertLessEqual(request['max_tokens'], 512)
-            return httpx.Response(429, json={'error': {'message': 'rate limited'}})
-
-        harness = FakeProviderHarness({
-            'deepseek-flash': primary,
-            'fake-backup': lambda _: self.fail('A short receipt must not try the backup provider.'),
-        })
-        _, store, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
-        with self.assertRaises(RequestFailed):
-            chat.send('Check what can be done.', autonomy=True)
-        self.assertEqual([call['model'] for call in harness.calls], ['deepseek-flash', 'deepseek-flash'])
-        self.assertEqual(len([row for row in store.read('costs.jsonl') if row['type'] == 'dispatch']), 2)
+        self.assertEqual(len(harness.calls), 2)
+        self.assertEqual(chat.turn.autonomy_limit, 'steps')
+        self.assertEqual(budget.totals()[2], Decimal(0))
 
     def test_glance_truncation_does_not_send_a_second_request(self):
         self._primary_provider("deepseek-flash")
@@ -1343,11 +1318,11 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertNotIn('unverified', result)
         self.assertEqual((chat.files.workspace / 'draft.txt').read_text(), 'A')
         self.assertEqual(log.read_text(), 'entry')
-        self.assertEqual(runner.status()['last_activity']['result'], '完成')
+        self.assertEqual(runner.status()['last_activity']['result'], '已结束')
         rows = [r for r in store.read('test/tools.jsonl') if r['state'] != '进行中']
         self.assertEqual([r['state'] for r in rows], ['成功', '成功', '成功', '已存在', '成功', '成功', '已存在'])
         self.assertEqual((rows[2]['fact_status'], rows[2]['result_state']), ('succeeded', '已截断'))
-        self._assert_complete_after_restart()
+        self._assert_ended_after_restart()
 
     def test_missing_file_can_be_created_and_edited_once_across_failover(self):
         def edit(nl):
@@ -1370,7 +1345,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         _, store, _, chat, _ = self._make_chat(harness, real_files=True)
         runner = self._activity_runner(chat)
         runner.run()
-        self.assertEqual(runner.status()['last_activity']['result'], '部分完成')
+        self.assertEqual(runner.status()['last_activity']['result'], '已结束')
         self.assertEqual(harness.calls[-1]['model'], 'fake-backup')
         states = [r['state'] for r in store.read('test/tools.jsonl') if r['state'] != '进行中']
         self.assertEqual(states, ['被拒绝', '被拒绝', '成功', '成功', '已存在'])
@@ -1475,15 +1450,15 @@ class G202ModelRoutingTests(unittest.TestCase):
         chat.outbox.flush()
         sent = [r['content'] for r in store.read(chat.path) if r.get('role') == 'assistant']
         self.assertEqual(sent, ['First', 'Second'])
-        self.assertEqual(runner.status()['last_activity']['result'], '完成')
+        self.assertEqual(runner.status()['last_activity']['result'], '已结束')
 
-        self._assert_complete_after_restart()
+        self._assert_ended_after_restart()
 
-    def _assert_complete_after_restart(self):
+    def _assert_ended_after_restart(self):
         def history(req):
             if req['messages'][-1]['role'] == 'tool':
                 record = req['messages'][-1]['content']
-                self.assertIn('Complete:', record)
+                self.assertIn('Ended:', record)
                 self.assertNotIn('deferred', record)
                 self.assertNotIn('Partially complete', record)
                 return _ok_reply(req, 'Checked.')
@@ -1505,7 +1480,7 @@ class G202ModelRoutingTests(unittest.TestCase):
     def test_resume_does_not_repeat_a_delivered_message_when_done_changes(self):
         messages, wake = self._resume_bubble(['first'], limit=3)
         self.assertEqual(messages, ['first'])
-        self.assertEqual(wake['result'], '完成')
+        self.assertEqual(wake['result'], '已结束')
         self.assertEqual(wake['tools'][-1]['state'], '已存在')
 
     def test_resume_recognizes_a_message_from_an_older_ledger(self):
@@ -1635,7 +1610,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         resume_claimed(restarted, task, hub.output, runner=AutonomyController(restarted, hub))
         self.assertEqual(path.read_text(), 'A')
         wake = next(r for r in store.read('test/autonomy.jsonl') if r['started_at'] == task['autonomy_run_id'])
-        self.assertEqual(wake['result'], '完成')
+        self.assertEqual(wake['result'], '已结束')
         self.assertEqual(restarted.paused_tasks.paused_task(task['id'])['status'], 'completed')
 
     def test_failed_autonomy_resume_does_not_create_another_task(self):
@@ -1712,12 +1687,16 @@ class G202ModelRoutingTests(unittest.TestCase):
         reopened_hub.chat = restarted
         reopened = AutonomyController(restarted, reopened_hub)
         restarted.activity_enabled = activity.enabled
+        # This independent wake was already waiting when the user paused a different goal.
+        restarted.long_tasks.invoke('quest_update', {'action': 'create', 'title': 'Other', 'goal': 'Other goal'})
+        restarted.long_tasks.edit_from_desktop(restarted.long_tasks.read()['task_id'], {'state': 'paused'})
         due = restarted.paused_tasks.claim_due_paused_task(restarted)
         self.assertIsNotNone(due)
         normal_output, normal_approval = restarted.output, restarted.approval
         reopened_hub.input_coordinator.set_composing(True)
         resume_claimed(restarted, due, reopened_hub.output, runner=reopened)
         self.assertFalse(reopened_hub.autonomy_busy)
+        self.assertEqual(restarted.long_tasks.read()['status'], 'paused')
         from veil.server.activity_view import tool_activity_snapshot
         self.assertEqual(tool_activity_snapshot(reopened_hub)[0][-1]['state'], '已暂缓')
         self.assertEqual(reopened.rows[0]['result'], '搁置')
@@ -1745,7 +1724,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual([r['content'] for r in sent], ['A real resumed bubble.', 'Second line.'])
         self.assertEqual(tool_activity_snapshot(reopened_hub)[0][-1]['state'], '成功')
         activity_row = reopened.status()['last_activity']
-        self.assertEqual(activity_row['result'], '完成')
+        self.assertEqual(activity_row['result'], '已结束')
         self.assertEqual([(t['tool'], t['state']) for t in activity_row['tools']], [('bubble_up', '成功')])
         self.assertTrue(any(event.get('kind') == 'assistant' and event.get('text') == 'A real resumed bubble.' for event in reopened_hub.events))
         self.assertEqual(restarted.turn.actual_model['model'], 'fake-backup')
@@ -1782,7 +1761,8 @@ class G202ModelRoutingTests(unittest.TestCase):
                 )
         self.assertIsNone(chat.bg)
         task = chat.paused_tasks.paused_task()
-        self.assertIn('成功；已截断', chat.paused_tasks.resume_context(task))
+        prior, = json.loads(chat.paused_tasks.resume_context(task))['prior_tools']
+        self.assertEqual((prior['state'], prior['result_state']), ('succeeded', '已截断'))
         self.assertEqual(Decimal(task['autonomy_base_budget']), 0)
         self.assertEqual(task['autonomy_run_id'], wake_id)
         resume_claimed(chat, task, lambda *_: None)
@@ -1812,6 +1792,53 @@ class G202ModelRoutingTests(unittest.TestCase):
         _, _, _, restarted, _ = self._make_chat(harness, authorized=None)
         self.assertIsNone(restarted.paused_tasks.claim_due_paused_task(restarted))
         self.assertEqual(len(harness.calls), 1)
+
+    def test_user_paused_goal_holds_its_waiting_autonomous_continuation(self):
+        harness, files = FakeProviderHarness({}), FakeTools()
+        _, _, _, chat, _ = self._make_chat(harness, tools=files)
+        chat.activity_enabled = lambda: True
+        chat.long_tasks.invoke('quest_update', {'action': 'create', 'title': 'Packing', 'goal': 'Write the packing list'})
+        goal = chat.long_tasks.read()
+        with chat.background_turn('fixture-wake'):
+            task = chat.paused_tasks.save_paused_task(
+                chat, role='autonomy', autonomy=True, request_id='original', goal=goal['goal'],
+                task_id=goal['task_id'], input_text=goal['goal'], completed_results=[],
+                failure_reason='provider unavailable', failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
+        chat.long_tasks.edit_from_desktop(goal['task_id'], {'state': 'paused'})
+        self._advance(3600)
+        _, state, _ = chat.long_tasks.invoke('quest_update', {'action': 'update', 'task_id': goal['task_id'], 'status': 'active'})
+        self.assertEqual(state, '被拒绝')
+        self.assertIsNone(chat.paused_tasks.claim_due_paused_task(chat))
+        self.assertEqual(chat.paused_tasks.paused_task(task['id'])['resume_attempts'], 0)
+        chat.long_tasks.edit_from_desktop(goal['task_id'], {'state': 'active'})
+        claimed = chat.paused_tasks.claim_due_paused_task(chat)
+        chat.long_tasks.edit_from_desktop(goal['task_id'], {'state': 'paused'})
+        resume_claimed(chat, claimed, lambda *_: None)
+        self.assertFalse(harness.calls)
+        self.assertEqual(chat.paused_tasks.paused_task(task['id'])['status'], 'waiting')
+
+        def finish(req):
+            if len(harness.calls) == 1:
+                chat.long_tasks.edit_from_desktop(goal['task_id'], {'state': 'paused'})
+                call = _tool_call('write', 'scribble', {'path': 'note.txt', 'content': 'Should not run.'})
+                return httpx.Response(200, json=_completion_json(req['model'], tool_calls=[call]))
+            if len(harness.calls) == 2:
+                call = _tool_call('finish', 'quest_update', {'action': 'update', 'task_id': goal['task_id'],
+                                  'status': 'completed', 'progress_update': 'Verified fixture/result.html'})
+                return httpx.Response(200, json=_completion_json(req['model'], tool_calls=[call]))
+            self.assertIn('Long task updated; status: completed.', req['messages'][-1]['content'])
+            return _ok_reply(req, 'The verified result is at fixture/result.html.')
+
+        harness.handlers.update(dict.fromkeys(('fake-primary', 'fake-backup'), finish))
+        chat.long_tasks.edit_from_desktop(goal['task_id'], {'state': 'active'})
+        resume_claimed(chat, chat.paused_tasks.claim_due_paused_task(chat), lambda *_: None)
+        held = chat.paused_tasks.paused_task(task['id'])
+        self.assertEqual((held['status'], held['resume_attempts'], files.invocations), ('waiting', 0, []))
+        chat.long_tasks.edit_from_desktop(goal['task_id'], {'state': 'active'})
+        resume_claimed(chat, chat.paused_tasks.claim_due_paused_task(chat), lambda *_: None)
+        self.assertEqual(len(harness.calls), 3)
+        self.assertEqual(chat.long_tasks.read()['status'], 'completed')
+        self.assertEqual(chat.paused_tasks.paused_task(task['id'])['status'], 'completed')
 
     def test_legacy_foreground_resume_is_not_claimed_or_dispatched(self):
         harness = FakeProviderHarness({})
@@ -2206,12 +2233,8 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         def primary(request):
             if len(harness.calls) == 1:
+                self.assertEqual(request['thinking'], {'type': 'enabled'})
                 return _reasoning_cutoff('custom-think', 'reasoning', completion_tokens=128)
-            if len(harness.calls) == 2:
-                self.assertIsNone(request['tools'])
-                self.assertEqual(request['thinking'], {'type': 'disabled'})
-                self.assertLessEqual(request['max_tokens'], 512)
-                return _fixture_reply('custom-think', 'Relay done.')
             return _fixture_reply('custom-think', 'Noted.')
 
         harness = FakeProviderHarness({'custom-think': primary})
@@ -2219,10 +2242,11 @@ class G202ModelRoutingTests(unittest.TestCase):
         cfg.models.save({'request_options': {'autonomy': {
             'extra_body': {'thinking': {'type': 'enabled'}},
         }}})
-        self.assertEqual(chat.send('Check relay work.', autonomy=True), 'Relay done.')
+        self.assertEqual(chat.send('Check relay work.', autonomy=True), '')
+        self.assertEqual(len(harness.calls), 1)
         # System notice after assistant also gets user wake boundary because thinking=enabled
         chat.send('Background task finished.', system_event=True, persist_user=False)
-        self.assertEqual(len(harness.calls), 3)
+        self.assertEqual(len(harness.calls), 2)
         self.assertEqual(harness.calls[-1]['messages'][-1]['role'], 'user')
         self.assertIn('not a user message', harness.calls[-1]['messages'][-1]['content'])
 

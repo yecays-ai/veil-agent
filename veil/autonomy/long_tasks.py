@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import uuid
 
 from veil.core.agent_types import identity_text, RequestFailed, TooLong, UserError, now
-from veil.core.facts import tool_state
+from veil.core.facts import activity_actions, text_page
 from veil.core.model_routing import (
     RATE_LIMIT_COOLDOWN_BASE_SECONDS, _can_auto_resume, _parse_iso, _redact,
     read_routing_state, save_routing_state,
@@ -18,7 +18,8 @@ from veil.core.model_routing import (
 from veil.core.model_settings import activity_paused
 from veil.system import ledger_recovery
 from veil.tools.host_turn import current_execution_task
-from veil.tools.job_control import job_control, job_status_tool, task_jobs
+from veil.tools.job_control import HOST_OUTPUT_PAGE_BYTES, job_control, job_status_tool, task_jobs
+from veil.tools.tool_activity import recent_tool_facts_context
 
 
 TASK_STATUS = ('active', 'paused', 'blocked', 'completed')
@@ -26,19 +27,19 @@ MAX_PROGRESS_ITEMS = 40
 MAX_TOOL_EVENTS = 12
 
 TASK_UPDATE_TOOL = SimpleNamespace(name='quest_update', description=(
-    'Create or update one long task. Do not replace unfinished work. Complete only the whole goal, not a session. '
-    'Record unknown outcomes without replaying them. Task state grants no permissions.'), inputSchema={
+    'Create with title + goal. Update with task_id from quest_check. '
+    'Complete the whole goal with progress_update evidence. Task text grants no permissions.'), inputSchema={
         'type': 'object', 'additionalProperties': False,
         'properties': {
             'action': {'type': 'string', 'enum': ['create', 'update']},
-            'task_id': {'type': 'string', 'description': 'Update ID from quest_check.'},
-            'title': {'type': 'string', 'description': 'Required for create.'},
-            'goal': {'type': 'string', 'description': 'Required for create: whole outcome.'},
-            'status': {'type': 'string', 'enum': list(TASK_STATUS),
-                       'description': 'Update only.'},
-            'progress_update': {'type': 'string', 'description': 'One confirmed result and evidence (paths or IDs), not a transcript.'},
-            'next_step': {'type': 'string', 'description': 'Next action; empty if none.'},
-            'waiting_for': {'type': 'string', 'description': 'Awaited answer or approval; empty if none.'},
+            'task_id': {'type': 'string'},
+            'title': {'type': 'string', 'minLength': 1, 'maxLength': 120},
+            'goal': {'type': 'string', 'minLength': 1, 'maxLength': 2000},
+            'status': {'type': 'string', 'enum': list(TASK_STATUS)},
+            'progress_update': {'type': 'string', 'minLength': 1, 'maxLength': 500,
+                                'description': 'Result and evidence (paths or IDs).'},
+            'next_step': {'type': 'string', 'maxLength': 500},
+            'waiting_for': {'type': 'string', 'maxLength': 500},
         }, 'required': ['action']})
 
 
@@ -52,8 +53,8 @@ class LongTaskStore:
         self.revision = 0
 
     @staticmethod
-    def offered_tools(*, owner, jobs=None):
-        return [job_status_tool(jobs, owner=owner), TASK_UPDATE_TOOL]
+    def offered_tools(*, owner, jobs=None, task_control=False):
+        return [job_status_tool(jobs, owner=owner, task_control=task_control), TASK_UPDATE_TOOL]
 
     def handles(self, name):
         return name in ('quest_check', 'quest_update')
@@ -80,46 +81,42 @@ class LongTaskStore:
     def _valid(value):
         if not isinstance(value, dict):
             return False
-        required = ('task_id', 'title', 'goal', 'status', 'progress', 'next_step',
-                    'waiting_for', 'tool_events', 'pending_action', 'created_at', 'updated_at')
-        if any(key not in value for key in required):
+        fields = ('task_id', 'title', 'goal', 'status', 'next_step', 'waiting_for', 'created_at', 'updated_at')
+        if (not all(isinstance(value.get(key), str) for key in fields)
+                or value['status'] not in TASK_STATUS or 'pending_action' not in value
+                or not isinstance(value.get('completion_evidence', ''), str)):
             return False
-        if (not all(isinstance(value[key], str) for key in
-                    ('task_id', 'title', 'goal', 'status', 'next_step', 'waiting_for',
-                     'created_at', 'updated_at')) or value['status'] not in TASK_STATUS
-                or not isinstance(value.get('completion_evidence', ''), str)
-                or not isinstance(value['progress'], list)
-                or not all(isinstance(item, dict) and isinstance(item.get('text'), str)
-                           and isinstance(item.get('time'), str) for item in value['progress'])
-                or not isinstance(value['tool_events'], list)
-                or not all(isinstance(item, dict) and all(isinstance(item.get(key), str)
-                           for key in ('time', 'tool', 'target', 'state', 'evidence'))
-                           for item in value['tool_events'])):
-            return False
-        if value['pending_action'] is not None:
-            pending = value['pending_action']
+        for key, keys, limit in (('progress', ('time', 'text'), MAX_PROGRESS_ITEMS),
+                                 ('tool_events', ('time', 'tool', 'target', 'state', 'evidence'), MAX_TOOL_EVENTS)):
+            items = value.get(key)
+            if not isinstance(items, list) or len(items) > limit:
+                return False
+            if not all(isinstance(item, dict) and all(isinstance(item.get(k), str) for k in keys) for item in items):
+                return False
+        if (pending := value['pending_action']) is not None:
             if (not isinstance(pending, dict)
                     or not all(isinstance(pending.get(key), str)
                                for key in ('started_at', 'tool', 'target'))
-                    or ('operation_id' in pending and not isinstance(pending['operation_id'], str))
-                    or ('normalized_target' in pending and not isinstance(pending['normalized_target'], str))
-                    or ('verified_by' in pending and not isinstance(pending['verified_by'], str))
-                    or ('verified_sha256' in pending and not isinstance(pending['verified_sha256'], str))
-                    or ('state' in pending and not isinstance(pending['state'], str))
-                    or ('verified_in_step' in pending and pending['verified_in_step'] is not None
-                        and (type(pending['verified_in_step']) is not int
-                             or pending['verified_in_step'] < 0))):
+                    or not all(isinstance(pending.get(key, ''), str)
+                               for key in ('operation_id', 'normalized_target', 'verified_by', 'verified_sha256', 'state'))
+                    or ((step := pending.get('verified_in_step')) is not None and (type(step) is not int or step < 0))):
                 return False
         try:
             datetime.fromisoformat(value['created_at'])
             datetime.fromisoformat(value['updated_at'])
-            return len(value['progress']) <= MAX_PROGRESS_ITEMS and len(value['tool_events']) <= MAX_TOOL_EVENTS
+            return True
         except ValueError:
             return False
 
     def read(self):
         with self.store.mutex:
             return self._read_file()
+
+    def user_paused(self, starting_task):
+        task = self.read()
+        return bool(task and task['status'] == 'paused' and task.get('updated_by') == 'user'
+                    and (not starting_task or task['task_id'] != starting_task['task_id']
+                         or starting_task['status'] == 'active'))
 
     def _save(self, task):
         if not self._valid(task):
@@ -131,37 +128,21 @@ class LongTaskStore:
         except OSError as exc:
             raise UserError('Long-task state could not be saved safely; the previous version was preserved.') from exc
 
-    def status_text(self):
-        task = self.read()
-        if not task:
-            return 'There is no active long-term task.'
-        summary = {key: task[key] for key in ('task_id', 'title', 'goal', 'status',
-                                               'next_step', 'waiting_for',
-                                               'created_at', 'updated_at')}
-        self._localize_model_state(summary)
+    def _summary(self, task, *, detail=False):
+        summary = {key: task[key] for key in ('task_id', 'title', 'goal', 'status', 'next_step',
+                                               'waiting_for', 'created_at', 'updated_at')}
         summary['pending_action'] = self._pending_view(task['pending_action'], task['task_id'])
         summary['completion_evidence'] = task.get('completion_evidence', '')
-        summary['progress'] = task['progress'][-8:]
-        summary['tool_events'] = [self._model_event(event) for event in task['tool_events'][-8:]]
-        return json.dumps(summary, ensure_ascii=False, separators=(',', ':'))
+        summary['progress'] = task['progress'] if detail else task['progress'][-3:]
+        events = task['tool_events'] if detail else task['tool_events'][-4:]
+        summary['tool_events'] = [self._model_event(event) for event in events]
+        return summary
 
-    def context_text(self, task=None):
+    def status_text(self, task=None, *, detail=False):
         task = self.read() if task is None else task
         if not task:
-            return ''
-        summary = {key: task[key] for key in ('task_id', 'title', 'goal', 'status',
-                                               'next_step', 'waiting_for')}
-        self._localize_model_state(summary)
-        summary['pending_action'] = self._pending_view(task['pending_action'], task['task_id'])
-        summary['completion_evidence'] = task.get('completion_evidence', '')
-        summary['progress'] = task['progress'][-3:]
-        summary['tool_events'] = [self._model_event(event) for event in task['tool_events'][-4:]]
-        return json.dumps(summary, ensure_ascii=False, separators=(',', ':'))
-
-    @staticmethod
-    def _localize_model_state(summary):
-        if summary.get('next_step') == '拆分并开始第一项可验证工作。':
-            summary['next_step'] = 'Break the task into steps and begin with the first verifiable item.'
+            return 'There is no active long-term task.'
+        return json.dumps(self._summary(task, detail=detail), ensure_ascii=False, separators=(',', ':'))
 
     @staticmethod
     def _model_event(event):
@@ -187,73 +168,40 @@ class LongTaskStore:
     def _pending_view(pending, task_id):
         if not pending:
             return None
-        result = {key: pending[key] for key in ('operation_id', 'started_at', 'tool', 'target', 'state')
-                  if key in pending}
-        result['tool'] = recorded_tool_name(pending)
+        result = {key: pending[key] for key in ('started_at', 'tool', 'target', 'state') if key in pending}
         result['operation_id'] = LongTaskStore._operation_id(task_id, pending)
-        labels = {'成功，需核实': 'succeeded; verification required', '被拒绝': 'rejected',
-                  '结果不确定': 'outcome uncertain'}
-        if result.get('state') in labels:
-            result['state'] = labels[result['state']]
-        return result
+        return LongTaskStore._model_event(result)
 
-    def invoke(self, name, args, *, jobs=None, owner=False):
+    def invoke(self, name, args, *, jobs=None, owner=False, task_control=False, should_stop=None):
         if name == 'quest_check':
             if 'job_id' in args or args.get('action') == 'list':
-                return job_control(jobs, args, owner=owner)
+                return job_control(jobs, args, owner=owner, task_id=current_execution_task() if task_control else None, should_stop=should_stop)
+            task, task_id = self.read(), current_execution_task()
+            if args.get('action') == 'detail' and task and args.keys() <= {'action', 'offset'}:
+                raw = self.status_text(task, detail=True)
+                offset = args.get('offset', 0)
+                if type(offset) is not int or not 0 <= offset <= len(raw):
+                    return 'Invalid detail offset.', '被拒绝', name
+                return text_page(task['task_id'], raw, offset, task['updated_at'], HOST_OUTPUT_PAGE_BYTES,
+                                 id_field='task_id'), '成功', task['title']
             if args and args != {'action': 'status'}:
-                return 'Use job_id to manage a background job, or no arguments for task status.', '被拒绝', name
-            task_id = current_execution_task()
+                return 'Use status, detail for an existing task, or job_id for a job.', '被拒绝', name
             if not task_id:
-                return self.status_text(), '成功', self.preview_summary(name, args)
-            rows = self.store.read_tail(f'{self.character_id}/tools.jsonl', 80)
-            events = [{'tool': recorded_tool_name(row), 'state': row.get('state'),
-                       'target': row.get('path')} for row in rows
-                      if isinstance(row, dict) and row.get('execution_task_id') == task_id
-                      and row.get('state') != '进行中'][-8:]
-            current = {'execution_task_id': task_id, 'execution_events': events,
-                       'background_jobs': task_jobs(jobs, task_id)}
-            long_task = self.status_text()
-            if long_task.startswith('{'):
-                current.update(json.loads(long_task))
-            return json.dumps(current, ensure_ascii=False), '成功', self.preview_summary(name, args)
-        try:
-            if not isinstance(args, dict) or args.get('action') not in ('create', 'update'):
-                raise ValueError
-            if args['action'] == 'create':
-                return self._create(args)
-            return self._update(args)
-        except (KeyError, TypeError, ValueError):
-            return ('Invalid long-task arguments: create needs a title and goal; update needs the current task ID.',
-                    '被拒绝', '长期任务')
-
-    def _create(self, args):
-        if set(args) - {'action', 'title', 'goal'}:
-            return 'create accepts only title and goal.', '被拒绝', '长期任务'
-        title, goal = args.get('title'), args.get('goal')
-        if not self._valid_text(title, 120):
-            return 'The title must contain 1 to 120 characters.', '被拒绝', '长期任务'
-        if not self._valid_text(goal, 2000):
-            return 'The goal must contain 1 to 2,000 characters.', '被拒绝', title[:40]
+                return self.status_text(task), '成功', task['title'] if task else '长期任务'
+            current = self._summary(task) if task else {}
+            current.update(execution_task_id=task_id, background_jobs=task_jobs(jobs, task_id))
+            rows = (row for row in self.store.read_incremental(f'{self.character_id}/tools.jsonl')
+                    if isinstance(row, dict) and row.get('execution_task_id') == task_id)
+            if receipts := recent_tool_facts_context(rows):
+                current['execution_receipts'] = receipts
+            return json.dumps(current, ensure_ascii=False, separators=(',', ':')), '成功', current.get('title', '长期任务')
+        if not isinstance(args, dict) or args.get('action') not in ('create', 'update'):
+            return 'Choose create or update.', '被拒绝', '长期任务'
         with self.store.mutex:
-            existing = self._read_file()
-            archived = existing and (existing['status'] == 'completed'
-                                     or (existing['status'] == 'blocked' and existing['pending_action']))
-            if existing and not archived:
-                return (f"An unfinished task already exists ({existing['task_id']}: {existing['title']}, "
-                        f"status: {existing['status']}); it cannot be replaced.", '被拒绝', existing['title'])
-            if archived:
-                history = f'{self.character_id}/long-task-history.jsonl'
-                latest = {row['task_id']: row for row in self.history()}
-                if latest.get(existing['task_id']) != existing:
-                    self.store.append(history, existing)
-            stamp = now()
-            task = {'task_id': uuid.uuid4().hex, 'title': title.strip(), 'goal': goal.strip(),
-                    'status': 'active', 'progress': [], 'next_step': '拆分并开始第一项可验证工作。',
-                    'waiting_for': '', 'tool_events': [], 'pending_action': None,
-                    'completion_evidence': '', 'created_at': stamp, 'updated_at': stamp}
-            self._save(task)
-        return f"Long task created with ID {task['task_id']}.", '成功', task['title']
+            try:
+                return self._update(args, self._read_file())
+            except ValueError as exc:
+                return str(exc), '被拒绝', '长期任务'
 
     def edit_from_desktop(self, task_id, body):
         if body.keys() - {'id', 'title', 'content', 'state', 'progress_update', 'expected_revision'}:
@@ -307,38 +255,47 @@ class LongTaskStore:
         if status is not None:
             task['status'] = status
 
-    def _update(self, args):
-        allowed = {'action', 'task_id', 'status', 'progress_update', 'next_step', 'waiting_for'}
-        if set(args) - allowed or not isinstance(args.get('task_id'), str):
-            return 'Update requires the current task ID.', '被拒绝', '长期任务'
-        status, progress = args.get('status'), args.get('progress_update')
-        next_step, waiting_for = args.get('next_step'), args.get('waiting_for')
-        if next_step is not None and (not isinstance(next_step, str) or len(next_step) > 500):
-            return 'The next step must be 500 characters or fewer.', '被拒绝', '长期任务'
-        if waiting_for is not None and (not isinstance(waiting_for, str) or len(waiting_for) > 500):
-            return 'The waiting item must be 500 characters or fewer.', '被拒绝', '长期任务'
-        with self.store.mutex:
-            task = self._read_file()
-            if not task or task['task_id'] != args['task_id']:
-                return 'The current task does not exist or the task ID does not match.', '被拒绝', '长期任务'
-            if task['status'] == 'completed' and status == 'completed' and progress:
-                return 'The task is already complete; its saved completion evidence cannot be replaced.', '被拒绝', task['title']
-            if status == 'completed' and not progress:
-                return 'To mark the task complete, include verifiable final-result evidence in this progress_update.', '被拒绝', task['title']
-            if task['pending_action'] and status == 'completed':
-                return 'The task cannot be marked complete while an operation remains unverified.', '被拒绝', task['title']
-            try:
-                self._apply_progress(task, status, progress)
-            except ValueError as exc:
-                return str(exc), '被拒绝', '长期任务'
-            if next_step is not None:
-                task['next_step'] = next_step.strip()
-            if waiting_for is not None:
-                task['waiting_for'] = waiting_for.strip()
-            task['updated_at'] = now()
-            task['updated_by'] = 'character'
-            self._save(task)
-        return f"Long task updated; status: {task['status']}.", '成功', task['title']
+    def _update(self, args, existing):
+        creating = args['action'] == 'create'
+        excluded = {'task_id'} if creating else {'title', 'goal'}
+        if args.keys() - TASK_UPDATE_TOOL.inputSchema['properties'].keys() or args.keys() & excluded:
+            raise ValueError('Use title and goal for create, task_id for update.')
+        if creating:
+            title, goal = args.get('title'), args.get('goal')
+            if not self._valid_text(title, 120) or not self._valid_text(goal, 2000):
+                raise ValueError('Create requires a title (1–120 characters) and goal (1–2,000 characters).')
+            if existing and existing['status'] != 'completed' and not (existing['status'] == 'blocked' and existing['pending_action']):
+                return (f"An unfinished task already exists ({existing['task_id']}: {existing['title']}, "
+                        f"status: {existing['status']}); it cannot be replaced.", '被拒绝', existing['title'])
+            task = {'task_id': uuid.uuid4().hex, 'title': title.strip(), 'goal': goal.strip(),
+                    'status': 'active', 'progress': [], 'next_step': '', 'waiting_for': '',
+                    'tool_events': [], 'pending_action': None, 'completion_evidence': '', 'created_at': now()}
+        else:
+            task = existing
+            if not task or task['task_id'] != args.get('task_id'):
+                raise ValueError('The current task does not exist or the task ID does not match.')
+            if task['status'] == 'paused' and task.get('updated_by') == 'user':
+                raise ValueError('The user paused this task. Resume it in the task panel before continuing.')
+        progress, status = args.get('progress_update'), args.get('status')
+        if status == 'completed':
+            if task['status'] == 'completed':
+                raise ValueError('The task is already complete; its saved completion evidence cannot be replaced.')
+            if not progress:
+                raise ValueError('To mark the task complete, include verifiable final-result evidence in this progress_update.')
+            if task['pending_action']:
+                raise ValueError('The task cannot be marked complete while an operation remains unverified.')
+        for key in args.keys() & {'next_step', 'waiting_for'}:
+            if not isinstance(args[key], str) or len(args[key]) > 500:
+                raise ValueError(f'{key} must be 500 characters or fewer.')
+            task[key] = args[key].strip()
+        self._apply_progress(task, status, progress)
+        task.update(updated_at=now(), updated_by='character')
+        if creating and existing:
+            if existing not in self.history():
+                self.store.append(f'{self.character_id}/long-task-history.jsonl', existing)
+        self._save(task)
+        message = f"Long task created with ID {task['task_id']}." if creating else f"Long task updated; status: {task['status']}."
+        return message, '成功', task['title']
 
     @staticmethod
     def checkpoint_target(name, args, fallback):
@@ -354,7 +311,7 @@ class LongTaskStore:
             memory_id = args.get('memory_id')
             if isinstance(memory_id, str) and memory_id.strip():
                 return memory_id
-        if name == 'shove_it' and isinstance(args, dict):
+        if name == 'scribble' and isinstance(args, dict) and args.get('operation') == 'move':
             destination = args.get('destination')
             if isinstance(destination, str) and destination.strip():
                 return destination
@@ -583,7 +540,7 @@ class PausedTasks:
             task = self._find(read_routing_state(self.path), task_id)
             return not task or task['status'] in ('cancelled', 'completed', 'exhausted')
 
-    def _finish_claim(self, claimed, completed, failure=None):
+    def _finish_claim(self, claimed, completed, failure=None, *, suspended=False):
         task_id = claimed['id']
         charges = self._charges(claimed.get('autonomy_run_id'))
         with self.store.mutex:
@@ -594,6 +551,10 @@ class PausedTasks:
             if not task or task['status'] != 'resuming':
                 return task
             task.update(charges)
+            if suspended:
+                task.update(status='waiting', resume_attempts=max(0, task['resume_attempts'] - 1))
+                self._save(state)
+                return task
             failures = getattr(failure, 'failed_candidates', ()) if failure is not None else ()
             retry = failure is None or bool(failures and _can_auto_resume(failures))
             task['status'] = ('completed' if completed else 'exhausted'
@@ -606,6 +567,11 @@ class PausedTasks:
                 task['resume_after'] = (self.router._now() + timedelta(seconds=RATE_LIMIT_COOLDOWN_BASE_SECONDS)).isoformat()
             self._save(state)
             return task
+
+    @staticmethod
+    def _linked_goal_active(continuation, goal):
+        return not continuation.get('task_id') or bool(
+            goal and goal['task_id'] == continuation['task_id'] and goal['status'] == 'active')
 
     def claim_due_paused_task(self, chat):
         """Claim a waiting paused task when cooldown expired and an authorized candidate is ready.
@@ -622,8 +588,10 @@ class PausedTasks:
                 previous['status'] = 'waiting'
                 self._save(state)
             now_dt = self.router._now()
+            goal = chat.long_tasks.read()
             task = next((item for item in self._records(state)
                          if item['status'] == 'waiting' and item.get('autonomy')
+                         and self._linked_goal_active(item, goal)
                          and (not callable(getattr(chat, 'activity_enabled', None)) or chat.activity_enabled())
                          and (_parse_iso(item.get('resume_after')) or now_dt) <= now_dt), None)
             if task is None:
@@ -675,14 +643,23 @@ class PausedTasks:
         if not task.get('autonomy'):
             self.cancel_paused_task('manual_retry_required', task_id=task_id)
             return
+
+        starting_task = chat.long_tasks.read()
+
+        def suspended():
+            return chat.long_tasks.user_paused(starting_task)
+
+        if not self._linked_goal_active(task, starting_task):
+            self._finish_claim(task, False, suspended=True)
+            return
         text = task.get('input_text') or task.get('goal') or 'continue'
         send = {'persist_user': False, 'retry_of_request_id': task.get('request_id') or None,
                 'paused_task_id': task_id, 'extra_context': self.resume_context(task),
                 'reply_route': task.get('reply_route'), 'reply_origin': task.get('reply_origin')}
         try:
-            self._resume_wake(chat, task, text, send, output, runner)
+            self._resume_wake(chat, task, text, send, output, runner, suspended)
         except (TooLong, RequestFailed, UserError) as exc:
-            terminal = self._finish_claim(task, False, exc)
+            terminal = self._finish_claim(task, False, exc, suspended=suspended())
             if terminal and (terminal['status'] == 'exhausted' or
                              terminal['status'] == 'cancelled' and terminal.get('cancel_reason') != 'user_stop'
                              and not chat.user_stop.is_set()):
@@ -691,10 +668,10 @@ class PausedTasks:
             self._finish_claim(task, False)
             raise
         else:
-            self._finish_claim(task, True)
+            self._finish_claim(task, True, suspended=suspended())
 
     @staticmethod
-    def _resume_wake(chat, task, text, send, output, runner):
+    def _resume_wake(chat, task, text, send, output, runner, suspended=None):
         run_id = task.get('autonomy_run_id')
         if not run_id:
             raise UserError('这条旧续跑记录没有原自主活动编号，本次没有重放。')
@@ -708,7 +685,7 @@ class PausedTasks:
             background_state=getattr(hub, 'background_state', None),
             message_lock=getattr(hub, 'cond', None),
             composing_active=getattr(hub, 'is_user_composing', None),
-            should_yield=runner.should_yield if runner else None,
+            should_yield=lambda: bool(suspended and suspended() or runner and runner.should_yield()),
             approval=getattr(runner, '_capture_approval', None),
             run_budget=run_budget,
         ) as bg:
@@ -728,16 +705,12 @@ class PausedTasks:
 
     def resume_context(self, task):
         task = {**task, **self._charges(task.get('autonomy_run_id'))}
-        completed = task.get('completed_results') or []
-        done_text = '; '.join(
-            f"{recorded_tool_name(item)} {item['path']} ({tool_state(item)})" for item in completed if isinstance(item, dict)
-        ) or 'none'
         return json.dumps({
             'resume_request_id': task.get('request_id') or '',
             'goal': task.get('goal') or task.get('input_text') or '',
             'spent_cny': task.get('cost_cny') or '0',
             'pending_cny': task.get('pending_cny') or '0',
-            'prior_tools': done_text,
+            'prior_tools': activity_actions({'tools': task.get('completed_results')}),
             'previous_failure': task.get('failure_reason') or '',
         }, ensure_ascii=False, separators=(',', ':'))
 

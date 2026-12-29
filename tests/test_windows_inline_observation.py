@@ -64,14 +64,14 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
 
         backend.manage_window = activate
         res, state, _ = tools.invoke('herd_window', {'app_id': 'notepad', 'window_id': WINDOW_ID,
-                                                     'action': 'activate', 'observe': 'auto'})
+                                                     'action': 'activate', 'observe': 'force'})
         self.assertEqual(state, '成功', res)
         data = json.loads(res.split('\n', 1)[1])
         self.assertEqual(data['title'], 'notes.txt - Notepad')
         self.assertEqual(data['observation']['screenshot_frame']['frame_id'], 'a' * 24)
         self.assertEqual(observation_image_message(res)['content'][1]['image_url']['url'], png)
         _, bad_state, _ = tools.invoke('herd_window', {'app_id': 'notepad', 'window_id': WINDOW_ID,
-                                                       'action': 'minimize', 'observe': 'auto'})
+                                                       'action': 'minimize', 'observe': 'force'})
         self.assertEqual(bad_state, '被拒绝')
 
     def test_open_app_lazy_discovers_and_observes_in_one_call(self):
@@ -87,7 +87,7 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
             'process_path': calc_exe, 'process': 'calc.exe', 'title': 'Calculator',
             'state': 'visible, foreground', 'foreground': True,
         }))
-        res, state, _ = tools.invoke('open_app', {'app_id': 'calculator', 'observe': 'auto'})
+        res, state, _ = tools.invoke('open_app', {'app_id': 'calculator', 'observe': 'force'})
         self.assertEqual(state, '成功', res)
         discovery.discover_applications.assert_called_once()
         data = json.loads(res.split('\n', 1)[1])
@@ -123,7 +123,7 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
         with execution_task('play-task'), host_work_scope(HostWork(tools.character_id, 'play music')):
             res1, st1, _ = tools.invoke('poke_control', {
                 'app_id': 'player', 'window_id': mini_wid, 'action': 'visual_click',
-                'frame_id': 'a' * 24, 'x': 10, 'y': 10, 'observe': 'auto',
+                'frame_id': 'a' * 24, 'x': 10, 'y': 10, 'observe': 'force',
             }, owner_task=True)
             self.assertEqual(st1, '成功', res1)
             d1 = json.loads(res1.split('\n', 1)[1])
@@ -211,7 +211,7 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
             def model(messages, **kwargs):
                 seen.append(list(messages))
                 if len(seen) == 1:
-                    return tool_response([_call('open_app', {'app_id': 'notepad', 'observe': 'auto'}, 'c1')]), 100, 20, 0, 'stop'
+                    return tool_response([_call('open_app', {'app_id': 'notepad', 'observe': 'force'}, 'c1')]), 100, 20, 0, 'stop'
                 if len(seen) == 2:
                     tool_text = next(m['content'] for m in messages if m.get('role') == 'tool')
                     data = json.loads(tool_text[tool_text.index('{'):tool_text.rindex('}') + 1])
@@ -321,7 +321,7 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
 
         backend.read_controls = wedged_read
         res, state, _ = tools.invoke('herd_window', {
-            'app_id': 'notepad', 'window_id': WINDOW_ID, 'action': 'activate', 'observe': 'auto',
+            'app_id': 'notepad', 'window_id': WINDOW_ID, 'action': 'activate', 'observe': 'force',
         })
         self.assertEqual(state, '成功', res)
         data = json.loads(res.split('\n', 1)[1])
@@ -333,7 +333,7 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
 
         # Follow-up inline observe on the same wedged window must back off immediately without another UIA read.
         res2, state2, _ = tools.invoke('herd_window', {
-            'app_id': 'notepad', 'window_id': WINDOW_ID, 'action': 'activate', 'observe': 'auto',
+            'app_id': 'notepad', 'window_id': WINDOW_ID, 'action': 'activate', 'observe': 'force',
         })
         self.assertEqual(state2, '成功', res2)
         data2 = json.loads(res2.split('\n', 1)[1])
@@ -356,7 +356,7 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
         backend.apply_control_action = dispatch
         observer.discovery_wait_seconds = 0.05
         res, state, _ = tools.invoke('poke_control', {'app_id': 'notepad', 'window_id': WINDOW_ID,
-                                     'control_id': CONTROL_ID, 'action': 'set_text', 'text': 'hello', 'observe': 'auto'})
+                                     'control_id': CONTROL_ID, 'action': 'set_text', 'text': 'hello', 'observe': 'force'})
         data = json.loads(res.split('\n', 1)[1])
         self.assertEqual((state, dispatched, data['confirmed']), ('成功', [True], True))
         self.assertIn('timed out', data['observation_note'])

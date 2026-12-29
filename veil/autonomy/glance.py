@@ -139,7 +139,7 @@ class GlanceController:
         tools = self.chat.windows
         if tools is None:
             return None, None, 'Windows 桌面观察不可用。'
-        foreground, state, _ = tools.invoke('peek_pc_screen', {})
+        foreground, state, _ = tools.invoke('eye_window', {'view': 'foreground'})
         if state not in ('成功', '已降级'):
             return None, str(foreground), None
         if state == '已降级':
@@ -191,11 +191,7 @@ class GlanceController:
                 state.reset_claim()
             return
         started_at = now()
-        from veil.brain.recent_experiences import (
-            begin_glance,
-            glance_activity_outcome,
-            record_glance,
-        )
+        from veil.brain.recent_experiences import begin_glance, record_glance
         row = {'started_at': started_at, 'finished_at': None, 'decision': '', 'result': '搁置', 'result_reason': '', 'foreground': {}, 'tools': [], 'cost_cny': '0'}
         run_id, delivery, bg = 'glance:' + started_at, ExitStack(), None
         try:
@@ -249,7 +245,7 @@ class GlanceController:
                 row['tools'] = list(bg.turn.tool_summaries) if bg and bg.turn else []
                 row.update(self.chat.budget.wake_receipts(self.chat.cfg.id, [run_id]).get(run_id, {}))
                 self.invalidate_budget_cache()
-                self.chat.store.replace(self.last_path, {'activity': {**row, 'result': glance_activity_outcome(row, self.chat.cfg)['result']}})
+                self.chat.store.replace(self.last_path, {'activity': row})
                 record_glance(self.chat.store, self.chat.cfg, row)
             finally:
                 delivery.close()

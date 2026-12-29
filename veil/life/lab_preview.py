@@ -371,4 +371,6 @@ class LabPreview:
                 lines.append(f"{label}: {value}")
         text = "\n".join(lines).encode("utf-8")[:8192].decode("utf-8", errors="ignore")
         state = "成功" if image_data_uri else "出错"
-        return LabPreviewResult(text, image_data_uri), state, args["path"][:180]
+        preview = LabPreviewResult(text, image_data_uri)
+        preview.preview_loaded = bool(result.get("loaded"))
+        return preview, state, args["path"][:180]

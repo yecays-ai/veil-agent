@@ -45,8 +45,26 @@ persistent_append_file = "growth-journal.md"
             self.no_approval if approval is None else approval)
 
     def move(self, source, destination, tools=None):
-        return (tools or self.tools).invoke('shove_it',
-            {'source': source, 'destination': destination}, self.no_approval)
+        return (tools or self.tools).invoke('scribble',
+            {'operation': 'move', 'path': source, 'destination': destination}, self.no_approval)
+
+    def test_three_moves_in_one_model_response_have_independent_receipts(self):
+        from tests.chat_fixture import _text_message, _tool_message
+        from contextlib import ExitStack
+        from veil.tools.tools_agent import open_tool_services
+        for key in 'abc':
+            (self.lab / key).write_text(key)
+        (self.lab / 'b2').write_text('keep')
+        calls = [(k, 'scribble', {'operation': 'move', 'path': 'lab/' + k, 'destination': 'lab/' + k + '2'}) for k in 'abc']
+        model = Mock(side_effect=[(_tool_message(*calls), 80, 30, 0), (_text_message('Checked.'), 80, 5, 0)])
+        with ExitStack() as stack:
+            directory, *_ = open_tool_services(stack, self.tools, None, None, None)
+            chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=directory, files=self.tools,
+                        approval=self.no_approval, output=lambda *_: None)
+            chat.send('Move these three files.')
+        self.assertEqual(model.call_count, 2)
+        self.assertEqual([m['tool_call_id'] for m in model.call_args.args[0] if m['role'] == 'tool'], list('abc'))
+        self.assertEqual([(self.lab / k).read_text() for k in ('a2', 'b', 'b2', 'c2')], ['a', 'b', 'keep', 'c'])
 
     def test_backup_collision_keeps_the_existing_version(self):
         from veil.tools.host_files import keep_previous_version
@@ -149,7 +167,7 @@ persistent_append_file = "growth-journal.md"
             {'oldText': 'missing', 'newText': 'x'}]}, self.no_approval)[1], '被拒绝')
         self.assertEqual(self.call('delete_file', 'projects/page.html')[1], '成功')
         self.assertFalse((self.tools.workspace / 'projects/page.html').exists())
-        absent, state, _ = self.tools.invoke('file_hash', {'path': 'projects/page.html'})
+        absent, state, _ = self.tools.invoke('case_the_lab', {'operation': 'hash', 'path': 'projects/page.html'})
         self.assertEqual(state, '成功')
         self.assertEqual(json.loads(absent), {'path': 'projects/page.html', 'exists': False})
         kept = sorted(p.read_text(encoding='utf-8') for p in (versions / 'workspace/projects').iterdir())
@@ -276,7 +294,7 @@ persistent_append_file = "growth-journal.md"
                 patch('veil.tools.tools_agent._rename_noreplace') as rename:
             for source in ('lab/missing.html', '@desktop/page.html', '@DESKTOP\\page.html'):
                 result, state, _ = self.move(source, 'lab/gallery/page.html')
-                monitor.observe_tool('shove_it', state, autonomy=True)
+                monitor.observe_tool('scribble', state, autonomy=True)
                 self.assertEqual(state, '被拒绝', result)
                 self.assertIn('No file was moved.', result)
                 self.assertTrue(activity.enabled())
@@ -309,7 +327,7 @@ persistent_append_file = "growth-journal.md"
         with patch('veil.tools.tools_agent._rename_noreplace', side_effect=rename), \
                 patch.object(Path, 'stat', fail_verification):
             result, state, _ = self.move('lab/source.html', 'lab/target.html')
-            monitor.observe_tool('shove_it', state, autonomy=True)
+            monitor.observe_tool('scribble', state, autonomy=True)
         self.assertEqual(state, '结果未知', result)
         self.assertEqual(target.read_bytes(), b'original')
         self.assertTrue(activity.enabled())
@@ -335,20 +353,20 @@ persistent_append_file = "growth-journal.md"
         path = self.lab / 'archive/large.bin'
         path.parent.mkdir(parents=True)
         path.write_bytes(content)
-        result, state, _ = self.tools.invoke('file_hash', {'path': 'lab/archive/large.bin'})
+        result, state, _ = self.tools.invoke('case_the_lab', {'operation': 'hash', 'path': 'lab/archive/large.bin'})
         self.assertEqual(state, '成功', result)
         self.assertEqual(json.loads(result), {
             'path': 'lab/archive/large.bin', 'byte_length': len(content),
             'sha256': hashlib.sha256(content).hexdigest()})
-        absent, state, _ = self.tools.invoke('file_hash', {'path': 'missing.bin'})
+        absent, state, _ = self.tools.invoke('case_the_lab', {'operation': 'hash', 'path': 'missing.bin'})
         self.assertEqual((state, json.loads(absent)), ('成功', {'path': 'missing.bin', 'exists': False}))
-        denied, state, _ = self.tools.invoke('file_hash', {'path': '../outside.bin'})
+        denied, state, _ = self.tools.invoke('case_the_lab', {'operation': 'hash', 'path': '../outside.bin'})
         self.assertEqual(state, '被拒绝', denied)
 
     def test_move_tool_is_lab_only_and_never_exposes_filesystem_server_move(self):
         names = {tool.name for tool in self.tools.tools}
-        self.assertIn('shove_it', names)
-        self.assertIn('file_hash', names)
+        self.assertNotIn('shove_it', names)
+        self.assertNotIn('file_hash', names)
         self.assertNotIn('move_file', {item['function']['name']
                                       for item in permitted_tools(self.tools.tools)})
         self.call('scribble', 'lab/source.md', 'original')
@@ -363,7 +381,7 @@ persistent_append_file = "growth-journal.md"
         self.cfg.tools['lab'] = False
         still = self.open_tools()
         self.assertIsNone(still.lab)
-        self.assertIn('shove_it', {tool.name for tool in still.tools})
+        self.assertIn('scribble', {tool.name for tool in still.tools})
         self.assertNotIn('test_drive', {t['function']['name'] for t in permitted_tools(still.tools)})
         self.assertEqual(self.call('scribble', 'lab/new.md', 'new', tools=still)[1], '成功')
 
@@ -447,7 +465,7 @@ persistent_append_file = "growth-journal.md"
                 receipts.append(messages[-1]['content'])
             action = next(actions)
             offered = {t['function']['name'] for t in kwargs.get('tools') or []}
-            self.assertTrue({'scribble', 'test_drive', 'file_hash', 'launch_game'} <= offered)
+            self.assertTrue({'scribble', 'test_drive', 'case_the_lab', 'launch_game'} <= offered)
             self.assertFalse({'move_file', 'grant_append'} & offered)
             calls = []
             if action:
@@ -461,8 +479,9 @@ persistent_append_file = "growth-journal.md"
             return SimpleNamespace(content=content, tool_calls=tool_calls, reasoning_content='',
                                    model_dump=lambda **kw: payload), 100, 20, 0
 
-        from veil.life.lab_games import LabGames
         from contextlib import ExitStack
+
+        from veil.life.lab_games import LabGames
         from veil.tools.tools_agent import attach_game_tool, open_tool_services
 
         self.cfg.tools['max_steps'] = 8

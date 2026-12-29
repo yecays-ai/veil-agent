@@ -3,14 +3,13 @@
 import json
 
 from veil.integrations.mcp_local import split_tool_name
-from veil.tools.recorded_tools import recorded_tool_name
 
 
 ALWAYS_ON = frozenset({
     # Everyday conversation and tangible gestures: keep these reachable before expanding.
     'bubble_up', 'unsend', 'nudge', 'stay_silent', 'reply_later', 'stickers', 'ambush_screen',
     'mcp__printer__preview_note', 'mcp__printer__preview_image', 'mcp__printer__submit_print',
-    'launch_game', 'test_drive', 'file_hash',
+    'launch_game', 'test_drive',
     # memory he uses in most conversations
     'hold', 'recall', 'read_memory', 'dig_back', 'thought', 'life_record',
     'profile_sheet', 'jot_about_lan', 'my_log',
@@ -18,8 +17,8 @@ ALWAYS_ON = frozenset({
     'ongoing',
     # Host execution, real-path file tools, subagents, and window observation. Web search/fetch follow the role's web setting.
     'shell', 'case_the_lab', 'read_notes', 'scribble',
-    'peek_pc_screen', 'snooping_around', 'eye_window', 'check_phone', 'peek_phone_screen',
-    'scout_icons', 'tidy_icons', 'restore_icons',
+    'eye_window', 'check_phone', 'peek_phone_screen',
+    'scout_desktop', 'tidy_icons',
     # wakes and long tasks: a running long task must always be able to report progress
     'set_my_alarm', 'quest_check', 'quest_update', 'beg_lan',
     # plumbing
@@ -27,11 +26,11 @@ ALWAYS_ON = frozenset({
 })
 
 GROUP_TOOL_NAMES = {
-    'web': frozenset({'rabbit_hole', 'skim_page', 'dig_deep'}),
-    'desktop_control': frozenset({'look_pic', 'open_app', 'herd_window', 'poke_control',
-                                  'poke_canvas', 'scout_apps'}),
+    'web': frozenset({'rabbit_hole', 'skim_page'}),
+    'desktop_control': frozenset({'open_app', 'herd_window', 'poke_control',
+                                  'poke_canvas'}),
     'memory_admin': frozenset({'trace_mem', 'memory_history', 'mem_shelf', 'memory_timeline'}),
-    'lab': frozenset({'shove_it', 'minime', 'mcp_local'}),
+    'lab': frozenset({'minime', 'mcp_local'}),
     'self': frozenset({'adjust_my_clock', 'card_action', 'patch_notes', 'swap_brain', 'generate_image', 'pocket', 'ledger', 'decorate_chat'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
         'get_thread', 'list_threads', 'create_thread', 'create_reply', 'delete_reply', 'list_notifications',
@@ -52,29 +51,12 @@ GROUP_TOOL_PREFIXES = {
 GITHUB_GROUPS = frozenset({'github', 'github_write'})
 BROWSER_ADVANCED = frozenset(('browser_hover', 'browser_upload', 'browser_evaluate',
                               'browser_console', 'browser_cdp', 'browser_handle_dialog', 'browser_close_tab'))
-GROUP_SUMMARIES = {
-    'web': 'signed-in Chrome: click refs or exact visible text, scroll, search, screenshot; click/navigation already return fresh snapshots; if closed launch via desktop_control',
-    'web_advanced': 'browser scripts, upload, hover, dialogs, console, debug and close tab',
-    'github': 'GitHub read-only: repositories, issues, PRs, commits, and CI',
-    'github_write': 'GitHub writes: commit and open a PR on your own branch; other changes may require approval',
-    'desktop_control': 'window actions and image tools',
-    'memory_admin': 'editing or deleting one memory, catalog, history and reflection',
-    'garden_forum': 'the Galatea garden forum: threads, replies, notifications',
-    'garden_play': 'the Nostos game in the garden',
-    'garden_games': 'board games and game chat in the Galatea garden',
-    'garden_more': 'the rest of the garden: drift bottles, likes/follows, profile and avatar',
-    'nowhere': 'Nowhere travel',
-    'other': 'newer abilities that are not sorted into a group yet',
-    'lab': 'Lab files and delegated work',
-    'self': 'wake rhythm, virtual cards, virtual wallet, shared bookkeeping, image generation, temporary chat CSS and selectors, ability history',
-    'social': 'the Galatea garden forum and drift bottle, Nowhere travel',
-}
+TOOL_GROUPS = (
+    'web', 'web_advanced', 'github', 'github_write', 'desktop_control', 'memory_admin',
+    'garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'other', 'lab', 'self', 'social',
+)
 # A role may still choose the combined social group instead of its parts.
 SOCIAL_PARTS = ('garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere')
-TOOL_GROUPS = tuple(GROUP_SUMMARIES)
-# A group stays open for the request that opened it and this many later chat requests; an
-# autonomous wake keeps it until that wake ends.
-CHAT_WARM_REQUESTS = 3
 EXPAND_TOOL_NAME = 'expand_capability'
 SERVICE_GROUP_PREFIX = 'mcp_'
 # Definition bytes as sent: per-tool is advisory; always-on and group budgets retain their existing limits.
@@ -133,19 +115,6 @@ def effective_group(name, configured, *, autonomy=False, services=None):
     return None
 
 
-def groups_named(requested, configured):
-    """Group names Peter asked to open -> the ones this role has. `social` still opens all of its parts."""
-    opened = []
-    for item in requested:
-        parts = [item]
-        if item == 'social' and 'social' not in configured:
-            parts = [part for part in SOCIAL_PARTS if part in configured]
-        for part in parts:
-            if _configured_group(part, configured) and part not in opened:
-                opened.append(part)
-    return opened
-
-
 def schema_bytes(schema):
     return len(json.dumps(schema, ensure_ascii=False).encode())
 
@@ -162,24 +131,83 @@ def grouped_schemas(schemas, configured, services, *, autonomy=False):
     return groups, directories
 
 
-def expand_schema(hidden, *, local_mcp, directories):
+def expand_schema(hidden, *, directories, can_clear):
     def label(group):
-        suffix = ', local MCP setup' if group == 'lab' and local_mcp else ''
-        if 'swap_brain' in hidden[group]:
-            suffix += ', swap_brain (inspect or temporarily switch model and route)'
-        summary = GROUP_SUMMARIES.get(group) or f'tools from the {group.removeprefix(SERVICE_GROUP_PREFIX)} service'
-        return f'{group} ({summary}{suffix})'
-    listing = '; '.join(map(label, hidden))
+        names = hidden[group]
+        description = f'{len(names)} selectable tools' if group in directories else ', '.join(
+            'minime: delegate to a subagent' if name == 'minime' else name for name in sorted(names))
+        return f'{group} ({description})'
+    listing = '; '.join(label(group) for group in hidden)
     return {'type': 'function', 'function': {
         'name': EXPAND_TOOL_NAME,
-        'description': 'Open tools for the next step: ' + listing + '. Use listed tools directly. Permissions unchanged.',
+        'description': f'Choose a tool group: {listing}.',
         'parameters': {'type': 'object', 'properties': {
-            'groups': {'type': 'array', 'items': {'type': 'string', 'enum': list(hidden)}, 'minItems': 1},
-            **({'tools': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1,
-                          'description': 'Large directories only: omit to list names, or choose exact names within the definition byte budget. Ordinary groups open directly.'}}
-               if directories.intersection(hidden) else {}),
+            'groups': {'type': 'array', 'items': {'type': 'string', 'enum': list(dict.fromkeys((*hidden, *can_clear)))}, 'minItems': 1},
+            **({'tools': {'type': 'array', 'items': {'type': 'string'},
+                          'description': 'Directory tools: omit to list, name tools to add, or pass [] to release choices from these directories.'}}
+               if directories.intersection(hidden) or can_clear else {}),
             'reason': {'type': 'string'},
         }, 'required': ['groups'], 'additionalProperties': False}}}
+
+
+def offer_groups(schemas, groups, directories, expanded):
+    hidden = {group: names for group, entries in groups.items()
+              if group and (group in directories or group not in expanded)
+              and (names := entries.keys() - expanded)}
+    if not hidden:
+        return schemas
+    omitted = set().union(*hidden.values())
+    can_clear = sorted(g for g in directories if groups[g].keys() & expanded)
+    return [s for s in schemas if s['function']['name'] not in omitted] + [
+        expand_schema(hidden, directories=directories, can_clear=can_clear)]
+
+
+def open_groups(args, groups, directories, expanded):
+    requested = args.get('groups') if isinstance(args, dict) else None
+    if (not isinstance(requested, list) or not requested or set(args) - {'groups', 'reason', 'tools'}
+            or any(not isinstance(group, str) for group in requested)):
+        return 'expand_capability needs a list of group names.', '被拒绝'
+
+    if 'social' in requested and 'social' not in groups:
+        requested = [*requested, *SOCIAL_PARTS]
+    if not (opened := [g for g in dict.fromkeys(requested) if g and g in groups]):
+        return 'No tools in those groups are currently available. Choose a group from the offered directory.', '被拒绝'
+    catalog_groups = directories.intersection(opened)
+    choices = {name: schema for g in opened if g in catalog_groups for name, schema in groups[g].items()}
+    ordinary = set(opened) - directories
+    changes, released, listing = ordinary.copy(), [], ''
+    if 'tools' in args:
+        tools = args['tools']
+        lookup = {name: name for name in choices}
+        if len(catalog_groups) == 1:
+            lookup.update((name.split('__', 2)[-1], name) for name in choices)
+        allowed = lookup if choices else {name for group in ordinary for name in groups[group]}
+        if not isinstance(tools, list) or any(not isinstance(t, str) or t not in allowed for t in tools):
+            return ('Choose exact names: ' + ', '.join(choices) if choices else 'Ordinary groups open without tools.'), '被拒绝'
+        if choices and tools:
+            selected = {lookup[t] for t in tools}
+            prior = {n: s for g in directories for n, s in groups[g].items() if n in expanded}
+            offered = {**prior, **{n: choices[n] for n in selected}}
+            if len(offered) > 1 and sum(map(schema_bytes, offered.values())) > BUDGET['group']:
+                return ('Group byte budget exceeded. Release choices with tools=[]. Selected: ' + ', '.join(prior)), '被拒绝'
+            changes.update(selected)
+        elif choices:
+            released = [n for n in choices if n in expanded]
+            if not released and not ordinary:
+                return 'No selected tools in these directories to release.', '被拒绝'
+    elif choices:
+        listing = 'Tool directory (choose exact names with tools): ' + ', '.join(choices)
+    added, already = [], []
+    for key in sorted(changes):
+        (already if key in expanded else added).extend(groups[key] if key in ordinary else (key,))
+    expanded.difference_update(released)
+    expanded.update(changes)
+    return '\n'.join(filter(None, (
+        'Opened: ' + ', '.join(added) if added else '',
+        'Already open: ' + ', '.join(already) if already else '',
+        'Released: ' + ', '.join(released) if released else '',
+        listing,
+    ))), '成功'
 
 
 def inventory(schemas, configured, *, services=None, selected=()):
@@ -202,27 +230,3 @@ def inventory(schemas, configured, *, services=None, selected=()):
     rows.sort(key=lambda row: (row['group'] is not None, row['group'] or '', -row['bytes']))
     return {'rows': rows, 'always_on_bytes': always_on, 'group_bytes': group_bytes, 'budget': dict(BUDGET),
             'over': over}
-
-
-# Expose the source category without copying private activity into chat.
-ORIGIN_LABELS = (
-    ('garden_forum', 'the garden forum'), ('garden_play', 'the garden island game'),
-    ('garden_games', 'garden board games'), ('garden_more', 'the garden'), ('nowhere', 'a Nowhere trip'),
-    ('web', 'browsing the web'), ('github', 'reading GitHub'), ('desktop_control', 'using desktop apps'))
-
-
-def origin_note(tool_summaries):
-    """Kinds of places Peter used successfully so far in this wake, as a short phrase ('' when none)."""
-    seen = set()
-    for item in tool_summaries or ():
-        if isinstance(item, dict) and item.get('state') == '成功':
-            name = recorded_tool_name(item)
-            group = group_of(name) or _service_group(name)
-            if group is None and name in ('scribble',):
-                seen.add('your lab')
-            elif group:
-                seen.add(next((label for key, label in ORIGIN_LABELS if key == group), None)
-                         or ('another service' if group.startswith('mcp_') else None))
-    labels = [label for _, label in ORIGIN_LABELS if label in seen]
-    labels += sorted(seen - set(labels) - {None})
-    return ', '.join(labels[:3])

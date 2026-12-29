@@ -238,18 +238,19 @@ class ChatPlacementTests(unittest.TestCase):
         chat = self.chat('2026-11-12T03:00:00+08:00')
         def activity(stamp, decision):
             return {'started_at': stamp, 'finished_at': stamp, 'decision': decision, 'reason': '', 'tools': [
+                        {'tool': 'read_notes', 'path': 'irrelevant-process.log', 'state': '成功'},
                         {'tool': 'scribble', 'path': decision, 'state': '成功'}],
-                    'lab_files_changed': [], 'result': '完成', 'result_reason': '',
+                    'lab_files_changed': [decision], 'result': '完成', 'result_reason': '',
                     'current_focus': '', 'next_step': ''}
         self.store.append('fake/autonomy.jsonl', activity('2026-11-12T02:00:00+08:00', 'old'))
         self.store.append('fake/autonomy.jsonl', activity('2026-11-12T05:00:00+08:00', 'finished a drawing'))
         self.store.append('fake/autonomy.jsonl', activity('2026-11-13T05:00:00+08:00', 'future'))
         chat.send('我回来了')
         prompt = json.dumps(self.sent[-1], ensure_ascii=False)
-        self.assertIn('finished a drawing', prompt)
-        self.assertIn('scribble(old)', prompt)
-        self.assertIn('scribble(finished a drawing)', prompt)
-        self.assertNotIn('scribble(future)', prompt)
+        facts = json.loads(next(item['content'].split('Records: ', 1)[1]
+                                for item in self.sent[-1] if 'Records: ' in str(item.get('content'))))
+        self.assertEqual([item['saved_files'][0] for item in facts], ['old', 'finished a drawing'])
+        self.assertNotIn('irrelevant-process.log', prompt)
         self.assertIn('about 6 hours', prompt)
         saved = [json.loads(line) for line in (Path(self.store.root) / 'fake' / 'chat.jsonl').read_text(
             encoding='utf-8').splitlines()]

@@ -12,7 +12,7 @@ def _current_deliveries(chat, snapshot):
     rows, counts = snapshot
     if not any(row.get('queued_ids') for row in rows):
         return snapshot
-    resolve = queued_delivery(chat.store, chat.cfg.id)
+    resolve = queued_delivery(chat.store.read_incremental(f'{chat.cfg.id}/chat.jsonl'))
     return [resolve(row.get('autonomy_run_id'), row) for row in rows], counts
 
 

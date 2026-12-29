@@ -158,7 +158,7 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
                 return _tool_message(('catalog', 'mem_shelf', {})), 100, 20, 0
             self.assertFalse(kwargs.get('tools'))
             self.assertEqual(cards[0], card)
-            self.assertIn('No callable tools are currently offered to the model.', sent)
+            self.assertIn('Tool steps are finished.', sent)
             return _text_message('Done.'), 100, 10, 0
 
         model.side_effect = respond

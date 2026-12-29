@@ -18,7 +18,7 @@ from veil.chat.interactions import (
     memory_mode, project_open_state, quote_sources, recall_context, self_facts,
 )
 from veil.chat.message_media import degrade_oldest_media
-from veil.chat.turn import turn_output
+from veil.chat.turn import activity_status, turn_output
 from veil.core.agent_types import (
     MESSAGE_ID_RE, QQ_CHANNEL_TAG, ChatOutput, SubagentResult, TooLong, UserError, character_chat_batch_text,
     character_chat_text, identity_names, identity_text, is_shared_chat_message,
@@ -32,7 +32,8 @@ from veil.life import virtual_cards
 from veil.life.life_state import MAX_FINISHED, _time, local_time_label, state_brief, time_separator
 from veil.persona.background import background_context, context_chars
 from veil.persona.persona_versions import read_response_directive
-from veil.tools.tool_activity import PRIVATE_PRINT_TOOLS, interrupted_tool_action_context, recent_tool_facts_context
+from veil.tools.job_control import retained_output_hint
+from veil.tools.tool_activity import PRIVATE_PRINT_TOOLS, recent_tool_facts_context, unverified_autonomous_actions
 
 PRINT_PROOF_OMITTED = 'The printer proof image was not delivered. Request a new preview before printing.'
 PRIVATE_HEART_PREFIX = 'Where I left off emotionally:'
@@ -293,12 +294,6 @@ def assistant_tool_turn(message, provider):
     return record
 
 
-def assistant_retry_turn(message, content, reasoning_field='reasoning_content'):
-    turn = {'role': 'assistant', 'content': content}
-    copy_reasoning(turn, message, reasoning_field)
-    return turn
-
-
 def model_tool_result(name, result, state, *, private_browser=False):
     if not isinstance(result, str):
         return result
@@ -346,6 +341,7 @@ class TurnContext:
         self.recalled_memories = self._recall(memory_query if wake else text, history)
         self.labels, self.head, self.history, self.auxiliary_context, self.runtime_required = {}, [], [], [], []
         self.messages, self.pending_image_messages = [], []
+        self.retained_tool_results = {}
         self.history_start = self.history_count = 0
         self.interaction_note = self.trim_note = None
         self.set_provider(cfg, observed_ratio)
@@ -617,11 +613,12 @@ class TurnContext:
     def fit_old_tool_results(self, offered, protected=None):
         if (size := self.request_size(offered)) <= self.limit:
             return size
-        notice = '\n[这条较早的工具结果已缩短，需要可再取一次。]'
         for msg in self.messages[self.history_start + self.history_count:]:
             content = msg.get('content')
             if protected is msg or msg.get('role') != 'tool' or not isinstance(content, str):
                 continue
+            hint = self.retained_tool_results.get(id(msg), '')
+            notice = '\n[这条较早的工具结果已缩短。' + (' ' + hint if hint else '') + ']'
             shortened = _clip_tool_text(content, 600, notice)
             if len(shortened) >= len(content):
                 continue
@@ -653,7 +650,9 @@ class TurnContext:
     def truncate_tool_result(self, message, execution, name, offered, *, private_browser=False):
         if not isinstance(raw := execution.result, str):
             return None
-        marker, kind = '\n[结果已截断，完整内容未提供。]', SubagentResult if isinstance(execution.result, SubagentResult) else str
+        hint = self.retained_tool_results.get(id(message), '')
+        marker = '\n[结果已截断。' + (' ' + hint if hint else '') + ']'
+        kind = SubagentResult if isinstance(execution.result, SubagentResult) else str
         render = lambda lim: model_tool_result(name, kind(_clip_tool_text(raw, lim, marker)), execution.state, private_browser=private_browser)
         low, high = 0, len(raw)
         while low <= high:
@@ -665,13 +664,16 @@ class TurnContext:
         message['content'] = render(low - 1)
         return '已截断'
 
-    def append_tool_result(self, call_id, execution, name, next_offered, *, reply_note='', private_browser=False):
+    def append_tool_result(self, call_id, execution, name, next_offered, *, private_browser=False):
         from veil.windows.windows_observer import observation_image_message
         if execution.state == '成功' and getattr(execution.result, 'capture_payload', None):
             execution = replace(execution, result=register_tool_captures(self.turn.captures, execution.result))
         content = model_tool_result(name, execution.result, execution.state, private_browser=private_browser)
-        msg = {'role': 'tool', 'tool_call_id': call_id, 'content': content + reply_note if isinstance(content, str) else content}
+        msg = {'role': 'tool', 'tool_call_id': call_id, 'content': content}
         self.messages.append(msg)
+        hint = retained_output_hint(execution.result) if name in ('shell', 'quest_check') and isinstance(execution.result, str) else ''
+        if hint:
+            self.retained_tool_results[id(msg)] = hint
         image = observation_image_message(execution.result, identity_names(self.cfg))
         if image:
             self.pending_image_messages.append(image)
@@ -679,7 +681,8 @@ class TurnContext:
             return getattr(execution.result, 'result_state', None)
         if image:
             self.pending_image_messages.pop()
-            if name == 'look_pic':
+            from veil.tools.host_files import HostImageResult
+            if isinstance(execution.result, HostImageResult):
                 msg['content'] = IMAGE_OMITTED_RESULT
                 return '已截断' if self._fits_without_history(next_offered) else '结果过长'
             execution = replace(execution, result=self._without_tool_image(str(execution.result), name))
@@ -694,6 +697,8 @@ class TurnContext:
             msg['content'] = 'The tool succeeded, but its result was omitted. ' + OMITTED_RESULT
         else:
             msg['content'] = OMITTED_RESULT
+        if hint:
+            msg['content'] += ' ' + hint
         return '结果过长'
 
 
@@ -739,15 +744,16 @@ def _private_context(chat, request):
     return heart_prompt if turn.heart_enabled else ''
 
 
-def _runtime_facts(chat, request, stamp, tool_rows, system_event):
+def _runtime_facts(chat, request, stamp, system_event):
     from veil.tools.pending_approvals import wake_quota_fact
 
     cfg = request.cfg
-    stable, changing = self_facts(cfg, chat.budget, memory_mode(request.memory), chat.tools, chat.voice is not None)
-    interrupted = interrupted_tool_action_context(
-        chat.store, cfg.id, tool_rows[-500:], autonomous_tasks=chat.long_tasks if chat.turn.autonomy else None,
-    )
-    blocks = [changing, interrupted]
+    stable, changing = self_facts(cfg, chat.budget, memory_mode(request.memory), request.tool_schema, chat.voice is not None)
+    blocks = [changing]
+    if chat.turn.autonomy:
+        blocks.append(unverified_autonomous_actions(chat))
+    if request.tool_schema:
+        blocks.append(activity_status(chat))
     if not chat.turn.autonomy:
         blocks.append(wake_quota_fact(chat))
     if not chat.turn.autonomy and request.role != 'glance':
@@ -775,13 +781,13 @@ def _runtime_facts(chat, request, stamp, tool_rows, system_event):
 
 
 def prepare_request(chat, request, text, *, dropped, stamp, persist_user, system_event, reaction_notice,
-                    extra_context, media, message_id, user_events, transient_images, event_time, capability_snapshot):
+                    extra_context, media, message_id, user_events, transient_images, event_time):
     from veil.windows.screen_pop import screen_pop_history_context
 
     cfg, tool_schema = request.cfg, request.tool_schema
     autonomy, reply_later_batch = chat.turn.autonomy, chat.turn.reply_later_batch
     tool_rows = chat.store.read_tail(f'{cfg.id}/tools.jsonl', 2000)
-    stable, changing = _runtime_facts(chat, request, stamp, tool_rows, system_event)
+    stable, changing = _runtime_facts(chat, request, stamp, system_event)
     ongoing = _identity_context(request, stable, chat.profile, chat.user_persona, chat.voice_style)
     request.read_tools, request.experience_entries = reading_tools(tool_schema), []
     request.experience_message = request.experience_original = (
@@ -817,10 +823,10 @@ def prepare_request(chat, request, text, *, dropped, stamp, persist_user, system
         )
         request.add(request.auxiliary_context, ('history.compacted', wrapped))
     req = request.runtime_required
-    request.add(req, ('memory.heart', request.heart_message), ('memory.experience', request.experience_message), ('capability_state', capability_snapshot))
+    request.add(req, ('memory.heart', request.heart_message), ('memory.experience', request.experience_message))
     request.can_capture_relationship = not autonomy and persist_user and chat.profile is not None and any(
         t['function']['name'] == 'jot_about_lan' for t in tool_schema or ())
-    targets = req if request.can_capture_relationship else request.auxiliary_context
+    targets = req if request.can_capture_relationship or chat.turn.input_message_ids else request.auxiliary_context
     request.quote_targets = request.add_quote_targets(targets, request.rows) if tool_schema else None
     if autonomy and chat.bg and chat.bg.run_id and chat.profile:
         request.add(req, ('memory.activity', f'Current activity reference: autonomy:{chat.bg.run_id}'))

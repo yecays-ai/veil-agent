@@ -75,19 +75,19 @@ class NoArgumentToolTests(unittest.TestCase):
     def test_readonly_window_entries_return_actionable_refusals(self):
         tools = self.tools()
         for action, args in (
-            ('snooping_around', {'window_id': 'w-1'}),
-            ('peek_pc_screen', {'app': 'Chrome'}),
+            ('eye_window', {'view': 'list', 'window_id': 'w-1'}),
+            ('eye_window', {'view': 'foreground', 'app': 'Chrome'}),
         ):
             with self.subTest(action=action):
                 result, state, summary = tools.invoke(action, args)
                 self.assertEqual(state, '被拒绝')
                 text, ledger = finalize(result, state, result.activity_detail)
-                self.assertIn('This tool takes no arguments.', text)
+                self.assertIn('Use view=list or view=foreground alone.', text)
                 self.assertIn('[program] arguments received: ' + json.dumps(args), text)
                 self.assertIn('[program] correction:', text)
                 self.assertIn('收到参数：' + json.dumps(args), ledger)
                 self.assertIn('怎么改：', ledger)
-                if action == 'snooping_around':
+                if args['view'] == 'list':
                     self.assertEqual(summary, 'open application windows')
                     self.assertIn('eye_window', text)
 
@@ -169,9 +169,6 @@ class RealToolProbeTests(unittest.TestCase):
             'scribble': '{"path": "probe.txt", "content": 123}',
             'case_the_lab': '{"path": "does-not-exist-dir"}',
             'directory_tree': '{"path": "does-not-exist-dir"}',
-            'file_hash': '{"path": "../../etc/passwd"}',
-            'snooping_around': '{"window_id": "w-1"}',
-            'peek_pc_screen': '{"app": "Chrome"}',
             'eye_window': '{"window_id": "nope"}',
         }
         unexplained = []

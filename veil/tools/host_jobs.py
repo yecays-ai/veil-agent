@@ -286,14 +286,14 @@ class HostJobs(JobRecords):
                 handle.seek(offset)
                 raw = handle.read(min(size_limit, max(0, size - offset)))
         except FileNotFoundError:
-            return '', offset, False
+            return '', offset, False, False
         end = offset + len(raw)
         capped = size >= LOG_LIMIT
         text, pending, _ = decode_host_output(raw, encoding=encoding,
                                               final=end >= size and status not in ACTIVE and not capped)
         # Next page starts before a split character. A capped log cannot supply trailing bytes.
         next_offset = end if capped and end >= size else end - pending
-        return text, next_offset, capped
+        return text, next_offset, capped, True
 
     def control(self, args, *, owner, subagent_id=''):
         action, job = args.get('action', 'status'), args.get('job_id')
@@ -328,9 +328,9 @@ class HostJobs(JobRecords):
             size_limit = args.get('max_bytes', HOST_OUTPUT_PAGE_BYTES)
             if type(size_limit) is not int or not 4 <= size_limit <= HOST_OUTPUT_PAGE_BYTES:
                 return f'max_bytes must be between 4 and {HOST_OUTPUT_PAGE_BYTES}.', '被拒绝', job
-            output, next_offset, capped = self._read_output(
+            output, next_offset, capped, retained = self._read_output(
                 job, stream, offset, data['status'], size_limit, data.get(f'{stream}_encoding'))
             data = dict(job_id=job, status=data['status'], stream=stream, offset=offset,
-                        next_offset=next_offset, output=output, capped=capped,
+                        next_offset=next_offset, output=output, retained=retained, capped=capped,
                         log_error=stream in data.get('log_errors', ()))
         return json.dumps(data, ensure_ascii=False), '成功', job

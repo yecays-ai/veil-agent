@@ -6,10 +6,15 @@ from veil.chat.delivery import discard_message, save_message
 from veil.chat.interactions import is_private_note_reply
 from veil.chat.turn import turn_output
 from veil.core.agent_types import ChatOutput, UserError
-from veil.tools.tool_groups import origin_note
+from veil.tools.recorded_tools import recorded_tool_name
 
 _YIELDED = 'Autonomous activity yielded before sending this message; nothing was sent.', '被拒绝', 'bubble_up'
 _QUEUED = 'Message queued in memory; not saved or delivered yet.', '已暂缓', 'bubble_up'
+
+
+def origin_note(tool_summaries):
+    names = dict.fromkeys(recorded_tool_name(row) for row in tool_summaries if row.get('state') == '成功')
+    return ', '.join(n for n in names if n and n not in ('bubble_up', 'expand_capability'))[:240]
 
 
 class AutonomyOutbox:

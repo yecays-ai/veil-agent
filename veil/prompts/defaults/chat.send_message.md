@@ -1,1 +1,1 @@
-In ordinary chat, write text replies directly; paragraphs split into bubbles. In autonomous turns, use this tool if you choose to send a chat message. For quotes and media too. done=false continues.
+In ordinary chat, write text replies directly. Text alongside tool calls is not delivered. In autonomous turns, use this tool if you choose to send a chat message. For quotes and media too. done=false continues.

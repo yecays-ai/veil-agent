@@ -7,27 +7,20 @@ import re
 from veil.brain.content_safety import resource_location, safe_tool_activity_detail
 from veil.core.agent_types import UserError, _ToolExecution, timeline_time
 from veil.core.facts import (
-    UNCONFIRMED_STATES, autonomy_tool_refs, mcp_result_object, queued_delivery,
-    requests_write_confirmation, stable_hash, tool_arguments_hash,
+    UNCONFIRMED_STATES, autonomy_tool_refs, queued_delivery, stable_hash, tool_arguments_hash,
+    classify_tool_fact_row as classify_tool_fact_row, tool_call_groups as tool_call_groups,
+    tool_call_outcome as tool_call_outcome, tool_display_state as tool_display_state,
+    tool_fact_rows, tool_fact_status as tool_fact_status,
 )
 from veil.paths import path_key
 from veil.tools.host_files import host_file_operation, normalized_edits, resolve_host_path, workspace_relative_path
-from veil.tools.recorded_tools import normalized_target, recorded_tool_name, recorded_target
+from veil.tools.recorded_tools import normalized_target, previous_action, recorded_tool_name, recorded_target
 from veil.tools.tool_access import (
     POLLING_TOOLS, SIDE_EFFECT_TOOLS, WINDOWS_WRITES, replay_has_side_effect, sticker_write_requested,
 )
 from veil.tools.windows_file_scope import windows_path
 
 DEFAULT_RESULT_BYTES = 8192
-
-# Only deterministic read-only tools are compacted when a repeat returns the exact same result.
-# Every call still executes, so a changed file/window/page is never hidden behind a stale cache.
-LOOP_DEDUP_TOOLS = frozenset({
-    'read_notes', 'read_multiple_files', 'case_the_lab', 'list_directory_with_sizes',
-    'directory_tree', 'search_files', 'get_file_info', 'file_hash', 'stickers',
-    'read_memory', 'mem_shelf', 'memory_history', 'my_log', 'patch_notes',
-    'quest_check', 'dig_back',
-})
 
 
 def _clip_result(text, limit):
@@ -39,65 +32,7 @@ def _clip_result(text, limit):
             + note[:limit].decode('utf-8', 'ignore'))
 
 
-_FACT_STATUS_DISPLAY = {
-    'in_progress': ('[unconfirmed]', 'unconfirmed'),
-    'confirmation_required': ('[reported]', 'confirmation requested by tool'),
-    'succeeded': ('[confirmed]', 'succeeded'),
-    'partial': ('[confirmed]', 'partial'),
-    'stopped': ('[confirmed]', 'stopped'),
-    'unconfirmed': ('[unconfirmed]', 'unconfirmed'),
-    'verified_executed': ('[confirmed]', 'executed (verified by user)'),
-    'verified_not_executed': ('[confirmed]', 'not executed (verified by user)'),
-    'rejected': ('[confirmed]', 'rejected'),
-    'failed': ('[confirmed]', 'failed'),
-}
-
-
-_EXECUTION_STATUS = {
-    '进行中': 'in_progress',
-    '待确认': 'confirmation_required',
-    '已核实执行': 'verified_executed',
-    '已核实未执行': 'verified_not_executed',
-    '成功': 'succeeded',
-    '已存在': 'succeeded',
-    '被拒绝': 'rejected',
-    '已停止': 'stopped',
-    '中断': 'stopped',
-    '部分完成': 'partial',
-    '已降级': 'partial',
-    '已暂缓': 'partial',
-    **dict.fromkeys(UNCONFIRMED_STATES, 'unconfirmed'),
-}
-
-
-def tool_fact_status(row, *, orphaned=False, legacy=True):
-    state = row.get('state')
-    if orphaned or (state == '出错' and row.get('foreground_unknown')):
-        return 'unconfirmed'
-    explicit = row.get('fact_status')
-    if state == '成功' and explicit == 'confirmation_required':
-        return explicit
-    # Only pre-structured receipts need their detail interpreted. Clipping never changes execution.
-    if legacy and explicit not in _FACT_STATUS_DISPLAY and (detail := str(row.get('detail') or '')):
-        if state == '成功' and (requests_write_confirmation(mcp_result_object(detail))
-                              or re.match(r'^\{\s*"status"\s*:\s*"write_confirmation_required"', detail)):
-            return 'confirmation_required'
-        if state == '出错' and ('执行结果未知' in detail or 'outcome was not recorded' in detail.lower()):
-            return 'unconfirmed'
-    return _EXECUTION_STATUS.get(str(state), 'failed')
-
-
 RESULT_VISIBILITY = {'已截断': 'result truncated', '结果过长': 'result omitted'}
-
-
-def classify_tool_fact_row(row, *, orphaned=False):
-    return _FACT_STATUS_DISPLAY[tool_fact_status(row, orphaned=orphaned)]
-
-
-def tool_display_state(row):
-    if row.get('state') == '成功' and tool_fact_status(row) == 'confirmation_required':
-        return '待确认'
-    return row.get('state')
 
 
 def lab_files_changed(tools):
@@ -116,47 +51,6 @@ def lab_files_changed(tools):
     return list(files.values())
 
 
-def tool_call_groups(rows, legacy_id=None):
-    calls = {}
-    for index, row in enumerate(rows):
-        if not isinstance(row, dict) or not isinstance(row.get('tool'), str) or not row['tool']:
-            continue
-        call_id = row.get('call_id')
-        if not isinstance(call_id, str) or not call_id:
-            call_id = legacy_id(row) if legacy_id else index
-        calls.setdefault((row.get('request_id'), call_id), []).append(row)
-    return calls.items()
-
-
-def tool_call_outcome(rows):
-    start, terminal = {}, {}
-    for row in rows:
-        state = row.get('state')
-        if state == '进行中':
-            start = row
-        elif terminal and row.get('result_state') == '已截断' and not row.get('verified_by'):
-            # A later context trim is not another execution or verification.
-            terminal = dict(terminal, result_state='已截断')
-        elif state:
-            terminal = row
-    outcome = {**start, **terminal}
-    if terminal and 'fact_status' not in terminal:
-        outcome.pop('fact_status', None)
-    if terminal and terminal.get('state') in ('已核实执行', '已核实未执行'):
-        outcome.pop('foreground_unknown', None)
-    if outcome.get('state') in UNCONFIRMED_STATES:
-        outcome['state'] = '结果未确认'
-    return outcome, not terminal
-
-
-def tool_fact_rows(rows):
-    """Pair start and outcome; keep pre-execution metadata when the outcome is absent."""
-    for _, call in tool_call_groups(rows):
-        outcome, orphaned = tool_call_outcome(call)
-        if outcome:
-            yield outcome, orphaned
-
-
 def interrupted_wake_tools(rows, wake_id):
     evidence = [row for row in rows if row.get('autonomy_run_id') == wake_id]
     required = ('tool', 'path', 'state')
@@ -168,6 +62,8 @@ def interrupted_wake_tools(rows, wake_id):
         item['tool'] = recorded_tool_name(row)
         item['path'] = recorded_target(row, item['path']) or item['tool']
         item.update(autonomy_tool_refs(row))
+        if row.get('request_id') and row.get('call_id'):
+            item.update(request_id=row['request_id'], call_id=row['call_id'])
         item['state'] = '结果未确认' if orphaned else tool_display_state(row)
         if row.get('result_state') in ('结果过长', '已截断'):
             item['result_state'] = row['result_state']
@@ -257,8 +153,10 @@ def call_effect(name, arguments):
     if not isinstance(arguments, dict):
         return None
     action = arguments.get('action')
-    if name in ('quest_check', 'minime'):
-        return action in ('start', 'stop')
+    if name == 'minime':
+        return True
+    if name == 'quest_check':
+        return action == 'stop'
     if name in ('life_record', 'thought', 'pocket', 'ledger'):
         return action not in ('list', 'view', 'list_closed')
     if name == 'scribble' and arguments.get('dryRun') is True:
@@ -311,6 +209,10 @@ def receipt_hashes(name, args, *, workspace=None):
             del body['include_self_reference']
     elif workspace and name in ('scribble', 'shove_it'):
         body = args.copy()
+        if body.get('operation') == 'move':
+            # Preserve the original move receipt identity across upgrades.
+            del body['operation']
+            body['source'] = body.pop('path', None)
         for key in ('path', 'source', 'destination'):
             if key not in body:
                 continue
@@ -364,10 +266,11 @@ def _legacy_delivery_hashes(name, args):
 
 def replay_receipt(facts, name, arguments_hash, *, effect_hash=None, recovering=False, legacy_args=None):
     """Find durable evidence that blocks another dispatch of the same side effect."""
+    previous, payload = previous_action(name, legacy_args)
     for row, orphaned in facts:
-        if recorded_tool_name(row) != name or not _blocks_replay(row, orphaned, recovering=recovering):
+        if recorded_tool_name(row) not in (name, previous) or not _blocks_replay(row, orphaned, recovering=recovering):
             continue
-        if _same_action(row, arguments_hash, effect_hash):
+        if _same_action(row, arguments_hash, effect_hash) or (payload is not legacy_args and _same_action(row, stable_hash(payload))):
             return row
         if 'effect_hash' not in row and row.get('arguments_hash') in _legacy_delivery_hashes(name, legacy_args):
             return row
@@ -381,14 +284,14 @@ def replay_refusal(row, where='an earlier attempt'):
     elif status in ('unconfirmed', 'in_progress'):
         message = f'This side effect has an unknown outcome in {where} (unconfirmed).'
     else:
-        message = f'Side effect in {where}: {_FACT_STATUS_DISPLAY[status][1]}.'
+        message = f'Side effect in {where}: {classify_tool_fact_row(row)[1]}.'
     return message + ' Check the receipt and do not replay.'
 
 
 def _autonomous_replay(store, character, name, row):
     ids = tuple(row.get('queued_ids', ()))
     if ids:
-        row = queued_delivery(store, character)(row['autonomy_run_id'], row)
+        row = queued_delivery(store.read_incremental(f'{character}/chat.jsonl'))(row['autonomy_run_id'], row)
     target = safe_tool_activity_detail(row.get('tool_target') or row.get('path') or name)
     status = tool_fact_status(row)
     if status in ('succeeded', 'verified_executed'):
@@ -415,7 +318,8 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
         prior = list(tool_fact_rows(rows))
     latest = store.read_tail(f'{character}/autonomy.jsonl', 1) if autonomy else []
     recent = latest[0] if latest else {}
-    interrupted = recent.get('started_at') if recent.get('result') in ('部分完成', '被打断', '失败') else None
+    interrupted = (recent.get('started_at') if recent.get('program_stop_reason')
+                   or recent.get('result') in ('部分完成', '被打断', '失败') else None)
     previous_finished = timeline_time(recent.get('finished_at'))
     autonomous_receipts = None
 
@@ -449,10 +353,11 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
             autonomous_receipts = list(autonomous_action_receipts(store, character))
         actions = list(_side_effects(current))
         active_requests = {row.get('request_id') for row, _ in actions}
+        previous, payload = previous_action(name, arguments)
         for row, uncertain in reversed(autonomous_receipts + actions):
-            if recorded_tool_name(row) != name:
+            if recorded_tool_name(row) not in (name, previous):
                 continue
-            same_args = _same_action(row, **hashes)
+            same_args = _same_action(row, **hashes) or (payload is not arguments and _same_action(row, stable_hash(payload)))
             same_target = target_hash and row.get('target_hash') == target_hash
             in_task = task_id and row.get('task_id') == task_id
             in_request = row.get('request_id') in active_requests

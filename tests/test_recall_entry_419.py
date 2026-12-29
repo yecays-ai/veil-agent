@@ -1,5 +1,4 @@
 """Recall across tool steps, history trimming and chat restarts."""
-import copy
 from types import SimpleNamespace
 import unittest
 
@@ -15,15 +14,15 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
     def test_a_large_tool_result_does_not_push_out_the_memory_or_the_recent_exchange(self):
         self.seed_history()
         chat, model, memory = self.build(9000)
-        first = _tool_message(('call-1', 'file_hash', {'path': 'lab/x.txt'}))
+        first = _tool_message(('call-1', 'case_the_lab', {'operation': 'hash', 'path': 'lab/x.txt'}))
         final = _text_message('Done with the fictional file.')
         model.side_effect = [(first, 100, 20, 0), (final, 120, 5, 0)]
         from veil.tools.tool_access import ToolBinding, ToolDirectory
-        schema = SimpleNamespace(name='file_hash', description='Read one lab file.',
+        schema = SimpleNamespace(name='case_the_lab', description='Read one lab file.',
                                  inputSchema={'type': 'object', 'properties': {'path': {'type': 'string'}}})
         chat.tools = ToolDirectory([ToolBinding(
             lambda: [schema], lambda *args: ('BIG-RESULT ' + 'Z' * 30000, '成功', 'lab/x.txt'),
-            lambda n, a: a['path'])], description='Fictional Lab tool.')
+            lambda n, a: a['path'])])
         chat.send("你还记得第一次挑视频 video 那次吗", message_id='tool-q')
         self.assertGreaterEqual(len(model.call_args_list), 2)
         second = model.call_args_list[-1].args[0]
@@ -149,7 +148,7 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
         requests = []
 
         def reply(messages, **kwargs):
-            requests.append(copy.deepcopy(messages))
+            requests.append([dict(message) for message in messages])
             if len(requests) == 1:
                 offered = {item['function']['name'] for item in kwargs.get('tools') or []}
                 self.assertIn('memory_timeline', offered)

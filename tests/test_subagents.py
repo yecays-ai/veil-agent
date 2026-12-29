@@ -36,7 +36,7 @@ enabled = true
 host_execution = {'true' if host_execution else 'false'}
 persistent_append_file = "growth-journal.md"
 max_steps = 12
-tool_groups = ["github", "desktop_control", "memory_admin", "lab", "self", "other"]
+tool_groups = ["github", "desktop_control", "memory_admin", "self", "other"]
 [web]
 enabled = {'true' if web_enabled else 'false'}
 ''')
@@ -81,6 +81,7 @@ class ParallelSubagentTests(unittest.TestCase):
 
     def test_parallel_subagents_chat_midway_stop_one_and_collect_real_project_result(self):
         cfg, store = _make_role(self.root)
+        cfg.tools['tool_groups'] = (*cfg.tools['tool_groups'], 'lab')
         cfg.models.save({'output_limits': {'tools': 16000}})
         project = self.root / 'win-proj'
         project.mkdir()
@@ -110,8 +111,8 @@ class ParallelSubagentTests(unittest.TestCase):
         no_approval = Mock(side_effect=AssertionError('host subagent work must not ask for approval'))
         owner_calls = [
             [_call('expand_capability', {'groups': ['lab']}, 'open-lab')],
-            [_call('minime', {'action': 'start', 'label': 'research', 'task': 'Research'}, 'm1'),
-             _call('minime', {'action': 'start', 'label': 'fix-project', 'cwd': str(project), 'task': 'Fix'}, 'm2')],
+            [_call('minime', {'label': 'research', 'task': 'Research'}, 'm1'),
+             _call('minime', {'label': 'fix-project', 'cwd': str(project), 'task': 'Fix'}, 'm2')],
         ]
         owner_tools, owner_receipts = [], []
         py = ('& ' if os.name == 'nt' else '') + f'"{sys.executable}"'
@@ -192,7 +193,7 @@ class ParallelSubagentTests(unittest.TestCase):
             self.assertEqual(chat.send('What should we eat tonight?'), 'Chatting normally.')
             self.assertEqual({row['status'] for row in subs.snapshot()}, {'running'})
 
-            owner_calls.append([_call('minime', {'action': 'stop', 'subagent_id': research})])
+            owner_calls.append([_call('quest_check', {'action': 'stop', 'job_id': research})])
             chat.send('Stop the research.')
             release_stop_notice.set()
             _wait(lambda: subs._record(research)['status'] == 'stopped' and _process_exited(pid))
@@ -250,15 +251,14 @@ class ParallelSubagentTests(unittest.TestCase):
             if not launched:
                 launched.append(True)
                 return tool_response([
-                    _call('minime', {'action': 'start', 'label': 'worker-1', 'task': 'worker-1'}, 'm1'),
-                    _call('minime', {'action': 'start', 'label': 'worker-2', 'task': 'worker-2'}, 'm2'),
+                    _call('minime', {'label': 'worker-1', 'task': 'worker-1'}, 'm1'),
+                    _call('minime', {'label': 'worker-2', 'task': 'worker-2'}, 'm2'),
                 ]), 80, 20, 0
             return _text_message('Launched both.'), 60, 10, 0
 
         chat = Chat(cfg, store, budget, model, **file_tool_options(files), output=lambda *_: None)
         subs = chat.user_notices.subagents
         try:
-            chat_tools.expand_capability(chat, '{"groups":["lab"]}')
             chat.send('Launch two workers.')
             paths = [project / f'worker-{index}.pid' for index in (1, 2)]
             _wait(lambda: all(path.exists() and path.stat().st_size for path in paths))
@@ -296,7 +296,7 @@ class ParallelSubagentTests(unittest.TestCase):
         self.assertNotIn('minime', seen_tools[-1])
         chat.send('System notice without host work.', persist_user=False, system_event=True)
         self.assertNotIn('minime', seen_tools[-1])
-        res, state, _ = chat_dispatch._invoke_subagent_tool(chat, {'action': 'start', 'task': 'escape'}, autonomy=True)
+        res, state, _ = chat_dispatch._invoke_subagent_tool(chat, {'task': 'escape'}, autonomy=True)
         self.assertEqual(state, '被拒绝')
         self.assertIn('owner', res.lower())
 
@@ -323,13 +323,12 @@ class ParallelSubagentTests(unittest.TestCase):
                         results.extend(tool_results)
                         return _text_message('Done checking.'), 40, 10, 0
                     if not tool_results:
-                        return tool_response([_call('minime', {'action': 'start', 'mode': mode, 'task': 'Check scope'})]), 60, 15, 0
+                        return tool_response([_call('minime', {'mode': mode, 'task': 'Check scope'})]), 60, 15, 0
                     return _text_message('Started.'), 40, 10, 0
 
                 parent = Chat(role, data, Budget(data), child_and_parent,
                               **file_tool_options(FilesystemTools(root, role, data)), output=lambda *_: None)
                 subs = parent.user_notices.subagents
-                chat_tools.expand_capability(parent, '{"groups":["lab"]}')
                 parent.send('Start the scope check.')
                 _wait(lambda: not subs.active)
                 self.assertEqual(subs.snapshot()[0]['status'], 'done')
@@ -355,12 +354,11 @@ class ParallelSubagentTests(unittest.TestCase):
                 if content := next(versions, None):
                     return tool_response([_call('scribble', {'path': target.name, 'content': content})]), 40, 10, 0
             elif not any(row['role'] == 'tool' for row in messages):
-                return tool_response([_call('minime', {'action': 'start', 'task': 'Write, revise, then restore.'})]), 50, 10, 0
+                return tool_response([_call('minime', {'task': 'Write, revise, then restore.'})]), 50, 10, 0
             return _text_message('Done.'), 40, 10, 0
 
         chat = Chat(cfg, store, Budget(store), model, **file_tool_options(files), output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
-        chat_tools.expand_capability(chat, '{"groups":["lab"]}')
         chat.send('Delegate a revision.')
         _wait(lambda: not chat.user_notices.subagents.active)
         writes = [r['state'] for r in store.read('test/tools.jsonl') if r['tool'] == 'scribble' and r['state'] != '进行中']
@@ -420,13 +418,12 @@ class ParallelSubagentTests(unittest.TestCase):
                                       _call('read_notes', read, f'read-{step}')]), 40, 10, 0
                 return _text_message('Checked the temporary file.'), 40, 10, 0
             if not results:
-                return tool_response([_call('minime', {'action': 'start', 'task': 'Append an entry and inspect.'})]), 50, 10, 0
+                return tool_response([_call('minime', {'task': 'Append an entry and inspect.'})]), 50, 10, 0
             return _text_message('Dispatched.'), 50, 10, 0
 
         chat = Chat(cfg, store, Budget(store), model, **options, output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
         subs = chat.user_notices.subagents
-        chat_tools.expand_capability(chat, '{"groups":["lab"]}')
         chat.send('Delegate the temporary file task.')
         _wait(lambda: not subs.active)
         self.assertEqual(subs.snapshot()[0]['status'], 'done')
@@ -452,13 +449,12 @@ class ParallelSubagentTests(unittest.TestCase):
                 sub_calls['n'] += 1
                 raise RequestNotSent('No API key configured')
             if not any(msg.get('role') == 'tool' for msg in messages):
-                return tool_response([_call('minime', {'action': 'start', 'task': 'Run work'}, 'm1')]), 50, 10, 0
+                return tool_response([_call('minime', {'task': 'Run work'}, 'm1')]), 50, 10, 0
             return _text_message('Dispatched.'), 50, 10, 0
 
         chat = Chat(cfg, store, budget, model, **file_tool_options(files), output=lambda *_: None)
         subs = chat.user_notices.subagents
         self.addCleanup(_wait, lambda: not subs.active_count())
-        chat_tools.expand_capability(chat, '{"groups":["lab"]}')
         chat.send('Start subagent with missing key.')
         _wait(lambda: subs.snapshot() and subs.snapshot()[0]['status'] == 'failed')
         self.assertIn('not sent', subs.snapshot()[0]['error'].lower())
@@ -473,7 +469,7 @@ class ParallelSubagentTests(unittest.TestCase):
                 'tools': files, 'mcp_services': None, 'workspace': files.workspace,
                 'host_access': True, 'max_steps': 5, 'parse_args': json.loads,
             })
-        sub_id = json.loads(raw)['subagent_id']
+        sub_id = json.loads(raw)['job_id']
         _wait(lambda: subs._record(sub_id)['status'] == 'failed')
         self.assertIn('budget', subs._record(sub_id)['error'].lower())
 
@@ -490,14 +486,13 @@ class ParallelSubagentTests(unittest.TestCase):
                 return tool_response([_call('case_the_lab', {})]), 20, 5, 0
             if messages[-1]['role'] != 'tool':
                 self.assertNotIn('any host path', offered['read_notes']['description'])
-                self.assertIn('start', offered['minime']['parameters']['properties']['action']['enum'])
-                return tool_response([_call('minime', dict(action='start', task='Write a file'))]), 20, 5, 0
+                self.assertEqual(offered['minime']['parameters']['required'], ['task'])
+                return tool_response([_call('minime', dict(task='Write a file'))]), 20, 5, 0
             return _text_message('Started.'), 20, 5, 0
 
         chat = Chat(cfg, store, Budget(store), model, **file_tool_options(files), output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
         self.assertIn('minime', {t['function']['name'] for t in chat_tools.tool_schemas(chat, full=True)})
-        chat_tools.expand_capability(chat, '{"groups":["lab"]}')
         chat.send('Delegate writing.')
         subs = chat.user_notices.subagents
         _wait(lambda: not subs.active)
@@ -519,7 +514,7 @@ class ParallelSubagentTests(unittest.TestCase):
                 'tools': files, 'mcp_services': None, 'workspace': files.workspace,
                 'host_access': False, 'max_steps': 5, 'parse_args': json.loads,
             })
-        result, state, _ = subs.control(dict(action='status', subagent_id=json.loads(raw)['subagent_id'],
+        result, state, _ = subs.control(dict(action='status', job_id=json.loads(raw)['job_id'],
                                              wait_seconds=10), owner=True)
         self.assertEqual((state, result.result_state), ('成功', '已截断'))
         text = json.loads(result)['result']
@@ -556,12 +551,11 @@ class ParallelSubagentTests(unittest.TestCase):
                     return tool_response(calls), 40, 10, 0
                 seen.extend(m['content'] for m in messages if m['role'] == 'tool')
             elif messages[-1]['role'] != 'tool':
-                return tool_response([_call('minime', dict(action='start', task='Read the files'))]), 40, 10, 0
+                return tool_response([_call('minime', dict(task='Read the files'))]), 40, 10, 0
             return _text_message('Done.'), 20, 5, 0
 
         chat = Chat(cfg, store, Budget(store), model, **file_tool_options(files), output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
-        chat_tools.expand_capability(chat, '{"groups":["lab"]}')
         chat.send('Delegate a batch read.')
         subs = chat.user_notices.subagents
         _wait(lambda: not subs.active)
@@ -590,17 +584,16 @@ class ParallelSubagentTests(unittest.TestCase):
                     return _text_message('Done.'), 20, 5, 0
                 return tool_response([
                     _call('read_notes', {'path': 'a.txt'}, 'read'),
-                    _call('file_hash', {'path': 'a.txt'}, 'hash'),
-                    _call('shove_it', {'source': 'a.txt', 'destination': 'b.txt'}, 'move'),
+                    _call('case_the_lab', {'operation': 'hash', 'path': 'a.txt'}, 'hash'),
+                    _call('scribble', {'operation': 'move', 'path': 'a.txt', 'destination': 'b.txt'}, 'move'),
                     _call('scribble', {'path': '@desktop/copy.txt', 'source': 'b.txt'}, 'copy'),
                 ]), 30, 10, 0
             if messages[-1]['role'] != 'tool':
-                return tool_response([_call('minime', dict(action='start', cwd='lab/proj', task='Rename a.txt'))]), 30, 10, 0
+                return tool_response([_call('minime', dict(cwd='lab/proj', task='Rename a.txt'))]), 30, 10, 0
             return _text_message('Started.'), 20, 5, 0
 
         chat = Chat(cfg, store, Budget(store), model, **file_tool_options(files), output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
-        chat_tools.expand_capability(chat, '{"groups":["lab"]}')
         with unittest.mock.patch('veil.tools.windows_file_scope.known_user_folder', return_value=desktop):
             chat.send('Use the project directory.')
             _wait(lambda: not chat.user_notices.subagents.active)
@@ -643,14 +636,13 @@ class ParallelSubagentTests(unittest.TestCase):
                     ]), 80, 20, 0
                 return _text_message('Working directories checked.'), 40, 10, 0
             if not any(msg.get('role') == 'tool' for msg in messages):
-                return tool_response([_call('minime', {'action': 'start', 'label': 'cwd',
+                return tool_response([_call('minime', {'label': 'cwd',
                                                     'cwd': str(project), 'task': 'Check working directories.'}, 'm1')]), 60, 15, 0
             return _text_message('Started.'), 40, 10, 0
 
         chat = Chat(cfg, store, budget, model, **file_tool_options(files), output=lambda *_: None)
         subs = chat.user_notices.subagents
         try:
-            chat_tools.expand_capability(chat, '{"groups":["lab"]}')
             chat.send('Check the subagent working directory.')
             _wait(lambda: subs.snapshot() and subs.snapshot()[0]['status'] == 'done')
             for name in markers:
@@ -662,6 +654,41 @@ class ParallelSubagentTests(unittest.TestCase):
         finally:
             subs.stop_all()
             _wait(lambda: not subs.active)
+
+    def test_readonly_child_discovers_tools_the_parent_did_not_open(self):
+        from unittest.mock import patch
+        cfg, store = _make_role(self.root)
+        read, write = 'mcp__github__get_me', 'mcp__github__create_issue'
+        tools = [{'type': 'function', 'function': {'name': n, 'description': n,
+                  'parameters': {'type': 'object', 'properties': {}}}} for n in (read, write)]
+        actions = iter([_call('expand_capability', {'groups': ['github'], 'tools': [read]}, 'open'),
+                        _call(read, {}, 'read')])
+
+        def model(messages, **kwargs):
+            names = {t['function']['name'] for t in kwargs.get('tools') or ()}
+            got_result = messages[-1]['role'] == 'tool'
+            if 'background subagent' not in messages[0]['content']:
+                return (_text_message('Started.') if got_result else tool_response([
+                    _call('minime', {'mode': 'readonly', 'task': 'Inspect fixture account'})])), 60, 15, 0
+            self.assertNotIn(write, names)
+            if call := next(actions, None):
+                self.assertIn(call.function.name, names)
+                if not got_result:
+                    self.assertNotIn(read, names)
+                return tool_response([call]), 60, 15, 0
+            self.assertIn('fixture account', messages[-1]['content'])
+            return _text_message('Account inspected.'), 60, 15, 0
+
+        chat = Chat(cfg, store, Budget(store), model, output=Mock(), **file_tool_options(FilesystemTools(self.root, cfg, store)))
+        self.addCleanup(chat.mcp_services.close)
+        subs = chat.user_notices.subagents
+        with patch.multiple(chat.mcp_services, schemas=Mock(return_value=tools), managed_provider=Mock(return_value='github'),
+                            permission_for=Mock(return_value='allow'), subagent_readable=lambda n: n == read,
+                            invoke=Mock(return_value=('fixture account', '成功', 'fixture account')), needs_checkpoint=lambda *_: False):
+            self.assertEqual(chat.send('Inspect in a readonly subagent.'), 'Started.')
+            _wait(lambda: not subs.active)
+            self.assertEqual(subs.snapshot()[0]['result'], 'Account inspected.')
+        self.assertNotIn(read, chat.turn.expanded_groups)
 
     def test_readonly_requires_actual_managed_service_not_a_service_hint(self):
         from veil.integrations.mcp_services import MCPServices
@@ -690,13 +717,16 @@ class ParallelSubagentTests(unittest.TestCase):
                 with patch.object(chat.user_notices.subagents, 'start') as start:
                     for groups, selected, expect_read in ((('lab',), (), True), (('github_write',), (), True),
                             (('github',), (), False), (('github',), (known_id,), True)):
-                        chat.tool_groups, chat.expanded_groups = groups, dict.fromkeys(selected, 1)
-                        chat_dispatch._invoke_subagent_tool(chat, {'action': 'start', 'task': 'Read'}, autonomy=False)
+                        chat.tool_groups, chat.turn.expanded_groups = groups, set(selected)
+                        chat_dispatch._invoke_subagent_tool(chat, {'task': 'Read'}, autonomy=False)
                         selection = start.call_args.kwargs['deps']['mcp_visibility']
                         offered = _build_subagent_tools(None, mcp, mode='readonly', host_access=True,
                                                         has_host_jobs=False, mcp_visibility=selection)
-                        self.assertEqual([s['function']['name'] for s in offered],
+                        names = [s['function']['name'] for s in offered]
+                        self.assertEqual([name for name in names if name != 'expand_capability'],
                                          [safe, known_id, unknown] if expect_read else [safe, unknown])
+                        if groups and not expect_read:
+                            self.assertIn('expand_capability', names)
 
     def test_subagent_receives_real_image_bytes_after_read(self):
         import base64
@@ -713,7 +743,7 @@ class ParallelSubagentTests(unittest.TestCase):
             if 'background subagent' in messages[0].get('content', ''):
                 if not any(msg.get('role') == 'tool' for msg in messages):
                     self.assertTrue(refreshed.wait(10))
-                    return tool_response([_call('look_pic', {'path': str(image)})]), 40, 10, 0
+                    return tool_response([_call('read_notes', {'image': True, 'path': str(image)})]), 40, 10, 0
                 from veil.core.model_settings import read_request_key
                 self.assertEqual(read_request_key(self.root, cfg.models, kwargs['_provider']), 'fake')
                 seen.extend(part['image_url']['url'] for msg in messages
@@ -721,13 +751,12 @@ class ParallelSubagentTests(unittest.TestCase):
                             if part.get('type') == 'image_url')
                 return _text_message('Image checked.'), 40, 10, 0
             if not any(msg.get('role') == 'tool' for msg in messages):
-                return tool_response([_call('minime', {'action': 'start', 'task': 'Check the image'})]), 40, 10, 0
+                return tool_response([_call('minime', {'task': 'Check the image'})]), 40, 10, 0
             return _text_message('Started.'), 40, 10, 0
 
         model.raw = model
         chat = Chat(cfg, store, Budget(store), model, **file_tool_options(FilesystemTools(self.root, cfg, store)),
                     output=lambda *_: None)
-        chat_tools.expand_capability(chat, '{"groups":["lab"]}')
         chat.send('Have a subagent check sample.png.')
         cfg.models.reload()  # Reopening the window refreshes settings between delegate steps.
         refreshed.set()
@@ -765,14 +794,13 @@ class ParallelSubagentTests(unittest.TestCase):
                 self.assertTrue(changed.wait(10))
                 return tool_response([_call('read_notes', {'path': str(image)})]), 40, 10, 0
             if not any(msg.get('role') == 'tool' for msg in messages):
-                return tool_response([_call('minime', {'action': 'start', 'task': 'Read a fixture'})]), 40, 10, 0
+                return tool_response([_call('minime', {'task': 'Read a fixture'})]), 40, 10, 0
             return _text_message('Started.'), 40, 10, 0
 
         model.raw = model
         budget = Budget(store)
         chat = Chat(cfg, store, budget, model, **file_tool_options(FilesystemTools(self.root, cfg, store)),
                     output=lambda *_: None)
-        chat_tools.expand_capability(chat, '{"groups":["lab"]}')
         chat.send('Start a child.')
         subs = chat.user_notices.subagents
         try:
@@ -798,7 +826,7 @@ class ParallelSubagentTests(unittest.TestCase):
             'model': model, 'step_cfg': cfg, 'budget': budget, 'store': store, 'tools': files,
             'mcp_services': None, 'workspace': files.workspace, 'host_access': False, 'parse_args': json.loads,
         })
-        return json.loads(started)['subagent_id']
+        return json.loads(started)['job_id']
 
     def test_bad_usage_settles_only_the_child_reservation(self):
         cfg, store = _make_role(self.root)
@@ -947,7 +975,7 @@ class ParallelSubagentTests(unittest.TestCase):
                     }, 'bg3')]), 50, 10, 0
                 return _text_message(f"Child job {child_job_id['id']} verified and stopped."), 50, 10, 0
             if not any(msg.get('role') == 'tool' for msg in messages):
-                return tool_response([_call('minime', {'action': 'start', 'label': 'bg-worker',
+                return tool_response([_call('minime', {'label': 'bg-worker',
                                                      'task': 'Start and inspect child host job'}, 'm1')]), 60, 15, 0
             receipt = next(msg['content'] for msg in reversed(messages) if msg.get('role') == 'tool')
             submitted.append(re.search(r'sub-[0-9a-f]{16}', receipt).group(0))
@@ -957,12 +985,11 @@ class ParallelSubagentTests(unittest.TestCase):
         subs = chat.user_notices.subagents
         host_jobs = chat.user_notices.host_jobs
         try:
-            chat_tools.expand_capability(chat, '{"groups":["lab"]}')
             chat.send('Run bg-worker subagent.')
             sub_id, = submitted
             self.assertEqual([row['subagent_id'] for row in subs.snapshot()], [sub_id])
             # wait_seconds returns promptly once subagent completes.
-            raw, state, _ = subs.control({'action': 'status', 'subagent_id': sub_id, 'wait_seconds': 10}, owner=True)
+            raw, state, _ = chat.long_tasks.invoke('quest_check', {'job_id': sub_id, 'wait_seconds': 10}, jobs=chat.user_notices, owner=True)
             self.assertEqual(state, '成功')
             payload = json.loads(raw)
             self.assertEqual(payload['status'], 'done')

@@ -6,150 +6,12 @@ from pathlib import Path
 
 from veil import prompts
 from veil.core.agent_types import UserError, is_shared_chat_message
-from veil.core.facts import UNCONFIRMED_STATES, activity_deliveries, activity_note, activity_view, short_activity_text as _short_context_value
+from veil.core.facts import (
+    activity_context, activity_deliveries, activity_note,
+    short_activity_text as _short_context_value,
+)
 from veil.core.model_settings import SettingsError
-from veil.tools.recorded_tools import recorded_tool_name
-from veil.tools.tool_facts import tool_fact_rows
-
-
-# a wake spans more than the last one or two records. The block reports program facts only
-# (saved files, wake results, recorded next steps, unconfirmed actions); it never tells Peter to continue.
-THREAD_WAKES = 6
-THREAD_LIMIT = 3
-READ_WAKES = 4
-READ_LIMIT = 4
-
-
-RESULT_WORDS = {'完成': 'complete', '部分完成': 'partially complete', '失败': 'failed',
-                '被打断': 'interrupted', '搁置': 'paused'}
-
-
-def _wake_time(value):
-    try:
-        return datetime.fromisoformat(value).astimezone()
-    except (TypeError, ValueError):
-        return None
-
-
-def _display_path(value):
-    return str(value or '').replace('\\', '/').strip('/')
-
-
-def _thread_key(raw):
-    """Which project a saved file belongs to. Lab work groups by its folder; anything else is its own thread."""
-    parts = [part for part in _display_path(raw).split('/') if part]
-    if len(parts) >= 3 and parts[0] == 'lab':
-        return 'lab/' + parts[1]
-    return '/'.join(parts)
-
-
-def thread_lines(rows, *, limit=THREAD_LIMIT):
-    """Summarize verified work across wakes, including unconfirmed actions and omitted threads."""
-    threads = {}
-    for index, row in enumerate(rows[-THREAD_WAKES:]):
-        try:
-            view = activity_view(row)
-        except (TypeError, ValueError, KeyError):
-            continue
-        for raw in view.get('lab_files_changed') or ():
-            key = _thread_key(raw)
-            if not key:
-                continue
-            item = threads.setdefault(key, {'first': index, 'last': index, 'wakes': set()})
-            item['last'] = index
-            item['wakes'].add(index)
-    if not threads:
-        return [], 0
-    ordered = sorted(threads.items(), key=lambda pair: pair[1]['last'], reverse=True)
-    lines, done_lines = [], []
-    for key, item in ordered:
-        row = rows[-THREAD_WAKES:][item['last']]
-        try:
-            view = activity_view(row)
-        except (TypeError, ValueError, KeyError):
-            continue
-        last_at = _wake_time(row.get('started_at'))
-        first_at = _wake_time(rows[-THREAD_WAKES:][item['first']].get('started_at'))
-        stamp = last_at.strftime('%m-%d %H:%M') if last_at else _short_context_value(row.get('started_at'), 16)
-        since = first_at.strftime('%m-%d %H:%M') if first_at else 'unknown time'
-        count = len(item['wakes'])
-        plural = '' if count == 1 else 's'
-        result = RESULT_WORDS.get(view.get('result'), str(view.get('result') or 'unknown'))
-        if view.get('result') == '完成':
-            done_lines.append(f'- {key} - {count} wake{plural} since {since}; '
-                              f'last {stamp} ended complete.')
-            continue
-        line = (f'- {key} - {count} wake{plural} since {since}; '
-                f'last {stamp} {result}')
-        unconfirmed = sum(1 for tool in view.get('tools') or []
-                          if isinstance(tool, dict) and tool.get('state') in UNCONFIRMED_STATES)
-        if unconfirmed:
-            line += f'; {unconfirmed} action(s) unconfirmed — check them before reusing that work'
-        step = _short_context_value(view.get('next_step'), 80)
-        line += f'; next step recorded: {step}' if step else '; no next step was recorded'
-        lines.append(_short_context_value(line, 240))
-        if len(lines) >= limit:
-            break
-    lines.extend(done_lines[:max(0, limit - len(lines))])
-    return lines, max(0, len(threads) - len(lines))
-
-
-def unchanged_read_lines(rows, tool_rows, workspace, *, limit=READ_LIMIT):
-    """Only complete workspace reads still unchanged since the start of their wake qualify."""
-    if not rows or not isinstance(workspace, (str, os.PathLike)):
-        return []
-    root = Path(workspace)
-    try:
-        root = root.resolve(strict=True)
-    except (OSError, ValueError):
-        return []
-    by_wake = {}
-    for tool, _ in tool_fact_rows(tool_rows or ()):
-        if isinstance(tool.get('autonomy_run_id'), str):
-            by_wake.setdefault(tool['autonomy_run_id'], []).append(tool)
-    seen, lines = set(), []
-    for row in reversed(rows[-READ_WAKES:]):
-        started = _wake_time(row.get('started_at'))
-        for tool in by_wake.get(row.get('started_at'), []):
-            if tool.get('state') != '成功' or tool.get('result_state') in ('已截断', '结果过长'):
-                continue
-            tool_name = recorded_tool_name(tool)
-            if tool_name != 'read_notes' or tool.get('batch_read') is True:
-                continue
-            raw = tool.get('path')
-            if not isinstance(raw, str) or not raw.strip():
-                continue
-            try:
-                path = (root / raw.replace('\\', '/')).resolve()
-                if not path.is_relative_to(root) or not path.is_file():
-                    continue
-                info = path.stat()
-            except (OSError, ValueError):
-                continue
-            if started is not None and info.st_mtime > started.timestamp():
-                continue
-            key = str(path).casefold()
-            if key in seen:
-                continue
-            seen.add(key)
-            stamp = started.strftime('%m-%d %H:%M') if started else 'an earlier wake'
-            size = info.st_size
-            size_text = f'{size / 1024:.1f} KB' if size >= 1024 else f'{size} B'
-            lines.append(f'- {_display_path(raw)} - read {stamp}, {size_text}, unchanged since.')
-            if len(lines) >= limit:
-                return lines
-    return lines
-
-
-def threads_text(lines, omitted):
-    if not lines:
-        return ''
-    more = f'\n({omitted} more thread(s) are in my_log.)' if omitted else ''
-    return prompts.text('autonomy.threads.frame') + '\n' + '\n'.join(lines) + more + '\n'
-
-
-def reads_text(lines):
-    return prompts.text('autonomy.reads.frame') + '\n' + '\n'.join(lines) + '\n' if lines else ''
+from veil.tools.host_files import workspace_relative_path
 
 
 def _format_duration(seconds):
@@ -242,34 +104,11 @@ def routes_cooling(chat):
         return True  # Keep the due alarm pending while routing state is unreadable.
 
 
-def _previous_activity(row, tool_limit):
-    if row is None:
-        return '', 0
-    previous = activity_view(row)
-    tools = previous.get('tools', [])
-    successful = [item for item in tools if item.get('state') == '成功']
-    unconfirmed = [item for item in tools if item.get('state') in UNCONFIRMED_STATES]
-    payload = {
-        'note_then': activity_note(previous),
-        'result': previous.get('result'), 'result_reason': previous.get('result_reason'),
-        'successful_tools': [dict(item, state='succeeded') for item in successful[-tool_limit:]],
-        'successful_tool_count': len(successful),
-        'unconfirmed_tools': unconfirmed,
-        'saved_files': previous.get('lab_files_changed', []),
-    }
-    for key, field in (('deferred_thought', 'unsent_thought'), ('current_focus', 'earlier_focus'), ('next_step', 'earlier_next_step')):
-        if previous.get(key):
-            payload[field] = previous[key]
-    frame = prompts.fill(prompts.text('autonomy.previous.frame'), {'started_at': previous.get('started_at', 'unknown')})
-    return frame + '\n' + json.dumps(payload, ensure_ascii=False), len(unconfirmed)
-
-
-def _earlier_activities(rows):
+def _earlier_activities(rows, *, include_paths):
     if not rows:
         return ''
     earlier = []
     for row in reversed(rows):
-        row = activity_view(row)
         item = {
             'started_at': _short_context_value(row.get('started_at'), 40),
             'note_then': _short_context_value(activity_note(row), 120),
@@ -277,28 +116,44 @@ def _earlier_activities(rows):
         }
         if row.get('current_focus'):
             item['earlier_focus'] = _short_context_value(row.get('current_focus'), 90)
+        if include_paths:
+            item.update(activity_id='autonomy:' + row['started_at'], saved_files=row['lab_files_changed'])
         earlier.append(json.dumps(item, ensure_ascii=False, separators=(',', ':')))
     return prompts.text('autonomy.earlier.frame') + '\n' + '\n'.join(earlier) + '\n'
 
 
-def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_bytes, previous_tool_limit, earlier_activity_count):
+def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_bytes):
     stamp = stamp or datetime.now().astimezone()
     rows = controller.chat.store.read(controller.chat.path)
     from veil.life.life_state import gap_text
     elapsed = gap_text(rows, stamp.isoformat(), cfg=controller.chat.cfg)
-    threads_enabled = controller.chat.cfg.autonomy.get('threads', True) and len(controller.rows) >= 2
-    count = max(1 + earlier_activity_count, THREAD_WAKES if threads_enabled else 0)
+    threads_enabled = controller.chat.cfg.autonomy.get('threads', True)
+    count = 6 if threads_enabled else 3
     recent = list(activity_deliveries(controller.chat.store, controller.chat.cfg, controller.rows[-count:]))
-    previous_text, unconfirmed = _previous_activity(recent[-1] if recent else None, previous_tool_limit)
-    earlier_text = _earlier_activities(recent[-1 - earlier_activity_count:-1])
+    previous_text = reference = ''
+    if recent:
+        last = recent[-1]
+        frame = prompts.fill(prompts.text('autonomy.previous.frame'), {'started_at': last['started_at']})
+        previous = {**activity_context(last), 'note_then': activity_note(last)}
+        for field, key in (('deferred_thought', 'unsent_thought'), ('current_focus', 'earlier_focus'), ('next_step', 'earlier_next_step')):
+            if last.get(field):
+                previous[key] = last[field]
+        previous_text = frame + '\n' + json.dumps(previous, ensure_ascii=False) + '\n'
+        reference = f'Use my_log with view=detail and activity_id={previous["activity_id"]} for the previous wake.\n'
+    earlier_text = _earlier_activities(recent[:-1], include_paths=threads_enabled)
     auto_day, auto_pending = controller.chat.budget.category_totals(controller.chat.cfg.id)
     remaining = max(controller.daily_budget - auto_day - auto_pending, 0)
     task = controller.chat.long_tasks.read()
     task_text = ''
-    if task and task['status'] != 'completed' and not controller._task_is_stale(task, stamp):
-        task_text = ('\nCurrent long-task state: ' + controller.chat.long_tasks.context_text(task) + '\n')
-    lab_context = controller._lab_context()
-    reads_text = controller._reads_text()
+    if task and task['status'] != 'completed':
+        task_text = ('\nCurrent long-task state: ' + controller.chat.long_tasks.status_text(task) + '\n')
+    files = controller.chat.files
+    lab = getattr(files, 'lab', None)
+    workspace = getattr(files, 'workspace', None)
+    lab_context = ''
+    if isinstance(lab, Path) and isinstance(workspace, Path):
+        path = workspace_relative_path(workspace, lab).replace('\\', '/')
+        lab_context = f'Lab directory (workspace-relative): {json.dumps(path, ensure_ascii=False)}. Browse with case_the_lab.\n'
     life_text = ''
     try:
         from veil.life.life_state import state_brief
@@ -326,29 +181,19 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
                   + (f'{elapsed}\n' if elapsed else '')
                   + (f'{presence}\n' if presence else '') + scheduled_reason + task_text),
         'life': life_text,
-        'lab': lab_context + '\n' if lab_context else '',
-        'previous': previous_text + '\n' if previous_text else '',
+        'lab': lab_context,
+        'previous': previous_text,
         'earlier': earlier_text,
-        'threads': threads_text(*thread_lines(recent)) if threads_enabled else '',
-        'reads': reads_text,
         'end': (prompts.fill(prompts.text('autonomy.budget.line'), {
             'used': f'{auto_day:.6f}', 'pending': f'{auto_pending:.6f}',
             'left': f'{remaining:.6f}', 'cap': controller.daily_budget}) + '\n'
             + controller.wake_count_text() + '\n' + missed_text
             + (f'{approvals_text}\n' if approvals_text else '') + prompts.text('autonomy.wake.rules')),
     }
-    replacements = {
-        'reads': '', 'earlier': '', 'life': '',
-        'lab': '',
-        'threads': '',
-        'previous': (f'Last autonomous activity: {unconfirmed} unconfirmed actions. '
-                     'Use my_log to read it.\n'),
-    }
-    text = ''.join(sections.values())
-    for section, replacement in replacements.items():
-        if len(text.encode('utf-8')) <= max_context_bytes:
+    size = sum(len(section.encode('utf-8')) for section in sections.values())
+    for section, replacement in (('earlier', ''), ('life', ''), ('previous', reference)):
+        if size <= max_context_bytes:
             break
-        if sections[section].strip():
-            sections[section] = replacement
-            text = ''.join(sections.values())
-    return text
+        size += len(replacement.encode('utf-8')) - len(sections[section].encode('utf-8'))
+        sections[section] = replacement
+    return ''.join(sections.values())

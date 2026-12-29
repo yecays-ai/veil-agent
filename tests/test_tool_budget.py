@@ -115,7 +115,7 @@ tool_groups = [{groups}]
 ''')
         store = Store(root / 'data')
         self.tools = SimpleNamespace(begin_request=lambda autonomy=False: None,
-            tools=[tool('read_notes'), tool('look_pic'), tool('hold'), tool('trace_mem')],
+            tools=[tool('read_notes'), tool('herd_window'), tool('hold'), tool('trace_mem')],
             capability_event=None, capability_event_model=None, description='Tools. ',
             preview_summary=Mock(return_value='x'), invoke=Mock(return_value=('ok', '成功', 'x')))
         self.chat = Chat(self.cfg, store, Budget(store), Mock(), tools=self.tools, output=lambda *_: None)
@@ -185,7 +185,7 @@ tool_groups = [{groups}]
         from veil.chat.tool_dispatch import _execute_tool_call
         now = datetime.now().astimezone()
         for when, names in ((now, ['footprints', 'check_phone', 'peek_screen']),
-                            (now, ['check_phone', 'scout_icons']),
+                            (now, ['check_phone', 'scout_desktop']),
                             (now-timedelta(days=1), ['peek_pc_screen'] * 20)):
             self.chat.store.append(f'{self.cfg.id}/autonomy.jsonl', {
                 'started_at': when.isoformat(), 'tools': [{'tool':name} for name in names]})
@@ -283,7 +283,7 @@ tool_groups = [{groups}]
             seen.append(names)
             if len(seen) == 1:
                 self.assertTrue({'rabbit_hole', 'skim_page', 'expand_capability'} <= names)
-                self.assertTrue({'dig_deep', 'shell'}.isdisjoint(names))
+                self.assertTrue({'shell'}.isdisjoint(names))
                 reply = tool_response([_call('rabbit_hole', {'query': 'fictional example'}, 'search')])
             elif len(seen) == 2:
                 self.assertTrue(any(result_url in str(row['content']) for row in messages if row['role'] == 'tool'))
@@ -310,10 +310,10 @@ tool_groups = [{groups}]
         self.cfg.tools['host_execution'] = True
         self.cfg.provider['max_input_tokens'] = 65536
         direct = {'shell', 'case_the_lab', 'read_notes', 'scribble',
-                  'eye_window', 'peek_pc_screen', 'snooping_around', 'scout_icons',
-                  'tidy_icons', 'restore_icons', 'test_drive', 'launch_game',
-                  'file_hash', 'ambush_screen'}
-        extra = {'rabbit_hole', 'skim_page', 'dig_deep', 'look_pic', 'poke_control'}
+                  'eye_window', 'scout_desktop',
+                  'tidy_icons', 'test_drive', 'launch_game',
+                  'ambush_screen'}
+        extra = {'rabbit_hole', 'skim_page', 'herd_window', 'poke_control'}
         self.tools.tools = [tool(n) for n in sorted(direct | extra)]
         printer = {'mcp__printer__preview_note', 'mcp__printer__preview_image', 'mcp__printer__submit_print'}
         self.chat.mcp_services.schemas.return_value = [schema(n) for n in sorted(printer | {'mcp__printer__read_print'})]
@@ -339,7 +339,7 @@ tool_groups = [{groups}]
     def test_everyday_tools_stay_and_rare_ones_wait_behind_expand(self):
         names = self.names()
         self.assertLessEqual({'read_notes', 'hold', 'bubble_up', 'expand_capability'}, names)
-        for hidden in ('look_pic', 'trace_mem', 'mcp__galatea_garden__get_thread',
+        for hidden in ('herd_window', 'trace_mem', 'mcp__galatea_garden__get_thread',
                        'mcp__nowhere__walk', 'mcp__weather__today'):
             self.assertNotIn(hidden, names)
         expand = next(item for item in chat_tools.tool_schemas(self.chat) if item['function']['name'] == 'expand_capability')
@@ -347,8 +347,10 @@ tool_groups = [{groups}]
         self.assertLessEqual({'memory_admin', 'garden_forum', 'garden_play', 'nowhere',
                               'mcp_weather'}, set(enum))
         self.assertIn('swap_brain', expand['function']['description'])
-        self.assertIn('editing or deleting one', expand['function']['description'])
-        self.assertIn('tools from the weather service', expand['function']['description'])
+        self.assertIn('memory_admin (trace_mem)', expand['function']['description'])
+        self.assertIn('trace_mem', chat_tools.expand_capability(self.chat, {'groups': ['memory_admin']})[0])
+        self.assertIn('trace_mem', self.names())
+        self.assertIn('mcp_weather (mcp__weather__today)', expand['function']['description'])
 
     def test_opening_the_forum_does_not_bring_nowhere_along(self):
         result, state, _ = chat_tools.expand_capability(self.chat, json.dumps({'groups': ['garden_forum']}))
@@ -391,8 +393,8 @@ tool_groups = [{groups}]
         self.assertTrue({custom, write}.isdisjoint(self.names()))
         self.assertEqual(choose('github_write', tools=['create_issue'])[1], '成功')
         self.assertIn(write, self.names())
-        self.assertNotIn(official, self.names())
-        chat_tools._tick_expanded_groups(self.chat, False)
+        self.assertIn(official, self.names())
+        self.assertEqual(choose('github_write', tools=[])[1], '成功')
         self.assertNotIn(write, self.names())
         chat_tools.expand_capability(self.chat, json.dumps({'groups': ['mcp_github']}))
         self.assertIn(custom, self.names())

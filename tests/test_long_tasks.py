@@ -91,8 +91,12 @@ class LongTaskTests(unittest.TestCase):
         ghost = LongTaskStore(self.store, 'ghost')
         self.assertIsNone(ghost.read())
         _, state, _ = ghost.invoke('quest_update', {
-            'action': 'create', 'title': 'Ghost task', 'goal': 'Separate role task.'})
+            'action': 'create', 'title': 'Ghost task', 'goal': 'Separate role task.',
+            'next_step': 'Read notes.', 'progress_update': 'Saved outline.md', 'status': 'active'})
         self.assertEqual(state, '成功')
+        self.assertEqual(ghost.read()['next_step'], 'Read notes.')
+        self.assertEqual(ghost.read()['progress'][0]['text'], 'Saved outline.md')
+        self.assertEqual(self.tasks.read()['next_step'], '')
         for tasks, title in ((self.tasks, 'Three-part study'), (ghost, 'Ghost task')):
             text, state, _ = tasks.invoke('quest_check', {})
             self.assertEqual(state, '成功')
@@ -106,6 +110,11 @@ class LongTaskTests(unittest.TestCase):
                 'action': 'update', 'task_id': task_id, 'progress_update': f'Step {index} done.'})
             self.assertEqual(state, '成功')
         progress = self.tasks.read()['progress']
+        short = json.loads(self.tasks.invoke('quest_check', {})[0])['progress']
+        self.assertTrue(short and len(short) < len(progress))
+        self.assertEqual(short[-1], progress[-1])
+        page = json.loads(self.tasks.invoke('quest_check', {'action': 'detail'})[0])
+        self.assertEqual(json.loads(page['text'])['progress'], progress)
         self.assertEqual(len(progress), MAX_PROGRESS_ITEMS)
         self.assertEqual(progress[-1]['text'], f'Step {MAX_PROGRESS_ITEMS + 1} done.')
         archive = self.store.read('peter/long-task-progress-archive.jsonl')
@@ -140,7 +149,7 @@ class LongTaskTests(unittest.TestCase):
         self.tasks.path.write_text(json.dumps(legacy), encoding='utf-8')
         reopened = LongTaskStore(self.store, 'peter')
         status, update = reopened.offered_tools(owner=True)
-        self.assertEqual(status.inputSchema['properties'], {})
+        self.assertEqual(status.inputSchema['properties']['action']['enum'], ['status', 'detail'])
         self.assertEqual(reopened.invoke('quest_check', {'action': 'status'})[1], '成功')
         update_properties = update.inputSchema['properties']
         self.assertTrue({'resolve_pending', 'pending_operation_id'}.isdisjoint(update_properties))

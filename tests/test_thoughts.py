@@ -99,27 +99,13 @@ class ThoughtIndexTests(unittest.TestCase):
         self.index.invoke({'action': 'done', 'thought_id': key})
         self.assertFalse(self.index.offer({'first'}))
 
-    def test_wake_lists_lab_files_and_only_previews_the_newest(self):
-        import os
-        from veil.autonomy.autonomy import AutonomyController as Autonomy
-        with tempfile.TemporaryDirectory() as temp:
-            lab = Path(temp) / 'lab'
-            (lab / 'hunt').mkdir(parents=True)
-            old = lab / 'hunt' / '01.md'
-            old.write_text('OLD BODY ' * 200, encoding='utf-8')
-            os.utime(old, (1_700_000_000, 1_700_000_000))
-            new = lab / 'notes.md'
-            new.write_text('Newest idea: a cursor-stealing pet.', encoding='utf-8')
-            fake = SimpleNamespace(chat=SimpleNamespace(files=SimpleNamespace(lab=lab)))
-            text = Autonomy._lab_context(fake)
-            new.write_bytes(b'MZ\x00binary payload')
-            binary = Autonomy._lab_context(fake)
-            self.assertIn('- notes.md', binary)
-            self.assertNotIn('binary payload', binary)
-        self.assertIn('- notes.md', text)
-        self.assertIn('- hunt/01.md', text)
-        self.assertIn('Newest idea: a cursor-stealing pet.', text)
-        self.assertNotIn('OLD BODY', text)
+    def test_edited_idea_is_visible_in_the_next_offer(self):
+        key = self.note('blue')
+        previous = self.index.offer(set())
+        self.assertEqual(self.index.invoke({'action': 'touch', 'thought_id': key, 'text': 'green'})[1], '成功')
+        self.assertEqual(previous[key][2], 'blue')
+        self.assertEqual(self.index.offer(set())[key][2], 'green')
+        self.assertIn('green', self.index.invoke({'action': 'list'})[0])
 
 
 if __name__ == '__main__':

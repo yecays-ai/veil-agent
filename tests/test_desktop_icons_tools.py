@@ -60,18 +60,16 @@ class DesktopIconsToolsTests(unittest.TestCase):
         self.temp_dir.cleanup()
 
     def test_tool_policies_and_read_only_declarations(self):
-        self.assertEqual(tool_policy('scout_icons'), 'desktop_read')
+        self.assertEqual(tool_policy('scout_desktop'), 'desktop_read')
         self.assertEqual(tool_policy('tidy_icons'), 'desktop_control')
-        self.assertEqual(tool_policy('restore_icons'), 'desktop_control')
         from veil.tools.tool_access import replay_has_side_effect
 
-        self.assertNotIn('scout_icons', READ_ONLY_TOOLS)
-        self.assertFalse(replay_has_side_effect('scout_icons'))
+        self.assertNotIn('scout_desktop', READ_ONLY_TOOLS)
+        self.assertFalse(replay_has_side_effect('scout_desktop'))
         self.assertTrue(replay_has_side_effect('tidy_icons'))
-        self.assertTrue(replay_has_side_effect('restore_icons'))
 
     def test_invoke_desktop_icons_read(self):
-        result, state, summary = self.interaction_tools.invoke('scout_icons', {})
+        result, state, summary = self.interaction_tools.invoke('scout_desktop', {'view': 'icons'})
         self.assertEqual(state, '成功')
         self.assertEqual(summary, 'Desktop icons inspection')
         self.assertIn('count', str(result))
@@ -85,7 +83,7 @@ class DesktopIconsToolsTests(unittest.TestCase):
         ]
         result, state, summary = self.interaction_tools.invoke(
             'tidy_icons',
-            {'moves': moves, 'reason': 'Align on right'}
+            {'moves': moves}
         )
         self.assertEqual(state, '成功')
         self.assertIn('300', str(result))
@@ -106,7 +104,7 @@ class DesktopIconsToolsTests(unittest.TestCase):
 
         # 3. Restore
         res_restore, state_restore, summary_restore = self.interaction_tools.invoke(
-            'restore_icons', {}
+            'tidy_icons', {'restore': 'last'}
         )
         self.assertEqual(state_restore, '成功')
         restored_result = json.loads(res_restore.split('\n', 1)[1])
@@ -165,7 +163,7 @@ class DesktopIconsToolsTests(unittest.TestCase):
 
         self.backend.set_icon_positions = move
         result, state, _ = self.interaction_tools.invoke(
-            'restore_icons', {'snapshot_id': original['snapshot_id']})
+            'tidy_icons', {'restore': original['snapshot_id']})
         self.assertEqual(state, '部分完成')
         self.assertIn(original['snapshot_id'], result)
         self.assertNotIn('用户操作打断', result)
@@ -179,7 +177,7 @@ class DesktopIconsToolsTests(unittest.TestCase):
         calc['name'] = paint['name']
         self.store.append(manager.storage_path, {**original, 'snapshot_id': 'older-layout'})
         self.backend.icons.pop('icon_calc_shortcut')
-        result, state, _ = self.interaction_tools.invoke('restore_icons', {'snapshot_id': 'older-layout'})
+        result, state, _ = self.interaction_tools.invoke('tidy_icons', {'restore': 'older-layout'})
         self.assertEqual(state, '部分完成')
         data = json.loads(result.split('\n', 1)[1])
         self.assertEqual(data['unmatched'], [paint['name']])
@@ -194,8 +192,7 @@ class DesktopIconsToolsTests(unittest.TestCase):
             {'icon_id': 'icon_calc_shortcut', 'x': 300, 'y': 300},
             {'icon_id': 'icon_paint_shortcut', 'x': 300, 'y': 420},
         ]
-        arrange = 'tidy_icons'
-        restore = 'restore_icons'
+        name = 'tidy_icons'
         manager = self.interaction_tools.desktop_icons_manager
         original = manager.take_snapshot()
         apply = self.backend.set_icon_positions
@@ -207,10 +204,10 @@ class DesktopIconsToolsTests(unittest.TestCase):
 
         self.backend.set_icon_positions = move
         checkpoint = InvestigationCheckpoint(self.store, 'peter')
-        for name, args in ((arrange, {'moves': moves}), (restore, {'snapshot_id': original['snapshot_id']})):
+        for args in ({'moves': moves}, {'restore': original['snapshot_id']}):
             with self.subTest(tool=name):
                 moved.clear()
-                if name == restore:
+                if 'restore' in args:
                     apply([(m['icon_id'], m['x'], m['y']) for m in moves])
                 _, stopped, _ = self.interaction_tools.invoke(name, args, should_stop=lambda: True)
                 self.assertEqual(stopped, '中断')
@@ -218,12 +215,12 @@ class DesktopIconsToolsTests(unittest.TestCase):
                 result, partial, _ = self.interaction_tools.invoke(name, args, should_stop=lambda: bool(moved))
                 self.assertEqual(len(moved), 1)
                 self.assertEqual(partial, '部分完成')
-                count_key = 'restored_count' if name == restore else 'moved_count'
+                count_key = 'restored_count' if 'restore' in args else 'moved_count'
                 self.assertEqual(json.loads(result.split('\n', 1)[1])[count_key], 1)
 
                 args_hash = tool_arguments_hash(json.dumps(args))
                 for state, blocked in ((stopped, False), (partial, True)):
-                    request = f'{name}/{state}'
+                    request = f'{name}/{state}/{next(iter(args))}'
                     receipt = {'tool': name, 'call_id': 'call', 'request_id': request,
                                'state': state, 'arguments_hash': args_hash}
                     self.store.append('peter/tools.jsonl', receipt)
@@ -253,8 +250,8 @@ class DesktopIconsToolsTests(unittest.TestCase):
         apply = self.backend.set_icon_positions
         self.backend.set_icon_positions = lambda moves: apply(moves) if moves[0][0] == self.icons[0].icon_id else {}
         model, requests = _model_script(
-            _tool_message(('first', 'restore_icons', {})), _text_message('Partly restored.'),
-            _tool_message(('retry', 'restore_icons', {})), _text_message('Checked the receipt.'))
+            _tool_message(('first', 'tidy_icons', {'restore': 'last'})), _text_message('Partly restored.'),
+            _tool_message(('retry', 'tidy_icons', {'restore': 'last'})), _text_message('Checked the receipt.'))
 
         def restart():
             store = Store(self.temp_dir.name)
@@ -263,7 +260,7 @@ class DesktopIconsToolsTests(unittest.TestCase):
             return chat
 
         restart().send('Restore the last arrangement.')
-        self.assertIn('restore_icons', {s['function']['name'] for s in requests[0][1]})
+        self.assertIn('tidy_icons', {s['function']['name'] for s in requests[0][1]})
         self.assertEqual(self.store.read('peter/tools.jsonl')[-1]['fact_status'], 'partial')
         self.backend.set_icon_positions = apply
         chat = restart()

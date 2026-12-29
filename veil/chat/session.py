@@ -1,6 +1,6 @@
 """Run a chat session and dispatch incoming user and background events."""
 from veil.chat import delivery as chat_delivery, processing, reply_cadence as chat_cadence, tool_schemas as chat_tools
-from veil.chat.interactions import build_self_description, memory_mode
+from veil.chat.interactions import memory_mode, self_facts
 from veil.core.agent_types import (
     AUTONOMY_WAKE, GLANCE_WAKE, BudgetExceeded, ChatOutput, EmptyReplyError,
     RequestFailed, RequestNotSent, TooLong, UserError, external_chat_source,
@@ -56,7 +56,9 @@ def _handle_command(chat, text, cmd_out, message_id, activity, autonomy):
     elif text == '/self':
         if chat.last_self is None:
             cmd_out('（尚未发送消息：这是当前说明的预览，发送前会刷新。）')
-            cmd_out(build_self_description(chat.cfg, chat.budget, memory_mode(chat.memory), chat.tools, chat.voice is not None and chat.tools is not None))
+            offered = chat_tools.current_request_tool_schemas(chat)
+            stable, changing = self_facts(chat.cfg, chat.budget, memory_mode(chat.memory), offered, chat.voice is not None)
+            cmd_out('\n'.join((stable, chat_tools.current_capability_snapshot(chat, offered), changing)))
         else:
             cmd_out(chat.last_self)
     else:

@@ -446,22 +446,29 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
         class Input(ctypes.Structure):
             _fields_ = [('type', wt.DWORD), ('mouse', MouseInput)]
 
-        send = ctypes.windll.user32.SendInput
+        send = ctypes.WinDLL('user32', use_last_error=True).SendInput
         send.argtypes, send.restype = (wt.UINT, ctypes.POINTER(Input), ctypes.c_int), wt.UINT
         if steps:
             event = Input(mouse=MouseInput(flags=0x0800, data=(120 * steps) & 0xffffffff))
+            ctypes.set_last_error(0)
             if send(1, ctypes.byref(event), ctypes.sizeof(Input)) != 1:
-                raise ObservationError('Windows did not accept the scroll input.')
+                code = ctypes.get_last_error() or 'unknown'
+                raise ObservationError(f'SendInput scroll failed on the input desktop (Win32 error: {code}). No scroll was dispatched.')
             return
         down, up = (Input(mouse=MouseInput(flags=flag)) for flag in (0x0002, 0x0004))
         count = 2 * clicks
+        ctypes.set_last_error(0)
         sent = send(count, (Input * count)(*((down, up) * clicks)), ctypes.sizeof(Input))
+        code = ctypes.get_last_error() or 'unknown'
         if 0 < sent < count:
-            if sent % 2 and send(1, ctypes.byref(up), ctypes.sizeof(Input)) != 1:
-                raise InteractionUncertain('Mouse release was not accepted; release the left button before continuing.')
-            raise InteractionUncertain('The mouse input was only partially accepted. Do not repeat automatically.')
+            if sent % 2:
+                ctypes.set_last_error(0)
+                if send(1, ctypes.byref(up), ctypes.sizeof(Input)) != 1:
+                    release_error = ctypes.get_last_error() or 'unknown'
+                    raise InteractionUncertain(f'Mouse release was not accepted (Win32 error: {release_error}); release the left button before continuing.')
+            raise InteractionUncertain(f'SendInput accepted {sent}/{count} click events (Win32 error: {code}). Do not repeat automatically.')
         if sent != count:
-            raise ObservationError('Windows did not accept the click input.')
+            raise ObservationError(f'SendInput click failed on the input desktop (Win32 error: {code}). No click was dispatched.')
 
     def apply_visual_input(self, selected, geometry, point, stopped, input_monitor, snapshot, steps, *, clicks=1, validate_control):
         import win32api
@@ -475,7 +482,10 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                 try:
                     win32api.SetCursorPos(point)
                 except pywintypes.error as exc:
-                    raise ObservationError('Windows did not allow moving the cursor in this desktop session; nothing was clicked.') from exc
+                    code = getattr(exc, 'winerror', None) or 'unknown'
+                    raise ObservationError(
+                        f'SetCursorPos failed on the input desktop before dispatch (Win32 error: {code}). No click or scroll was dispatched.'
+                    ) from exc
             self._check_visual_hit(selected, geometry, point, stopped)
             self._require_unchanged_input(input_monitor, snapshot)
             self._cancelled(stopped)
@@ -506,54 +516,67 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             if not (0 <= x < cw and 0 <= y < ch):
                 raise ObservationError(f'Coordinate ({x}, {y}) is outside target window client bounds (0, 0, {cw}, {ch}).')
 
-        self._require_unchanged_input(input_monitor, snapshot)
-        self._cancelled(stopped)
+        def check_target():
+            self._require_unchanged_input(input_monitor, snapshot)
+            self._cancelled(stopped)
+            if (self._foreground_window() != hwnd or api.GetClientRect(hwnd) != (0, 0, cw, ch)
+                    or api.ClientToScreen(hwnd, (0, 0)) != (ox, oy)):
+                raise ObservationError('The canvas window lost the foreground or its client area changed.')
+
         auto = self._uia()
+        dispatched = False
         with auto.UIAutomationInitializerInThread():
             def trace(points, min_steps=1):
+                nonlocal dispatched
                 fx, fy = ox + points[0][0], oy + points[0][1]
-                with input_monitor.own_input():
-                    auto.MoveTo(fx, fy)
-                time.sleep(0.02)
-                self._require_unchanged_input(input_monitor, snapshot)
-                self._cancelled(stopped)
-                with input_monitor.own_input():
-                    auto.PressMouse(fx, fy)
                 try:
-                    for p1, p2 in zip(points, points[1:]):
-                        steps = max(min_steps, int((((p2[0] - p1[0]) ** 2 + (p2[1] - p1[1]) ** 2) ** 0.5) / 8))
-                        for i in range(1, steps + 1):
-                            self._require_unchanged_input(input_monitor, snapshot)
-                            self._cancelled(stopped)
-                            with input_monitor.own_input():
-                                auto.MoveTo(ox + int(p1[0] + (p2[0] - p1[0]) * i / steps),
-                                            oy + int(p1[1] + (p2[1] - p1[1]) * i / steps))
-                            time.sleep(0.008)
-                finally:
+                    check_target()
                     with input_monitor.own_input():
-                        auto.ReleaseMouse()
+                        auto.MoveTo(fx, fy)
+                    time.sleep(0.02)
+                    check_target()
+                    try:
+                        with input_monitor.own_input():
+                            dispatched = True
+                            auto.PressMouse(fx, fy)
+                        if len(points) == 1:
+                            time.sleep(0.02)
+                        for p1, p2 in zip(points, points[1:]):
+                            distance = ((p2[0] - p1[0]) ** 2 + (p2[1] - p1[1]) ** 2) ** 0.5
+                            steps = max(min_steps, int(distance / 8))
+                            for i in range(1, steps + 1):
+                                check_target()
+                                with input_monitor.own_input():
+                                    auto.MoveTo(ox + int(p1[0] + (p2[0] - p1[0]) * i / steps),
+                                                oy + int(p1[1] + (p2[1] - p1[1]) * i / steps))
+                                time.sleep(0.008)
+                        check_target()
+                    finally:
+                        with input_monitor.own_input():
+                            auto.ReleaseMouse()
+                except Exception as exc:
+                    if isinstance(exc, (ObservationError, InteractionError)) and not dispatched:
+                        raise
+                    code = getattr(exc, 'winerror', None) or 'unknown'
+                    reason = str(exc) if isinstance(exc, (ObservationError, InteractionError)) else (
+                        f'Native canvas input failed (Win32 error: {code}).')
+                    if dispatched:
+                        if isinstance(exc, (InteractionPaused, ObservationPaused, HumanTookOver)):
+                            reason = 'Human activity or a pause stopped further input.'
+                        raise InteractionUncertain(f'Canvas input was attempted before stopping. {reason}') from exc
+                    raise ObservationError(f'Canvas input did not reach mouse-down. {reason}') from exc
 
             if action == 'click':
                 x, y = params['x'], params['y']
                 check_coord(x, y)
-                with input_monitor.own_input():
-                    auto.MoveTo(ox + x, oy + y)
-                time.sleep(0.02)
-                self._require_unchanged_input(input_monitor, snapshot)
-                self._cancelled(stopped)
-                with input_monitor.own_input():
-                    auto.PressMouse(ox + x, oy + y)
-                    try:
-                        time.sleep(0.02)
-                    finally:
-                        auto.ReleaseMouse()
-                return {'confirmed': True, 'action': 'click', 'pos': (x, y)}
+                trace(((x, y),))
+                return {'action': 'click', 'pos': (x, y)}
             if action == 'drag':
                 x1, y1, x2, y2 = params['x'], params['y'], params['to_x'], params['to_y']
                 check_coord(x1, y1)
                 check_coord(x2, y2)
                 trace(((x1, y1), (x2, y2)), min_steps=2)
-                return {'confirmed': True, 'action': 'drag', 'from': (x1, y1), 'to': (x2, y2)}
+                return {'action': 'drag', 'from': (x1, y1), 'to': (x2, y2)}
             if action == 'stroke':
                 strokes = params.get('strokes') or [params['points']]
                 for pts in strokes:
@@ -563,8 +586,9 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                         raise ObservationError('Maximum 500 points per stroke.')
                     for px, py in pts:
                         check_coord(px, py)
+                for pts in strokes:
                     trace(pts)
-                return {'confirmed': True, 'action': 'stroke', 'strokes_count': len(strokes),
+                return {'action': 'stroke', 'strokes_count': len(strokes),
                         'points_count': sum(len(p) for p in strokes)}
         raise ObservationError(f'Unsupported canvas action: {action}')
 
@@ -666,8 +690,8 @@ def canvas_action(tools, args, should_stop, summary):
         res, _ = tools._run_action_with_input_guard(
             lambda inner_stop, snap: tools.backend.apply_canvas_action(cur, action, params, inner_stop, tools.input_monitor, snap), stop)
         return tools._success({'app_id': app['app_id'], 'window_id': cur['id'], 'action': action,
-                               'confirmed': res.get('confirmed', True), 'result': res},
-                              f'画布操作已执行（{action}）。', f'{app["label"]} 画布操作 {action} 完成。')
+                               'dispatch_confirmed': True, 'outcome_verified': False, 'result': res},
+                              f'画布输入已派发（{action}），应用结果尚未核实。', f'{app["label"]} 画布输入 {action} 已派发。')
 
     return tools._run(do_canvas, summary, should_stop, timeout=tools.timeout_seconds, side_effect=True)
 
