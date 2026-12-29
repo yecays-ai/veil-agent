@@ -1157,20 +1157,26 @@ max_result_bytes = 200
         self.assertEqual([r.get('result_state') for r in chat.turn.tool_summaries], ['已截断', None, None])
 
     def test_real_result_over_limit_is_truncated_to_fit(self):
+        from veil.tools.host_files import read_text_page
         self.cfg.provider['max_input_tokens'] = 8000
         self.cfg.tools['max_result_bytes'] = 6000
         self.store.append('test/chat.jsonl', {'role': 'user', 'content': 'old ' + 'x' * 2100})
         self.store.append('test/chat.jsonl', {'role': 'assistant', 'content': 'old answer'})
-        first = self.message([self.tool_call('read_notes', '{"path":"large.txt"}', 'read')])
+        first = self.message([self.tool_call('read_notes', '{"path":"large.txt","offset":17}', 'read')])
         final = self.message(content='The result was too long.')
         model = Mock(side_effect=[(first, 100, 20, 0), (final, 120, 20, 0)])
         tools = stub_tools('read_notes')
-        tools.invoke.return_value = ('中文片段 English data ' * 1500, '成功', 'large.txt')
+        path = self.root / 'large.txt'
+        path.write_text('中文片段 English data ' * 3000, encoding='utf-8')
+        page = read_text_page(path, {'offset': 17}, 48000)
+        tools.invoke.return_value = (page, '成功', 'large.txt')
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
         self.assertEqual(chat.send('read it'), 'The result was too long.')
         forwarded = model.call_args_list[1].args[0][-1]['content']
         self.assertIn('中文片段 English data', forwarded)
         self.assertIn('结果已截断', forwarded)
+        prefix = forwarded.split('\n[结果已截断')[0]
+        self.assertIn(f'continue with offset={17 + len(prefix)}]', forwarded)
         self.assertEqual(chat.turn.tool_summaries[0]['result_state'], '已截断')
         activity = self.store.read('test/tools.jsonl')[-1]
         self.assertEqual(activity['result_state'], '已截断')

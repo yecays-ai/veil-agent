@@ -72,13 +72,6 @@ def interrupted_wake_tools(rows, wake_id):
     return tools
 
 
-def autonomous_action_receipts(store, character):
-    """Read the business tool ledger, including outcomes outside the prompt's recent window."""
-    rows = (row for row in store.read_incremental(f'{character}/tools.jsonl')
-            if isinstance(row, dict) and row.get('autonomy_run_id'))
-    yield from side_effect_receipts(rows)
-
-
 def side_effect_receipts(rows):
     return _side_effects(tool_fact_rows(rows))
 
@@ -108,7 +101,7 @@ def autonomous_receipt_metadata(name, target, autonomy):
     return {'target_hash': _target_hash(target)} if autonomy and target != name else {}
 
 
-def _pending_receipts(store, character, *, autonomous):
+def _indexed_receipts(store, character, *, autonomous, replay_keys=()):
     # The ledger owns the index lifetime. A replacement or truncation starts a fresh state.
     with store.mutex:
         state, extra = store.incremental_state(f'{character}/tools.jsonl')
@@ -119,7 +112,7 @@ def _pending_receipts(store, character, *, autonomous):
         if extra:
             rows = rows + extra
             state = {}
-        calls, pending, offset = state.get('pending_receipts', ({}, {}, 0))
+        calls, pending, effects, offset = state.get('tool_receipts', ({}, {}, {}, 0))
         changed = {} if offset else calls
         for index in range(offset, len(rows)):
             row = rows[index]
@@ -129,9 +122,7 @@ def _pending_receipts(store, character, *, autonomous):
             if not wake and row.get('side_effect') is not True:
                 continue
             request, call = row.get('request_id'), row.get('call_id')
-            if not request or not isinstance(call, str) or not call:
-                continue
-            key = wake, request, call
+            key = wake, request, call if isinstance(call, str) and call else index
             indexes = calls.setdefault(key, [])
             indexes.append(index)
             changed[key] = indexes
@@ -139,16 +130,31 @@ def _pending_receipts(store, character, *, autonomous):
             first = indexes[0]
             row, orphaned = tool_call_outcome([rows[i] for i in indexes])
             if key[0]:
-                unknown = _side_effect_status(row, orphaned) == 'pending'
+                status = _side_effect_status(row, orphaned)
+                unknown = status == 'pending'
+                # Keep only references to call positions. Recheck the latest outcome on every match.
+                digest = row.get('effect_hash', row.get('arguments_hash'))
+                if status == 'confirmed' and isinstance(digest, str):
+                    matches = effects.setdefault(digest, [])
+                    if not matches or matches[-1] is not indexes:
+                        matches.append(indexes)
             else:
                 unknown = orphaned or (row.get('foreground_unknown') and row.get('state') in ('出错', '结果未确认', '部分完成'))
             if unknown:
                 pending[first] = row, orphaned
             else:
                 pending.pop(first, None)
-        state['pending_receipts'] = calls, pending, len(rows)
-        return [(row, orphaned) for _, (row, orphaned) in sorted(pending.items())
-                if bool(row.get('autonomy_run_id')) == autonomous]
+        state['tool_receipts'] = calls, pending, effects, len(rows)
+        candidates = pending
+        if replay_keys:
+            # Pending calls can also match by target, even when the arguments changed.
+            candidates = pending.copy()
+            for digest in replay_keys:
+                for indexes in effects.get(digest, ()):
+                    candidates[indexes[0]] = tool_call_outcome([rows[i] for i in indexes])
+        return [(row, orphaned) for _, (row, orphaned) in sorted(candidates.items())
+                if bool(row.get('autonomy_run_id')) == autonomous
+                and (replay_keys or (row.get('request_id') and row.get('call_id')))]
 
 
 def _verification_view(row):
@@ -161,13 +167,13 @@ def unresolved_autonomous_actions(store, character, active_run=None, *, recent_l
     if long_tasks is not None:
         for row in long_tasks.legacy_unknown_actions():
             yield _verification_view({**row, 'path': row['target']})
-    current = (row for row, _ in _pending_receipts(store, character, autonomous=True)
+    current = (row for row, _ in _indexed_receipts(store, character, autonomous=True)
                if row.get('autonomy_run_id') != active_run)
     yield from map(_verification_view, current if recent_limit is None else deque(current, maxlen=recent_limit))
 
 
 def unresolved_foreground_actions(store, character, *, active_subagents=()):
-    return (_verification_view(row) for row, orphaned in _pending_receipts(store, character, autonomous=False)
+    return (_verification_view(row) for row, orphaned in _indexed_receipts(store, character, autonomous=False)
             if not orphaned or row.get('subagent_id') not in active_subagents)
 
 
@@ -362,10 +368,8 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
     interrupted = (recent.get('started_at') if recent.get('program_stop_reason')
                    or recent.get('result') in ('部分完成', '被打断', '失败') else None)
     previous_finished = timeline_time(recent.get('finished_at'))
-    autonomous_receipts = None
 
     def guard(name, arguments, target, *, hashes=None, current=(), switched_at=0):
-        nonlocal autonomous_receipts
         if long_tasks and target:
             try:
                 legacy_name, _ = host_file_operation(name, arguments)
@@ -390,12 +394,14 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
 
         if not autonomy:
             return None
-        if autonomous_receipts is None:
-            autonomous_receipts = list(autonomous_action_receipts(store, character))
         actions = list(_side_effects(current))
         active_requests = {row.get('request_id') for row, _ in actions}
         previous, payload = previous_action(name, arguments)
-        for row, uncertain in reversed(autonomous_receipts + actions):
+        keys = set(hashes.values())
+        if payload is not arguments:
+            keys.add(stable_hash(payload))
+        prior_actions = _indexed_receipts(store, character, autonomous=True, replay_keys=keys)
+        for row, uncertain in reversed([*_side_effects(prior_actions), *actions]):
             if recorded_tool_name(row) not in (name, previous):
                 continue
             same_args = _same_action(row, **hashes) or (payload is not arguments and _same_action(row, stable_hash(payload)))

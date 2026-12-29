@@ -1086,6 +1086,15 @@ enabled = true
                     approval=approval, output=lambda *_: None)
         with patch('veil.tools.windows_file_scope.known_user_folder', side_effect=folders.__getitem__) as folder:
             chat.send('Autonomous wake', autonomy=True, persist_user=False)
+            from veil.chat.request_context import shorten_tool_results
+            downloads_note.write_text('中文' * 1000, encoding='utf-8')
+            text, state, _ = self.tools.windows_scope.read(
+                'read_notes', {'path': '@downloads/allowed.txt', 'offset': 11}, 2000, None)
+            self.assertEqual(state, '成功')
+            [page] = shorten_tool_results([{'role': 'tool', 'content': text}])
+            body = page['content'].splitlines()[2]
+            self.assertIn(f'continue with offset={11 + len(body)}]', page['content'])
+            self.assertTrue(page['content'].endswith('</untrusted_desktop_file>'))
         self.assertEqual({call.args[0] for call in folder.call_args_list}, set(folders))
         self.assertEqual((folders['documents'] / 'hello.md').read_text(encoding='utf-8'), '## Hello')
         self.assertTrue((folders['pictures'] / 'hello.svg').read_text(encoding='utf-8').startswith('<svg '))

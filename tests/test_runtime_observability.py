@@ -436,6 +436,27 @@ class RuntimeMonitorTests(unittest.TestCase):
         path.write_text('', encoding='utf-8')
         self.assertEqual(pending(), [])
 
+    def test_replay_matches_old_receipts_and_later_verification_without_rescanning(self):
+        from veil.tools.tool_facts import action_replay_guard, receipt_hashes
+
+        def attempt(args):
+            guard = action_replay_guard(self.store, 'fixture', None, autonomy=True, task_id='t',
+                                        prior_request_id=None, parent_request_id=None, parent_message_id=None)
+            return guard('append_file', args, 'old.txt')
+
+        args = {'path': 'old.txt', 'content': 'once'}
+        row = dict(tool='append_file', request_id='prior', call_id='write', autonomy_run_id='wake',
+                   task_id='t', side_effect=True, **receipt_hashes('append_file', args))
+        ledger = 'fixture/tools.jsonl'
+        self.store.append(ledger, dict(row, state='进行中'))
+        with patch.object(self.store, 'read_incremental', side_effect=AssertionError('full ledger copy')):
+            self.assertIn('unverified', attempt(args))
+            self.store.append(ledger, dict(row, state='成功'))
+            self.assertEqual(attempt(args).state, '已存在')
+            self.assertIsNone(attempt(dict(args, content='another')))
+            self.store.append(ledger, dict(row, state='已核实未执行', verified_by='user'))
+            self.assertIsNone(attempt(args))
+
     def test_exact_bytes_do_not_turn_an_unknown_old_append_into_success(self):
         from veil.tools.tool_facts import unresolved_autonomous_actions
 

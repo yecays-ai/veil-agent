@@ -109,7 +109,11 @@ class WindowsFileScope:
                                                 scoped=True, should_stop=should_stop,
                                                 search_prefix=raw.partition('/')[0] + '/')
         if state == '成功' and not isinstance(result, HostImageResult):
-            result = type(result)(wrap_untrusted_tool_data('desktop_file', header, result))
+            wrapped = type(result)(wrap_untrusted_tool_data('desktop_file', header, result))
+            if page := getattr(result, 'file_page', None):
+                start = wrapped.index('>\n', len(header)) + 2
+                wrapped.file_page = (start, start + page[1], page[2])
+            result = wrapped
         return result, state, raw
 
     def write(self, name, args, should_stop):

@@ -600,9 +600,10 @@ class ParallelSubagentTests(unittest.TestCase):
 
         cfg, store = _make_role(self.root, host_execution=False, web_enabled=False)
         files = FilesystemTools(self.root, cfg, store)
+        cfg.tools['max_result_bytes'] = 24000
         calls, seen = [], []
         for i in range(14):
-            (files.workspace / f'{i}.txt').write_text('x' * 3700 + 'KEY-MIDDLE' + 'y' * 3690)
+            (files.workspace / f'{i}.txt').write_text('x' * 3700 + 'KEY-MIDDLE' + 'y' * (14000 if i == 13 else 3690))
             calls.append(_call('read_notes', {'path': f'{i}.txt'}, str(i)))
 
         def model(messages, **kwargs):
@@ -623,8 +624,12 @@ class ParallelSubagentTests(unittest.TestCase):
         clipped = ['KEY-MIDDLE' not in text for text in seen]
         self.assertTrue(any(clipped))
         self.assertFalse(clipped[-1])
+        self.assertIn('continue with offset=600]', seen[0])
+        self.assertIn(f"continue with offset={len(seen[-1].splitlines()[0])}]", seen[-1])
+        self.assertLessEqual(len(seen[-1].encode()), 12000)
         rows = [r for r, _ in tool_fact_rows(store.read('test/tools.jsonl')) if r.get('subagent_id')]
         self.assertEqual(len(rows), len(calls))
+        clipped[-1] = True  # The final file was paged by the tool before context trimming.
         for records in (rows, subs.snapshot()[0]['recent_tools']):
             self.assertEqual([r.get('result_state') == '已截断' for r in records], clipped[-len(records):])
 

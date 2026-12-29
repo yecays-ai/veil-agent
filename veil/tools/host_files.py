@@ -197,6 +197,10 @@ def listing_page(rows, offset, capacity):
     return '\n'.join(page) or 'No matches found.'
 
 
+class TextPage(str):
+    """File character offsets exclude the wrapper and the tool's own paging notice."""
+
+
 def _truncate_result(text, max_result_bytes, *, offset=None):
     if offset is not None:
         if type(offset) is not int or not 0 <= offset <= len(text):
@@ -204,7 +208,11 @@ def _truncate_result(text, max_result_bytes, *, offset=None):
         text = text[offset:]
     raw = text.encode('utf-8')
     if len(raw) <= max_result_bytes:
-        return text
+        if offset is None:
+            return text
+        page = TextPage(text)
+        page.file_page = (0, len(text), offset)
+        return page
     marker = f'已截断，共 {len(raw)} 字节'
     if offset is None:
         suffix = f'\n[{marker}]'
@@ -215,7 +223,9 @@ def _truncate_result(text, max_result_bytes, *, offset=None):
     trimmed = raw[:max(0, space)].decode('utf-8', errors='ignore')
     if not trimmed:
         raise ValueError('The tool result budget is too small to return a page.')
-    return TruncatedToolResult(f'{trimmed}{continuation}{offset + len(trimmed)}]')
+    page = TruncatedToolResult(f'{trimmed}{continuation}{offset + len(trimmed)}]')
+    page.file_page = (0, len(trimmed), offset)
+    return page
 
 
 def _require_dir(target):

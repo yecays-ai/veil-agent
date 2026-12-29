@@ -26,7 +26,7 @@ from veil.tools.host_execution import truncate_utf8_middle
 from veil.tools.host_files import HOST_FILE_TOOL_NAMES, resolve_host_path
 from veil.tools.host_jobs import ACTIVE, JobRecords
 from veil.tools.host_turn import (
-    current_execution_task, current_host_work, execution_task, host_work_scope,
+    SUBAGENT_RESULT_BYTES, current_execution_task, current_host_work, execution_task, host_work_scope,
     subagent_scope,
 )
 from veil.tools.job_control import HOST_OUTPUT_PAGE_BYTES, MAX_LABEL_CHARS, detail_page, job_label, job_status_tool
@@ -37,7 +37,7 @@ from veil.windows.windows_observer import observation_image_message
 
 RESUME_STATES = ('done', 'failed', 'timed_out')
 MAX_TASK_CHARS, MAX_CONCURRENT_SUBAGENTS = 4000, 6
-MAX_TOOL_RESULT_BYTES, MAX_RECENT_TOOLS, MODEL_REQUEST_TIMEOUT = 12000, 12, 180
+MAX_RECENT_TOOLS, MODEL_REQUEST_TIMEOUT = 12, 180
 LOG = logging.getLogger(__name__)
 
 SUBAGENT_READONLY_NAMES = tools_with('d')
@@ -418,9 +418,10 @@ class Subagents(JobRecords):
             state, meta = tool_activity_facts(name, args, result, state, private=private_browser)
             delivered = None
             if state != '进行中':
-                text = model_tool_result(name, str(result), state, private_browser=private_browser)
-                delivered = truncate_utf8_middle(text, MAX_TOOL_RESULT_BYTES)
-                if getattr(result, 'result_state', None) == '已截断':
+                raw = result if getattr(result, 'file_page', None) else str(result)
+                text = model_tool_result(name, raw, state, private_browser=private_browser)
+                delivered = truncate_utf8_middle(text, SUBAGENT_RESULT_BYTES)
+                if delivered is not result and getattr(result, 'result_state', None) == '已截断':
                     delivered = TruncatedToolResult(delivered)
                 if delivery := getattr(delivered, 'result_state', None):
                     meta['result_state'] = delivery
