@@ -94,6 +94,35 @@ class EventMemoryTests(EventFixture):
         files = FilesystemTools(self.temp, self.cfg, self.store)
         self.tools = mount_tools(files, self.native)
 
+    def test_rewrite_failure_then_retry_and_reopen(self):
+        saved, state, _ = self.save('Lan likes jasmine milk tea.', title='Tea')
+        self.assertEqual(state, '成功', saved)
+        key = saved.memory_receipt[0]
+        args = {'target_id': key, 'content': 'Lan used to like jasmine milk tea. Now she prefers unsweetened oolong.'}
+        path = self.memory.brain_authority.db_path
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("CREATE TRIGGER block_revision BEFORE UPDATE OF body ON memories "
+                       "BEGIN SELECT RAISE(ABORT,'private detail'); END")
+            reply, state, _ = self.native.invoke('hold', args)
+            self.assertEqual(state, '出错', reply)
+            self.assertIn('nothing was written', reply)
+            self.assertNotIn('private detail', reply)
+            db.execute('DROP TRIGGER block_revision')
+        row = self.store.read_incremental(self.memory.diagnostics)[-1]
+        self.assertEqual((row['tool'], row['error_type']), ('hold', 'IntegrityError'))
+        self.assertTrue(row['location'].startswith('veil.'))
+        self.assertNotIn('private detail', str(row))
+        self.assertNotIn('oolong', str(row))
+        read = {'memory_id': key}
+        old, state, _ = self.native.invoke('read_memory', read)
+        self.assertEqual(state, '成功', old)
+        self.assertIn('Lan likes jasmine milk tea.', old)
+        self.assertNotIn('oolong', old)
+        reply, state, _ = self.native.invoke('hold', args)
+        self.assertEqual(state, '成功', reply)
+        self.open_memory(self.budget)
+        self.assertIn(args['content'], self.native.invoke('read_memory', read)[0])
+
     def test_rejected_message_is_not_event_evidence(self):
         stamp = datetime.now().astimezone().isoformat()
         rows = [

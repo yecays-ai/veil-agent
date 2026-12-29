@@ -147,7 +147,13 @@ class NativeMemoryTools:
             return str(exc), '被拒绝', self.preview_summary(name, args)
         except UnconfirmedWrite as exc:
             return str(exc), '出错', self.preview_summary(name, args)
-        except Exception:
+        except Exception as exc:
+            if name == 'hold' and isinstance(args, dict) and args.get('target_id') is not None:
+                kind = getattr(exc, 'memory_failure_type', None) or self.memory.tool_failure(name, exc)
+                status = ('nothing was written' if getattr(exc, 'not_sent', False) is True
+                          else 'write unconfirmed')
+                return (f'Memory rewrite failed ({kind}): {status}. Read the target before retrying.',
+                        '出错', 'hold')
             return 'The memory tool failed. Check the current memory state before retrying.', '出错', self.preview_summary(name, args)
 
     def _visible_id(self, memory_id, *, include_archive=False):
@@ -638,7 +644,6 @@ class NativeMemoryTools:
             msgs = {
                 'closed': 'This experience is closed or merged; nothing was rewritten.',
                 'empty': 'content must not be empty; nothing was rewritten.',
-                'write_failed': 'Saving this revision failed; nothing was rewritten.',
                 'conflict': 'The target changed after search, so it was not updated. Run recall again before retrying.',
                 'merge_blocked': 'A memory selected for merging is closed, merged, or edited by {user_name}; nothing was updated.',
             }

@@ -6,6 +6,7 @@ import hmac
 import json
 import re
 import sqlite3
+import traceback
 import uuid
 from contextlib import closing
 from pathlib import Path
@@ -165,7 +166,10 @@ class Memory(RecallLifecycle):
             op_id = receipt.operation_id
             authority.acknowledge(receipt.seq, op_id)
         except Exception as exc:
-            self.tool_failure(name, exc, getattr(exc, 'operation_id', op_id))
+            tool = 'hold' if via == 'rewrite' else name
+            kind = self.tool_failure(tool, exc, getattr(exc, 'operation_id', op_id))
+            if via == 'rewrite':
+                exc.memory_failure_type = kind
             raise
         if self.runtime_monitor is not None:
             self.runtime_monitor.observe_memory({'code': 'memory_operation_verified', 'operation_id': op_id})
@@ -200,7 +204,13 @@ class Memory(RecallLifecycle):
         return memory_id in self.visible_records((memory_id,), visibility_only=True)
 
     def tool_failure(self, tool, exc, operation_id=None):
-        _, error_code = self._log_failure('memory_tool_failed', exc, tool=tool)
+        fields = {}
+        if tool == 'hold':
+            for frame, line in traceback.walk_tb(exc.__traceback__):
+                module = frame.f_globals.get('__name__', '')
+                if module.startswith('veil.'):
+                    fields['location'] = f'{module}:{line}'
+        error_type, error_code = self._log_failure('memory_tool_failed', exc, tool=tool, **fields)
         if self.runtime_monitor and tool in {'hold', 'trace_mem', 'recall'}:
             try:
                 self.runtime_monitor.observe_memory({
@@ -209,6 +219,7 @@ class Memory(RecallLifecycle):
                 })
             except Exception:
                 pass
+        return error_type
 
     @staticmethod
     def created_id(reply):
