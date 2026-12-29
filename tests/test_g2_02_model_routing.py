@@ -1343,11 +1343,11 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertNotIn('unverified', result)
         self.assertEqual((chat.files.workspace / 'draft.txt').read_text(), 'A')
         self.assertEqual(log.read_text(), 'entry')
-        self.assertEqual(runner.status()['last_activity']['result'], '完成')
+        self.assertEqual(runner.status()['last_activity']['result'], '已结束')
         rows = [r for r in store.read('test/tools.jsonl') if r['state'] != '进行中']
         self.assertEqual([r['state'] for r in rows], ['成功', '成功', '成功', '已存在', '成功', '成功', '已存在'])
         self.assertEqual((rows[2]['fact_status'], rows[2]['result_state']), ('succeeded', '已截断'))
-        self._assert_complete_after_restart()
+        self._assert_ended_after_restart()
 
     def test_missing_file_can_be_created_and_edited_once_across_failover(self):
         def edit(nl):
@@ -1370,7 +1370,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         _, store, _, chat, _ = self._make_chat(harness, real_files=True)
         runner = self._activity_runner(chat)
         runner.run()
-        self.assertEqual(runner.status()['last_activity']['result'], '部分完成')
+        self.assertEqual(runner.status()['last_activity']['result'], '已结束')
         self.assertEqual(harness.calls[-1]['model'], 'fake-backup')
         states = [r['state'] for r in store.read('test/tools.jsonl') if r['state'] != '进行中']
         self.assertEqual(states, ['被拒绝', '被拒绝', '成功', '成功', '已存在'])
@@ -1475,15 +1475,15 @@ class G202ModelRoutingTests(unittest.TestCase):
         chat.outbox.flush()
         sent = [r['content'] for r in store.read(chat.path) if r.get('role') == 'assistant']
         self.assertEqual(sent, ['First', 'Second'])
-        self.assertEqual(runner.status()['last_activity']['result'], '完成')
+        self.assertEqual(runner.status()['last_activity']['result'], '已结束')
 
-        self._assert_complete_after_restart()
+        self._assert_ended_after_restart()
 
-    def _assert_complete_after_restart(self):
+    def _assert_ended_after_restart(self):
         def history(req):
             if req['messages'][-1]['role'] == 'tool':
                 record = req['messages'][-1]['content']
-                self.assertIn('Complete:', record)
+                self.assertIn('Ended:', record)
                 self.assertNotIn('deferred', record)
                 self.assertNotIn('Partially complete', record)
                 return _ok_reply(req, 'Checked.')
@@ -1505,7 +1505,7 @@ class G202ModelRoutingTests(unittest.TestCase):
     def test_resume_does_not_repeat_a_delivered_message_when_done_changes(self):
         messages, wake = self._resume_bubble(['first'], limit=3)
         self.assertEqual(messages, ['first'])
-        self.assertEqual(wake['result'], '完成')
+        self.assertEqual(wake['result'], '已结束')
         self.assertEqual(wake['tools'][-1]['state'], '已存在')
 
     def test_resume_recognizes_a_message_from_an_older_ledger(self):
@@ -1635,7 +1635,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         resume_claimed(restarted, task, hub.output, runner=AutonomyController(restarted, hub))
         self.assertEqual(path.read_text(), 'A')
         wake = next(r for r in store.read('test/autonomy.jsonl') if r['started_at'] == task['autonomy_run_id'])
-        self.assertEqual(wake['result'], '完成')
+        self.assertEqual(wake['result'], '已结束')
         self.assertEqual(restarted.paused_tasks.paused_task(task['id'])['status'], 'completed')
 
     def test_failed_autonomy_resume_does_not_create_another_task(self):
@@ -1745,7 +1745,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual([r['content'] for r in sent], ['A real resumed bubble.', 'Second line.'])
         self.assertEqual(tool_activity_snapshot(reopened_hub)[0][-1]['state'], '成功')
         activity_row = reopened.status()['last_activity']
-        self.assertEqual(activity_row['result'], '完成')
+        self.assertEqual(activity_row['result'], '已结束')
         self.assertEqual([(t['tool'], t['state']) for t in activity_row['tools']], [('bubble_up', '成功')])
         self.assertTrue(any(event.get('kind') == 'assistant' and event.get('text') == 'A real resumed bubble.' for event in reopened_hub.events))
         self.assertEqual(restarted.turn.actual_model['model'], 'fake-backup')
@@ -1782,7 +1782,8 @@ class G202ModelRoutingTests(unittest.TestCase):
                 )
         self.assertIsNone(chat.bg)
         task = chat.paused_tasks.paused_task()
-        self.assertIn('成功；已截断', chat.paused_tasks.resume_context(task))
+        prior, = json.loads(chat.paused_tasks.resume_context(task))['prior_tools']
+        self.assertEqual((prior['state'], prior['result_state']), ('succeeded', '已截断'))
         self.assertEqual(Decimal(task['autonomy_base_budget']), 0)
         self.assertEqual(task['autonomy_run_id'], wake_id)
         resume_claimed(chat, task, lambda *_: None)
@@ -1812,6 +1813,49 @@ class G202ModelRoutingTests(unittest.TestCase):
         _, _, _, restarted, _ = self._make_chat(harness, authorized=None)
         self.assertIsNone(restarted.paused_tasks.claim_due_paused_task(restarted))
         self.assertEqual(len(harness.calls), 1)
+
+    def test_user_paused_goal_holds_its_waiting_autonomous_continuation(self):
+        harness = FakeProviderHarness({})
+        _, _, _, chat, _ = self._make_chat(harness)
+        chat.activity_enabled = lambda: True
+        chat.long_tasks.invoke('quest_update', {'action': 'create', 'title': 'Packing', 'goal': 'Write the packing list'})
+        goal = chat.long_tasks.read()
+        with chat.background_turn('fixture-wake'):
+            task = chat.paused_tasks.save_paused_task(
+                chat, role='autonomy', autonomy=True, request_id='original', goal=goal['goal'],
+                task_id=goal['task_id'], input_text=goal['goal'], completed_results=[],
+                failure_reason='provider unavailable', failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
+        chat.long_tasks.edit_from_desktop(goal['task_id'], {'state': 'paused'})
+        self._advance(3600)
+        _, state, _ = chat.long_tasks.invoke('quest_update', {'action': 'update', 'task_id': goal['task_id'], 'status': 'active'})
+        self.assertEqual(state, '被拒绝')
+        self.assertIsNone(chat.paused_tasks.claim_due_paused_task(chat))
+        self.assertEqual(chat.paused_tasks.paused_task(task['id'])['resume_attempts'], 0)
+        chat.long_tasks.edit_from_desktop(goal['task_id'], {'state': 'active'})
+        claimed = chat.paused_tasks.claim_due_paused_task(chat)
+        self.assertEqual(claimed['id'], task['id'])
+        chat.long_tasks.edit_from_desktop(goal['task_id'], {'state': 'paused'})
+        with patch.object(chat, 'send') as send:
+            resume_claimed(chat, claimed, lambda *_: None)
+        send.assert_not_called()
+        reopened = chat.paused_tasks.paused_task(task['id'])
+        self.assertEqual((reopened['status'], reopened['resume_attempts']), ('waiting', 0))
+        self.assertEqual(harness.calls, [])
+
+        def finish(req):
+            if len(harness.calls) == 1:
+                call = _tool_call('finish', 'quest_update', {'action': 'update', 'task_id': goal['task_id'],
+                                  'status': 'completed', 'progress_update': 'Verified fixture/result.html'})
+                return httpx.Response(200, json=_completion_json(req['model'], tool_calls=[call]))
+            self.assertIn('Long task updated; status: completed.', req['messages'][-1]['content'])
+            return _ok_reply(req, 'The verified result is at fixture/result.html.')
+
+        harness.handlers.update(dict.fromkeys(('fake-primary', 'fake-backup'), finish))
+        chat.long_tasks.edit_from_desktop(goal['task_id'], {'state': 'active'})
+        resume_claimed(chat, chat.paused_tasks.claim_due_paused_task(chat), lambda *_: None)
+        self.assertEqual(len(harness.calls), 2)
+        self.assertEqual(chat.long_tasks.read()['status'], 'completed')
+        self.assertEqual(chat.paused_tasks.paused_task(task['id'])['status'], 'completed')
 
     def test_legacy_foreground_resume_is_not_claimed_or_dispatched(self):
         harness = FakeProviderHarness({})

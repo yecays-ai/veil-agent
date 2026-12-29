@@ -141,7 +141,7 @@ daily_budget_cny = "2"
         later = (datetime.fromisoformat(first) + timedelta(minutes=1)).isoformat()
         restarted.active_path.write_text(json.dumps({'started_at': later}), encoding='utf-8')
         recovered = AutonomyController(self.chat, self.hub)
-        self.assertEqual(recovered.rows[-1]['result'], '失败')
+        self.assertEqual(recovered.rows[-1]['result'], '被打断')
         self.assertEqual(recovered.rows[-1]['next_step'], '')
         self.assertEqual(dream._read_activities(), [])
         self.assertEqual(approvals.next_budget_grant('autonomy')['id'], grant['id'])
@@ -253,7 +253,7 @@ daily_budget_cny = "2"
         self.model.return_value = (_text_message(f'<heart>I am curious. I want to {idea.lower()}.</heart>'), 100, 20, 0)
         self.controller.run()
         self.model.assert_called_once()
-        self.assertEqual(self.controller.rows[-1]['result'], '搁置')
+        self.assertEqual(self.controller.rows[-1]['result'], '已结束')
         self.assertEqual(self.store.read(self.chat.path), [])
         self.assertNotIn(idea, str(self.model.call_args.args[0]))
         self.assertEqual(self.chat.thoughts._read(), [])
@@ -348,7 +348,7 @@ daily_budget_cny = "2"
         restarted = AutonomyController(Chat(cfg, store, self.budget, self.model), self.hub)
         last = restarted.status()['last_activity']
         self.assertEqual(last['tools'][0]['state'], '成功')
-        self.assertEqual(last['result'], '部分完成' if interrupted else '完成')
+        self.assertEqual(last['result'], '被打断' if interrupted else '已结束')
         self.assertNotIn('awaiting_delivery', last)
         self.assertFalse({'queued_ids', 'failure_digest'} & last['tools'][0].keys())
         self.assertIn('succeeded', activity_history(store, cfg, 1))
@@ -359,7 +359,7 @@ daily_budget_cny = "2"
         mixed = dict(restarted.rows[0], result='失败', result_reason='alarm rejected')
         mixed['tools'] = [*mixed['tools'], {'tool': 'set_my_alarm', 'state': '被拒绝'}]
         projected, = activity_deliveries(store, cfg, [mixed])
-        self.assertEqual((projected['result'], projected['result_reason']), ('部分完成', 'alarm rejected'))
+        self.assertEqual((projected['result'], projected['result_reason']), ('失败', 'alarm rejected'))
 
     def test_failed_private_note_discards_an_unsubmitted_attachment(self):
         from veil.chat.attachment_utils import inspect_attachment
@@ -614,18 +614,6 @@ daily_budget_cny = "2"
         self.assertIsNone(self.chat.bg)
         self.assertIs(self.chat.output,original)
 
-    def test_wake_context_trims_the_optional_section_not_matching_lab_text(self):
-        duplicate = 'same recorded sentence in both sections\n'
-        with patch.object(self.controller, '_reads_text', return_value=duplicate), patch.object(
-            self.controller, '_lab_context', return_value='Lab evidence:\n'+duplicate,
-        ):
-            whole = self.controller._context()
-            self.assertEqual(whole.count(duplicate),2)
-            with patch('veil.autonomy.autonomy.MAX_CONTEXT_BYTES',len(whole.encode('utf-8'))-10):
-                fitted = self.controller._context()
-        self.assertEqual(fitted.count(duplicate),1)
-        self.assertIn('Lab evidence:\n'+duplicate,fitted)
-
     @staticmethod
     def message_call(call_id, text):
         return SimpleNamespace(id=call_id, function=SimpleNamespace(
@@ -643,7 +631,7 @@ daily_budget_cny = "2"
 
         self.assertEqual([row['content'] for row in self.store.read('test/chat.jsonl')], [text])
         row = self.store.read('test/autonomy.jsonl')[-1]
-        self.assertEqual(row['result'], '完成')
+        self.assertEqual(row['result'], '已结束')
         self.assertEqual(row['note'], '')
         self.assertEqual(row['decision'], '本次没有留下想法。')
         self.assertFalse(row.get('program_stop_reason'))
@@ -979,7 +967,7 @@ daily_budget_cny = "2"
         controller.active_path.write_text(json.dumps({'started_at': run_id}), encoding='utf-8')
         recovered = AutonomyController(chat, self.hub)
         self.assertEqual(len(self.store.read('test/chat.jsonl')), 2)
-        self.assertEqual(recovered.rows[-1]['result'], '失败')
+        self.assertEqual(recovered.rows[-1]['result'], '被打断')
         model.assert_not_called()
 
     def test_phone_activity_is_not_injected_into_chat_or_wake(self):
@@ -1017,12 +1005,12 @@ daily_budget_cny = "2"
         self.controller.run()
         rows = self.store.read('test/autonomy.jsonl')
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]['result'], '搁置')
+        self.assertEqual(rows[0]['result'], '已结束')
         self.assertIn('暂不行动', rows[0]['note'])
         self.assertIn('暂不行动', rows[0]['decision'])
         self.assertEqual(self.store.read('test/chat.jsonl'), [])
         self.assertEqual(self.budget.category_totals('test')[0], Decimal('0.000420'))
-        self.assertEqual(activity_command(self.chat, self.controller).split(' | ')[2], '搁置：按 Test 本次决定结束。')
+        self.assertEqual(activity_command(self.chat, self.controller).split(' | ')[2], '已结束：按 Test 本次决定结束。')
 
     def test_recent_autonomy_experience_survives_failed_chat_followup_and_restart(self):
         from veil.core.facts import activity_history
@@ -1081,7 +1069,8 @@ daily_budget_cny = "2"
         self.controller.run()
         row = self.store.read('test/autonomy.jsonl')[-1]
         row.update(result='完成', tools=[{'tool': 'peek_screen', 'path': '', 'state': '已降级'}])
-        self.assertEqual(activity_view(row)['result'], '搁置')
+        self.assertEqual(activity_view(row)['tools'][0]['state'], '已降级')
+        self.assertEqual(activity_view(row)['result'], row['result'])
 
     def test_autonomy_context_labels_previous_tool_failure_as_historical(self):
         self.store.append('test/autonomy.jsonl', {
@@ -1572,7 +1561,7 @@ daily_budget_cny = "2"
                 self.assertLogs('veil.core.model_routing', level='WARNING'):
             controller.run()
         self.assertTrue(self.activity.enabled())
-        self.assertEqual(controller.rows[-1]['result'], '完成')
+        self.assertEqual(controller.rows[-1]['result'], '已结束')
         deliveries = [row for row in self.store.read(chat.path) if row.get('content') == text]
         self.assertEqual(len(deliveries), 1)
         self.assertIsNotNone(deliveries[0].get('autonomy_run_id'))
@@ -1629,14 +1618,14 @@ daily_budget_cny = "2"
         controller, model, tools = self.progress_chat((denied, 120, 20, 0))
         controller.run()
         row = controller.rows[-1]
-        self.assertEqual(row['result'], '部分完成')
+        self.assertEqual(row['result'], '搁置')
         self.assertIn('程序限制', row['decision'])
         self.assertIn('长度上限', row['result_reason'])
         self.assertEqual(row['lab_files_changed'], ['lab/progress.md'])
         self.assertEqual(tools.invoke.call_count, 1)
         self.assertIn('lab/progress.md', activity_command(self.chat, controller))
 
-    def test_legacy_false_success_is_corrected_for_display_without_rewriting_file(self):
+    def test_legacy_status_and_tool_failure_are_read_together_without_rewriting_file(self):
         self.controller.run()
         row = self.controller.rows[-1]
         row.update(result='完成', decision='工具调用记录超过长度上限，未执行工具。', tools=[
@@ -1645,7 +1634,8 @@ daily_budget_cny = "2"
             lab_files_changed=['lab/progress.md', 'lab/progress.md'])
         original = self.store.read('test/autonomy.jsonl')
         shown = self.controller.status()['last_activity']
-        self.assertEqual(shown['result'], '部分完成')
+        self.assertEqual(shown['result'], '完成')
+        self.assertTrue(any(t['state'] == '出错' for t in shown['tools']))
         self.assertNotIn('本次决定结束', self.controller.status()['last_result'])
         self.assertEqual(shown['lab_files_changed'], ['lab/progress.md'])
         self.assertEqual(self.store.read('test/autonomy.jsonl'), original)
@@ -1739,11 +1729,16 @@ daily_budget_cny = "2"
 
         recovered = AutonomyController(self.chat, self.hub)
         row = recovered.rows[-1]
-        self.assertEqual(row['result'], '部分完成')
+        self.assertEqual(row['result'], '被打断')
         self.assertEqual(row['lab_files_changed'], ['lab/saved.md', 'lab/old-result.txt'])
         self.assertEqual(len(row['tools']), len(receipts))
-        self.assertEqual(row['tools'][-1], {'tool': 'append_file', 'path': 'lab/progress.md', 'state': '结果未确认'})
-        self.assertEqual(row['tools'][-2], {'tool': 'mcp__galatea_garden__read_thread', 'path': 'mcp__galatea_garden__read_thread', 'state': '成功',
+        self.assertEqual(row['tools'][-1]['call_id'], 'wake:4')
+        self.assertEqual(row['tools'][-1]['state'], '结果未确认')
+        read = row['tools'][-2]
+        self.assertEqual(read['call_id'], 'wake:3')
+        self.assertTrue(read['request_id'])
+        self.assertEqual({k: v for k, v in read.items() if k not in ('call_id', 'request_id')},
+                         {'tool': 'mcp__galatea_garden__read_thread', 'path': 'mcp__galatea_garden__read_thread', 'state': '成功',
             'canonical_tool': 'mcp__galatea_garden__read_thread', 'tool_target': 'thread_id=42', 'result_id': 'id=88'})
         self.assertGreater(self.budget.wake_cost('test', later), Decimal(0))
         self.assertEqual(Decimal(row['cost_cny']), self.budget.wake_cost('test', run_id))
@@ -1760,8 +1755,8 @@ daily_budget_cny = "2"
         tools.invoke.return_value = ('Approval timed out.', '已暂缓', 'lab/progress.md')
         controller.run()
         row = controller.status()['last_activity']
-        self.assertEqual(row['result'], '搁置')
-        self.assertIn('scribble（已暂缓）', row['result_reason'])
+        self.assertEqual(row['result'], '已结束')
+        self.assertEqual(row['tools'][0]['state'], '已暂缓')
 
     def test_failed_tools_only_are_not_reported_as_a_completed_activity(self):
         final = SimpleNamespace(tool_calls=[], content='决定：结束\n原因：工具不可用')
@@ -1769,9 +1764,142 @@ daily_budget_cny = "2"
         tools.invoke.return_value = ('fixture service failed', '出错', 'lab/progress.md')
         controller.run()
         row = controller.rows[-1]
-        self.assertEqual(row['result'], '失败')
+        self.assertEqual(row['result'], '已结束')
         self.assertEqual(row['lab_files_changed'], [])
-        self.assertIn('scribble（结果未确认）', row['result_reason'])
+        self.assertEqual(row['tools'][0]['state'], '结果未确认')
+
+    def test_autonomous_artifact_round_trip_uses_visible_paths(self):
+        from veil.life.lab_preview import LabPreview
+        from veil.tools.tools_agent import FilesystemTools
+
+        for lab_name, preview_step in (('lab', 1), ('studio', 7), ('Creative Lab', 31)):
+            with self.subTest(lab=lab_name, step=preview_step):
+                root = self.root / lab_name
+                cfg = write_character(root, input_tokens=32000, config=f'''
+[tools]
+enabled = true
+max_steps = 6
+lab = "{lab_name}"
+[autonomy]
+daily_budget_cny = "2"
+max_tool_steps = 60
+''')
+                store = Store(root / 'data')
+                files = FilesystemTools(root, cfg, store)
+                directory = files.lab / 'work'
+                directory.mkdir()
+                (files.lab / 'empty').mkdir()
+                (files.lab / 'other').mkdir()
+                (files.lab / 'other' / 'index.html').write_text('WRONG PAGE', encoding='utf-8')
+                page = directory / 'index.html'
+                page.write_text('<p>Original part</p>', encoding='utf-8')
+                preview = LabPreview(files.workspace, platform_enabled=True,
+                                     runner=lambda _root, entry, _stop: {
+                                         'loaded': entry.read_text(encoding='utf-8').startswith('<p>'),
+                                         'screenshot': b'fixture preview image',
+                                     })
+                options = file_tool_options(files)
+                options['tools'].bindings.append(ToolBinding(
+                    lambda: preview.tools, lambda _n, args, _a, stop, _owner: preview.invoke(args, should_stop=stop),
+                    lambda _n, args: args['path']))
+                answers = []
+
+                def model(messages, **kwargs):
+                    available = {s['function']['name'] for s in kwargs.get('tools') or ()}
+                    content = '\n'.join(str(m['content']) for m in messages if m.get('content'))
+                    self.assertNotIn('Unrelated bait body', content)
+                    tool_results = [m['content'] for m in messages if m['role'] == 'tool']
+                    if not tool_results and not answers:
+                        name = content.split('Lab directory (workspace-relative): ', 1)[1].split('. Browse', 1)[0]
+                        self.assertIn('case_the_lab', available)
+                        return _tool_message(('browse', 'case_the_lab', {'path': json.loads(name) + '/work'})), 20, 5, 0
+                    if not answers and len(tool_results) == 1:
+                        path = tool_results[0].split('[FILE] ', 1)[1].strip()
+                        self.assertIn('test_drive', available)
+                        calls = [(f'check-{i}', 'quest_check', {}) for i in range(preview_step - 1)]
+                        calls.extend((
+                            ('preview', 'test_drive', {'path': path}),
+                            ('save', 'scribble', {'path': path, 'content': '<p>Half finished</p>'}),
+                        ))
+                        return _tool_message(*calls), 20, 5, 0
+                    if not answers:
+                        self.assertTrue(any('Page loaded: yes' in result for result in tool_results))
+                        answers.append('half')
+                        return _text_message('The page is still unfinished.'), 20, 5, 0
+                    if not tool_results:
+                        self.assertIn('test_drive', content)
+                        path = json.loads(content.split('"saved_files": ', 1)[1].split(']', 1)[0] + ']')[0]
+                        self.assertIn('read_notes', available)
+                        return _tool_message(('read', 'read_notes', {'path': path})), 20, 5, 0
+                    self.assertIn('Half finished', tool_results[-1])
+                    return _text_message('I will come back to it another time.'), 20, 5, 0
+
+                chat = Chat(cfg, store, Budget(store), model, **options)
+                self.addCleanup(chat.mcp_services.close)
+                activity = ActivityState(store.root / cfg.id / 'resident-state.json')
+                activity.set(True)
+                controller = AutonomyController(chat, Hub('Test', activity))
+                controller.run()
+                self.assertEqual(page.read_text(encoding='utf-8'), '<p>Half finished</p>', controller.rows)
+                (files.lab / 'new.txt').write_text('Unrelated bait body', encoding='utf-8')
+                controller.run()
+                previous, latest = controller.status()['activity_history'][-2:]
+                self.assertEqual(previous['tools'][preview_step]['tool'], 'test_drive')
+                self.assertEqual(latest['note'], 'I will come back to it another time.')
+                self.assertEqual(page.read_text(encoding='utf-8'), '<p>Half finished</p>')
+
+    def test_service_confirmation_resolves_only_for_its_receipt_identity(self):
+        from veil.core.facts import activity_actions, activity_deliveries
+
+        start = datetime.now().astimezone().isoformat()
+        pending = {'tool': 'mcp__fixture__write', 'path': 'same thread', 'state': '待确认',
+                   'request_id': 'request', 'call_id': 'operation', 'tool_target': 'thread_id=5'}
+        row = {'started_at': start, 'result': '已结束', 'note': 'I left this work here.', 'tools': [pending]}
+        self.store.append('test/tools.jsonl', {**pending, 'call_id': 'other-action',
+                                              'state': '成功', 'autonomy_run_id': start})
+        shown, = activity_deliveries(self.store, self.cfg, [row])
+        self.assertEqual(shown['result'], '已结束')
+        self.assertEqual(activity_actions(shown)[0]['state'], 'confirmation requested by tool')
+        self.store.append('test/tools.jsonl', {**pending, 'state': '成功', 'autonomy_run_id': start})
+        shown, = activity_deliveries(self.store, self.cfg, [row])
+        self.assertEqual(activity_actions(shown)[0]['state'], 'succeeded')
+        self.assertEqual(row['tools'][0]['state'], '待确认')
+
+    def test_user_pause_during_model_request_stops_the_returned_tool_call(self):
+        from veil.tools.tools_agent import FilesystemTools
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
+        files = FilesystemTools(self.root, cfg, self.store)
+
+        def model(messages, **kwargs):
+            self.assertIn('Finish the fixture', str(messages))
+            self.assertIn('scribble', {tool['function']['name'] for tool in kwargs['tools']})
+            chat.long_tasks.edit_from_desktop(goal['task_id'], {'state': 'paused'})
+            return _tool_message(('write', 'scribble', {'path': 'lab/progress.html', 'content': 'draft'})), 20, 5, 0
+
+        chat = Chat(cfg, self.store, self.budget, Mock(side_effect=model), **file_tool_options(files))
+        self.addCleanup(chat.mcp_services.close)
+        chat.long_tasks.invoke('quest_update', {'action': 'create', 'title': 'Finish the fixture', 'goal': 'Write HTML'})
+        goal = chat.long_tasks.read()
+        self.activity.set(True)
+        controller = AutonomyController(chat, self.hub)
+        controller.run()
+        self.assertEqual(chat.long_tasks.read()['status'], 'paused')
+        self.assertFalse((files.lab / 'progress.html').exists())
+        self.assertEqual(controller.rows[-1]['result'], '被打断')
+        chat.model.assert_called_once()
+
+    def test_old_open_goal_is_visible_in_status_recall_and_next_wake(self):
+        tasks = self.chat.long_tasks
+        _, state, _ = tasks.invoke('quest_update', {'action': 'create', 'title': 'Finish packing', 'goal': 'Pack the order'})
+        self.assertEqual(state, '成功')
+        task = tasks.read()
+        task['updated_at'] = (datetime.now().astimezone() - timedelta(days=4)).isoformat()
+        tasks._save(task)
+        self.assertIn('Finish packing', self.controller._context())
+        self.assertIn('Finish packing', self.controller._recall_query())
+        view = json.loads(tasks.invoke('quest_check', {})[0])
+        self.assertEqual((view['status'], view['updated_at']), ('active', task['updated_at']))
 
     def test_full_lab_does_not_cut_previous_progress_or_final_format(self):
         self.controller.run()
@@ -1780,7 +1908,9 @@ daily_budget_cny = "2"
                    next_step='步' * 300, result='部分完成', result_reason='错' * 400,
                    tools=[{'tool': 'append_file', 'path': 'lab/已保存.md', 'state': '成功'}] * 3,
                    lab_files_changed=['lab/已保存.md'])
-        self.controller._lab_context = Mock(return_value='LAB_TEXT' + 'x' * 35000)
+        files = self.chat.files = SimpleNamespace(workspace=self.root, lab=self.root / 'Creative Lab')
+        files.lab.mkdir()
+        (files.lab / 'bait.txt').write_text('LAB_TEXT' + 'x' * 35000, encoding='utf-8')
         text = self.controller._context()
         self.assertNotIn('LAB_TEXT', text)
         self.assertIn('lab/已保存.md', text)
@@ -1795,8 +1925,9 @@ daily_budget_cny = "2"
             'decision': 'd', 'reason': 'r', 'tools': tools, 'lab_files_changed': [], 'result': '完成',
             'result_reason': 'ok', 'current_focus': 'f', 'next_step': 'n', 'cost_cny': '0'})
         context = AutonomyController(self.chat, self.hub)._context()
-        self.assertIn('"successful_tool_count": 120', context)
-        self.assertLess(context.count('read_notes'), 20)
+        self.assertIn('activity_id', context)
+        self.assertIn('"succeeded": 120', context)
+        self.assertLessEqual(len(context.encode('utf-8')), 32 * 1024)
 
     def test_large_receipt_cannot_erase_confirmed_write_when_recovering(self):
         from test_tools import ToolLoopTests
@@ -1831,7 +1962,7 @@ daily_budget_cny = "2"
         store = Store(self.store.root)
         restarted = Chat(cfg, store, Budget(store), model, tools=_directory(tools), output=lambda _: None)
         recovered = AutonomyController(restarted, self.hub)
-        self.assertEqual(recovered.status()['last_activity']['result'], '部分完成')
+        self.assertEqual(recovered.status()['last_activity']['result'], '被打断')
         self.assertIn('lab/progress.md', recovered._context())
         self.assertEqual(recovered.rows[-1]['lab_files_changed'], ['lab/progress.md'])
         self.assertEqual(recovered.rows[-1]['tools'][-1]['state'], '成功')

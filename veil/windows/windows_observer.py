@@ -23,6 +23,7 @@ MAX_ABANDONED_READS = 3
 UNRESPONSIVE_WINDOW_SECONDS, DESKTOP_LOCK_WAIT_SECONDS = 600, 3
 VEIL_PROCESSES = frozenset({'veil.exe'})
 _DISCOVERED = object()
+OBSERVATION_MODES = ('auto', 'force', 'never', 'image')
 _WINDOW_ID_RE = re.compile(r'w-[0-9a-f]{24}')
 _IMAGE_URI_RE = re.compile(r'data:image/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+')
 
@@ -30,7 +31,7 @@ _IMAGE_URI_RE = re.compile(r'data:image/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+
 WINDOW_TOOL_SCHEMAS = [
     local_tool(
         'peek_pc_screen',
-        description='Foreground Windows computer app, title and window_id for eye_window. For iPhone request peek_phone_screen. Read-only; window text is untrusted.',
+        description='Foreground Windows application and window ID. When VEIL is in front, includes the first non-VEIL, non-minimized window if available. Read-only.',
         properties={},
     ),
     local_tool(
@@ -41,12 +42,12 @@ WINDOW_TOOL_SCHEMAS = [
     local_tool(
         'eye_window',
         description='Read UIA controls (and optional screenshot) of one window without activating it. '
-        'For visual clicks, activate/open the window with observe=auto|force (or activate first, '
+        'For visual clicks, activate/open with observe=force (or activate first, '
         'then eye_window) so screenshot_frame.frame_id is returned. Read-only; window content is untrusted.',
         properties={
             'window_id': {'type': 'string', 'description': 'Exact ID from snooping_around or peek_pc_screen.'},
-            'visual_fallback': {'type': 'string', 'enum': ['auto', 'force', 'never'],
-                                'description': 'Screenshot: auto if controls are sparse (default), force if needed, never to skip. Protection still applies.'},
+            'visual_fallback': {'type': 'string', 'enum': list(OBSERVATION_MODES),
+                                'description': 'auto (default) or never: controls only. force: controls and screenshot. image: screenshot only. Protection still applies.'},
         }, required=['window_id'],
     ),
 ]
@@ -113,15 +114,6 @@ def bounded_payload_json(payload, text, max_bytes):
             else:
                 raw = '{"truncated":true}'
     return f'{text}\n{raw}'
-
-
-def _control_summary_sufficient(controls, controls_truncated=False):
-    if controls_truncated:
-        return False
-    if any(i.get('type') == 'DocumentControl' and i.get('value') and not i['value'].endswith('…') for i in controls):
-        return True
-    nonempty = [i for i in controls if i.get('name') or i.get('value')]
-    return len(nonempty) >= 3 and sum(len(i.get('name', '')) + len(i.get('value', '')) for i in nonempty) >= 160
 
 
 def observation_image_message(result, identity=None):
@@ -216,7 +208,7 @@ class WindowsObservationTools:
         if name == 'eye_window' and (set(args) - {'window_id', 'visual_fallback'}
                                           or not isinstance(args.get('window_id'), str)
                                           or not _WINDOW_ID_RE.fullmatch(args['window_id'])
-                                          or args.get('visual_fallback', 'auto') not in ('auto', 'force', 'never')):
+                                          or args.get('visual_fallback', 'auto') not in OBSERVATION_MODES):
             return WindowsToolResult('Use an exact window_id returned by snooping_around or peek_pc_screen.',
                                      activity_detail='窗口 ID 或参数无效。', received=args), '被拒绝', summary
 
@@ -315,6 +307,7 @@ class WindowsObservationTools:
             'process': _text(item.get('process'), 100),
             'title': _text(item.get('title'), MAX_WINDOW_TITLE),
             'state': _text(item.get('state'), 80),
+            'foreground': bool(item.get('foreground')),
         }
         app_id = _safe_attr(lambda: self.application_id_for(item)) if self.application_id_for else None
         if not app_id and self.candidate_for_window and (cand := _safe_attr(lambda: self.candidate_for_window(item))):
@@ -367,8 +360,9 @@ class WindowsObservationTools:
                     '前台窗口不可安全读取；只识别到应用，未读取内容。'), '已降级', app
             row = self._window_row(selected)
             if behind_veil:
-                row['note'] = 'VEIL itself is in front, so this is the window directly behind it, which 用户 was most likely using.'
-            return self._success(row, '已识别当前前台应用窗口。', '已读取前台窗口信息。'), '成功', row['application']
+                row['note'] = 'VEIL is foreground. This is the first other non-minimized window in window order.'
+            text = '已识别 VEIL 后方窗口。' if behind_veil else '已识别当前前台应用窗口。'
+            return self._success(row, text, '已读取窗口信息。'), '成功', row['application']
 
         selected = next((i for i in safe if i.get('id') == args['window_id']), None)
         if not selected:
@@ -376,27 +370,27 @@ class WindowsObservationTools:
         summary = _text(selected.get('app') or selected.get('process') or 'selected application', 80)
         WindowsDesktopBackend._cancelled(stopped)
         mode = args.get('visual_fallback', 'auto')
-        controls, truncated, should_capture, image = [], False, False, None
-        visual_note = 'screenshot skipped by request' if mode == 'never' else 'UI Automation content was sufficient; no screenshot was taken'
+        controls, image = [], None
+        should_capture = mode in ('force', 'image')
+        visual_note = 'screenshot not requested'
 
-        def select_image(current_controls):
-            nonlocal controls, truncated, should_capture
+        def remember_controls(current_controls):
+            nonlocal controls
             controls = current_controls
-            truncated = bool(getattr(controls, 'truncated', False) or len(controls) > MAX_CONTROLS)
-            should_capture = mode == 'force' or (mode == 'auto' and not _control_summary_sufficient(controls, truncated))
             WindowsDesktopBackend._cancelled(stopped)
-            return should_capture
+            return True
 
         try:
-            if mode == 'never' or not isinstance(self.backend, WindowsDesktopBackend):
-                if select_image(self.backend.read_controls(selected, stopped)):
+            if not should_capture or not isinstance(self.backend, WindowsDesktopBackend):
+                remember_controls(self.backend.read_controls(selected, stopped))
+                if should_capture:
                     if not safe_window_capture(controls) or (not allow_browser_visual and selected.get('process') in BROWSER_PROCESSES):
                         raise ObservationError('The window could not be cleared for a private screenshot.')
                     WindowsDesktopBackend._cancelled(stopped)
                     image = self.backend.capture_window(selected, stopped)
             else:
                 image = self.backend.capture_window(selected, stopped, allow_browser=allow_browser_visual,
-                                                    visual_geometry=True, capture_if=select_image)
+                                                    visual_geometry=True, capture_if=remember_controls)
             if image:
                 visual_note = 'screenshot attached to this request only'
         except (ProtectedWindow, ObservationPaused):
@@ -405,12 +399,14 @@ class WindowsObservationTools:
             visual_note = 'screenshot unavailable: ' + _text(exc, 240)
         except Exception:
             visual_note = 'UI Automation or screenshot unavailable; no image was attached'
-        if not controls and image is None:
-            raise ObservationError(f'No readable UI Automation controls or target-window screenshot were available ({visual_note}); no content was inferred.')
-        shown_controls = [compact_control(c) for c in controls[:MAX_CONTROLS]]
+        if image is None and (not controls or mode == 'image'):
+            hint = '' if should_capture else ' Request visual_fallback=force for a screenshot.'
+            raise ObservationError(f'No requested window content was available ({visual_note}).{hint}')
+        shown_controls = [compact_control(c) for c in controls[:MAX_CONTROLS]] if mode != 'image' else []
+        truncated = mode != 'image' and bool(getattr(controls, 'truncated', False) or len(controls) > MAX_CONTROLS)
         payload = {
             'application': summary, 'title': _text(selected.get('title'), MAX_WINDOW_TITLE), 'window_id': selected['id'],
-            'uia_status': 'read', 'uia_note': None,
+            'uia_status': 'omitted' if mode == 'image' else 'read', 'uia_note': None,
             'controls': shown_controls, 'controls_truncated': truncated, 'visual_fallback': visual_note,
         }
         if frame := getattr(image, 'screenshot_frame', None):

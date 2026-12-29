@@ -115,29 +115,5 @@ class ThoughtIndexTests(unittest.TestCase):
         self.assertEqual(self.index.offer('shown_at', set())[key][1], 'green')
 
 
-class WakeLabContextTests(unittest.TestCase):
-    def test_wake_lists_lab_files_and_only_previews_the_newest(self):
-        import os
-        from veil.autonomy.autonomy import AutonomyController as Autonomy
-        with tempfile.TemporaryDirectory() as temp:
-            lab = Path(temp) / 'lab'
-            (lab / 'hunt').mkdir(parents=True)
-            old = lab / 'hunt' / '01.md'
-            old.write_text('OLD BODY ' * 200, encoding='utf-8')
-            os.utime(old, (1_700_000_000, 1_700_000_000))
-            new = lab / 'notes.md'
-            new.write_text('Newest idea: a cursor-stealing pet.', encoding='utf-8')
-            fake = SimpleNamespace(chat=SimpleNamespace(files=SimpleNamespace(lab=lab)))
-            text = Autonomy._lab_context(fake)
-            new.write_bytes(b'MZ\x00binary payload')
-            binary = Autonomy._lab_context(fake)
-            self.assertIn('- notes.md', binary)
-            self.assertNotIn('binary payload', binary)
-        self.assertIn('- notes.md', text)
-        self.assertIn('- hunt/01.md', text)
-        self.assertIn('Newest idea: a cursor-stealing pet.', text)
-        self.assertNotIn('OLD BODY', text)
-
-
 if __name__ == '__main__':
     unittest.main()

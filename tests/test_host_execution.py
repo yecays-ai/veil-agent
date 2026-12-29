@@ -30,7 +30,8 @@ from veil.tools.tools_agent import FilesystemTools
 
 
 def _spawn_grandchild_writer_command(child_script: Path) -> str:
-    py = sys.executable
+    # The Windows venv launcher can outlive its interpreter and hold the test cwd.
+    py = sys._base_executable if os.name == 'nt' else sys.executable
     if os.name == 'nt':
         return (
             f'& "{py}" -c "import subprocess, sys; '
@@ -589,7 +590,7 @@ class RealHostFileToolsTests(unittest.TestCase):
 
         listed, state, _ = tools.invoke('case_the_lab', {'path': str(target.parent)}, no_approval, owner_host_turn=True)
         self.assertEqual(state, '成功')
-        self.assertIn('[FILE] 说明.txt', listed)
+        self.assertIn(f'[FILE] {self.external / "子目录" / "说明.txt"}', listed)
 
         found, state, _ = tools.invoke('case_the_lab', {'operation': 'find', 'path': str(self.external), 'pattern': '*.txt'}, no_approval, owner_host_turn=True)
         self.assertEqual(state, '成功')

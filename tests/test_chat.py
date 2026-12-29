@@ -1213,6 +1213,28 @@ class ChatTests(unittest.TestCase):
                     self.assertLessEqual(len(message['content']), 700)
                     self.assertTrue(message['content'].endswith('</untrusted_tool_history>'))
 
+    def test_clipped_job_output_can_be_reread_from_the_page_offset(self):
+        from veil.chat.request_context import TurnContext, model_tool_result
+
+        output = json.dumps({'job_id': 'host-' + '1' * 16, 'stream': 'stderr',
+                             'offset': 32, 'next_offset': 2048, 'output': 'x' * 2000})
+        execution = SimpleNamespace(result=output, state='成功')
+        message = {'role': 'tool', 'tool_call_id': 'fixture', 'content': model_tool_result('quest_check', output, '成功')}
+        context = TurnContext('', role='peter', cfg=SimpleNamespace(provider={'max_input_tokens': 850}),
+                              memory=None, history=[], observed_ratio=1.0, opening_turn=False, turn=TurnState(), memory_query=None)
+        context.messages = [message]
+        context.bind_tool_loop(Mock())
+        context.request_size = lambda _tools: len(message['content'])
+        self.assertTrue(context.truncate_tool_result(message, execution, 'quest_check', []))
+        first_size = len(message['content'])
+        self.assertIn('stream=stderr, offset=32', message['content'])
+        context.limit = first_size - 25
+        self.assertTrue(context.fit_old_tool_results([]))
+        self.assertLess(len(message['content']), first_size)
+        self.assertIn('stream=stderr, offset=32', message['content'])
+        self.assertNotIn('offset=2048', message['content'])
+        self.assertTrue(message['content'].endswith('</untrusted_host_output>'))
+
     def test_external_content_cannot_close_its_untrusted_boundary(self):
         for name, label in (('mcp__example__read', 'mcp'), ('mcp__fixture_chrome_bridge__browser_snapshot', 'browser'),
                             ('eye_window', 'windows_desktop'),

@@ -283,7 +283,7 @@ tool_groups = [{groups}]
             seen.append(names)
             if len(seen) == 1:
                 self.assertTrue({'rabbit_hole', 'skim_page', 'expand_capability'} <= names)
-                self.assertTrue({'dig_deep', 'shell'}.isdisjoint(names))
+                self.assertTrue({'shell'}.isdisjoint(names))
                 reply = tool_response([_call('rabbit_hole', {'query': 'fictional example'}, 'search')])
             elif len(seen) == 2:
                 self.assertTrue(any(result_url in str(row['content']) for row in messages if row['role'] == 'tool'))
@@ -313,7 +313,7 @@ tool_groups = [{groups}]
                   'eye_window', 'peek_pc_screen', 'snooping_around', 'scout_icons',
                   'tidy_icons', 'restore_icons', 'test_drive', 'launch_game',
                   'file_hash', 'ambush_screen'}
-        extra = {'rabbit_hole', 'skim_page', 'dig_deep', 'look_pic', 'poke_control'}
+        extra = {'rabbit_hole', 'skim_page', 'look_pic', 'poke_control'}
         self.tools.tools = [tool(n) for n in sorted(direct | extra)]
         printer = {'mcp__printer__preview_note', 'mcp__printer__preview_image', 'mcp__printer__submit_print'}
         self.chat.mcp_services.schemas.return_value = [schema(n) for n in sorted(printer | {'mcp__printer__read_print'})]
@@ -347,8 +347,10 @@ tool_groups = [{groups}]
         self.assertLessEqual({'memory_admin', 'garden_forum', 'garden_play', 'nowhere',
                               'mcp_weather'}, set(enum))
         self.assertIn('swap_brain', expand['function']['description'])
-        self.assertIn('editing or deleting one', expand['function']['description'])
-        self.assertIn('tools from the weather service', expand['function']['description'])
+        self.assertIn('memory_admin (trace_mem)', expand['function']['description'])
+        self.assertIn('trace_mem', chat_tools.expand_capability(self.chat, {'groups': ['memory_admin']})[0])
+        self.assertIn('trace_mem', self.names())
+        self.assertIn('mcp_weather (mcp__weather__today)', expand['function']['description'])
 
     def test_opening_the_forum_does_not_bring_nowhere_along(self):
         result, state, _ = chat_tools.expand_capability(self.chat, json.dumps({'groups': ['garden_forum']}))
@@ -391,7 +393,7 @@ tool_groups = [{groups}]
         self.assertTrue({custom, write}.isdisjoint(self.names()))
         self.assertEqual(choose('github_write', tools=['create_issue'])[1], '成功')
         self.assertIn(write, self.names())
-        self.assertNotIn(official, self.names())
+        self.assertIn(official, self.names())
         chat_tools._tick_expanded_groups(self.chat, False)
         self.assertNotIn(write, self.names())
         chat_tools.expand_capability(self.chat, json.dumps({'groups': ['mcp_github']}))

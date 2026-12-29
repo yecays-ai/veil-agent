@@ -67,7 +67,6 @@ LEGACY_NAMES = {
     'update_the_quest': 'quest_update',
     'wallet': 'pocket',
     'web_fetch': 'skim_page',
-    'web_research': 'dig_deep',
     'web_search': 'rabbit_hole',
     'weigh_the_pile': 'list_directory_with_sizes',
     'what_did_i_do': 'my_log',
@@ -88,6 +87,8 @@ LEGACY_NAMES = {
 
 def recorded_tool_name(row):
     name = row.get("canonical_name") or row.get("canonical_tool") or row.get("tool")
+    if name == 'web_research':
+        return 'dig_deep'
     return LEGACY_NAMES.get(name, name) if isinstance(name, str) else ''
 
 

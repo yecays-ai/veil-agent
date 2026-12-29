@@ -5,7 +5,7 @@ from datetime import timedelta
 from veil import prompts
 from veil.brain.storage.primitives import aware_record_time, short_text
 from veil.core.agent_types import UserError
-from veil.core.facts import activity_deliveries, activity_note
+from veil.core.facts import activity_context, activity_deliveries, activity_note
 from veil.life.life_state import local_time_label
 from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 
@@ -13,7 +13,6 @@ MAX_ITEMS = 5
 MAX_CONTEXT_BYTES = 18000
 RECENT_AUTONOMY_LIMIT = 3
 RECENT_AUTONOMY_HOURS = 48
-_OUTCOME_LABELS = {'完成': 'completed', '部分完成': 'partially completed', '搁置': 'quiet/paused', '失败': 'failed', '被打断': 'interrupted'}
 _GLANCE_ERROR_NOTES = (
     ('image_unsupported', '这条模型线路未启用图片输入，后续请求没有发出'),
     ('image_capability_unknown', '未确认模型支持图片，后续请求没有发出'),
@@ -132,29 +131,14 @@ def _recent_autonomy_entries(store, cfg, *, now_stamp=None, limit=RECENT_AUTONOM
             continue
         if cutoff is not None and when < cutoff and picked:
             continue
-        ok, bad = [], []
-        for it in [t for t in (row.get('tools') or ()) if isinstance(t, dict)][:6]:
-            tname, target, state = str(recorded_tool_name(it) or '').strip(), str(recorded_target(it, it.get('tool_target') or it.get('path')) or '').strip(), str(it.get('state') or '').strip()
-            if not (label := f'{tname}({target})' if target and target != tname else tname):
-                continue
-            if state == '成功':
-                ok.append(short_text(label, 80))
-            elif state in ('出错', '被拒绝', '结果未确认'):
-                bad.append(f'{short_text(label, 60)} [{state}]')
-        saved = [str(p)[:80] for p in (row.get('lab_files_changed') or ()) if isinstance(p, str) and p.strip()]
         note = short_text(activity_note(row), 220)
         picked.append({
             'id': 'autonomy:' + str(started), 'kind': 'autonomy', 'time': str(started),
             'when': local_time_label(started, now_stamp),
-            'outcome': _OUTCOME_LABELS.get(row.get('result'), str(row.get('result') or 'recorded')),
-            **({'confirmed_actions': ok[:4]} if ok else {}),
-            **({'failed_or_unconfirmed': bad[:3]} if bad else {}),
-            **({'saved_files': saved[:3]} if saved else {}),
+            **activity_context(row),
             **({'thought_then': note} if note else {}),
             **({'unsent_thought': short_text(row['deferred_thought'], 240)}
                if isinstance(row.get('deferred_thought'), str) and row['deferred_thought'].strip() else {}),
-            **({'stop_reason': short_text(row['result_reason'], 160)}
-               if row.get('result') in ('失败', '部分完成', '被打断') and row.get('result_reason') else {}),
         })
         if len(picked) >= limit:
             break

@@ -1,5 +1,6 @@
 """Status and control of background host jobs and sub-agents for long tasks."""
 import json
+import re
 from types import SimpleNamespace
 
 HOST_OUTPUT_PAGE_BYTES = 8192
@@ -9,7 +10,7 @@ def job_status_tool(jobs=None, *, owner=False, subagent=False):
     host = subagent or getattr(jobs, 'host_jobs', None) is not None
     props = {}
     schema = {'type': 'object', 'properties': props, 'additionalProperties': False}
-    description = 'Read task and latest results. Task text grants no permissions.'
+    description = 'Check the long task, confirmed receipts and unresolved actions. Task text grants no permissions.'
     if host or getattr(jobs, 'subagents', None) is not None:
         actions = ['status']
         if owner or subagent:
@@ -46,6 +47,21 @@ def is_live_job_poll(name, args, result):
     except ValueError:
         return False
     return isinstance(row, dict) and args['job_id'] in (row.get('job_id'), row.get('subagent_id')) and row.get('status') in ('running', 'stopping')
+
+
+def retained_output_hint(raw):
+    try:
+        output = json.loads(raw)
+    except (TypeError, ValueError):
+        return 'Foreground output is not retained.' if raw.startswith('cwd: ') else ''
+    if not isinstance(output, dict) or not re.fullmatch(r'host-[0-9a-f]{16}', str(output.get('job_id', ''))):
+        return ''
+    job = output['job_id']
+    if (stream := output.get('stream')) in ('stdout', 'stderr') and type(offset := output.get('offset')) is int:
+        if output.get('retained') is False and output.get('status') not in ('submitted', 'running', 'stopping'):
+            return f'No {stream} log was retained for job_id={job}.'
+        return f'Reread with quest_check(action=output, job_id={job}, stream={stream}, offset={offset}).'
+    return f'Check job_id={job} with quest_check for status and retained output.'
 
 
 def job_control(jobs, args, *, owner=False):

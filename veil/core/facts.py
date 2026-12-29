@@ -270,6 +270,9 @@ _AUTONOMY_ID_FIELD = re.compile(r'(?:thread_id|reply_id|bottle_id|post_id|note_i
 
 def autonomy_tool_refs(row):
     refs = {}
+    for key in ('preview_path', 'preview_loaded', 'fact_status'):
+        if key in row:
+            refs[key] = row[key]
     if isinstance(row.get('lab_outputs'), list):
         refs['lab_outputs'] = [p for p in row['lab_outputs'] if isinstance(p, str)]
     if isinstance(row.get('queued_ids'), list):
@@ -296,12 +299,6 @@ def short_activity_text(value, limit=180):
     return text if len(raw) <= limit else raw[:limit - 3].decode('utf-8', 'ignore') + '…'
 
 
-def tool_failed(item):
-    if item.get('state') == '已暂缓':
-        return not item.get('queued_ids')
-    return item.get('state') not in ('成功', '已存在', '已降级', '已停止')
-
-
 def tool_state(item):
     delivery = item.get('result_state')
     if delivery == '结果过长':
@@ -324,9 +321,9 @@ def unconfirmed_step(tools):
     return ''
 
 
-def queued_delivery(store, character):
+def queued_delivery(chat_rows):
     receipts = {(m['autonomy_run_id'], m.get('message_id')): not m.get('delivery_rejected')
-                for m in store.read_incremental(f'{character}/chat.jsonl') if m.get('autonomy_run_id')}
+                for m in chat_rows if m.get('autonomy_run_id')}
 
     def resolve(run_id, item):
         if not item.get('queued_ids'):
@@ -351,28 +348,51 @@ def queued_delivery(store, character):
 
 
 def activity_deliveries(store, cfg, rows):
-    """A queued bubble is confirmed only by its own persisted chat receipts."""
-    resolve = None
+    return project_activity_rows(rows, lambda name: store.read_incremental(f'{cfg.id}/{name}'))
+
+
+def project_activity_rows(rows, read_ledger):
+    """Resolve outcomes only against the matching message or call receipt."""
+    from veil.tools.tool_facts import tool_display_state, tool_fact_rows
+
+    resolve, outcomes = None, None
     for row in rows:
-        if not isinstance(row, dict) or not any(isinstance(t, dict) and t.get('queued_ids') for t in row.get('tools') or ()):
+        if not isinstance(row, dict):
             yield row
             continue
-        if resolve is None:
-            resolve = queued_delivery(store, cfg.id)
-        tools = [resolve(row['started_at'], t) for t in row['tools']]
-        row = dict(row, tools=tools)
-        awaiting = row.pop('awaiting_delivery', False)
-        confirmed = any(t['state'] in ('成功', '部分完成') for t in tools)
-        if row['result'] == '失败' and confirmed:
-            row['result'] = '部分完成'
-        elif awaiting and row['result'] == '搁置':
-            if any(t['state'] in ('已暂缓', '部分完成') and t.get('tool') == 'bubble_up' for t in tools):
-                row.update(result='部分完成' if confirmed else '搁置', result_reason='此前的排队消息尚未确认送达。')
-            elif any(t['state'] == '被拒绝' and t.get('tool') == 'bubble_up' for t in tools):
-                row.update(result='部分完成' if confirmed else '失败', result_reason='排队消息被拒收。')
-            else:
-                row.update(result='完成', result_reason='排队消息已送达。')
-        yield row
+        tools = row.get('tools') or []
+        for index, item in enumerate(tools):
+            if not isinstance(item, dict):
+                continue
+            if item.get('queued_ids'):
+                if resolve is None:
+                    resolve = queued_delivery(read_ledger('chat.jsonl'))
+                tools = list(tools) if tools is row.get('tools') else tools
+                tools[index] = item = resolve(row['started_at'], item)
+            if (item.get('state') in (*UNCONFIRMED_STATES, '待确认')
+                    and item.get('request_id') and item.get('call_id')):
+                if outcomes is None:
+                    ledger = read_ledger('tools.jsonl')
+                    outcomes = {(r.get('request_id'), r.get('call_id')): r
+                                for r, orphaned in tool_fact_rows(ledger) if not orphaned}
+                result = outcomes.get((item['request_id'], item['call_id']))
+                if (result and result.get('autonomy_run_id') == row['started_at']
+                        and tool_display_state(result) in ('成功', '已核实执行', '已核实未执行')):
+                    tools = list(tools) if tools is row.get('tools') else tools
+                    tools[index] = {**item, **autonomy_tool_refs(result), 'state': tool_display_state(result)}
+        if tools is not row.get('tools'):
+            row = dict(row, tools=tools)
+            if row.pop('awaiting_delivery', False) and row['result'] == '搁置':
+                deliveries = [t['state'] for t in tools if recorded_tool_name(t) == 'bubble_up']
+                if '部分完成' in deliveries:
+                    row['result_reason'] = '此前的排队消息尚未确认全部送达。'
+                elif '已暂缓' in deliveries:
+                    row['result_reason'] = '此前的排队消息尚未确认送达。'
+                elif '被拒绝' in deliveries:
+                    row['result_reason'] = '有排队消息被拒收。'
+                else:
+                    row.update(result='已结束', result_reason='排队消息已送达。')
+        yield activity_view(row)
 
 
 def activity_view(row):
@@ -381,19 +401,58 @@ def activity_view(row):
              if isinstance(item, dict) and isinstance(item.get('tool'), str) and isinstance(item.get('path'), str) else item
              for item in row.get('tools', [])]
     row['tools'] = tools
-    failed = [item for item in tools if tool_failed(item)]
-    if row.get('result') == '完成' and failed:
-        row['result'] = '部分完成' if any(item.get('state') == '成功' for item in tools) else '失败'
-        row['result_reason'] = '存在未成功的工具操作：' + '、'.join(f"{i['tool']}（{tool_state(i)}）" for i in failed)
-        if str(row.get('decision', '')).startswith(('工具调用记录超过', '模型达到输出上限')):
-            row['result_reason'] += '；' + row['decision']
-    if row.get('result') == '完成' and any(item.get('state') == '已降级' for item in tools):
-        row['result'] = '部分完成' if any(item.get('state') == '成功' for item in tools) else '搁置'
-        row['result_reason'] = '有窗口未读取，详见工具记录。'
     row['lab_files_changed'] = list(dict.fromkeys(row.get('lab_files_changed', [])))
     if not row.get('next_step'):
         row['next_step'] = unconfirmed_step(tools)
     return row
+
+
+ACTIVITY_RESULTS = {'完成': 'completed', '部分完成': 'partially completed', '搁置': 'paused',
+                    '失败': 'failed', '被打断': 'interrupted', '已结束': 'ended'}
+
+
+def activity_actions(row, *, per_call=False):
+    from veil.tools.tool_facts import classify_tool_fact_row
+
+    facts = []
+    for item in row.get('tools') or ():
+        if not isinstance(item, dict) or not item.get('tool'):
+            continue
+        name = recorded_tool_name(item)
+        refs = autonomy_tool_refs(item)
+        path = refs.get('preview_path') or (name if name.startswith('mcp__') else recorded_target(item, item.get('path')) or name)
+        _, state = classify_tool_fact_row(item)
+        if item.get('state') == '已降级':
+            state = 'degraded'
+        fact = {'tool': name, 'path': path, 'state': state, **refs}
+        if item.get('result_state'):
+            fact['result_state'] = item['result_state']
+        if per_call:
+            fact.update({key: item[key] for key in ('request_id', 'call_id') if item.get(key)})
+        facts.append(fact)
+    if per_call:
+        return facts
+    return list({json.dumps(fact, ensure_ascii=False, sort_keys=True): fact for fact in facts}.values())
+
+
+def activity_context(row, *, max_bytes=8192):
+    facts = activity_actions(row)
+    payload = {
+        'activity_id': 'autonomy:' + row['started_at'],
+        'result': ACTIVITY_RESULTS.get(row.get('result'), row.get('result')),
+        'saved_files': row.get('lab_files_changed') or [],
+        'action_facts': facts,
+    }
+    if row.get('result_reason') and row.get('result') != '已结束':
+        payload['result_reason'] = short_activity_text(row['result_reason'], 300)
+    if len(json.dumps(payload, ensure_ascii=False).encode('utf-8')) > max_bytes:
+        payload['action_counts'] = dict(Counter(fact['state'] for fact in facts))
+        payload['action_facts'] = [fact for fact in facts if fact['tool'] == 'test_drive' and fact['state'] == 'succeeded']
+        payload['detail'] = 'Use my_log with view=detail and this activity_id for full receipts.'
+        if len(json.dumps(payload, ensure_ascii=False).encode('utf-8')) > max_bytes:
+            payload['saved_file_count'] = len(payload.pop('saved_files'))
+            payload.pop('action_facts')
+    return payload
 
 
 def visible_activity(row):
@@ -402,7 +461,7 @@ def visible_activity(row):
                 or isinstance(audit, dict) and (audit.get('clean') is False or audit.get('issues')))
 
 
-def activity_evidence(row):
+def activity_evidence(row, *, include_unconfirmed=False):
     """The same full, deliverable facts for consolidation and an explicit lookup."""
     started = row['started_at'].strip()
     tools = [{'tool': recorded_tool_name(t), 'path': str(recorded_target(t, t.get('path')) or ''),
@@ -411,14 +470,16 @@ def activity_evidence(row):
     return dict(id='autonomy:' + started, started_at=started, result=str(row.get('result') or '').strip(),
                 decision=activity_note(row), focus=str(row.get('current_focus') or '').strip(),
                 next_step=str(row.get('next_step') or '').strip(), ok_tools=tools,
-                lab_files_changed=list(row.get('lab_files_changed') or []))
+                lab_files_changed=list(row.get('lab_files_changed') or []),
+                **({'action_facts': activity_actions(row, per_call=True), 'stop_reason': row.get('result_reason', '')}
+                   if include_unconfirmed and (row.get('tools') or row.get('result_reason')) else {}))
 
 
 def _activity_summary(row):
     required = ('started_at', 'decision', 'reason', 'tools', 'lab_files_changed',
                 'result', 'result_reason', 'current_focus', 'next_step')
     if (not isinstance(row, dict) or any(k not in row for k in required)
-            or row['result'] not in ('完成', '部分完成', '搁置', '失败', '被打断')
+            or row['result'] not in ACTIVITY_RESULTS
             or not isinstance(row['tools'], list) or not isinstance(row['lab_files_changed'], list)
             or not all(isinstance(row[k], str) for k in ('started_at', 'decision', 'reason', 'result_reason', 'current_focus', 'next_step'))):
         raise UserError('自主活动记录不完整，已停止；请保留 data 文件夹。')
@@ -426,29 +487,17 @@ def _activity_summary(row):
         datetime.fromisoformat(row['started_at'])
     except (TypeError, ValueError) as exc:
         raise UserError('自主活动记录时间损坏，已停止；请保留 data 文件夹。') from exc
-    row = activity_view(row)
-    status_labels = {'成功': 'succeeded', '被拒绝': 'rejected', '出错': 'failed', '待选择': 'waiting for your choice',
-                     '已暂缓': 'deferred', '已存在': 'already exists', '结果过长': 'result too long', '已降级': 'skipped (degraded)'}
-    shown = list(row['tools'][:2]) + [i for i in row['tools'][2:] if isinstance(i, dict) and i.get('state') in UNCONFIRMED_STATES][:6]
-    actions = []
-    for item in shown:
-        if not isinstance(item, dict) or not all(isinstance(item.get(k), str) for k in ('tool', 'path', 'state')):
-            raise UserError('自主活动工具记录不完整，已停止；请保留 data 文件夹。')
-        refs = autonomy_tool_refs(item)
-        path = item['tool'] if refs or item['tool'].startswith('mcp__') else item['path']
-        actions.append({'tool': short_activity_text(item['tool'], 60), 'path': short_activity_text(path, 60),
-                        'state': short_activity_text(status_labels.get(item['state'], item['state']), 60), **refs})
-    if not all(isinstance(item, str) for item in row['lab_files_changed']):
-        raise UserError('自主活动文件记录不完整，已停止；请保留 data 文件夹。')
-    result_map = {'完成': 'Complete', '部分完成': 'Partially complete', '搁置': 'Paused', '失败': 'Failed', '被打断': 'Interrupted'}
+    if any(not isinstance(item, dict) or not all(isinstance(item.get(k), str) for k in ('tool', 'path', 'state'))
+           for item in row['tools']) or not all(isinstance(item, str) for item in row['lab_files_changed']):
+        raise UserError('自主活动工具或文件记录不完整，已停止；请保留 data 文件夹。')
     summary = {
         'started_at': short_activity_text(row['started_at'], 60),
         'finished_at': short_activity_text(row.get('finished_at', ''), 60),
         'decision': short_activity_text(activity_note(row), 120),
         'reason': short_activity_text(row['reason'], 120),
-        'tool_actions': actions,
-        'lab_outputs': [short_activity_text(item, 60) for item in row['lab_files_changed'][:2]],
-        'result': short_activity_text(result_map.get(row['result'], row['result']) + ': ' + row['result_reason'], 120),
+        'tool_actions': activity_actions(row),
+        'lab_outputs': row['lab_files_changed'],
+        'result': short_activity_text(ACTIVITY_RESULTS[row['result']].capitalize() + ': ' + row['result_reason'], 120),
         'current_focus': short_activity_text(row['current_focus'], 90),
         'next_step': short_activity_text(row['next_step'], 90),
     }
@@ -503,7 +552,8 @@ def text_page(key, raw, offset, version, result_limit, *, id_field, limit=None, 
 
 
 def activity_history(store, cfg, count=3, query='', *, view='recent', after='', created_from='', created_to='',
-                     activity_id='', offset=0, version='', limit=None, result_limit=8192, pending_ids=None):
+                     activity_id='', offset=0, version='', limit=None, result_limit=8192, pending_ids=None,
+                     include_unconfirmed=False):
     """Browse activities cheaply; use one exact ID to read its versioned evidence on demand."""
     if count is not None and (type(count) is not int or count < 1):
         raise UserError('count must be a positive integer.')
@@ -525,7 +575,7 @@ def activity_history(store, cfg, count=3, query='', *, view='recent', after='', 
         if exact not in rows:
             raise UserError('Choose an existing activity_id from my_log directory.')
         row = next(activity_deliveries(store, cfg, [rows[exact]]))
-        evidence = activity_evidence(row)
+        evidence = activity_evidence(row, include_unconfirmed=include_unconfirmed)
         if contains_secret(evidence):
             raise UserError('Sensitive material omitted.')
         raw = json.dumps(evidence, ensure_ascii=False, sort_keys=True, separators=(',', ':'))

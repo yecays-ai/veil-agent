@@ -7,7 +7,9 @@ import json
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from veil.core.facts import activity_actions, project_activity_rows
 from veil.tools.recorded_tools import recorded_tool_name
+from veil.tools.tool_facts import tool_fact_rows, tool_fact_status
 from veil.autonomy import phone_push
 from veil.brain.content_safety import redact_text
 from veil.paths import atomic_write_bytes
@@ -15,7 +17,7 @@ from veil.system.diagnostic_report import (
     AUTONOMY_LOG, CONSOLIDATION_STATE, CONTEXT_LOG, EXPERIENCE_LOG,
     MEMORY_DIAGNOSTICS, PROVIDER_LOG, TOOLS_LOG,
     _guard, _json, _now, _parse_time, _state_files,
-    _dir_size as _dir_size, _git_info as _git_info,
+    _dir_size as _dir_size, _git_info as _git_info, read_observations,
     _role_dir, _rows, _text, _time_text, format_report, provider_path as provider_path,
     service_error_path, service_info, trace as trace, valid_id as valid_id,
 )
@@ -284,9 +286,11 @@ def _live_module_facts(hub, *, connections_only=False):
 
 def _diagnostic_history(root, role, *, overview=False):
     base = _role_dir(root, role)
+    activities = project_activity_rows(_rows(base / AUTONOMY_LOG, 200),
+                                       lambda name: read_observations(base / name)[0])
     return {TOOLS_LOG: _rows(base / TOOLS_LOG), PROVIDER_LOG: _rows(base / PROVIDER_LOG, 400),
             CONTEXT_LOG: _rows(base / CONTEXT_LOG, 400 if overview else 200),
-            AUTONOMY_LOG: _rows(base / AUTONOMY_LOG, 200),
+            AUTONOMY_LOG: list(activities),
             MEMORY_DIAGNOSTICS: _rows(base / MEMORY_DIAGNOSTICS, 300),
             EXPERIENCE_LOG: _rows(base / EXPERIENCE_LOG, 80)}
 
@@ -544,14 +548,19 @@ def _request_issues(base, history, cutoff):
                       request_id=request_id, run_id=run_id,
                       extra={'model': row.get('model'), 'source': _text(row.get('kind')) or 'unknown',
                              'note': '' if (request_id or run_id) else '旧记录没有关联 id，无法确认属于哪一轮'})
-    for when, row in _recent(history[TOOLS_LOG], cutoff):
-        state = row.get('state')
+    for row, orphaned in tool_fact_rows(history[TOOLS_LOG]):
+        when = _parse_time(row.get('time'))
+        if not when or when < cutoff:
+            continue
+        status = tool_fact_status(row, orphaned=orphaned)
         detail = row.get('detail')
-        if row.get('fact_status') == 'unconfirmed' or (state == '出错' and row.get('foreground_unknown') is True):
+        if status in ('unconfirmed', 'in_progress'):
             kind, severity, title = 'unknown_side_effect', 'attention', '执行结果未确认'
-        elif state in ('出错', '失败'):
+        elif status == 'confirmation_required':
+            kind, severity, title = 'service_confirmation', 'notice', '服务要求确认'
+        elif status == 'failed' and row.get('state') in ('出错', '失败', '超时'):
             kind, severity, title = 'tool_error', 'error', '执行失败'
-        elif state == '被拒绝':
+        elif status == 'rejected':
             kind, severity, title = 'denial', 'notice', '被拒绝'
             detail = detail or '这条记录没有保留拒绝原因。'
         else:
@@ -560,12 +569,12 @@ def _request_issues(base, history, cutoff):
                      request_id=row.get('request_id'), run_id=row.get('autonomy_run_id'), call_id=row.get('call_id'))
     for when, row in _recent(history[AUTONOMY_LOG], cutoff, 'finished_at', 'started_at'):
         result = row.get('result')
-        if result not in ('失败', '部分完成', '搁置'):
+        if result not in ('失败', '部分完成', '搁置', '被打断'):
             continue
         severity = 'error' if result == '失败' else ('notice' if result == '部分完成' else 'info')
         yield _issue(when, 'autonomy', 'autonomy_' + _text(result), severity, f'自主活动{result}',
                       detail=row.get('result_reason'), run_id=_text(row.get('started_at')),
-                      extra={'tools': (row.get('tools') or [])[:8]})
+                      extra={'tools': activity_actions(row)})
 
 
 def _memory_issues(base, history, cutoff, consolidation, health):

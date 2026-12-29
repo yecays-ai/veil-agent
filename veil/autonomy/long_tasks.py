@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import uuid
 
 from veil.core.agent_types import identity_text, RequestFailed, TooLong, UserError, now
-from veil.core.facts import tool_state
+from veil.core.facts import activity_actions
 from veil.core.model_routing import (
     RATE_LIMIT_COOLDOWN_BASE_SECONDS, _can_auto_resume, _parse_iso, _redact,
     read_routing_state, save_routing_state,
@@ -19,6 +19,7 @@ from veil.core.model_settings import activity_paused
 from veil.system import ledger_recovery
 from veil.tools.host_turn import current_execution_task
 from veil.tools.job_control import job_control, job_status_tool, task_jobs
+from veil.tools.tool_activity import recent_tool_facts_context
 
 
 TASK_STATUS = ('active', 'paused', 'blocked', 'completed')
@@ -32,8 +33,8 @@ TASK_UPDATE_TOOL = SimpleNamespace(name='quest_update', description=(
         'properties': {
             'action': {'type': 'string', 'enum': ['create', 'update']},
             'task_id': {'type': 'string', 'description': 'Update ID from quest_check.'},
-            'title': {'type': 'string', 'description': 'Required for create.'},
-            'goal': {'type': 'string', 'description': 'Required for create: whole outcome.'},
+            'title': {'type': 'string', 'minLength': 1, 'maxLength': 120, 'description': 'Required for create.'},
+            'goal': {'type': 'string', 'minLength': 1, 'maxLength': 2000, 'description': 'Required for create: whole outcome.'},
             'status': {'type': 'string', 'enum': list(TASK_STATUS),
                        'description': 'Update only.'},
             'progress_update': {'type': 'string', 'description': 'One confirmed result and evidence (paths or IDs), not a transcript.'},
@@ -121,6 +122,11 @@ class LongTaskStore:
         with self.store.mutex:
             return self._read_file()
 
+    def user_paused(self, task_id):
+        task = self.read() if task_id else None
+        return bool(task and task['task_id'] == task_id and task['status'] == 'paused'
+                    and task.get('updated_by') == 'user')
+
     def _save(self, task):
         if not self._valid(task):
             raise UserError('Long-task state validation failed; the previous valid version was preserved.')
@@ -131,32 +137,22 @@ class LongTaskStore:
         except OSError as exc:
             raise UserError('Long-task state could not be saved safely; the previous version was preserved.') from exc
 
-    def status_text(self):
-        task = self.read()
-        if not task:
-            return 'There is no active long-term task.'
-        summary = {key: task[key] for key in ('task_id', 'title', 'goal', 'status',
-                                               'next_step', 'waiting_for',
-                                               'created_at', 'updated_at')}
+    def _summary(self, task, *, compact=False):
+        summary = {key: task[key] for key in ('task_id', 'title', 'goal', 'status', 'next_step',
+                                               'waiting_for', 'created_at', 'updated_at')}
         self._localize_model_state(summary)
         summary['pending_action'] = self._pending_view(task['pending_action'], task['task_id'])
         summary['completion_evidence'] = task.get('completion_evidence', '')
-        summary['progress'] = task['progress'][-8:]
-        summary['tool_events'] = [self._model_event(event) for event in task['tool_events'][-8:]]
-        return json.dumps(summary, ensure_ascii=False, separators=(',', ':'))
+        summary['progress'] = task['progress'][-3:] if compact else task['progress']
+        events = task['tool_events'][-4:] if compact else task['tool_events']
+        summary['tool_events'] = [self._model_event(event) for event in events]
+        return summary
 
-    def context_text(self, task=None):
+    def status_text(self, task=None, *, compact=False):
         task = self.read() if task is None else task
         if not task:
-            return ''
-        summary = {key: task[key] for key in ('task_id', 'title', 'goal', 'status',
-                                               'next_step', 'waiting_for')}
-        self._localize_model_state(summary)
-        summary['pending_action'] = self._pending_view(task['pending_action'], task['task_id'])
-        summary['completion_evidence'] = task.get('completion_evidence', '')
-        summary['progress'] = task['progress'][-3:]
-        summary['tool_events'] = [self._model_event(event) for event in task['tool_events'][-4:]]
-        return json.dumps(summary, ensure_ascii=False, separators=(',', ':'))
+            return 'There is no active long-term task.'
+        return json.dumps(self._summary(task, compact=compact), ensure_ascii=False, separators=(',', ':'))
 
     @staticmethod
     def _localize_model_state(summary):
@@ -206,16 +202,13 @@ class LongTaskStore:
             task_id = current_execution_task()
             if not task_id:
                 return self.status_text(), '成功', self.preview_summary(name, args)
-            rows = self.store.read_tail(f'{self.character_id}/tools.jsonl', 80)
-            events = [{'tool': recorded_tool_name(row), 'state': row.get('state'),
-                       'target': row.get('path')} for row in rows
-                      if isinstance(row, dict) and row.get('execution_task_id') == task_id
-                      and row.get('state') != '进行中'][-8:]
-            current = {'execution_task_id': task_id, 'execution_events': events,
-                       'background_jobs': task_jobs(jobs, task_id)}
-            long_task = self.status_text()
-            if long_task.startswith('{'):
-                current.update(json.loads(long_task))
+            rows = (row for row in self.store.read_incremental(f'{self.character_id}/tools.jsonl')
+                    if isinstance(row, dict) and row.get('execution_task_id') == task_id)
+            current = {'execution_task_id': task_id, 'background_jobs': task_jobs(jobs, task_id)}
+            if task := self.read():
+                current.update(self._summary(task))
+            if receipts := recent_tool_facts_context(rows):
+                current['execution_receipts'] = receipts
             return json.dumps(current, ensure_ascii=False), '成功', self.preview_summary(name, args)
         try:
             if not isinstance(args, dict) or args.get('action') not in ('create', 'update'):
@@ -321,6 +314,8 @@ class LongTaskStore:
             task = self._read_file()
             if not task or task['task_id'] != args['task_id']:
                 return 'The current task does not exist or the task ID does not match.', '被拒绝', '长期任务'
+            if task['status'] == 'paused' and task.get('updated_by') == 'user':
+                return 'The user paused this task. Resume it in the task panel before continuing.', '被拒绝', task['title']
             if task['status'] == 'completed' and status == 'completed' and progress:
                 return 'The task is already complete; its saved completion evidence cannot be replaced.', '被拒绝', task['title']
             if status == 'completed' and not progress:
@@ -583,7 +578,7 @@ class PausedTasks:
             task = self._find(read_routing_state(self.path), task_id)
             return not task or task['status'] in ('cancelled', 'completed', 'exhausted')
 
-    def _finish_claim(self, claimed, completed, failure=None):
+    def _finish_claim(self, claimed, completed, failure=None, *, suspended=False):
         task_id = claimed['id']
         charges = self._charges(claimed.get('autonomy_run_id'))
         with self.store.mutex:
@@ -594,6 +589,10 @@ class PausedTasks:
             if not task or task['status'] != 'resuming':
                 return task
             task.update(charges)
+            if suspended:
+                task.update(status='waiting', resume_attempts=max(0, task['resume_attempts'] - 1))
+                self._save(state)
+                return task
             failures = getattr(failure, 'failed_candidates', ()) if failure is not None else ()
             retry = failure is None or bool(failures and _can_auto_resume(failures))
             task['status'] = ('completed' if completed else 'exhausted'
@@ -606,6 +605,11 @@ class PausedTasks:
                 task['resume_after'] = (self.router._now() + timedelta(seconds=RATE_LIMIT_COOLDOWN_BASE_SECONDS)).isoformat()
             self._save(state)
             return task
+
+    @staticmethod
+    def _linked_goal_active(continuation, goal):
+        return not continuation.get('task_id') or bool(
+            goal and goal['task_id'] == continuation['task_id'] and goal['status'] == 'active')
 
     def claim_due_paused_task(self, chat):
         """Claim a waiting paused task when cooldown expired and an authorized candidate is ready.
@@ -622,8 +626,10 @@ class PausedTasks:
                 previous['status'] = 'waiting'
                 self._save(state)
             now_dt = self.router._now()
+            goal = chat.long_tasks.read()
             task = next((item for item in self._records(state)
                          if item['status'] == 'waiting' and item.get('autonomy')
+                         and self._linked_goal_active(item, goal)
                          and (not callable(getattr(chat, 'activity_enabled', None)) or chat.activity_enabled())
                          and (_parse_iso(item.get('resume_after')) or now_dt) <= now_dt), None)
             if task is None:
@@ -675,14 +681,20 @@ class PausedTasks:
         if not task.get('autonomy'):
             self.cancel_paused_task('manual_retry_required', task_id=task_id)
             return
+        def suspended():
+            return chat.long_tasks.user_paused(task.get('task_id'))
+
+        if not self._linked_goal_active(task, chat.long_tasks.read() if task.get('task_id') else None):
+            self._finish_claim(task, False, suspended=True)
+            return
         text = task.get('input_text') or task.get('goal') or 'continue'
         send = {'persist_user': False, 'retry_of_request_id': task.get('request_id') or None,
                 'paused_task_id': task_id, 'extra_context': self.resume_context(task),
                 'reply_route': task.get('reply_route'), 'reply_origin': task.get('reply_origin')}
         try:
-            self._resume_wake(chat, task, text, send, output, runner)
+            self._resume_wake(chat, task, text, send, output, runner, suspended)
         except (TooLong, RequestFailed, UserError) as exc:
-            terminal = self._finish_claim(task, False, exc)
+            terminal = self._finish_claim(task, False, exc, suspended=suspended())
             if terminal and (terminal['status'] == 'exhausted' or
                              terminal['status'] == 'cancelled' and terminal.get('cancel_reason') != 'user_stop'
                              and not chat.user_stop.is_set()):
@@ -691,10 +703,10 @@ class PausedTasks:
             self._finish_claim(task, False)
             raise
         else:
-            self._finish_claim(task, True)
+            self._finish_claim(task, True, suspended=suspended())
 
     @staticmethod
-    def _resume_wake(chat, task, text, send, output, runner):
+    def _resume_wake(chat, task, text, send, output, runner, suspended=None):
         run_id = task.get('autonomy_run_id')
         if not run_id:
             raise UserError('这条旧续跑记录没有原自主活动编号，本次没有重放。')
@@ -708,7 +720,7 @@ class PausedTasks:
             background_state=getattr(hub, 'background_state', None),
             message_lock=getattr(hub, 'cond', None),
             composing_active=getattr(hub, 'is_user_composing', None),
-            should_yield=runner.should_yield if runner else None,
+            should_yield=lambda: bool(suspended and suspended() or runner and runner.should_yield()),
             approval=getattr(runner, '_capture_approval', None),
             run_budget=run_budget,
         ) as bg:
@@ -728,16 +740,12 @@ class PausedTasks:
 
     def resume_context(self, task):
         task = {**task, **self._charges(task.get('autonomy_run_id'))}
-        completed = task.get('completed_results') or []
-        done_text = '; '.join(
-            f"{recorded_tool_name(item)} {item['path']} ({tool_state(item)})" for item in completed if isinstance(item, dict)
-        ) or 'none'
         return json.dumps({
             'resume_request_id': task.get('request_id') or '',
             'goal': task.get('goal') or task.get('input_text') or '',
             'spent_cny': task.get('cost_cny') or '0',
             'pending_cny': task.get('pending_cny') or '0',
-            'prior_tools': done_text,
+            'prior_tools': activity_actions({'tools': task.get('completed_results')}),
             'previous_failure': task.get('failure_reason') or '',
         }, ensure_ascii=False, separators=(',', ':'))
 

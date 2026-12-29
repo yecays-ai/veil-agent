@@ -2,8 +2,6 @@
 
 from decimal import Decimal
 
-from veil.core.facts import tool_failed, tool_state
-
 
 def finish_turn(record, turn, answer, cfg, activity, *, interrupted, budget_exhausted):
     record.pop('awaiting_delivery', None)
@@ -12,8 +10,9 @@ def finish_turn(record, turn, answer, cfg, activity, *, interrupted, budget_exha
         record['tools'].extend(dict(item) for item in turn.tool_summaries)
     actual = (turn.actual_model or {}) if turn is not None else {}
     record['model'] = str(actual.get('label') or actual.get('model') or '')
+    stop = turn.tool_stop_reason if turn is not None else ''
     if answer is not None:
-        note = answer.strip()[:1000]
+        note = '' if stop and answer.strip() == stop else answer.strip()[:1000]
         quiet = '本次安静结束。' if turn and turn.has_private_update else '本次没有留下想法。'
         record.update(note=note, reason='', decision=note[:300] or quiet)
         if interrupted or (turn and turn.autonomy_interrupted):
@@ -33,27 +32,8 @@ def finish_turn(record, turn, answer, cfg, activity, *, interrupted, budget_exha
         elif any(i.get('queued_ids') for i in record['tools']):
             record.update(result='搁置', result_reason='消息已排队，尚未确认送达。', awaiting_delivery=True)
         else:
-            record.update(result='完成' if any(i.get('state') == '成功' for i in record['tools']) else '搁置',
-                          result_reason=f'按 {cfg.name} 本次决定结束。')
-    finish_result(record, turn.tool_stop_reason if turn is not None else '', budget_exhausted)
-
-
-def finish_result(record, stop, budget_exhausted):
-    successful = any(item.get('state') in ('成功', '部分完成') for item in record['tools'])
-    failures = [item for item in record['tools'] if tool_failed(item)]
+            record.update(result='已结束', result_reason=f'按 {cfg.name} 本次决定结束。')
     if stop and not budget_exhausted and record['result'] != '被打断':
-        record['result'] = '部分完成' if successful else '失败'
-        record['result_reason'] = stop
-        record['decision'] = '本次因程序限制中断。'
-        record['program_stop_reason'] = stop
-    elif record['result'] == '完成' and any(item.get('state') == '已降级' for item in record['tools']) and not failures:
-        record['result'] = '部分完成' if successful else '搁置'
-        record['result_reason'] = '有窗口未读取，详见工具记录。'
-    elif record['result'] == '失败' and successful:
-        record['result'] = '部分完成'
-    elif record['result'] in ('完成', '搁置') and failures:
-        unfinished = '搁置' if all(i['state'] == '已暂缓' for i in failures) else '失败'
-        record['result'] = '部分完成' if successful else unfinished
-        if not budget_exhausted:
-            record['result_reason'] = '未成功或结果不可用的工具操作：' + '、'.join(
-                item['tool'] + '（' + tool_state(item) + '）' for item in failures)
+        record.update(result='搁置', result_reason=stop, program_stop_reason=stop)
+        if not record.get('note'):
+            record['decision'] = '本次因程序限制中断。'

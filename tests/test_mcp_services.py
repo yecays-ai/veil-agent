@@ -152,7 +152,7 @@ asyncio.run(run())
         self.assertEqual(plugin_tools(), chosen)
         children = _build_subagent_tools(None, self.manager, mode='full', host_access=True, has_host_jobs=False,
                                          mcp_visibility=(chat.tool_groups, chat.expanded_groups))
-        self.assertEqual({s['function']['name'] for s in children}, set(chosen))
+        self.assertEqual({s['function']['name'] for s in children}, {*chosen, 'expand_capability'})
 
     def test_discovery_call_and_switches(self):
         self.manager.save(self.config())

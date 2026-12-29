@@ -168,6 +168,8 @@ def interrupted_wake_tools(rows, wake_id):
         item['tool'] = recorded_tool_name(row)
         item['path'] = recorded_target(row, item['path']) or item['tool']
         item.update(autonomy_tool_refs(row))
+        if row.get('request_id') and row.get('call_id'):
+            item.update(request_id=row['request_id'], call_id=row['call_id'])
         item['state'] = '结果未确认' if orphaned else tool_display_state(row)
         if row.get('result_state') in ('结果过长', '已截断'):
             item['result_state'] = row['result_state']
@@ -388,7 +390,7 @@ def replay_refusal(row, where='an earlier attempt'):
 def _autonomous_replay(store, character, name, row):
     ids = tuple(row.get('queued_ids', ()))
     if ids:
-        row = queued_delivery(store, character)(row['autonomy_run_id'], row)
+        row = queued_delivery(store.read_incremental(f'{character}/chat.jsonl'))(row['autonomy_run_id'], row)
     target = safe_tool_activity_detail(row.get('tool_target') or row.get('path') or name)
     status = tool_fact_status(row)
     if status in ('succeeded', 'verified_executed'):
@@ -415,7 +417,8 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
         prior = list(tool_fact_rows(rows))
     latest = store.read_tail(f'{character}/autonomy.jsonl', 1) if autonomy else []
     recent = latest[0] if latest else {}
-    interrupted = recent.get('started_at') if recent.get('result') in ('部分完成', '被打断', '失败') else None
+    interrupted = (recent.get('started_at') if recent.get('program_stop_reason')
+                   or recent.get('result') in ('部分完成', '被打断', '失败') else None)
     previous_finished = timeline_time(recent.get('finished_at'))
     autonomous_receipts = None
 

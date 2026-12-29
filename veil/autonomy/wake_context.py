@@ -6,8 +6,12 @@ from pathlib import Path
 
 from veil import prompts
 from veil.core.agent_types import UserError, is_shared_chat_message
-from veil.core.facts import UNCONFIRMED_STATES, activity_deliveries, activity_note, activity_view, short_activity_text as _short_context_value
+from veil.core.facts import (
+    ACTIVITY_RESULTS, UNCONFIRMED_STATES, activity_context, activity_deliveries, activity_note, activity_view,
+    short_activity_text as _short_context_value,
+)
 from veil.core.model_settings import SettingsError
+from veil.tools.host_files import workspace_relative_path
 from veil.tools.recorded_tools import recorded_tool_name
 from veil.tools.tool_facts import tool_fact_rows
 
@@ -18,10 +22,6 @@ THREAD_WAKES = 6
 THREAD_LIMIT = 3
 READ_WAKES = 4
 READ_LIMIT = 4
-
-
-RESULT_WORDS = {'完成': 'complete', '部分完成': 'partially complete', '失败': 'failed',
-                '被打断': 'interrupted', '搁置': 'paused'}
 
 
 def _wake_time(value):
@@ -74,7 +74,7 @@ def thread_lines(rows, *, limit=THREAD_LIMIT):
         since = first_at.strftime('%m-%d %H:%M') if first_at else 'unknown time'
         count = len(item['wakes'])
         plural = '' if count == 1 else 's'
-        result = RESULT_WORDS.get(view.get('result'), str(view.get('result') or 'unknown'))
+        result = ACTIVITY_RESULTS.get(view.get('result'), str(view.get('result') or 'unknown'))
         if view.get('result') == '完成':
             done_lines.append(f'- {key} - {count} wake{plural} since {since}; '
                               f'last {stamp} ended complete.')
@@ -242,26 +242,17 @@ def routes_cooling(chat):
         return True  # Keep the due alarm pending while routing state is unreadable.
 
 
-def _previous_activity(row, tool_limit):
+def _previous_activity(row):
     if row is None:
         return '', 0
-    previous = activity_view(row)
+    previous = row
     tools = previous.get('tools', [])
-    successful = [item for item in tools if item.get('state') == '成功']
-    unconfirmed = [item for item in tools if item.get('state') in UNCONFIRMED_STATES]
-    payload = {
-        'note_then': activity_note(previous),
-        'result': previous.get('result'), 'result_reason': previous.get('result_reason'),
-        'successful_tools': [dict(item, state='succeeded') for item in successful[-tool_limit:]],
-        'successful_tool_count': len(successful),
-        'unconfirmed_tools': unconfirmed,
-        'saved_files': previous.get('lab_files_changed', []),
-    }
+    payload = {**activity_context(previous), 'note_then': activity_note(previous)}
     for key, field in (('deferred_thought', 'unsent_thought'), ('current_focus', 'earlier_focus'), ('next_step', 'earlier_next_step')):
         if previous.get(key):
             payload[field] = previous[key]
     frame = prompts.fill(prompts.text('autonomy.previous.frame'), {'started_at': previous.get('started_at', 'unknown')})
-    return frame + '\n' + json.dumps(payload, ensure_ascii=False), len(unconfirmed)
+    return frame + '\n' + json.dumps(payload, ensure_ascii=False), sum(item.get('state') in UNCONFIRMED_STATES for item in tools)
 
 
 def _earlier_activities(rows):
@@ -269,7 +260,6 @@ def _earlier_activities(rows):
         return ''
     earlier = []
     for row in reversed(rows):
-        row = activity_view(row)
         item = {
             'started_at': _short_context_value(row.get('started_at'), 40),
             'note_then': _short_context_value(activity_note(row), 120),
@@ -281,7 +271,7 @@ def _earlier_activities(rows):
     return prompts.text('autonomy.earlier.frame') + '\n' + '\n'.join(earlier) + '\n'
 
 
-def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_bytes, previous_tool_limit, earlier_activity_count):
+def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_bytes, earlier_activity_count):
     stamp = stamp or datetime.now().astimezone()
     rows = controller.chat.store.read(controller.chat.path)
     from veil.life.life_state import gap_text
@@ -289,15 +279,21 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
     threads_enabled = controller.chat.cfg.autonomy.get('threads', True) and len(controller.rows) >= 2
     count = max(1 + earlier_activity_count, THREAD_WAKES if threads_enabled else 0)
     recent = list(activity_deliveries(controller.chat.store, controller.chat.cfg, controller.rows[-count:]))
-    previous_text, unconfirmed = _previous_activity(recent[-1] if recent else None, previous_tool_limit)
+    previous_text, unconfirmed = _previous_activity(recent[-1] if recent else None)
     earlier_text = _earlier_activities(recent[-1 - earlier_activity_count:-1])
     auto_day, auto_pending = controller.chat.budget.category_totals(controller.chat.cfg.id)
     remaining = max(controller.daily_budget - auto_day - auto_pending, 0)
     task = controller.chat.long_tasks.read()
     task_text = ''
-    if task and task['status'] != 'completed' and not controller._task_is_stale(task, stamp):
-        task_text = ('\nCurrent long-task state: ' + controller.chat.long_tasks.context_text(task) + '\n')
-    lab_context = controller._lab_context()
+    if task and task['status'] != 'completed':
+        task_text = ('\nCurrent long-task state: ' + controller.chat.long_tasks.status_text(task, compact=True) + '\n')
+    files = controller.chat.files
+    lab = getattr(files, 'lab', None)
+    workspace = getattr(files, 'workspace', None)
+    lab_context = ''
+    if isinstance(lab, Path) and isinstance(workspace, Path):
+        path = workspace_relative_path(workspace, lab).replace('\\', '/')
+        lab_context = f'Lab directory (workspace-relative): {json.dumps(path, ensure_ascii=False)}. Browse with case_the_lab.\n'
     reads_text = controller._reads_text()
     life_text = ''
     try:
@@ -326,7 +322,7 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
                   + (f'{elapsed}\n' if elapsed else '')
                   + (f'{presence}\n' if presence else '') + scheduled_reason + task_text),
         'life': life_text,
-        'lab': lab_context + '\n' if lab_context else '',
+        'lab': lab_context,
         'previous': previous_text + '\n' if previous_text else '',
         'earlier': earlier_text,
         'threads': threads_text(*thread_lines(recent)) if threads_enabled else '',
@@ -339,10 +335,9 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
     }
     replacements = {
         'reads': '', 'earlier': '', 'life': '',
-        'lab': '',
         'threads': '',
         'previous': (f'Last autonomous activity: {unconfirmed} unconfirmed actions. '
-                     'Use my_log to read it.\n'),
+                     f'Use my_log with view=detail and activity_id=autonomy:{recent[-1]["started_at"]} to read its receipts.\n') if recent else '',
     }
     text = ''.join(sections.values())
     for section, replacement in replacements.items():

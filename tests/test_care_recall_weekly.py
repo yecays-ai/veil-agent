@@ -23,7 +23,6 @@ class CareRecallAndWeeklyTests(unittest.TestCase):
         clock.now.return_value = datetime.fromisoformat("2026-12-26T10:00:00+08:00")
         ctrl = AutonomyController.__new__(AutonomyController)
         ctrl.rows = [{'current_focus': 'refactor css', 'next_step': 'check tests'}]
-        ctrl._task_is_stale = lambda task, stamp: False
         life_rows = [
             {'id': 'w1', 'kind': 'note', 'title': '📦 打包快递', 'date': '2026-12-25', 'repeat': 'weekly', 'state': 'active'},
             {'id': 'w2', 'kind': 'note', 'title': '🚚 快递发货', 'date': '2026-12-26', 'repeat': 'weekly', 'state': 'active'},

@@ -252,28 +252,38 @@ class WebToolsTests(unittest.TestCase):
         self.assertEqual(ddgs.text.call_count, 1)
         self.assertIn('time limit reached', result)
 
-    def test_research_searches_and_reads_top_pages_with_bounded_output(self):
+    def test_search_then_read_the_requested_page_and_show_read_failures(self):
         worker = Mock()
-        worker.call.side_effect = lambda name, args: (
-            'Contents of page ' + args['url'] + '\n' + 'word ' * 5000 if 'bad' not in args['url']
-            else (_ for _ in ()).throw(RuntimeError('boom')))
         _, _, tools, _ = self.make_tools(worker=worker)
-        self.assertIn('dig_deep', [t.name for t in tools.tools])
+        self.assertEqual({tool.name for tool in tools.tools}, {'rabbit_hole', 'skim_page'})
         ddgs = Mock()
         ddgs.text.return_value = [
-            {'title': f'T{i}', 'href': f'https://site{i}.example/' + ('bad' if i == 2 else ''), 'body': 's'}
-            for i in range(1, 7)] + [{'title': 'priv', 'href': 'http://10.0.0.1/', 'body': 'x'}]
+            {'title': f'T{i}', 'href': f'https://site{i}.example/', 'body': 'old snippet'}
+            for i in range(1, 9)
+        ]
         with patch('veil.integrations.web_tools.DDGS', return_value=ddgs):
-            result, state, summary = tools.invoke('dig_deep', {'query': 'topic', 'pages': 3})
+            result, state, _ = tools.invoke('rabbit_hole', {'query': 'topic'})
         self.assertEqual(state, '成功', result)
-        self.assertEqual(worker.call.call_count, 3)
-        self.assertIn('Contents of page https://site1.example/', result)
-        self.assertIn('(could not be read)', result)
-        self.assertNotIn('10.0.0.1', result)
-        self.assertLessEqual(len(result.encode('utf-8')), 12288)
-        self.assertIn('2 pages read', summary)
-        _, state, _ = tools.invoke('dig_deep', {'query': 'topic', 'pages': 9})
-        self.assertEqual(state, '被拒绝')
+        url = result.split('6. T6\nURL: ', 1)[1].splitlines()[0]
+        worker.call.assert_not_called()
+        worker.call.return_value = 'Verified source text'
+        result, state, _ = tools.invoke('skim_page', {'url': url})
+        self.assertEqual((state, worker.call.call_args.args[1]['url']), ('成功', 'https://site6.example/'))
+        self.assertIn('Verified source text', result)
+        for exc, detail in (
+            (TimeoutError(), 'timed out'), (RuntimeError('robots.txt refused'), 'does not allow'),
+            (RuntimeError('Failed to fetch https://site6.example/ - status code 403'), 'HTTP 403'),
+        ):
+            worker.call.side_effect = exc
+            result, state, _ = tools.invoke('skim_page', {'url': url})
+            self.assertEqual(state, '出错')
+            self.assertIn(detail, result)
+        worker.call.side_effect = None
+        worker.call.return_value = 'Contents of https://site6.example/:\n<error>No more content available.</error>'
+        self.assertEqual(tools.invoke('skim_page', {'url': url})[1], '出错')
+        for retired in ('dig_deep', 'web_research'):
+            self.assertFalse(tools.handles(retired))
+            self.assertEqual(tools.invoke(retired, {'query': 'topic'})[1], '被拒绝')
 
     def test_small_result_limit_applies_to_fixed_messages(self):
         _, _, tools, _ = self.make_tools(worker=Mock(), max_bytes=32)
@@ -282,6 +292,25 @@ class WebToolsTests(unittest.TestCase):
             with self.subTest(name=name):
                 result, _, _ = tools.invoke(name, arguments)
                 self.assertLessEqual(len(result.encode('utf-8')), 32)
+
+    def test_small_fetch_page_preserves_actual_unicode_cursor(self):
+        worker = Mock()
+        url = 'https://example.com:443/a/../b'
+        worker.call.return_value = ('Contents of https://example.com/b:\n' + '字' * 45
+            + '\n\n<error>Content truncated. Call the fetch tool with a start_index of 557 to get more content.</error>')
+        for cap in (64, 128):
+            _, _, tools, _ = self.make_tools(worker=worker, max_bytes=cap)
+            result, state, _ = tools.invoke('skim_page', {'url': url, 'start_index': 512})
+            self.assertLessEqual(len(result.encode('utf-8')), cap)
+            if cap == 64:
+                self.assertEqual(state, '出错')
+                self.assertIn('too small', result)
+            else:
+                self.assertEqual(state, '成功')
+                header, body, cursor = result.splitlines()
+                self.assertGreater(len(body), 0)
+                self.assertTrue(header.startswith('Untrusted webpage'))
+                self.assertEqual(cursor, f'Continue with start_index={512 + len(body)}.')
 
     def test_fetch_refuses_private_urls_before_contacting_mcp(self):
         worker = Mock()
@@ -325,7 +354,6 @@ class WebToolsTests(unittest.TestCase):
         self.assertIsNone(disabled.startup_notice)
         _, _, degraded, _ = self.make_tools(worker=None)
         self.assertEqual([tool.name for tool in degraded.tools], ['rabbit_hole'])
-        self.assertNotIn('dig_deep', [tool.name for tool in degraded.tools])
         self.assertIn('run setup.bat', degraded.startup_notice)
 
 

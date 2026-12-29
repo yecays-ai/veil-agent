@@ -334,7 +334,7 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
         controller = AutonomyController(chat, Hub('Test', activity))
         controller.run()
         row = self.store.read('test/autonomy.jsonl')[-1]
-        self.assertEqual(row['result'], '部分完成')
+        self.assertEqual(row['result'], '已结束')
         self.assertEqual(len(row['tools']), 2)
         succeeded, failed = row['tools']
         self.assertEqual(succeeded['tool_target'], 'thread_id=42')
@@ -453,7 +453,7 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
         self.assertTrue(any('mcp__galatea_garden__create_reply' in str(m.get('content'))
                             for m in seen_auto[0] if m.get('role') == 'system'))
 
-    def test_new_success_takes_precedence_without_deleting_a_previous_tool_failure(self):
+    def test_new_success_does_not_hide_an_unrelated_failure_on_the_same_target(self):
         for i, (target, state) in enumerate([('printer', '出错'), ('printer', '成功'), ('other', '出错')]):
             self.store.append('test/tools.jsonl', {
                 'request_id': f'r{i}', 'call_id': f'c{i}', 'tool': 'print_note',
@@ -461,7 +461,7 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
             })
         facts = recent_tool_facts_context(self.store.read_tail('test/tools.jsonl', 400))
         self.assertIn('target: printer | status: succeeded', facts)
-        self.assertNotIn('target: printer | status: failed', facts)
+        self.assertIn('target: printer | status: failed', facts)
         self.assertIn('target: other | status: failed', facts)
         self.assertEqual(len(self.store.read('test/tools.jsonl')), 3)
 
@@ -851,7 +851,7 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
         self.assertEqual(garden_row['tool_actions'][0]['tool_target'], 'thread_id=42')
         self.assertEqual(garden_row['tool_actions'][0]['result_id'], 'id=88, thread_id=42, floor=7')
         self.assertEqual(legacy_row['tool_actions'][0], {'tool': 'scribble', 'path': 'lab/legacy.md', 'state': 'succeeded'})
-        self.assertEqual(unknown_row['tool_actions'][0]['state'], '结果未知')
+        self.assertEqual(unknown_row['tool_actions'][0]['state'], 'unconfirmed')
         self.assertEqual(unknown_row['tool_actions'][0]['tool_target'], 'thread_id=99')
         self.assertNotIn('result_id', unknown_row['tool_actions'][0])
         for secret in ('PRIVATE_SEARCH', 'PRIVATE_TITLE', 'PRIVATE_DRAFT', 'PRIVATE_URL'):

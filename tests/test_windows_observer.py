@@ -141,7 +141,7 @@ class WindowsObserverTests(unittest.TestCase):
 
         self.assertEqual(state, '成功')
         self.assertIn('A short Notepad note', result)
-        self.assertIn('UI Automation content was sufficient', result)
+        self.assertIn('screenshot not requested', result)
         self.assertIsNone(observation_image_message(result))
         self.assertEqual(backend.capture_calls, 0)
 
@@ -156,6 +156,21 @@ class WindowsObserverTests(unittest.TestCase):
         self.assertNotIn('frame_id', data['screenshot_frame'])
         self.assertIn('activate', data['visual_fallback'])
 
+    def test_explicit_image_is_independent_of_uia_text_length(self):
+        for chars in (159, 162):
+            controls = [control(name='x' * (chars - 2)), control(name='a'), control(name='b')]
+            backend = FakeBackend(controls=controls)
+            tools = self.make_tools(backend)
+            args = {'window_id': 'w-' + '1' * 24}
+            plain, state, _ = tools.invoke('eye_window', args)
+            self.assertEqual(state, '成功')
+            self.assertIsNone(observation_image_message(plain))
+            for mode in ('force', 'image'):
+                result, state, _ = tools.invoke('eye_window', {**args, 'visual_fallback': mode})
+                self.assertEqual(state, '成功')
+                self.assertIsNotNone(observation_image_message(result))
+                self.assertEqual(bool(payload(result)['controls']), mode == 'force')
+
     def test_pause_after_uia_prevents_starting_screenshot(self):
         backend = FakeBackend(controls=[control()])
         calls = 0
@@ -166,7 +181,7 @@ class WindowsObserverTests(unittest.TestCase):
             return calls >= 5
 
         result, state, _ = self.make_tools(backend).invoke(
-            'eye_window', {'window_id': 'w-' + '1' * 24},
+            'eye_window', {'window_id': 'w-' + '1' * 24, 'visual_fallback': 'force'},
             should_stop=stop_on_capture_boundary)
 
         self.assertEqual(state, '被拒绝')
@@ -207,7 +222,7 @@ class WindowsObserverTests(unittest.TestCase):
                                         timeout_seconds=1)
 
         result, state, _ = tools.invoke('eye_window', {
-            'window_id': 'w-' + '1' * 24,
+            'window_id': 'w-' + '1' * 24, 'visual_fallback': 'force',
         })
 
         self.assertEqual(state, '出错')
@@ -314,7 +329,7 @@ class WindowsObserverTests(unittest.TestCase):
         auto = SimpleNamespace(UIAutomationInitializerInThread=nullcontext, ControlFromHandle=Mock(return_value=tree[0]))
         with patch.multiple(backend, list_windows=Mock(return_value=[selected]), _uia=Mock(return_value=auto),
                             _check_default_desktop=Mock(), _visual_geometry=Mock(), _capture_window_png=Mock(return_value=PNG_DATA_URI)):
-            result, _, _ = self.make_tools(backend).invoke('eye_window', {'window_id': selected['id']})
+            result, _, _ = self.make_tools(backend).invoke('eye_window', {'window_id': selected['id'], 'visual_fallback': 'force'})
             self.assertTrue(payload(result)['controls_truncated'])
             self.assertLessEqual(len(payload(result)['controls']), 120)
             self.assertIsNotNone(observation_image_message(result))
@@ -344,7 +359,7 @@ class WindowsObserverTests(unittest.TestCase):
         self.assertEqual(payload(result)['window_id'], behind['id'])
         self.assertEqual(payload(result)['app_id'], 'fixture')
         self.assertNotIn('needs_lan_approval', payload(result))
-        self.assertIn('VEIL itself is in front', payload(result)['note'])
+        self.assertIn('VEIL is foreground', payload(result)['note'])
 
         backend.windows.remove(behind)
         result, state, _ = tools.invoke('peek_pc_screen', {})
@@ -497,7 +512,7 @@ class ExistingToolLoopImageTests(unittest.TestCase):
             WindowsObservationTools(enabled, limit, backend=backend, platform_enabled=True, timeout_seconds=2)
         )):
             directory, *_ = open_tool_services(stack, files, None, None, None)
-        call = _call('eye_window', {'window_id': 'w-' + '1' * 24}, 'observe-call')
+        call = _call('eye_window', {'window_id': 'w-' + '1' * 24, 'visual_fallback': 'force'}, 'observe-call')
         requests = []
 
         def model(messages, **kwargs):

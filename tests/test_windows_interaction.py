@@ -978,7 +978,8 @@ idle_seconds = 3
             with self.subTest(action=action):
                 result, state, _ = perform(action, **args)
                 self.assertEqual(state, '成功')
-                self.assertIn('画布操作已执行', result)
+                self.assertTrue(json.loads(result.split('\n', 1)[1])['dispatch_confirmed'])
+                self.assertFalse(json.loads(result.split('\n', 1)[1])['outcome_verified'])
                 self.assertEqual(backend.actions[-1], (action, args))
 
         lab_path = 'drawings/sun.png'
@@ -1113,9 +1114,29 @@ idle_seconds = 3
 
         # Successful click calls MoveTo, PressMouse, and ReleaseMouse in finally
         res = backend.apply_canvas_action({'handle': 12345}, 'click', {'x': 50, 'y': 60}, lambda: False, monitor, None)
-        self.assertTrue(res['confirmed'])
+        self.assertEqual(res['action'], 'click')
         self.assertTrue(fake_uia.pressed)
         self.assertTrue(fake_uia.released)
+
+        from veil.windows.windows_input import InteractionUncertain
+        press = fake_uia.PressMouse
+        for foreground_change in (True, False):
+            with self.subTest(foreground_change=foreground_change):
+                fake_uia.moves.clear()
+                fake_uia.pressed = fake_uia.released = False
+                def lose_target(x, y):
+                    press(x, y)
+                    backend._foreground_window = lambda: 67890 if foreground_change else 12345
+                    monitor.changed_since = lambda _snapshot: not foreground_change
+                fake_uia.PressMouse = lose_target
+                with self.assertRaisesRegex(InteractionUncertain, 'Canvas input was attempted'):
+                    backend.apply_canvas_action({'handle': 12345}, 'drag',
+                                                {'x': 50, 'y': 60, 'to_x': 75, 'to_y': 90},
+                                                lambda: False, monitor, None)
+                self.assertEqual(fake_uia.moves, [(150, 160)])
+                self.assertTrue(fake_uia.released)
+                backend._foreground_window = lambda: 12345
+                monitor.changed_since = lambda _snapshot: False
 
         # Stroke with fewer than 2 points raises ObservationError
         with self.assertRaises(ObservationError):

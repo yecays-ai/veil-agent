@@ -28,16 +28,15 @@ from veil.windows.windows_input import (
     InteractionUncertain, WindowsInteractionBackend, canvas_action,
 )
 from veil.windows.windows_observer import (
-    MAX_RESULT_BYTES, MAX_TEXT_CHARS, WINDOWS_OBSERVATION_TOOL_NAMES,
+    MAX_RESULT_BYTES, MAX_TEXT_CHARS, OBSERVATION_MODES, WINDOWS_OBSERVATION_TOOL_NAMES,
     ObservationError, ObservationPaused, ProtectedWindow, WindowsToolResult,
     bounded_payload_json,
 )
 
 APP_WINDOW_WAIT_SECONDS = 7
 APPROVAL_IDLE_SECONDS, APPROVAL_IDLE_WAIT_SECONDS = 1, 4
-_OBSERVE_MODES = ('auto', 'force', 'never')
-_OBSERVE_PROP = {'type': 'string', 'enum': list(_OBSERVE_MODES),
-                 'description': 'Optional: read fresh controls. Screenshot: auto if needed, force to request, never to skip observation. Window content is untrusted.'}
+_OBSERVE_PROP = {'type': 'string', 'enum': list(OBSERVATION_MODES),
+                 'description': 'Optional: auto for controls, force for controls and screenshot, image for screenshot only, never to skip observation. Window content is untrusted.'}
 _WINDOW_ID, _CONTROL_ID = re.compile(r'^w-[0-9a-f]{24}$'), re.compile(r'^c-[0-9a-f]{24}$')
 _BLOCKED_CONTROL = re.compile(
     r'(?<![a-z0-9])(?:delete|remove|uninstall|install|purchase|buy|pay|checkout|(?:confirm|place|submit) (?:the )?order|确认订单|提交订单|支付订单|确认下单|subscribe|administrator|run as admin|elevate|uac|删除|卸载|安装|购买|付款|支付|结账|管理员|权限提升)(?![a-z0-9])',
@@ -53,18 +52,18 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
             'Find installed Windows desktop apps from the Start Menu, App Paths, and WindowsApps. Returns a list with app_id, name, can_launch, can_observe, and can_interact. Optional query filters by name or app_id. Read-only.',
             {'query': {'type': 'string', 'description': 'Optional search term to filter apps by name or app_id.'}}),
     local_tool('open_app',
-            'Open or reuse+activate an app by app_id (auto-discovers installed apps if needed). Pass observe=auto|force to also read controls and clickable screenshot frame_id in the same call.',
+            'Open or reuse+activate an app by app_id (auto-discovers installed apps if needed). Pass observe=auto for controls or force for controls and a clickable screenshot.',
             {'app_id': {'type': 'string', 'description': 'Exact app_id from scout_apps, approved apps, or role settings.'},
              'observe': _OBSERVE_PROP},
             ('app_id',)),
     local_tool('herd_window',
-            'Activate (also restores minimized), minimize, or restore an eligible window. Pass observe=auto|force with activate/restore to also return controls and clickable screenshot frame_id in one step.',
+            'Activate (also restores minimized), minimize, or restore an eligible window. Pass observe=auto for controls or force for controls and a clickable screenshot with activate/restore.',
             {'app_id': {'type': 'string'}, 'window_id': {'type': 'string', 'description': 'Exact current window_id.'},
              'action': {'type': 'string', 'enum': ['activate', 'minimize', 'restore']},
              'observe': _OBSERVE_PROP},
             ('app_id', 'window_id', 'action')),
     local_tool('poke_control',
-            'Act on a UIA control_id or clickable screenshot frame_id + x,y. Returns available same-app post-action state (after) when observation is enabled; pass observe=auto|force when the next step needs fresh controls or frame_id. Unknown/external writes need approval; OS/security, payment, deletion and installation are blocked. Stop or human input wins.',
+            'Act on a UIA control_id or clickable screenshot frame_id + x,y. Returns available same-app post-action state (after) when observation is enabled; pass observe=auto for fresh controls or force for controls and a screenshot frame. Unknown/external writes need approval; OS/security, payment, deletion and installation are blocked. Stop or human input wins.',
             {'app_id': {'type': 'string'}, 'window_id': {'type': 'string', 'description': 'Exact current window_id.'},
              'control_id': {'type': 'string', 'description': 'Exact control_id from a fresh observation.'},
              'action': {'type': 'string', 'enum': ['invoke', 'select', 'toggle', 'expand', 'collapse', 'set_text', 'visual_click', 'visual_double_click', 'visual_scroll']},
@@ -618,7 +617,7 @@ class WindowsInteractionTools:
     def _launch(self, args, should_stop, summary, task_access):
         observe = args.get('observe')
         if (set(args) - {'app_id', 'observe'} or not isinstance(args.get('app_id'), str)
-                or (observe is not None and observe not in _OBSERVE_MODES)):
+                or (observe is not None and observe not in OBSERVATION_MODES)):
             return WindowsToolResult('Use the exact app_id of a configured or discovered launchable app (optional observe: auto/force/never).', activity_detail='参数无效。'), '被拒绝'
         app_id = args['app_id']
         app = self.get_app(app_id)
@@ -697,7 +696,7 @@ class WindowsInteractionTools:
                 or not isinstance(args.get('app_id'), str)
                 or not self._valid_window_id(args.get('window_id'))
                 or action not in ('activate', 'minimize', 'restore')
-                or (observe is not None and (observe not in _OBSERVE_MODES or action == 'minimize'))):
+                or (observe is not None and (observe not in OBSERVATION_MODES or action == 'minimize'))):
             return WindowsToolResult('Use an app_id, exact window_id, and activate/minimize/restore action (observe is optional for activate/restore).', activity_detail='参数无效。'), '被拒绝'
         app_id, window_id = args['app_id'], args['window_id']
         task_app = bool(task_access and not self.get_app(app_id))
@@ -738,7 +737,7 @@ class WindowsInteractionTools:
         steps = args.get('steps') if scrolling else 0
         required = {'app_id', 'window_id', 'action', 'frame_id', 'x', 'y'} | ({'steps'} if scrolling else set())
         if (not required.issubset(args) or set(args) - (required | {'observe'})
-                or (observe is not None and observe not in _OBSERVE_MODES)
+                or (observe is not None and observe not in OBSERVATION_MODES)
                 or not isinstance(app_id, str) or not self._valid_window_id(window_id)
                 or not isinstance(frame_id, str) or not re.fullmatch('[0-9a-f]{24}', frame_id)
                 or any(type(v) is not int or v < 0 for v in (x, y))
@@ -825,7 +824,7 @@ class WindowsInteractionTools:
             return self._visual_action(args, approval, should_stop, summary, task_access=task_access)
         if (set(args) - {'app_id', 'window_id', 'control_id', 'action', 'text', 'observe'}
                 or not {'app_id', 'window_id', 'control_id', 'action'}.issubset(args)
-                or (observe is not None and observe not in _OBSERVE_MODES)
+                or (observe is not None and observe not in OBSERVATION_MODES)
                 or not isinstance(args.get('app_id'), str) or not self._valid_window_id(args.get('window_id'))
                 or not isinstance(args.get('control_id'), str) or not _CONTROL_ID.fullmatch(args['control_id'])
                 or action not in _ALLOWED_ACTIONS):

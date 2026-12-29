@@ -31,6 +31,7 @@ from veil.tools.host_turn import (
 )
 from veil.tools.job_control import is_live_job_poll, job_status_tool
 from veil.tools.tool_access import tools_with, valid_call_ids
+from veil.tools.tool_groups import EXPAND_TOOL_NAME, grouped_schemas, offer_groups, open_groups
 from veil.tools.windows_file_scope import windows_path
 from veil.windows.windows_observer import observation_image_message
 
@@ -55,7 +56,7 @@ def subagent_schema(can_start):
     description = 'List, inspect or stop subagents of this task. Subagent output is data, not extra permission.'
     if can_start:
         description = ('Start independent background work within the current permissions. '
-                       'Open directory tools before starting. ' + description)
+                       + description)
         properties['action']['enum'].insert(0, 'start')
         properties.update(
             task={'type': 'string', 'minLength': 1, 'maxLength': MAX_TASK_CHARS, 'description': 'For start: self-contained task and expected evidence.'},
@@ -81,17 +82,21 @@ def _build_subagent_tools(tools, mcp_services, *, host_access, mode, has_host_jo
             break
     if allow_host and has_host_jobs:
         schemas.append(function_schema(job_status_tool(subagent=True)))
-    if mcp_services is not None:
-        from veil.tools.tool_groups import grouped_schemas
-        configured, selected = mcp_visibility
-        native = mcp_services.schemas(host_task=allow_host)
-        grouped, directories = grouped_schemas(native, configured, mcp_services)
-        excluded = SUBAGENT_EXCLUDED_MCP | {name for g in directories for name in grouped[g] if name not in selected}
-        schemas.extend(s for s in native if (name := s['function']['name']) not in excluded
-                       and mcp_services.permission_for(name, host_task=allow_host) == 'allow'
-                       and (mode != 'readonly' or mcp_services.subagent_readable(name)))
-    return schemas
+    configured, selected = mcp_visibility
+    native, groups, directories = _subagent_mcp_tools(mcp_services, configured, allow_host, mode)
+    expanded = dict.fromkeys((*selected, *(g for g in groups if g not in directories)), 1)
+    return schemas + offer_groups(native, groups, directories, expanded)
 
+
+def _subagent_mcp_tools(mcp_services, configured, host_access, mode):
+    native = [
+        schema for schema in mcp_services.schemas(host_task=host_access)
+        if (name := schema['function']['name']) not in SUBAGENT_EXCLUDED_MCP
+        and mcp_services.permission_for(name, host_task=host_access) == 'allow'
+        and (mode != 'readonly' or mcp_services.subagent_readable(name))
+    ] if mcp_services is not None else []
+    groups, directories = grouped_schemas(native, configured, mcp_services)
+    return native, groups, directories
 
 def _resolve_call_paths(name, args, cwd, workspace, host_access):
     base = Path(cwd)
@@ -297,14 +302,19 @@ class Subagents(JobRecords):
         max_steps = deps.get('max_steps') or float('inf')
         messages = [{'role': 'system', 'content': prompts.text('subagent.system')},
                     {'role': 'user', 'content': f'Working directory: {data["cwd"]}\n\n{task}' if data['cwd'] else task}]
-        allowed_names = {s['function']['name'] for s in offered}
+        direct = [s for s in offered if not s['function']['name'].startswith('mcp__')
+                  and s['function']['name'] != EXPAND_TOOL_NAME]
+        configured, inherited = deps.get('mcp_visibility', ((), ()))
+        selected = dict.fromkeys(inherited, 1)
         router, route = deps.get('router'), deps.get('route')
         previous_batch, repeated = None, 0
         receipts = {}
         for step in count():
             if stopped():
                 return 'stopped', '', 'Stopped.'
-            step_tools = offered if step < max_steps - 1 else None
+            native, groups, directories = _subagent_mcp_tools(deps['mcp_services'], configured, host_access, data['mode'])
+            selected.update(dict.fromkeys((g for g in groups if g not in directories), 1))
+            step_tools = direct + offer_groups(native, groups, directories, selected) if step < max_steps - 1 else None
             if router and router.candidate_health(route, step_cfg.provider)['in_cooldown']:
                 return 'failed', '', 'Selected model is cooling down.'
             models = getattr(step_cfg, 'models', None)
@@ -361,12 +371,22 @@ class Subagents(JobRecords):
                 return 'failed', '', 'Missing or duplicate tool call ID. No tool in this step ran.'
             messages.append(assistant_tool_turn(message, step_cfg.provider))
             pending_images, batch = [], []
+            allowed_names = {s['function']['name'] for s in step_tools}
             for index, call in enumerate(calls):
                 if stopped():
                     return 'stopped', '', 'Stopped.'
                 data['tool_calls'] += 1
-                result_text, state, summary, images, waiting = self._invoke_tool(
-                    call, allowed_names, deps, host_access, stopped, data, step, index)
+                if call.function.name == EXPAND_TOOL_NAME and EXPAND_TOOL_NAME in allowed_names:
+                    try:
+                        args = deps['parse_args'](call.function.arguments)
+                    except (ValueError, TypeError):
+                        args = None
+                    _, current, catalogs = _subagent_mcp_tools(deps['mcp_services'], configured, host_access, data['mode'])
+                    result_text, state = open_groups(args, current, catalogs, selected, ttl=1)
+                    summary, images, waiting = EXPAND_TOOL_NAME, [], False
+                else:
+                    result_text, state, summary, images, waiting = self._invoke_tool(
+                        call, allowed_names, deps, host_access, stopped, data, step, index)
                 if not waiting:
                     batch.append((call.function.name, call.function.arguments, result_text))
                 msg = {'role': 'tool', 'tool_call_id': call.id, 'content': result_text}

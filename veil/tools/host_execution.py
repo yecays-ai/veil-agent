@@ -326,9 +326,13 @@ def format_command_result(result, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES):
     if not stdout and not stderr:
         sections.append('(no output)')
     text = '\n'.join(sections)
-    if any(isinstance(part, TruncatedToolResult) for part in sections):
-        text = TruncatedToolResult(text)
-    return truncate_utf8_middle(text, max_result_bytes), state
+    bounded = truncate_utf8_middle(text, max_result_bytes)
+    if isinstance(bounded, TruncatedToolResult) or any(isinstance(part, TruncatedToolResult) for part in sections):
+        note = '\nOutput is not retained.'
+        if max_result_bytes > len(note) + 32:
+            bounded = truncate_utf8_middle(text, max_result_bytes - len(note)) + note
+        return TruncatedToolResult(bounded), state
+    return bounded, state
 
 
 def _validate_timeout(timeout, *, allow_none=False):

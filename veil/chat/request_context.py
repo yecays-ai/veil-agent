@@ -32,6 +32,7 @@ from veil.life import virtual_cards
 from veil.life.life_state import MAX_FINISHED, _time, local_time_label, state_brief, time_separator
 from veil.persona.background import background_context, context_chars
 from veil.persona.persona_versions import read_response_directive
+from veil.tools.job_control import retained_output_hint
 from veil.tools.tool_activity import PRIVATE_PRINT_TOOLS, interrupted_tool_action_context, recent_tool_facts_context
 
 PRINT_PROOF_OMITTED = 'The printer proof image was not delivered. Request a new preview before printing.'
@@ -346,6 +347,7 @@ class TurnContext:
         self.recalled_memories = self._recall(memory_query if wake else text, history)
         self.labels, self.head, self.history, self.auxiliary_context, self.runtime_required = {}, [], [], [], []
         self.messages, self.pending_image_messages = [], []
+        self.retained_tool_results = {}
         self.history_start = self.history_count = 0
         self.interaction_note = self.trim_note = None
         self.set_provider(cfg, observed_ratio)
@@ -628,11 +630,18 @@ class TurnContext:
     def fit_old_tool_results(self, offered, protected=None):
         if (size := self.request_size(offered)) <= self.limit:
             return size
-        notice = '\n[这条较早的工具结果已缩短，需要可再取一次。]'
         for msg in self.messages[self.history_start + self.history_count:]:
             content = msg.get('content')
             if protected is msg or msg.get('role') != 'tool' or not isinstance(content, str):
                 continue
+            closing = _UNTRUSTED_END.search(content)
+            hint = self.retained_tool_results.get(id(msg), '')
+            if not hint and closing and (tag := closing[1]).startswith('untrusted_host_output'):
+                raw = content.partition(f'<{tag}>\n')[2][:-(len(tag) + 4)]
+                hint = retained_output_hint(raw)
+                if hint:
+                    self.retained_tool_results[id(msg)] = hint
+            notice = '\n[Earlier tool result shortened.' + (' ' + hint if hint else '') + ']'
             shortened = _clip_tool_text(content, 600, notice)
             if len(shortened) >= len(content):
                 continue
@@ -664,7 +673,11 @@ class TurnContext:
     def truncate_tool_result(self, message, execution, name, offered, *, private_browser=False):
         if not isinstance(raw := execution.result, str):
             return None
-        marker, kind = '\n[结果已截断，完整内容未提供。]', SubagentResult if isinstance(execution.result, SubagentResult) else str
+        hint = retained_output_hint(raw) if name in ('shell', 'quest_check') else ''
+        if hint:
+            self.retained_tool_results[id(message)] = hint
+        marker = '\n[结果已截断。' + (' ' + hint if hint else '') + ']'
+        kind = SubagentResult if isinstance(execution.result, SubagentResult) else str
         render = lambda lim: model_tool_result(name, kind(_clip_tool_text(raw, lim, marker)), execution.state, private_browser=private_browser)
         low, high = 0, len(raw)
         while low <= high:
@@ -705,6 +718,9 @@ class TurnContext:
             msg['content'] = 'The tool succeeded, but its result was omitted. ' + OMITTED_RESULT
         else:
             msg['content'] = OMITTED_RESULT
+        if name in ('shell', 'quest_check') and isinstance(execution.result, str):
+            if hint := retained_output_hint(execution.result):
+                msg['content'] += ' ' + hint
         return '结果过长'
 
 

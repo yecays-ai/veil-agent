@@ -27,7 +27,7 @@ ALWAYS_ON = frozenset({
 })
 
 GROUP_TOOL_NAMES = {
-    'web': frozenset({'rabbit_hole', 'skim_page', 'dig_deep'}),
+    'web': frozenset({'rabbit_hole', 'skim_page'}),
     'desktop_control': frozenset({'look_pic', 'open_app', 'herd_window', 'poke_control',
                                   'poke_canvas', 'scout_apps'}),
     'memory_admin': frozenset({'trace_mem', 'memory_history', 'mem_shelf', 'memory_timeline'}),
@@ -52,26 +52,12 @@ GROUP_TOOL_PREFIXES = {
 GITHUB_GROUPS = frozenset({'github', 'github_write'})
 BROWSER_ADVANCED = frozenset(('browser_hover', 'browser_upload', 'browser_evaluate',
                               'browser_console', 'browser_cdp', 'browser_handle_dialog', 'browser_close_tab'))
-GROUP_SUMMARIES = {
-    'web': 'signed-in Chrome: click refs or exact visible text, scroll, search, screenshot; click/navigation already return fresh snapshots; if closed launch via desktop_control',
-    'web_advanced': 'browser scripts, upload, hover, dialogs, console, debug and close tab',
-    'github': 'GitHub read-only: repositories, issues, PRs, commits, and CI',
-    'github_write': 'GitHub writes: commit and open a PR on your own branch; other changes may require approval',
-    'desktop_control': 'window actions and image tools',
-    'memory_admin': 'editing or deleting one memory, catalog, history and reflection',
-    'garden_forum': 'the Galatea garden forum: threads, replies, notifications',
-    'garden_play': 'the Nostos game in the garden',
-    'garden_games': 'board games and game chat in the Galatea garden',
-    'garden_more': 'the rest of the garden: drift bottles, likes/follows, profile and avatar',
-    'nowhere': 'Nowhere travel',
-    'other': 'newer abilities that are not sorted into a group yet',
-    'lab': 'Lab files and delegated work',
-    'self': 'wake rhythm, virtual cards, virtual wallet, shared bookkeeping, image generation, temporary chat CSS and selectors, ability history',
-    'social': 'the Galatea garden forum and drift bottle, Nowhere travel',
-}
+TOOL_GROUPS = (
+    'web', 'web_advanced', 'github', 'github_write', 'desktop_control', 'memory_admin',
+    'garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'other', 'lab', 'self', 'social',
+)
 # A role may still choose the combined social group instead of its parts.
 SOCIAL_PARTS = ('garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere')
-TOOL_GROUPS = tuple(GROUP_SUMMARIES)
 # A group stays open for the request that opened it and this many later chat requests; an
 # autonomous wake keeps it until that wake ends.
 CHAT_WARM_REQUESTS = 3
@@ -162,24 +148,88 @@ def grouped_schemas(schemas, configured, services, *, autonomy=False):
     return groups, directories
 
 
-def expand_schema(hidden, *, local_mcp, directories):
+def expand_schema(hidden, *, directories, can_clear):
     def label(group):
-        suffix = ', local MCP setup' if group == 'lab' and local_mcp else ''
-        if 'swap_brain' in hidden[group]:
-            suffix += ', swap_brain (inspect or temporarily switch model and route)'
-        summary = GROUP_SUMMARIES.get(group) or f'tools from the {group.removeprefix(SERVICE_GROUP_PREFIX)} service'
-        return f'{group} ({summary}{suffix})'
-    listing = '; '.join(map(label, hidden))
+        names = hidden[group]
+        description = f'{len(names)} selectable tools' if group in directories else ', '.join(sorted(names))
+        return f'{group} ({description})'
+    listing = '; '.join(label(group) for group in hidden)
     return {'type': 'function', 'function': {
         'name': EXPAND_TOOL_NAME,
-        'description': 'Open tools for the next step: ' + listing + '. Use listed tools directly. Permissions unchanged.',
+        'description': 'Open tools for the next step: ' + listing + '. Choose a group from the directory.',
         'parameters': {'type': 'object', 'properties': {
-            'groups': {'type': 'array', 'items': {'type': 'string', 'enum': list(hidden)}, 'minItems': 1},
-            **({'tools': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1,
-                          'description': 'Large directories only: omit to list names, or choose exact names within the definition byte budget. Ordinary groups open directly.'}}
-               if directories.intersection(hidden) else {}),
+            'groups': {'type': 'array', 'items': {'type': 'string', 'enum': list(dict.fromkeys((*hidden, *can_clear)))}, 'minItems': 1},
+            **({'tools': {'type': 'array', 'items': {'type': 'string'},
+                          'description': 'Directory tools: omit to list, name tools to add, or pass [] to release choices from these directories.'}}
+               if directories.intersection(hidden) or can_clear else {}),
             'reason': {'type': 'string'},
         }, 'required': ['groups'], 'additionalProperties': False}}}
+
+
+def offer_groups(schemas, groups, directories, expanded):
+    hidden = {group: names for group, entries in groups.items()
+              if group and (group in directories or group not in expanded)
+              and (names := entries.keys() - expanded.keys())}
+    if not hidden:
+        return schemas
+    omitted = set().union(*hidden.values())
+    can_clear = sorted(g for g in directories if groups[g].keys() & expanded.keys())
+    return [s for s in schemas if s['function']['name'] not in omitted] + [
+        expand_schema(hidden, directories=directories, can_clear=can_clear)]
+
+
+def open_groups(args, groups, directories, expanded, *, ttl):
+    requested = args.get('groups') if isinstance(args, dict) else None
+    if (not isinstance(requested, list) or not requested or set(args) - {'groups', 'reason', 'tools'}
+            or any(not isinstance(group, str) for group in requested)):
+        return 'expand_capability needs a list of group names.', '被拒绝'
+
+    opened = groups_named(requested, tuple(group for group in groups if group))
+    if not (opened := [g for g in opened if g in groups]):
+        return 'No tools in those groups are currently available. Choose a group from the offered directory.', '被拒绝'
+    catalog_groups = directories.intersection(opened)
+    choices = {name: schema for g in opened if g in catalog_groups for name, schema in groups[g].items()}
+    catalog = ''
+    added, released, already = [], [], []
+    if choices:
+        tools = args.get('tools')
+        lookup = {key: key for key in choices}
+        if len(catalog_groups) == 1:
+            lookup.update((key.split('__', 2)[-1], key) for key in choices)
+        if 'tools' not in args:
+            catalog = 'Tool directory (choose exact names with tools): ' + ', '.join(choices)
+        elif not isinstance(tools, list) or any(not isinstance(name, str) or name not in lookup for name in tools):
+            return 'Choose exact names from this directory: ' + ', '.join(choices), '被拒绝'
+        elif tools:
+            selected = {lookup[name] for name in tools}
+            offered = {name: schema for g in directories for name, schema in groups[g].items() if name in expanded or name in selected}
+            if len(offered) > 1 and sum(map(schema_bytes, offered.values())) > BUDGET['group']:
+                return ('These definitions exceed the group byte budget. Release choices with tools=[] in a directory to make room. '
+                        'Currently selected: ' + ', '.join(name for name in offered if name in expanded), '被拒绝')
+            added.extend(name for name in choices if name in selected and name not in expanded)
+            already.extend(name for name in choices if name in selected and name in expanded)
+            expanded.update(dict.fromkeys(selected, 1))
+        else:
+            released = [name for name in choices if name in expanded]
+            for name in released:
+                del expanded[name]
+            if not released and all(g in directories for g in opened):
+                return 'No selected tools in these directories to release.', '被拒绝'
+    elif 'tools' in args and (not isinstance(args['tools'], list) or any(
+        not isinstance(name, str) or not any(name in groups[g] for g in opened) for name in args['tools']
+    )):
+        return 'Tool name does not belong to those groups. Ordinary groups open without tools.', '被拒绝'
+
+    for group in opened:
+        if group not in directories:
+            (already if group in expanded else added).extend(groups[group])
+            expanded[group] = ttl
+    return '\n'.join(part for part in (
+        'Opened: ' + ', '.join(added) if added else '',
+        'Already open: ' + ', '.join(already) if already else '',
+        'Released: ' + ', '.join(released) if released else '',
+        catalog,
+    ) if part), '成功'
 
 
 def inventory(schemas, configured, *, services=None, selected=()):

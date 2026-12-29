@@ -17,6 +17,7 @@ from zipfile import BadZipFile, ZipFile
 from veil.chat.attachment_utils import MAX_DOCUMENT_TEXT, extract_pdf
 from veil.core.agent_types import TruncatedToolResult
 from veil.paths import atomic_write_bytes, check_unchanged, file_identity, is_reparse_or_link
+from veil.tools.host_turn import current_subagent_id
 from veil.tools.tool_access import local_tool
 from veil.tools.tool_failures import ArgumentError
 
@@ -53,7 +54,7 @@ _ALLOWED_FILE_TOOL_KEYS = {
 
 HOST_FILE_TOOLS = (
     local_tool('case_the_lab',
-          'Browse any host path. list by default; sizes sorts by name/size, find uses a glob, info inspects one path. tree/find can exclude patterns.',
+          'Browse paths you can access. list and sizes return paths for reuse; find uses a glob, info inspects one path. tree/find can exclude patterns.',
           {'operation': {'type': 'string', 'enum': list(BROWSE_OPERATIONS)},
            'path': {'type': 'string', 'description': 'Absolute path or relative to workspace. Defaults to workspace except info.'},
            'sortBy': {'type': 'string', 'enum': ['name', 'size']},
@@ -346,9 +347,10 @@ def _visible_size(path, visible, should_stop):
     return total
 
 
-def _list_dir(target, *, with_sizes=False, sort_by='name', visible=None, should_stop=None):
+def _list_dir(target, *, workspace, with_sizes=False, sort_by='name', visible=None, should_stop=None, prefix=''):
     _require_dir(target)
     entries = []
+    relative = not current_subagent_id()
     with os.scandir(target) as it:
         for entry in it:
             _check_scan(should_stop)
@@ -357,10 +359,14 @@ def _list_dir(target, *, with_sizes=False, sort_by='name', visible=None, should_
                 continue
             try:
                 is_dir = entry.is_dir(follow_symlinks=False)
-                size = (_visible_size(ep, visible, should_stop) if with_sizes and visible else 0) if is_dir else entry.stat(follow_symlinks=False).st_size
+                size = 0
+                if with_sizes:
+                    size = (_visible_size(ep, visible, should_stop) if visible else 0) if is_dir else entry.stat(follow_symlinks=False).st_size
             except OSError:
                 is_dir, size = False, 0
-            entries.append((entry.name, is_dir, size))
+            path = (prefix + ep.relative_to(workspace).as_posix()
+                    if prefix or (relative and ep.is_relative_to(workspace)) else str(ep))
+            entries.append((path, is_dir, size))
     entries.sort(key=(lambda i: (-i[2], i[0].casefold())) if sort_by == 'size' else (lambda i: i[0].casefold()))
     if not entries:
         return '(empty directory)'
@@ -613,15 +619,15 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
         return t, workspace_relative_path(workspace, t)
 
     try:
-        if name == 'case_the_lab':
-            t, s = target('.')
-            return _truncate_result(_list_dir(t, visible=visible if scoped else None, should_stop=should_stop), max_result_bytes), '成功', s
-        if name == 'list_directory_with_sizes':
+        if name in ('case_the_lab', 'list_directory_with_sizes'):
             t, s = target('.')
             sort_by = args.get('sortBy', 'name')
             if sort_by not in ('name', 'size'):
                 return 'sortBy must be "name" or "size".', '被拒绝', s
-            return _truncate_result(_list_dir(t, with_sizes=True, sort_by=sort_by, visible=visible if scoped else None, should_stop=should_stop), max_result_bytes), '成功', s
+            text = _list_dir(t, workspace=Path(workspace), with_sizes=name == 'list_directory_with_sizes',
+                             sort_by=sort_by, visible=visible if scoped else None,
+                             should_stop=should_stop, prefix=search_prefix)
+            return _truncate_result(text, max_result_bytes), '成功', s
         if name == 'directory_tree':
             t, s = target('.')
             tree = _build_tree(t, args.get('excludePatterns'), visible, scoped=scoped, should_stop=should_stop)

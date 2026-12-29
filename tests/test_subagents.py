@@ -663,6 +663,48 @@ class ParallelSubagentTests(unittest.TestCase):
             subs.stop_all()
             _wait(lambda: not subs.active)
 
+    def test_readonly_child_discovers_tools_the_parent_did_not_open(self):
+        from unittest.mock import patch
+
+        cfg, store = _make_role(self.root)
+        read = 'mcp__github__get_me'
+        write = 'mcp__github__create_issue'
+        fixtures = [{'type': 'function', 'function': {'name': n, 'description': n,
+                    'parameters': {'type': 'object', 'properties': {}}}} for n in (read, write)]
+
+        def model(messages, **kwargs):
+            visible = {tool['function']['name'] for tool in kwargs.get('tools') or ()}
+            results = [m['content'] for m in messages if m['role'] == 'tool']
+            if 'background subagent' not in messages[0]['content']:
+                if not results:
+                    return tool_response([_call('minime', {'action': 'start', 'mode': 'readonly', 'task': 'Inspect fixture account'})]), 60, 15, 0
+                return _text_message('Started.'), 60, 15, 0
+            self.assertNotIn(write, visible)
+            if not results:
+                self.assertIn('expand_capability', visible)
+                self.assertNotIn(read, visible)
+                return tool_response([_call('expand_capability', {'groups': ['github'], 'tools': [read]}, 'open')]), 60, 15, 0
+            if len(results) == 1:
+                self.assertIn(read, visible)
+                return tool_response([_call(read, {}, 'read')]), 60, 15, 0
+            self.assertIn('fixture account', results[-1])
+            return _text_message('Account inspected.'), 60, 15, 0
+
+        files = FilesystemTools(self.root, cfg, store)
+        chat = Chat(cfg, store, Budget(store), model, **file_tool_options(files), output=lambda *_: None)
+        self.addCleanup(chat.mcp_services.close)
+        subs = chat.user_notices.subagents
+        with patch.multiple(chat.mcp_services, schemas=Mock(return_value=fixtures), managed_provider=Mock(return_value='github'),
+                            permission_for=Mock(return_value='allow'), subagent_readable=Mock(side_effect=lambda n: n == read),
+                            invoke=Mock(return_value=('fixture account', '成功', 'fixture account')),
+                            needs_checkpoint=Mock(return_value=False)):
+            chat_tools.expand_capability(chat, {'groups': ['lab']})
+            self.assertEqual(chat.send('Inspect in a readonly subagent.'), 'Started.')
+            _wait(lambda: not subs.active)
+            self.assertEqual(subs.snapshot()[0]['result'], 'Account inspected.')
+            chat.mcp_services.invoke.assert_called_once()
+        self.assertNotIn(read, chat.expanded_groups)
+
     def test_readonly_requires_actual_managed_service_not_a_service_hint(self):
         from veil.integrations.mcp_services import MCPServices
         from unittest.mock import patch
@@ -695,8 +737,11 @@ class ParallelSubagentTests(unittest.TestCase):
                         selection = start.call_args.kwargs['deps']['mcp_visibility']
                         offered = _build_subagent_tools(None, mcp, mode='readonly', host_access=True,
                                                         has_host_jobs=False, mcp_visibility=selection)
-                        self.assertEqual([s['function']['name'] for s in offered],
+                        names = [s['function']['name'] for s in offered]
+                        self.assertEqual([name for name in names if name != 'expand_capability'],
                                          [safe, known_id, unknown] if expect_read else [safe, unknown])
+                        if groups and not expect_read:
+                            self.assertIn('expand_capability', names)
 
     def test_subagent_receives_real_image_bytes_after_read(self):
         import base64

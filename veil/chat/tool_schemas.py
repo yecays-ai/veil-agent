@@ -297,8 +297,10 @@ DREAM_TOOLS = frozenset({
 
 
 def tool_schemas(chat, inventory=False, full=False):
+    from veil.tools.tool_groups import grouped_schemas, offer_groups
+
     configurable = inventory or full
-    schemas = _available_schemas(chat, configurable)
+    schemas = _render_schemas(chat, _available_schemas(chat, configurable))
     if chat.turn.dream:
         schemas = [s for s in schemas if s['function']['name'] in DREAM_TOOLS]
         for i, schema in enumerate(schemas):
@@ -308,20 +310,8 @@ def tool_schemas(chat, inventory=False, full=False):
                     'boolean', description='Directory/recent: only items pending when this Dream began. Omit to browse all visible history.')
                 schemas[i] = schema
     if chat.tool_groups and not configurable and not chat.turn.dream:
-        from veil.tools.tool_groups import expand_schema, grouped_schemas
         groups, directories = grouped_schemas(schemas, chat.tool_groups, chat.mcp_services, autonomy=chat.turn.autonomy)
-        hidden = {g: names for g, entries in groups.items() if g and (g in directories or g not in chat.expanded_groups)
-                  and (names := entries.keys() - chat.expanded_groups.keys())}
-        omitted = {n for names in hidden.values() for n in names}
-        schemas = [s for s in schemas if s['function']['name'] not in omitted]
-        if hidden:
-            schemas.append(expand_schema(hidden, local_mcp='mcp_local' in omitted, directories=directories))
-    if overrides := prompts.tool_overrides():
-        for i, s in enumerate(schemas):
-            fn = s.get('function') or {}
-            if isinstance(n := fn.get('name'), str) and n not in prompts.registry.TEXT_TOOL_IDS and n in overrides:
-                schemas[i] = {**s, 'function': {**fn, 'description': overrides[n]}}
-    schemas[:] = (render_tool_identity(s, chat.cfg) for s in schemas)
+        schemas = offer_groups(schemas, groups, directories, chat.expanded_groups)
     if inventory:
         from veil.tools.tool_groups import inventory as tool_inventory
         return tool_inventory(schemas, chat.tool_groups,
@@ -329,42 +319,27 @@ def tool_schemas(chat, inventory=False, full=False):
     return schemas
 
 
+def _render_schemas(chat, schemas):
+    if overrides := prompts.tool_overrides():
+        for i, s in enumerate(schemas):
+            fn = s.get('function') or {}
+            if isinstance(n := fn.get('name'), str) and n not in prompts.registry.TEXT_TOOL_IDS and n in overrides:
+                schemas[i] = {**s, 'function': {**fn, 'description': overrides[n]}}
+    return [render_tool_identity(s, chat.cfg) for s in schemas]
+
+
 def expand_capability(chat, arguments):
+    from veil.tools.tool_groups import CHAT_WARM_REQUESTS, grouped_schemas, open_groups
+
+    schemas = _render_schemas(chat, _available_schemas(chat, False))
+    groups, directories = grouped_schemas(schemas, chat.tool_groups, chat.mcp_services, autonomy=chat.turn.autonomy)
     args = decode_tool_arguments(arguments)
-    groups = args.get('groups') if isinstance(args, dict) else None
-    if not isinstance(groups, list) or not groups or not set(args) <= {'groups', 'reason', 'tools'} or any(not isinstance(i, str) for i in groups):
-        return 'expand_capability needs a list of group names.', '被拒绝', 'expand_capability'
-    from veil.tools.tool_groups import BUDGET, CHAT_WARM_REQUESTS, GITHUB_GROUPS, grouped_schemas, groups_named, schema_bytes
-    if not (opened := groups_named(groups, chat.tool_groups)):
-        return "None of those groups can be opened. Choose from the groups in this tool's description.", '被拒绝', 'expand_capability'
-    entries, catalogs = grouped_schemas(chat.mcp_services.schemas(host_task=chat.host_turn.host_access()),
-                                        chat.tool_groups, chat.mcp_services)
-    catalogs.intersection_update(opened)
-    choices = {(name if len(catalogs) > 1 else name.split('__', 2)[2]): s
-               for g in opened if g in catalogs for name, s in entries[g].items()}
-    selected = args.get('tools', []) if catalogs else []
-    lookup = {**choices, **{s['function']['name']: s for s in choices.values()}}
-    if catalogs and 'tools' in args and (not isinstance(selected, list) or not selected
-                                        or any(not isinstance(t, str) or t not in lookup for t in selected)):
-        return 'Choose exact names from this directory: ' + ', '.join(choices), '被拒绝', 'expand_capability'
-    selected = {lookup[t]['function']['name']: lookup[t] for t in selected}
-    if len(selected) > 1 and sum(map(schema_bytes, selected.values())) > BUDGET['group']:
-        return 'These definitions exceed the group byte budget. Choose fewer exact names.', '被拒绝', 'expand_capability'
-    if selected:
-        chat.expanded_groups = {g: ttl for g, ttl in chat.expanded_groups.items() if not g.startswith('mcp__')}
-        chat.expanded_groups.update(dict.fromkeys(selected, 1))
-    for g in opened:
-        if g not in catalogs:
-            chat.expanded_groups[g] = 1 if chat.turn.autonomy else CHAT_WARM_REQUESTS + 1
-    directory = 'Tool directory (choose exact names with tools): ' + ', '.join(choices) if choices and not selected else ''
-    if directory and catalogs & GITHUB_GROUPS and (work := chat.mcp_services.github_work):
-        directory += f'\nLocal checkout: {work[0]}.'
-    if directory and all(g in catalogs for g in opened):
-        return directory, '成功', 'expand_capability'
-    schemas = tool_schemas(chat)
-    available, _ = grouped_schemas(schemas, chat.tool_groups, chat.mcp_services, autonomy=chat.turn.autonomy)
-    names = [name for g in opened for name in available.get(g, ())]
-    return f'Opened: {", ".join(names) or "none"}. Use the tools offered next step. {directory}'.rstrip(), '成功', 'expand_capability'
+    text, state = open_groups(args, groups, directories, chat.expanded_groups,
+                              ttl=1 if chat.turn.autonomy else CHAT_WARM_REQUESTS + 1)
+    if ('Tool directory' in text and chat.mcp_services.github_work
+            and any(g in ('github', 'github_write') for g in args['groups'])):
+        text += f'\nLocal checkout: {chat.mcp_services.github_work[0]}.'
+    return text, state, 'expand_capability'
 
 
 def _tick_expanded_groups(chat, autonomy):

@@ -313,6 +313,8 @@ class ToolAttempt:
         row = self.journal.log(**receipt, call_id=self.id, detail=detail, result_hash=result_hash,
                                side_effect=self.side_effect, **self.hashes, **self.metadata)
         receipt.update(autonomy_tool_refs(self.metadata))
+        if self.journal.run_id:
+            receipt.update(request_id=row['request_id'], call_id=row['call_id'])
         # Providers can reuse a call ID in each step. Track the exact result message.
         key = id(message) if message is not None else self.id
         self.journal.results[key] = receipt, {**self.started, **row}

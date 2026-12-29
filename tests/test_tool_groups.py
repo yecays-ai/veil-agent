@@ -152,16 +152,27 @@ tool_groups = ["web", "github"]
         chat_tools._tick_expanded_groups(self.chat, True)
         self.assertNotIn('rabbit_hole', self.names())
 
-    def test_a_group_opened_in_a_wake_closes_when_the_next_request_starts(self):
-        self.tools.tools.append(tool('dig_deep'))
-        self.chat.turn.autonomy = True
-        self.assertNotIn('dig_deep', self.names())
-        chat_tools.expand_capability(self.chat, json.dumps({'groups': ['web']}))
-        self.assertIn('dig_deep', self.names())
-        self.assertIn('dig_deep', self.names())  # still open on later steps of the same wake
-        chat_tools._tick_expanded_groups(self.chat, False)
-        self.assertNotIn('dig_deep', self.names())
-        self.assertIn('rabbit_hole', self.names())  # wake lookup does not depend on the open group
+    def test_selected_directory_tools_share_the_request_budget(self):
+        read = 'mcp__github__get_me'
+        write = 'mcp__github__create_pull_request'
+        with patch.object(self.chat.mcp_services, 'managed_provider', return_value='github'), patch.object(
+            self.chat.mcp_services, 'schemas', return_value=[
+                {'type': 'function', 'function': {'name': read, 'description': 'read', 'parameters': {}}},
+                {'type': 'function', 'function': {'name': write, 'description': 'write', 'parameters': {}}},
+            ],
+        ) as schemas:
+            self.assertEqual(chat_tools.expand_capability(self.chat, {'groups': ['github'], 'tools': [read]})[1], '成功')
+            self.assertEqual(chat_tools.expand_capability(self.chat, {'groups': ['github_write'], 'tools': [write]})[1], '成功')
+            self.assertLessEqual({read, write}, self.names())
+            with patch.dict('veil.tools.tool_groups.BUDGET', group=100):
+                self.assertEqual(chat_tools.expand_capability(self.chat, {'groups': ['github_write'], 'tools': [write]})[1], '被拒绝')
+                self.assertLessEqual({read, write}, self.names())
+            self.assertIn('Released', chat_tools.expand_capability(self.chat, {'groups': ['github'], 'tools': []})[0])
+            self.assertNotIn(read, self.names())
+            self.assertIn(write, self.names())
+            schemas.return_value = []
+            self.assertNotIn(write, self.names())
+            self.assertEqual(chat_tools.expand_capability(self.chat, {'groups': ['github_write']})[1], '被拒绝')
 
     def test_role_without_groups_offers_everything(self):
         store = Store(Path(self.tmp.name) / 'data2')
@@ -182,7 +193,8 @@ tool_groups = ["web", "github"]
     def test_background_wakes_preserve_hot_groups_before_context_budgeting(self):
 
         self.chat.cfg.provider['max_input_tokens'] = 32768
-        self.tools.tools.append(tool('dig_deep'))
+        browser = 'mcp__chrome_bridge__browser_snapshot'
+        self.tools.tools.append(tool(browser))
         chat_tools.expand_capability(self.chat, '{"groups":["web"]}')
         self.chat.model.return_value = (_text_message('Done'), 50, 5, 0, 'stop')
         self.chat.send('Wake fixture', autonomy=True)
@@ -192,7 +204,7 @@ tool_groups = ["web", "github"]
                 self.chat.send('Rejected')
         self.chat.send('Continue')
         schemas = [{s['function']['name'] for s in call.kwargs['tools']} for call in self.chat.model.call_args_list]
-        self.assertEqual(['dig_deep' in group for group in schemas[:2]], [False, False])
+        self.assertEqual([browser in group for group in schemas[:2]], [False, False])
         self.assertIn('rabbit_hole', schemas[-1])
         self.assertEqual(self.chat.expanded_groups['web'], CHAT_WARM_REQUESTS)
 

@@ -153,6 +153,10 @@ def tool_activity_facts(canonical_name, args, result, state, *, private=False):
                 metadata['lab_outputs'] = [args['path']]
         elif canonical_name == 'shove_it':
             metadata.update(lab_outputs=[args['destination']], lab_removed=args['source'])
+        elif canonical_name == 'test_drive':
+            metadata['preview_path'] = args['path']
+            if type(loaded := getattr(result, 'preview_loaded', None)) is bool:
+                metadata['preview_loaded'] = loaded
     receipt = getattr(result, 'memory_receipt', None) if state == '成功' else None
     if receipt:
         target_id, stage_count, edited = receipt
@@ -220,7 +224,7 @@ def visible_tool_timeline(rows, after):
 
 def recent_tool_facts_context(tool_rows, *, limit=12, max_chars=1800):
     """Project concise, program-confirmed facts from tools.jsonl for chat and autonomy turns."""
-    facts, succeeded = [], set()
+    facts = []
     for row, orphaned in reversed(list(tool_fact_rows(tool_rows))):
         action = recorded_tool_name(row)
         if not action or action in _TOOL_FACTS_ALWAYS_SKIP:
@@ -233,11 +237,6 @@ def recent_tool_facts_context(tool_rows, *, limit=12, max_chars=1800):
         stamp = local_time_label(row.get('time'), include_seconds=True)
         clean = strip_link_credentials if action.startswith('mcp__') else str
         target = clean(str(recorded_target(row, row.get('tool_target') or row.get('path') or ''))).strip()
-        key = action, target
-        if status in ('failed', 'rejected') and key in succeeded:
-            continue  # This is the recent view, not the complete audit log.
-        if status == 'succeeded':
-            succeeded.add(key)
         if len(target) > 90:
             target = target[:90] + '…'
         bits = [f'- {confirmed_tag} {stamp} | {action}']

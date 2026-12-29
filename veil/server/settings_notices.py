@@ -313,8 +313,8 @@ def publish_maintenance(hub):
             emit('autonomy', 'overdue', '已排定的自主活动没有按时启动。请查看诊断和活动记录。')
         elif last.get('result') == '失败':
             emit('autonomy', 'failed', '最近一次自主活动失败，详情见活动记录。')
-        elif last.get('result') == '完成':
-            emit('autonomy', '', '已有新的自主活动完成记录。此前未核实的动作仍需核实。')
+        elif last.get('result') in ('完成', '已结束'):
+            emit('autonomy', '', '已有新的自主活动记录。此前未核实的动作仍需核实。')
 
     def service():
         from veil.system.diagnostics import service_error_path

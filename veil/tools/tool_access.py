@@ -14,7 +14,7 @@ from typing import Protocol
 # offered by chat itself; external MCP services use their own explicit configuration.
 LOCAL_TOOL_POLICIES = {
     **dict.fromkeys(('shell', 'case_the_lab', 'read_notes', 'scribble', 'look_pic',
-                     'rabbit_hole', 'skim_page', 'dig_deep', 'ambush_screen',
+                     'rabbit_hole', 'skim_page', 'ambush_screen',
                      'hold', 'trace_mem', 'recall', 'read_memory', 'mem_shelf',
                      'memory_history', 'memory_timeline'), 'allow'),
     **dict.fromkeys(('snooping_around', 'peek_pc_screen', 'eye_window',
@@ -87,7 +87,7 @@ TOOL_ACCESS = {
     'file_hash': 'rd',
     **dict.fromkeys(('mcp__galatea_garden__list_notifications', 'mcp__qq__browse'), 'o'),
     'dig_back': 'p', 'check_phone': 'p', 'decorate_chat': 'p',
-    **dict.fromkeys(('skim_page', 'dig_deep', 'rabbit_hole'), 'fp'),
+    **dict.fromkeys(('skim_page', 'rabbit_hole'), 'fp'),
     **dict.fromkeys(('my_log', 'scout_icons', 'expand_capability',
                      'quest_check', 'mcp_status', 'memory_timeline',
                      'peek_pc_screen', 'snooping_around', 'eye_window'), 'p'),
