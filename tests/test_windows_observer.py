@@ -159,17 +159,13 @@ class WindowsObserverTests(unittest.TestCase):
     def test_explicit_image_is_independent_of_uia_text_length(self):
         for chars in (159, 162):
             controls = [control(name='x' * (chars - 2)), control(name='a'), control(name='b')]
-            backend = FakeBackend(controls=controls)
-            tools = self.make_tools(backend)
-            args = {'window_id': 'w-' + '1' * 24}
-            plain, state, _ = tools.invoke('eye_window', args)
-            self.assertEqual(state, '成功')
-            self.assertIsNone(observation_image_message(plain))
-            for mode in ('force', 'image'):
-                result, state, _ = tools.invoke('eye_window', {**args, 'visual_fallback': mode})
-                self.assertEqual(state, '成功')
-                self.assertIsNotNone(observation_image_message(result))
-                self.assertEqual(bool(payload(result)['controls']), mode == 'force')
+            tools = self.make_tools(FakeBackend(controls=controls))
+            for mode in ('never', 'force', 'image'):
+                with self.subTest(chars=chars, mode=mode):
+                    result, state, _ = tools.invoke('eye_window', {'window_id': 'w-' + '1' * 24, 'visual_fallback': mode})
+                    self.assertEqual(state, '成功')
+                    self.assertEqual(observation_image_message(result) is not None, mode != 'never')
+                    self.assertEqual(bool(payload(result)['controls']), mode != 'image')
 
     def test_pause_after_uia_prevents_starting_screenshot(self):
         backend = FakeBackend(controls=[control()])

@@ -3,7 +3,6 @@ from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta
 from decimal import Decimal
 import json
-import os
 import random
 import threading
 import uuid
@@ -35,7 +34,6 @@ QUIETER_FACTOR = 2.5
 MIN_RHYTHM_MINUTES, MAX_RHYTHM_MINUTES = 15, 72 * 60
 MIN_CUSTOM_INTERVAL, MAX_CUSTOM_INTERVAL = 30, 360
 MIN_NATURAL_GAP = 20
-EARLIER_ACTIVITY_COUNT = 2
 
 
 class BackgroundRunState:
@@ -606,18 +604,6 @@ class AutonomyController:
         return (f'Recent chat:\n{recent}{last_user}{reason_line}\nActive long task: {active_task}'
                 f'\nPrevious wake focus: {focus or "(none)"}\nPrevious wake next step: {next_step or "(none)"}{life_line}')[:800]
 
-    def _reads_text(self):
-        if not self.chat.cfg.autonomy.get('threads', True) or not self.rows:
-            return ''
-        workspace = getattr(self.chat.files, 'workspace', None)
-        if not isinstance(workspace, (str, os.PathLike)):
-            return ''
-        try:
-            tool_rows = self.chat.store.read_tail(f'{self.chat.cfg.id}/tools.jsonl', 3000)
-        except (OSError, UserError, ValueError):
-            return ''
-        return wake_context.reads_text(wake_context.unchanged_read_lines(self.rows, tool_rows, workspace))
-
     def _capture_approval(self, prompt):
         bg = getattr(self.chat, 'bg', None)
         return approvals.capture_deferred_action(getattr(self.chat, 'pending_approvals', None), prompt, bg.run_id if bg else None)
@@ -625,7 +611,7 @@ class AutonomyController:
     def _context(self, wake_reason=None):
         return wake_context.build_wake_context(
             self, stamp=datetime.now().astimezone(), wake_reason=wake_reason,
-            max_context_bytes=MAX_CONTEXT_BYTES, earlier_activity_count=EARLIER_ACTIVITY_COUNT)
+            max_context_bytes=MAX_CONTEXT_BYTES)
 
     def _missed_alarm_text(self):
         try:
@@ -676,11 +662,10 @@ class AutonomyController:
         delivery, grant, bg = ExitStack(), Decimal(0), None
         interrupted, budget_exhausted, answer = False, False, None
         try:
-            goal = self.chat.long_tasks.read()
-            task_id = goal['task_id'] if goal and goal['status'] == 'active' else ''
+            starting_task = self.chat.long_tasks.read()
 
             def should_yield():
-                return self.should_yield() or self.chat.long_tasks.user_paused(task_id)
+                return self.should_yield() or self.chat.long_tasks.user_paused(starting_task)
 
             bg = delivery.enter_context(self.chat.background_turn(
                 started_at,

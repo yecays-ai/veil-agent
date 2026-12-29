@@ -51,7 +51,7 @@ class LocalMCPTest(unittest.TestCase):
             last = messages[-1]['content']
             stage = len(steps)
             if stage == 0:
-                self.assertIn('MCP', offered['expand_capability']['description'])
+                self.assertIn('mcp_local', offered['expand_capability']['description'])
                 name, args = 'expand_capability', {'groups': ['lab']}
             elif stage == 1:
                 name, args = 'mcp_local', {}

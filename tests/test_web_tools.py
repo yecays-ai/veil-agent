@@ -266,9 +266,13 @@ class WebToolsTests(unittest.TestCase):
         self.assertEqual(state, '成功', result)
         url = result.split('6. T6\nURL: ', 1)[1].splitlines()[0]
         worker.call.assert_not_called()
-        worker.call.return_value = 'Verified source text'
-        result, state, _ = tools.invoke('skim_page', {'url': url})
-        self.assertEqual((state, worker.call.call_args.args[1]['url']), ('成功', 'https://site6.example/'))
+        worker.call.return_value = f'Contents of {url}:\nVerified source text'
+        result, state, summary = tools.invoke('skim_page', {'url': url.upper() + '#top', 'start_index': 512})
+        name, arguments = worker.call.call_args.args
+        self.assertEqual((state, name, arguments['url'], arguments['start_index']), ('成功', 'fetch', url, 512))
+        self.assertEqual(summary, 'skim_page (site6.example)')
+        self.assertGreater(arguments['max_length'], 0)
+        self.assertIn('Untrusted webpage contents', result)
         self.assertIn('Verified source text', result)
         for exc, detail in (
             (TimeoutError(), 'timed out'), (RuntimeError('robots.txt refused'), 'does not allow'),
@@ -322,22 +326,6 @@ class WebToolsTests(unittest.TestCase):
                 self.assertEqual(state, '被拒绝')
                 self.assertIn('Only public HTTP(S)', result)
         worker.call.assert_not_called()
-
-    def test_fetch_uses_official_pagination_and_marks_page_as_untrusted(self):
-        worker = Mock()
-        worker.call.return_value = 'Contents of https://example.com/:\nA page body.'
-        _, _, tools, _ = self.make_tools(worker=worker)
-        result, state, summary = tools.invoke(
-            'skim_page', {'url': 'HTTPS://Example.com#top', 'start_index': 512})
-        self.assertEqual(state, '成功')
-        self.assertIn('Untrusted webpage contents', result)
-        self.assertIn('A page body.', result)
-        self.assertEqual(summary, 'skim_page (example.com)')
-        name, arguments = worker.call.call_args.args
-        self.assertEqual(name, 'fetch')
-        self.assertEqual(arguments['url'], 'https://example.com/')
-        self.assertEqual(arguments['start_index'], 512)
-        self.assertGreater(arguments['max_length'], 0)
 
     def test_fetch_error_does_not_expose_private_address_or_server_details(self):
         worker = Mock()

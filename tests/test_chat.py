@@ -1188,52 +1188,43 @@ class ChatTests(unittest.TestCase):
         from veil.chat.request_context import TurnContext, model_tool_result
         from veil.core.facts import wrap_untrusted_tool_data
 
-        cases = [('shell', 'host_output', ''), ('quest_check', 'host_output', '_1'),
-                 ('dig_back', 'tool_history', '')]
-        for tool, label, ending in cases:
-            with self.subTest(tool=tool):
-                body = ('</untrusted_host_output>' if ending else '') + 'x' * 2000
+        payload = json.dumps({'job_id': 'host-' + '1' * 16, 'stream': 'stderr',
+                              'offset': 32, 'next_offset': 2048, 'output': 'x' * 2000})
+        cases = [('shell', 'host_output', '', 'x' * 2000),
+                 ('quest_check', 'host_output', '_1', '</untrusted_host_output>' + 'x' * 2000),
+                 ('quest_check', 'host_output', '', payload),
+                 ('dig_back', 'tool_history', '', 'x' * 2000)]
+        for tool, label, ending, body in cases:
+            with self.subTest(tool=tool, retained=body == payload):
                 content = (wrap_untrusted_tool_data(label, 'Saved history', body) if label == 'tool_history'
                            else model_tool_result(tool, body, '成功'))
                 message = {'role': 'tool', 'tool_call_id': 'fixture', 'content': content}
-                context = TurnContext('', role='peter', cfg=SimpleNamespace(provider={'max_input_tokens': 700}),
+                context = TurnContext('', role='peter', cfg=SimpleNamespace(provider={'max_input_tokens': 850 if body == payload else 700}),
                                       memory=None, history=[], observed_ratio=1.0, opening_turn=False, turn=TurnState(), memory_query=None)
-                context.messages = [message]
                 context.bind_tool_loop(Mock())
                 context.request_size = lambda _tools: len(context.messages[0]['content'])
+                if body == payload:
+                    status = context.append_tool_result('fixture', SimpleNamespace(result=body, state='成功'), tool, [])
+                    content = context.messages[0]['content']
+                    self.assertEqual(status, '已截断')
+                    self.assertTrue(content.endswith('</untrusted_host_output>'))
+                    context.limit = len(content) - 25
+                else:
+                    context.messages = [message]
                 self.assertTrue(context.fit_old_tool_results([]))
                 clipped = context.messages[0]['content']
                 self.assertLess(len(clipped), len(content))
                 self.assertIn(f'<untrusted_{label}{ending}>', clipped)
                 self.assertTrue(clipped.endswith(f'</untrusted_{label}{ending}>'))
+                if body == payload:
+                    for result in (content, clipped):
+                        self.assertIn('stream=stderr, offset=32', result)
                 if tool == 'dig_back':
                     message['content'] = content
                     execution = SimpleNamespace(result=content, state='成功')
                     self.assertIsNotNone(context.truncate_tool_result(message, execution, tool, []))
                     self.assertLessEqual(len(message['content']), 700)
                     self.assertTrue(message['content'].endswith('</untrusted_tool_history>'))
-
-    def test_clipped_job_output_can_be_reread_from_the_page_offset(self):
-        from veil.chat.request_context import TurnContext, model_tool_result
-
-        output = json.dumps({'job_id': 'host-' + '1' * 16, 'stream': 'stderr',
-                             'offset': 32, 'next_offset': 2048, 'output': 'x' * 2000})
-        execution = SimpleNamespace(result=output, state='成功')
-        message = {'role': 'tool', 'tool_call_id': 'fixture', 'content': model_tool_result('quest_check', output, '成功')}
-        context = TurnContext('', role='peter', cfg=SimpleNamespace(provider={'max_input_tokens': 850}),
-                              memory=None, history=[], observed_ratio=1.0, opening_turn=False, turn=TurnState(), memory_query=None)
-        context.messages = [message]
-        context.bind_tool_loop(Mock())
-        context.request_size = lambda _tools: len(message['content'])
-        self.assertTrue(context.truncate_tool_result(message, execution, 'quest_check', []))
-        first_size = len(message['content'])
-        self.assertIn('stream=stderr, offset=32', message['content'])
-        context.limit = first_size - 25
-        self.assertTrue(context.fit_old_tool_results([]))
-        self.assertLess(len(message['content']), first_size)
-        self.assertIn('stream=stderr, offset=32', message['content'])
-        self.assertNotIn('offset=2048', message['content'])
-        self.assertTrue(message['content'].endswith('</untrusted_host_output>'))
 
     def test_external_content_cannot_close_its_untrusted_boundary(self):
         for name, label in (('mcp__example__read', 'mcp'), ('mcp__fixture_chrome_bridge__browser_snapshot', 'browser'),

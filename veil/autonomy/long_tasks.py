@@ -122,10 +122,11 @@ class LongTaskStore:
         with self.store.mutex:
             return self._read_file()
 
-    def user_paused(self, task_id):
-        task = self.read() if task_id else None
-        return bool(task and task['task_id'] == task_id and task['status'] == 'paused'
-                    and task.get('updated_by') == 'user')
+    def user_paused(self, starting_task):
+        task = self.read()
+        return bool(task and task['status'] == 'paused' and task.get('updated_by') == 'user'
+                    and (not starting_task or task['task_id'] != starting_task['task_id']
+                         or starting_task['status'] == 'active'))
 
     def _save(self, task):
         if not self._valid(task):
@@ -140,7 +141,8 @@ class LongTaskStore:
     def _summary(self, task, *, compact=False):
         summary = {key: task[key] for key in ('task_id', 'title', 'goal', 'status', 'next_step',
                                                'waiting_for', 'created_at', 'updated_at')}
-        self._localize_model_state(summary)
+        if summary['next_step'] == '拆分并开始第一项可验证工作。':
+            summary['next_step'] = 'Break the task into steps and begin with the first verifiable item.'
         summary['pending_action'] = self._pending_view(task['pending_action'], task['task_id'])
         summary['completion_evidence'] = task.get('completion_evidence', '')
         summary['progress'] = task['progress'][-3:] if compact else task['progress']
@@ -153,11 +155,6 @@ class LongTaskStore:
         if not task:
             return 'There is no active long-term task.'
         return json.dumps(self._summary(task, compact=compact), ensure_ascii=False, separators=(',', ':'))
-
-    @staticmethod
-    def _localize_model_state(summary):
-        if summary.get('next_step') == '拆分并开始第一项可验证工作。':
-            summary['next_step'] = 'Break the task into steps and begin with the first verifiable item.'
 
     @staticmethod
     def _model_event(event):
@@ -183,15 +180,9 @@ class LongTaskStore:
     def _pending_view(pending, task_id):
         if not pending:
             return None
-        result = {key: pending[key] for key in ('operation_id', 'started_at', 'tool', 'target', 'state')
-                  if key in pending}
-        result['tool'] = recorded_tool_name(pending)
+        result = {key: pending[key] for key in ('started_at', 'tool', 'target', 'state') if key in pending}
         result['operation_id'] = LongTaskStore._operation_id(task_id, pending)
-        labels = {'成功，需核实': 'succeeded; verification required', '被拒绝': 'rejected',
-                  '结果不确定': 'outcome uncertain'}
-        if result.get('state') in labels:
-            result['state'] = labels[result['state']]
-        return result
+        return LongTaskStore._model_event(result)
 
     def invoke(self, name, args, *, jobs=None, owner=False):
         if name == 'quest_check':

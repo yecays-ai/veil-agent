@@ -89,12 +89,10 @@ def glance_activity_outcome(activity, cfg, store=None):
                 pass  # No confirmed historical receipt; never infer delivery.
     labels = [label for name, label in (('ambush_screen', '屏幕消息已显示'), ('bubble_up', '聊天消息已送达')) if name in delivered]
     if result in ('失败', '搁置', '部分完成'):
-        if labels:
-            result = '部分完成'
         reason = next((msg for code, msg in _GLANCE_ERROR_NOTES if ':' + code in reason), reason)
         if labels:
             reason = '；'.join([*labels, reason] if reason else labels)
-    return {**activity, 'result': result, 'result_reason': reason}
+    return {**activity, 'result_reason': reason}
 
 
 def record_glance(store, cfg, activity):

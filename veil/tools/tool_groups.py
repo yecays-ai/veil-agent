@@ -119,19 +119,6 @@ def effective_group(name, configured, *, autonomy=False, services=None):
     return None
 
 
-def groups_named(requested, configured):
-    """Group names Peter asked to open -> the ones this role has. `social` still opens all of its parts."""
-    opened = []
-    for item in requested:
-        parts = [item]
-        if item == 'social' and 'social' not in configured:
-            parts = [part for part in SOCIAL_PARTS if part in configured]
-        for part in parts:
-            if _configured_group(part, configured) and part not in opened:
-                opened.append(part)
-    return opened
-
-
 def schema_bytes(schema):
     return len(json.dumps(schema, ensure_ascii=False).encode())
 
@@ -156,7 +143,7 @@ def expand_schema(hidden, *, directories, can_clear):
     listing = '; '.join(label(group) for group in hidden)
     return {'type': 'function', 'function': {
         'name': EXPAND_TOOL_NAME,
-        'description': 'Open tools for the next step: ' + listing + '. Choose a group from the directory.',
+        'description': f'Choose a tool group: {listing}.',
         'parameters': {'type': 'object', 'properties': {
             'groups': {'type': 'array', 'items': {'type': 'string', 'enum': list(dict.fromkeys((*hidden, *can_clear)))}, 'minItems': 1},
             **({'tools': {'type': 'array', 'items': {'type': 'string'},
@@ -184,52 +171,47 @@ def open_groups(args, groups, directories, expanded, *, ttl):
             or any(not isinstance(group, str) for group in requested)):
         return 'expand_capability needs a list of group names.', '被拒绝'
 
-    opened = groups_named(requested, tuple(group for group in groups if group))
-    if not (opened := [g for g in opened if g in groups]):
+    if 'social' in requested and 'social' not in groups:
+        requested = [*requested, *SOCIAL_PARTS]
+    if not (opened := [g for g in dict.fromkeys(requested) if g and g in groups]):
         return 'No tools in those groups are currently available. Choose a group from the offered directory.', '被拒绝'
     catalog_groups = directories.intersection(opened)
     choices = {name: schema for g in opened if g in catalog_groups for name, schema in groups[g].items()}
-    catalog = ''
-    added, released, already = [], [], []
-    if choices:
-        tools = args.get('tools')
-        lookup = {key: key for key in choices}
+    ordinary = {g: ttl for g in opened if g not in directories}
+    changes, released, listing = dict(ordinary), [], ''
+    if 'tools' in args:
+        tools = args['tools']
+        lookup = {name: name for name in choices}
         if len(catalog_groups) == 1:
-            lookup.update((key.split('__', 2)[-1], key) for key in choices)
-        if 'tools' not in args:
-            catalog = 'Tool directory (choose exact names with tools): ' + ', '.join(choices)
-        elif not isinstance(tools, list) or any(not isinstance(name, str) or name not in lookup for name in tools):
-            return 'Choose exact names from this directory: ' + ', '.join(choices), '被拒绝'
-        elif tools:
-            selected = {lookup[name] for name in tools}
-            offered = {name: schema for g in directories for name, schema in groups[g].items() if name in expanded or name in selected}
+            lookup.update((name.split('__', 2)[-1], name) for name in choices)
+        allowed = lookup if choices else {name for group in ordinary for name in groups[group]}
+        if not isinstance(tools, list) or any(not isinstance(t, str) or t not in allowed for t in tools):
+            return ('Choose exact names: ' + ', '.join(choices) if choices else 'Ordinary groups open without tools.'), '被拒绝'
+        if choices and tools:
+            selected = {lookup[t] for t in tools}
+            prior = {n: s for g in directories for n, s in groups[g].items() if n in expanded}
+            offered = {**prior, **{n: choices[n] for n in selected}}
             if len(offered) > 1 and sum(map(schema_bytes, offered.values())) > BUDGET['group']:
-                return ('These definitions exceed the group byte budget. Release choices with tools=[] in a directory to make room. '
-                        'Currently selected: ' + ', '.join(name for name in offered if name in expanded), '被拒绝')
-            added.extend(name for name in choices if name in selected and name not in expanded)
-            already.extend(name for name in choices if name in selected and name in expanded)
-            expanded.update(dict.fromkeys(selected, 1))
-        else:
-            released = [name for name in choices if name in expanded]
-            for name in released:
-                del expanded[name]
-            if not released and all(g in directories for g in opened):
+                return ('Group byte budget exceeded. Release choices with tools=[]. Selected: ' + ', '.join(prior)), '被拒绝'
+            changes.update({n: 1 for n in choices if n in selected})
+        elif choices:
+            released = [n for n in choices if n in expanded]
+            if not released and not ordinary:
                 return 'No selected tools in these directories to release.', '被拒绝'
-    elif 'tools' in args and (not isinstance(args['tools'], list) or any(
-        not isinstance(name, str) or not any(name in groups[g] for g in opened) for name in args['tools']
-    )):
-        return 'Tool name does not belong to those groups. Ordinary groups open without tools.', '被拒绝'
-
-    for group in opened:
-        if group not in directories:
-            (already if group in expanded else added).extend(groups[group])
-            expanded[group] = ttl
-    return '\n'.join(part for part in (
+    elif choices:
+        listing = 'Tool directory (choose exact names with tools): ' + ', '.join(choices)
+    added, already = [], []
+    for key in changes:
+        (already if key in expanded else added).extend(groups[key] if key in ordinary else (key,))
+    for key in released:
+        del expanded[key]
+    expanded.update(changes)
+    return '\n'.join(filter(None, (
         'Opened: ' + ', '.join(added) if added else '',
         'Already open: ' + ', '.join(already) if already else '',
         'Released: ' + ', '.join(released) if released else '',
-        catalog,
-    ) if part), '成功'
+        listing,
+    ))), '成功'
 
 
 def inventory(schemas, configured, *, services=None, selected=()):

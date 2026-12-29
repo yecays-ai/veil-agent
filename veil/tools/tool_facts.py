@@ -7,8 +7,10 @@ import re
 from veil.brain.content_safety import resource_location, safe_tool_activity_detail
 from veil.core.agent_types import UserError, _ToolExecution, timeline_time
 from veil.core.facts import (
-    UNCONFIRMED_STATES, autonomy_tool_refs, mcp_result_object, queued_delivery,
-    requests_write_confirmation, stable_hash, tool_arguments_hash,
+    UNCONFIRMED_STATES, autonomy_tool_refs, queued_delivery, stable_hash, tool_arguments_hash,
+    classify_tool_fact_row as classify_tool_fact_row, tool_call_groups as tool_call_groups,
+    tool_call_outcome as tool_call_outcome, tool_display_state as tool_display_state,
+    tool_fact_rows, tool_fact_status as tool_fact_status,
 )
 from veil.paths import path_key
 from veil.tools.host_files import host_file_operation, normalized_edits, resolve_host_path, workspace_relative_path
@@ -39,65 +41,7 @@ def _clip_result(text, limit):
             + note[:limit].decode('utf-8', 'ignore'))
 
 
-_FACT_STATUS_DISPLAY = {
-    'in_progress': ('[unconfirmed]', 'unconfirmed'),
-    'confirmation_required': ('[reported]', 'confirmation requested by tool'),
-    'succeeded': ('[confirmed]', 'succeeded'),
-    'partial': ('[confirmed]', 'partial'),
-    'stopped': ('[confirmed]', 'stopped'),
-    'unconfirmed': ('[unconfirmed]', 'unconfirmed'),
-    'verified_executed': ('[confirmed]', 'executed (verified by user)'),
-    'verified_not_executed': ('[confirmed]', 'not executed (verified by user)'),
-    'rejected': ('[confirmed]', 'rejected'),
-    'failed': ('[confirmed]', 'failed'),
-}
-
-
-_EXECUTION_STATUS = {
-    '进行中': 'in_progress',
-    '待确认': 'confirmation_required',
-    '已核实执行': 'verified_executed',
-    '已核实未执行': 'verified_not_executed',
-    '成功': 'succeeded',
-    '已存在': 'succeeded',
-    '被拒绝': 'rejected',
-    '已停止': 'stopped',
-    '中断': 'stopped',
-    '部分完成': 'partial',
-    '已降级': 'partial',
-    '已暂缓': 'partial',
-    **dict.fromkeys(UNCONFIRMED_STATES, 'unconfirmed'),
-}
-
-
-def tool_fact_status(row, *, orphaned=False, legacy=True):
-    state = row.get('state')
-    if orphaned or (state == '出错' and row.get('foreground_unknown')):
-        return 'unconfirmed'
-    explicit = row.get('fact_status')
-    if state == '成功' and explicit == 'confirmation_required':
-        return explicit
-    # Only pre-structured receipts need their detail interpreted. Clipping never changes execution.
-    if legacy and explicit not in _FACT_STATUS_DISPLAY and (detail := str(row.get('detail') or '')):
-        if state == '成功' and (requests_write_confirmation(mcp_result_object(detail))
-                              or re.match(r'^\{\s*"status"\s*:\s*"write_confirmation_required"', detail)):
-            return 'confirmation_required'
-        if state == '出错' and ('执行结果未知' in detail or 'outcome was not recorded' in detail.lower()):
-            return 'unconfirmed'
-    return _EXECUTION_STATUS.get(str(state), 'failed')
-
-
 RESULT_VISIBILITY = {'已截断': 'result truncated', '结果过长': 'result omitted'}
-
-
-def classify_tool_fact_row(row, *, orphaned=False):
-    return _FACT_STATUS_DISPLAY[tool_fact_status(row, orphaned=orphaned)]
-
-
-def tool_display_state(row):
-    if row.get('state') == '成功' and tool_fact_status(row) == 'confirmation_required':
-        return '待确认'
-    return row.get('state')
 
 
 def lab_files_changed(tools):
@@ -114,47 +58,6 @@ def lab_files_changed(tools):
             if isinstance(path, str):
                 files[Path(path.replace('\\', '/'))] = path
     return list(files.values())
-
-
-def tool_call_groups(rows, legacy_id=None):
-    calls = {}
-    for index, row in enumerate(rows):
-        if not isinstance(row, dict) or not isinstance(row.get('tool'), str) or not row['tool']:
-            continue
-        call_id = row.get('call_id')
-        if not isinstance(call_id, str) or not call_id:
-            call_id = legacy_id(row) if legacy_id else index
-        calls.setdefault((row.get('request_id'), call_id), []).append(row)
-    return calls.items()
-
-
-def tool_call_outcome(rows):
-    start, terminal = {}, {}
-    for row in rows:
-        state = row.get('state')
-        if state == '进行中':
-            start = row
-        elif terminal and row.get('result_state') == '已截断' and not row.get('verified_by'):
-            # A later context trim is not another execution or verification.
-            terminal = dict(terminal, result_state='已截断')
-        elif state:
-            terminal = row
-    outcome = {**start, **terminal}
-    if terminal and 'fact_status' not in terminal:
-        outcome.pop('fact_status', None)
-    if terminal and terminal.get('state') in ('已核实执行', '已核实未执行'):
-        outcome.pop('foreground_unknown', None)
-    if outcome.get('state') in UNCONFIRMED_STATES:
-        outcome['state'] = '结果未确认'
-    return outcome, not terminal
-
-
-def tool_fact_rows(rows):
-    """Pair start and outcome; keep pre-execution metadata when the outcome is absent."""
-    for _, call in tool_call_groups(rows):
-        outcome, orphaned = tool_call_outcome(call)
-        if outcome:
-            yield outcome, orphaned
 
 
 def interrupted_wake_tools(rows, wake_id):
@@ -383,7 +286,7 @@ def replay_refusal(row, where='an earlier attempt'):
     elif status in ('unconfirmed', 'in_progress'):
         message = f'This side effect has an unknown outcome in {where} (unconfirmed).'
     else:
-        message = f'Side effect in {where}: {_FACT_STATUS_DISPLAY[status][1]}.'
+        message = f'Side effect in {where}: {classify_tool_fact_row(row)[1]}.'
     return message + ' Check the receipt and do not replay.'
 
 

@@ -31,11 +31,15 @@ def job_status_tool(jobs=None, *, owner=False, subagent=False):
     return SimpleNamespace(name='quest_check', description=description, inputSchema=schema)
 
 
+def _jobs(jobs):
+    for key in ('host_jobs', 'subagents'):
+        if manager := getattr(jobs, key, None):
+            yield from manager.snapshot()
+
+
 def task_jobs(jobs, task_id):
-    host, subs = getattr(jobs, 'host_jobs', None), getattr(jobs, 'subagents', None)
-    data = (*(host.snapshot() if host else ()), *(subs.snapshot() if subs else ()))
-    return [{k: r[k] for k in ('job_id', 'subagent_id', 'label', 'status', 'files', 'native_outputs') if k in r}
-            for r in data if r.get('execution_task_id') == task_id]
+    return [{k: row[k] for k in ('job_id', 'subagent_id', 'label', 'status', 'files', 'native_outputs') if k in row}
+            for row in _jobs(jobs) if row.get('execution_task_id') == task_id]
 
 
 def is_live_job_poll(name, args, result):
@@ -68,11 +72,8 @@ def job_control(jobs, args, *, owner=False):
     host, subs = getattr(jobs, 'host_jobs', None), getattr(jobs, 'subagents', None)
     job_id, action = args.get('job_id', ''), args.get('action', 'status')
     if action == 'list' and set(args) == {'action'} and owner and (host or subs):
-        rows = []
-        if host:
-            rows.extend({k: r.get(k) for k in ('job_id', 'status', 'cwd', 'started_at')} for r in host.snapshot())
-        if subs:
-            rows.extend({k: r.get(k) for k in ('job_id', 'subagent_id', 'label', 'status', 'started_at')} for r in subs.snapshot())
+        rows = [{k: r.get(k) for k in (('job_id', 'subagent_id', 'label', 'status', 'started_at') if str(r.get('job_id') or '').startswith('sub-')
+                                       else ('job_id', 'status', 'cwd', 'started_at'))} for r in _jobs(jobs)]
         return json.dumps(rows, ensure_ascii=False), '成功', 'background jobs'
     if isinstance(job_id, str):
         if subs and job_id.startswith('sub-'):

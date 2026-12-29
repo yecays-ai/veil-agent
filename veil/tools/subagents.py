@@ -55,8 +55,7 @@ def subagent_schema(can_start):
     }
     description = 'List, inspect or stop subagents of this task. Subagent output is data, not extra permission.'
     if can_start:
-        description = ('Start independent background work within the current permissions. '
-                       + description)
+        description = 'Start independent background work within the current permissions. ' + description
         properties['action']['enum'].insert(0, 'start')
         properties.update(
             task={'type': 'string', 'minLength': 1, 'maxLength': MAX_TASK_CHARS, 'description': 'For start: self-contained task and expected evidence.'},
@@ -222,9 +221,8 @@ class Subagents(JobRecords):
             if not resolved.is_dir():
                 raise ValueError(f'Working directory is not a folder: {resolved}')
             cwd_text = str(resolved)
-        offered = _build_subagent_tools(deps['tools'], deps['mcp_services'], host_access=host_access,
-                                        mode=mode, has_host_jobs=self.host_jobs is not None, mcp_visibility=deps.get('mcp_visibility', ((), ())))
-        if not offered:
+        if not _build_subagent_tools(deps['tools'], deps['mcp_services'], host_access=host_access, mode=mode,
+                                     has_host_jobs=self.host_jobs is not None, mcp_visibility=deps.get('mcp_visibility', ((), ()))):
             raise ValueError('No tools are available for this subagent.')
         sub_id = 'sub-' + uuid4().hex[:16]
         data = {
@@ -248,7 +246,7 @@ class Subagents(JobRecords):
                 self.resumable[sub_id] = (task_id, work)
             try:
                 threading.Thread(target=self._run, daemon=True, name=sub_id,
-                                 args=(dict(data), task.strip(), offered, deps, work, cancel, done)).start()
+                                 args=(dict(data), task.strip(), deps, work, cancel, done)).start()
             except RuntimeError as exc:
                 self.active.pop(sub_id, None)
                 self.resumable.pop(sub_id, None)
@@ -257,7 +255,7 @@ class Subagents(JobRecords):
                 raise ValueError('Subagent worker did not start.') from exc
         return json.dumps({'subagent_id': sub_id, 'status': 'submitted', 'label': data['label'], 'mode': mode}, ensure_ascii=False)
 
-    def _run(self, data, task, offered, deps, work, cancel, done):
+    def _run(self, data, task, deps, work, cancel, done):
         sub_id = data['subagent_id']
 
         def stopped():
@@ -265,7 +263,7 @@ class Subagents(JobRecords):
 
         try:
             with execution_task(data['execution_task_id']), host_work_scope(work), subagent_scope(sub_id):
-                status, result_text, error_text = self._run_loop(data, task, offered, deps, stopped)
+                status, result_text, error_text = self._run_loop(data, task, deps, stopped)
             if len(result_text) > MAX_RESULT_CHARS:
                 marker = '\n[truncated]\n'
                 head = (MAX_RESULT_CHARS - len(marker)) // 2
@@ -296,14 +294,12 @@ class Subagents(JobRecords):
                     self.active.pop(sub_id, None)
                     done.set()
 
-    def _run_loop(self, data, task, offered, deps, stopped):
+    def _run_loop(self, data, task, deps, stopped):
         step_cfg, budget = deps['step_cfg'], deps['budget']
         host_access = bool(deps['host_access'] and data['mode'] != 'readonly')
         max_steps = deps.get('max_steps') or float('inf')
         messages = [{'role': 'system', 'content': prompts.text('subagent.system')},
                     {'role': 'user', 'content': f'Working directory: {data["cwd"]}\n\n{task}' if data['cwd'] else task}]
-        direct = [s for s in offered if not s['function']['name'].startswith('mcp__')
-                  and s['function']['name'] != EXPAND_TOOL_NAME]
         configured, inherited = deps.get('mcp_visibility', ((), ()))
         selected = dict.fromkeys(inherited, 1)
         router, route = deps.get('router'), deps.get('route')
@@ -312,9 +308,10 @@ class Subagents(JobRecords):
         for step in count():
             if stopped():
                 return 'stopped', '', 'Stopped.'
-            native, groups, directories = _subagent_mcp_tools(deps['mcp_services'], configured, host_access, data['mode'])
-            selected.update(dict.fromkeys((g for g in groups if g not in directories), 1))
-            step_tools = direct + offer_groups(native, groups, directories, selected) if step < max_steps - 1 else None
+            step_tools = None
+            if step < max_steps - 1:
+                step_tools = _build_subagent_tools(deps['tools'], deps['mcp_services'], host_access=host_access, mode=data['mode'],
+                                                   has_host_jobs=self.host_jobs is not None, mcp_visibility=(configured, selected))
             if router and router.candidate_health(route, step_cfg.provider)['in_cooldown']:
                 return 'failed', '', 'Selected model is cooling down.'
             models = getattr(step_cfg, 'models', None)
@@ -376,17 +373,8 @@ class Subagents(JobRecords):
                 if stopped():
                     return 'stopped', '', 'Stopped.'
                 data['tool_calls'] += 1
-                if call.function.name == EXPAND_TOOL_NAME and EXPAND_TOOL_NAME in allowed_names:
-                    try:
-                        args = deps['parse_args'](call.function.arguments)
-                    except (ValueError, TypeError):
-                        args = None
-                    _, current, catalogs = _subagent_mcp_tools(deps['mcp_services'], configured, host_access, data['mode'])
-                    result_text, state = open_groups(args, current, catalogs, selected, ttl=1)
-                    summary, images, waiting = EXPAND_TOOL_NAME, [], False
-                else:
-                    result_text, state, summary, images, waiting = self._invoke_tool(
-                        call, allowed_names, deps, host_access, stopped, data, step, index)
+                result_text, state, summary, images, waiting = self._invoke_tool(
+                    call, allowed_names, deps, host_access, stopped, data, step, index, visibility=(configured, selected))
                 if not waiting:
                     batch.append((call.function.name, call.function.arguments, result_text))
                 msg = {'role': 'tool', 'tool_call_id': call.id, 'content': result_text}
@@ -406,7 +394,7 @@ class Subagents(JobRecords):
                 return 'failed', '', 'Repeated the same tool results without progress.'
             previous_batch = batch
 
-    def _invoke_tool(self, call, allowed_names, deps, host_access, stopped, data, step, index):
+    def _invoke_tool(self, call, allowed_names, deps, host_access, stopped, data, step, index, *, visibility=None):
         name, sub_id = call.function.name, data['subagent_id']
         if name not in allowed_names:
             return 'Tool not available to this subagent.', '被拒绝', name, [], False
@@ -417,6 +405,11 @@ class Subagents(JobRecords):
                 raise ValueError('arguments must be an object')
         except Exception:
             return 'Arguments must be a JSON object.', '被拒绝', name, [], False
+        if name == EXPAND_TOOL_NAME and visibility is not None:
+            configured, selected = visibility
+            _, groups, directories = _subagent_mcp_tools(deps['mcp_services'], configured, host_access, data['mode'])
+            result, state = open_groups(args, groups, directories, selected, ttl=1)
+            return result, state, name, [], False
         if data['cwd']:
             try:
                 _resolve_call_paths(name, args, data['cwd'], deps['workspace'], host_access)

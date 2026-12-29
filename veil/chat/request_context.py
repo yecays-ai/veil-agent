@@ -634,14 +634,8 @@ class TurnContext:
             content = msg.get('content')
             if protected is msg or msg.get('role') != 'tool' or not isinstance(content, str):
                 continue
-            closing = _UNTRUSTED_END.search(content)
             hint = self.retained_tool_results.get(id(msg), '')
-            if not hint and closing and (tag := closing[1]).startswith('untrusted_host_output'):
-                raw = content.partition(f'<{tag}>\n')[2][:-(len(tag) + 4)]
-                hint = retained_output_hint(raw)
-                if hint:
-                    self.retained_tool_results[id(msg)] = hint
-            notice = '\n[Earlier tool result shortened.' + (' ' + hint if hint else '') + ']'
+            notice = '\n[这条较早的工具结果已缩短。' + (' ' + hint if hint else '') + ']'
             shortened = _clip_tool_text(content, 600, notice)
             if len(shortened) >= len(content):
                 continue
@@ -673,9 +667,7 @@ class TurnContext:
     def truncate_tool_result(self, message, execution, name, offered, *, private_browser=False):
         if not isinstance(raw := execution.result, str):
             return None
-        hint = retained_output_hint(raw) if name in ('shell', 'quest_check') else ''
-        if hint:
-            self.retained_tool_results[id(message)] = hint
+        hint = self.retained_tool_results.get(id(message), '')
         marker = '\n[结果已截断。' + (' ' + hint if hint else '') + ']'
         kind = SubagentResult if isinstance(execution.result, SubagentResult) else str
         render = lambda lim: model_tool_result(name, kind(_clip_tool_text(raw, lim, marker)), execution.state, private_browser=private_browser)
@@ -696,6 +688,9 @@ class TurnContext:
         content = model_tool_result(name, execution.result, execution.state, private_browser=private_browser)
         msg = {'role': 'tool', 'tool_call_id': call_id, 'content': content + reply_note if isinstance(content, str) else content}
         self.messages.append(msg)
+        hint = retained_output_hint(execution.result) if name in ('shell', 'quest_check') and isinstance(execution.result, str) else ''
+        if hint:
+            self.retained_tool_results[id(msg)] = hint
         image = observation_image_message(execution.result, identity_names(self.cfg))
         if image:
             self.pending_image_messages.append(image)
@@ -718,9 +713,8 @@ class TurnContext:
             msg['content'] = 'The tool succeeded, but its result was omitted. ' + OMITTED_RESULT
         else:
             msg['content'] = OMITTED_RESULT
-        if name in ('shell', 'quest_check') and isinstance(execution.result, str):
-            if hint := retained_output_hint(execution.result):
-                msg['content'] += ' ' + hint
+        if hint:
+            msg['content'] += ' ' + hint
         return '结果过长'
 
 
@@ -845,8 +839,9 @@ def prepare_request(chat, request, text, *, dropped, stamp, persist_user, system
             'history_compaction', 'Historical data only; use dig_back for exact quotes.', block,
         )
         request.add(request.auxiliary_context, ('history.compacted', wrapped))
-    request.quote_targets = request.add_quote_targets(request.auxiliary_context, request.rows) if tool_schema else None
     req = request.runtime_required
+    request.quote_targets = request.add_quote_targets(req if chat.turn.input_message_ids else request.auxiliary_context,
+                                                      request.rows) if tool_schema else None
     request.add(req, ('memory.heart', request.heart_message), ('memory.experience', request.experience_message), ('capability_state', capability_snapshot))
     request.can_capture_relationship = not autonomy and persist_user and chat.profile is not None and any(
         t['function']['name'] == 'jot_about_lan' for t in tool_schema or ())

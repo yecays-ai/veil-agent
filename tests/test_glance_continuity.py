@@ -193,14 +193,14 @@ class GlanceContinuityTests(unittest.TestCase):
         glance = GlanceController(chat, hub, clock=object())
         hub.glance = glance
         stamp = now()
-        for state, expected in (('成功', '部分完成'), ('结果未知', '失败'), ('被拒绝', '失败')):
+        for state in ('成功', '结果未知', '被拒绝'):
             with self.subTest(state=state):
                 row = {**self.glance_row(stamp), 'result': '失败', 'decision': '',
                        'result_reason': '停止派发。（builtin:fake:image_unsupported）',
                        'tools': [{'tool': 'ambush_your_screen', 'state': state}]}
                 self.store.replace(glance.last_path, {'activity': row})
                 shown = hub.snapshot(0)['glance_activity'][0]
-                self.assertEqual(shown['result'], expected)
+                self.assertEqual(shown['result'], '失败')
                 self.assertEqual('屏幕消息已显示' in shown['result_reason'], state == '成功')
                 self.assertIn('这条模型线路未启用图片输入，后续请求没有发出', shown['result_reason'])
                 self.assertNotIn('image_unsupported', shown['result_reason'])
@@ -222,7 +222,7 @@ class GlanceContinuityTests(unittest.TestCase):
         self.assertEqual(glance_activity_outcome(row, self.cfg, self.store)['result'], '失败')
         self.store.append('test/tools.jsonl', receipt)
         result = glance_activity_outcome(row, self.cfg, self.store)
-        self.assertEqual(result['result'], '部分完成')
+        self.assertEqual(result['result'], '失败')
         self.assertIn('屏幕消息已显示', result['result_reason'])
 
     def test_unconfirmed_cancelled_and_stale_display_callbacks_cannot_invent_text(self):
