@@ -9,6 +9,7 @@ from contextlib import closing
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 
 import test_phase4_m3_dream as dream
 from test_memory_363 import memory_character
@@ -374,8 +375,37 @@ class FormationFlowTests(unittest.TestCase):
         self.assertIn('12-07 08:45', body)
         self.assertIn('elated', body)
         self.assertNotIn('happy', body)
+        rewrite, status, _ = self.native.invoke('hold', {'target_id': key, 'content': 'I was elated that it arrived.'})
+        self.assertEqual(status, '成功', rewrite)
         self.assertIn('elated', self.native.invoke('memory_timeline', {'event_id': eid})[0])
-        self.assertIn('happy', self.native.panel_versions(key)[0]['body'])
+        self.assertTrue(any('happy' in v['body'] for v in self.native.panel_versions(key)))
+
+    def test_replayed_interpretation_does_not_grant_unseen_edits(self):
+        self.env(None)
+        self.store.append(self.chat.path, _msg_row('parcel', 'user', 'Arrived!', datetime.now().astimezone()))
+        args = {'title': 'Order', 'content': 'The parcel arrived.', 'sources': ['chat:parcel'], 'interpretation': 'relieved'}
+        key = self.native.invoke('hold', args)[0].memory_receipt[0]
+        rewrite = {'target_id': key, 'content': 'replacement'}
+        self.memory.surfaced_versions.clear()
+        self.native.invoke('read_memory', {'memory_id': key, 'limit': 5})
+        for feeling in ('relieved', 'surprised'):
+            reply, status, _ = self.native.invoke('hold', dict(args, interpretation=feeling, link_to=key))
+            self.assertEqual(status, '成功', reply)
+            self.assertEqual(self.native.invoke('hold', rewrite)[1], '被拒绝')
+
+        self.native.invoke('read_memory', {'memory_id': key})
+        commit = self.native.events.record
+
+        def edit_before_receipt(*a, **kw):
+            saved = commit(*a, **kw)
+            self.assertTrue(self.native.panel_edit(key, {'title': 'My corrected title'})[0])
+            return saved
+
+        with patch.object(self.native.events, 'record', side_effect=edit_before_receipt):
+            reply, status, _ = self.native.invoke('hold', dict(args, interpretation='curious'))
+        self.assertEqual(status, '成功', reply)
+        self.assertEqual(self.native.invoke('hold', rewrite)[1], '被拒绝')
+        self.assertEqual(self.memory.title_for(key), 'My corrected title')
 
     def test_daytime_source_outside_history_is_available_until_deleted(self):
         self.env(lambda *a, **kw: (dream._text_msg('Thanks!'), 100, 10, 0, 'stop'))

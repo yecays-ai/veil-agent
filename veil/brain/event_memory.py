@@ -335,12 +335,12 @@ class EventMemory:
             body = replace_stage(before, existing, render_stage(revised)) if before and not state else None
             if not body:
                 raise ProjectionLocked('Cannot isolate this stage. Read the current memory before revising it.')
-            self.memory.brain_authority.commit_event_bundle(
+            saved = self.memory.brain_authority.commit_event_bundle(
                 event={**event, 'belief_history': None, 'updated_at': datetime.now().astimezone().isoformat()},
                 stages=[revised], body=body, seen_event=event, seen_body=before,
                 operation_reason='修订当时理解', embedder=self._embedder())
         return {'event_id': existing.get('event_id'), 'title': event.get('title') or title, 'memory_id': event.get('memory_id'),
-                'updated': changed, 'changed': changed, 'duplicate': True,
+                'updated': changed, 'changed': changed, 'duplicate': True, '_versions': saved['_versions'] if changed else None,
                 'stage_id': existing['stage_id'], 'source': existing.get('source')}
 
     def _save_stage(self, event, current, before, committed, stage, source, guard, *, seed=(), importance=None, pinned=None):
@@ -351,13 +351,12 @@ class EventMemory:
                      revision=int(event.get('revision') or 0) + 1)
         addition = render_stage(stage) if before or stage.get('interpretation') else stage['text']
         body = '\n\n'.join(filter(None, ((before or '').rstrip(), addition)))
-        saved = self.memory.brain_authority.commit_event_bundle(
+        return self.memory.brain_authority.commit_event_bundle(
             event=event, stages=seed, stage=stage, body=body, title=event.get('title') or 'Event',
             importance=importance, pinned=pinned, embedder=self._embedder(),
             ledger_rows=self._stage_evidence_ledger(stage, source, record_time(stamp)),
             operation_reason='追加经历进展' if before else '新建经历',
             seen_event=current, seen_body=before, if_current=guard)
-        return {**saved, '_addition': addition} if saved else None
 
     @_serialized
     def record(self, text, title='', *, why='', at=None, importance=None, pinned=None,
@@ -428,7 +427,7 @@ class EventMemory:
         return {
             'event_id': event['event_id'], 'title': event.get('title') or title,
             'memory_id': result['memory_id'], 'updated': before is not None,
-            'changed': result['changed'], 'locked': False, 'index_pending': result['index_pending'], '_addition': result['_addition'],
+            'changed': result['changed'], 'locked': False, 'index_pending': result['index_pending'], '_versions': result['_versions'],
             'at': stage.get('at'), 'at_known': stage.get('at_known'), 'saved_at': stage.get('saved_at'),
             'source': stage.get('source'), 'stage_id': stage['stage_id'],
         }

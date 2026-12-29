@@ -21,7 +21,7 @@ from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import (
     BrainRead, effective_memory_body, memory_edit_guards, memory_story, read_dream_memories,
 )
-from veil.brain.storage.primitives import ACTIVE_MEMORY_SQL, SCHEMA, direct_source_key, event_edit_state, recall_visible
+from veil.brain.storage.primitives import ACTIVE_MEMORY_SQL, SCHEMA, card_revision, direct_source_key, event_edit_state, recall_visible
 
 
 dream_writes = ContextVar('dream_writes', default=None)
@@ -427,7 +427,7 @@ class BrainAuthority:
                             embedder=None, operation_reason='经历记忆更新', ledger_rows=(),
                             seen_body=None, merge_sources=None, seen_event=..., archive_raw=True, if_current=None, expected_revisions=None):
         embed = method if callable(method := getattr(embedder, 'embed', None)) else embedder
-        memory_id, result = event.get('memory_id'), None
+        memory_id, result, versions = event.get('memory_id'), None, None
         needs_vector = body and body != seen_body
         stale = needs_vector and if_current and not if_current()
         vector, state = brain_writer._vector(body, None, embed) if needs_vector and not stale else (None, None)
@@ -452,25 +452,25 @@ class BrainAuthority:
             reviewed = seen_event if isinstance(seen_event, dict) else {}
             if memory_id and event_edit_state(target, reviewed):
                 raise ProjectionLocked('This experience is locked or edited on the memory page; nothing was changed.')
-            if target is not None and seen_body is not None:
+            if target is not None and (seen_body is not None or body):
                 live = effective_memory_body(conn, memory_id, target['body'], archived=target['bucket'] == 'archive')
-                if live.strip() != str(seen_body).strip():
+                if seen_body is not None and live.strip() != str(seen_body).strip():
                     raise ProjectionConflict('event projection changed concurrently')
             if body is not None and str(body).strip():
+                changes = {'body': body, **({'title': title[:100]} if title else {}),
+                           **({'why_remembered': why_remembered} if why_remembered else {})}
                 if memory_id:
                     result = brain_writer.apply_update_memory(
-                        conn, memory_id, {'body': body, **({'title': title[:100]} if title else {}),
-                                          **({'why_remembered': why_remembered} if why_remembered else {})},
-                        vector=vector, state=state, operation_reason=operation_reason, embedder_model=embed_model,
-                        archive_raw=archive_raw, event_id=event['event_id'])
+                        conn, memory_id, changes, vector=vector, state=state, operation_reason=operation_reason,
+                        embedder_model=embed_model, archive_raw=archive_raw, event_id=event['event_id'])
                 else:
-                    result = brain_writer.apply_create_memory(conn, {
-                        'body': body, 'title': (title or event.get('title') or 'Event')[:100],
-                        'importance': 10 if pinned is True else importance, 'pinned': pinned is True,
-                        'why_remembered': why_remembered,
-                    }, vector=vector, state=state, embedder_model=embed_model)
+                    changes.update(title=(title or event.get('title') or 'Event')[:100],
+                                   importance=10 if pinned is True else importance, pinned=pinned is True)
+                    result = brain_writer.apply_create_memory(conn, changes, vector=vector, state=state, embedder_model=embed_model)
                     memory_id = result['memory_id']
                     event = {**event, 'memory_id': memory_id}
+                versions = (card_revision({**target, 'body': live}) if target else None,
+                            card_revision({**(target or {}), **changes}))
             if merge_sources:
                 self._apply_event_merge(conn, event, merge_sources)
             if body:
@@ -495,7 +495,7 @@ class BrainAuthority:
             self._retry_pending(embed)
         return {'memory_id': memory_id,
                 'index_pending': (result or {}).get('vector_state') == 'pending',
-                'changed': bool(result and result.get('changed', True)), 'locked': False, 'event': event}
+                'changed': bool(result and result.get('changed', True)), 'locked': False, 'event': event, '_versions': versions}
 
     @staticmethod
     def _apply_event_merge(conn, event, merge_sources):

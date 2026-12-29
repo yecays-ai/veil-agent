@@ -585,24 +585,19 @@ class NativeMemoryTools:
             pinned=pinned, importance=importance, link_to=link_to,
         ).items() if v}
         source = _merge_provenance(self.memory, explicit_sources)
-        prior = self._effective_card(link_to) if link_to else None
         saved = record_memory(self.memory, fields, events=self.events, via='hold', source=source)
         memory_id = saved['memory_id']
-        if not saved.get('duplicate'):
-            # Sign what the tool wrote onto the body Peter knew, not whatever is now in the database.
-            created = memory_id != link_to
-            if created or prior and self.memory.surfaced_versions.get(link_to) == card_revision(prior):
-                addition = saved.get('_addition', fields['content'])
-                body = addition if created else '\n\n'.join(filter(None, (prior['body'].rstrip(), addition)))
-                known = ({'title': saved.get('title', fields.get('title')),
-                          'why_remembered': '' if saved.get('event_id') else fields.get('why_remembered')}
-                         if created else prior)
-                self.memory.mark_surfaced({memory_id: card_revision({**known, 'body': body})})
         if saved.get('duplicate') and not saved.get('changed'):
             return MemoryToolResult(f'This entry is already saved (memory {memory_id}). Nothing changed.', memory_id), '成功', summary
+        if versions := saved.get('_versions'):
+            before, after = versions
+            if before is None or self.memory.surfaced_versions.get(memory_id) == before:
+                self.memory.mark_surfaced({memory_id: after})
+        elif not saved.get('event_id'):
+            self.memory.mark_surfaced({memory_id: card_revision({**fields, 'body': fields['content']})})
         if event_id := saved.get('event_id'):
             stage_id = saved.get('stage_id') or ''
-            if saved.get('duplicate') and saved.get('changed'):
+            if saved.get('duplicate'):
                 return MemoryToolResult(f'Updated interpretation for stage {stage_id} in memory {memory_id}.',
                                         memory_id, edited=True), '成功', f'修订理解：{summary}'
             if saved.get('separate_linked'):
