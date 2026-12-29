@@ -1,4 +1,5 @@
 """Recall across tool steps, history trimming and chat restarts."""
+import re
 from types import SimpleNamespace
 import unittest
 
@@ -11,6 +12,59 @@ from veil.core.veil_agent import Store
 
 
 class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
+    def test_continues_search_from_offered_offset_then_reads_a_late_hit(self):
+        self.rows = {f'jar{i}': {'title': f'Jar {i}', 'content': f'Apricot jar number {i}.'} for i in range(10)}
+        chat, model, memory = self.build(30000)
+        chat.opening_pending = False
+        chat.cfg.tools['max_steps'] = 4
+        _, chat.tools = native_chat_tools(memory)
+        pages = []
+
+        def respond(messages, **kwargs):
+            results = [m['content'] for m in messages if m['role'] == 'tool']
+            if not results:
+                schema = next(t['function'] for t in kwargs['tools'] if t['function']['name'] == 'recall')
+                self.assertIn('offset', schema['parameters']['properties'])
+                return _tool_message(('find', 'recall', {'query': 'apricot'})), 100, 10, 0
+            last = results[-1]
+            if len(results) <= 2:
+                pages.extend(re.findall(r'Memory ID: (\w+)', last))
+                if match := re.search(r'next_offset: (\d+)', last):
+                    return _tool_message(('more', 'recall', {'query': 'apricot', 'offset': int(match[1])})), 100, 10, 0
+                return _tool_message(('read', 'read_memory', {'memory_id': pages[-1]})), 100, 10, 0
+            self.assertIn(self.rows[pages[-1]]['content'], last)
+            return _text_message('Found the jar.'), 100, 10, 0
+
+        model.side_effect = respond
+        chat.send('Check the pantry', message_id='pantry')
+        self.assertCountEqual(pages, self.rows)
+        self.assertEqual(model.call_count, 4)
+
+    def test_main_model_gets_extra_semantic_clue_and_reads_the_middle(self):
+        self.rows = {f'jar{i}': {'title': f'Jar {i}', 'content': f'Apricot jar {i}.', 'vector': [1, 0, 0]} for i in range(8)}
+        self.rows['ribbon'] = {'title': 'Kitchen ribbon', 'content': 'Yellow fruit. ' * 80 +
+                               'I changed my mind.' + ' The sun rose.' * 80, 'vector': [1, 0.1, 0]}
+        chat, model, memory = self.build(30000)
+        chat.opening_pending = False
+        memory.judge.set_enabled(False)
+        _, chat.tools = native_chat_tools(memory)
+
+        def respond(messages, **kwargs):
+            sent = message_text(messages)
+            if model.call_count == 1:
+                self.assertNotIn('I changed my mind.', sent)
+                key = re.search(r'read_memory with memory_id "([^"]+)"', sent)[1]
+                return _tool_message(('detail', 'read_memory', {'memory_id': key})), 100, 10, 0
+            self.assertIn('I changed my mind.', sent)
+            return _text_message('I remember changing my mind.'), 100, 10, 0
+
+        model.side_effect = respond
+        chat.send('apricot', message_id='fruit')
+        self.assertEqual(memory.judge.model.calls, [])
+        self.assertEqual(memory.last_recall_debug['vector'], ['ribbon'])
+        self.assertIn('ribbon', memory.last_recall_debug['lifecycle']['received'])
+        self.assertEqual(model.call_count, 2)
+
     def test_a_large_tool_result_does_not_push_out_the_memory_or_the_recent_exchange(self):
         self.seed_history()
         chat, model, memory = self.build(9000)

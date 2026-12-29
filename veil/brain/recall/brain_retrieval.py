@@ -17,7 +17,6 @@ from veil.brain.storage.brain_read import BrainRead
 from veil.brain.storage.primitives import sha256_hex
 from veil.core.agent_types import RequestNotSent
 
-SEARCH_SPARE_HITS = 5
 DEFAULTS = {'backend': 'brain', 'weight_vector': 0.65, 'weight_keyword': 0.35, 'stopwords_enabled': False, 'candidate_k': 8}
 WORD = re.compile(r'[\u4e00-\u9fffA-Za-z0-9_]')
 DATE = re.compile(r'(\d{4})-(\d{2})-(\d{2})')
@@ -195,7 +194,7 @@ class BrainIndex:
         return bool(self.rows and (not model or not self.embedding_model or str(model).strip() == self.embedding_model))
 
     def search(self, query, limit=8, embedder=None, *, query_vector=None, model='', date_from='', date_to='',
-               diagnostics=None, weights=None, _retry=True):
+               diagnostics=None, weights=None, offset=0, _retry=True):
         start_date, end_date = (created_date(date_from) if date_from else ''), (created_date(date_to) if date_to else '')
         if date_from and not start_date:
             raise ValueError('invalid date_from')
@@ -243,18 +242,14 @@ class BrainIndex:
             score = vw * vector_scores.get(mid, 0.0) / vector_top + kw * keyword_scores.get(mid, 0.0) / keyword_top
             if score <= 0:
                 continue
-            try:
-                imp = int(row[2] or 5)
-            except (TypeError, ValueError):
-                imp = 5
-            scored.append((score + min(0.05, max(0.0, (imp - 5) * 0.01)), mid, row))
+            scored.append((score, mid, row))
         scored.sort(key=lambda it: (-it[0], it[1]))
-        winners = scored[:limit]
+        winners = scored[offset:offset + limit]
         content = self._winner_content([r for _, _, r in winners]) if winners else {}
         if len(content) != len(winners) and _retry:
             self.refresh(force=True)
             return self.search(query, limit, query_vector=original_vector, model=model, date_from=date_from,
-                               date_to=date_to, diagnostics=diag, weights=weights, _retry=False)
+                               date_to=date_to, diagnostics=diag, weights=weights, offset=offset, _retry=False)
         result = [{'id': k, 'title': content[k][0], 'body': content[k][1], 'created': cr or '', 'importance': imp, 'score': round(s, 6)}
                   for s, k, (_, cr, imp, *_) in winners if k in content]
         diag.update(count=len(result), keyword_only=not vector_scores,
@@ -308,11 +303,11 @@ def format_hit(item):
     return f"[bucket_id:{item['id']}] {item['title']}\n{item['body']}"
 
 
-def search_rows(db_path, query, limit=8, embedder=None, settings=None, *, query_vector=None, model='', date_from='', date_to=''):
+def search_rows(db_path, query, limit=8, embedder=None, settings=None, *, query_vector=None, model='', date_from='', date_to='', offset=0):
     settings, started, diagnostics = settings or DEFAULTS, time.monotonic(), {}
     results = get_index(db_path, settings).search(
         query, limit=limit, embedder=embedder, query_vector=query_vector, model=model, date_from=date_from,
-        date_to=date_to, diagnostics=diagnostics, weights=(settings['weight_vector'], settings['weight_keyword']))
+        date_to=date_to, offset=offset, diagnostics=diagnostics, weights=(settings['weight_vector'], settings['weight_keyword']))
     return results, {'elapsed_ms': round((time.monotonic() - started) * 1000, 1), 'count': len(results),
                      'ids': [it['id'] for it in results], **diagnostics}
 

@@ -103,7 +103,6 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
             self.assertEqual(self.counts(hub)['rose'], 1)
         self.assertEqual(len(self.store.read('fake/recall-diagnostics.jsonl')), 1)
         chat.bg, stopped = None, False
-        self.memory.rotation.forget('rose')
         chat.send('garden roses')
         self.assertEqual(self.counts(hub)['rose'], 2)
 
@@ -183,24 +182,19 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
             self.assertEqual(receipts[0]['request_id'], replies[-1]['request_id'])
         self.assertEqual(self.counts(hub), {key: int(key in expected) for key in ROWS})
 
-        reopened = Memory(cfg, store, Budget(store), Mock())
-        self.addCleanup(reopened.__exit__, None, None, None)
-        self.assertEqual(set(reopened.rotation.last), set(expected))
-
     def test_failed_chat_turn_reverses_recall_marks_for_its_request(self):
         self.chat(lambda *_a, **_kw: ('Safe reply', 100, 20, 0)).send('train trip')
-        before = dict(self.memory.rotation.last), set(self.memory.surfaced_versions)
-        self.assertIn('train', before[1])
+        before = dict(self.memory.surfaced_versions)
+        self.assertIn('train', before)
 
         def fail_after_recall(messages, **_):
-            self.assertNotIn('rose', self.memory.rotation.last)
             self.assertNotIn('rose', self.memory.surfaced_versions)
             self.assertTrue(self.memory._delivery['id'])
             raise RuntimeError('fixture model transport failed')
 
         with self.assertRaises(RequestFailed):
             self.chat(fail_after_recall).send('garden roses')
-        self.assertEqual(before, (dict(self.memory.rotation.last), set(self.memory.surfaced_versions)))
+        self.assertEqual(before, self.memory.surfaced_versions)
         self.assertIsNone(self.memory._delivery)
         self.assertTrue(self.memory.last_recall_debug['lifecycle']['rolled_back'])
 
@@ -254,7 +248,6 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         self.assertIn('EDITED_GARDEN_TEXT', '\n'.join(captured))
         self.assertNotIn('OUTDATED_GARDEN_STORY', '\n'.join(captured))
         self.assertIn('rose', self.memory.surfaced_versions)
-        self.assertIn('rose', self.memory.rotation.last)
         self.assertIn('rose', chat.turn.memory_refs)
 
     def test_final_fit_keeps_the_pin_and_only_receipts_the_remaining_record(self):
@@ -277,10 +270,8 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual(['pin'], debug['lifecycle']['received'])
         self.assertIn('other', debug['budget_dropped'])
         self.assertNotIn('other', self.memory.surfaced_versions)
-        self.assertNotIn('other', self.memory.rotation.last)
 
     def test_final_fit_does_not_unlock_or_forget_a_trimmed_memory(self):
-        self.memory.rotation.last['rose'] = -5
         def provider(messages, **_):
             self.assertNotIn('garden roses planted', str(messages))
             return 'Got it.', 100, 20, 0
@@ -295,7 +286,6 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         self.assertNotIn('rose', self.memory.last_recall_debug['lifecycle']['received'])
         self.assertEqual(self.memory.without_recalled_notes('Notes\nRose', [dict(id='rose', body='garden roses', line='Rose')]), 'Notes\nRose')
         self.assertNotIn('rose', self.memory.surfaced_versions)
-        self.assertEqual(-5, self.memory.rotation.last['rose'])
 
     def test_an_archived_hit_is_explained_instead_of_silently_dropped(self):
         stale_hits = (

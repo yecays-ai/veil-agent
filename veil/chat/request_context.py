@@ -334,7 +334,7 @@ class TurnContext:
         self.memory, self.opening_turn, self.role = memory, opening_turn, role
         self.current_text, self.skip_recall = str(text), role == 'glance'
         wake = turn.autonomy and isinstance(memory_query, str)
-        self.recall_mode = {'wake': True} if wake else {'rotate': turn.autonomy}
+        self.recall_mode = {'wake': True} if wake else {'direct_only': turn.autonomy}
         self.defer_recall = bool(memory and not self.skip_recall and getattr(memory, 'budgets_recall', None) is True)
         if self.defer_recall:
             self.recall_mode['defer'] = True

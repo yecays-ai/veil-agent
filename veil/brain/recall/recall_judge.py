@@ -15,6 +15,8 @@ from openai import APITimeoutError
 
 from veil import prompts
 from veil.brain.recall.brain_retrieval import QueryEmbedder, RecallVector
+from veil.brain.recall.recall_budget import excerpt
+from veil.brain.recall.recall_rotation import CARD_CHARS
 from veil.brain.storage.primitives import load_json_dict
 from veil.core.agent_types import RequestNotSent, character_name, identity_text, user_name
 from veil.core.model_client import CONNECTION_WARM_TIMEOUT_SECONDS
@@ -24,8 +26,7 @@ COST_CATEGORY = 'recall_judge'
 COST_ACCOUNTING = 'recall-judge'
 MAX_OUTPUT_TOKENS = 200
 QUERY_CHARS = 600
-CARD_CHARS = 300
-DEFAULTS = {'enabled': True, 'timeout_seconds': 2.5, 'ombre_candidates': 8, 'vector_candidates': 8,
+DEFAULTS = {'enabled': True, 'timeout_seconds': 2.5, 'vector_candidates': 8,
             'breaker_failures': 3, 'breaker_seconds': 300}
 KEEPALIVE_PING_SECONDS = 40.0
 KEEPALIVE_WINDOW_SECONDS = 600.0
@@ -54,7 +55,7 @@ def load_settings(raw):
         settings['enabled'] = raw['enabled']
     if type(t := raw.get('timeout_seconds')) in (int, float) and 0.5 <= t <= 10:
         settings['timeout_seconds'] = float(t)
-    for k, lo, hi in (('ombre_candidates', 0, 24), ('vector_candidates', 0, 16), ('breaker_failures', 1, 20), ('breaker_seconds', 5, 3600)):
+    for k, lo, hi in (('vector_candidates', 0, 16), ('breaker_failures', 1, 20), ('breaker_seconds', 5, 3600)):
         if type(v := raw.get(k)) is int and lo <= v <= hi:
             settings[k] = v
     return settings
@@ -75,18 +76,12 @@ def card_text(row):
     except (TypeError, ValueError):
         tags = []
     tags = tags if isinstance(tags, list) else []
-    plain = ' '.join((row.get('display') or row.get('body') or '').split())
-    tail = plain[-130:]
-    opening = '…opening: ' + plain[:90] if plain else ''
-    closing = ('…ending: ' + tail)[:130] if len(tail) > 24 and tail not in plain[:150] else ''
-    shown = (opening + closing).lower()
-    lower = plain.lower()
-    for term in row.get('matches', ()):
-        if term not in shown and (pos := lower.find(term)) >= 0:
-            closing = '…match: ' + plain[max(0, pos - 50):pos + 70]
-            break
-    parts = (title[:60], opening, closing, ' '.join(t for t in tags if isinstance(t, str))[:30])
-    return ' | '.join(p for p in parts if p)[:CARD_CHARS]
+    body = row.get('display') or row.get('body') or ''
+    tags = ' '.join(t for t in tags if isinstance(t, str))[:30]
+    title = ' '.join(title.split())[:60]
+    available = CARD_CHARS - len(title) - len(tags) - 6
+    preview = excerpt(body, row.get('matches', ()), lambda part: len(part) <= available)
+    return ' | '.join(' '.join(p.split()) for p in (title, preview, tags) if p)
 
 
 def labels_for(count):
@@ -122,7 +117,7 @@ class RecallJudge:
         self.cfg, self.model, self.settings = cfg, model, settings
         self.store, self.budget, self.embedder, self.index = store, budget, embedder, index
         self.embedding_model = embedding_model
-        self.vector_on = vector_weight or settings.get('vector_candidates')
+        self.vector_weight = vector_weight
         self.switch_path, self.clock = f'{cfg.id}/recall-judge.json', time.monotonic
         self.failures, self.open_until, self.last = 0, 0.0, None
         self._lock = threading.Lock()
@@ -164,7 +159,8 @@ class RecallJudge:
         return RecallVector(tuple(vec)) if vec else vec
 
     def warm(self):
-        self._pool.submit(self._ping_connections)
+        if self.active():
+            self._pool.submit(self._ping_connections)
         self._pool.submit(self._refresh_index)
 
     def _request(self, fn, arg, stage):
@@ -189,7 +185,7 @@ class RecallJudge:
         try:
             if (index := self.index) is not None:
                 index.refresh()
-                return bool(self.vector_on and index.can_embed(self.embedding_model))
+                return bool((self.vector_weight or self.settings['vector_candidates']) and index.can_embed(self.embedding_model))
         except Exception as exc:
             logging.getLogger(__name__).warning('Recall index refresh failed (%s)', type(exc).__name__)
             return False
@@ -280,14 +276,19 @@ class RecallJudge:
     def prepare(self, query, *, wake=False):
         """None lets search embed normally. An empty vector prevents a second request."""
         report = dict(status='skipped', candidates=0, picked=[])
-        if not self.active():
+        if not self.enabled():
+            report['reason'] = 'main_model'
+        elif self.model is None or self.breaker_open():
             if self.breaker_open():
                 report['reason'] = 'breaker_open'
             return None, report
         report.update(context_mode='wake' if wake else 'chat', model_seconds=0.0, vector=[])
         started = self.clock()
         try:
-            self._touch_connections()
+            if report.get('reason') != 'main_model':
+                self._touch_connections()
+            elif not self.vector_weight:
+                return (), dict(report, embedding_wait_ms=0)
             vector = () if self._refresh_index() is False else self._request(self.embed_query, query, 'embedding')
         except Exception as exc:
             failure = exc if isinstance(exc, JudgeFailed) else JudgeFailed('embedding_error', type(exc).__name__)

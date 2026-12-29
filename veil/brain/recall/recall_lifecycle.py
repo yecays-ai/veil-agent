@@ -1,4 +1,4 @@
-"""Automatic recall selection, delivery receipts and cooldowns for Memory."""
+"""Automatic recall selection, delivery receipts for Memory."""
 
 import hashlib
 import queue
@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from veil.brain.recall import brain_retrieval, recall_budget
 from veil.brain.recall.recall_judge import QUERY_CHARS, JudgeFailed, RecallJudge
 from veil.brain.recall.recall_judge import load_settings as judge_settings
-from veil.brain.recall.recall_rotation import Cooldown, select_blocks
+from veil.brain.recall.recall_rotation import select_blocks
 from veil.brain.recall.recall_rotation import settings as recall_settings
 from veil.brain.storage import brain_events
 from veil.brain.storage.brain_read import BrainRead, event_bodies, resolved_event_body
@@ -46,12 +46,7 @@ class RecallLifecycle:
         self.embedding_model = str((cfg.memory or {}).get('model') or '').strip()
         self.recall_index = brain_retrieval.get_index(authority.db_path, self.retrieval_settings)
         self.association_path = f'{cfg.id}/recall-association.json'
-        self.rotation_path = f'{cfg.id}/memory/_agent/recall-rotation.jsonl'
-        try:
-            saved = store.read(self.rotation_path)
-        except Exception:
-            saved = []
-        self.rotation, self.rng, self.judge = Cooldown(saved[-1] if saved else None), random.Random(), None
+        self.rng, self.judge = random.Random(), None
 
     def _read_opening_rows(self):
         with BrainRead(self.brain_authority.db_path) as reader:
@@ -171,7 +166,7 @@ class RecallLifecycle:
 
     # ---------- Automatic recall candidate pipeline ----------
 
-    def _search(self, query, limit, *, judge=None, vector=None, date_from='', date_to=''):
+    def _search(self, query, limit, *, judge=None, vector=None, date_from='', date_to='', offset=0):
         # Resolve the client only when the index needs a vector. Never retry a paid request.
         started, fallback = time.monotonic(), {}
 
@@ -190,19 +185,17 @@ class RecallLifecycle:
         rows, meta = brain_retrieval.search_rows(
             self.brain_authority.db_path, query, limit=limit, embedder=embed, query_vector=vector,
             model=self.embedding_model, settings=self.retrieval_settings,
-            date_from=date_from, date_to=date_to)
+            date_from=date_from, date_to=date_to, offset=offset)
         return rows, {**meta, **fallback}
 
-    def _find_recall_candidates(self, query, recall_cfg, opening, *, rotate, widen, wake):
-        ret_cfg = self.retrieval_settings
-        judge = self.judge if (wake or not rotate) and query.strip() else None
+    def _find_recall_candidates(self, query, recall_cfg, opening, *, direct_only, wake):
+        judge = self.judge if (wake or not direct_only) and query.strip() else None
         debug = self.last_recall_debug
         vector = None
         if judge:
             vector, debug['judge'] = judge.prepare(query, wake=wake)
-        candidate_k = ret_cfg['candidate_k']
-        asked = recall_cfg['rotation_candidates'] if widen else max(candidate_k, 3 + brain_retrieval.SEARCH_SPARE_HITS)
-        normal = [r['id'] for r in self.search_candidates(query, asked, vector=vector)]
+        candidate_k = self.retrieval_settings['candidate_k']
+        normal = [r['id'] for r in self.search_candidates(query, candidate_k, vector=vector)]
         if vector is None:
             return normal, None
         choice = debug['judge']
@@ -217,29 +210,29 @@ class RecallLifecycle:
         association_enabled = recall_cfg['association_enabled'] and self._recall_enabled()
         association = list(opening) if association_enabled else []
         if association_enabled and not wake:
-            with self.mutex:
-                excluded = set(normal).union(opening) | {
-                    k for k, turn in self.rotation.last.items() if turn >= self.rotation.turn - 2}
+            excluded = set(normal).union(opening, self.replacing_ids)
             try:
                 sample = self.recall_index.association_candidate(self.rng, excluded)
                 association += sample
                 debug['association']['sampled'] = sample
             except (OSError, sqlite3.Error, ValueError, ImportError) as exc:
                 self.retrieval_failure('natural_association', exc)
-        limit = max(3, recall_cfg['rotation_candidates']) if wake else max(candidate_k, judge.settings['ombre_candidates'])
         try:
-            extra = judge.vector_candidates(vector, set(normal[:limit]).union(association, self.replacing_ids), choice)
+            extra = judge.vector_candidates(vector, set(normal).union(association, self.replacing_ids), choice)
         except JudgeFailed:
             return normal, None
-        return normal, dict(association=association, extra=extra, limit=limit, associate=association_enabled)
+        return normal, dict(association=association, extra=extra, associate=association_enabled)
 
-    def _choose(self, query, recent, normal, cards, wake, *, association, extra, limit, associate):
+    def _choose(self, query, recent, normal, cards, wake, *, association, extra, associate):
         choice = self.last_recall_debug['judge']
         direct = [k for k in normal if k in cards]
         associated = [k for k in association if k in cards and k not in direct]
-        pool = {k: cards[k] for k in direct[:limit] + associated}
+        pool = {k: cards[k] for k in direct + associated}
         vectors = [k for k in extra if k in cards and k not in pool]
-        choice.update(hybrid_limit=limit + len(associated), hybrid_candidates=len(pool), vector=vectors)
+        choice.update(hybrid_candidates=len(pool), vector=vectors)
+        if choice.get('reason') == 'main_model':
+            choice.update(candidates=len(pool) + len(vectors), suggestions=vectors + associated)
+            return direct + vectors + associated
         pool.update((k, cards[k]) for k in vectors)
         try:
             return self.judge.choose(query, pool, choice, wake=wake, recent=recent, associate=associate)
@@ -317,7 +310,7 @@ class RecallLifecycle:
                 self.retrieval_failure('experience_directory', exc)
         return normal, cards
 
-    def context(self, query, *, include_opening=True, recent=None, rotate=False, wake=False, defer=False):
+    def context(self, query, *, include_opening=True, recent=None, direct_only=False, wake=False, defer=False):
         self._turn_local.seen = set()
         self._shown.clear()
         self._blocks, self._include_opening = [], include_opening
@@ -329,11 +322,8 @@ class RecallLifecycle:
             'degraded': '', 'lifecycle': {},
         }
         recall_cfg = self.effective_recall_settings()
-        widen = (rotate or wake) and recall_cfg['rotation_candidates'] > 3
-        with self.mutex:
-            self.rotation.turn += 1
         opening = {row['id']: row['title'] for row in self.opening}
-        candidates = self._find_recall_candidates(query, recall_cfg, opening, rotate=rotate, widen=widen, wake=wake)
+        candidates = self._find_recall_candidates(query, recall_cfg, opening, direct_only=direct_only, wake=wake)
         if not include_opening:
             opening.clear()
         try:
@@ -352,6 +342,8 @@ class RecallLifecycle:
         if not recall_cfg['association_enabled']:
             choice = {}
         status = choice.get('status', 'disabled')
+        if choice.get('reason') == 'main_model':
+            status = 'main_model'
         if choice.get('outcome') == 'no_candidates':
             status = 'no_candidates'
         mode, reason = {
@@ -364,7 +356,7 @@ class RecallLifecycle:
                                     picked=choice.get('picked', []))
         self._blocks, dropped = select_blocks(
             normal, {k: v for k, v in opening.items() if k in cards}, cards, recall_cfg,
-            rotation=self.rotation.last, judge=debug['judge'], widen=widen, wake=wake)
+            judge=debug['judge'], wake=wake)
         debug['dropped'].extend(dropped)
         return [] if defer else self.finish_recall()
 
@@ -396,12 +388,12 @@ class RecallLifecycle:
                     'paragraphs': it.get('paragraphs'), 'not_shown': bool(it.get('not_shown')), 'read_id': it['id'],
                     'event': it.get('event_id') or '', 'story': not it.get('not_shown') and bool(
                         it.get('primary_story') or it.get('related'))} for it in items],
-            relevant_recall=[it['id'] for it in recall_items if it.get('kind') in ('search', 'context', 'relevant', 'rotation')],
+            relevant_recall=[it['id'] for it in recall_items if it.get('kind') in ('search', 'context', 'relevant')],
             lifecycle={'delivered': False, 'rolled_back': False, 'received': list(receipt['seen'])}, budget=plan,
         )
         return list(messages.values())
 
-    # ---------- Recall delivery lifecycle & rotation ----------
+    # ---------- Recall delivery lifecycle ----------
 
     @property
     def last_context_refs(self):
@@ -439,20 +431,11 @@ class RecallLifecycle:
             seen = receipt['seen']
             for key, (kind, revision) in receipt.pop('attempt', {}).items():
                 if key not in seen:
-                    seen[key] = (self.rotation.last.get(key), self.surfaced_versions.get(key), revision, kind)
+                    seen[key] = (self.surfaced_versions.get(key), revision, kind)
                     if revision is not None:
                         self.mark_surfaced({key: revision})
-                    self.rotation.mark((key,))
             self.last_recall_debug['lifecycle'].update(received=list(seen))
-            return {k: kind for k, (_, _, _, kind) in seen.items()}
-
-    def release_recall(self, keys):
-        with self.mutex:
-            remembered = self.rotation.last.keys() & (keys or ())
-            for key in remembered:
-                self.rotation.forget(key)
-        if remembered:
-            self._save_rotation()
+            return {k: kind for k, (_, _, kind) in seen.items()}
 
     def rollback_recall(self, request_id=''):
         with self.mutex:
@@ -460,19 +443,13 @@ class RecallLifecycle:
             if not receipt or (request_id and receipt['id'] != request_id) or (not request_id and receipt.get('persisted')):
                 return False
             self._delivery = None
-            for key, (previous, prior, delivered, _) in receipt['seen'].items():
+            for key, (prior, delivered, _) in receipt['seen'].items():
                 if delivered is not None and self.surfaced_versions.get(key) == delivered:
                     if prior is None:
                         self.surfaced_versions.pop(key, None)
                     else:
                         self.surfaced_versions[key] = prior
-                if previous is None:
-                    self.rotation.forget(key)
-                else:
-                    self.rotation.last[key] = previous
             self.last_recall_debug['lifecycle'].update(delivered=False, rolled_back=True)
-        if receipt.get('persisted') and receipt['seen']:
-            self._save_rotation()
         return True
 
     def confirm_delivery(self, request_id=''):
@@ -482,14 +459,6 @@ class RecallLifecycle:
                 return
             receipt['persisted'] = True
             self.last_recall_debug['lifecycle'].update(delivered=True, rolled_back=False)
-        if receipt['seen']:
-            self._save_rotation()
-
-    def _save_rotation(self):
-        try:
-            self.store.replace(self.rotation_path, self.rotation.snapshot())
-        except Exception as exc:
-            self.retrieval_failure('rotation_state', exc)
 
     @property
     def recall_labels(self):
@@ -547,9 +516,14 @@ class RecallLifecycle:
     def association_status(self):
         eff = self.effective_recall_settings()
         recall_enabled = self._recall_enabled()
-        enabled = recall_enabled and eff['association_enabled'] and self.judge and self.judge.active()
+        mode = 'disabled'
+        if recall_enabled and eff['association_enabled'] and self.judge:
+            if self.judge.active():
+                mode = 'judge'
+            elif not self.judge.enabled():
+                mode = 'main_model'
         return {'available': True, 'recall_enabled': recall_enabled, 'enabled': eff['association_enabled'],
-                'effective_mode': 'judge' if enabled else 'disabled', 'persistence_path': self.association_path}
+                'effective_mode': mode, 'persistence_path': self.association_path}
 
     def set_association_enabled(self, enabled):
         state = {'association_enabled': bool(enabled)}

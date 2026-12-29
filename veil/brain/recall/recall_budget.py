@@ -3,7 +3,7 @@ from bisect import bisect_right
 import math
 import re
 
-from veil.brain.recall.recall_rotation import MEMORY_READ_PAGE_CHARS, bookends, sentence_parts
+from veil.brain.recall.recall_rotation import bookends, sentence_parts
 from veil.core.facts import estimate_message_tokens, message_request_bytes
 
 _PARAGRAPH = re.compile(r'\n\s*\n')
@@ -77,46 +77,47 @@ def matched_excerpt(body, terms, shown, fits):
     return window(size) if size >= 0 and (term or size >= min(12, len(body))) else ''
 
 
-def project(block, space, tools, fits=None):
+def excerpt(text, terms, allowed):
+    if allowed(text):
+        return text
+    preview = bookends(text, allowed)
+    match = matched_excerpt(text, terms, preview, allowed)
+    if match and preview and '\n\n[…]\n\n' in preview:
+        combined = preview.replace('\n\n[…]\n\n', '\n\n' + match + '\n\n', 1)
+        if allowed(combined):
+            return combined
+    return match or preview
+
+
+def project(block, tools, fits=None):
     """Render from the original once per budget, never reparse a previous preview."""
     header, _, body = block['text'].partition('\n')
     related, directory = block.get('related', ''), block.get('directory', '')
     pointer = read_pointer(block['id'], block.get('event_id'), tools) if 'limit' in block else block.get('pointer', '')
-    limit = min(block.get('limit') or MEMORY_READ_PAGE_CHARS, MEMORY_READ_PAGE_CHARS)
-    capped = pointer and not block.get('pinned') and (block.get('limit') or space is not None)
+    limit = block.get('limit') if pointer and not block.get('pinned') else None
     full = body + ('\n\n' + related if related else '')
     suffix = ' '.join(filter(None, (pointer, directory)))
-    if fits is None and (not capped or len(full) <= limit):
-        return dict(block, text='\n'.join(filter(None, (header, full, suffix if directory else ''))))
+    if fits is None and (not limit or len(full) <= limit):
+        linked = directory or (block.get('event_id') and 'memory_timeline' in tools)
+        return dict(block, text='\n'.join(filter(None, (header, full, suffix if linked else ''))))
 
     def render(part):
         return '\n'.join(filter(None, (header, part, suffix)))
 
     def room(part):
-        return (not capped or len(part) <= limit) and (not fits or fits(render(part)))
+        return (not limit or len(part) <= limit) and (not fits or fits(render(part)))
 
     terms = block.get('matches', ())
 
-    def excerpt(text, allowed):
-        if allowed(text):
-            return text
-        preview = bookends(text, allowed)
-        match = matched_excerpt(text, terms, preview, allowed)
-        if match and preview and '\n\n[…]\n\n' in preview:
-            combined = preview.replace('\n\n[…]\n\n', '\n\n' + match + '\n\n', 1)
-            if allowed(combined):
-                return combined
-        return match or preview
-
     # Keep a reviewed correction with its source. If both are long, reserve
     # equal space first, then give the story whatever the source did not use.
-    source = excerpt(body, lambda part: room(part + '\n\n' + related)) if related else excerpt(body, room)
+    source = excerpt(body, terms, lambda part: room(part + '\n\n' + related)) if related else excerpt(body, terms, room)
     if related and not source:
         label, _, story = related.partition('\n')
         bridge = '\n\n' + label + '\n'
         # Charge a second copy only for sizing, including UTF-8 bytes and JSON escaping.
-        source = excerpt(body, lambda part: room(part + bridge + part))
-        end = excerpt(story, lambda part: room(source + bridge + part)) if source else ''
+        source = excerpt(body, terms, lambda part: room(part + bridge + part))
+        end = excerpt(story, terms, lambda part: room(source + bridge + part)) if source else ''
         related = label + '\n' + end if end else ''
         if not related:
             source = ''
@@ -177,7 +178,7 @@ def assemble(blocks_out, include_opening, *, space, history_tokens, protected_to
         return rendered
 
     def project_at(idx, fits=None):
-        return project(blocks_out[idx], space, read_tools, fits)
+        return project(blocks_out[idx], read_tools, fits)
 
     selected = [project_at(i) for i in range(len(blocks_out))]
     dropped = []
@@ -190,14 +191,7 @@ def assemble(blocks_out, include_opening, *, space, history_tokens, protected_to
         headers = min(headers, actual, max(0, space - protected_tokens))
         plan = split(space - headers, history_tokens, actual - headers, protected_tokens, auxiliary_tokens)
         plan.update(space=space, memory_need=actual, memory=plan['memory'] + headers)
-        preview = min((b for b in selected if b.get('partial') and not b.get('not_shown')), key=lambda b: b['priority'], default=None)
-        preview_cost = tokens_for(preview['text'], calibration) if preview else 0
-        floor = min(actual, max(0, space - protected_tokens), headers + preview_cost)
-        increase = max(0, floor - plan['memory'])
-        from_history = min(increase, max(0, plan['history'] - protected_tokens))
-        plan['history'] -= from_history
-        plan['auxiliary'] -= increase - from_history
-        memory_allowance = plan['memory'] = plan['memory'] + increase
+        memory_allowance = plan['memory']
         if actual > memory_allowance:
             selected, dropped = fit(selected, memory_allowance, max(0.15, min(1.0, calibration)), groups, project_at)
             rendered = messages_for(selected)

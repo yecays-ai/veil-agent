@@ -250,8 +250,8 @@ def overview(hub):
         mem_cfg = getattr(cfg, 'memory', None) or {}
         assoc = {'available': False, 'recall_enabled': bool(mem_cfg.get('enabled', True)),
                  'enabled': load_rot_settings(mem_cfg)['association_enabled'], 'effective_mode': 'disabled'}
-    control = layer('association', '联想候选', assoc['effective_mode'] == 'judge', '只扩展候选，是否想起及如何使用由模型判断',
-                    enabled=assoc['enabled'], warning='已启用 · 等待召回和判官就绪', effective_mode=assoc['effective_mode'])
+    control = layer('association', '联想候选', assoc['effective_mode'] in ('judge', 'main_model'), '只扩展候选，是否想起及如何使用由模型判断',
+                    enabled=assoc['enabled'], warning='已启用 · 等待召回就绪', effective_mode=assoc['effective_mode'])
     assoc = {**assoc, 'status_text': control['status_text'], 'controls': [control]}
     latest_health = load_latest_report(data_root, cfg.id) if (data_root is not None and cfg is not None) else None
     recall_config = None

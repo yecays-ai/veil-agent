@@ -88,10 +88,13 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
             sent = memory.finish_recall(space=space, request_id='long')
             text = message_text(sent)
             self.assertIn('她选了振袖', text)
-            self.assertIn('read_memory', text)
-            self.assertEqual(2, text.count('[…]'))
+            if space == 3000:
+                self.assertIn('前' * 1100 + ' 她选了振袖 ' + '后' * 1100, text)
+            else:
+                self.assertIn('read_memory', text)
+                self.assertEqual(2, text.count('[…]'))
             self.assertLessEqual(estimate_message_tokens(sent, 0.4), space)
-            self.assertFalse(memory.last_recall_debug['items'][0]['complete'])
+            self.assertEqual(space == 3000, memory.last_recall_debug['items'][0]['complete'])
         memory.stage_recall_attempt(sent, 'long')
         memory.receive_recall('long')
         self.assertIn('long', memory.surfaced_versions)
@@ -124,7 +127,6 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
         memory.stage_recall_attempt(sent, 'pointer')
         memory.receive_recall('pointer')
         self.assertNotIn('long', memory.surfaced_versions)
-        self.assertNotIn('long', memory.rotation.last)
         self.assertNotIn('long', memory.last_context_refs)
         self.assertTrue(memory.last_recall_debug['items'][0]['not_shown'])
 

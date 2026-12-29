@@ -505,8 +505,6 @@ class Chat:
         if self.memory and opening_turn and self.opening_refresh_needed:
             self.memory.refresh_opening()
             self.opening_refresh_needed = False
-        if self.memory and replaced_replies:
-            self.memory.release_recall([ref for r in replaced_replies for ref in r.get('memory_refs') or [] if isinstance(ref, str)])
         context = start_request(self, visible_text, opening_turn=opening_turn, memory_query=memory_query)
         if persist_user and not (autonomy or message_id or user_events or regeneration_parent_message_id or retry_batch):
             message_id = uuid.uuid4().hex

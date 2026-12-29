@@ -240,7 +240,7 @@ class JudgeTimerTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         store = Store(Path(tmp.name))
         cfg.id = 'fake'
-        judge = RecallJudge(cfg, model, {'timeout_seconds': timeout, 'ombre_candidates': 8,
+        judge = RecallJudge(cfg, model, {'timeout_seconds': timeout,
                             'vector_candidates': 8, 'enabled': True, 'breaker_failures': 3, 'breaker_seconds': 60},
                             store=store, budget=Budget(store), embedder=None)
         self.addCleanup(judge.close)

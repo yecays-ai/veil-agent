@@ -221,8 +221,8 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         user = self.model.calls[0][0][1]['content']
         self.assertNotIn('mention', system.lower())
         self.assertNotIn('remember', system.lower())
-        self.assertIn('…opening: OPENING_DETAIL', user)
-        self.assertIn('…ending:', user)
+        self.assertIn('OPENING_DETAIL', user)
+        self.assertIn('[…]', user)
         self.assertIn('CLOSING_DETAIL', user)  # both ends survive the card budget
         self.assertNotIn('MIDDLE_ONLY_PRIVATE_MARKER', user)
         self.assertEqual({'json_output': True, 'max_tokens': 200, 'thinking': 'prefer_disabled', 'request_timeout': 0.4},
@@ -233,12 +233,11 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual(['cactus'], self.recall(memory)[0])
         self.model.answer = '{"ids": []}'
         self.assertEqual([], self.recall(memory, '那我当时是什么反应？')[0])
-        memory.rotation.turn += 1
         self.model.answer = None
         self.assertEqual(['cactus'], self.recall(memory)[0])
 
     # --- failures keep ticket 381's recall, quickly ---------------------------------------------------------------
-    def assert_falls_back(self, memory, reason, limit=1.5, expected=('hidden', 'digested', 'cactus')):
+    def assert_falls_back(self, memory, reason, limit=1.5, expected=('hidden', 'digested', 'cactus', 'second', 'junk', 'quake')):
         started = time.monotonic()
         refs, _ = self.recall(memory)
         self.assertLess(time.monotonic() - started, limit)
@@ -257,7 +256,7 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
             ('embedding_error', {'embedder': FakeEmbedder(error=ConnectionError('no route'))}),
         ):
             with self.subTest(reason=reason):
-                expected = ('hidden', 'junk') if reason == 'embedding_error' else ('hidden', 'digested', 'cactus')
+                expected = ('hidden', 'junk') if reason == 'embedding_error' else ('hidden', 'digested', 'cactus', 'second', 'junk', 'quake')
                 self.assert_falls_back(self.memory(**provider), reason, limit=1.2, expected=expected)
 
     def test_an_exhausted_budget_keeps_todays_recall_and_sends_nothing(self):
@@ -308,7 +307,7 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual(memory.last_recall_debug['retrieval']['degraded'], 'keyword_only')
         self.assertEqual(self.model.calls, [])
 
-    def test_outage_keeps_direct_hits_and_pins_without_dumping_the_candidate_pool(self):
+    def test_outage_keeps_all_direct_hits_and_pins(self):
         rows = {f'card{i}': {'content': f'Garden roses in row {i}', 'title': f'Bed {i}'} for i in range(8)}
         rows['card7']['pinned'] = True
         memory = self.memory(rows, model=FakeJudgeModel(error=TimeoutError()), settings={'breaker_failures': 1})
@@ -316,8 +315,7 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
             refs, _ = self.recall(memory, 'garden roses')
             debug = memory.last_recall_debug
             self.assertEqual(debug['judge']['status'], status)
-            self.assertEqual(refs, debug['ombre'][:3] + ['card7'])
-            self.assertEqual(len([r for r in debug['dropped'] if r['reason'] == 'judge_unavailable']), 4)
+            self.assertEqual(refs, debug['ombre'])
         self.assertEqual(len(self.model.calls), 1)
 
     def test_three_failures_in_a_row_pause_the_judge_and_it_comes_back_later(self):
@@ -326,14 +324,14 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         memory.judge.clock = lambda: now[0]
         for _ in range(3):
             refs = self.recall(memory)[0]
-            self.assertEqual(['hidden', 'digested', 'cactus'], refs)
+            self.assertEqual(['hidden', 'digested', 'cactus', 'second', 'junk', 'quake'], refs)
         self.assertEqual(3, len(self.model.calls))
         self.assertTrue(memory.judge.breaker_open())
         self.assertEqual(memory.set_association_enabled(True)['effective_mode'], 'disabled')
         with patch.object(memory.judge, '_request', wraps=memory.judge._request) as request:
             refs = self.recall(memory)[0]
             request.assert_not_called()
-        self.assertEqual(['hidden', 'digested', 'cactus'], refs)
+        self.assertEqual(['hidden', 'digested', 'cactus', 'second', 'junk', 'quake'], refs)
         self.assertEqual(memory.last_recall_debug['judge']['reason'], 'breaker_open')
         self.assertEqual(3, len(self.model.calls))
         now[0] += 61
@@ -351,7 +349,7 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual(['hidden', 'digested', 'cactus', 'second', 'junk', 'quake'], self.recall(memory)[0])
         self.assertEqual((embeds + 1, calls), (self.embedder.calls, len(self.model.calls)))
         self.assertFalse(memory.judge.status()['enabled'])
-        self.assertEqual(memory.set_association_enabled(True)['effective_mode'], 'disabled')
+        self.assertEqual(memory.set_association_enabled(True)['effective_mode'], 'main_model')
         memory.judge.set_enabled(True)
         self.assertEqual(memory.association_status()['effective_mode'], 'judge')
         memory.set_association_enabled(False)
@@ -458,6 +456,9 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual('empty', memory.last_recall_debug['judge']['status'])
         memory.opening = [{'id': 'junk', 'title': '核心准则', 'body': 'A user pin'}]
         memory.context('hi')
+        self.assertNotIn('junk', memory.last_context_refs)
+        memory.brain_authority.call('trace_mem', {'bucket_id': 'junk', 'pinned': True})
+        memory.context('hi')
         self.assertIn('junk', memory.last_context_refs)
 
     def test_a_timed_out_shared_embedding_does_not_block_a_second_time(self):
@@ -486,9 +487,9 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
             self.assertNotIn('cactus', refs)
         self.assertIn('mint needs a schedule', memory._brain_read(lambda r: r.raw('cactus')))
 
-    def test_wakes_skip_but_short_context_still_uses_the_judge(self):
-        memory = self.memory(recall={'cooldown_turns': 0, 'association_enabled': False, 'rotation_candidates': 8})
-        memory.context('', include_opening=False, rotate=True)
+    def test_direct_search_skips_but_short_chat_still_uses_the_judge(self):
+        memory = self.memory(recall={'cooldown_turns': 0, 'association_enabled': False})
+        memory.context('', include_opening=False, direct_only=True)
         self.assertEqual([], self.model.calls)
         memory.assisted_settings = lambda query, recent: {'threshold': 0.99, 'rounds': 2}
         memory.context('ok', include_opening=False, recent=[{'role': 'user', 'content': 'x'}])
@@ -503,8 +504,8 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
             with self.assertRaises(JudgeFailed):
                 parse_choice(bad, letters)
         row = {'title': 'A title', 'body': 'body\n\n关键词：甲、乙', 'tags_json': '["one", "two words"]'}
-        self.assertEqual('A title | …opening: body 关键词：甲、乙 | one two words', card_text(row))
-        self.assertEqual('Old name | …opening: body | self',
+        self.assertEqual('A title | body 关键词：甲、乙 | one two words', card_text(row))
+        self.assertEqual('Old name | body | self',
                          card_text({'name': 'Old name', 'body': 'body', 'tags_json': '["self"]'}))
 
     def test_labels_stay_parseable_past_twenty_six_candidates(self):

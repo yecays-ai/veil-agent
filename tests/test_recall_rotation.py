@@ -1,4 +1,4 @@
-"""Ticket 353: automatic recall cooldown, same-event dedup, excerpts and rotation.
+"""Same-event dedup, excerpts and experience directories.
 
 Deterministic: real BrainAuthority over fictional SQLite memories, a seeded random source, no network.
 """
@@ -15,8 +15,7 @@ from unittest.mock import Mock
 
 from veil.brain.memory_agent import Memory
 from veil.brain.storage.brain_authority import Sidecar
-from veil.brain.recall.recall_rotation import (Cooldown, directory_line,
-                             rotate, settings)
+from veil.brain.recall.recall_rotation import directory_line, settings
 from veil.core.veil_agent import Budget, Character, Store
 
 
@@ -128,12 +127,12 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
 
         memory.judge = SimpleNamespace(active=lambda: True, prepare=prepare, choose=choose,
                                        vector_candidates=Mock(return_value=[]),
-                                       close=Mock(), settings={'ombre_candidates': 10, 'timeout_seconds': 1})
+                                       close=Mock(), settings={'timeout_seconds': 1})
         result = memory.context('roses', recent=recent, include_opening=False)
         (query, pool, options), = calls
         self.assertEqual(query, 'roses')
         self.assertIs(memory.judge.vector_candidates.call_args.args[0], vector)
-        self.assertEqual(memory.last_recall_debug['judge']['hybrid_limit'], 10)
+        self.assertEqual(memory.last_recall_debug['judge']['hybrid_candidates'], len(pool))
         self.assertEqual(options, dict(wake=False, recent=recent, associate=False))
         self.assertIn('garden', pool)
         self.assertIn('garden roses planted together in spring', str(result))
@@ -285,14 +284,6 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(directory_line('4', entries[:1], 4), '')
         self.assertIn('2025-12-30 old [o]', directory_line('n', [('o', '2025-12-30', 'old'), ('n', '2026-01-02', 'new')], 6))
 
-    def test_rotate(self):
-        metas = {'a': {'importance': 5}, 'b': {'importance': 5}, 'c': {'importance': 9}}
-        order = rotate(['a', 'b', 'c'], metas, {'a': 3})
-        self.assertEqual(order, ['c', 'b', 'a'])
-
-    def test_cooldown_ignores_damaged_state(self):
-        state = Cooldown({'turn': 'x', 'last': {'a': 99, 'b': 'y'}})
-        self.assertEqual(state.snapshot(), {'turn': 0, 'last': {}})
 
 if __name__ == '__main__':
     unittest.main()

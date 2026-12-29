@@ -93,7 +93,7 @@ class EventSourceRecallTests(RecallMemoryFixture, unittest.TestCase):
             self.assertIn('restored', sent)
             self.assertIn('Related reviewed event [V1]', sent)
 
-    def test_outage_counts_distinct_hits_before_limiting_the_pool(self):
+    def test_outage_keeps_distinct_hits_without_repeating_the_same_event(self):
         from test_recall_judge import FakeJudgeModel
         rows = {'A': {'content': 'First firing. Special kiln.'}, 'frag': {'content': 'Special kiln.'},
                 'B': {'content': 'Special kiln. Repair.'}, 'C': {'content': 'Special kiln. Later visit.'}}
