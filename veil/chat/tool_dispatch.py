@@ -183,11 +183,11 @@ def _invoke_subagent_tool(chat, args, autonomy):
     if (subagents := getattr(chat.user_notices, 'subagents', None)) is None:
         return 'Subagents are unavailable for this role.', '被拒绝', 'minime'
     is_glance = bool(chat.bg and chat.bg.is_glance)
-    host_access = not autonomy and not is_glance and chat.host_turn.host_access()
-    owner_controls = not autonomy and not is_glance and chat.host_turn.owner_job_controls()
-    should_stop = _stop_check(chat, autonomy)
-
-    def start_fn(start_args):
+    if autonomy or is_glance or not chat.host_turn.owner_job_controls() or not (chat.cfg.tools or {}).get('enabled'):
+        return 'Subagents require an active owner chat task.', '被拒绝', 'minime'
+    if not isinstance(args, dict) or set(args) - {'task', 'label', 'cwd', 'mode'}:
+        return 'Give task and optional label, cwd, mode.', '被拒绝', 'minime'
+    try:
         models = chat.cfg.models
         preferred = (getattr(chat.model_router.turn, 'override', None) or {}).get('id')
         selected = chat.cfg
@@ -200,16 +200,16 @@ def _invoke_subagent_tool(chat, args, autonomy):
         step_cfg = replace(selected, max_output_tokens=tool_out or chat.cfg.tools.get('max_output_tokens', chat.cfg.max_output_tokens))
         deps = {'model': chat.model, 'step_cfg': step_cfg, 'context_window': window, 'router': chat.model_router,
                 'route': route, 'preferred': preferred, 'budget': chat.budget, 'store': chat.store, 'tools': chat.tools,
-                'mcp_services': chat.mcp_services if (chat.cfg.tools or {}).get('enabled') else None,
+                'mcp_services': chat.mcp_services,
                 'mcp_visibility': (chat.tool_groups, frozenset(chat.turn.expanded_groups)),
                 'workspace': getattr(chat.files, 'workspace', Path(chat.store.root) / chat.cfg.id / 'workspace'),
-                'host_access': bool(host_access and getattr(chat.files, 'host_execution_enabled', False) is True),
+                'host_access': getattr(chat.files, 'host_execution_enabled', False) is True,
                 'max_steps': (chat.cfg.tools or {}).get('max_steps', 0)}
-        return subagents.start(start_args.get('task'), label=start_args.get('label', ''), cwd=start_args.get('cwd', ''),
-                               mode=start_args.get('mode', 'full'), deps=deps, should_stop=should_stop)
-
-    return subagents.control(args, owner=owner_controls, allow_start=owner_controls and (chat.cfg.tools or {}).get('enabled'),
-                             task_control=host_access, start_fn=start_fn, should_stop=should_stop)
+        result = subagents.start(args.get('task'), label=args.get('label', ''), cwd=args.get('cwd', ''),
+                                 mode=args.get('mode', 'full'), deps=deps, should_stop=_stop_check(chat, autonomy))
+        return result, '成功', str(args.get('label') or 'minime')[:60]
+    except (ValueError, UserError) as exc:
+        return str(exc), '被拒绝', 'minime'
 
 
 def _dispatch_builtin(chat, name, args, request_id, tool_call_id, autonomy, offered, messages):
@@ -321,6 +321,7 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
             elif chat.long_tasks.handles(name):
                 result, state, summary = chat.long_tasks.invoke(
                     name, args, jobs=chat.user_notices, owner=not autonomy and chat.host_turn.owner_job_controls(),
+                    task_control=not autonomy and chat.host_turn.host_access(), should_stop=_stop_check(chat, autonomy),
                 )
             elif chat.tools:
                 if name == 'mem_shelf':

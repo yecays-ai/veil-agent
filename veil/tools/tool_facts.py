@@ -14,7 +14,7 @@ from veil.core.facts import (
 )
 from veil.paths import path_key
 from veil.tools.host_files import host_file_operation, normalized_edits, resolve_host_path, workspace_relative_path
-from veil.tools.recorded_tools import normalized_target, recorded_tool_name, recorded_target
+from veil.tools.recorded_tools import normalized_target, previous_action, recorded_tool_name, recorded_target
 from veil.tools.tool_access import (
     POLLING_TOOLS, SIDE_EFFECT_TOOLS, WINDOWS_WRITES, replay_has_side_effect, sticker_write_requested,
 )
@@ -153,8 +153,10 @@ def call_effect(name, arguments):
     if not isinstance(arguments, dict):
         return None
     action = arguments.get('action')
-    if name in ('quest_check', 'minime'):
-        return action in ('start', 'stop')
+    if name == 'minime':
+        return True
+    if name == 'quest_check':
+        return action == 'stop'
     if name in ('life_record', 'thought', 'pocket', 'ledger'):
         return action not in ('list', 'view')
     if name == 'scribble' and arguments.get('dryRun') is True:
@@ -207,6 +209,10 @@ def receipt_hashes(name, args, *, workspace=None):
             del body['include_self_reference']
     elif workspace and name in ('scribble', 'shove_it'):
         body = args.copy()
+        if body.get('operation') == 'move':
+            # Preserve the original move receipt identity across upgrades.
+            del body['operation']
+            body['source'] = body.pop('path', None)
         for key in ('path', 'source', 'destination'):
             if key not in body:
                 continue
@@ -260,10 +266,11 @@ def _legacy_delivery_hashes(name, args):
 
 def replay_receipt(facts, name, arguments_hash, *, effect_hash=None, recovering=False, legacy_args=None):
     """Find durable evidence that blocks another dispatch of the same side effect."""
+    previous, payload = previous_action(name, legacy_args)
     for row, orphaned in facts:
-        if recorded_tool_name(row) != name or not _blocks_replay(row, orphaned, recovering=recovering):
+        if recorded_tool_name(row) not in (name, previous) or not _blocks_replay(row, orphaned, recovering=recovering):
             continue
-        if _same_action(row, arguments_hash, effect_hash):
+        if _same_action(row, arguments_hash, effect_hash) or (payload is not legacy_args and _same_action(row, stable_hash(payload))):
             return row
         if 'effect_hash' not in row and row.get('arguments_hash') in _legacy_delivery_hashes(name, legacy_args):
             return row
@@ -346,10 +353,11 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
             autonomous_receipts = list(autonomous_action_receipts(store, character))
         actions = list(_side_effects(current))
         active_requests = {row.get('request_id') for row, _ in actions}
+        previous, payload = previous_action(name, arguments)
         for row, uncertain in reversed(autonomous_receipts + actions):
-            if recorded_tool_name(row) != name:
+            if recorded_tool_name(row) not in (name, previous):
                 continue
-            same_args = _same_action(row, **hashes)
+            same_args = _same_action(row, **hashes) or (payload is not arguments and _same_action(row, stable_hash(payload)))
             same_target = target_hash and row.get('target_hash') == target_hash
             in_task = task_id and row.get('task_id') == task_id
             in_request = row.get('request_id') in active_requests

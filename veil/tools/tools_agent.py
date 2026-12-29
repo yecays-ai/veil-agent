@@ -61,17 +61,6 @@ def checked_path(root, value):
     return target
 
 
-def _path_arguments(name, args):
-    if name == 'read_multiple_files':
-        paths = args.get('paths')
-        if not isinstance(paths, list) or not paths:
-            raise ValueError('missing paths')
-        return [('paths', i, value) for i, value in enumerate(paths)]
-    if not isinstance(path := args.get('path'), str):
-        raise ValueError('missing path')
-    return [('path', None, path)]
-
-
 def _summary(root, path):
     try:
         return str(path.relative_to(root))
@@ -127,11 +116,10 @@ def _path_preview(name, args):
     return str(args.get('path', name))[:180] if isinstance(args, dict) else name
 
 
-def mount_tools(files, native=None, *, bindings=(), lab_bindings=(), begin=(), jobs=None):
-    def file_schemas(own_work):
+def mount_tools(files, native=None, *, bindings=(), begin=(), jobs=None):
+    def file_schemas():
         if files.tools and (files.cfg.tools or {}).get('enabled', True):
-            yield from (s for s in files.tools if (tool_policy(s.name) == 'workspace') == own_work
-                        and (s.name != HOST_COMMAND_TOOL_NAME or files.cfg.tools.get('host_execution') is True))
+            yield from (s for s in files.tools if s.name != HOST_COMMAND_TOOL_NAME or files.cfg.tools.get('host_execution') is True)
 
     def file_call(name, args, approve, stop, owner):
         if name != HOST_COMMAND_TOOL_NAME:
@@ -153,8 +141,7 @@ def mount_tools(files, native=None, *, bindings=(), lab_bindings=(), begin=(), j
         if native is not None:
             native.autonomy_mode = autonomy
 
-    ordered = [*bindings, ToolBinding(lambda: file_schemas(False), file_call, file_preview), *lab_bindings,
-               ToolBinding(lambda: file_schemas(True), file_call, file_preview)]
+    ordered = [*bindings, ToolBinding(file_schemas, file_call, file_preview)]
     if native is not None:
         ordered.append(ToolBinding(lambda: native.tools, lambda n, a, p, stop, _: native.invoke(n, a, p, should_stop=stop),
                                    native.preview_summary))
@@ -197,7 +184,7 @@ def open_tool_services(stack, files, native, web_factory, jobs, *, budget=None):
         ToolBinding(lambda: windows.tools, lambda n, a, p, stop, _: windows.invoke(n, a, should_stop=stop), windows.preview_summary),
         ToolBinding(lambda: interaction.tools, desktop_action, interaction.preview_summary),
     ]
-    begin, lab_bindings = [windows.begin_request], []
+    begin = [windows.begin_request]
     enabled = lambda: (cfg.tools or {}).get('enabled', True)
     if files.enabled:
         if web_factory:
@@ -215,9 +202,9 @@ def open_tool_services(stack, files, native, web_factory, jobs, *, budget=None):
             from veil.life.lab_preview import LabPreview
             preview = LabPreview(files.workspace, platform_enabled=os.name == 'nt', legacy_lab_name=files.lab.name)
             begin.append(preview.begin_request)
-            lab_bindings.append(ToolBinding(lambda: preview.tools if enabled() else (),
-                                                lambda n, a, p, stop, _: preview.invoke(a, should_stop=stop), _path_preview))
-    directory = mount_tools(files, native, bindings=bindings, lab_bindings=lab_bindings, begin=begin, jobs=jobs)
+            bindings.append(ToolBinding(lambda: preview.tools if enabled() else (),
+                                            lambda n, a, p, stop, _: preview.invoke(a, should_stop=stop), _path_preview))
+    directory = mount_tools(files, native, bindings=bindings, begin=begin, jobs=jobs)
     names = sorted(s.name for s in directory.tools if s.name not in NATIVE_TOOLS)
     if cfg.tools is not None:
         files._record_capabilities(names)
@@ -321,15 +308,6 @@ class FilesystemTools:
             read_lab=self._read_gift_source, max_write_bytes=self.lab_max_write_bytes)
         self.tools.extend(file_tool_for_role(t, gifts=self.windows_scope.writes, folder_reads=self.windows_scope.reads)
                           for t in HOST_TOOL_SCHEMAS if t.name != HOST_COMMAND_TOOL_NAME or self.host_execution_enabled)
-        self.tools.extend((
-            local_tool('shove_it',
-                    'Move or rename a regular file inside your workspace. The destination must not exist (nothing is overwritten); missing folders are created. No confirmation needed.',
-                    {'source': {'type': 'string', 'description': 'Existing file path in your workspace.'},
-                     'destination': {'type': 'string', 'description': 'New file path in your workspace.'}}, ['source', 'destination']),
-            local_tool('file_hash',
-                    'Read a workspace file’s byte length and fingerprint, not its content.',
-                    {'path': {'type': 'string'}}, ['path']),
-        ))
 
     @property
     def host_execution_enabled(self):
@@ -390,10 +368,6 @@ class FilesystemTools:
             return 'This tool is not authorized for the current role. Choose an available tool; permissions cannot be bypassed.', '被拒绝', name
         max_bytes = (self.cfg.tools or {}).get('max_result_bytes', 8192)
         host = owner_host_turn and self.host_execution_enabled
-        if name == 'shove_it':
-            return self._move_lab_file(args)
-        if name == 'file_hash':
-            return self._lab_file_digest(args)
         if name in HOST_FILE_TOOL_NAMES:
             return self._invoke_host_file(name, args, approval, max_bytes, host, should_stop)
         return 'This tool is not supported.', '被拒绝', name
@@ -403,6 +377,10 @@ class FilesystemTools:
             name, args = host_file_operation(name, args)
         except ValueError as exc:
             return str(exc), '被拒绝', name
+        if name == 'shove_it':
+            return self._move_lab_file(args)
+        if name == 'file_hash':
+            return self._lab_file_digest(args)
         if windows_path(args.get('path')):
             return self._invoke_windows_file(name, args, max_bytes, should_stop)
         path_for = self._file_path if host else self._workspace_file_path
@@ -597,12 +575,12 @@ class FilesystemTools:
                 raise ValueError('destination parent changed')
 
     def _move_lab_file(self, args):
-        summary = 'shove_it'
+        summary = 'scribble'
         exists_msg = 'The destination already exists; nothing was overwritten or moved. Choose another destination.'
         try:
-            if not isinstance(args, dict) or set(args) != {'source', 'destination'} or not all(isinstance(args[k], str) for k in ('source', 'destination')):
-                return 'Move requires source and destination workspace paths. No file was moved.', '被拒绝', summary
-            src_raw, dst_raw = args['source'], args['destination']
+            if not isinstance(args, dict) or set(args) != {'path', 'destination'} or not all(isinstance(args[k], str) for k in ('path', 'destination')):
+                return 'Move requires path and destination workspace paths. No file was moved.', '被拒绝', summary
+            src_raw, dst_raw = args['path'], args['destination']
             if any(re.split(r'[/\\]', p, maxsplit=1)[0].casefold() in GIFT_PREFIXES for p in (src_raw, dst_raw)):
                 return 'Use workspace paths, not host folders like @desktop. No file was moved.', '被拒绝', summary
             source, destination = self._checked_own_path(src_raw), self._checked_own_path(dst_raw)
@@ -663,7 +641,7 @@ class FilesystemTools:
             return 'The file was moved but verification failed. Check both paths before retrying.', '结果未知', summary
 
     def _lab_file_digest(self, args):
-        summary = 'file_hash'
+        summary = 'case_the_lab'
         try:
             if not isinstance(args, dict) or set(args) != {'path'} or not isinstance(args['path'], str):
                 return 'A single lab file path is required.', '被拒绝', summary
@@ -754,18 +732,11 @@ class FilesystemTools:
         atomic_write_bytes(self.grant_path, payload, sync_parent=False)
 
     def preview_summary(self, name, args):
-        if name in HOST_FILE_TOOL_NAMES and isinstance(args, dict):
-            try:
-                if name == 'read_notes' and 'paths' in args:
-                    return ', '.join(workspace_relative_path(self.workspace, resolve_host_path(self.workspace, v)) for v in args.get('paths', ())) or name
-                raw_path = args.get('path', '.' if name == 'case_the_lab' else None)
-                if windows_path(raw_path):
-                    return raw_path
-                if isinstance(raw_path, str):
-                    return workspace_relative_path(self.workspace, resolve_host_path(self.workspace, raw_path))
-            except Exception:
-                pass
+        if not isinstance(args, dict):
+            return name
         try:
-            return ', '.join(_summary(self.workspace, checked_path(self.workspace, v)) for _, _, v in _path_arguments(name, args))
-        except Exception:
-            return Path(str(args.get('path', name) if isinstance(args, dict) else name)).name or name
+            paths = args['paths'] if name == 'read_notes' and 'paths' in args else [args.get('path', '.')]
+            return ', '.join(path if windows_path(path) else workspace_relative_path(
+                self.workspace, resolve_host_path(self.workspace, path)) for path in paths) or name
+        except (TypeError, ValueError, OSError):
+            return name

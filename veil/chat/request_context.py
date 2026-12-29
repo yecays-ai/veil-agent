@@ -692,7 +692,8 @@ class TurnContext:
             return getattr(execution.result, 'result_state', None)
         if image:
             self.pending_image_messages.pop()
-            if name == 'look_pic':
+            from veil.tools.host_files import HostImageResult
+            if isinstance(execution.result, HostImageResult):
                 msg['content'] = IMAGE_OMITTED_RESULT
                 return '已截断' if self._fits_without_history(next_offered) else '结果过长'
             execution = replace(execution, result=self._without_tool_image(str(execution.result), name))

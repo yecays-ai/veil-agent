@@ -58,7 +58,7 @@ class ToolPolicyTests(unittest.TestCase):
         self.assertEqual(tool_policy('scribble'), 'allow')
         self.assertEqual(tool_policy('edit_file'), 'deny')
         self.assertEqual(tool_policy('delete_file'), 'deny')
-        self.assertEqual(tool_policy('shove_it'), 'workspace')
+        self.assertEqual(tool_policy('shove_it'), 'deny')
         self.assertEqual(tool_policy('move_file'), 'deny')
         self.assertEqual(tool_policy('unknown'), 'deny')
 
@@ -1131,8 +1131,8 @@ max_result_bytes = 200
     def test_trimming_matches_the_result_even_if_each_step_uses_call_zero(self):
         self.cfg.provider['max_input_tokens'] = 7000
         self.cfg.tools.update(max_steps=5, max_result_bytes=8192)
-        steps = [('read_notes', 'a.txt', 'x' * 7900), ('file_hash', 'a.txt', 'hash'), ('read_notes', 'b.txt', 'y' * 7900)]
-        tools = stub_tools('read_notes', 'file_hash')
+        steps = [('read_notes', 'a.txt', 'x' * 7900), ('case_the_lab', 'a.txt', 'hash'), ('read_notes', 'b.txt', 'y' * 7900)]
+        tools = stub_tools('read_notes', 'case_the_lab')
         tools.invoke.side_effect = [(content, '成功', path) for _, path, content in steps]
         model = Mock(side_effect=[
             *((self.message([self.tool_call(name, json.dumps({'path': path}), 'call_0')]), 50, 5, 0)

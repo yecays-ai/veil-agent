@@ -26,14 +26,14 @@ def finish_turn(record, turn, answer, cfg, activity, *, interrupted, budget_exha
             record.update(result='搁置', result_reason=f'达到本次动态分配{amount}的停止开工具阈值。')
         elif turn and turn.autonomy_limit == 'steps':
             limit = activity.autonomy_settings(cfg).get('max_tool_steps', (cfg.tools or {}).get('max_steps', 1))
-            record.update(result='搁置', result_reason=f'达到每次 {limit} 个工具步骤的硬上限。')
+            stop = f'达到每次 {limit} 个工具步骤的硬上限。'
         elif not activity.enabled():
             record.update(result='被打断', result_reason='自主活动已暂停。')
         elif any(i.get('queued_ids') for i in record['tools']):
             record.update(result='搁置', result_reason='消息已排队，尚未确认送达。', awaiting_delivery=True)
         else:
             record.update(result='已结束', result_reason=f'按 {cfg.name} 本次决定结束。')
-    if stop and not budget_exhausted and record['result'] != '被打断':
+    if stop and not budget_exhausted and record.get('result') != '被打断':
         record.update(result='搁置', result_reason=stop, program_stop_reason=stop)
         if not record.get('note'):
             record['decision'] = '本次因程序限制中断。'

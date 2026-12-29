@@ -6,7 +6,7 @@ executed tidy runs remain on disk in `data/<role>/desktop_tidy_runs.jsonl` (and
 `data/<role>/desktop_tidy_trash/<tidy_id>/`). This script inspects those records
 and restores moved/trashed files without overwriting existing files. If the result
 shows desktop_icon_snapshot_to_restore, restore those positions separately with
-restore_icons using that snapshot ID.
+tidy_icons with restore set to that snapshot ID.
 
 Usage:
   python scripts/restore_legacy_tidy.py --role peter --list

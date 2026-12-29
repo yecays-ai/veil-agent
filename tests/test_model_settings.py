@@ -350,12 +350,11 @@ class ModelSettingsTests(unittest.TestCase):
             self.assertNotIn('delegate', names)
             self.assertIn('minime', names)
             runner = Mock()
-            runner.control.side_effect = lambda args, *, start_fn, **_: start_fn(args)
             runner.start.side_effect = lambda *_a, deps, **_kw: (
                 deps['step_cfg'].provider['model'], deps['step_cfg'].provider['_request_options'].get('reasoning_effort'),
                 deps['step_cfg'].provider['_settings_revision'])
             def pick():
-                return chat_dispatch._invoke_subagent_tool(chat, {'task': 'Fictional routing check'}, False)
+                return chat_dispatch._invoke_subagent_tool(chat, {'task': 'Fictional routing check'}, False)[0]
             with patch.object(chat.user_notices, 'subagents', runner):
                 models = chat_cfg.models
                 models.save({'request_options': {'peter': {'reasoning_effort': 'high'}, 'delegate': {'reasoning_effort': 'low'}}})

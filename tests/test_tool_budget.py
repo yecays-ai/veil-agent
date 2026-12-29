@@ -115,7 +115,7 @@ tool_groups = [{groups}]
 ''')
         store = Store(root / 'data')
         self.tools = SimpleNamespace(begin_request=lambda autonomy=False: None,
-            tools=[tool('read_notes'), tool('look_pic'), tool('hold'), tool('trace_mem')],
+            tools=[tool('read_notes'), tool('herd_window'), tool('hold'), tool('trace_mem')],
             capability_event=None, capability_event_model=None, description='Tools. ',
             preview_summary=Mock(return_value='x'), invoke=Mock(return_value=('ok', '成功', 'x')))
         self.chat = Chat(self.cfg, store, Budget(store), Mock(), tools=self.tools, output=lambda *_: None)
@@ -185,7 +185,7 @@ tool_groups = [{groups}]
         from veil.chat.tool_dispatch import _execute_tool_call
         now = datetime.now().astimezone()
         for when, names in ((now, ['footprints', 'check_phone', 'peek_screen']),
-                            (now, ['check_phone', 'scout_icons']),
+                            (now, ['check_phone', 'scout_desktop']),
                             (now-timedelta(days=1), ['peek_pc_screen'] * 20)):
             self.chat.store.append(f'{self.cfg.id}/autonomy.jsonl', {
                 'started_at': when.isoformat(), 'tools': [{'tool':name} for name in names]})
@@ -310,10 +310,10 @@ tool_groups = [{groups}]
         self.cfg.tools['host_execution'] = True
         self.cfg.provider['max_input_tokens'] = 65536
         direct = {'shell', 'case_the_lab', 'read_notes', 'scribble',
-                  'eye_window', 'peek_pc_screen', 'snooping_around', 'scout_icons',
-                  'tidy_icons', 'restore_icons', 'test_drive', 'launch_game',
-                  'file_hash', 'ambush_screen'}
-        extra = {'rabbit_hole', 'skim_page', 'look_pic', 'poke_control'}
+                  'eye_window', 'scout_desktop',
+                  'tidy_icons', 'test_drive', 'launch_game',
+                  'ambush_screen'}
+        extra = {'rabbit_hole', 'skim_page', 'herd_window', 'poke_control'}
         self.tools.tools = [tool(n) for n in sorted(direct | extra)]
         printer = {'mcp__printer__preview_note', 'mcp__printer__preview_image', 'mcp__printer__submit_print'}
         self.chat.mcp_services.schemas.return_value = [schema(n) for n in sorted(printer | {'mcp__printer__read_print'})]
@@ -339,7 +339,7 @@ tool_groups = [{groups}]
     def test_everyday_tools_stay_and_rare_ones_wait_behind_expand(self):
         names = self.names()
         self.assertLessEqual({'read_notes', 'hold', 'bubble_up', 'expand_capability'}, names)
-        for hidden in ('look_pic', 'trace_mem', 'mcp__galatea_garden__get_thread',
+        for hidden in ('herd_window', 'trace_mem', 'mcp__galatea_garden__get_thread',
                        'mcp__nowhere__walk', 'mcp__weather__today'):
             self.assertNotIn(hidden, names)
         expand = next(item for item in chat_tools.tool_schemas(self.chat) if item['function']['name'] == 'expand_capability')

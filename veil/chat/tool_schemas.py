@@ -42,13 +42,9 @@ AUTONOMY_HISTORY_WITH_STATUS = _fn('my_log', description=_ACTIVITY_DESCRIPTION +
     props={'view': _p('string', enum=['recent', 'directory', 'detail', 'wakes_today', 'today_stats']), **_ACTIVITY_READ})
 AUTONOMY_SET_NEXT_WAKE = _fn(
     'set_my_alarm',
-    description=('Set an alarm to wake yourself at an exact local time, with a short note to your future self about why '
-                 '(what you want to continue, or that you want to come back to the user). You can keep several alarms; '
-                 'each rings once. It must be at least 15 minutes from now and no more than 7 days away. Alarms ring even '
-                 'when your natural rhythm is quiet or off, but count toward the daily wake limit and never ring in the '
-                 "user's night quiet hours. To cancel, pass an empty at and cancel set to the alarm id, or \"all\". Saved across restarts."),
+    description='One-time local alarm, 15 minutes to 7 days ahead. Survives restarts and silent rhythm. Respects night quiet hours and daily wake quota.',
     props={'at': _p('string', description='Local ISO timestamp, for example 2026-10-26T08:00:00; empty string to cancel.', maxLength=64),
-           'reason': _p('string', description='One short note to your future self: why you want to wake then.', maxLength=300),
+           'reason': _p('string', description='Note to your future self.', maxLength=300),
            'cancel': _p('string', description='Only with an empty at: the alarm id to cancel, or "all".', maxLength=32)}, req=('at', 'reason'))
 REQUEST_APPROVAL = _fn(
     'beg_lan',
@@ -68,9 +64,7 @@ APPROVAL_EXTRA_WAKE = _fn(
     }, req=('kind', 'summary', 'reason'))
 AUTONOMY_SET_WAKE_RHYTHM = _fn(
     'adjust_my_clock',
-    description=('Choose how often you wake on your own for a while. normal: the usual rhythm. quieter: fewer natural wakes. '
-                 'silent: no natural wakes at all (alarms you set still ring). custom: about every interval_minutes. The choice '
-                 'lasts minutes, then goes back to normal by itself; mode normal ends it early. Setting it again replaces the current choice.'),
+    description='Temporarily change natural wakes. Silent keeps alarms. Custom uses interval_minutes. Normal resets now. A new choice replaces the last.',
     props={'mode': _p('string', enum=['normal', 'quieter', 'silent', 'custom']),
            'minutes': _p('integer', description='How long the choice lasts (not needed for normal).', minimum=15, maximum=4320),
            'interval_minutes': _p('integer', description='Only for custom: average minutes between natural wakes.', minimum=30, maximum=360),
@@ -182,7 +176,7 @@ def _available_schemas(chat, configurable):
     job_controls = configurable or chat.host_turn.owner_job_controls()
     schemas = permitted_tools(chat.tools.tools if chat.tools else [], host_execution=host_on and owner)
     if chat.task_tools_enabled:
-        schemas.extend(function_schema(t) for t in chat.long_tasks.offered_tools(owner=job_controls, jobs=chat.user_notices))
+        schemas.extend(function_schema(t) for t in chat.long_tasks.offered_tools(owner=job_controls, jobs=chat.user_notices, task_control=owner and not chat.turn.autonomy))
     if (chat.cfg.tools and tools_on) or (chat.tools and chat.tools.tools):
         from veil.life.virtual_cards import CARD_ACTION
         schemas.extend([
@@ -231,8 +225,8 @@ def _available_schemas(chat, configurable):
     schemas.extend(connection_schemas(chat, configurable and host_on))
     if not chat.tool_mode or (chat.bg and chat.bg.is_glance):
         return schemas
-    if tools_on and owner and not chat.turn.autonomy and getattr(chat.user_notices, 'subagents', None) is not None:
-        schemas.append(subagent_schema(job_controls))
+    if tools_on and job_controls and not chat.turn.autonomy and getattr(chat.user_notices, 'subagents', None) is not None:
+        schemas.append(subagent_schema())
     if getattr(chat.cfg, 'models', None) is not None:
         if chat.tool_groups or chat.cfg.models.data.get('authorized_models') or configurable:
             schemas.append({'type': 'function', 'function': dict(MODEL_ROUTING_TOOL['function'])})

@@ -221,7 +221,7 @@ class ToolRowTests(unittest.TestCase):
 
         cfg, store = _make_role(Path(tmp), web_enabled=False)
         tools = SimpleNamespace(tools=[SimpleNamespace(
-            name='snooping_around', description=description, inputSchema={'type': 'object'})])
+            name='eye_window', description=description, inputSchema={'type': 'object'})])
         chat = Chat(cfg, store, Budget(store), Mock(), tools=tools, output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
         return chat
@@ -268,7 +268,7 @@ class ToolRowTests(unittest.TestCase):
                             return json.load(response)
                     def tool_row(page):
                         return next(row for group in page['categories'] for row in group['entries']
-                                    if row['id'] == 'tool.snooping_around')
+                                    if row['id'] == 'tool.eye_window')
 
                     row = tool_row(call())
                     self.assertEqual(row['text'], 'Original tool text.')
@@ -279,7 +279,7 @@ class ToolRowTests(unittest.TestCase):
                     self.assertEqual(refreshed['text'], 'Edited tool text.')
                     self.assertTrue(refreshed['overridden'])
                     self.assertEqual(tool_row(call())['text'], 'Edited tool text.')
-                    self.assertEqual(prompts.tool_overrides().get('snooping_around'), 'Edited tool text.')
+                    self.assertEqual(prompts.tool_overrides().get('eye_window'), 'Edited tool text.')
                     from veil.prompts import instructions
                     with self.assertRaises(Exception):
                         instructions.save('tool.', 'x')

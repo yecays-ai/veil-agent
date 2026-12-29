@@ -86,13 +86,13 @@ class CapabilityTransactionTests(unittest.TestCase):
 
     def test_change_record_and_manifest_write_preserve_each_other(self):
         self.interleave(lambda: record_capability_change(self.manager.cap_path, 'Fixture setting changed.'),
-                        lambda: self.manager._record_capabilities(['read_notes', 'scribble', 'look_pic']))
+                        lambda: self.manager._record_capabilities(['read_notes', 'scribble', 'case_the_lab']))
         row = self.read()
-        self.assertEqual(row['tools'], {'read_notes': 'allow', 'scribble': 'allow', 'look_pic': 'allow'})
+        self.assertEqual(row['tools'], {'read_notes': 'allow', 'scribble': 'allow', 'case_the_lab': 'allow'})
         self.assertIn('Fixture setting changed.', [item['text'] for item in row['capability_updates']])
         self.assertIn('Fixture setting changed.', capability_record(self.manager.cap_path))
         self.assertIn('scribble: unavailable → allow', capability_record(self.manager.cap_path))
-        self.assertIn('look_pic: unavailable → allow', capability_record(self.manager.cap_path))
+        self.assertIn('case_the_lab: unavailable → allow', capability_record(self.manager.cap_path))
         self.manager._record_capabilities(['read_notes'])
         self.assertIn('scribble: allow → unavailable', capability_record(self.manager.cap_path))
 

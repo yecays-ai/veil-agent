@@ -48,12 +48,12 @@ _APPROVED_APPS_LOCK = threading.RLock()
 
 
 WINDOWS_INTERACTION_TOOL_SCHEMAS = [
-    local_tool('scout_apps',
-            'Find installed Windows desktop apps from the Start Menu, App Paths, and WindowsApps. Returns a list with app_id, name, can_launch, can_observe, and can_interact. Optional query filters by name or app_id. Read-only.',
-            {'query': {'type': 'string', 'description': 'Optional search term to filter apps by name or app_id.'}}),
+    local_tool('scout_desktop',
+            'Read installed app IDs and permissions (optional query by name or ID), or desktop icon IDs, positions and layout.',
+            {'view': {'type': 'string', 'enum': ['apps', 'icons']}, 'query': {'type': 'string'}}, ('view',)),
     local_tool('open_app',
             'Open or reuse+activate an app by app_id (auto-discovers installed apps if needed). Pass observe=auto for controls or force for controls and a clickable screenshot.',
-            {'app_id': {'type': 'string', 'description': 'Exact app_id from scout_apps, approved apps, or role settings.'},
+            {'app_id': {'type': 'string', 'description': 'Exact app_id from scout_desktop (apps), approved apps, or role settings.'},
              'observe': _OBSERVE_PROP},
             ('app_id',)),
     local_tool('herd_window',
@@ -89,21 +89,14 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
                          'description': 'List of strokes (each stroke is a list of [x, y] coordinates).'},
              'lab_path': {'type': 'string', 'description': 'Destination relative path in Lab for save_to_lab (e.g. drawings/sun.png).'}},
             ('app_id', 'window_id', 'action')),
-    local_tool('scout_icons',
-            'Read desktop icon names, IDs, types and positions, display layout and auto-arrange. Read-only.',
-            {}),
     local_tool('tidy_icons',
-            'Reposition desktop icons, not files. Saves a snapshot; stops on user input. Reports checked positions and whether an organizer hides them.',
+            'Reposition up to 50 desktop icons in screen pixels, saving a snapshot. Or restore by snapshot ID or "last". Files stay put.',
             {'moves': {'type': 'array', 'items': {'type': 'object', 'properties': {
-                'icon_id': {'type': 'string', 'description': 'ID from scout_icons.'},
+                'icon_id': {'type': 'string', 'description': 'ID from scout_desktop (icons).'},
                 'x': {'type': 'integer', 'description': 'Screen X pixel.'},
                 'y': {'type': 'integer', 'description': 'Screen Y pixel.'},
             }, 'required': ['icon_id', 'x', 'y'], 'additionalProperties': False}},
-             'reason': {'type': 'string'}},
-            ('moves',)),
-    local_tool('restore_icons',
-            'Restore desktop icon positions from a saved layout, without touching files.',
-            {'snapshot_id': {'type': 'string', 'description': 'Defaults to the snapshot before last arrangement.'}}),
+             'restore': {'type': 'string'}}),
 ]
 WINDOWS_INTERACTION_TOOL_NAMES = frozenset(tool.name for tool in WINDOWS_INTERACTION_TOOL_SCHEMAS)
 WINDOWS_DESKTOP_TOOL_NAMES = WINDOWS_OBSERVATION_TOOL_NAMES | WINDOWS_INTERACTION_TOOL_NAMES
@@ -340,14 +333,10 @@ class WindowsInteractionTools:
         return None
 
     def preview_summary(self, name, args):
-        fixed = {
-            'scout_apps': 'Windows application discovery',
-            'scout_icons': 'Desktop icons inspection',
-            'tidy_icons': 'Desktop icons arrangement',
-            'restore_icons': 'Desktop icons restore',
-        }
-        if name in fixed:
-            return fixed[name]
+        if name == 'scout_desktop':
+            return 'Desktop icons inspection' if isinstance(args, dict) and args.get('view') == 'icons' else 'Windows application discovery'
+        if name == 'tidy_icons':
+            return 'Desktop icons restore' if isinstance(args, dict) and 'restore' in args else 'Desktop icons arrangement'
         app = self.get_app(args.get('app_id') if isinstance(args, dict) else None)
         if name == 'poke_canvas':
             return f'{app["label"]} canvas action' if app else 'Windows canvas action'
@@ -466,7 +455,7 @@ class WindowsInteractionTools:
         if not self.get_app(app_id):
             raise ObservationError('The requested app_id is not in this character’s Windows allowlist or discovered applications.')
         if not self._valid_window_id(window_id):
-            raise ObservationError('Use an exact window_id returned by snooping_around or peek_pc_screen.')
+            raise ObservationError('Use an exact window_id returned by eye_window (view=list or foreground).')
         selected = next((i for i in self.backend.list_windows(stopped) if i.get('id') == window_id), None)
         if selected is None:
             raise ObservationError('The selected window is closed or changed. List windows again; no title-based fallback is allowed.')
@@ -524,10 +513,8 @@ class WindowsInteractionTools:
             caller_stop = should_stop
             should_stop = lambda: not work.valid(self.character_id) or bool(caller_stop and caller_stop())
         handlers = {
-            'scout_apps': lambda: self._discover_apps(args, should_stop, summary),
-            'scout_icons': lambda: self._desktop_icons_read(args, should_stop, summary),
+            'scout_desktop': lambda: self._scout(args, should_stop, summary),
             'tidy_icons': lambda: self._desktop_icons_arrange(args, should_stop, summary),
-            'restore_icons': lambda: self._desktop_icons_restore(args, should_stop, summary),
             'open_app': lambda: self._launch(args, should_stop, summary, task_access),
             'herd_window': lambda: self._manage(args, approval, should_stop, summary, task_access=task_access),
             'poke_control': lambda: self._control_action(args, approval, should_stop, summary, task_access=task_access),
@@ -536,14 +523,21 @@ class WindowsInteractionTools:
         result, state = handlers[name]()
         return result, state or '成功', summary
 
-    def _discover_apps(self, args, should_stop, summary):
-        if set(args) - {'query'} or ('query' in args and not isinstance(args.get('query'), str)):
+    def _scout(self, args, should_stop, summary):
+        icons = args == {'view': 'icons'}
+        if not icons and args.get('view') != 'apps':
+            return WindowsToolResult('Use view=icons alone or view=apps with optional query.', activity_detail='参数无效。'), '被拒绝'
+        if set(args) - {'view', 'query'} or ('query' in args and not isinstance(args.get('query'), str)):
             return WindowsToolResult('Invalid arguments. Optional query must be a string.', activity_detail='参数无效。'), '被拒绝'
         query = (args.get('query') or '').strip().lower()
 
         def op(stopped):
             if stopped():
                 raise InteractionPaused('The autonomous activity was paused.')
+            if icons:
+                data = self.desktop_icons_manager.read_desktop()
+                return self._success(data, f'读取桌面图标 {data["count"]} 个（自动排列: {"开启" if data["metrics"]["auto_arrange"] else "关闭"}）。',
+                                     f'已读取 {data["count"]} 个桌面图标布局。')
             items = self._discover_into_cache(stopped)
             matches = [{'app_id': i['app_id'], 'name': i['label'], 'can_launch': i['can_launch'],
                         'can_observe': i['can_observe'], 'can_interact': i['can_interact']}
@@ -554,36 +548,19 @@ class WindowsInteractionTools:
 
         return self._run(op, summary, should_stop, timeout=self.timeout_seconds, side_effect=False)
 
-    def _desktop_icons_read(self, args, should_stop, summary):
-        if args:
-            return WindowsToolResult('scout_icons takes no arguments.', activity_detail='参数无效：读取桌面图标不需要参数，这次没有执行。',
-                                     fix='Call scout_icons with {}.', received=args), '被拒绝'
-
-        def op(stopped):
-            if stopped():
-                raise InteractionPaused('The autonomous activity was paused.')
-            data = self.desktop_icons_manager.read_desktop()
-            return self._success(data, f'读取桌面图标 {data["count"]} 个（自动排列: {"开启" if data["metrics"]["auto_arrange"] else "关闭"}）。',
-                                 f'已读取 {data["count"]} 个桌面图标布局。')
-
-        return self._run(op, summary, should_stop, timeout=self.timeout_seconds, side_effect=False)
-
     def _desktop_icons_arrange(self, args, should_stop, summary):
+        if set(args) == {'restore'} and isinstance(snapshot := args['restore'], str) and snapshot:
+            return self._move_icons(self.desktop_icons_manager.restore_snapshot,
+                                    {} if snapshot == 'last' else {'snapshot_id': snapshot}, should_stop, summary)
         moves = args.get('moves')
-        if set(args) - {'moves', 'reason'} or not isinstance(moves, list) or not moves:
-            return WindowsToolResult('tidy_icons requires a non-empty moves list.', activity_detail='参数无效。'), '被拒绝'
+        if set(args) != {'moves'} or not isinstance(moves, list) or not moves:
+            return WindowsToolResult('tidy_icons requires moves or restore.', activity_detail='参数无效。'), '被拒绝'
         if len(moves) > 50:
             return WindowsToolResult('moves list exceeds maximum allowed (50).', activity_detail='参数过多。'), '被拒绝'
         if any(not isinstance(m, dict) or not isinstance(m.get('icon_id'), str) or type(m.get('x')) is not int or type(m.get('y')) is not int for m in moves):
             return WindowsToolResult('Each move must specify icon_id (str), x (int), and y (int).', activity_detail='参数无效。'), '被拒绝'
 
         return self._move_icons(self.desktop_icons_manager.arrange_icons, {'moves': moves}, should_stop, summary)
-
-    def _desktop_icons_restore(self, args, should_stop, summary):
-        if set(args) - {'snapshot_id'} or ('snapshot_id' in args and (not isinstance(args.get('snapshot_id'), str) or not args['snapshot_id'])):
-            return WindowsToolResult('Optional snapshot_id must be a non-empty string.', activity_detail='参数无效。'), '被拒绝'
-
-        return self._move_icons(self.desktop_icons_manager.restore_snapshot, args, should_stop, summary)
 
     def _move_icons(self, operation, args, should_stop, summary):
         def op(stopped):

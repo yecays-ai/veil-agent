@@ -92,6 +92,18 @@ def recorded_tool_name(row):
     return LEGACY_NAMES.get(name, name) if isinstance(name, str) else ''
 
 
+def previous_action(name, args):
+    """Compare old receipts without making retired tools callable."""
+    if isinstance(args, dict):
+        if name == 'scribble' and args.get('operation') == 'move':
+            return 'shove_it', {'source': args.get('path'), 'destination': args.get('destination')}
+        if name == 'tidy_icons' and 'restore' in args:
+            return 'restore_icons', {} if args['restore'] == 'last' else {'snapshot_id': args['restore']}
+        if name == 'minime':
+            return name, {'action': 'start', **args}
+    return name, args
+
+
 def recorded_target(row, target):
     """A tool name used as its own summary isn't a second target."""
     return '' if target in (row.get('tool'), row.get('canonical_name'), row.get('canonical_tool'), recorded_tool_name(row)) else target

@@ -68,7 +68,7 @@ class GlanceObservationTests(unittest.TestCase):
         self.assertEqual(metadata['title'], 'Library')
         self.assertIn('Steam', observed)
         self.assertEqual(glance.chat.windows.invoke.call_args_list, [
-            call('peek_pc_screen', {}),
+            call('eye_window', {'view': 'foreground'}),
             call('eye_window', {'window_id': 'w1', 'visual_fallback': 'force'}, should_stop=glance.should_yield),
         ])
 

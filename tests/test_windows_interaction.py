@@ -687,17 +687,15 @@ class WindowsInteractionTests(unittest.TestCase):
 
     def test_program_policy_marks_interactions_as_controlled(self):
         self.assertEqual(tool_policy('open_app'), 'desktop_control')
-        self.assertEqual(tool_policy('snooping_around'), 'desktop_read')
-        self.assertEqual(tool_policy('scout_apps'), 'desktop_read')
-        self.assertEqual(tool_policy('scout_icons'), 'desktop_read')
+        self.assertEqual(tool_policy('eye_window'), 'desktop_read')
+        self.assertEqual(tool_policy('scout_desktop'), 'desktop_read')
         self.assertEqual(tool_policy('tidy_icons'), 'desktop_control')
-        self.assertEqual(tool_policy('restore_icons'), 'desktop_control')
         self.assertEqual(tool_policy('poke_canvas'), 'desktop_control')
         offered = permitted_tools(WINDOWS_INTERACTION_TOOL_SCHEMAS)
         self.assertEqual({item['function']['name'] for item in offered}, {
-            'scout_apps', 'open_app', 'herd_window', 'poke_control',
+            'open_app', 'herd_window', 'poke_control',
             'poke_canvas',
-            'scout_icons', 'tidy_icons', 'restore_icons',
+            'scout_desktop', 'tidy_icons',
         })
 
     def test_chat_uses_configured_windows_adapter_without_leaking_typed_text(self):
@@ -788,7 +786,7 @@ idle_seconds = 3
                 raw = {'name': 'Fixture Chrome', 'target': path, 'args': '', 'source': 'registry_app_paths'}
                 with patch.object(tools.discovery, 'discover_raw_candidates', return_value=[raw]), \
                         patch.object(tools.discovery.backend, 'file_exists', return_value=True):
-                    self.assertEqual(tools.invoke('scout_apps', {'query': 'Fixture Chrome'})[1], '成功')
+                    self.assertEqual(tools.invoke('scout_desktop', {'view': 'apps', 'query': 'Fixture Chrome'})[1], '成功')
                 row, = tools.discovered_applications.values()
                 self.assertTrue(row['can_launch'])
                 self.assertFalse(row['can_interact'])
@@ -819,14 +817,14 @@ idle_seconds = 3
             {'app_id': 'app_calc', 'label': 'Calculator', **capabilities},
         ]
 
-        result, state, summary = tools.invoke('scout_apps', {})
+        result, state, summary = tools.invoke('scout_desktop', {'view': 'apps'})
         self.assertEqual(state, '成功')
         self.assertIn('发现 Windows 软件 2 款', str(result))
         self.assertEqual(len(tools.discovered_applications), 2)
         self.assertIn('app_paint', tools.discovered_applications)
 
         # Test query filter
-        filtered_result, f_state, _ = tools.invoke('scout_apps', {'query': 'paint'})
+        filtered_result, f_state, _ = tools.invoke('scout_desktop', {'view': 'apps', 'query': 'paint'})
         self.assertEqual(f_state, '成功')
         self.assertIn('app_paint', str(filtered_result))
         self.assertNotIn('app_calc', str(filtered_result))

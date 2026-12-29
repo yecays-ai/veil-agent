@@ -118,12 +118,12 @@ def tool_activity_facts(canonical_name, args, result, state, *, private=False):
         elif canonical_name == 'scribble':
             op = args.get('operation', 'write')
             metadata['file_operation'] = op
-            if op == 'delete':
+            if op == 'move':
+                metadata.update(lab_outputs=[args['destination']], lab_removed=args['path'])
+            elif op == 'delete':
                 metadata['lab_removed'] = args['path']
             elif op in ('write', 'append', 'edit') and not args.get('dryRun'):
                 metadata['lab_outputs'] = [args['path']]
-        elif canonical_name == 'shove_it':
-            metadata.update(lab_outputs=[args['destination']], lab_removed=args['source'])
         elif canonical_name == 'test_drive':
             metadata['preview_path'] = args['path']
             if type(loaded := getattr(result, 'preview_loaded', None)) is bool:

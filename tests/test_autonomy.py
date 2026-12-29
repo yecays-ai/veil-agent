@@ -910,12 +910,19 @@ daily_budget_cny = "2"
         self.assertEqual(Decimal(controller.rows[-1]['cost_cny']), Decimal(0))
         self.assertIn('3', controller.rows[-1]['result_reason'])
 
+    def test_limit_mid_batch_leaves_no_program_text_in_the_model_note(self):
+        controller, tools, model = self.wake_with_endless_reads({'max_tool_steps': 1}, completion=1, batch=2)
+        self.assertEqual((tools.invoke.call_count, model.call_count), (1, 1))
+        self.assertEqual(controller.rows[-1]['note'], '')
+        self.assertTrue(controller.rows[-1]['program_stop_reason'])
+
     def test_without_a_run_budget_the_configured_step_limit_still_applies(self):
         controller, tools, model = self.wake_with_endless_reads({}, completion=1, batch=2)
         self.assertEqual(tools.invoke.call_count, 20)
         self.assertEqual(model.call_count, 10)
         self.assertTrue(model.call_args.kwargs['tools'])
         self.assertIn('20', controller.rows[-1]['result_reason'])
+        self.assertEqual(controller.rows[-1]['note'], '')
 
     def test_autonomous_message_gate_and_recovery_never_duplicate_a_saved_call(self):
         chat, model = self.autonomous_message_chat([])
@@ -1586,7 +1593,7 @@ daily_budget_cny = "2"
         from test_tools import ToolLoopTests
         helper = ToolLoopTests()
         denied = helper.message([helper.tool_call('scribble',
-            '{"operation":"append","path":"lab/next.md","content":"fixture"}', 'b')], reasoning='x' * 14000)
+            '{"operation":"append","path":"lab/next.md","content":"fixture"}', 'b')], reasoning='x' * 26000)
         controller, model, tools = self.progress_chat((denied, 120, 20, 0))
         controller.run()
         row = controller.rows[-1]

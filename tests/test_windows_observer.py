@@ -95,7 +95,7 @@ class WindowsObserverTests(unittest.TestCase):
         backend = FakeBackend(windows=[first, second, protected])
         backend.read_controls = Mock(return_value=backend.controls)
         tools = self.make_tools(backend)
-        result, state, _ = tools.invoke('snooping_around', {})
+        result, state, _ = tools.invoke('eye_window', {'view': 'list'})
         self.assertEqual(state, '成功')
         self.assertEqual([(row['window_id'], row['title']) for row in payload(result)['windows']],
                          [(first['id'], same_title), (second['id'], same_title)])
@@ -128,7 +128,7 @@ class WindowsObserverTests(unittest.TestCase):
         thread.start()
         self.assertTrue(holder.wait(2))
         threading.Timer(0.3, release.set).start()  # the other desktop user lets go: well inside the wait
-        result, state, _ = tools.invoke('snooping_around', {})
+        result, state, _ = tools.invoke('eye_window', {'view': 'list'})
         thread.join(5)
         self.assertEqual(state, '成功')
         self.assertEqual(backend.list_calls, 1)
@@ -201,7 +201,7 @@ class WindowsObserverTests(unittest.TestCase):
         try:
             result, state, _ = WindowsObservationTools(
                 True, backend=backend, platform_enabled=True, timeout_seconds=1
-            ).invoke('snooping_around', {})
+            ).invoke('eye_window', {'view': 'list'})
         finally:
             release.set()
             thread.join(5)
@@ -234,7 +234,7 @@ class WindowsObserverTests(unittest.TestCase):
              'title': ('同名' * 70), 'state': 'visible', 'foreground': False}
             for index in range(1, 41)
         ])
-        result, state, _ = self.make_tools(backend, max_result_bytes=512).invoke('snooping_around', {})
+        result, state, _ = self.make_tools(backend, max_result_bytes=512).invoke('eye_window', {'view': 'list'})
 
         self.assertEqual(state, '成功')
         payload = str(result).split('\n', 1)[1]
@@ -350,7 +350,7 @@ class WindowsObserverTests(unittest.TestCase):
             window('1', 'Veil', 'veil.exe', 'VEIL · Peter', 'visible, foreground'), hidden, behind])
         tools = self.make_tools(backend)
         tools.candidate_for_window = lambda _: {'app_id': 'fixture'}
-        result, state, _ = tools.invoke('peek_pc_screen', {})
+        result, state, _ = tools.invoke('eye_window', {'view': 'foreground'})
         self.assertEqual(state, '成功')
         self.assertEqual(payload(result)['window_id'], behind['id'])
         self.assertEqual(payload(result)['app_id'], 'fixture')
@@ -358,7 +358,7 @@ class WindowsObserverTests(unittest.TestCase):
         self.assertIn('VEIL is foreground', payload(result)['note'])
 
         backend.windows.remove(behind)
-        result, state, _ = tools.invoke('peek_pc_screen', {})
+        result, state, _ = tools.invoke('eye_window', {'view': 'foreground'})
         self.assertEqual(state, '已降级')
         self.assertIn('Only VEIL is visible in front', result)
         self.assertNotIn('protected', result.lower())
@@ -378,7 +378,7 @@ class WindowsObserverTests(unittest.TestCase):
         ):
             with self.subTest(identity=identity):
                 backend.foreground = {'pid': 4, **identity} if identity else None
-                result, state, _ = tools.invoke('peek_pc_screen', {})
+                result, state, _ = tools.invoke('eye_window', {'view': 'foreground'})
                 self.assertEqual(state, expected)
                 for text in texts:
                     self.assertIn(text, result.lower())
@@ -448,7 +448,7 @@ class WindowsObserverTests(unittest.TestCase):
         with patch.multiple(backend, list_windows=Mock(return_value=[candidate]), _uia=Mock(return_value=auto),
                             _check_default_desktop=Mock(), _capture_window_png=Mock(return_value=PNG_DATA_URI)):
             tools = self.make_tools(backend)
-            listing, state, _ = tools.invoke('snooping_around', {})
+            listing, state, _ = tools.invoke('eye_window', {'view': 'list'})
             self.assertEqual(state, '成功')
             self.assertEqual(payload(listing)['windows'][0]['title'], title)
             args = {'window_id': candidate['id'], 'visual_fallback': 'force'}
@@ -612,7 +612,7 @@ class StuckWindowReadTests(unittest.TestCase):
         self.assertEqual(backend.read_calls, 1)
         with desktop_access(timeout=0):
             self.assertEqual(tools._live_abandoned_count(), 1)
-        result, state, _ = tools.invoke('snooping_around', {})
+        result, state, _ = tools.invoke('eye_window', {'view': 'list'})
         self.assertEqual(state, '成功')
         self.assertIn('Notepad', result)
         result, state, _ = tools.invoke('eye_window', args)
@@ -649,7 +649,7 @@ class StuckWindowReadTests(unittest.TestCase):
         self.assertEqual(backend.read_calls, 0)
 
         # Pure Win32 tools must keep working while UIA reads are backing off.
-        listing, list_state, _ = tools.invoke('snooping_around', {})
+        listing, list_state, _ = tools.invoke('eye_window', {'view': 'list'})
         self.assertEqual(list_state, '成功')
         self.assertIn('Notepad', str(listing))
 

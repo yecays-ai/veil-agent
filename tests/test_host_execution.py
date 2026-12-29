@@ -1372,7 +1372,9 @@ enabled = true
             deliver(chat, (notice, ids), lambda *_: None)
             self.assertEqual(len(schemas), cursor)
             self.assertTrue(status_actions)
-            self.assertTrue(all(actions == ['status', 'detail', 'output'] for actions in status_actions))
+            # The unified controls cover subagents only during a completion follow-up.
+            self.assertTrue(all(set(actions) == {'status', 'detail', 'output', 'list', 'stop'} for actions in status_actions))
+            self.assertEqual(host.control({'action': 'stop', 'job_id': jobs[1]}, owner=False)[1], '被拒绝')
             self.assertEqual(chat.user_notices.claim_wake(), ('', ()))
             # Stop after the completion has claimed its work, just before chat startup
             # clears the prior turn's stop flag.
@@ -1459,8 +1461,7 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         seen_messages = []
         seen_tools = []
         calls_left = [
-            ('expand_capability', {'groups': ['desktop_control']}),
-            ('look_pic', {'path': str(external_img)}),
+            ('read_notes', {'image': True, 'path': str(external_img)}),
         ]
 
         def model(messages, **kwargs):
@@ -1478,17 +1479,17 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         self.assertIn('blue PNG', reply)
         no_approval.assert_not_called()
         self.assertNotIn('look_pic', seen_tools[0])
-        self.assertIn('look_pic', seen_tools[1])
+        self.assertIn('read_notes', seen_tools[0])
         for retired in ('windows_files', 'desktop_list', 'desktop_find_file', 'desktop_read_text_file',
                         'desktop_read_image', 'desktop_create_file', 'desktop_move_to_trash',
                         'desktop_tidy_apply', 'desktop_tidy_revert'):
             self.assertNotIn(retired, seen_tools[0])
-        self.assertEqual(len(seen_messages), 3)
+        self.assertEqual(len(seen_messages), 2)
         image_parts = [
-            part for msg in seen_messages[2] if msg.get('role') == 'user' and isinstance(msg.get('content'), list)
+            part for msg in seen_messages[1] if msg.get('role') == 'user' and isinstance(msg.get('content'), list)
             for part in msg['content'] if isinstance(part, dict) and part.get('type') == 'image_url'
         ]
-        self.assertEqual(len(image_parts), 1, seen_messages[2])
+        self.assertEqual(len(image_parts), 1, seen_messages[1])
         import base64
         mime, encoded = image_parts[0]['image_url']['url'].split(',', 1)
         self.assertEqual(mime, 'data:image/png;base64')
@@ -1498,7 +1499,7 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         from veil.chat.request_context import TurnContext
 
         img = self._make_image(self.root / 'picture.png')
-        result, state, _ = self.tools.invoke('look_pic', {'path': str(img)}, owner_host_turn=True)
+        result, state, _ = self.tools.invoke('read_notes', {'image': True, 'path': str(img)}, owner_host_turn=True)
         from veil.chat.turn import TurnState
         ctx = TurnContext('Look at the image.', role='peter', cfg=self.cfg, memory=None, history=[],
                           observed_ratio=None, opening_turn=False, turn=TurnState(), memory_query=None)
@@ -1508,7 +1509,7 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         ctx.messages.append({'role': 'tool', 'tool_call_id': 'image-1', 'content': receipt})
         ctx.limit = ctx.request_size([])
         ctx.messages.pop()
-        ctx.append_tool_result('image-1', SimpleNamespace(result=result, state=state), 'look_pic', [])
+        ctx.append_tool_result('image-1', SimpleNamespace(result=result, state=state), 'read_notes', [])
 
         self.assertEqual(ctx.messages[-1]['content'], receipt)
         self.assertEqual(ctx.pending_image_messages, [])
@@ -1521,13 +1522,13 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
             ('.gif', 'GIF', 'image/gif'),
         ):
             img = self._make_image(self.root / 'imgs' / f'pic{ext}', fmt=fmt)
-            result, state, _ = self.tools.invoke('look_pic', {'path': str(img)}, owner_host_turn=True)
+            result, state, _ = self.tools.invoke('read_notes', {'image': True, 'path': str(img)}, owner_host_turn=True)
             self.assertEqual(state, '成功', (ext, result))
             self.assertTrue(getattr(result, 'image_data_uri', '').startswith(f'data:{mime};base64,'))
 
         bad = self.root / 'imgs' / 'fake.png'
         bad.write_text('not an image', encoding='utf-8')
-        _, state, _ = self.tools.invoke('look_pic', {'path': str(bad)}, owner_host_turn=True)
+        _, state, _ = self.tools.invoke('read_notes', {'image': True, 'path': str(bad)}, owner_host_turn=True)
         self.assertEqual(state, '被拒绝')
 
     @staticmethod

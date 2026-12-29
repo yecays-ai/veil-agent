@@ -53,8 +53,8 @@ class LongTaskStore:
         self.revision = 0
 
     @staticmethod
-    def offered_tools(*, owner, jobs=None):
-        return [job_status_tool(jobs, owner=owner), TASK_UPDATE_TOOL]
+    def offered_tools(*, owner, jobs=None, task_control=False):
+        return [job_status_tool(jobs, owner=owner, task_control=task_control), TASK_UPDATE_TOOL]
 
     def handles(self, name):
         return name in ('quest_check', 'quest_update')
@@ -172,10 +172,10 @@ class LongTaskStore:
         result['operation_id'] = LongTaskStore._operation_id(task_id, pending)
         return LongTaskStore._model_event(result)
 
-    def invoke(self, name, args, *, jobs=None, owner=False):
+    def invoke(self, name, args, *, jobs=None, owner=False, task_control=False, should_stop=None):
         if name == 'quest_check':
             if 'job_id' in args or args.get('action') == 'list':
-                return job_control(jobs, args, owner=owner)
+                return job_control(jobs, args, owner=owner, task_id=current_execution_task() if task_control else None, should_stop=should_stop)
             task, task_id = self.read(), current_execution_task()
             if args.get('action') == 'detail' and task and args.keys() <= {'action', 'offset'}:
                 raw = self.status_text(task, detail=True)
@@ -311,7 +311,7 @@ class LongTaskStore:
             memory_id = args.get('memory_id')
             if isinstance(memory_id, str) and memory_id.strip():
                 return memory_id
-        if name == 'shove_it' and isinstance(args, dict):
+        if name == 'scribble' and isinstance(args, dict) and args.get('operation') == 'move':
             destination = args.get('destination')
             if isinstance(destination, str) and destination.strip():
                 return destination

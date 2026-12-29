@@ -139,7 +139,7 @@ class GlanceController:
         tools = self.chat.windows
         if tools is None:
             return None, None, 'Windows 桌面观察不可用。'
-        foreground, state, _ = tools.invoke('peek_pc_screen', {})
+        foreground, state, _ = tools.invoke('eye_window', {'view': 'foreground'})
         if state not in ('成功', '已降级'):
             return None, str(foreground), None
         if state == '已降级':

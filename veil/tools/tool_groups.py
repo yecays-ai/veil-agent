@@ -9,7 +9,7 @@ ALWAYS_ON = frozenset({
     # Everyday conversation and tangible gestures: keep these reachable before expanding.
     'bubble_up', 'unsend', 'nudge', 'stay_silent', 'reply_later', 'stickers', 'ambush_screen',
     'mcp__printer__preview_note', 'mcp__printer__preview_image', 'mcp__printer__submit_print',
-    'launch_game', 'test_drive', 'file_hash',
+    'launch_game', 'test_drive',
     # memory he uses in most conversations
     'hold', 'recall', 'read_memory', 'dig_back', 'thought', 'life_record',
     'profile_sheet', 'jot_about_lan', 'my_log',
@@ -17,8 +17,8 @@ ALWAYS_ON = frozenset({
     'ongoing',
     # Host execution, real-path file tools, subagents, and window observation. Web search/fetch follow the role's web setting.
     'shell', 'case_the_lab', 'read_notes', 'scribble',
-    'peek_pc_screen', 'snooping_around', 'eye_window', 'check_phone', 'peek_phone_screen',
-    'scout_icons', 'tidy_icons', 'restore_icons',
+    'eye_window', 'check_phone', 'peek_phone_screen',
+    'scout_desktop', 'tidy_icons',
     # wakes and long tasks: a running long task must always be able to report progress
     'set_my_alarm', 'quest_check', 'quest_update', 'beg_lan',
     # plumbing
@@ -27,10 +27,10 @@ ALWAYS_ON = frozenset({
 
 GROUP_TOOL_NAMES = {
     'web': frozenset({'rabbit_hole', 'skim_page'}),
-    'desktop_control': frozenset({'look_pic', 'open_app', 'herd_window', 'poke_control',
-                                  'poke_canvas', 'scout_apps'}),
+    'desktop_control': frozenset({'open_app', 'herd_window', 'poke_control',
+                                  'poke_canvas'}),
     'memory_admin': frozenset({'trace_mem', 'memory_history', 'mem_shelf', 'memory_timeline'}),
-    'lab': frozenset({'shove_it', 'minime', 'mcp_local'}),
+    'lab': frozenset({'minime', 'mcp_local'}),
     'self': frozenset({'adjust_my_clock', 'card_action', 'patch_notes', 'swap_brain', 'generate_image', 'pocket', 'ledger', 'decorate_chat'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
         'get_thread', 'list_threads', 'create_thread', 'create_reply', 'delete_reply', 'list_notifications',
@@ -134,7 +134,8 @@ def grouped_schemas(schemas, configured, services, *, autonomy=False):
 def expand_schema(hidden, *, directories, can_clear):
     def label(group):
         names = hidden[group]
-        description = f'{len(names)} selectable tools' if group in directories else ', '.join(sorted(names))
+        description = f'{len(names)} selectable tools' if group in directories else ', '.join(
+            'minime: delegate to a subagent' if name == 'minime' else name for name in sorted(names))
         return f'{group} ({description})'
     listing = '; '.join(label(group) for group in hidden)
     return {'type': 'function', 'function': {

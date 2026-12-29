@@ -8,7 +8,7 @@ import uuid
 from veil.core.agent_types import UserError, now
 from veil.core.facts import UNCONFIRMED_STATES, tool_arguments_hash
 from veil.paths import atomic_write_bytes
-from veil.tools.recorded_tools import recorded_tool_name
+from veil.tools.recorded_tools import previous_action, recorded_tool_name
 from veil.tools.tool_facts import action_replay_guard, replay_refusal, requires_replay_guard, tool_fact_rows, verified_not_executed
 
 
@@ -132,7 +132,9 @@ class InvestigationCheckpoint:
     def _matching_call(self, row, task, name, arguments):
         # Keep old signatures intact; the role-local receipt can identify a custom old alias.
         if row.get('call') != _signature(row['tool'], arguments):
-            return None
+            name, arguments = previous_action(name, arguments)
+            if row.get('call') != _signature(row['tool'], arguments):
+                return None
         if recorded_tool_name(row) == name:
             return row
         if row.get('canonical_name') or not row.get('call_id'):

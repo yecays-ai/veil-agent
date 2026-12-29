@@ -631,7 +631,6 @@ class ToolTurn:
             if self.turn.autonomy and not blocked:
                 if self.autonomy_tool_steps >= self.autonomy_tool_limit:
                     self.turn.autonomy_limit = 'steps'
-                    self.final = f'Autonomous activity reached the {self.autonomy_tool_limit}-tool-step limit for this run.'
                     break
                 self.autonomy_tool_steps += 1
             batch.append(self._run_batch_call(attempt, blocked, overflow, next_offered))

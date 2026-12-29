@@ -91,6 +91,8 @@ tool_groups = ["web", "github"]
         chat.host_turn.owner_host_turn = True
         names = lambda: {item['function']['name'] for item in chat_tools.tool_schemas(chat)}
         self.assertNotIn('minime', names())
+        directory = next(t['function'] for t in chat_tools.tool_schemas(chat) if t['function']['name'] == 'expand_capability')
+        self.assertIn('minime: delegate to a subagent', directory['description'])
         self.assertIn('minime', chat_tools.expand_capability(chat, '{"groups":["lab"]}')[0])
         self.assertIn('minime', names())
         self.assertNotIn('delegate', names())
@@ -100,7 +102,7 @@ tool_groups = ["web", "github"]
         chat.tool_groups = ('lab',)
         chat.cfg.tools['enabled'] = False
         self.assertNotIn('minime', names())
-        _, state, _ = chat_dispatch._invoke_subagent_tool(chat, {'action': 'start', 'task': 'Inspect'}, autonomy=False)
+        _, state, _ = chat_dispatch._invoke_subagent_tool(chat, {'task': 'Inspect'}, autonomy=False)
         self.assertEqual(state, '被拒绝')
 
     def test_model_expands_groups_through_dispatch_without_unlocking_other_tools(self):

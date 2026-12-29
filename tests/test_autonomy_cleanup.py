@@ -138,7 +138,7 @@ persistent_append_file = "growth-journal.md"
             # Lab trash: move in and back out, nothing deleted.
             (tools.lab / 'play').mkdir()
             (tools.lab / 'play/old.html').write_text('<p>old</p>', encoding='utf-8')
-            move = lambda s, d: tools.invoke('shove_it', {'source': s, 'destination': d}, not_asked)
+            move = lambda s, d: tools.invoke('scribble', {'operation': 'move', 'path': s, 'destination': d}, not_asked)
             self.assertEqual(move('lab/play/old.html', 'lab/trash/other.html')[1], '成功')  # ticket 247: any place in the workspace
             self.assertEqual(move('lab/trash/other.html', 'lab/play/old.html')[1], '成功')
             self.assertEqual(move('lab/play/old.html', 'lab/trash/play/old.html')[1], '成功')

@@ -102,11 +102,11 @@ def _tool_fixture(*registered, **state):
 
 def _lab_digest_turn():
     path = 'lab/sample.txt'
-    digest = SimpleNamespace(name='file_hash', description='Read metadata for one Lab file.',
+    digest = SimpleNamespace(name='case_the_lab', description='Read metadata for one Lab file.',
                              inputSchema={'type': 'object', 'properties': {'path': {'type': 'string'}}})
     files = _tool_fixture(digest, enabled=True, client=object())
     tools = _tool_fixture(digest, files=files, invoke=Mock(return_value=('digest metadata', '成功', path)))
-    return tools, _tool_message(('digest-call', digest.name, {'path': path})), _text_message('Digest complete.')
+    return tools, _tool_message(('digest-call', digest.name, {'operation': 'hash', 'path': path})), _text_message('Digest complete.')
 
 
 class InterruptedToolFactsTests(unittest.TestCase):
@@ -1148,7 +1148,7 @@ class ChatTests(unittest.TestCase):
         chat.send('Please calculate the fictional Lab file digest.')
 
         self.assertIn('callable tools', calls[0][0])
-        self.assertIn('own workspace', calls[0][0])
+        self.assertIn('Direct use: case_the_lab', calls[0][0])
         self.assertIn('No callable tools', calls[1][0])
         self.assertIsNone(calls[1][1])
         stable_facts = [next(item['content'] for item in messages
@@ -1760,7 +1760,7 @@ class ChatTests(unittest.TestCase):
     def test_english_long_message_fits_with_large_authorized_tool_schemas(self):
         self.cfg.provider['max_input_tokens'] = 32768
         self.cfg.tools = {'enabled': True, 'max_steps': 6, 'max_output_tokens': 50}
-        names = ['case_the_lab', 'read_notes', 'scribble', 'look_pic', 'hold',
+        names = ['case_the_lab', 'read_notes', 'scribble', 'hold',
                  'recall', 'trace_mem', 'read_memory']
         schema = {'type': 'object', 'properties': {'query': {'type': 'string'}}}
         tools = SimpleNamespace(begin_request=lambda autonomy=False: None,
