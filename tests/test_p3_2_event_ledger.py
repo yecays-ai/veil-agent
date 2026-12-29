@@ -107,6 +107,27 @@ class EventLedgerTests(LedgerFixture):
         self.assertEqual(self._rows('stage-evidence'), [before_evidence])
         self.assertEqual((Path(result['archive']) / 'events.jsonl').read_bytes(), original)
 
+    def test_old_file_with_changed_bytes_cannot_overwrite_a_later_brain_edit(self):
+        from veil.brain.storage import brain_writer
+
+        source = self.role_dir / 'events.jsonl'
+        original = b'{"event_id":"E1","story":"Old","status":"open"}\n'
+        source.write_bytes(original)
+        first = migrate_role(self.store, 'fake')
+        with closing(brain_writer.connect_write(self.db)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            brain_events.upsert_event(db, {'event_id': 'E1', 'status': 'open', 'story': 'New'},
+                                      commit=False, ensure=False)
+            brain_writer.apply_digest(db)
+        changed = original.replace(b'\n', b'\r\n')
+        source.write_bytes(changed)
+        with self.assertRaisesRegex(RuntimeError, 'events.jsonl.*不能覆盖现有记忆'):
+            migrate_role(self.store, 'fake')
+        self.assertEqual(source.read_bytes(), changed)
+        self.assertEqual((Path(first['archive']) / source.name).read_bytes(), original)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(brain_events.read_event(db, 'E1')['story'], 'New')
+
     def test_import_refuses_a_database_that_no_longer_matches_its_baseline(self):
         from veil.brain.storage import brain_writer, veil_brain
 

@@ -100,9 +100,13 @@ def _read_records(raw, name, *, state=False):
 
 def _import_file(db, name, kind, raw, imported_at):
     digest = sha256_hex(raw)
-    seen = brain_events.imported_row_count(db, name, digest)
-    if seen is not None:
-        return {'rows': seen, 'sha256': digest, 'kind': kind}
+    receipt = db.execute("SELECT sha256,row_count FROM event_ledger_imports WHERE source_file=? AND completed_at!=''",
+                         (name,)).fetchone()
+    if receipt:
+        if receipt[0] != digest:
+            raise RuntimeError(f'{name} 与此前已导入的文件不一致，不能覆盖现有记忆。'
+                               '请保留这份旧文件并移出角色目录，或从同一份完整备份恢复。')
+        return {'rows': receipt[1], 'sha256': digest, 'kind': kind}
 
     rows = _read_records(raw, name, state=kind == 'event-state')
     if kind == 'event-state':
