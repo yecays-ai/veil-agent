@@ -408,6 +408,34 @@ class RuntimeMonitorTests(unittest.TestCase):
             regeneration_parent_message_id=None, retry_of_request_id=None)
         self.assertIn('unverified', guard('bubble_up', args, True))
 
+    def test_pending_receipts_follow_appends_and_ledger_replacement(self):
+        from veil.tools.tool_facts import unresolved_autonomous_actions
+
+        name = 'fixture/tools.jsonl'
+
+        def pending():
+            return [r['call_id'] for r in unresolved_autonomous_actions(self.store, 'fixture')]
+
+        start = dict(request_id='r', autonomy_run_id='wake', tool='append_file', side_effect=True, state='进行中')
+        for call in ('old', 'new'):
+            self.store.append(name, dict(start, call_id=call))
+        self.assertEqual(pending(), ['old', 'new'])
+        with patch.object(self.store, 'read_incremental', side_effect=AssertionError('full ledger copy')):
+            self.assertEqual(pending(), ['old', 'new'])
+            self.store.append(name, dict(start, call_id='new', state='成功'))
+            self.assertEqual(pending(), ['old'])
+            self.store.append(name, dict(start, call_id='new', state='结果未确认'))
+            self.assertEqual(pending(), ['old', 'new'])
+            self.store.append(name, dict(start, call_id='old', state='已核实执行'))
+            self.assertEqual(pending(), ['new'])
+        path = self.store.root / name
+        replacement = path.with_suffix('.replacement')
+        replacement.write_text(json.dumps(dict(start, call_id='restored')), encoding='utf-8')
+        replacement.replace(path)
+        self.assertEqual(pending(), ['restored'])
+        path.write_text('', encoding='utf-8')
+        self.assertEqual(pending(), [])
+
     def test_exact_bytes_do_not_turn_an_unknown_old_append_into_success(self):
         from veil.tools.tool_facts import unresolved_autonomous_actions
 

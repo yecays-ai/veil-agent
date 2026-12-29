@@ -1312,6 +1312,11 @@ enabled = true
                 self.assertEqual(first['next_offset'], 999)
                 second = read(job, first['next_offset'])
                 self.assertEqual(first['output'] + second['output'], '\u4e2d' * 600)
+                from veil.tools.job_control import retained_output_hint
+                hint = retained_output_hint(json.dumps(second))
+                self.assertIn('offset=999', hint)
+                self.assertIn('max_bytes', hint)
+                self.assertIn('smaller', hint)
                 self.assertEqual(second['next_offset'], 1800)
             finally:
                 project.joinpath('release').touch()

@@ -98,13 +98,15 @@ def retained_output_hint(raw):
         if output.get('archived'):
             target = f", task_id={output['task_id']}"
         return f"Reread with quest_check(action=detail{target}, offset={output.get('offset', 0)}) and a smaller limit."
+    if 'task_id' in output and 'progress' in output:
+        return 'Read the current task with quest_check(action=detail) and a smaller limit.'
     if not re.fullmatch(r'host-[0-9a-f]{16}', str(output.get('job_id', ''))):
         return ''
     job = output['job_id']
     if (stream := output.get('stream')) in ('stdout', 'stderr') and type(offset := output.get('offset')) is int:
         if output.get('retained') is False and output.get('status') not in ('submitted', 'running', 'stopping'):
             return f'No {stream} log was retained for job_id={job}.'
-        return f'Reread with quest_check(action=output, job_id={job}, stream={stream}, offset={offset}).'
+        return f'Reread with quest_check(action=output, job_id={job}, stream={stream}, offset={offset}) and a smaller max_bytes (minimum 4).'
     return f'Check job_id={job} with quest_check for status and retained output.'
 
 

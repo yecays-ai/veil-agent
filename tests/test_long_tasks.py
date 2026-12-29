@@ -125,6 +125,9 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual(self.tasks.invoke('quest_check', dict(shorter, limit=0))[1], '被拒绝')
         all_steps = json.loads(page['text'])['progress']
         self.assertEqual([r['text'] for r in all_steps], [f'Step {i} done.' for i in range(MAX_PROGRESS_ITEMS + 2)])
+        from veil.tools.job_control import retained_output_hint
+        hint = retained_output_hint(self.tasks.status_text())
+        self.assertIn('quest_check(action=detail)', hint)
         self.assertEqual(len(progress), MAX_PROGRESS_ITEMS)
         self.assertEqual(progress[-1]['text'], f'Step {MAX_PROGRESS_ITEMS + 1} done.')
         archive = self.store.read('peter/long-task-progress-archive.jsonl')

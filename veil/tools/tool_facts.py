@@ -83,15 +83,21 @@ def side_effect_receipts(rows):
     return _side_effects(tool_fact_rows(rows))
 
 
+def _side_effect_status(row, orphaned):
+    name = recorded_tool_name(row)
+    if name in WINDOWS_WRITES or row.get('side_effect', name in SIDE_EFFECT_TOOLS or name.startswith('mcp__')):
+        status = tool_fact_status(row, orphaned=orphaned)
+        if status in ('succeeded', 'verified_executed', 'confirmation_required'):
+            return 'confirmed'
+        if status == 'unconfirmed' or row.get('state') == '部分完成':
+            return 'pending'
+    return None
+
+
 def _side_effects(facts):
     for row, orphaned in facts:
-        name = recorded_tool_name(row)
-        if name in WINDOWS_WRITES or row.get('side_effect', name in SIDE_EFFECT_TOOLS or name.startswith('mcp__')):
-            status = tool_fact_status(row, orphaned=orphaned)
-            if status in ('succeeded', 'verified_executed', 'confirmation_required'):
-                yield row, False
-            elif status == 'unconfirmed' or row.get('state') == '部分完成':
-                yield row, True
+        if status := _side_effect_status(row, orphaned):
+            yield row, status == 'pending'
 
 
 def _target_hash(target):
@@ -102,11 +108,47 @@ def autonomous_receipt_metadata(name, target, autonomy):
     return {'target_hash': _target_hash(target)} if autonomy and target != name else {}
 
 
-def _pending_receipts(store, character, active_run):
-    for row, uncertain in autonomous_action_receipts(store, character):
-        if (uncertain and row.get('autonomy_run_id') != active_run
-                and row.get('request_id') and row.get('call_id')):
-            yield row
+def _pending_receipts(store, character, *, autonomous):
+    # The ledger owns the index lifetime. A replacement or truncation starts a fresh state.
+    with store.mutex:
+        state, extra = store.incremental_state(f'{character}/tools.jsonl')
+        if not state:
+            return []
+        rows = state['rows']
+        # An unterminated final record is readable but may still change.
+        if extra:
+            rows = rows + extra
+            state = {}
+        calls, pending, offset = state.get('pending_receipts', ({}, {}, 0))
+        changed = {} if offset else calls
+        for index in range(offset, len(rows)):
+            row = rows[index]
+            if not isinstance(row, dict) or not isinstance(row.get('tool'), str) or not row['tool']:
+                continue
+            wake = bool(row.get('autonomy_run_id'))
+            if not wake and row.get('side_effect') is not True:
+                continue
+            request, call = row.get('request_id'), row.get('call_id')
+            if not request or not isinstance(call, str) or not call:
+                continue
+            key = wake, request, call
+            indexes = calls.setdefault(key, [])
+            indexes.append(index)
+            changed[key] = indexes
+        for key, indexes in changed.items():
+            first = indexes[0]
+            row, orphaned = tool_call_outcome([rows[i] for i in indexes])
+            if key[0]:
+                unknown = _side_effect_status(row, orphaned) == 'pending'
+            else:
+                unknown = orphaned or (row.get('foreground_unknown') and row.get('state') in ('出错', '结果未确认', '部分完成'))
+            if unknown:
+                pending[first] = row, orphaned
+            else:
+                pending.pop(first, None)
+        state['pending_receipts'] = calls, pending, len(rows)
+        return [(row, orphaned) for _, (row, orphaned) in sorted(pending.items())
+                if bool(row.get('autonomy_run_id')) == autonomous]
 
 
 def _verification_view(row):
@@ -119,25 +161,14 @@ def unresolved_autonomous_actions(store, character, active_run=None, *, recent_l
     if long_tasks is not None:
         for row in long_tasks.legacy_unknown_actions():
             yield _verification_view({**row, 'path': row['target']})
-    current = map(_verification_view, _pending_receipts(store, character, active_run))
-    yield from current if recent_limit is None else deque(current, maxlen=recent_limit)
-
-
-def _foreground_receipts(store, character, active_subagents):
-    rows = (row for row in store.read_incremental(f'{character}/tools.jsonl')
-            if isinstance(row, dict) and row.get('side_effect') is True
-            and not row.get('autonomy_run_id'))
-    for row, orphaned in tool_fact_rows(rows):
-        if not row.get('request_id') or not row.get('call_id'):
-            continue
-        if orphaned and row.get('subagent_id') not in active_subagents:
-            yield row
-        elif row.get('foreground_unknown') and row['state'] in ('出错', '结果未确认', '部分完成'):
-            yield row
+    current = (row for row, _ in _pending_receipts(store, character, autonomous=True)
+               if row.get('autonomy_run_id') != active_run)
+    yield from map(_verification_view, current if recent_limit is None else deque(current, maxlen=recent_limit))
 
 
 def unresolved_foreground_actions(store, character, *, active_subagents=()):
-    return map(_verification_view, _foreground_receipts(store, character, active_subagents))
+    return (_verification_view(row) for row, orphaned in _pending_receipts(store, character, autonomous=False)
+            if not orphaned or row.get('subagent_id') not in active_subagents)
 
 
 def append_tool_receipt(store, character, row):

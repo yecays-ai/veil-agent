@@ -290,12 +290,18 @@ class WindowsInteractionTools:
         self._approve_candidate(cand)
         return True
 
+    def _candidate_window(self, app_id, window_id, stopped):
+        selected = next((w for w in self.backend.list_windows(stopped) if w.get('id') == window_id), None)
+        candidate = self.candidate_for_window(selected) if selected else None
+        if candidate and candidate['app_id'] == app_id:
+            return selected, candidate
+        return None, None
+
     def _ensure_approved(self, app_id, window_id, approval, stopped, summary):
         if self.get_app(app_id) or not self._valid_window_id(window_id):
             return None
-        selected = next((i for i in self.backend.list_windows(stopped) if i.get('id') == window_id), None)
-        cand = self.candidate_for_window(selected) if selected else None
-        if cand is None or cand['app_id'] != app_id:
+        selected, cand = self._candidate_window(app_id, window_id, stopped)
+        if not cand:
             return None
         if approval is None:
             return WindowsToolResult('This app is not on the allowlist and no approval can be asked here.', activity_detail=f'{summary} 软件未获批准。'), '被拒绝'
@@ -663,9 +669,8 @@ class WindowsInteractionTools:
         if task_app:
             if stopped():
                 raise InteractionPaused('The desktop task was stopped.')
-            selected = next((w for w in self.backend.list_windows(stopped) if w.get('id') == window_id), None)
-            candidate = self.candidate_for_window(selected) if selected else None
-            if not candidate or candidate['app_id'] != app_id:
+            selected, candidate = self._candidate_window(app_id, window_id, stopped)
+            if not candidate:
                 raise ObservationError('The current window is not an eligible task application.')
             return selected, {**candidate, 'discovered': True}
         app = self.get_app(app_id)
@@ -686,7 +691,8 @@ class WindowsInteractionTools:
         if not task_app:
             if (refusal := self._ensure_approved(app_id, window_id, approval, should_stop or (lambda: False), summary)) is not None:
                 return refusal
-            if not self.get_app(app_id) or action not in self.get_app(app_id)['actions']:
+            app = self.get_app(app_id)
+            if not app or action not in app['actions']:
                 return WindowsToolResult('This app or window action is not authorized.', activity_detail=f'{summary} 窗口动作未授权。'), '被拒绝'
 
         def op(stop):
