@@ -92,6 +92,12 @@ class DesktopIconsToolsTests(unittest.TestCase):
                 break
             self.assertEqual(page['next_offset'], len(seen))
         self.assertEqual(len(set(seen)), 100)
+        self.metrics.monitors *= 4
+        tools.max_result_bytes = 512
+        raw, state, _ = tools.invoke('scout_desktop', dict(view='icons', offset=75))
+        self.assertEqual(state, '成功')
+        self.assertLessEqual(len(raw.encode()), 512)
+        self.assertEqual(json.loads(raw.splitlines()[-1])['icons'][0]['icon_id'], seen[75])
         move = dict(icon_id=seen[-1], x=300, y=800)
         self.assertEqual(tools.invoke('tidy_icons', dict(moves=[move]))[1], '成功')
 

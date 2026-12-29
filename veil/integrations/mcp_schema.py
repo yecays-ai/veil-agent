@@ -57,5 +57,5 @@ def model_schema(service, tool, github_work):
         params = {**params, 'properties': {**(params.get('properties') or {}), 'text': {'type': 'string', 'description': 'Click unique exact visible text when no ref is available.'}}}
         description += ' Prefer exact visible text for custom controls instead of JavaScript. Click already returns a new snapshot.'
     elif service.get('managed') == CHROME_BRIDGE_SERVICE and tool.name == 'browser_evaluate':
-        description += ' For custom players, target the first video with `HTMLMediaElement.prototype.play.call(document.querySelector("video"))` (also pause or audio).'
+        description += ' `HTMLMediaElement.prototype.play.call(document.querySelector("video"))` plays only the first video (also pause or audio).'
     return description, params

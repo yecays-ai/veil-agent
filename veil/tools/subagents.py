@@ -14,7 +14,8 @@ from uuid import uuid4
 from veil import prompts
 from veil.tools.tool_activity import PRIVATE_BROWSER_RESULT, private_browser_tool, tool_activity_facts
 from veil.tools.tool_facts import (
-    is_file_overwrite, receipt_hashes, record_tool_activity, replay_receipt, replay_refusal, requires_replay_guard, tool_fact_rows,
+    is_file_overwrite, receipt_hashes, record_tool_activity, replay_receipt, replay_refusal, requires_replay_guard,
+    tool_fact_rows, tool_made_progress,
 )
 from veil.chat.request_context import assistant_tool_turn, first_exchange_end, model_tool_result, shorten_tool_results
 from veil.core.agent_types import RequestNotSent, SubagentResult, TruncatedToolResult, UserError, identity_names, now
@@ -29,7 +30,7 @@ from veil.tools.host_turn import (
     current_execution_task, current_host_work, execution_task, host_work_scope,
     subagent_scope,
 )
-from veil.tools.job_control import HOST_OUTPUT_PAGE_BYTES, is_live_job_poll, job_status_tool
+from veil.tools.job_control import HOST_OUTPUT_PAGE_BYTES, job_status_tool
 from veil.tools.tool_access import tools_with, valid_call_ids
 from veil.tools.tool_groups import EXPAND_TOOL_NAME, grouped_schemas, offer_groups, open_groups
 from veil.tools.windows_file_scope import windows_path
@@ -358,10 +359,10 @@ class Subagents(JobRecords):
                 if stopped():
                     return 'stopped', '', 'Stopped.'
                 data['tool_calls'] += 1
-                result_text, state, summary, images, waiting = self._invoke_tool(
+                result_text, state, summary, images, progress = self._invoke_tool(
                     call, allowed_names, deps, host_access, stopped, data, step, index, visibility=(configured, selected))
                 if max_steps == float('inf'):
-                    batch.append(None if waiting else (call.function.name, call.function.arguments, result_text))
+                    batch.append(None if progress else (call.function.name, call.function.arguments, result_text))
                 msg = {'role': 'tool', 'tool_call_id': call.id, 'content': result_text}
                 messages.append(msg)
                 item = {'tool': call.function.name, 'target': str(summary)[:120], 'state': state}
@@ -469,7 +470,8 @@ class Subagents(JobRecords):
         summary = name if private_browser else summary
         delivered, state = record(state, summary, result)
         image = observation_image_message(result, identity_names(deps['step_cfg'])) if state == '成功' else None
-        return delivered, state, summary, [image] if image else [], is_live_job_poll(name, args, result)
+        progress = tool_made_progress(name, args, result, state, side_effect)
+        return delivered, state, summary, [image] if image else [], progress
 
     def _notify(self, data):
         sub_id = data['subagent_id']

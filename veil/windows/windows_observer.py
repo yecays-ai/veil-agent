@@ -85,6 +85,10 @@ def bounded_payload_json(payload, text, max_bytes):
             start = owner.get('offset', 0)
             owner['next_offset'] = start + len(rows)
             room = budget - len(encode(bounded).encode('utf-8'))
+            if key == 'icons' and room < len(encode(rows[0]).encode('utf-8')):
+                # Keep the actionable icon ahead of monitor geometry on small pages.
+                owner['metrics'] = {k: v for k, v in owner['metrics'].items() if k != 'monitors'}
+                room = budget - len(encode(bounded).encode('utf-8'))
             for row in rows:
                 room -= len(encode(row).encode('utf-8')) + bool(owner[key])
                 if room < 0:

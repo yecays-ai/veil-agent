@@ -365,6 +365,35 @@ class ParallelSubagentTests(unittest.TestCase):
         self.assertEqual(writes, ['成功'] * 3)
         self.assertEqual(target.read_text(encoding='utf-8'), 'A')
 
+    def test_uncapped_child_distinguishes_identical_writes_from_idle_reads(self):
+        cfg, store = _make_role(self.root)
+        cfg.tools['max_steps'] = 0
+        files = FilesystemTools(self.root, cfg, store)
+        cmd = "Add-Content -LiteralPath lines.txt -Value demo" if os.name == 'nt' else 'echo demo >> lines.txt'
+
+        def model(messages, **kwargs):
+            if 'background subagent' in messages[0]['content']:
+                step = sum(m['role'] == 'tool' for m in messages)
+                if step < 4:
+                    call = _call('shell', {'command': cmd}, str(step)) if writing else _call(
+                        'read_notes', {'path': 'lines.txt'}, str(step))
+                    return tool_response([call]), 30, 10, 0
+            elif messages[-1]['role'] != 'tool':
+                return tool_response([_call('minime', dict(task='Run the fixture'))]), 30, 10, 0
+            return _text_message('Done.'), 20, 5, 0
+
+        chat = Chat(cfg, store, Budget(store), model, **file_tool_options(files), output=lambda *_: None)
+        self.addCleanup(chat.mcp_services.close)
+        subs = chat.user_notices.subagents
+        for writing in (True, False):
+            chat.send('Delegate the write.' if writing else 'Delegate the read.')
+            _wait(lambda: not subs.active)
+            latest = subs.snapshot()[0]
+            self.assertEqual(latest['status'], 'done' if writing else 'failed', latest.get('error'))
+            if not writing:
+                self.assertIn('without progress', latest['error'])
+            self.assertEqual((files.workspace / 'lines.txt').read_text().splitlines(), ['demo'] * 4)
+
     def test_subagent_checks_receipt_before_repeating_a_write_after_timeout(self):
         self._try_repeating_child_write(verified_absent=False)
 

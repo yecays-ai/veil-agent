@@ -1161,6 +1161,16 @@ enabled = true
         self.assertEqual(self.tools.invoke('scribble', dict(restore, path='draft.txt'))[1], '成功')
         self.assertEqual(self.tools.invoke('read_notes', dict(path='draft.txt'))[0], '初稿')
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows filename casing')
+    def test_deleted_workspace_file_versions_follow_windows_casing(self):
+        self.assertEqual(self.tools.invoke('scribble', dict(path='Mixed.txt', content='original'))[1], '成功')
+        self.assertEqual(self.tools.invoke('scribble', dict(operation='delete', path='Mixed.txt'))[1], '成功')
+        version, state, _ = self.tools.invoke('case_the_lab', dict(operation='versions', path='mixed.txt'))
+        self.assertEqual(state, '成功')
+        restore = dict(operation='restore', path='mixed.txt', version=version)
+        self.assertEqual(self.tools.invoke('scribble', restore)[1], '成功')
+        self.assertEqual(self.tools.invoke('read_notes', dict(path='Mixed.txt'))[0], 'original')
+
     def test_workspace_large_file_requires_backup_but_delete_has_no_edit_size_limit(self):
         path = self.tools.workspace / 'draft.txt'
         self.tools.lab_max_write_bytes = 4

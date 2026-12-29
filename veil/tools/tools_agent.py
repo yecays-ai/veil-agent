@@ -392,7 +392,7 @@ class FilesystemTools:
                     if folder.is_dir():
                         for backup in folder.iterdir():
                             stamp, _, filename = backup.name.partition('-')
-                            if (filename == rel.name and re.fullmatch(r'\d{8}T\d{12}', stamp)
+                            if (path_key(filename) == path_key(rel.name) and re.fullmatch(r'\d{8}T\d{12}', stamp)
                                     and not _redirected(backup) and backup.is_file()):
                                 versions[stamp] = backup
                     if name == 'file_versions':

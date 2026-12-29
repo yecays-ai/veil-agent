@@ -7,7 +7,6 @@ from veil.chat.turn import turn_output
 from veil.core.agent_types import ChatOutput, _ToolExecution, now
 from veil.core.facts import autonomy_tool_refs, decode_tool_arguments, stable_hash
 from veil.tools.host_turn import current_execution_task
-from veil.tools.job_control import is_live_job_poll
 from veil.tools.tool_access import (
     SIDE_EFFECT_TOOLS,
     WINDOWS_WRITES,
@@ -28,10 +27,10 @@ from veil.tools.tool_facts import (
     receipt_hashes,
     record_tool_activity,
     tool_fact_rows,
+    tool_made_progress,
 )
 
 INDIVIDUAL_RECEIPT = frozenset({'stickers', 'life_record', 'thought', 'set_my_alarm', 'adjust_my_clock'})
-LOOP_MESSAGE_TOOLS = frozenset({'bubble_up', 'stay_silent', 'reply_later'})
 
 
 class TurnJournal:
@@ -304,7 +303,6 @@ class ToolAttempt:
         key = id(message) if message is not None else self.id
         self.journal.results[key] = receipt, {**self.started, **row}
         self.journal.trace(display_call(self.journal.cfg, row), 'tool')
-        if ((execution.state == '成功' and (self.replay_effect or self.name in LOOP_MESSAGE_TOOLS))
-                or is_live_job_poll(self.name, self.args, execution.result)):
+        if tool_made_progress(self.name, self.args, execution.result, execution.state, self.replay_effect):
             return None
         return self.name, self.hashes['arguments_hash'], execution.state, result_hash

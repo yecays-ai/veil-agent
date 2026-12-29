@@ -14,6 +14,7 @@ from veil.core.facts import (
 )
 from veil.paths import path_key
 from veil.tools.host_files import host_file_operation, normalized_edits, resolve_host_path, workspace_relative_path
+from veil.tools.job_control import is_live_job_poll
 from veil.tools.recorded_tools import normalized_target, previous_action, recorded_tool_name, recorded_target
 from veil.tools.tool_access import (
     POLLING_TOOLS, SIDE_EFFECT_TOOLS, WINDOWS_WRITES, replay_has_side_effect, sticker_write_requested,
@@ -168,6 +169,12 @@ def requires_replay_guard(name, arguments, side_effect):
     if side_effect is None:
         side_effect = call_effect(name, arguments)
     return replay_has_side_effect(name, side_effect)
+
+
+def tool_made_progress(name, args, result, state, side_effect):
+    if state == '成功' and (side_effect or name in ('bubble_up', 'stay_silent', 'reply_later')):
+        return True
+    return is_live_job_poll(name, args, result)
 
 
 FILE_OVERWRITES = ('write', 'restore')
