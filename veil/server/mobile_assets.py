@@ -14,7 +14,7 @@ UI_DIST = ROOT / 'desktop/ui/dist'
 mobile_image_lock = threading.Lock()
 MAX_MOBILE_IMAGE_BYTES = 5 * 1024 * 1024
 ASSET_TYPES = {'.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html',
-               '.jpg': 'image/jpeg', '.png': 'image/png'}
+               '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp'}
 
 
 class MobileAssets:
@@ -39,7 +39,7 @@ class MobileAssets:
             csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' https: data: blob:; media-src 'self' blob:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'"
             return http_response(200, page.encode('utf-8'), 'text/html; charset=utf-8', {'Content-Security-Policy': csp})
         name = url.path.removeprefix('/mobile/')
-        if re.fullmatch(r'ui/dist/assets/[A-Za-z0-9_-]+\.(?:css|js)', name):
+        if re.fullmatch(r'ui/dist/assets/[A-Za-z0-9_-]+\.(?:css|js|webp)', name):
             path = UI_DIST / 'assets' / name.rsplit('/', 1)[1]
             if path.is_file():
                 return FileResponse(path, media_type=ASSET_TYPES[path.suffix], headers=SECURITY_HEADERS)

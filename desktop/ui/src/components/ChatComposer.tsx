@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ChatPet } from "./ChatPet";
 import { AudioRecorder, useAudioRecorder } from "./vendor/audio-recorder";
 import "./voice-recorder-theme.css";
 import { ChevronDown, Plus, Sparkles, Square, X } from "lucide-react";
@@ -443,6 +444,8 @@ export function ChatComposer(props: ChatComposerProps) {
     >
       <div className={compactMobile ? `px-3 pt-1 ${keyboardVisible ? "pb-1" : "pb-2"}` : "max-w-[820px] mx-auto"}>
         {compactMobile && noticesAndPreviews}
+        <div className="relative">
+        <ChatPet />
         <div
           className={
             compactMobile
@@ -485,6 +488,7 @@ export function ChatComposer(props: ChatComposerProps) {
             </div>
           </div>
           {drawerRegion}
+        </div>
         </div>
         {compactMobile && <div className="veil-safe-bottom" />}
       </div>
