@@ -222,6 +222,9 @@ def _dispatch_builtin(chat, name, args, request_id, tool_call_id, autonomy, offe
             chat.sticker_library, args, chat.attachment_reader,
             send_tool=send_name if has_send else None, author=chat.cfg.id,
         ), name)
+    if name == 'memory_checkup':
+        from veil.brain.checkups import role_checkup
+        return role_checkup(chat, args)
     if name == 'dig_back':
         from veil.chat.chat_search import query_chat_history
         return (*query_chat_history(chat, args, wrap_untrusted_tool_data, tool_call_id=tool_call_id), name)

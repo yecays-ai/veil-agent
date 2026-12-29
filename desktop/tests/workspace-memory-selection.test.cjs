@@ -224,3 +224,66 @@ test("event search opens the selected history and guards pending stage changes",
 });
 
 test("rejected health settings write retains chosen draft for retry",async()=>{const f=fixture("MemoryEngineView",async(p)=>{if(p==="/api/brain/health/settings")throw Error("fixture save rejected");return {settings:{enabled:true,schedule:"daily_night"},report:{checks:[]}};},{mode:"desktop",tab:"health"});await f.settle();await change(f,"检查频率","every_6h");await f.act(f.button("保存"));assert.match(f.text(f.tree),/fixture save rejected/);assert.equal(input(f,"检查频率").props.value,"every_6h");assert.equal(input(f,"检查频率").props.disabled,false);});
+
+test("体检报告按同单位画图，表格保留原值和混合单位", async () => {
+  const f = fixture("ReportBody", null, { text: [
+    "上周与本周", "| 项目 | 上周 | 本周 |", "|---|---:|---:|", "| 记录 | 0 条 | 12 条 |",
+    "", "项目 | 时长 | 占比", "---|---|---", "召回 | 30 ms | 75%",
+  ].join("\n") });
+  await f.settle();
+  const tables = () => f.all().filter(n => n.type === "table");
+  assert.equal(tables().length, 1);
+  assert.match(f.text(tables()[0]), /30 ms75%/);
+  await f.act(f.button("看表"));
+  assert.equal(tables().length, 2);
+  assert.match(f.text(tables()[0]), /0 条12 条/);
+  await f.act(f.button("看图"));
+  assert.equal(tables().length, 1);
+});
+
+test("体检报告保留引文和图注，跨单位按列对比，原表可回看", async () => {
+  const f = fixture("ReportBody", null, { text: [
+    "> 备注<br>**译文**", "", "版本 | 请求 | 输入 Token | 输出 Token | 耗时",
+    "---|---|---|---|---", "旧 | 11 | 269,993 | 1,206 | 85.59 秒", "新 | 10 | 366,344 | 1,680 | 97.83 秒",
+    "", "回放 | 第一问 | 追问", "---|---|---",
+    "之前 | 8,162 字节，未带出 | 7,844 字节，未带出", "之后 | 3,407 字节，包含原话 | 3,075 字节，包含原话",
+  ].join("\n") });
+  await f.settle();
+  for (const type of ["blockquote","br","strong"]) f.find(n => n.type === type);
+  assert.equal(f.all().filter(n => n.props.role === "group").length, 6);
+  assert.match(f.text(f.tree), /3,407 字节包含原话/);
+  await f.act(f.button("看表"));
+  assert.match(f.text(f.find(n => n.type === "table")), /366,3441,68097.83 秒/);
+});
+
+test("收录第二期后可立即对照第一期", async () => {
+  const first = "2027-01-01-001";
+  const f = fixture("HealthArchive", async (_, body) => body
+    ? { report: body.report || "# 第一期", notes: "" }
+    : { issues: [first], covers: { [first]: { title: "第一期", summary: "" } } });
+  await f.settle();
+  await f.act(f.button("＋ 放入报告"));
+  await change(f, "收录报告", "# 第二期");
+  await f.act(f.button("保存"));
+  await change(f, "对照期号", first);
+  assert.match(f.text(f.tree), /第二期.*第一期/);
+});
+
+test("导入纯文本总评不串到上一条批注，保留后续分条", async () => {
+  const key = "2027-01-01-001";
+  const f = fixture("HealthArchive", async (_, body) => body
+    ? { report: "# 周报\n## 召回\n正文", notes: body.text ?? "## 召回\n原批注" }
+    : { issues: [key], covers: { [key]: { title: "周报", summary: "" } } });
+  await f.settle();
+  await f.act(f.find(n => n.props.className === "exam-folder"));
+  await f.act(f.button("录入批注"));
+  for (const raw of ["全篇感想", "## 召回\n追加批注"]) {
+    await f.act(f.find(n => n.props.accept === ".md,.txt"), "onChange",
+      { target: { files: [{ text: async () => raw }] } });
+  }
+  await f.act(f.button("保存"));
+  const margin = f.text(f.find(n => n.type === "aside"));
+  assert.match(margin, /原批注.*追加批注/);
+  assert.doesNotMatch(margin, /全篇感想/);
+  assert.match(f.text(f.tree), /角色总评全篇感想/);
+});
