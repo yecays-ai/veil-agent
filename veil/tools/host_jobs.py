@@ -35,11 +35,19 @@ class JobRecords:
     def _path(self, job_id):
         return self.root / (job_id + '.json')
 
-    def snapshot(self):
+    def records(self, task_id=None):
         with self.lock:
             paths = sorted(self.root.glob('*.json'), key=lambda p: p.stat().st_mtime, reverse=True)
-            paths = list(dict.fromkeys([*(self._path(job) for job in self.active), *paths[:24]]))
-            return [row for path in paths if (row := self._record(path.stem)) is not None]
+            ids = dict.fromkeys([*self.active, *self.last_results, *(p.stem for p in paths)])
+        for job in ids:
+            row = self._record(job)
+            if row is not None and (task_id is None or row['execution_task_id'] == task_id):
+                yield row
+
+    def snapshot(self, *, task_id=None):
+        from itertools import islice
+        with self.lock:
+            return list(islice(self.records(task_id), max(24, len(self.active))))
 
     def _record(self, job):
         with self.lock:

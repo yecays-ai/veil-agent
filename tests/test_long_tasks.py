@@ -114,7 +114,8 @@ class LongTaskTests(unittest.TestCase):
         self.assertTrue(short and len(short) < len(progress))
         self.assertEqual(short[-1], progress[-1])
         page = json.loads(self.tasks.invoke('quest_check', {'action': 'detail'})[0])
-        self.assertEqual(json.loads(page['text'])['progress'], progress)
+        all_steps = json.loads(page['text'])['progress']
+        self.assertEqual([r['text'] for r in all_steps], [f'Step {i} done.' for i in range(MAX_PROGRESS_ITEMS + 2)])
         self.assertEqual(len(progress), MAX_PROGRESS_ITEMS)
         self.assertEqual(progress[-1]['text'], f'Step {MAX_PROGRESS_ITEMS + 1} done.')
         archive = self.store.read('peter/long-task-progress-archive.jsonl')

@@ -75,6 +75,32 @@ class DesktopIconsToolsTests(unittest.TestCase):
         self.assertIn('count', str(result))
         self.assertIn('计算器', str(result))
 
+    def test_desktop_icon_pages_can_drive_arrangement(self):
+        icons = [DesktopIcon(f'icon_{i}', f'文件{i}', 'shortcut', i % 15 * 100, i // 15 * 100) for i in range(100)]
+        tools = WindowsInteractionTools(enabled=True, applications={}, platform_enabled=True,
+            input_monitor=FakeInputMonitor(), desktop_icons_backend=FakeDesktopIconsBackend(icons=icons, metrics=self.metrics),
+            store=self.store, character_id='peter')
+        seen = []
+        for _ in icons:
+            raw, state, _ = tools.invoke('scout_desktop', dict(view='icons', offset=len(seen)))
+            self.assertEqual(state, '成功')
+            self.assertLessEqual(len(raw.encode()), 8192)
+            page = json.loads(raw.splitlines()[-1])
+            self.assertEqual((page['total'], page['count']), (100, len(page['icons'])))
+            seen.extend(i['icon_id'] for i in page['icons'])
+            if page.get('next_offset') is None:
+                break
+            self.assertEqual(page['next_offset'], len(seen))
+        self.assertEqual(len(set(seen)), 100)
+        self.metrics.monitors *= 4
+        tools.max_result_bytes = 512
+        raw, state, _ = tools.invoke('scout_desktop', dict(view='icons', offset=75))
+        self.assertEqual(state, '成功')
+        self.assertLessEqual(len(raw.encode()), 512)
+        self.assertEqual(json.loads(raw.splitlines()[-1])['icons'][0]['icon_id'], seen[75])
+        move = dict(icon_id=seen[-1], x=300, y=800)
+        self.assertEqual(tools.invoke('tidy_icons', dict(moves=[move]))[1], '成功')
+
     def test_invoke_desktop_icons_arrange_and_restore(self):
         # 1. Arrange icons
         moves = [

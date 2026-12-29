@@ -20,6 +20,14 @@ from veil.system import ledger_recovery
 from veil.tools.host_turn import current_execution_task
 from veil.tools.job_control import HOST_OUTPUT_PAGE_BYTES, job_control, job_status_tool, task_jobs
 from veil.tools.tool_activity import recent_tool_facts_context
+from veil.tools.tool_facts import interrupted_wake_tools
+
+
+def wake_actions(store, character, run_id):
+    rows = store.read_incremental(f'{character}/tools.jsonl')
+    # Paging the wake must not append the query itself to the history being read.
+    actions = interrupted_wake_tools((row for row in rows if not row.get('wake_query')), run_id)
+    return activity_actions({'tools': actions}, per_call=True)
 
 
 TASK_STATUS = ('active', 'paused', 'blocked', 'completed')
@@ -133,7 +141,11 @@ class LongTaskStore:
                                                'waiting_for', 'created_at', 'updated_at')}
         summary['pending_action'] = self._pending_view(task['pending_action'], task['task_id'])
         summary['completion_evidence'] = task.get('completion_evidence', '')
-        summary['progress'] = task['progress'] if detail else task['progress'][-3:]
+        summary['progress'] = task['progress'][-3:]
+        if detail:
+            archived = self.store.read_incremental(f'{self.character_id}/long-task-progress-archive.jsonl')
+            summary['progress'] = [{'time': r['time'], 'text': r['text']} for r in archived
+                                   if r.get('task_id') == task['task_id']] + task['progress']
         events = task['tool_events'] if detail else task['tool_events'][-4:]
         summary['tool_events'] = [self._model_event(event) for event in events]
         return summary
@@ -172,18 +184,24 @@ class LongTaskStore:
         result['operation_id'] = LongTaskStore._operation_id(task_id, pending)
         return LongTaskStore._model_event(result)
 
-    def invoke(self, name, args, *, jobs=None, owner=False, task_control=False, should_stop=None):
+    def invoke(self, name, args, *, jobs=None, owner=False, task_control=False, should_stop=None, wake_id=None):
         if name == 'quest_check':
             if 'job_id' in args or args.get('action') == 'list':
                 return job_control(jobs, args, owner=owner, task_id=current_execution_task() if task_control else None, should_stop=should_stop)
             task, task_id = self.read(), current_execution_task()
-            if args.get('action') == 'detail' and task and args.keys() <= {'action', 'offset'}:
-                raw = self.status_text(task, detail=True)
+            if args.get('action') == 'detail' and args.keys() <= {'action', 'wake', 'offset'}:
+                if args.get('wake') is True and wake_id:
+                    raw = json.dumps(wake_actions(self.store, self.character_id, wake_id), ensure_ascii=False)
+                    key, field, version, label = wake_id, 'wake_id', wake_id, name
+                elif task and args.get('wake', False) is False:
+                    raw = self.status_text(task, detail=True)
+                    key, field, version, label = task['task_id'], 'task_id', task['updated_at'], task['title']
+                else:
+                    return 'No matching task or current wake.', '被拒绝', name
                 offset = args.get('offset', 0)
                 if type(offset) is not int or not 0 <= offset <= len(raw):
                     return 'Invalid detail offset.', '被拒绝', name
-                return text_page(task['task_id'], raw, offset, task['updated_at'], HOST_OUTPUT_PAGE_BYTES,
-                                 id_field='task_id'), '成功', task['title']
+                return text_page(key, raw, offset, version, HOST_OUTPUT_PAGE_BYTES, id_field=field), '成功', label
             if args and args != {'action': 'status'}:
                 return 'Use status, detail for an existing task, or job_id for a job.', '被拒绝', name
             if not task_id:
@@ -429,7 +447,7 @@ class PausedTasks:
         return (earliest or (now_dt + timedelta(seconds=RATE_LIMIT_COOLDOWN_BASE_SECONDS))).isoformat()
 
     def save_paused_task(self, chat, *, role, autonomy, request_id, goal, input_text,
-                         completed_results, failure_reason, failed_candidates=(),
+                         failure_reason, failed_candidates=(),
                          cost_cny='0', task_id='', reply_route=None, reply_origin=None):
         run_id = chat.bg.run_id if autonomy and chat.bg else None
         charges = self._charges(run_id)
@@ -445,17 +463,6 @@ class PausedTasks:
             max_attempts = int(existing.get('max_resume_attempts', DEFAULT_MAX_RESUME_ATTEMPTS)) if same_task else DEFAULT_MAX_RESUME_ATTEMPTS
             status = ('exhausted' if attempts >= max_attempts or not _can_auto_resume(failed_candidates)
                       else 'waiting')
-            compact_results = [
-                {'tool': str(r.get('tool') or '')[:60], 'path': str(r.get('path') or '')[:160],
-                 'state': str(r.get('state') or '')[:20],
-                 **({'result_state': r['result_state']} if r.get('result_state') else {})}
-                for r in (completed_results or ())[:16] if isinstance(r, dict)
-            ]
-            if same_task:
-                for item in compact_results:
-                    if item not in existing['completed_results']:
-                        existing['completed_results'].append(item)
-                compact_results = existing['completed_results']
             now_iso = self.router._now().isoformat()
             record = {
                 'id': existing['id'] if same_task else uuid.uuid4().hex,
@@ -471,9 +478,8 @@ class PausedTasks:
                 'request_id': str(request_id or ''),
                 'reply_route': reply_route, 'reply_origin': reply_origin,
                 'task_id': str(task_id or ''),
-                'goal': str(goal or '')[:500],
-                'input_text': str(input_text or '')[:1000],
-                'completed_results': compact_results,
+                'goal': str(goal or ''),
+                'input_text': str(input_text or ''),
                 'cost_cny': str(cost_cny), **charges,
                 'failure_reason': _redact(failure_reason),
                 'failed_candidates': list(failed_candidates or ())[:10],
@@ -653,6 +659,8 @@ class PausedTasks:
             self._finish_claim(task, False, suspended=True)
             return
         text = task.get('input_text') or task.get('goal') or 'continue'
+        if task.get('task_id'):
+            task = {**task, 'goal': starting_task['goal']}
         send = {'persist_user': False, 'retry_of_request_id': task.get('request_id') or None,
                 'paused_task_id': task_id, 'extra_context': self.resume_context(task),
                 'reply_route': task.get('reply_route'), 'reply_origin': task.get('reply_origin')}
@@ -705,12 +713,18 @@ class PausedTasks:
 
     def resume_context(self, task):
         task = {**task, **self._charges(task.get('autonomy_run_id'))}
+        wake_id = task.get('autonomy_run_id')
+        actions = wake_actions(self.store, self.character_id, wake_id) if wake_id else []
+        if not actions:
+            actions = activity_actions({'tools': task.get('completed_results')})
         return json.dumps({
             'resume_request_id': task.get('request_id') or '',
-            'goal': task.get('goal') or task.get('input_text') or '',
+            'goal': task.get('goal') or '',
             'spent_cny': task.get('cost_cny') or '0',
             'pending_cny': task.get('pending_cny') or '0',
-            'prior_tools': activity_actions({'tools': task.get('completed_results')}),
+            'prior_tools': actions[-4:],
+            'prior_tool_count': len(actions),
+            'receipts': 'quest_check(action=detail, wake=true)',
             'previous_failure': task.get('failure_reason') or '',
         }, ensure_ascii=False, separators=(',', ':'))
 
@@ -725,10 +739,10 @@ def record_paused_task(chat, exc, *, request_id, text):
         return None
     task = chat.long_tasks.read()
     task_id = task['task_id'] if isinstance(task, dict) and task.get('status') == 'active' else ''
-    goal = str(text or '')[:500]
+    goal = task['goal'] if task_id else ''
     return tasks.save_paused_task(
         chat, role='autonomy', autonomy=True, request_id=request_id, goal=goal,
-        input_text=text, completed_results=list(chat.turn.tool_summaries or ()),
+        input_text=text,
         failure_reason=str(exc), failed_candidates=getattr(exc, 'failed_candidates', ()),
         task_id=task_id,
         reply_route=chat.turn.reply_route, reply_origin=chat.turn.reply_origin,

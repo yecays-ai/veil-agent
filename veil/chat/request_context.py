@@ -63,6 +63,22 @@ def _clip_tool_text(text, end, notice):
     return prefix + notice
 
 
+def shorten_tool_results(messages, hints=None, protected=None):
+    """Shorten oldest results one at a time so callers can stop as soon as the request fits."""
+    for msg in messages:
+        content = msg.get('content')
+        if protected is msg or msg.get('role') != 'tool' or not isinstance(content, str):
+            continue
+        # Always cut from the original page to keep its ID boundaries.
+        hint, source = (hints or {}).get(id(msg), ('', content))
+        notice = '\n[这条较早的工具结果已缩短。' + (' ' + hint if hint else '') + ']'
+        shortened = _clip_tool_text(source, 600, notice)
+        if len(shortened) >= len(content):
+            continue
+        msg['content'] = shortened
+        yield msg
+
+
 def project_recent_print(chat, history, events, wrap, labels):
     receipts = [(idx, proof) for idx, row in enumerate(events[:len(history)])
                 if row.get('print_receipt') and not row.get('recalled')
@@ -622,17 +638,8 @@ class TurnContext:
     def fit_old_tool_results(self, offered, protected=None):
         if (size := self.request_size(offered)) <= self.limit:
             return size
-        for msg in self.messages[self.history_start + self.history_count:]:
-            content = msg.get('content')
-            if protected is msg or msg.get('role') != 'tool' or not isinstance(content, str):
-                continue
-            # Re-cut the original page so earlier cuts cannot erase ID boundaries.
-            hint, source = self.retained_tool_results.get(id(msg), ('', content))
-            notice = '\n[这条较早的工具结果已缩短。' + (' ' + hint if hint else '') + ']'
-            shortened = _clip_tool_text(source, 600, notice)
-            if len(shortened) >= len(content):
-                continue
-            msg['content'] = shortened
+        older = self.messages[self.history_start + self.history_count:]
+        for msg in shorten_tool_results(older, self.retained_tool_results, protected):
             self.journal.record_truncation(msg)
             if (size := self.request_size(offered)) <= self.limit:
                 return size

@@ -24,6 +24,7 @@ from veil.tools.host_turn import current_subagent_id
 from veil.tools.host_files import (
     GIFT_PREFIXES, HOST_FILE_TOOL_NAMES, WRITE_OPERATIONS, workspace_relative_path,
     file_tool_for_role, host_file_operation, invoke_host_file_tool, keep_previous_version, resolve_host_path,
+    listing_page, write_workspace_bytes,
 )
 from veil.windows.windows_observer import WindowsObservationTools
 from veil.windows.windows_interaction import (
@@ -377,6 +378,35 @@ class FilesystemTools:
             name, args = host_file_operation(name, args)
         except ValueError as exc:
             return str(exc), '被拒绝', name
+        if name in ('file_versions', 'restore_file'):
+            try:
+                with getattr(self, 'workspace_operation_lock', None) or nullcontext():
+                    target = self._workspace_file_path(self.workspace, args.get('path'))
+                    if self._is_journal(target) or target == self.workspace or windows_path(args['path']):
+                        raise ValueError('Choose an ordinary workspace file.')
+                    root, rel = self._version_store(target)
+                    folder = root / rel.parent
+                    if any(p.exists() and _redirected(p) for p in (folder, *folder.parents)):
+                        raise ValueError('Version folder was redirected.')
+                    versions = {}
+                    if folder.is_dir():
+                        for backup in folder.iterdir():
+                            stamp, _, filename = backup.name.partition('-')
+                            if (path_key(filename) == path_key(rel.name) and re.fullmatch(r'\d{8}T\d{12}', stamp)
+                                    and not _redirected(backup) and backup.is_file()):
+                                versions[stamp] = backup
+                    if name == 'file_versions':
+                        return listing_page(sorted(versions, reverse=True), args.get('offset', 0), max_bytes), '成功', str(rel)
+                    version = args.get('version')
+                    if not isinstance(version, str) or version not in versions:
+                        raise ValueError('Choose a version listed for this workspace file.')
+                    if should_stop and should_stop():
+                        return 'Stopped before restore.', '已停止', str(rel)
+                    return write_workspace_bytes(target, str(rel), versions[version].read_bytes(), self._maybe_keep_version)
+            except ValueError as exc:
+                return str(exc), '被拒绝', name
+            except OSError:
+                return 'Could not read or restore this workspace version.', '出错', name
         if name == 'shove_it':
             return self._move_lab_file(args)
         if name == 'file_hash':

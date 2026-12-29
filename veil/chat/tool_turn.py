@@ -160,6 +160,8 @@ class ToolTurn:
         else:
             self.messages.extend(self.context.pending_image_messages)
             self.context.pending_image_messages.clear()
+        self.seen_results.clear()
+        self.repeats = 0
         incoming, rows = accept_steer(self.chat, steered, self.turn.request_id)
         if self.messages[-1].get('role') == 'user':
             prior, extra = self.messages[-1]['content'], incoming['content']
@@ -639,8 +641,12 @@ class ToolTurn:
             return False
         # Only uncapped loops need a brake. A fresh result, a write or a live job resets it.
         if self.max_steps == float('inf') and not self.turn.dream and not self.turn.turn_done:
-            self.repeats = self.repeats + 1 if None not in batch and self.seen_results.issuperset(batch) else 0
-            self.seen_results.update(batch)
+            if None in batch:
+                self.seen_results.clear()
+                self.repeats = 0
+            else:
+                self.repeats = self.repeats + 1 if self.seen_results.issuperset(batch) else 0
+                self.seen_results.update(batch)
             if self.repeats >= (2 if self.turn.autonomy else 6):
                 return self._stop_tools('tool_failure', '工具结果反复没有变化，已暂停；已有进度保留。')
         return self._finish_tool_batch(step, final_bubbles, batch_start)
