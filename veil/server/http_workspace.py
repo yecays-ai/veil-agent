@@ -4,7 +4,6 @@ import logging
 import sqlite3
 from decimal import Decimal
 
-from veil.brain import brain_p4_api as brain
 from veil.brain.consolidation_state import load_persisted as load_cons_persisted
 from veil.core.agent_types import UserError, format_cny, identity_text
 from veil.core.config_registry import (
@@ -152,35 +151,6 @@ class WorkspaceRoutes:
             stamp, activity_spend, snapshot = budget.reporting_snapshot(cfg.id)
         except (UserError, OSError, UnicodeError):
             return http_response(503, {'error': '暂时无法核对费用账本。'})
-        consolidation_budget = None
-        try:
-            cs = brain.consolidation_status(self.hub, runs_limit=1)
-            if isinstance(cs, dict) and cs.get('available'):
-                cs_cfg = cs.get('settings') or {}
-                cs_b = cs.get('budget') or {}
-                cs_eff = cs.get('effective') or {}
-                cs_tot = cs.get('totals') or {}
-                budget_unavailable = bool(cs_b.get('unavailable'))
-                consolidation_budget = {
-                    'enabled': bool(cs_cfg.get('enabled', False)),
-                    'daily_cap_cny': format_cny(cs_b.get('daily_cap_cny', cs_cfg.get('daily_budget_cny', '1'))),
-                    'spent_cny': None if (v := cs_b.get('spent_cny', '0')) is None else format_cny(v),
-                    'pending_cny': None if (v := cs_b.get('pending_cny', '0')) is None else format_cny(v),
-                    'remaining_cny': None if (v := cs_b.get('remaining_cny', '0')) is None else format_cny(v),
-                    'budget_unavailable': budget_unavailable,
-                    'interval_hours': int(cs_cfg.get('interval_hours', 24)),
-                    'max_runs_per_day': int(cs_cfg.get('max_runs_per_day', 2)),
-                    'timeout_seconds': int(cs_cfg.get('timeout_seconds', 25)),
-                    'runs_today': int(cs_eff.get('runs_today', 0)),
-                    'status_text': str(cs_eff.get('status_text', '')),
-                    'effective_code': str(cs_eff.get('code', '')),
-                    'cognition_written': int(cs_tot.get('cognition_written', 0)),
-                    'cognition_revised': int(cs_tot.get('cognition_revised', 0)),
-                    'settings_revision': int(cs.get('settings_revision', 1)),
-                }
-        except (OSError, UserError, ValueError, TypeError, sqlite3.Error):
-            logger.exception("Cannot read consolidation budget")
-            consolidation_budget = None
         experience = getattr(self.hub.chat, 'experience', None)
         experience_budget = experience.status() if experience is not None else None
         autonomy_limits = self.hub.activity.autonomy_settings(cfg)
@@ -188,8 +158,6 @@ class WorkspaceRoutes:
         periods = {period: {f'{key}_cny': format_cny(value) for key, value in totals.items()}
                    for period, totals in snapshot['periods'].items()}
         caps = snapshot['category_caps']
-        if consolidation_budget:
-            caps['cognitive_consolidation'] = consolidation_budget['daily_cap_cny']
         if experience_budget:
             caps['experience_memory'] = experience_budget['daily_budget_cny']
         for key in caps:
@@ -215,7 +183,6 @@ class WorkspaceRoutes:
                 'max_tool_steps': cfg.autonomy.get('max_tool_steps', (cfg.tools or {}).get('max_steps', 1)),
                 'glance_max_steps': min((cfg.glance or {}).get('max_steps', 4), 4),
             },
-            'cognitive_consolidation': consolidation_budget,
             'experience_memory': experience_budget,
         })
 

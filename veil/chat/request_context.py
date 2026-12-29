@@ -222,7 +222,7 @@ def first_exchange_end(messages, start, stop, role='user'):
 
 
 def fit_messages(messages, history_start, history_count, over_limit, *, cfg, ratio, image_tokens,
-                 history_allowance=None, auxiliary_allowance=None, search_evidence=None, auxiliary=None, keep_hearts=False):
+                 history_allowance=None, auxiliary_allowance=None, search_evidence=None, auxiliary=None, keep_hearts=False, exchange_role="user"):
     def trim_history(exceeds):
         history = messages[history_start:history_start + history_count]
         for message in history:
@@ -233,7 +233,7 @@ def fit_messages(messages, history_start, history_count, over_limit, *, cfg, rat
             return 0
         if auxiliary is not None:
             auxiliary[:] = [m for m in auxiliary if not is_interaction_states_note(m)]
-        ends = [i for i in range(1, len(history)) if history[i]['role'] == 'user'] + [len(history)]
+        ends = [i for i in range(1, len(history)) if history[i]['role'] == exchange_role] + [len(history)]
         if keep_hearts and any(map(is_private_heart, history)):
             end = ends[0]
             messages[history_start:history_start + history_count] = history[end:] + [m for m in history[:end] if is_private_heart(m)]
@@ -285,6 +285,12 @@ def copy_reasoning(record, message, field='reasoning_content'):
         record[field] = value
         return value
     return None
+
+
+def assistant_tool_turn(message, provider):
+    record = message.model_dump(exclude_none=True)
+    copy_reasoning(record, message, reasoning_field_for(provider))
+    return record
 
 
 def assistant_retry_turn(message, content, reasoning_field='reasoning_content'):
@@ -613,7 +619,8 @@ class TurnContext:
             self.messages[:] = [m for m in self.messages if m is not self.interaction_note]
         before = self.history_count
         self.history_count = fit_messages(self.messages, self.history_start, self.history_count, lambda: self.request_size(offered) > self.limit,
-                                          cfg=self.cfg, ratio=self.calibration, image_tokens=self.image_tokens, keep_hearts=True)
+                                          cfg=self.cfg, ratio=self.calibration, image_tokens=self.image_tokens, keep_hearts=True,
+                                          exchange_role='assistant' if self.turn.dream else 'user')
         if self.history_count < before and not self.trim_note:
             self.trim_note = (f'（工具调用后的上下文估算为 {self.request_size(offered)} / {self.limit} tokens，'
                               f'已裁到最近 {sum(m["role"] == "user" for m in self.history_slice())} 轮；完整聊天仍保存在本机。）')
@@ -727,10 +734,8 @@ def _private_context(chat, request, stamp):
     turn.heart_enabled = heart_prompt.lower() not in ('', 'off')
     request.heart_message = request.heart_time = request.thought_offer = None
     request.heart_projection = 'no_recent_note' if turn.heart_enabled else 'off'
-    if not turn.heart_enabled:
-        return ''
     replies = private_note_replies(chat)
-    note = heart_context(chat.store, request.cfg, replies, chat.history_window.get('cutoff'), now_stamp=stamp, autonomous=turn.autonomy)
+    note = heart_context(chat.store, request.cfg, replies, chat.history_window.get('cutoff'), now_stamp=stamp, autonomous=turn.autonomy) if turn.heart_enabled else None
     turn.thought_sources = private_note_sources(chat, replies)
     channel = 'glance_shown_at' if request.role == 'glance' else 'shown_at' if turn.autonomy else 'chat_shown_at'
     ideas = chat.thoughts.offer(channel, turn.thought_sources)
@@ -745,7 +750,7 @@ def _private_context(chat, request, stamp):
         request.heart_message = {'role': 'system', 'content': content}
         if ideas:
             request.thought_offer = (channel, content, ideas)
-    return heart_prompt
+    return heart_prompt if turn.heart_enabled else ''
 
 
 def _runtime_facts(chat, request, stamp, tool_rows, system_event):

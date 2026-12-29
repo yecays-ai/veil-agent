@@ -1340,9 +1340,6 @@ class BackgroundFlowTests(Fixture):
     def test_withdrawn_revision_restores_valid_evidence_for_dream_and_relationship(self):
         from test_learned_context import add_note
 
-        from veil.brain.cognitive_consolidation import CognitiveConsolidator
-        from veil.brain.dream_batch import build_payload
-
         self.cfg.profile = {'file': 'learned-context.json', 'learned': True}
         feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
         self.chat_row('2026-11-20T10:00:00+08:00', 'Meet on Friday.', 'first')
@@ -1357,13 +1354,17 @@ class BackgroundFlowTests(Fixture):
         delete_messages(chat, ['later'])
         self.open_memory(feature.budget)
         chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
-        dream = CognitiveConsolidator(self.cfg, self.store, feature.budget, Mock(),
-                                     memory=self.memory, profile=chat.profile, now_fn=feature.budget.clock)
-        payload = build_payload(dream.select_batch(dream._load_state(), dream.settings()), as_of=feature.budget.clock())
-        item = next(m for m in payload['new_experiences'] if m['ref'] == 'memory:' + mid)
-        self.assertIn('chat:first', item['user_chat_refs'])
-        self.assertNotIn('chat:later', item['user_chat_refs'])
-        self.assertIn('Meet on Friday.', item['excerpt'])
+        dream = chat.consolidation
+        materials = dream._pending_materials(dream._load_state())
+        item = next(m for m in materials['new_memories'] if m['id'] == mid)
+        self.assertNotIn('body', item)
+        text, state, _ = self.native.invoke('memory_timeline', {'event_id': item['event_id']})
+        self.assertEqual(state, '成功')
+        self.assertIn('chat:first', text)
+        self.assertNotIn('chat:later', text)
+        body, state, _ = self.native.invoke('read_memory', {'memory_id': mid})
+        self.assertEqual(state, '成功')
+        self.assertIn('Meet on Friday.', json.loads(body)['text'])
         self.assertEqual(add_note(chat.profile, 'relationship', 'Meet on Friday.', status='confirmed',
                                   sources=['memory:' + mid])[1], '成功')
         self.assertEqual(chat.profile.relationship_items()[0]['status'], 'confirmed')

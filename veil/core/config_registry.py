@@ -10,6 +10,7 @@ _MODEL_APPLY = {
     'peter': 'next_request',
     'background': 'next_request',
     'autonomy': 'next_task',
+    'dream': 'next_task',
     'glance': 'next_task',
     'delegate': 'next_task',
     'image_gen': 'next_request',
@@ -86,7 +87,7 @@ def model_config_overview(*, role_id: str, settings: Mapping | None = None,
         cfg_obs = {'status': 'unknown', 'value': None, 'source': None}
         if isinstance(use, Mapping) and purpose in use:
             raw = use[purpose]
-            value = _model_id(raw, follow_chat=purpose in ('autonomy', 'glance', 'delegate'))
+            value = _model_id(raw, follow_chat=purpose in ('autonomy', 'dream', 'glance', 'delegate'))
             if value is not None or raw is None:
                 src = 'saved' if (isinstance(explicit, Mapping) and explicit.get(purpose) is True) else 'settings_default'
                 cfg_obs = _obs(src, value, 'model_id', effective=False)
@@ -183,9 +184,6 @@ def consolidation_config_overview(*, role_id: str, persisted: Mapping | None = N
     specs = (
         ('enabled', '后台认知巩固开关（默认关闭）', 'boolean'),
         ('interval_hours', '认知巩固执行间隔（小时）', 'integer'),
-        ('max_runs_per_day', '认知巩固每日最多次数', 'integer'),
-        ('daily_budget_cny', '认知巩固每日费用上限（元）', 'number'),
-        ('timeout_seconds', '认知巩固单次超时（秒）', 'integer'),
     )
     entries = [
         _entry(f'memory.consolidation.{key}', label, vtype, 'next_task',

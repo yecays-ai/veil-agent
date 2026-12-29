@@ -69,7 +69,7 @@ def invoke_mcp(chat, name, args, request_id, tool_call_id, autonomy):
     approval, should_stop = turn_approval(chat, autonomy), _stop_check(chat, autonomy)
     bg = chat.bg if autonomy else None
     if (bg and (runner := getattr(chat, 'autonomy_controller', None)) and not bg.is_glance
-            and chat.mcp_services.managed_provider(name) in ('github', 'chrome_bridge')):
+            and chat.mcp_services.managed_provider(name) in ('github', 'chrome_bridge') and not chat.turn.dream):
         wake_stop = should_stop
         def should_stop():
             return chat.bg is not bg or wake_stop()
@@ -334,6 +334,14 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
                     name, args, jobs=chat.user_notices, owner=not autonomy and chat.host_turn.owner_job_controls(),
                 )
             elif chat.tools:
+                if name == 'mem_shelf':
+                    args = dict(args)
+                    pending_only = args.pop('pending_only', False)
+                    args.pop('_pending_ids', None)
+                    if type(pending_only) is not bool or (pending_only and not chat.turn.dream):
+                        raise ToolRejected('pending_only=true is available during Dream only.')
+                    if pending_only:
+                        args['_pending_ids'] = chat.turn.dream_pending.get(name, frozenset())
                 visual = name in WINDOWS_DESKTOP_TOOL_NAMES or name == 'test_drive'
                 kw = {'should_stop': _stop_check(chat, autonomy)}
                 if (name in ('poke_control', 'herd_window', 'open_app')

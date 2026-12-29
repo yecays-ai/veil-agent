@@ -30,14 +30,13 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   let modelView={use:{peter:'fixture',autonomy:'follow-chat',delegate:'',background:'fixture',glance:'follow-chat',image_gen:''},endpoints:[{id:'relay',name:'Fixture Relay',base_url:'https://relay.invalid/v1',key_set:true}],models:[{id:'fixture',model:'fixture-model',label:'Fixture',endpoint:'relay',endpoint_name:'Fixture Relay',key_set:true},{id:'fixture-alt',model:'fixture-alt-model',label:'Fixture Alt',endpoint:'relay',endpoint_name:'Fixture Relay',key_set:true},{id:'builtin-fixture',model:'builtin-fixture-model',label:'Builtin Fixture',builtin:true,endpoint_name:'Builtin',key_set:true}],authorized_models:[],request_options:{peter:{reasoning_effort:'high'}},presets:{}};
   let mcpView={enabled:true,revision:8,services:[{id:'sample',enabled:true,permission:'ask',status:'connected',tools:['fixture-first-tool']},{id:'galatea_garden',builtin:true,enabled:true,status:'connected',tools:['fixture-garden-tool']} ]};
   let appAllowed=false; const appWrites=[];
-  const modelWrites=[],external=[],relationshipWrites=[],budgetWrites=[];
+  const modelWrites=[],external=[],relationshipWrites=[];
   const instructionWrites=[],approvalWrites=[],activityWrites=[];
   let instructionPage={generated_at:'2026-12-26T10:00:00Z',categories:[{title:'核心',entries:[
     {id:'inst-a',title:'指令A',kind:'prompt',text:'原文A',editable:true,overridden:false},
     {id:'inst-b',title:'指令B',kind:'prompt',text:'原文B',editable:true,overridden:true},
   ]}]};
   let delayNextInstruction=false,releaseInstruction,pendingApprovals=[],activityEnabled=false;
-  let consolidation={enabled:false,daily_cap_cny:1,interval_hours:8,max_runs_per_day:2,settings_revision:3,spent_cny:0,pending_cny:0,remaining_cny:1,status_text:'Fixture off'};
   const cap={spent_cny:0,limit_cny:10,remaining_cny:10};
   shell.openExternal=async url=>{external.push(url)}; // Record calls; never launch a real browser.
 
@@ -145,8 +144,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     }
     else if(u.pathname==='/api/screen-pop/next') data={commands:[]};
     else if(u.pathname==='/api/bookkeeping') data={accounts:[],transactions:[],categories:[],prefs:{bookName:"Fixture ledger",homeHeadline:"Fixture day",monthStartDay:1,walletPrefs:{}},wallet:{revision:1,pocket_cents:0,savings_cents:0,transactions:[]}};
-    else if(u.pathname==='/api/budget/summary') data={schema_version:1,day:'2026-12-24',daily:cap,monthly:cap,pending_cny:0,ledger_unverified:false,categories:[],breakdown:[],cognitive_consolidation:consolidation};
-    else if(u.pathname==='/api/brain/consolidation/settings') {let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw);budgetWrites.push(body);consolidation={...consolidation,enabled:body.values.enabled??consolidation.enabled,daily_cap_cny:body.values.daily_budget_cny??consolidation.daily_cap_cny,interval_hours:body.values.interval_hours??consolidation.interval_hours,max_runs_per_day:body.values.max_runs_per_day??consolidation.max_runs_per_day,settings_revision:consolidation.settings_revision+1};data={ok:true};}
+    else if(u.pathname==='/api/budget/summary') data={schema_version:1,day:'2026-12-24',daily:cap,monthly:cap,pending_cny:0,ledger_unverified:false,categories:[],breakdown:[]};
     else if(u.pathname==='/api/wallet') data={pocket_cents:0,savings_cents:0,transactions:[]};
     else if(u.pathname==='/api/chat/together') data={today:fixtureDay,since:fixtureDay,days:1,streak:1,lit_today:true,activity:{[fixtureDay]:2}};
     else if(u.pathname==='/api/health') data={ready:true};
@@ -259,15 +257,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   await bookCall('[...document.querySelectorAll("button")].find(e=>e.textContent.includes("今日 API")).click()');
   await wait(()=>bookCall('[...document.querySelectorAll("button")].some(e=>e.textContent.includes("后台模块预算与频率"))'),'budget settings absent');
   await bookCall('[...document.querySelectorAll("button")].find(e=>e.textContent.includes("后台模块预算与频率")).click()');
-  const consForm='[...document.querySelectorAll("form")].find(e=>e.querySelector("h4")?.textContent==="后台认知巩固")';
-  await wait(()=>bookCall(`!!(${consForm})`),'consolidation controls absent');
-  assert.equal(await bookCall(`(${consForm}).querySelector('input[type=checkbox]').checked`),false);
-  await bookCall(`(${consForm}).querySelector('input[type=checkbox]').click()`);
-  for(const label of ['日额度','间隔','日次数'])await bookCall(`(${consForm}).querySelector('button[aria-label="增加'+${JSON.stringify(label)}+'"]').click()`);
-  await bookCall(`(${consForm}).querySelector('button[type=submit]').click()`);
-  await wait(()=>budgetWrites.length===1,'ledger consolidation save did not reach backend');
-  assert.deepEqual(budgetWrites,[{values:{enabled:true,daily_budget_cny:1.5,interval_hours:9,max_runs_per_day:3},expected_revision:3}]);
-  await wait(()=>bookCall(`(${consForm}).textContent.includes("已保存")`),'ledger save result absent');
+  assert.equal(await bookCall(`document.body.innerText.includes("认知巩固共享预算")`), true);
   await run(`document.querySelector('button[aria-label="指令与诊断"]').click()`);
   await wait(()=>run('[...document.querySelectorAll("button")].some(b=>b.textContent.includes("指令A"))'),'instructions list not loaded');
   await run('[...document.querySelectorAll("button")].find(b=>b.textContent.includes("指令A")).click()');

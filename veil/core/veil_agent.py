@@ -135,10 +135,7 @@ class Chat:
             self.experience = ExperienceMemory(cfg, store, self.budget, self.model, self.path, memory, load_settings(exp_cfg))
         if store is not None and self.budget is not None:
             from veil.brain.cognitive_consolidation import CognitiveConsolidator
-            src = self.background_model if self.background_model is not None else self.model
-            self.consolidation = CognitiveConsolidator(
-                background_cfg(cfg) if self.background_model is not None else cfg, store, self.budget,
-                getattr(src, '__dict__', {}).get('raw') or src, memory=self.memory, profile=self.profile)
+            self.consolidation = CognitiveConsolidator(self)
 
     def start_memory_background_tasks(self):
         for task in (self.experience, self.consolidation):
@@ -444,6 +441,9 @@ class Chat:
                 return ''
             raise RequestNotSent('本轮已停止，未发送模型请求。')
         with ExitStack() as stack:
+            if self.consolidation and not autonomy:
+                self.consolidation.chat_active.set()
+                stack.callback(self.consolidation.chat_active.clear)
             if (models := self.cfg.models) is not None:
                 try:
                     with models.lock:

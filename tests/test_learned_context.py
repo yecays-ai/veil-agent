@@ -89,18 +89,20 @@ class LearnedContextTests(unittest.TestCase):
             db.execute('UPDATE revisions SET change=? WHERE change IS NOT NULL', (json.dumps(migration),))
         self.ctx.legacy_path.unlink()
 
-        rejected, status, _ = self.ctx.rewrite_dream_section(
-            'facts', before, 'Peter: She likes coffee.')
+        entries = json.loads(self.ctx.profile_manifest({'section': 'facts'})[0])['sections']['facts']['entries']
+        rows = {row['text']: row['id'] for row in entries}
+        rejected, status, _ = self.ctx.profile_edit({'section': 'facts', 'ops': [
+            {'op': 'replace', 'id': rows['Lan likes blue.'], 'text': 'Peter: She likes coffee.'},
+        ]})
         self.assertEqual(status, '被拒绝', rejected)
         self.assertEqual(self.ctx.read()['facts']['text'], before)
         section = self.ctx.status()['sections']['facts']
         self.assertEqual(section['lan_text'], ['Lan likes blue.', 'She ships orders herself.'])
-        after = self.legacy.strip() + '\n\nPeter: She likes coffee.'
-        result, status, _ = self.ctx.rewrite_dream_section('facts', before, after)
+        result, status, _ = add_note(self.ctx, 'facts', 'Peter: She likes coffee.')
         self.assertEqual(status, '成功', result)
-        self.assertEqual(self.ctx.read()['facts']['text'], after)
+        self.assertIn('Peter: She likes coffee.', self.ctx.read()['facts']['text'])
 
-    def test_both_profile_edit_paths_protect_the_users_copy_of_a_duplicate_paragraph(self):
+    def test_profile_edit_protects_the_users_copy_of_a_duplicate_paragraph(self):
         stored = self.ctx.read()
         old = 'Same sentence.\n\nSame sentence.\n\nPeters note.'
         stored['facts']['text'] = old
@@ -110,12 +112,10 @@ class LearnedContextTests(unittest.TestCase):
 
         replace_note(self.ctx, 'facts', 'Same sentence.', 'Unauthorized new wording.')
         self.assertEqual(self.ctx.read()['facts']['text'], old)
-        _, _, blocked = self.ctx.rewrite_dream_section('facts', old, 'Peters note.')
-        self.assertEqual(blocked['code'], 'blocked_sovereignty')
-        new = 'Same sentence.\n\nPeters note.'
-        _, _, accepted = self.ctx.rewrite_dream_section('facts', old, new)
-        self.assertEqual(accepted['code'], 'accepted')
-        self.assertEqual(self.ctx.read()['facts']['text'], new)
+        result, status, _ = replace_note(self.ctx, 'facts', 'Peters note.', 'Updated Peter note.')
+        self.assertEqual(status, '成功', result)
+        self.assertIn('Updated Peter note.', self.ctx.read()['facts']['text'])
+        self.assertEqual(self.ctx.read()['facts']['text'].count('Same sentence.'), 2)
 
     def test_append_and_replace_report_a_three_value_success(self):
         result, state, name = add_note(self.ctx, 'growth', 'She hates being managed.')

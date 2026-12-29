@@ -671,13 +671,19 @@ def is_private_note_reply(chat, row):
 def private_note_replies(chat):
     return [r for r in chat.store.read_incremental(chat.path)
             if ('heart_note' in r or r.get('heart_idea') or r.get('heart_followup'))
-            and (is_private_note_reply(chat, r) or (r.get('role') == 'user' and r.get('heart_followup') and not r.get('recalled')))]
+            and (is_private_note_reply(chat, r) or (r.get('role') == 'user' and r.get('heart_followup') and is_shared_chat_message(r)))]
 
 
 def private_note_sources(chat, replies=None):
-    return {src for r in (private_note_replies(chat) if replies is None else replies) if not r.get('virtual_card')
-            for note in (r, r.get('heart_followup')) if isinstance(note, dict) and note.get('heart_idea')
-            and isinstance(src := (note.get('request_id') or r.get('request_id')), str)}
+    rows = private_note_replies(chat) if replies is None else replies
+    sources = set()
+    for row in rows:
+        for note in (row, row.get('heart_followup') or {}):
+            if note.get('thought_source'):
+                sources.add(note['thought_source'])
+            elif not row.get('virtual_card') and note.get('heart_idea'):
+                sources.add(note.get('request_id') or row.get('request_id'))
+    return sources
 
 
 def attach_private_note(chat, request_id, message_ids, note):
@@ -701,7 +707,7 @@ def attach_private_note(chat, request_id, message_ids, note):
                     chat.store.update_record(chat.path, idx, {'heart_followup': {**note, 'request_id': request_id}})
                     return True
     if target is not None and callable(cb := getattr(chat, 'interaction_updated', None)):
-        has_heart = bool(note['heart_note'] or target.get('heart_note') or target.get('heart_idea'))
+        has_heart = bool(note.get('heart_note') or target.get('heart_note') or target.get('heart_idea'))
         cb({'kind': 'heart', 'message_id': target.get('message_id'), 'has_heart': has_heart})
     return target is not None
 

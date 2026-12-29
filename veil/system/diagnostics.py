@@ -226,7 +226,7 @@ def _consolidation_snapshot(root, role, hub=None):
 
 def _consolidation_failure(cons):
     eff = (cons or {}).get('effective') or {}
-    return eff, eff.get('last_status') == 'error' or int(eff.get('consecutive_failures') or 0) > 0
+    return eff, eff.get('last_status') in ('error', 'failed')
 
 
 def _brain_health_module(snapshot, now):
@@ -384,7 +384,7 @@ def _consolidation_module(cons):
         evidence = '认知巩固最近一次运行失败' if eff.get('last_status') == 'error' else '认知巩固存在连续失败'
         return _module('consolidation', 'error', evidence, reason=redact_text(eff.get('last_reason') or '')[:120],
                        last_ok=last_ok, last_fail=eff.get('last_run_at'))
-    if code in ('disabled', 'paused_budget_zero', 'budget_exhausted'):
+    if code in ('disabled', 'skipped_night', 'budget_exhausted'):
         state, evidence = 'paused', '来自认知巩固设置/预算状态'
     elif code == 'budget_unavailable':
         state, evidence = 'attention', '今日费用账本暂不可读，无法核对认知巩固当日已用额度'

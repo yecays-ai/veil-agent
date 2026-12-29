@@ -1039,6 +1039,7 @@ class NativeMCPPolicyTests(unittest.TestCase):
             live = Mock(return_value='n')
             chat = SimpleNamespace(
                 cfg=SimpleNamespace(tools={'enabled': True, 'max_steps': 10}),
+                turn=SimpleNamespace(dream=False),
                 bg=SimpleNamespace(approval=deferred, is_glance=False, run_id='wake-1'),
                 mcp_services=manager, user_stop=threading.Event(),
                 autonomy_controller=SimpleNamespace(hub=SimpleNamespace(approval=live)),
@@ -1082,6 +1083,11 @@ class NativeMCPPolicyTests(unittest.TestCase):
                 deferred.assert_not_called()
                 self.assertEqual(worker.call.call_count, 5)
                 self.assertEqual(live.call_count, 10)
+                chat.turn.dream = True
+                self.assertEqual(call('merge_pull_request', pullNumber=1), '被拒绝')
+                deferred.assert_called_once()
+                self.assertEqual(live.call_count, 10)
+                self.assertEqual(worker.call.call_count, 5)
 
     def test_managed_launch_definition_is_not_editable_through_service_settings(self):
         with tempfile.TemporaryDirectory() as tmp:

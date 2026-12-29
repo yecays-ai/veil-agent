@@ -21,14 +21,14 @@ from veil.paths import atomic_write_bytes, snapshot_base64, sync_directory
 
 BUILTIN_PREFIX = 'builtin:'
 OPTIONAL_ROLES = ('delegate', 'image_gen', 'translation')
-ROLES = ('peter', 'autonomy', 'background', 'glance', *OPTIONAL_ROLES)
+ROLES = ('peter', 'autonomy', 'background', 'dream', 'glance', *OPTIONAL_ROLES)
 GLANCE_DEFAULT_MODEL = 'grok-4.6'
 PROTOCOLS = ('openai', 'gemini_native')
 INPUT_MODALITIES = ('text', 'image', 'audio', 'pdf', 'video')
 PROTOCOL_FIELDS = ('requires_user_wake', 'story_thinking')
 MODEL_CAPABILITIES = ('provider_output_tokens', 'reasoning_field', 'input_modalities', *PROTOCOL_FIELDS)
 FOLLOW_CHAT = 'follow-chat'
-ROLE_LABELS = {'peter': '聊天', 'autonomy': '自主活动', 'background': '记忆后台',
+ROLE_LABELS = {'peter': '聊天', 'autonomy': '自主活动', 'background': '记忆后台', 'dream': 'Dream',
                'glance': '瞄一眼', 'delegate': '委派任务', 'image_gen': '生图模型', 'translation': '翻译'}
 DEFAULT_DAILY, DEFAULT_MONTHLY, MAX_DAILY_CAP = Decimal('10'), Decimal('300'), Decimal(1000)
 DEFAULT_MAX_INPUT, MAX_OUTPUT_TOKENS = 32768, 2_000_000
@@ -212,7 +212,8 @@ def request_config(cfg, role, default, *, ceiling=False, chat_limit=True):
     models = getattr(cfg, 'models', None)
     if models is None:
         p = dict(cfg.provider)
-        lim, _ = output_capacity(p, {}, role, False)
+        default = default or p['max_input_tokens']
+        lim, _ = output_capacity(p, {}, role, False if chat_limit else None)
         return replace(cfg, provider=p, max_output_tokens=min(default, lim) if lim else default)
     if models.blocked:
         raise SettingsError('模型设置保存未完成；已停止模型请求，请重启恢复。')
@@ -222,7 +223,22 @@ def request_config(cfg, role, default, *, ceiling=False, chat_limit=True):
         raise SettingsError('请先在模型设置里选择可用的模型。')
     if role == 'peter' and p.get('billing') == 'subscription':
         return request_config(cfg, 'background', default, ceiling=ceiling, chat_limit=chat_limit)
-    p['_request_options'], p['_settings_revision'] = request_options_for(p, data, role), rev
+    follow = role == 'dream' and models._selected(data, role) == FOLLOW_CHAT
+    options = request_options_for(p, data, 'peter' if follow else role)
+    if role == 'dream':
+        options.pop('max_tokens', None)
+        extra = dict(options.get('extra_body', {}))
+        if 'max_completion_tokens' in extra:
+            extra['max_completion_tokens'] = None  # Keep the endpoint's field name, not the chat cap.
+        if options.get('reasoning_effort') or extra.get('reasoning_effort'):
+            p.pop('thinking', None)
+            extra.pop('thinking', None)
+            extra.pop('thinkingConfig', None)
+        if extra or 'extra_body' in options:
+            options['extra_body'] = extra
+        p['_follow_chat'] = follow
+    p['_request_options'], p['_settings_revision'] = options, rev
+    default = default or p['max_input_tokens']
     lim, _ = output_capacity(p, data, role, False if chat_limit else None)
     if models.blocked or models.revision != rev or models.data is not data:
         raise SettingsError('准备模型请求时设置已变更，本次未发送。')
@@ -353,7 +369,7 @@ class ModelSettings:
             raise SettingsError(f'模型配置 models.json 的接口或模型无效：{exc}；原文件已保留。') from None
         data = {'endpoints': endpoints, 'models': models, 'use': {}}
         for role, val in (raw.get('use') or {}).items():
-            if role not in ROLES or (role == 'autonomy' and val == FOLLOW_CHAT) or (role in OPTIONAL_ROLES and val in (None, '')):
+            if role not in ROLES or (role in ('autonomy', 'dream') and val == FOLLOW_CHAT) or (role in OPTIONAL_ROLES and val in (None, '')):
                 continue
             if not self._choice_ok(data, role, val):
                 raise SettingsError(f'模型配置 models.json 中 {role} 选中的模型不存在或无效；原文件已保留。')
@@ -613,7 +629,7 @@ class ModelSettings:
         return p
 
     def _choice_ok(self, data, role, model_id):
-        if role in ('glance', 'autonomy') and model_id == FOLLOW_CHAT:
+        if role in ('glance', 'autonomy', 'dream') and model_id == FOLLOW_CHAT:
             return True
         p = self._provider(data, model_id)
         return p is not None and (role != 'image_gen' or p.get('protocol') != PLAN_PROTOCOL)
@@ -634,7 +650,7 @@ class ModelSettings:
             for name, p in self.builtins.items():
                 if GLANCE_DEFAULT_MODEL in f"{name} {p['model']}".lower():
                     return BUILTIN_PREFIX + name
-        return FOLLOW_CHAT if role in ('autonomy', 'glance') else self.default
+        return FOLLOW_CHAT if role in ('autonomy', 'glance', 'dream') else self.default
 
     def chosen(self, role):
         if choice := self.startup_choice(role):
@@ -804,7 +820,9 @@ class ModelSettings:
             use = payload.get('use') if isinstance(payload.get('use'), dict) else self.data['use']
             for role in ROLES:
                 mid = use.get(role, self.data['use'].get(role))
-                if not (role == 'autonomy' and mid == FOLLOW_CHAT) and self._choice_ok(data, role, mid):
+                if role == 'dream' and mid and mid != FOLLOW_CHAT and not self._choice_ok(data, role, mid):
+                    raise SettingsError('请先切换 Dream 模型再移除当前模型。')
+                if not (role in ('autonomy', 'dream') and mid == FOLLOW_CHAT) and self._choice_ok(data, role, mid):
                     data['use'][role] = mid
             for role in ROLES:
                 old = self._effective_id(self.data, role)
@@ -852,7 +870,7 @@ class ModelSettings:
                 raise SettingsError('模型设置保存未完成；请重启恢复后再切换。')
             self._check_source()
             use = dict(self.data['use'])
-            clear = (role in OPTIONAL_ROLES and model_id in (None, '')) or (role == 'autonomy' and model_id == FOLLOW_CHAT)
+            clear = (role in OPTIONAL_ROLES and model_id in (None, '')) or (role in ('autonomy', 'dream') and model_id == FOLLOW_CHAT)
             if clear:
                 use.pop(role, None)
             elif not self._choice_ok(self.data, role, model_id):

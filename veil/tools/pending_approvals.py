@@ -458,23 +458,28 @@ def wake_quota_fact(chat):
 
 
 def read_activity(chat, args):
-    from veil.core.facts import (
-        AUTONOMY_HISTORY_LIMIT,
-        activity_history,
-        daily_activity_stats,
-    )
+    from veil.core.facts import activity_history, daily_activity_stats
+
     name = 'my_log'
-    if not isinstance(args, dict) or args.get('view', 'recent') not in ('recent', 'wakes_today', 'today_stats'):
-        return 'Choose recent, wakes_today or today_stats.', '被拒绝', name
+    if not isinstance(args, dict) or args.get('view', 'recent') not in ('recent', 'directory', 'detail', 'wakes_today', 'today_stats'):
+        return 'Choose directory, detail, recent, wakes_today or today_stats.', '被拒绝', name
     if args.get('view') == 'wakes_today':
         return wake_quota_fact(chat) or 'The wake count is unavailable here.', '成功', name
     if args.get('view') == 'today_stats':
         rows = chat.store.read_incremental(f'{chat.cfg.id}/autonomy.jsonl')
         return json.dumps(daily_activity_stats(rows), ensure_ascii=False), '成功', name
-    count = args.get('count', 3)
-    if type(count) is not int or not 1 <= count <= AUTONOMY_HISTORY_LIMIT:
-        return f'count must be an integer from 1 to {AUTONOMY_HISTORY_LIMIT}.', '被拒绝', name
-    return activity_history(chat.store, chat.cfg, count), '成功', name
+    view = args.get('view', 'recent')
+    try:
+        pending_only = args.get('pending_only', False)
+        if type(pending_only) is not bool or (pending_only and not chat.turn.dream):
+            raise UserError('pending_only=true is available during Dream only.')
+        fields = {k: args[k] for k in ('query', 'after', 'created_from', 'created_to', 'activity_id', 'offset', 'version', 'limit') if k in args}
+        result = activity_history(chat.store, chat.cfg, args.get('count', None if view == 'directory' else 3),
+                                  view=view, result_limit=(chat.cfg.tools or {}).get('max_result_bytes', 8192),
+                                  pending_ids=chat.turn.dream_pending.get(name, frozenset()) if pending_only else None, **fields)
+        return result, '成功', name
+    except UserError as exc:
+        return str(exc), '被拒绝', name
 
 
 def request_screen_share(chat, args):

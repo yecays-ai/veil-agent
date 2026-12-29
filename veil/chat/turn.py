@@ -10,6 +10,8 @@ class TurnState:
     """Per-turn temporary state and delivery outcome; created fresh on every send()."""
     request_id: str = ''
     autonomy: bool = False
+    dream: bool = False
+    dream_pending: dict = field(default_factory=dict)
     force_reply: bool = False
     reply_later_batch: str | None = None
     regeneration_parent_message_id: str | None = None
@@ -32,6 +34,7 @@ class TurnState:
     heart_enabled: bool = False
     projected_heart: str | None = None
     thought_sources: Any = None
+    created_idea: bool = False
     private_note: dict | None = None
     recorded_heart: str | None = None
 
@@ -59,7 +62,7 @@ class TurnState:
 
     @property
     def has_private_update(self):
-        return self.private_note is not None or self.recorded_heart is not None
+        return self.created_idea or self.private_note is not None or self.recorded_heart is not None
 
     @property
     def heart_note(self):

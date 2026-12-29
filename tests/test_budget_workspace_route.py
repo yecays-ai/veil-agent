@@ -71,11 +71,12 @@ class BudgetWorkspaceRouteTest(TestCase):
     def test_summary_keeps_base_and_effective_caps_from_one_snapshot(self):
         from unittest.mock import patch
 
+        original = self.hub.activity.autonomy_settings
         def settings_changed_after_ledger_read(*args, **kwargs):
             self.budget.daily = Decimal('8')
-            return {'available': False}
+            return original(*args, **kwargs)
 
-        with patch('veil.brain.brain_p4_api.consolidation_status', settings_changed_after_ledger_read):
+        with patch.object(self.hub.activity, 'autonomy_settings', settings_changed_after_ledger_read):
             self.assertEqual('10', self._summary()['daily']['base_limit_cny'])
         self.assertEqual(Decimal('8'), self.budget.daily)
 
@@ -225,27 +226,13 @@ class BudgetWorkspaceRouteTest(TestCase):
             with self.assertRaisesRegex(BudgetExceeded, '自主活动'):
                 self.budget.reserve_amount('fixture', 'fake-model', '0.5', 'fixture')
 
-    def test_summary_preserves_null_when_consolidation_budget_unavailable(self):
-        from unittest.mock import patch
-
-        fake_cons = {
-            'available': True,
-            'settings': {'enabled': True, 'daily_budget_cny': 1.5, 'interval_hours': 24, 'max_runs_per_day': 2},
-            'settings_revision': 4,
-            'budget': {'daily_cap_cny': '1.5', 'spent_cny': None, 'pending_cny': None, 'remaining_cny': None, 'unavailable': True},
-            'effective': {'code': 'budget_unavailable', 'status_text': '今日费用账本暂不可读', 'runs_today': 0},
-            'totals': {'cognition_written': 0, 'cognition_revised': 0},
-        }
-        self.hub.chat.experience = Mock()
-        self.hub.chat.experience.status.return_value = {'daily_budget_cny': '0.75'}
-        with patch('veil.brain.brain_p4_api.consolidation_status', return_value=fake_cons):
-            data = self._summary()
-        caps = {row['id']: row['limit_cny'] for row in data['categories']}
-        self.assertEqual(caps['experience_memory'], '0.75')
-        self.assertEqual(caps['cognitive_consolidation'], '1.5')
-        cons = data['cognitive_consolidation']
-        self.assertIsNone(cons['spent_cny'])
-        self.assertIsNone(cons['pending_cny'])
-        self.assertIsNone(cons['remaining_cny'])
-        self.assertTrue(cons['budget_unavailable'])
-        self.assertEqual(cons['effective_code'], 'budget_unavailable')
+    def test_dream_is_charged_in_shared_summary_without_another_cap(self):
+        store = self.budget.store
+        store.append('costs.jsonl', dict(type='reserve', id='dream', category='cognitive_consolidation',
+                                       amount='1', character='fixture', model='fixture', period=self.budget.clock()))
+        store.append('costs.jsonl', dict(type='settle', id='dream', amount='0.25'))
+        data = self._summary()
+        dream = next(r for r in data['categories'] if r['id'] == 'cognitive_consolidation')
+        self.assertIsNone(dream['limit_cny'])
+        self.assertEqual(dream['spent_cny'], '0.25')
+        self.assertNotIn('cognitive_consolidation', data)

@@ -248,6 +248,17 @@ if (require.main === module) {
     return { f, sent };
   }
   const change = (f, n, value) => f.act(n, "onChange", { target: { value } });
+  test("Dream selection and effort are independent until following chat again", async () => {
+    const { f, sent } = await setup();
+    await f.act(f.button("场景分配"));
+    const route = () => f.find(n => n.props["aria-label"] === "Dream 认知整理");
+    assert.equal(route().props.value, "follow-chat");
+    await change(f, route(), "b");
+    await change(f, f.find(n => n.props["aria-label"] === "Dream 推理强度"), "high");
+    assert.deepEqual(sent.at(-1)[1].role_options, {role: "dream", model: "b", previous: {}, values: {reasoning_effort: "high"}});
+    await change(f, route(), "follow-chat");
+    assert.equal(route().props.value, "follow-chat");
+  });
   test("backup list preserves order and excludes missing keys; saves only one backup action", async () => {
     const { f, sent } = await setup();
     await f.act(f.button("场景分配"));

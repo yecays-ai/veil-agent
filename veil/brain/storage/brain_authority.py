@@ -6,6 +6,7 @@ Search and recall policy live in veil.brain.recall — never imported here.
 from __future__ import annotations
 
 from contextlib import closing, contextmanager, nullcontext, suppress
+from contextvars import ContextVar
 from datetime import datetime
 import json
 from pathlib import Path
@@ -17,8 +18,18 @@ from weakref import WeakValueDictionary
 
 from veil.brain.storage import brain_events, brain_writer
 from veil.brain.storage.brain_lock import write_lock
-from veil.brain.storage.brain_read import BrainRead, memory_edit_guards, memory_story
+from veil.brain.storage.brain_read import BrainRead, memory_edit_guards, memory_story, read_dream_memories
 from veil.brain.storage.primitives import ACTIVE_MEMORY_SQL, SCHEMA, event_edit_state, recall_visible, story_projection
+
+
+dream_writes = ContextVar('dream_writes', default=None)
+
+
+def _record_dream_write(db, key):
+    # Use this transaction's version, never a later panel edit.
+    if key and (writes := dream_writes.get()) is not None:
+        for card in read_dream_memories(db, key, metadata_only=True):
+            writes[key] = card['fingerprint']
 
 
 class BrainDatabaseProblem(RuntimeError):
@@ -278,6 +289,7 @@ class BrainAuthority:
                                 "(SELECT seq FROM write_journal WHERE seq>? ORDER BY seq LIMIT 1) RETURNING seq",
                                 (json.dumps(detail), last)).fetchone()
                             row = receipt[0] if receipt else brain_writer._journal(db, 'noop', key, detail, 'saved')
+                        _record_dream_write(db, key)
                     break
             vector = brain_writer._vector(body, None, embed)
         if ready and embed is not None:
@@ -466,6 +478,7 @@ class BrainAuthority:
                     seq, = conn.execute('SELECT coalesce(max(seq),0) FROM versions WHERE memory_id=?', (memory_id,)).fetchone()
                     row = {**row, 'version_seq': seq}
                 brain_events.append_ledger(conn, kind, row)
+            _record_dream_write(conn, memory_id)
         if embed is not None and (result or {}).get('vector_state') == 'ready':
             self._retry_pending(embed)
         return {'memory_id': memory_id,

@@ -267,7 +267,8 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
             sent.extend(messages)
             return 'Got it.', 100, 20, 0
         chat = self.chat(provider)
-        chat.cfg.provider['max_input_tokens'] = 900
+        # Leave room for the pin, but not the other record's minimum excerpt.
+        chat.cfg.provider['max_input_tokens'] = 885
         chat.send('garden roses')
         debug = self.memory.last_recall_debug
         self.assertIn('Garden roses are red.', str(sent))

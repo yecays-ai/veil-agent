@@ -16,7 +16,7 @@ from veil.tools.tool_activity import PRIVATE_BROWSER_RESULT, private_browser_too
 from veil.tools.tool_facts import (
     is_file_overwrite, receipt_hashes, record_tool_activity, replay_receipt, replay_refusal, requires_replay_guard, tool_fact_rows,
 )
-from veil.chat.request_context import copy_reasoning, first_exchange_end, model_tool_result, reasoning_field_for
+from veil.chat.request_context import assistant_tool_turn, first_exchange_end, model_tool_result
 from veil.core.agent_types import RequestNotSent, SubagentResult, TruncatedToolResult, UserError, identity_names, now
 from veil.core.facts import request_byte_size
 from veil.core.model_routing import settle_model_call
@@ -359,9 +359,7 @@ class Subagents(JobRecords):
                 return 'failed', '', 'Step limit reached. The final tool calls did not run.'
             if not valid_call_ids(calls):
                 return 'failed', '', 'Missing or duplicate tool call ID. No tool in this step ran.'
-            assistant_record = message.model_dump(exclude_none=True)
-            copy_reasoning(assistant_record, message, reasoning_field_for(step_cfg.provider))
-            messages.append(assistant_record)
+            messages.append(assistant_tool_turn(message, step_cfg.provider))
             pending_images, batch = [], []
             for index, call in enumerate(calls):
                 if stopped():

@@ -13,7 +13,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_event_memory import StubModel
 from veil.brain.storage import brain_writer
-from veil.brain.cognitive_consolidation import CognitiveConsolidator, parse_consolidation_output
 from veil.brain.learned_context import LearnedContext
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
@@ -41,7 +40,7 @@ class Phase4M2MemoryTests(unittest.TestCase):
                 'cached_input_cny_per_million': Decimal(1),
             }
             cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake',
-                            {'mode': 'native', 'events': {'enabled': True}}, {'enabled': False})
+                            {'mode': 'native', 'events': {'enabled': True}}, {'enabled': True})
             budget = Budget(store)
             memory = Memory(cfg, store, budget, Mock())
             memory.embedder = lambda: None
@@ -59,43 +58,44 @@ class Phase4M2MemoryTests(unittest.TestCase):
             profile.save_section('growth', lan_text)
             self.assertEqual(add_note(profile, 'growth', authored)[1], '成功')
 
-            def model(messages, **kwargs):
-                request = json.loads(messages[-1]['content'])
-                self.assertLess(request['existing_cognition']['section_capacity']['growth']['remaining_bytes'], 20)
-                self.assertIn('relationship', request['existing_cognition']['section_capacity'])
-                common = {'section': 'growth', 'reason': 'A later conversation changed my understanding.',
-                          'evidence_refs': ['memory:' + mid], 'claim_status': 'evidence_backed'}
-                updates = [
-                    {**common, 'kind': 'rewrite', 'text': lan_text + '\n\nI can listen without fixing everything.'},
-                ]
-                return json.dumps({'cognition_updates': updates}), 100, 30, 0, 'stop'
+            step = {'n': 0}
 
-            cons = CognitiveConsolidator(cfg, store, budget, model, memory=memory, profile=profile,
-                                         now_fn=lambda: '2026-12-03T23:40:00+08:00')
-            cons.update_settings({'enabled': True, 'min_new_items': 1})
+            def model(messages, **kwargs):
+                step['n'] += 1
+                if step['n'] == 1:
+                    call = SimpleNamespace(
+                        id='c1', type='function',
+                        function=SimpleNamespace(name='profile_sheet', arguments=json.dumps({'section': 'growth'})),
+                    )
+                    return SimpleNamespace(content='', tool_calls=[call], model_dump=lambda **_: {'role': 'assistant', 'content': '', 'tool_calls': [{'id': 'c1', 'type': 'function', 'function': {'name': 'profile_sheet', 'arguments': json.dumps({'section': 'growth'})}}]}), 100, 20, 0, 'tool_calls'
+                if step['n'] == 2:
+                    sheet = json.loads(messages[-1]['content'])['sections']['growth']
+                    self.assertLess(sheet['remaining_bytes'], 20)
+                    own_id = next(e['id'] for e in sheet['entries'] if e['author'] == 'character')
+                    args = {'section': 'growth', 'ops': [{'op': 'replace', 'id': own_id, 'text': 'I can listen without fixing everything.', 'sources': ['memory:' + mid]}]}
+                    call = SimpleNamespace(
+                        id='c2', type='function',
+                        function=SimpleNamespace(name='jot_about_lan', arguments=json.dumps(args)),
+                    )
+                    return SimpleNamespace(content='', tool_calls=[call], model_dump=lambda **_: {'role': 'assistant', 'content': '', 'tool_calls': [{'id': 'c2', 'type': 'function', 'function': {'name': 'jot_about_lan', 'arguments': json.dumps(args)}}]}), 120, 30, 0, 'tool_calls'
+                return SimpleNamespace(content='Condensed my growth note.', tool_calls=[]), 100, 15, 0, 'stop'
+
+            cfg.profile = {'learned': True, 'file': 'learned-context.json'}
+            cons = Chat(cfg, store, budget, model, memory=memory).consolidation
+            cons._now = lambda: '2026-12-03T23:40:00+08:00'
+            cons.update_settings({'enabled': True})
             out = cons.run_once(trigger='scheduled')
             self.assertTrue(out['ok'], out)
             growth = profile.status(with_text=True)['sections']['growth']['text']
             self.assertIn(lan_text, growth)
             self.assertIn('I can listen without fixing everything.', growth)
             self.assertNotIn(authored, growth)
-            self.assertEqual(out['results']['cognition_updates'][0]['governance_outcome'], 'accepted')
+            self.assertEqual(out['changes'][0]['tool'], 'jot_about_lan')
             version = profile.read_version_history()[0]
             before = json.loads(version['before'])['growth']['text']
             self.assertIn(authored, before)
             profile.save_section('growth', before)
             self.assertEqual(profile.status(with_text=True)['sections']['growth']['text'], before)
-
-    def test_dream_parser_requires_the_correct_kind_for_each_section(self):
-        rows = [{'kind': kind, 'section': section, 'text': 'value', 'reason': 'reason',
-                 'evidence_refs': ['memory:x']} for section in ('facts', 'growth', 'relationship')
-                for kind in ('new', 'revision', 'rewrite')]
-        accepted = []
-        for row in rows:
-            parsed = parse_consolidation_output(json.dumps({'cognition_updates': [row]}))
-            accepted += [(x['section'], x['kind']) for x in parsed['cognition_updates']]
-        self.assertEqual(accepted, [('facts', 'rewrite'), ('growth', 'rewrite'),
-                                    ('relationship', 'new'), ('relationship', 'revision')])
 
     def test_event_rewrite_merge_and_recall_loop(self):
         from dataclasses import replace

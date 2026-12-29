@@ -29,9 +29,6 @@ function allowedRequest(path: unknown, body: unknown): path is string {
     }
     case "/api/experience-memory":
       return onlyKeys(body, ["daily_budget_cny", "previous_daily_budget_cny"]);
-    case "/api/brain/consolidation/settings":
-      return onlyKeys(body, ["values", "expected_revision"]) &&
-        onlyKeys(body.values, ["enabled", "daily_budget_cny", "interval_hours", "max_runs_per_day"]);
     default:
       return false;
   }

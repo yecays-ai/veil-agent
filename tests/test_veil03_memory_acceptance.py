@@ -270,7 +270,7 @@ print(json.dumps({{'active': len(active['items']), 'all': len(all_res['items'])}
         self.assertEqual(outcome, 'locked')
 
         # 4. LearnedContext + ProfileMaintenance sovereignty guard blocks overwriting user-locked relationship item
-        #    AND Dream rewrite_dream_section refuses overwriting user-authored facts.
+        #    and protects user-authored sections on generic profile_edit.
         profile = LearnedContext(self.root, cfg.id, {
             'file': 'learned-context.json', 'max_bytes': 4000,
         }, cfg=cfg)
@@ -289,10 +289,13 @@ print(json.dumps({{'active': len(active['items']), 'all': len(all_res['items'])}
         current_rel = profile.read()['relationship']['items']
         self.assertEqual(current_rel[0]['text'], 'Lan prefers oolong tea in the evening.')
         self.assertTrue(current_rel[0]['locked'])
-        # Also verify Dream rewrite_dream_section protects user-saved facts.
+        # Also verify profile_edit protects user-saved facts without explicit approval.
         profile.save_section('facts', 'Lan drinks oolong tea.')
-        _, dream_state, _ = profile.rewrite_dream_section('facts', 'Lan drinks oolong tea.', 'Lan only drinks espresso.')
-        self.assertEqual(dream_state, '被拒绝')
+        fact_id = json.loads(profile.profile_manifest({'section': 'facts'})[0])['sections']['facts']['entries'][0]['id']
+        _, fact_state, _ = profile.profile_edit({'section': 'facts', 'ops': [
+            {'op': 'replace', 'id': fact_id, 'text': 'Lan only drinks espresso.'},
+        ]})
+        self.assertEqual(fact_state, '被拒绝')
         self.assertEqual(profile.read()['facts']['text'], 'Lan drinks oolong tea.')
 
         # 5. Memory body, lock, sources, and recoverable version history all remain intact.

@@ -273,14 +273,16 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         self.assertNotEqual(first['event_id'], second['event_id'])
         self.assertFalse(second['index_pending'])
         self.assertEqual(self.query("SELECT count(*) FROM memories WHERE vector_state='ready'"), [(2,)])
-        mem = {'id': second['memory_id'], 'event_id': second['event_id'], 'whole': True, 'stage_count': 1,
-               'event_story': events.story.event(second['event_id'])['story'],
-               'body': self.memory.content_for(second['memory_id'])}
-        result = events.apply_dream_revision(mem, {'story': 'Rain made the ride home feel quiet.', 'reason': 'tidy'})
+        result = events.revise(
+            second['event_id'], 'Rain made the ride home feel quiet.',
+            seen=self.memory.content_for(second['memory_id']),
+            seen_story=events.story.event(second['event_id'])['story'],
+            why='tidy',
+        )
         self.assertEqual(result, 'revised')
         self.assertEqual([c.args[0] for c in send.call_args_list], [
             'Biked home in the rain.',  # no grouping model: keyword candidates incur no embedding charge
-            'The teal whale print.', 'Rain made the ride home feel quiet.'])  # backlog, Dream projection
+            'The teal whale print.', 'Rain made the ride home feel quiet.'])  # backlog, revised projection
         self.assertEqual([settled['usage_tokens'] for _, settled in self.settle_log(3)], [17] * 3)
         self.assertEqual(self.budget.totals(), (Decimal('0.000051'), Decimal('0.000051'), 0))
 

@@ -133,7 +133,7 @@ export async function api<T = unknown>(path: string, body?: unknown): Promise<T>
   const result = await window.veilDesktop.request(
     path,
     body,
-    ["/api/brain/consolidation/run", "/api/brain/health/scan", "/api/stickers"].includes(path) && body !== undefined
+    ["/api/brain/health/scan", "/api/stickers"].includes(path) && body !== undefined
       ? 120000
       : ["/api/stickers/upload", "/api/voice/retry", "/api/chat/translate"].includes(path)
         ? 60000

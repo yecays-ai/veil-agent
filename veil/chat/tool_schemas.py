@@ -34,13 +34,18 @@ def _p(typ, *, description=None, **kw):
     return {'type': typ, **({'description': description} if description else {}), **kw}
 
 
-_COUNT = {'count': _p('integer')}
+_ACTIVITY_READ = {
+    'count': _p('integer'), 'query': _p('string'), 'after': _p('string'),
+    'created_from': _p('string'), 'created_to': _p('string'), 'activity_id': _p('string'),
+    'offset': _p('integer'), 'version': _p('string'), 'limit': _p('integer'),
+}
+_ACTIVITY_DESCRIPTION = ('Activity: directory (IDs), recent (summaries), detail (activity_id). Dates YYYY-MM-DD; '
+                         'continue using next_after or next_offset + version.')
 CAPABILITY_HISTORY = _fn('patch_notes', description='Look up the dated record of when your abilities were added or changed. Read-only; it grants nothing.')
-AUTONOMY_HISTORY = _fn('my_log', description='Activity or today’s tool counts.',
-    props={'view': _p('string', enum=['recent', 'today_stats']), **_COUNT})
-AUTONOMY_HISTORY_WITH_STATUS = _fn(
-    'my_log', description='Activity, tool counts or wake quota.',
-    props={'view': _p('string', enum=['recent', 'wakes_today', 'today_stats']), **_COUNT})
+AUTONOMY_HISTORY = _fn('my_log', description=_ACTIVITY_DESCRIPTION,
+    props={'view': _p('string', enum=['recent', 'directory', 'detail', 'today_stats']), **_ACTIVITY_READ})
+AUTONOMY_HISTORY_WITH_STATUS = _fn('my_log', description=_ACTIVITY_DESCRIPTION + ' Also wakes_today for wake quota.',
+    props={'view': _p('string', enum=['recent', 'directory', 'detail', 'wakes_today', 'today_stats']), **_ACTIVITY_READ})
 AUTONOMY_SET_NEXT_WAKE = _fn(
     'set_my_alarm',
     description=('Set an alarm to wake yourself at an exact local time, with a short note to your future self about why '
@@ -285,10 +290,24 @@ def _available_schemas(chat, configurable):
     return schemas
 
 
+DREAM_TOOLS = frozenset({
+    'recall', 'read_memory', 'mem_shelf', 'memory_timeline', 'memory_history', 'hold', 'trace_mem',
+    'profile_sheet', 'jot_about_lan', 'ongoing', 'dig_back', 'my_log', 'thought',
+})
+
+
 def tool_schemas(chat, inventory=False, full=False):
     configurable = inventory or full
     schemas = _available_schemas(chat, configurable)
-    if chat.tool_groups and not configurable:
+    if chat.turn.dream:
+        schemas = [s for s in schemas if s['function']['name'] in DREAM_TOOLS]
+        for i, schema in enumerate(schemas):
+            if schema['function']['name'] in ('mem_shelf', 'my_log'):
+                schema = deepcopy(schema)
+                schema['function']['parameters']['properties']['pending_only'] = _p(
+                    'boolean', description='Directory/recent: only items pending when this Dream began. Omit to browse all visible history.')
+                schemas[i] = schema
+    if chat.tool_groups and not configurable and not chat.turn.dream:
         from veil.tools.tool_groups import expand_schema, grouped_schemas
         groups, directories = grouped_schemas(schemas, chat.tool_groups, chat.mcp_services, autonomy=chat.turn.autonomy)
         hidden = {g: names for g, entries in groups.items() if g and (g in directories or g not in chat.expanded_groups)
@@ -434,6 +453,8 @@ def _refresh_request_capabilities(chat, messages, schemas, *, include_names=True
 
 
 def _tool_step_limits(chat, autonomy):
+    if chat.turn.dream:
+        return float('inf'), float('inf')
     steps = (chat.cfg.tools or {}).get('max_steps', 1)
     if (owner := getattr(chat, 'activity_settings', None) or getattr(chat.budget, 'activity_settings', None)) is None:
         owner = ActivityState(chat.store.root / chat.cfg.id / 'resident-state.json')

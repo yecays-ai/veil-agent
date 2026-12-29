@@ -222,6 +222,9 @@ class NativeMemoryTools:
         with BrainRead(self.memory.brain_authority.db_path) as reader:
             return set(reader.pinned_ids())
 
+    def _is_autonomous(self):
+        return bool(self.autonomy_mode or getattr(getattr(self.memory, '_turn_local', None), 'isolated', None) is not None)
+
     def _priority_error(self, pinned, importance, reason, memory_id=None):
         if importance is not None and (type(importance) is not int or not 1 <= importance <= 10):
             return 'importance must be a whole number from 1 to 10.'
@@ -229,7 +232,7 @@ class NativeMemoryTools:
             return 'pinned must be true or false.'
         if not pinned:
             return None
-        if self.autonomy_mode:
+        if self._is_autonomous():
             return identity_text('Pinning is available only while chatting with {user_name}, not during autonomous activity.', self.memory.cfg)
         if memory_id is None and importance is not None:
             return 'A pinned memory always has importance 10; do not pass importance with pinned.'
@@ -264,9 +267,14 @@ class NativeMemoryTools:
         if delete and (not isinstance(reason, str) or not reason.strip() or len(reason) > WHY_LIMIT):
             return f'A delete request must include a reason within the {WHY_LIMIT}-character limit.', '被拒绝', summary
         if delete:
-            if self.autonomy_mode:
+            if self._is_autonomous():
                 return self._queue_delete(memory_id, summary, reason)
             return self._approve_delete(memory_id, summary, reason, approval, should_stop)
+        close_event = args.get('close_event', False)
+        if type(close_event) is not bool:
+            return 'close_event must be a Boolean.', '被拒绝', summary
+        if close_event:
+            return self._close_event(card, memory_id, args, summary, edit_reason)
         if (old := card['body']) is None:
             return 'The target memory could not be read, so it was not changed.', '被拒绝', summary
         old_str, new_str = args.get('old_str'), args.get('new_str')
@@ -297,6 +305,25 @@ class NativeMemoryTools:
         if revision and result[1] == '成功':
             self.memory.mark_surfaced({memory_id: card_revision(card)})
         return result
+
+    def _close_event(self, card, memory_id, args, summary, edit_reason):
+        others = ('content', 'old_str', 'new_str', 'title', 'why_remembered', 'pinned', 'importance', 'archive', 'restore', 'merge_into')
+        if any(args.get(k) not in (None, False, '') for k in others):
+            return 'Use close_event on its own without other changes; nothing was changed.', '被拒绝', summary
+        if not edit_reason.strip():
+            return 'Closing an event requires edit_reason explaining what confirmed it ended.', '被拒绝', summary
+        if self.memory.surfaced_versions.get(memory_id) != card_revision(card):
+            return 'This memory changed or has not been read. Read it again before closing its event.', '被拒绝', summary
+        if self.events is None or not (event_id := self.events.event_for_memory(memory_id)):
+            return 'This memory has no open experience event to close.', '被拒绝', summary
+        outcome = self.events.close_event(event_id, edit_reason.strip())
+        if outcome == 'closed':
+            return f'Experience event {event_id} closed (remains searchable and reopens on new stages).', '成功', f'{summary}（已结案）'
+        if outcome == 'already':
+            return f'Experience event {event_id} is already closed.', '成功', summary
+        if outcome in ('locked', 'edited'):
+            return identity_text('{user_name} locked or edited this experience, so its event cannot be closed automatically.', self.memory.cfg), '被拒绝', summary
+        return f'The experience event could not be closed ({outcome}).', '被拒绝', summary
 
     def _apply_trace(self, args, summary, *, by_lan):
         memory_id, edit_reason = args['bucket_id'], args.get('edit_reason', '')

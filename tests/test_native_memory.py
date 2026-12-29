@@ -105,6 +105,22 @@ class NativeMemoryTests(Fixture):
                 break
         self.assertEqual(''.join(parts), originals[ids[0]])
 
+    def test_catalog_and_read_use_requested_capacity(self):
+        native = self.native
+        native.max_result_bytes = 8192
+        for i in range(12):
+            key = f'm{i:03}'
+            _seed_brain_md(self.memory, key, f'---\nid: {key}\ntitle: Note {i}\n---\n' + 'abc 中文🙂 ' * 400)
+        page = json.loads(native.invoke('mem_shelf', {'count': 9})[0])
+        self.assertEqual(len(page['items']), 9)
+        self.assertEqual(len(json.loads(native.invoke('mem_shelf', {'after': page['next_after']})[0])['items']), 3)
+        mid = page['items'][0]['memory_id']
+        start = json.loads(native.invoke('read_memory', {'memory_id': mid, 'limit': 40})[0])
+        self.assertEqual(len(start['text']), 40)
+        later = json.loads(native.invoke('read_memory', {'memory_id': mid, 'offset': 1200, 'version': start['version']})[0])
+        self.assertGreater(len(later['text']), 1000)
+        self.assertEqual(later['offset'], 1200)
+
     def test_catalog_and_read_keep_legacy_quiet_cards_but_block_private_and_cross_role(self):
         native = NativeMemoryTools(self.memory, 8192)
         cards = [('dynamic', 'visible', ''), ('dynamic', 'secret', 'dont_surface: true\n'),

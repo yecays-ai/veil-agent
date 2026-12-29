@@ -16,7 +16,7 @@ from veil.autonomy.autonomy import AutonomyController
 from veil.autonomy.glance import GlanceController
 from veil.brain.brain_p4_api import consolidation_status, set_consolidation_settings
 from veil.brain.cognitive_consolidation import CognitiveConsolidator, load_persisted
-from veil.core.agent_types import BudgetExceeded, UserError, format_cny
+from veil.core.agent_types import BudgetExceeded, UserError
 from veil.core.budget import ActivityState, Budget
 from veil.core.character_config import load_character
 from veil.core.config_registry import consolidation_config_overview
@@ -112,7 +112,6 @@ def _boot(root: Path, *, acceptance_limits=None, bind_budget=True):
         budget.bind_model_settings(cfg.models, acceptance_limits=acceptance_limits)
     clients, model = make_model(root, cfg)
     chat = Chat(cfg, store, budget, model)
-    chat.consolidation = CognitiveConsolidator(cfg, store, budget, model)
     activity = ActivityState(store.root / cfg.id / 'resident-state.json')
     hub = Hub(cfg.name, activity, media_root=store.root / cfg.id / 'media',
               data_root=store.root, config_root=root)
@@ -134,7 +133,9 @@ class ConfigConsolidationB5Tests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             cfg = SimpleNamespace(id='fixture')
-            first, second = [CognitiveConsolidator(cfg, Store(tmp), None, None) for _ in range(2)]
+            store = Store(tmp)
+            chat = SimpleNamespace(cfg=cfg, store=store, budget=Budget(store), model=None, profile=None, memory=None)
+            first, second = CognitiveConsolidator(chat), CognitiveConsolidator(chat)
             start = threading.Barrier(2)
 
             def save(actor, hours):
@@ -347,8 +348,8 @@ class ConfigConsolidationB5Tests(unittest.TestCase):
                     # UI status, config overview, and runtime settings agree.
                     cs = consolidation_status(hub)
                     self.assertEqual(cs['settings']['enabled'], True)
-                    self.assertEqual(cs['settings']['daily_budget_cny'], 2.5)
-                    self.assertEqual(cs['budget']['daily_cap_cny'], format_cny(Decimal('2.5')))
+                    self.assertNotIn('daily_budget_cny', cs['settings'])
+                    self.assertNotIn('daily_cap_cny', cs['budget'])
                     ov = consolidation_config_overview(
                         role_id=cfg.id,
                         persisted=load_persisted(store, cfg.id),
@@ -356,16 +357,12 @@ class ConfigConsolidationB5Tests(unittest.TestCase):
                     )
                     ov_map = {e['key']: (e['configured']['value'], e['effective']['value']) for e in ov['entries']}
                     self.assertEqual(ov_map['memory.consolidation.enabled'], (True, True))
-                    self.assertEqual(ov_map['memory.consolidation.daily_budget_cny'], (2.5, 2.5))
-
-                    # Raising shared total budget via external reload unblocks consolidation recovery check.
-                    snap = chat.consolidation._budget_limits_snapshot(chat.consolidation.settings())
-                    state = {'budget_exhausted_snapshot': snap}
-                    self.assertFalse(chat.consolidation._budget_recovered(state, chat.consolidation.settings(), snap['day']))
+                    self.assertNotIn('memory.consolidation.daily_budget_cny', ov_map)
+                    before = cs['budget']['remaining_cny']
                     other = load_character(root, 'probe')
                     other.models.save({'limits': {'daily_cny': '50', 'monthly_cny': '600'}})
                     hub.refresh_models(reload=True)
-                    self.assertTrue(chat.consolidation._budget_recovered(state, chat.consolidation.settings(), snap['day']))
+                    self.assertNotEqual(consolidation_status(hub)['budget']['remaining_cny'], before)
                 finally:
                     clients.close()
 
@@ -375,10 +372,7 @@ class ConfigConsolidationB5Tests(unittest.TestCase):
                     cs2 = consolidation_status(hub2)
                     self.assertEqual(cs2['settings']['enabled'], True)
                     self.assertEqual(cs2['settings']['interval_hours'], 12)
-                    self.assertEqual(cs2['settings']['max_runs_per_day'], 4)
-                    self.assertEqual(cs2['settings']['daily_budget_cny'], 2.5)
-                    self.assertEqual(cs2['settings']['timeout_seconds'], 40)
-                    self.assertEqual(chat2.consolidation.settings()['daily_budget_cny'], 2.5)
+                    self.assertEqual(cs2['settings'], cs['settings'])
                 finally:
                     clients2.close()
 

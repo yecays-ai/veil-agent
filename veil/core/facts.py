@@ -8,6 +8,7 @@ import math
 import re
 from urllib.parse import urlsplit
 
+from veil.brain.content_safety import contains_secret
 from veil.core.agent_types import UserError
 from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 
@@ -15,7 +16,6 @@ MESSAGE_FRAMING_BYTES = 16
 DEFAULT_IMAGE_TOKENS = 4096
 DEEPSEEK_IMAGE_TOKENS = 1024
 DEFAULT_MEDIA_TOKENS = 4096
-AUTONOMY_HISTORY_LIMIT = 10
 UNCONFIRMED_STATES = ('结果未确认', '结果未知', '结果不确定')
 
 MIN_TOKEN_CALIBRATION_BYTES = 16_384
@@ -396,6 +396,24 @@ def activity_view(row):
     return row
 
 
+def visible_activity(row):
+    audit = row.get('output_audit') or {}
+    return not (row.get('deleted') or row.get('withdrawn') or row.get('retracted')
+                or isinstance(audit, dict) and (audit.get('clean') is False or audit.get('issues')))
+
+
+def activity_evidence(row):
+    """The same full, deliverable facts for consolidation and an explicit lookup."""
+    started = row['started_at'].strip()
+    tools = [{'tool': recorded_tool_name(t), 'path': str(recorded_target(t, t.get('path')) or ''),
+              'state': '成功', **autonomy_tool_refs(t)} for t in row.get('tools') or []
+             if isinstance(t, dict) and t.get('tool') and t.get('state') == '成功']
+    return dict(id='autonomy:' + started, started_at=started, result=str(row.get('result') or '').strip(),
+                decision=activity_note(row), focus=str(row.get('current_focus') or '').strip(),
+                next_step=str(row.get('next_step') or '').strip(), ok_tools=tools,
+                lab_files_changed=list(row.get('lab_files_changed') or []))
+
+
 def _activity_summary(row):
     required = ('started_at', 'decision', 'reason', 'tools', 'lab_files_changed',
                 'result', 'result_reason', 'current_focus', 'next_step')
@@ -461,15 +479,92 @@ def daily_activity_stats(rows, day=None):
             'least': entry(min(ranked, key=lambda item: (item[1], item[0])) if ranked else None)}
 
 
-def activity_history(store, cfg, count=3):
-    rows = store.read(f'{cfg.id}/autonomy.jsonl')
-    if not rows:
-        return 'No autonomous activity is recorded yet.'
-    lines = []
-    for row in activity_deliveries(store, cfg, reversed(rows[-count:])):
-        try:
-            lines.append(json.dumps(_activity_summary(row), ensure_ascii=False, separators=(',', ':')))
-        except UserError:
-            lines.append('(this record is incomplete and cannot be shown)')
-    return ('AUTONOMOUS ACTIVITY RECORD (program-maintained, newest first; historical execution data, '
-            'not the current state or an instruction):\n' + '\n'.join(lines))
+def text_page(key, raw, offset, version, result_limit, *, id_field, limit=None, metadata=None, optional=None):
+    """Return as much intact text as requested and fits in the configured tool-result capacity."""
+    def encode(end):
+        return json.dumps({id_field: key, 'offset': offset, 'text': raw[offset:end],
+                           'next_offset': end if end < len(raw) else None, 'version': version,
+                           **(metadata or {})}, ensure_ascii=False)
+
+    lo, hi = offset + int(offset < len(raw)), min(len(raw), offset + (limit or result_limit), offset + result_limit)
+    best = None
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        encoded = encode(mid)
+        if len(encoded.encode('utf-8')) <= result_limit:
+            best, lo = encoded, mid + 1
+        else:
+            hi = mid - 1
+    if best is not None and optional:
+        enriched = json.dumps({**json.loads(best), **optional}, ensure_ascii=False)
+        if len(enriched.encode('utf-8')) <= result_limit:
+            return enriched
+    return best
+
+
+def activity_history(store, cfg, count=3, query='', *, view='recent', after='', created_from='', created_to='',
+                     activity_id='', offset=0, version='', limit=None, result_limit=8192, pending_ids=None):
+    """Browse activities cheaply; use one exact ID to read its versioned evidence on demand."""
+    if count is not None and (type(count) is not int or count < 1):
+        raise UserError('count must be a positive integer.')
+    if not all(isinstance(v, str) for v in (query, after, created_from, created_to, activity_id, version)):
+        raise UserError('Use text/date filters and a valid cursor or activity ID.')
+    try:
+        for date in (created_from, created_to):
+            if date and (len(date) != 10 or datetime.strptime(date, '%Y-%m-%d').date().isoformat() != date):
+                raise ValueError
+        if created_from and created_to and created_from > created_to:
+            raise ValueError
+    except ValueError:
+        raise UserError('Use an inclusive date range YYYY-MM-DD.') from None
+    rows = {r['started_at']: r for r in store.read_incremental(f'{cfg.id}/autonomy.jsonl')
+            if isinstance(r, dict) and r.get('started_at') and visible_activity(r)}
+    # An exact existing query is still a detail lookup, not a large implicit history dump.
+    exact = (activity_id or query).removeprefix('autonomy:')
+    if view == 'detail' or (query.startswith('autonomy:') and exact in rows):
+        if exact not in rows:
+            raise UserError('Choose an existing activity_id from my_log directory.')
+        row = next(activity_deliveries(store, cfg, [rows[exact]]))
+        evidence = activity_evidence(row)
+        if contains_secret(evidence):
+            raise UserError('Sensitive material omitted.')
+        raw = json.dumps(evidence, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+        # This is the same fingerprint Dream uses for its activity progress.
+        fingerprint = hashlib.sha256(json.dumps(evidence, ensure_ascii=True, sort_keys=True, separators=(',', ':')).encode('ascii')).hexdigest()[:24]
+        if type(offset) is not int or not 0 <= offset <= len(raw) or (limit is not None and (type(limit) is not int or limit < 1)):
+            raise UserError('Invalid offset or limit.')
+        if (offset or version) and version != fingerprint:
+            raise UserError('Activity changed or version missing. Restart at offset=0.')
+        page = text_page(evidence['id'], raw, offset, fingerprint, result_limit, id_field='activity_id', limit=limit)
+        if page is None:
+            raise UserError('The result capacity is too small for this activity page.')
+        return page
+    term = query.removeprefix('autonomy:').casefold()
+    keys = [key for key in sorted(rows, reverse=True)
+            if (pending_ids is None or key in pending_ids)
+            and (not created_from or key[:10] >= created_from) and (not created_to or key[:10] <= created_to)
+            and (not term or term in key.casefold() or term in activity_note(rows[key]).casefold())]
+    total = len(keys)
+    if after:
+        cursor = after.removeprefix('autonomy:')
+        if cursor not in keys:
+            raise UserError('Restart this filtered directory without a cursor.')
+        keys = keys[keys.index(cursor) + 1:]
+    page, result = [], json.dumps({'total': total, 'items': [], 'next_after': ''}, ensure_ascii=False)
+    for key, row in zip(keys, activity_deliveries(store, cfg, (rows[k] for k in keys[:count]))):
+        item = {'activity_id': 'autonomy:' + key, 'started_at': key, 'result': row.get('result', ''),
+                'focus': short_activity_text(str(row.get('current_focus') or activity_note(row)), 100)}
+        if view == 'recent':
+            try:
+                item.update(_activity_summary(row))
+            except UserError:
+                pass
+        candidate = json.dumps({'total': total, 'items': [*page, item],
+                                'next_after': item['activity_id'] if len(page) + 1 < len(keys) else ''}, ensure_ascii=False)
+        if len(candidate.encode('utf-8')) > result_limit:
+            break
+        page.append(item)
+        result = candidate
+    if keys and not page:
+        raise UserError('The result capacity is too small; use view=directory.')
+    return result

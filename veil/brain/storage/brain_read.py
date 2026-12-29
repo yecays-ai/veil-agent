@@ -6,6 +6,7 @@ Depends only on storage/primitives, storage/brain_events, and content_safety.
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import nullcontext
 from heapq import nlargest
 import json
 from pathlib import Path
@@ -669,90 +670,66 @@ def dream_version_fields(card, *, body_hash=None, updated_at=None):
             card['importance'], int(card['pinned']), card['event_id'], card['stage_count'], updated_at]
 
 
-def read_dream_memories(db, memory_id=None, *, select=None):
-    empty = lambda: select([], lambda *a, **kw: None) if select else []
-    if db is None or not db.is_file():
-        return empty()
-    with BrainRead(db) as reader:
-        conn = reader.connection
-        conn.execute('BEGIN')
+def read_dream_memories(db, memory_id=None, *, metadata_only=False):
+    writing = isinstance(db, sqlite3.Connection)
+    if not writing and (db is None or not db.is_file()):
+        return []
+    with nullcontext() if writing else BrainRead(db) as reader:
+        conn = db if writing else reader.connection
+        if not writing:
+            conn.execute('BEGIN')
         ids = [memory_id] if isinstance(memory_id, str) else memory_id
         args = {'ids': json.dumps(list(ids))} if ids is not None else {}
         scope = ' IN (SELECT value FROM json_each(:ids))'
-        rows = conn.execute(f"""
+        cursor = conn.cursor()
+        cursor.row_factory = sqlite3.Row
+        rows = cursor.execute(f"""
             WITH picked AS (
-                SELECT memory_id,event_id,title,first_at,updated_at,status,story_source,payload_json,
+                SELECT memory_id,event_id,updated_at,status,story,
                    row_number() OVER (PARTITION BY memory_id ORDER BY julianday(last_at) DESC,event_id) AS n
                 FROM events WHERE memory_id IS NOT NULL AND status IS NOT 'merged' AND status IS NOT 'closed'{' AND memory_id' + scope if args else ''}
             ), stages AS (
                 SELECT event_id,COUNT(*) AS n FROM event_stages WHERE state='committed'{' AND event_id IN (SELECT event_id FROM picked WHERE n=1)' if args else ''} GROUP BY event_id
             )
-            SELECT m.id,m.title,CASE WHEN COALESCE(m.body_sha256,'')='' THEN m.body END AS unhashed,
-                m.body_sha256,m.created,m.last_active,m.type,m.bucket,m.importance,m.pinned,m.meaning,m.why_remembered,
-                e.event_id,e.status AS event_status,e.title AS event_title,e.first_at AS event_first_at,
-                e.updated_at AS event_updated_at,e.payload_json AS ext,e.story_source,sc.n AS stage_count,s.locked
+            SELECT m.id,m.title,m.body,e.story,
+                m.body_sha256,m.created,m.importance,m.pinned,m.meaning,m.why_remembered,
+                e.event_id,e.status AS event_status,e.updated_at AS event_updated_at,sc.n AS stage_count,s.locked
             FROM memories m LEFT JOIN picked e ON e.memory_id=m.id AND e.n=1
             LEFT JOIN stages sc ON sc.event_id=e.event_id LEFT JOIN sidecar_state s ON s.memory_id=m.id
             WHERE {ACTIVE_MEMORY_SQL}
                 AND (e.event_id IS NOT NULL OR NOT EXISTS(SELECT 1 FROM events WHERE memory_id=m.id AND status='closed')){' AND m.id' + scope if args else ''}
             ORDER BY m.created DESC,m.id DESC""", args).fetchall()
         if not rows:
-            return empty()
-        links = reader.experience_links(r['id'] for r in rows)
+            return []
         event_ids = [r['event_id'] for r in rows if r['event_id']]
         reasons = stage_reasons(conn, event_ids)
-        revisions = chat_revisions(conn, event_ids, cards=[r['id'] for r in rows if not r['event_id']])
-        user_chat_refs, latest_user_evidence, stage_chat = _dream_chat_evidence(
-            conn, revisions, [r['id'] for r in rows], event_ids)
+        if not metadata_only:
+            revisions = chat_revisions(conn, event_ids, cards=[r['id'] for r in rows if not r['event_id']])
+            user_chat_refs = _dream_chat_evidence(conn, revisions, [r['id'] for r in rows], event_ids)
         memories = []
         for row in rows:
             mid, ev_id = row['id'], row['event_id'] or ''
-            payload = json.loads(row['ext'] or '{}')
-            revision = revisions.get(ev_id or ('memory', mid), {})
-            quotes = ({} if revision else user_chat_refs.get(mid, {})) | user_chat_refs.get('ev:' + ev_id, {})
             why = str(row['why_remembered'] or reasons.get(ev_id) or '')
-            through = payload.get('story_through_id')
-            ref, quote = latest_user_evidence.get((ev_id, through), latest_user_evidence.get((ev_id, None), ('', None)))
-            source_chat = stage_chat.get(through, (0, None))[1]
-            revision_refs = ['chat:' + cid for cid in (revision.get('source') or {}).get('message_ids', []) if isinstance(cid, str)]
-            quotes = dict.fromkeys(revision_refs) | quotes
-            if row['story_source'] == 'tidy' or payload.get('story_pending'):
-                source_chat = quote = None
-            card = {key: str(row[key] or '') for key in (
-                'id', 'title', 'created', 'last_active', 'type', 'bucket', 'meaning',
-                'event_id', 'event_status', 'event_title', 'event_first_at')}
-            if not payload.get('first_at_known', True):
-                card['event_first_at'] = ''
-            card.update({
-                'importance': int(row['importance'] or 5), 'why_remembered': why,
-                'pinned': bool(row['pinned']), 'locked': bool(row['locked']), 'links': sorted(links.get(mid, ())),
-                'candidate_links': (payload.get('candidate_links') or []) if card['event_status'] == 'uncertain' else [],
-                'stage_count': int(row['stage_count'] or 0),
-                'chat_refs': sorted(quotes), 'chat_quotes': quotes,
-                'source_chat_id': source_chat,
-                'revision_at': revision.get('at'),
-                'revision_ending': bool(revision and not revision.get('merged') and row['story_source'] == 'tidy' and not payload.get('story_pending')
-                                        and revision.get('revision_id') == payload.get('revision_id')),
-                'ending_evidence': {ref: quote} if isinstance(quote, str) and quote.strip() and not contains_secret(quote) else {},
-            })
-            body_hash = row['body_sha256'] or sha256_hex(row['unhashed'] or '')[:16]
+            card = {key: str(row[key] or '') for key in ('id', 'title', 'created', 'meaning', 'event_id', 'event_status')}
+            card.update(importance=int(row['importance'] or 5), why_remembered=why, pinned=bool(row['pinned']),
+                        locked=bool(row['locked']), stage_count=int(row['stage_count'] or 0))
+            body_hash = row['body_sha256'] or sha256_hex(row['body'] or '')[:16]
             version = dream_version_fields(card, body_hash=body_hash, updated_at=row['event_updated_at'] or '')
             card['fingerprint'] = json_fingerprint(version)[:16]
             card['title'] = card['title'] or mid
+            card['read_revision'] = memory_edit_revision(row['body'], row['title'], row['why_remembered'])
+            if metadata_only:
+                # Never build chat quotes, event candidate graphs or full bodies for scheduling.
+                card['sensitive'] = contains_secret(card, row['body'], row['story'])
+            else:
+                # Real merge transactions still reverify their source evidence.
+                revision = revisions.get(ev_id or ('memory', mid), {})
+                quotes = ({} if revision else user_chat_refs.get(mid, {})) | user_chat_refs.get('ev:' + ev_id, {})
+                revision_refs = ['chat:' + cid for cid in (revision.get('source') or {}).get('message_ids', []) if isinstance(cid, str)]
+                quotes = dict.fromkeys(revision_refs) | quotes
+                card.update(chat_refs=sorted(quotes), chat_quotes=quotes, revision_at=revision.get('at'),
+                            body=row['body'] or '', event_story=row['story'] or '')
             memories.append(card)
-
-        def load(items):
-            if not (lookup := {m['id']: m for m in items}):
-                return
-            pairs = {mid: it['event_id'] or None for mid, it in lookup.items()}
-            for mid, body, story in conn.execute(
-                'SELECT m.id,m.body,e.story FROM json_each(?) picked JOIN memories m ON m.id=picked.key LEFT JOIN events e ON e.event_id=picked.value',
-                (json.dumps(pairs),)):
-                lookup[mid].update(body=body or '', event_story=story or '')
-
-        if select:
-            return select(memories, load)
-        load(memories)
         return memories
 
 
@@ -772,7 +749,7 @@ def user_stage_citations(rows, revisions, moved=None):
 
 
 def _dream_chat_evidence(db, revisions, memory_ids, event_ids):
-    refs, latest, stage_chat = {}, {}, {}
+    refs = {}
     # A busy recent event must not evict another event's evidence from a batch.
     cards = json.dumps(memory_ids)
     stage_sql = f"""SELECT event_id,memory_id,stage_id,payload_json,id FROM {STAGE_EVIDENCE}
@@ -781,21 +758,17 @@ def _dream_chat_evidence(db, revisions, memory_ids, event_ids):
     rows = db.execute(stage_sql, (cards, json.dumps(event_ids)))
     for event, memory, stage, cid, text in user_stage_citations(rows, revisions):
         ref = f'chat:{cid}'
-        if isinstance(stage, str) and isinstance(text, str) and len(text.strip()) > stage_chat.get(stage, (0, None))[0]:
-            stage_chat[stage] = (len(text.strip()), cid)
         if memory:
             refs.setdefault(memory, {}).setdefault(ref, text)
         if event:
             refs.setdefault('ev:' + event, {}).setdefault(ref, text)
-            if isinstance(text, str) and text.strip():
-                latest.setdefault((event, stage), (ref, text))
     sql = "SELECT memory_id,ref FROM sources WHERE kind='chat' AND (status IS NULL OR status IN ('', 'active', 'verified'))"
     for memory, raw_ref in db.execute(sql + " AND memory_id IN (SELECT value FROM json_each(?))", (cards,)):
         raw_ref = str(raw_ref or '').strip()
         ref = raw_ref if raw_ref.startswith('chat:') else f'chat:{raw_ref}'
         if raw_ref and SOURCE_REF.fullmatch(ref):
             refs.setdefault(memory, {}).setdefault(ref, None)
-    return refs, latest, stage_chat
+    return refs
 
 
 def memory_edit_guards(db, ids):

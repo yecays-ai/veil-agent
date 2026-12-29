@@ -55,7 +55,11 @@ class DreamLibraryReviewTest(TestCase):
         Sidecar(self.store, self.cfg.id, self.memory.budget.clock).link(b, a)
         full = {m['id']: m for m in read_dream_memories(self.db)}
         self.assertEqual(read_dream_memories(self.db, a), [full[a]])
-        self.assertEqual(full[a]['links'], [b])
+        with BrainRead(self.db) as reader:
+            self.assertEqual(reader.experience_links([a])[a], {b})
+        meta, = read_dream_memories(self.db, a, metadata_only=True)
+        self.assertEqual(meta['fingerprint'], full[a]['fingerprint'])
+        self.assertNotIn('body', meta)
         self.assertEqual(read_dream_memories(self.db, [a, c, 'missing']),
                          [m for mid, m in full.items() if mid in (a, c)])
         self.assertEqual(read_dream_memories(self.db, []), [])
