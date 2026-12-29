@@ -556,7 +556,7 @@ daily_budget_cny = "2"
         self.model.side_effect = RequestFailed('synthetic request failed')
         self.controller.run()
         self.assertIn(idea, str(self.model.call_args))
-        self.assertFalse(self.chat.thoughts._read()[0].get('shown_at'))
+        self.assertTrue(self.chat.thoughts.offer(set()))
 
     def test_wake_knows_how_long_user_was_away_despite_own_messages(self):
         path = self.store.root / 'test' / 'chat.jsonl'

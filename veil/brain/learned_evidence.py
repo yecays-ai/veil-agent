@@ -5,10 +5,14 @@ import re
 import sqlite3
 import time
 
+from veil.brain.memory_tool_protocol import turn_provenance
 from veil.brain.storage.brain_events import STAGE_EVIDENCE, chat_revisions
 from veil.brain.storage.brain_read import connect_readonly, user_stage_citations
-from veil.brain.storage.primitives import SOURCE_REF, norm_text as _norm_text, sha256_hex
-from veil.core.agent_types import character_chat_text, identity_text, is_shared_chat_message, message_id_for, timeline_time, whisper_payload
+from veil.brain.storage.primitives import ACTIVE_MEMORY_SQL, SOURCE_REF, norm_text as _norm_text, sha256_hex
+from veil.core.agent_types import (
+    UserError, character_chat_text, identity_text, is_shared_chat_message, message_id_for, timeline_time, whisper_payload,
+)
+from veil.core.facts import visible_activity
 
 SECTIONS = ('facts', 'growth')
 ALL_SECTIONS = ('facts', 'growth', 'relationship', 'ongoing')
@@ -164,6 +168,9 @@ class LearnedEvidence:
                 if mid and ('memories' not in tables or not db.execute(
                         'SELECT 1 FROM memories WHERE id=? AND is_tombstone=0 AND is_deleted=0', (mid,)).fetchone()):
                     return result
+                if mid and 'delete_requests' in tables and not db.execute(
+                        f"SELECT 1 FROM memories m WHERE m.id=? AND {ACTIVE_MEMORY_SQL}", (mid,)).fetchone():
+                    return result
                 result['missing_origin'] = False
                 if {'event_ledger', 'events'} <= tables:
                     if self._stage_origins(db, pointer_kind, pointer_id, mid, chat_index, budget, result):
@@ -233,12 +240,14 @@ class LearnedEvidence:
         if texts and not result['infos']:
             result['unavailable' if truncated or budget.expired() else 'missing_origin'] = True
 
-    def _evaluate_sources(self, sources, claim_text='', data=None, *, chat_index=None, budget=None, cited_at=None):
+    def _evaluate_sources(self, sources, claim_text='', data=None, *, chat_index=None, budget=None, cited_at=None, completing=False):
         """Unified strict evidence verification entry point."""
         budget = _EvidenceBudget(self.evidence_budget_ms) if budget is None else budget
         chat_index = self._chat_user_index(budget) if chat_index is None else chat_index
         kept_refs, dropped, missing_refs, resolved_infos, provenance = [], [], [], {}, {}
         any_unavailable = chat_index is None
+        activities = None
+        live = turn_provenance.get() or {}
         for source in dict.fromkeys(s for s in (sources or []) if isinstance(s, str)):
             if not SOURCE_REF.fullmatch(source):
                 dropped.append(source)
@@ -270,6 +279,24 @@ class LearnedEvidence:
                     resolved['missing_origin'] = True
                 if not resolved['unavailable'] and resolved['missing_origin']:
                     missing_refs.append(source)
+            elif kind == 'autonomy':
+                if source == live.get('activity_id'):
+                    tools = live.get('completed_tools', [])
+                else:
+                    if activities is None:
+                        from veil.system.ledger_recovery import Store
+                        rows = Store(self.root.parent).read_incremental(f'{self.root.name}/autonomy.jsonl')
+                        activities = {r['started_at']: r for r in rows if isinstance(r, dict) and r.get('started_at')}
+                    row = activities.get(value)
+                    if not row or not visible_activity(row):
+                        missing_refs.append(source)
+                        continue
+                    tools = row.get('tools') or []
+                if completing and not any(t.get('state') == '成功' for t in tools):
+                    missing_refs.append(source)
+                    continue
+                kept_refs.append(source)
+                continue
             else:
                 kept_refs.append(source)
                 continue
@@ -286,9 +313,32 @@ class LearnedEvidence:
                  **({'question': resolved_infos[mid]['question']} if 'question' in resolved_infos[mid] else {})}
                 for mid in sorted(resolved_infos)
             ],
+            'versions': {ref: {mid: message_version('user', resolved_infos[mid]['text'], resolved_infos[mid].get('edited_at'))
+                               for mid in ids} for ref, ids in provenance.items()},
             'raw_provenance': provenance, 'source_unavailable': any_unavailable, 'chat_index': resolved_infos,
             'evidence_state': evidence_state, 'rebutted': rebutted, 'budget_exhausted': budget.expired(),
         }
+
+    def _citation_versions(self, refs, *, completing=False):
+        if not refs:
+            return {}
+        live = turn_provenance.get() or {}
+        expected = live.get('chat_versions', {})
+        evidence = self._evaluate_sources(refs, completing=completing)
+        versions = evidence['versions']
+        if evidence['source_unavailable'] or evidence['missing_refs'] or evidence['dropped']:
+            raise UserError('Source does not exist, changed or lacks a receipt. Cite a real user message or current record. Nothing was changed.')
+        for ref in refs:
+            kind, _, key = ref.partition(':')
+            if kind == 'chat' and key in expected and versions[ref][key][:16] != expected[key]:
+                raise UserError('Message changed since reading. Check dig_back again.')
+            if kind == 'long_task':
+                path = self.root / 'long-task.json'
+                task = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+                if task.get('task_id') != key or (completing and task.get('status') != 'completed'):
+                    raise UserError('Check the task ID and completion state. Nothing was changed.')
+            versions.setdefault(ref, {})
+        return versions
 
     def _is_rebutted_by_lan(self, claim_text, data):
         if not _norm_text(claim_text) or not isinstance(data, dict):

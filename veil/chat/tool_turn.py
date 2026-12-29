@@ -215,12 +215,6 @@ class ToolTurn:
         if callable(recv := getattr(chat.memory, 'receive_recall', None)):
             if isinstance(received := recv(self.turn.request_id), dict):
                 self.turn.record_memory_receipt(self.turn.request_id, received)
-        if self.context.thought_offer:
-            channel, content, ideas = self.context.thought_offer
-            if any(m.get('role') == 'system' and m.get('content') == content for m in self.messages):
-                with suppress(OSError, UserError):
-                    chat.thoughts.confirm_shown(channel, ideas)
-                self.context.thought_offer = None
 
     def _yielded(self, reason):
         if self.background and self.background.should_yield and self.background.should_yield():
@@ -514,6 +508,7 @@ class ToolTurn:
     def _live_memory_provenance(self):
         if self.turn.dream:
             return {'kind': 'dream', 'run_id': self.turn.request_id,
+                    'profile_versions': self.turn.dream_pending.setdefault('profile_versions', {}),
                     'chat_versions': self.turn.dream_pending.get('dig_back_versions', {})}
         if self.turn.autonomy:
             from veil.brain.memory_tool_protocol import is_memory_tool_record
@@ -549,7 +544,7 @@ class ToolTurn:
         from veil.brain.memory_tool_protocol import turn_provenance
         from veil.brain.storage.brain_authority import dream_writes
         writes = {} if self.turn.dream and attempt.name in ('hold', 'trace_mem') else None
-        prov = self._live_memory_provenance() if attempt.name in ('hold', 'trace_mem') else None
+        prov = self._live_memory_provenance() if attempt.name in ('hold', 'trace_mem', 'profile_sheet', 'jot_about_lan', 'ongoing') else None
         token = dream_writes.set(writes)
         prov_token = turn_provenance.set(prov)
         try:

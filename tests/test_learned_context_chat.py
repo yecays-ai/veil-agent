@@ -65,7 +65,6 @@ class LearnedContextChatTests(unittest.TestCase):
             _, fact = match
             instruction = next(row['content'] for row in messages if 'Current user message references' in (row.get('content') or ''))
             source = re.findall(r'chat:[a-zA-Z0-9_-]+', instruction)[-1]
-            self.assertIn('section "facts"', instruction)
             self.assertIn('jot_about_lan', {t['function']['name'] for t in kwargs['tools']})
             results = [row['content'] for row in messages if row['role'] == 'tool']
             if not results:

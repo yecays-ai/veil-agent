@@ -196,10 +196,62 @@ class FormationFlowTests(unittest.TestCase):
         self.assertIn('2027-01-18T16:00', timeline)
         self.assertIn('First scones!', text)
 
+    def test_profile_citations_survive_restart_and_withdraw_with_their_own_sources(self):
+        refs, receipts = [], []
+
+        def model(messages, tools=None, **kwargs):
+            if messages[-1]['role'] == 'user':
+                prompt = next(m['content'] for m in messages if 'Current user message references' in (m.get('content') or ''))
+                refs.append(re.findall(r'chat:[\w-]+', prompt)[-1])
+                if len(refs) == 1:
+                    return dream._text_msg('I see.'), 100, 10, 0, 'stop'
+                calls = [('save', 'hold', {'title': 'Plants', 'content': 'Orchids arrived.', 'sources': refs[:1]}),
+                         ('facts', 'jot_about_lan', {'section': 'facts', 'ops': [
+                             {'op': 'add', 'text': 'Her orchid preference.', 'sources': refs[:1]},
+                             {'op': 'add', 'text': 'Blue pots.', 'sources': refs[1:]},
+                             {'op': 'add', 'text': 'Mixed old inference.', 'sources': refs}]})]
+            elif messages[-1]['tool_call_id'] == 'facts':
+                self.assertIn('Saved', messages[-1]['content'])
+                mid = re.search(r'memory ([\w-]+)', messages[-2]['content'])[1]
+                calls = [('grow', 'jot_about_lan', {'section': 'growth', 'ops': [
+                    {'op': 'add', 'text': 'Our orchid tradition.', 'sources': ['memory:' + mid]},
+                    {'op': 'add', 'text': 'I still love orchids.'}]})]
+            else:
+                receipts.append(messages[-1]['content'])
+                return dream._text_msg('Blue it is.'), 100, 10, 0, 'stop'
+            self.assertTrue({c[1] for c in calls} <= {t['function']['name'] for t in tools})
+            return dream._tool_msg(calls), 100, 10, 0, 'tool_calls'
+
+        self.env(model)
+        self.chat.send('Orchids arrived.')
+        self.chat.send('Blue pots please.')
+        self.assertIn('Saved', receipts[-1])
+        edit_message(self.chat, refs[0].split(':')[1], 'They were for a friend.')
+        from veil.brain.learned_context import LearnedContext
+        profile = LearnedContext(self.store.root, self.chat.cfg.id, self.chat.cfg.profile)
+        view = profile.build_prompt()['stable']
+        self.assertIn('Blue pots.', view)
+        self.assertIn('I still love orchids.', view)
+        self.assertNotIn('orchid tradition', view)
+        self.assertNotIn('orchid preference', view)
+        self.assertNotIn('Mixed old inference', view)
+        self.assertNotIn('orchid tradition', str(profile.read_version_history()))
+        rows = json.loads(profile.invoke('profile_sheet', {'section': 'facts'})[0])['sections']['facts']['entries']
+        self.assertEqual([r['sources'] for r in rows], [refs[1:], refs[1:]])
+
     def test_long_chat_survives_another_night_and_pages_to_the_end(self):
-        pages = []
+        pages, receipts = [], []
         def model(messages, **kwargs):
             last = messages[-1]['content']
+            if messages[-1].get('tool_call_id') == 'profile':
+                old, = json.loads(last)['sections']['facts']['entries']
+                tail = json.loads(next(m['content'] for m in reversed(messages[:-1]) if m['role'] == 'tool'))
+                source = 'chat:' + tail['message_id'].removeprefix('chat:')
+                return dream._tool_msg([('revision', 'jot_about_lan', {'section': 'facts', 'ops': [
+                    {'op': 'replace', 'id': old['id'], 'text': 'She prefers roses.', 'sources': [source]}]})]), 100, 10, 0, 'tool_calls'
+            if messages[-1].get('tool_call_id') == 'revision':
+                receipts.append(last)
+                return dream._text_msg('Done.'), 100, 10, 0, 'stop'
             if messages[-1]['role'] == 'user':
                 if not json.loads(last)['pending_chat']:
                     return dream._text_msg('Nothing.'), 100, 10, 0, 'stop'
@@ -209,13 +261,16 @@ class FormationFlowTests(unittest.TestCase):
             else:
                 page = json.loads(last)
                 pages.append(page['text'])
+                if 'I prefer roses' in page['text']:
+                    return dream._tool_msg([('profile', 'profile_sheet', {'section': 'facts'})]), 100, 10, 0, 'tool_calls'
                 if len(pages) == 1 or page['next_offset'] is None:
                     return dream._text_msg('Done.'), 100, 10, 0, 'stop'
                 args = {'message_id': page['message_id'], 'offset': page['next_offset'], 'version': page['version']}
             return dream._tool_msg([(str(len(messages)), 'dig_back', args)]), 100, 10, 0, 'tool_calls'
 
         self.env(model)
-        self.store.append(self.chat.path, _msg_row('long', 'user', 'long message ' * 1400 + 'TAIL',
+        self.chat.profile.invoke('jot_about_lan', {'section': 'facts', 'ops': [{'op': 'add', 'text': 'She prefers orchids.'}]})
+        self.store.append(self.chat.path, _msg_row('long', 'user', 'long message ' * 1400 + 'TAIL: for a friend. I prefer roses.',
                                                    datetime.fromisoformat('2026-12-28T10:00:00+08:00')))
         self.assertTrue(self.cons.run_once()['ok'])
         self.assertNotIn('TAIL', pages[0])
@@ -223,6 +278,8 @@ class FormationFlowTests(unittest.TestCase):
         self.assertEqual(self.cons.status()['effective']['pending_chat'], 1)
         self.assertTrue(self.cons.run_once()['ok'])
         self.assertIn('TAIL', pages[-1])
+        self.assertIn('Saved', receipts[-1])
+        self.assertEqual(self.chat.profile.read()['facts']['text'], 'She prefers roses.')
         self.assertEqual(self.cons.status()['effective']['pending_chat'], 0)
 
     def test_partial_dream_reads_cannot_be_completed_by_an_append_or_a_timeline_tail(self):
@@ -611,6 +668,28 @@ class FormationFlowTests(unittest.TestCase):
         timeline = self.native.invoke('memory_timeline', {'event_id': eid})[0]
         self.assertIn('autonomy:' + real, timeline)
         self.assertIn('2026-12-08', timeline)
+
+    def test_growth_can_cite_a_live_exploration_without_claiming_success(self):
+        seen = []
+        def model(messages, tools=None, **kwargs):
+            if messages[-1]['role'] == 'user':
+                context = '\n'.join(m['content'] for m in messages if m['role'] == 'system')
+                if 'I liked experimenting' in context:
+                    seen.append(context)
+                    return dream._text_msg('Thinking.'), 100, 10, 0, 'stop'
+                ref = re.search(r'Current activity reference: (autonomy:\S+)', context)[1]
+                self.assertIn('jot_about_lan', {t['function']['name'] for t in tools})
+                return dream._tool_msg([('growth', 'jot_about_lan', {'section': 'growth', 'ops': [
+                    {'op': 'add', 'text': 'I liked experimenting even though it failed.', 'sources': [ref]}]})]), 100, 10, 0, 'tool_calls'
+            seen.append(messages[-1]['content'])
+            return dream._text_msg('Done.'), 100, 10, 0, 'stop'
+
+        self.env(model)
+        with self.chat.background_turn('2026-12-29T11:10:00+08:00', run_budget=Decimal('1')):
+            self.chat.send('wake', autonomy=True, persist_user=False)
+        self.assertIn('Saved', seen[-1])
+        self.chat.send('Hi.')
+        self.assertIn('I liked experimenting', seen[-1])
 
     def test_wake_uses_actual_completed_receipts(self):
         def model(messages, **kwargs):

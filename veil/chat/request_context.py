@@ -424,12 +424,14 @@ class TurnContext:
 
     def _fit_private_context(self, messages, over_limit):
         heart = self.heart_message
-        if heart in messages and self.thought_offer and self.heart_time and over_limit():
-            payload = json.dumps({'time': self.heart_time, 'text': self.turn.projected_heart}, ensure_ascii=False)
-            heart['content'], self.thought_offer = PRIVATE_HEART_PREFIX + ' ' + payload, None
+        if heart in messages and '"ideas":' in heart['content'] and over_limit():
+            payload = {'ideas': 'Use thought(action=list) for private ideas.'}
+            if self.heart_time:
+                payload.update(time=self.heart_time, text=self.turn.projected_heart)
+            heart['content'] = PRIVATE_HEART_PREFIX + ' ' + json.dumps(payload, ensure_ascii=False)
         if heart in messages and over_limit():
             messages.remove(heart)
-            self.heart_message = self.turn.projected_heart = self.thought_offer = None
+            self.heart_message = self.turn.projected_heart = None
             self.heart_projection = 'omitted_for_budget'
         if self.time_ledger['content'] != self.time_ledger_base and over_limit():
             self.time_ledger['content'] = self.time_ledger_base
@@ -446,7 +448,7 @@ class TurnContext:
         self._fit_private_context(self.runtime_required, lambda: self.bound(required=True) > self.limit)
         while self.relationship.get('items') and self.bound(required=True) > self.limit:
             self.relationship['dropped'].append({'id': self.relationship['items'].pop().get('id'), 'reason': 'budget'})
-            self.relationship['text'] = '\n'.join(i['line'] for i in self.relationship['items'])
+            self.relationship['text'] = '\n'.join([*(i['line'] for i in self.relationship['items']), 'More in profile_sheet.'])
             self.relationship.update(
                 degraded=True, reason='budget', chars=len(self.relationship['text']),
                 dropped_total=self.relationship['dropped_total'] + 1,
@@ -728,28 +730,25 @@ def _identity_context(request, stable, profile, user_persona, voice_style):
     return projection.get('ongoing')
 
 
-def _private_context(chat, request, stamp):
+def _private_context(chat, request):
     turn = request.turn
     heart_prompt = prompts.text('memory.heart').strip()
     turn.heart_enabled = heart_prompt.lower() not in ('', 'off')
-    request.heart_message = request.heart_time = request.thought_offer = None
+    request.heart_message = request.heart_time = None
     request.heart_projection = 'no_recent_note' if turn.heart_enabled else 'off'
     replies = private_note_replies(chat)
-    note = heart_context(chat.store, request.cfg, replies, chat.history_window.get('cutoff'), now_stamp=stamp, autonomous=turn.autonomy) if turn.heart_enabled else None
+    note = heart_context(chat.store, request.cfg, replies, chat.history_window.get('session_start')) if turn.heart_enabled else None
     turn.thought_sources = private_note_sources(chat, replies)
-    channel = 'glance_shown_at' if request.role == 'glance' else 'shown_at' if turn.autonomy else 'chat_shown_at'
-    ideas = chat.thoughts.offer(channel, turn.thought_sources)
+    ideas = chat.thoughts.offer(turn.thought_sources)
     if note or ideas:
         payload = dict(note or {})
         if note:
             request.heart_time, turn.projected_heart = note['time'], note['text']
         if ideas:
-            payload['ideas'] = {k: v[1] for k, v in ideas.items()}
+            payload['ideas'] = ideas
         request.heart_projection = 'recent' if note else 'ideas'
         content = PRIVATE_HEART_PREFIX + ' ' + json.dumps(payload, ensure_ascii=False)
         request.heart_message = {'role': 'system', 'content': content}
-        if ideas:
-            request.thought_offer = (channel, content, ideas)
     return heart_prompt if turn.heart_enabled else ''
 
 
@@ -824,7 +823,7 @@ def prepare_request(chat, request, text, *, dropped, stamp, persist_user, system
                 ('recent_experiences', recent_experience_context(chat.store, cfg, now_stamp=stamp, for_autonomy=autonomy and request.role != 'glance')),
                 ('tool_facts', recent_tool_facts_context(tool_rows[-400:])), ('extra', None if reply_later_batch else extra_context),
                 ('screen_pop', screen_pop_history_context(tool_rows)))
-    heart_prompt = _private_context(chat, request, stamp)
+    heart_prompt = _private_context(chat, request)
     for block in compacted_history_context(chat, groups=dropped):
         wrapped = wrap_untrusted_tool_data(
             'history_compaction', 'Historical data only; use dig_back for exact quotes.', block,
@@ -836,6 +835,8 @@ def prepare_request(chat, request, text, *, dropped, stamp, persist_user, system
     request.can_capture_relationship = not autonomy and persist_user and chat.profile is not None and any(
         t['function']['name'] == 'jot_about_lan' for t in tool_schema or ())
     request._sync_capture(req)
+    if autonomy and chat.bg and chat.bg.run_id and chat.profile:
+        request.add(req, ('memory.activity', f'Current activity reference: autonomy:{chat.bg.run_id}'))
     if (cfg.tools or {}).get('enabled', True) and isinstance(prob := chat.mcp_services.problem_note(), str):
         request.add(req, ('mcp_problem', prob))
     request.time_ledger_base = changing

@@ -128,12 +128,13 @@ class LearnedContextTests(unittest.TestCase):
         self.assertIn('not being cared for', self.ctx.read()['growth']['text'])
 
     def test_stable_and_dynamic_blocks(self):
+        (self.root / 'test' / 'chat.jsonl').write_text('{"message_id":"m1","role":"user","content":"desk"}\n')
         add_note(self.ctx, 'growth', 'When she is angry, do not explain like a report.')
         self.ctx.invoke('ongoing', {'action': 'add', 'text': 'We argued about the desk; she has not replied.',
                                            'sources': ['chat:m1']})
         prompt = self.ctx.build_prompt()
         stable = prompt['stable']
-        self.assertIn('RELATIONSHIP GROWTH', stable)
+        self.assertIn('PERSONAL GROWTH', stable)
         self.assertIn('do not explain', stable)
         self.assertIn('IMPORTANT FACTS', stable)
         self.assertIn('Lan likes blue.', stable)

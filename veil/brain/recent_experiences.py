@@ -189,12 +189,12 @@ def latest_heart_note(store, cfg, replies):
     return {'time': stamp.isoformat(), 'text': text} if isinstance(text, str) and text.strip() else None
 
 
-def heart_context(store, cfg, replies, cutoff, *, now_stamp, autonomous):
+def heart_context(store, cfg, replies, cutoff):
     note = latest_heart_note(store, cfg, replies)
     if not note:
         return None
     source, window_start = aware_record_time(note['time']), aware_record_time(cutoff) if cutoff else None
-    if (window_start and source < window_start) or (autonomous and aware_record_time(now_stamp) - source > timedelta(hours=RECENT_AUTONOMY_HOURS)):
+    if window_start and source < window_start:
         return None
     return note
 

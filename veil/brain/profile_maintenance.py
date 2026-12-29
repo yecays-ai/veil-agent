@@ -11,6 +11,7 @@ import re
 import uuid
 
 from veil.brain.learned_evidence import ALL_SECTIONS, SECTIONS, SOURCE_RANK, _lift_exact_veto, _norm_text, _veto_text
+from veil.brain.memory_tool_protocol import turn_provenance
 from veil.core.agent_types import UserError, identity_text, now, user_name
 
 EDIT_SECTIONS = ('facts', 'growth', 'relationship')
@@ -47,7 +48,7 @@ def _fingerprint(data, section):
         payload = sorted([[it.get(k) for k in fields] for it in (block.get('items') or []) if isinstance(it, dict)],
                          key=lambda r: str(r[0]))
     else:
-        payload = [block.get('text', ''), block.get('lan_text') or []]
+        payload = [block.get('text', ''), block.get('lan_text') or [], block.get('citations')]
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode('utf-8')).hexdigest()
 
 
@@ -77,6 +78,12 @@ def _entry(eid, text, author, *, status, sources=(), locked=False, editable=True
             'requires_approval': requires_approval, 'reason': reason, **extra}
 
 
+def set_paragraphs(block, section, paragraphs):
+    block['text'] = '\n\n'.join(text for text, _ in paragraphs)
+    block['citations'] = {f'{section}:{i}:{_sha(text)}': refs
+                          for i, (text, refs) in enumerate(paragraphs, 1) if refs}
+
+
 def text_entries(section, block):
     paragraphs = _paragraphs(block.get('text'))
     totals = Counter(paragraphs)
@@ -86,7 +93,8 @@ def text_entries(section, block):
         author = 'character' if not lan[text] else 'user' if lan[text] >= totals[text] else 'unknown'
         reason = ('identical paragraphs have mixed authorship; needs approval' if author == 'unknown'
                   else 'written by the user; needs their approval' if lan[text] else '')
-        rows.append(_entry(f'{section}:{index}:{_sha(text)}', text, author, status='current',
+        key = f'{section}:{index}:{_sha(text)}'
+        rows.append(_entry(key, text, author, status='current', sources=block.get('citations', {}).get(key, {}),
                            requires_approval=bool(lan[text]), reason=reason))
     return rows
 
@@ -138,6 +146,8 @@ def format_ongoing_history(items, status, offset=0):
         stamp = f" (completed {when[:16].replace('T', ' ')})" if item['status'] == 'completed' and isinstance(when, str) and when else ''
         marks = [t for t, f in (('written by the user', item.get('lan_text')), ('completed by the user', item.get('lan_completed'))) if f]
         line = f"- {item['id']}{stamp}: {item['text'].strip()}" + (f" [{'; '.join(marks)}]" if marks else '')
+        if item.get('sources'):
+            line += ' [' + ', '.join(item['sources']) + ']'
         size = _bytes(line) + 1
         if lines and used + size > 3000:
             break
@@ -201,6 +211,8 @@ class ProfileMaintenance:
                 **({'note': 'No entry here can be changed by you right now; there is nothing to merge or shorten.'}
                    if not any(row['editable'] for row in entries) else {}),
             }
+        versions = (turn_provenance.get() or {}).get('profile_versions', {})
+        versions.update({k: v['updated_at'] for k, v in sections.items()})
         return json.dumps({'sections': sections}, ensure_ascii=False), '成功', 'profile_sheet'
 
     # ---------------------------------------------------------------- write
@@ -256,8 +268,11 @@ class ProfileMaintenance:
                 if item['text'] != previous.get('text'):
                     item['lan_text'] = True
                     _lift_exact_veto(block, item['text'])
-                elif previous.get('lan_text'):
-                    item['lan_text'] = True
+                else:
+                    if previous.get('lan_text'):
+                        item['lan_text'] = True
+                    if previous.get('citations'):
+                        item.update(citations=previous['citations'], sources=previous['sources'])
                 if item['status'] == 'completed':
                     if previous.get('status') != 'completed' or previous.get('lan_completed'):
                         item['lan_completed'] = True
@@ -284,9 +299,16 @@ class ProfileMaintenance:
                 return str(exc), '被拒绝', 'ongoing'
             if replayed is not None:
                 return self._capacity_receipt(data, 'ongoing', (*replayed[:2], 'ongoing'))
+            seen = (turn_provenance.get() or {}).get('profile_versions', {})
+            if 'ongoing' in seen and data['ongoing'].get('updated_at', '') != seen['ongoing']:
+                return 'Section changed since reading. Nothing was changed; read profile_sheet again.', '被拒绝', 'ongoing'
             if (expected_updated_at is not None or expected_fingerprint is not None) and (
                     data['ongoing'].get('updated_at') != expected_updated_at or _fingerprint(data, 'ongoing') != expected_fingerprint):
                 return 'The section changed after you read it. Nothing was changed; read profile_sheet again and retry.', '被拒绝', 'ongoing'
+            try:
+                versions = self._citation_versions(sources, completing=action == 'complete')
+            except (UserError, OSError, ValueError) as exc:
+                return str(exc), '被拒绝', 'ongoing'
             before, before_bytes, items, stamp = deepcopy(data), self._section_bytes(data, 'ongoing'), data['ongoing']['items'], now()
             if action == 'add':
                 if not isinstance(text, str) or not text.strip():
@@ -316,8 +338,6 @@ class ProfileMaintenance:
                             if (item.get('lan_text') and not allow_protected) or error:
                                 return error or identity_text('This task text was saved by {user_name}.', self.cfg), '被拒绝', 'ongoing'
                             item['text'] = text.strip()
-                    if sources:
-                        item['sources'] = sources
                     if args.get('status') in ('active', 'uncertain'):
                         item['status'] = args['status']
                     if text is None and not sources and not args.get('status'):
@@ -331,6 +351,8 @@ class ProfileMaintenance:
                 message = f'Ongoing {item_id} is now {item["status"]}.'
             else:
                 return 'action must be add, update, complete, reopen or list.', '被拒绝', 'ongoing'
+            if sources:
+                item.update(sources=list(versions), citations=versions)
             after_bytes, limit = self._section_bytes(data, 'ongoing'), self.section_budgets['ongoing']
             if after_bytes > limit and after_bytes > before_bytes:
                 return _full_section('ongoing', before_bytes, after_bytes, limit, 'ongoing (complete or shorten an item)'), '被拒绝', 'ongoing'
@@ -340,6 +362,7 @@ class ProfileMaintenance:
                 self._remember_idempotent(data, key, fingerprint, result,
                                           guard={'kind': 'ongoing_item', 'id': item['id'], 'status': item['status'], 'text': _norm_text(item['text'])})
             self._commit_with_version(f'ongoing_{action}', before, data)
+            seen['ongoing'] = stamp
             return self._capacity_receipt(data, 'ongoing', result)
 
     def _list_ongoing(self, args):
@@ -372,6 +395,9 @@ class ProfileMaintenance:
             except UserError as exc:
                 return refused(str(exc))
             block = data[section]
+            versions = (turn_provenance.get() or {}).get('profile_versions', {})
+            if section in versions and block.get('updated_at', '') != versions[section]:
+                return refused('Section changed since reading. Nothing was changed; read profile_sheet again.')
             if allow_protected:
                 # Reject stale approvals if the protected section changed between preview and commit.
                 stale_base = (
@@ -391,61 +417,10 @@ class ProfileMaintenance:
                     return {**plan, 'base': {'section': section, 'updated_at': block.get('updated_at', ''),
                                              'fingerprint': _fingerprint(data, section)}}
                 return refused(plan['approval_message'])
-            sources = ()
-            if section in ('facts', 'growth'):
-                verified, err = self._verify_section_sources(section, ops)
-                if err:
-                    return refused(err)
-                sources = verified
+            sources = list(dict.fromkeys(ref for op in ops for ref in op.get('sources', [])))
             self._commit_with_version('profile_edit', data, plan['data'], sources=sources)
+            versions[section] = plan['data'][section]['updated_at']
             return plan['message'], '成功', 'jot_about_lan'
-
-    def _verify_section_sources(self, section, ops):
-        refs = []
-        for op in ops:
-            raw = op.get('sources')
-            if raw is None:
-                continue
-            if not isinstance(raw, list) or not all(isinstance(r, str) and r.strip() for r in raw):
-                return (), 'sources must be a list of non-empty strings. Nothing was changed.'
-            refs.extend(r.strip() for r in raw)
-        if not refs:
-            return (), None
-        chat_refs = [r for r in dict.fromkeys(refs) if r.startswith('chat:')]
-        db_refs = [r for r in dict.fromkeys(refs) if r.startswith(('memory:', 'event:'))]
-        verified = []
-        if chat_refs:
-            found = [row['id'] for row in self._evaluate_sources(chat_refs)['raw_origins']]
-            if set(chat_refs) - set(found):
-                return (), 'Use a chat reference from a real user message. Nothing was changed.'
-            verified.extend(found)
-        if db_refs:
-            from veil.brain.storage.brain_read import BrainRead
-            from veil.brain.storage.primitives import recall_visible
-            db_path = self.root / 'brain.db'
-            if not db_path.is_file():
-                return (), 'Use real, current memory or event references. Nothing was changed.'
-            with BrainRead(db_path) as reader:
-                for ref in db_refs:
-                    kind, _, key = ref.partition(':')
-                    if kind == 'event':
-                        ev = reader.event(key)
-                        card = reader.memory(ev['memory_id']) if ev and ev.get('memory_id') else None
-                    else:
-                        card = reader.memory(key)
-                    if not recall_visible(card):
-                        return (), f'Source reference {ref} does not exist or was deleted. Nothing was changed.'
-                    verified.append(ref)
-        for ref in dict.fromkeys(refs):
-            if ref.startswith(('chat:', 'memory:', 'event:')):
-                continue
-            if ref.startswith(('autonomy:', 'long_task:')) and len(ref.partition(':')[2]) > 0:
-                verified.append(ref)
-                continue
-            return (), 'Use real chat:, memory:, event:, autonomy: or long_task: references. Nothing was changed.'
-        return verified, None
-
-    # ---------------------------------------------------------------- planning
 
     def _plan_edit(self, data, args, allow_protected):
         section, ops = args['section'], args['ops']
@@ -456,6 +431,9 @@ class ProfileMaintenance:
                 return {'error': f"{op['op']} needs non-empty text. Nothing was changed."}
             if op['op'] != 'add' and not isinstance(op.get('id'), str):
                 return {'error': f'Missing id for {section}. Nothing was changed.'}
+
+            if 'sources' in op and (not isinstance(op['sources'], list) or not all(isinstance(r, str) and r.strip() for r in op['sources'])):
+                return {'error': 'sources must be a list of non-empty strings. Nothing was changed.'}
 
         work = deepcopy(data)
         plan = self._plan_relationship(work, ops) if section == 'relationship' else self._plan_section(work, section, ops)
@@ -478,49 +456,59 @@ class ProfileMaintenance:
                  f'{section}: {before} → {after} UTF-8 bytes ({change}); {max(0, limit - after)} of {limit} remain.']
         if plan['protected']:
             parts.append('The user approved replacing her text.')
+        if section in SECTIONS:
+            parts.extend(row['id'] for row in text_entries(section, work[section])
+                         if any(row['text'] in _paragraphs(op.get('text')) for op in ops))
+            parts.extend('retired ' + op['id'] for op in ops if op['op'] == 'retire')
         parts.extend(note for note in plan.get('notes', ()) if note)
         return {'data': work, 'message': ' '.join(parts)}
 
     def _plan_section(self, work, section, ops):
         block = work[section]
         originals = {row['id']: row for row in text_entries(section, block)}
+        citations = block.get('citations', {})
+        try:
+            versions = self._citation_versions({ref for op in ops for ref in op.get('sources', [])})
+        except (UserError, OSError, ValueError) as exc:
+            return {'error': str(exc)}
         edits, additions, changes = {}, [], []
         protected = False
         for op in ops:
-            kind, text = op['op'], op.get('text')
-            parts = [] if kind == 'retire' else _paragraphs(text)
+            kind, key = op['op'], op.get('id')
+            parts = [] if kind == 'retire' else _paragraphs(op['text'])
             for part in parts:
                 if error := self._automatic_write_error(work, part):
                     return {'error': error + ' Nothing was changed.', 'code': 'blocked_sovereignty'}
+            inherited = op.get('inherit_from', [])
+            if not isinstance(inherited, list) or any(not isinstance(k, str) or k not in originals for k in inherited):
+                return {'error': 'Use current paragraph ids from profile_sheet. Nothing was changed.'}
+            if kind != 'add':
+                if key not in originals or key in edits:
+                    return {'error': f'No current {section} paragraph available for id {key}. Nothing was changed; read profile_sheet again.'}
+                row = originals[key]
+                protected |= row['requires_approval'] and parts != [row['text']]
+                if 'sources' not in op:
+                    inherited = [key, *inherited]
+            refs = {r: v for k in inherited for r, v in citations.get(k, {}).items()}
+            refs.update({r: versions[r] for r in op.get('sources', [])})
             if kind == 'add':
-                additions.extend(parts)
-                changes.append('add: ' + text)
-                continue
-            key = op['id']
-            if key not in originals:
-                return {'error': f'No current {section} paragraph with id {key}. Nothing was changed; read profile_sheet again.'}
-            if key in edits:
-                return {'error': f'Entry {key} is targeted twice. Nothing was changed.'}
-            row = originals[key]
-            if row['requires_approval'] and parts != [row['text']]:
-                protected = True
-            edits[key] = parts
-            changes.append(f"{kind} {key}: {row['text']}" + (f' -> {text}' if parts else ''))
+                additions.extend((part, refs) for part in parts)
+                changes.append('add: ' + op['text'])
+            else:
+                edits[key] = [(part, refs) for part in parts]
+                changes.append(f"{kind} {key}: {row['text']}" + (' -> ' + op['text'] if parts else ''))
 
-        remaining = Counter(t for t in (block.get('lan_text') or ()) if isinstance(t, str))
+        remaining = Counter(block.get('lan_text') or ())
         paragraphs, owned = [], []
         for key, row in originals.items():
             text = row['text']
-            if key in edits:
-                paragraphs.extend(edits[key])
-                if row['requires_approval']:
-                    owned.extend(edits[key])
-            else:
-                paragraphs.append(text)
-                if remaining[text]:
-                    owned.append(text)
-                    remaining[text] -= 1
-        block.update(text='\n\n'.join(paragraphs + additions), lan_text=owned)
+            values = edits.get(key, [(text, citations.get(key))])
+            paragraphs.extend(values)
+            if remaining[text]:
+                owned.extend(part for part, _ in values)
+                remaining[text] -= 1
+        block['lan_text'] = owned
+        set_paragraphs(block, section, paragraphs + additions)
         return {'protected': protected, 'changes': changes}
 
     def _plan_relationship(self, work, ops):
@@ -563,7 +551,7 @@ class ProfileMaintenance:
             item = result['item']
             items.append(item)
             current[item['id']] = item
-            notes.append(result['note'])
+            notes.append(f"{item['id']} ({item['status']}). " + result['note'])
             if kind == 'add':
                 changes.append('add: ' + item['text'])
             else:
@@ -580,35 +568,24 @@ class ProfileMaintenance:
 
     def _plan_relationship_item(self, work, op, inherited):
         text = op['text'].strip()
-        explicit = op.get('sources') if isinstance(op.get('sources'), list) else []
-        if not all(isinstance(ref, str) for ref in explicit):
-            return {'error': 'sources must be a list of strings. Nothing was changed.'}
-        # A replacement may cite an edited message again, but cannot inherit its old version.
-        sources = {ref for row in inherited for ref in row.get('sources', ())
-                   if not (ref.startswith('chat:') and ref in row.get('missing_refs', ()))}
+        explicit = op.get('sources', [])
         requested = op.get('status')
-        confirmed = requested == 'confirmed' and all(row.get('status') == 'confirmed' for row in inherited)
         origins = [row['source'] for row in inherited]
-        note = ''
-        if explicit or not inherited:
+        if 'sources' in op or not inherited:
             prov = self._relationship_provenance(requested, explicit, claim_text=text, data=work)
-            confirmed &= prov['status'] == 'confirmed'
+            sources, confirmed = prov['sources'], prov['status'] == 'confirmed'
             origins.append(prov['source'])
-            evidence_state, missing = prov.get('evidence_state'), prov.get('missing_refs')
-            if inherited:
-                sources = sorted(sources.union(prov['sources']))
-                note = 'Checked the new evidence reference.'
-            else:
-                sources = prov['sources']
-                if not confirmed and not sources:
-                    note = 'The new note is uncertain because no evidence was supplied.'
+            evidence_state, missing = prov['evidence_state'], prov['missing_refs']
+            note = 'Some references were unavailable.' if prov['dropped_sources'] or missing else ''
+            if not sources and not note:
+                note = 'Unconfirmed personal understanding.'
         else:
-            sources = sorted(sources)
-            confirmed &= bool(sources)
-            evidence_state = 'valid' if all(r.get('evidence_state') in (None, 'valid', 'none') for r in inherited) else 'partial_stale'
-            missing = sorted({ref for r in inherited for ref in (r.get('missing_refs') or [])})
-            note = (f'Carried {len(sources)} source reference(s) from the notes being organized.'
-                    if sources else f'Replaced {op["id"]}.')
+            sources = sorted({ref for row in inherited for ref in row.get('sources', ())
+                              if ref not in row.get('missing_refs', ())})
+            confirmed = requested == 'confirmed' and bool(sources) and all(r['status'] == 'confirmed' for r in inherited)
+            missing = sorted({ref for r in inherited for ref in r.get('missing_refs', ())})
+            evidence_state = 'partial_stale' if missing else 'valid' if sources else 'none'
+            note = f'Carried {len(sources)} source reference(s).'
 
         source = max(origins, key=lambda value: SOURCE_RANK.get(value, 0))
         if source != 'user':
@@ -622,7 +599,7 @@ class ProfileMaintenance:
             item['evidence_state'] = evidence_state
         if missing:
             item['missing_refs'] = list(missing)
-        if missing or any(row.get('stale_ref') for row in inherited):
+        if missing:
             item['stale_ref'] = True
         return {'item': item, 'note': note}
 

@@ -13,11 +13,11 @@ from types import SimpleNamespace
 from veil import prompts
 from veil.brain.learned_evidence import (
     ALL_SECTIONS, EVIDENCE_QUEUE_BUDGET_MS, SECTIONS, SOURCE_REF,
-    LearnedEvidence, _EvidenceBudget, _claim_units,
+    LearnedEvidence, _EvidenceBudget, _claim_units, current_chat_evidence,
     _lift_exact_veto, _matches_governed_claim, _norm_text, _resolve_evidence_budget,
     _veto_text,
 )
-from veil.brain.profile_maintenance import ProfileMaintenance, _paragraphs, preserved_lan_text
+from veil.brain.profile_maintenance import ProfileMaintenance, _paragraphs, preserved_lan_text, set_paragraphs, text_entries
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_migrate import _legacy_profile_snapshot, append_profile_revision, profile_revisions
 from veil.brain.storage.primitives import json_fingerprint
@@ -403,6 +403,13 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                 with self._storage() as db:
                     rows = [json.loads(r[0]) for r in db.execute('SELECT change FROM revisions WHERE change IS NOT NULL ORDER BY seq DESC LIMIT 20')]
                     db.rollback()
+                    snapshots = [(row, side, json.loads(row[side])) for row in rows for side in ('before', 'after')
+                                 if row.get(side) and 'citations' in row[side]]
+                    if snapshots:
+                        budget = _EvidenceBudget(EVIDENCE_QUEUE_BUDGET_MS)
+                        self._recheck_notes([data for _, _, data in snapshots], self._chat_user_index(budget), budget, _now())
+                        for row, side, data in snapshots:
+                            row[side] = json.dumps(data, ensure_ascii=False)
                     return rows
             except (OSError, sqlite3.Error, ValueError, TypeError, KeyError) as exc:
                 raise UserError(f'读取笔记版本历史失败：{exc}') from exc
@@ -436,6 +443,14 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             block['updated_at'] = stamp
             if not operation:
                 self._retire_rebutted_items(data, stamp)
+                for name in SECTIONS:
+                    old, new = before[name], data[name]
+                    if old.get('citations') and old['text'] != new['text']:
+                        by_text = {}
+                        for row in text_entries(name, old):
+                            by_text.setdefault(row['text'], []).append(old['citations'].get(row['id']))
+                        new['citations'] = {r['id']: refs for r in text_entries(name, new)
+                                            if (pool := by_text.get(r['text'])) and (refs := pool.pop(0))}
             self._check_section_budget(data, section, before_bytes=self._section_bytes(before, section))
             self._commit_with_version(operation or f'save_{section}', before, data)
 
@@ -555,6 +570,57 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             self._validate_items('relationship', items)
             return data
 
+    def _recheck_notes(self, snapshots, index, budget, stamp):
+        blocks = [(name, data[name]) for data in snapshots for name in SECTIONS if data[name].get('citations')]
+        ongoing = [(data['ongoing'], item) for data in snapshots for item in data['ongoing']['items']
+                   if item.get('citations')]
+        refs = {ref for _, block in blocks for proof in block['citations'].values() for ref in proof}
+        refs.update(ref for _, item in ongoing for ref in item['citations'])
+        if not refs:
+            return
+        check = self._evaluate_sources(refs, chat_index=index, budget=budget)
+        if check['source_unavailable']:
+            raise UserError('资料来源暂时无法核对。')
+
+        def remaining(proof):
+            valid, changed = {}, False
+            for ref, versions in proof.items():
+                if ref in check['missing_refs']:
+                    changed = True
+                elif versions.items() <= check['versions'].get(ref, {}).items():
+                    valid[ref] = versions
+                else:
+                    # After regrouping keep the original messages, never a new event's unrelated evidence.
+                    for mid, version in versions.items():
+                        if current_chat_evidence(index.get(mid), None, None, None, version=version):
+                            valid['chat:' + mid] = {mid: version}
+                        else:
+                            changed = True
+            return valid, changed
+
+        for name, block in blocks:
+            paragraphs = []
+            for row in text_entries(name, block):
+                proof = block['citations'].get(row['id'], {})
+                valid, changed = remaining(proof) if not row['requires_approval'] else (proof, False)
+                if valid != proof:
+                    block['updated_at'] = stamp
+                if not changed:
+                    paragraphs.append((row['text'], valid))
+                elif valid:
+                    paragraphs.append(('[Source changed. Revisit remaining references in profile_sheet.]', valid))
+            set_paragraphs(block, name, paragraphs)
+        for block, item in ongoing:
+            if item.get('lan_text') or item.get('lan_completed'):
+                continue
+            valid, changed = remaining(item['citations'])
+            if valid != item['citations']:
+                item.update(sources=list(valid), citations=valid, updated_at=stamp)
+                block['updated_at'] = stamp
+            if changed:
+                item.update(status='uncertain', text='[Source changed. Revisit this open matter.]')
+                item.pop('completed_at', None)
+
     def reverify_relationship_evidence(self):
         """Re-verify all active relationship items and persist updated stale_ref/degradation."""
         with self.lock:
@@ -563,7 +629,11 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             items = block.get('items') or []
             before, stamp = copy.deepcopy(data), _now()
             budget = _EvidenceBudget(EVIDENCE_QUEUE_BUDGET_MS)
-            chat_index = self._chat_user_index(budget) if items else {}
+            if not items and not any(data[s].get('citations') for s in SECTIONS) and not any(
+                    i.get('citations') for i in data['ongoing']['items']):
+                return {'changed': False, 'items': []}
+            chat_index = self._chat_user_index(budget)
+            self._recheck_notes([data], chat_index, budget, stamp)
             for item in items:
                 if not isinstance(item, dict) or item.get('status') not in ('confirmed', 'uncertain'):
                     continue
@@ -587,7 +657,8 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     item.update(status='uncertain', source='character', updated_at=stamp)
             changed = data != before
             if changed:
-                block['updated_at'] = stamp
+                if block != before['relationship']:
+                    block['updated_at'] = stamp
                 self._commit_with_version('reverify_relationship', before, data)
             return {'changed': changed, 'items': [dict(i) for i in items if isinstance(i, dict)]}
 
@@ -607,6 +678,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             'sections': {
                 sec: {
                     'text': data[sec]['text'] if with_text else '',
+                    'entries': text_entries(sec, data[sec]) if with_text else [],
                     'lan_text': list(data[sec].get('lan_text') or []) if with_text else [],
                     'bytes': budgets['sections'][sec]['used_bytes'],
                     **{k: budgets['sections'][sec][k] for k in ('max_bytes', 'remaining_bytes', 'over_bytes', 'degraded')},

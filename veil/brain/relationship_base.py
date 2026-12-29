@@ -7,11 +7,9 @@ from veil.core.agent_types import semantic_role
 # Allow 1500 bytes of saved text plus uncertainty markers and separators.
 DEFAULT_MAX_CHARS = 1700
 
-DEFAULTS = {'enabled': True, 'max_chars': DEFAULT_MAX_CHARS, 'max_items': 8}
+DEFAULTS = {'enabled': True, 'max_chars': DEFAULT_MAX_CHARS}
 DROP_LIST_LIMIT = 40
 
-_SOURCE_RANK = {'user': 3, 'evidence': 2, 'character': 1}
-_STATUS_RANK = {'confirmed': 0, 'uncertain': 1}
 _UNCERTAIN_PREFIX = '(not confirmed yet) '
 _NOTE_MARKER = re.compile(r'^(?:[-*+•]\s+|\d{1,3}[.)]\s+)')
 
@@ -23,14 +21,10 @@ def settings(profile_cfg):
     result = dict(DEFAULTS)
     if raw.get('enabled') is False:
         result['enabled'] = False
-    max_items = raw.get('max_items')
-    if type(max_items) is int and 1 <= max_items <= 40:
-        result['max_items'] = max_items
     budgets = (profile_cfg or {}).get('section_budgets')
     stored = budgets.get('relationship') if isinstance(budgets, dict) else None
     stored = stored if type(stored) is int and stored > 0 else 1500
-    per_item = len(_UNCERTAIN_PREFIX) + 1  # prefix and line separator
-    result['max_chars'] = max(DEFAULT_MAX_CHARS, stored + result['max_items'] * per_item)
+    result['max_chars'] = max(DEFAULT_MAX_CHARS, stored + 200)
     max_chars = raw.get('max_chars')
     if type(max_chars) is int and 80 <= max_chars <= 4000:
         result['max_chars'] = max_chars
@@ -53,38 +47,25 @@ def _line(item):
     return text
 
 
-def _order(items):
-    ordered = sorted(items, key=lambda item: str(item.get('id') or ''))
-    ordered.sort(key=lambda item: str(item.get('updated_at') or ''), reverse=True)
-    ordered.sort(key=lambda item: (
-        0 if item.get('locked') else 1,
-        _STATUS_RANK.get(item.get('status'), 9),
-        -_SOURCE_RANK.get(semantic_role(item.get('source')), 0),
-    ))
-    return ordered
-
-
-def select(items, *, notes='', max_chars=DEFAULT_MAX_CHARS, max_items=8):
-    """Select whole, current items in priority order and report omissions by reason."""
+def select(items, *, notes='', max_chars=DEFAULT_MAX_CHARS):
     notes_lines = {_note_line(line) for line in str(notes or '').splitlines() if line.strip()}
     kept = []
     seen_text = set()
     dropped = []
     dropped_total = 0
-    budget_reasons = set()
+    full = False
     used = 0
     valid_rows = [row for row in items if isinstance(row, dict)]
     active_ids = []
 
     def note(item_id, reason):
-        nonlocal dropped_total
+        nonlocal dropped_total, full
         dropped_total += 1
-        if reason in ('space', 'item_cap'):
-            budget_reasons.add(reason)
+        full |= reason == 'space'
         if len(dropped) < DROP_LIST_LIMIT:
             dropped.append({'id': item_id, 'reason': reason})
 
-    for item in _order(valid_rows):
+    for item in sorted(valid_rows, key=lambda row: not row.get("locked")):
         item_id = str(item.get('id') or '')
         status = item.get('status')
         if status == 'outdated':
@@ -107,9 +88,6 @@ def select(items, *, notes='', max_chars=DEFAULT_MAX_CHARS, max_items=8):
         if text in notes_lines or text in seen_text:
             note(item_id, 'duplicate')
             continue
-        if len(kept) >= max_items:
-            note(item_id, 'item_cap')
-            continue
         line = _line(item)
         cost = len(line) + bool(kept)
         if used + cost > max_chars:
@@ -124,7 +102,6 @@ def select(items, *, notes='', max_chars=DEFAULT_MAX_CHARS, max_items=8):
         seen_text.add(text)
         used += cost
 
-    reason = 'space_and_cap' if len(budget_reasons) > 1 else next(iter(budget_reasons), '')
     return {
         'items': kept,
         'dropped': dropped,
@@ -135,8 +112,8 @@ def select(items, *, notes='', max_chars=DEFAULT_MAX_CHARS, max_items=8):
         'active_items': active_ids,
         'selected_count': len(kept),
         'chars': used,
-        'degraded': bool(budget_reasons),
-        'reason': reason,
+        'degraded': full,
+        'reason': 'space' if full else '',
     }
 
 
@@ -153,8 +130,7 @@ def build(profile, profile_cfg=None, *, projection=None):
         items = profile.relationship_items() if hasattr(profile, 'relationship_items') else []
         notes = ''
         conflicts = []
-    chosen = select(items, notes=notes, max_chars=options['max_chars'] if options['enabled'] else 0,
-                    max_items=options['max_items'])
+    chosen = select(items, notes=notes, max_chars=options['max_chars'] if options['enabled'] else 0)
     chosen['cross_section_conflicts'] = conflicts
     chosen.update(text='', header='')
     if not options['enabled']:
@@ -162,9 +138,11 @@ def build(profile, profile_cfg=None, *, projection=None):
             if row['reason'] in ('space', 'duplicate'):
                 row['reason'] = 'disabled'
         chosen.update(degraded=False, reason='disabled')
-    elif chosen['items']:
+    elif chosen['items'] or chosen['degraded']:
         chosen['header'] = prompts.text('memory.relationship_base.header')
         chosen['text'] = '\n'.join(item['line'] for item in chosen['items'])
+        if chosen['degraded']:
+            chosen['text'] += '\nMore in profile_sheet(section="relationship").'
     elif not chosen['reason']:
         chosen['reason'] = 'nothing_current' if items else 'no_items'
     return chosen
