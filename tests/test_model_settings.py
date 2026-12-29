@@ -261,6 +261,27 @@ class ModelSettingsTests(unittest.TestCase):
                 settings.save({**change, 'revision': before})
         self.assertEqual(settings.public(), after)
 
+    def test_dream_follows_chat_effort_or_remembers_its_own_route(self):
+        from veil.core.model_settings import request_config
+        cfg, relay = self.add_relay()
+        settings = cfg.models
+        settings.save({'request_options': {'peter': {'reasoning_effort': 'high', 'max_tokens': 80}}})
+        def dream():
+            return request_config(cfg, 'dream', None, chat_limit=False).provider
+        self.assertEqual(dream()['_request_options'], {'reasoning_effort': 'high'})
+        settings.use('dream', relay)
+        settings.save({'request_parameters': {'role': 'dream', 'values': {'reasoning_effort': 'low'}}})
+        cfg = load_character(self.root, 'test')
+        self.assertEqual(dream()['model'], '[k]fake-sonnet')
+        self.assertEqual(dream()['_request_options']['reasoning_effort'], 'low')
+        cfg.models.use('dream', 'follow-chat')
+        self.assertEqual(dream()['_request_options']['reasoning_effort'], 'high')
+        cfg.models.use('peter', relay)
+        self.assertEqual(dream()['model'], '[k]fake-sonnet')
+        self.assertNotIn('reasoning_effort', dream()['_request_options'])
+        cfg.models.use('dream', relay)
+        self.assertEqual(dream()['_request_options']['reasoning_effort'], 'low')
+
     def test_role_options_preserve_other_roles_and_reject_stale_edits(self):
         cfg, model = self.add_relay()
         settings = cfg.models

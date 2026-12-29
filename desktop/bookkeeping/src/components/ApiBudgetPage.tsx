@@ -35,21 +35,6 @@ export type BudgetSummary = {
   categories: Category[];
   breakdown?: Usage[];
   stale?: boolean;
-  cognitive_consolidation?: {
-    enabled: boolean;
-    daily_cap_cny: Money;
-    interval_hours: number;
-    max_runs_per_day: number;
-    settings_revision?: number;
-    spent_cny: Money | null;
-    pending_cny: Money | null;
-    remaining_cny: Money | null;
-    budget_unavailable?: boolean;
-    status_text?: string;
-    runs_today?: number;
-    cognition_written?: number;
-    cognition_revised?: number;
-  };
   autonomy_limits?: {
     daily_max_runs: number;
     remaining_runs: number;
@@ -205,13 +190,10 @@ const categoryLimits = (limits: Draft, previous_limits: Draft) => ({limits, prev
 
 function ModuleBudgets({ data, onRefresh }: BudgetProps) {
   const [modulesOpen, setModulesOpen] = useState(false);
-  const {cognitive_consolidation: cons, autonomy_limits: activity, experience_memory: exp} = data;
+  const {autonomy_limits: activity, experience_memory: exp} = data;
   const cap = (id: string) => data.categories.find((c) => c.id === id)?.limit_cny;
   const autonomy = cap('autonomy');
   const glance = cap('glance');
-  const usage = !cons || cons.budget_unavailable || cons.spent_cny == null || cons.pending_cny == null || cons.remaining_cny == null
-    ? '今日账本暂不可读（未计为 0）'
-    : `已用 ¥${formatCost(cons.spent_cny)} · 预留 ¥${formatCost(cons.pending_cny)} · 余额 ¥${formatCost(cons.remaining_cny)}`;
   return (
     <section aria-label="模块额度与频率设置" className="warm-card rounded-[20px] overflow-hidden">
       <button
@@ -223,7 +205,7 @@ function ModuleBudgets({ data, onRefresh }: BudgetProps) {
         <div>
           <div className="text-[13.5px] font-semibold">后台模块预算与频率</div>
           <div className="mt-0.5 text-[11px] text-ledger-ink-muted">
-            认知巩固 ¥{formatCost(cons?.daily_cap_cny)} · 自主活动 ¥{formatCost(autonomy)} · 瞄一眼 ¥{formatCost(glance)}
+            认知巩固共享预算 · 自主活动 ¥{formatCost(autonomy)} · 瞄一眼 ¥{formatCost(glance)}
           </div>
         </div>
         <ChevronDown className={'size-4 text-ledger-ink-muted ' + (modulesOpen ? 'rotate-180' : '')} />
@@ -232,30 +214,6 @@ function ModuleBudgets({ data, onRefresh }: BudgetProps) {
         hidden={!modulesOpen}
         className="px-4 pb-4 pt-1 border-t border-ledger-surface-muted divide-y divide-ledger-surface-muted"
       >
-        {cons && (
-          <ModuleEditor
-            name="后台认知巩固"
-            base={{
-              enabled: cons.enabled,
-              daily_budget_cny: String(cons.daily_cap_cny),
-              interval_hours: String(cons.interval_hours),
-              max_runs_per_day: String(cons.max_runs_per_day),
-            }}
-            fields={[
-              quota('daily_budget_cny', '日额度', 5),
-              count('interval_hours', '间隔', 168, '小时'),
-              count('max_runs_per_day', '日次数', 12),
-            ]}
-            help={`${usage} · 运行 ${cons.runs_today ?? 0}/${cons.max_runs_per_day} 次` +
-              ` · 新增 ${cons.cognition_written ?? 0} / 修订 ${cons.cognition_revised ?? 0} · ${cons.status_text || ''}`}
-            endpoint="/api/brain/consolidation/settings"
-            body={(changes) => ({
-              values: Object.fromEntries(Object.entries(changes).map(([k, v]) => [k, k === 'enabled' ? v : Number(v)])),
-              expected_revision: cons.settings_revision,
-            })}
-            onRefresh={onRefresh}
-          />
-        )}
         {autonomy != null && activity && (
           <ModuleEditor
             name="自主活动"

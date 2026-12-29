@@ -100,7 +100,7 @@ class MemoryLookup:
         empty = {'stats': stats, 'total': len(matching), 'items': [], 'next_after': ''}
         return result or json.dumps(empty, ensure_ascii=False), '成功', '记忆目录'
 
-    def read(self, args, result_limit, *, panel=False):
+    def read(self, args, result_limit, *, panel=False, mark_seen=True):
         key, offset = args.get('memory_id'), args.get('offset', 0)
         if not isinstance(key, str):
             return 'The memory ID or content offset is invalid.', '被拒绝', 'read_memory'
@@ -121,7 +121,7 @@ class MemoryLookup:
             except SQLiteError:
                 related = []
         result = self._page(args, raw, related, result_limit, f'{title[:80]}（{key}）')
-        if not panel and result[1] == '成功':
+        if mark_seen and not panel and result[1] == '成功':
             self.memory.mark_surfaced({key: revision})
         return result
 

@@ -287,6 +287,12 @@ def copy_reasoning(record, message, field='reasoning_content'):
     return None
 
 
+def assistant_tool_turn(message, provider):
+    record = message.model_dump(exclude_none=True)
+    copy_reasoning(record, message, reasoning_field_for(provider))
+    return record
+
+
 def assistant_retry_turn(message, content, reasoning_field='reasoning_content'):
     turn = {'role': 'assistant', 'content': content}
     copy_reasoning(turn, message, reasoning_field)
@@ -727,10 +733,8 @@ def _private_context(chat, request, stamp):
     turn.heart_enabled = heart_prompt.lower() not in ('', 'off')
     request.heart_message = request.heart_time = request.thought_offer = None
     request.heart_projection = 'no_recent_note' if turn.heart_enabled else 'off'
-    if not turn.heart_enabled:
-        return ''
     replies = private_note_replies(chat)
-    note = heart_context(chat.store, request.cfg, replies, chat.history_window.get('cutoff'), now_stamp=stamp, autonomous=turn.autonomy)
+    note = heart_context(chat.store, request.cfg, replies, chat.history_window.get('cutoff'), now_stamp=stamp, autonomous=turn.autonomy) if turn.heart_enabled else None
     turn.thought_sources = private_note_sources(chat, replies)
     channel = 'glance_shown_at' if request.role == 'glance' else 'shown_at' if turn.autonomy else 'chat_shown_at'
     ideas = chat.thoughts.offer(channel, turn.thought_sources)
@@ -745,7 +749,7 @@ def _private_context(chat, request, stamp):
         request.heart_message = {'role': 'system', 'content': content}
         if ideas:
             request.thought_offer = (channel, content, ideas)
-    return heart_prompt
+    return heart_prompt if turn.heart_enabled else ''
 
 
 def _runtime_facts(chat, request, stamp, tool_rows, system_event):

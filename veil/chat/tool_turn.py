@@ -15,8 +15,8 @@ from veil.chat.request_context import (
     OMITTED_RESULT,
     accept_steer,
     assistant_retry_turn,
+    assistant_tool_turn,
     content_parts,
-    copy_reasoning,
     message_field,
     raw_tool_call_text_format,
     reasoning_field_for,
@@ -505,8 +505,7 @@ class ToolTurn:
         return advances, unsent_reply
 
     def _stage_tool_batch(self, step, message, next_offered):
-        assistant_record = message.model_dump(exclude_none=True)
-        copy_reasoning(assistant_record, message, reasoning_field_for(self.context.cfg.provider))
+        assistant_record = assistant_tool_turn(message, self.context.cfg.provider)
         if not self.turn.autonomy and step + 1 == self.max_steps - 1:
             self.messages.append({
                 'role': 'system',

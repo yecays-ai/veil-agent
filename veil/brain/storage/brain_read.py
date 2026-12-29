@@ -669,10 +669,9 @@ def dream_version_fields(card, *, body_hash=None, updated_at=None):
             card['importance'], int(card['pinned']), card['event_id'], card['stage_count'], updated_at]
 
 
-def read_dream_memories(db, memory_id=None, *, select=None):
-    empty = lambda: select([], lambda *a, **kw: None) if select else []
+def read_dream_memories(db, memory_id=None):
     if db is None or not db.is_file():
-        return empty()
+        return []
     with BrainRead(db) as reader:
         conn = reader.connection
         conn.execute('BEGIN')
@@ -681,13 +680,13 @@ def read_dream_memories(db, memory_id=None, *, select=None):
         scope = ' IN (SELECT value FROM json_each(:ids))'
         rows = conn.execute(f"""
             WITH picked AS (
-                SELECT memory_id,event_id,title,first_at,updated_at,status,story_source,payload_json,
+                SELECT memory_id,event_id,title,first_at,updated_at,status,story_source,story,payload_json,
                    row_number() OVER (PARTITION BY memory_id ORDER BY julianday(last_at) DESC,event_id) AS n
                 FROM events WHERE memory_id IS NOT NULL AND status IS NOT 'merged' AND status IS NOT 'closed'{' AND memory_id' + scope if args else ''}
             ), stages AS (
                 SELECT event_id,COUNT(*) AS n FROM event_stages WHERE state='committed'{' AND event_id IN (SELECT event_id FROM picked WHERE n=1)' if args else ''} GROUP BY event_id
             )
-            SELECT m.id,m.title,CASE WHEN COALESCE(m.body_sha256,'')='' THEN m.body END AS unhashed,
+            SELECT m.id,m.title,m.body,e.story,
                 m.body_sha256,m.created,m.last_active,m.type,m.bucket,m.importance,m.pinned,m.meaning,m.why_remembered,
                 e.event_id,e.status AS event_status,e.title AS event_title,e.first_at AS event_first_at,
                 e.updated_at AS event_updated_at,e.payload_json AS ext,e.story_source,sc.n AS stage_count,s.locked
@@ -697,7 +696,7 @@ def read_dream_memories(db, memory_id=None, *, select=None):
                 AND (e.event_id IS NOT NULL OR NOT EXISTS(SELECT 1 FROM events WHERE memory_id=m.id AND status='closed')){' AND m.id' + scope if args else ''}
             ORDER BY m.created DESC,m.id DESC""", args).fetchall()
         if not rows:
-            return empty()
+            return []
         links = reader.experience_links(r['id'] for r in rows)
         event_ids = [r['event_id'] for r in rows if r['event_id']]
         reasons = stage_reasons(conn, event_ids)
@@ -735,24 +734,13 @@ def read_dream_memories(db, memory_id=None, *, select=None):
                                         and revision.get('revision_id') == payload.get('revision_id')),
                 'ending_evidence': {ref: quote} if isinstance(quote, str) and quote.strip() and not contains_secret(quote) else {},
             })
-            body_hash = row['body_sha256'] or sha256_hex(row['unhashed'] or '')[:16]
+            body_hash = row['body_sha256'] or sha256_hex(row['body'] or '')[:16]
             version = dream_version_fields(card, body_hash=body_hash, updated_at=row['event_updated_at'] or '')
             card['fingerprint'] = json_fingerprint(version)[:16]
             card['title'] = card['title'] or mid
+            card.update(body=row['body'] or '', event_story=row['story'] or '')
             memories.append(card)
 
-        def load(items):
-            if not (lookup := {m['id']: m for m in items}):
-                return
-            pairs = {mid: it['event_id'] or None for mid, it in lookup.items()}
-            for mid, body, story in conn.execute(
-                'SELECT m.id,m.body,e.story FROM json_each(?) picked JOIN memories m ON m.id=picked.key LEFT JOIN events e ON e.event_id=picked.value',
-                (json.dumps(pairs),)):
-                lookup[mid].update(body=body or '', event_story=story or '')
-
-        if select:
-            return select(memories, load)
-        load(memories)
         return memories
 
 

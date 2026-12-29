@@ -3,7 +3,7 @@ import type { ReasoningEffort, VeilModel } from "./types/veil";
 
 const VALID_EFFORTS: ReasoningEffort[] = ["", "none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-function modelIcon(model: string): VeilModel["iconKey"] {
+export function modelIcon(model: string): VeilModel["iconKey"] {
   if (/gemini/i.test(model)) return "gemini";
   if (/claude/i.test(model)) return "claude";
   if (/grok/i.test(model)) return "grok";
@@ -38,9 +38,14 @@ export function deriveModelCatalog(view: Snapshot["models"]) {
   const activeModel = models.find((m) => m.id === activeModelId);
   const rawEffort = String(view?.request_options?.peter?.reasoning_effort || "");
   const reasoningEffort = VALID_EFFORTS.find((option) => option === rawEffort) ?? "";
-  let baseEfforts: ReasoningEffort[] = ["", "none", "low", "medium", "high", "xhigh"];
-  if (activeModel?.iconKey === "gemini") baseEfforts = ["", "minimal", "low", "medium", "high"];
-  if (activeModel?.iconKey === "claude") baseEfforts = ["", "low", "medium", "high", "max"];
-  const effortOptions = reasoningEffort && !baseEfforts.includes(reasoningEffort) ? [...baseEfforts, reasoningEffort] : baseEfforts;
+  const effortOptions = reasoningOptions(activeModel?.iconKey, reasoningEffort);
   return { models, providers, activeModelId, reasoningEffort, effortOptions };
+}
+
+export function reasoningOptions(icon?: VeilModel["iconKey"], reasoningEffort?: ReasoningEffort) {
+  let baseEfforts: ReasoningEffort[] = ["", "none", "low", "medium", "high", "xhigh"];
+  if (icon === "gemini") baseEfforts = ["", "minimal", "low", "medium", "high"];
+  if (icon === "claude") baseEfforts = ["", "low", "medium", "high", "max"];
+  const effortOptions = reasoningEffort && !baseEfforts.includes(reasoningEffort) ? [...baseEfforts, reasoningEffort] : baseEfforts;
+  return effortOptions;
 }

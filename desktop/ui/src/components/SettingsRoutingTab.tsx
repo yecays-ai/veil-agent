@@ -1,4 +1,4 @@
-import { planBillingNotice } from "../modelCatalog";
+import { modelIcon, planBillingNotice, reasoningOptions } from "../modelCatalog";
 import type { SettingsView } from "./SettingsModelsTab";
 import {
   VEIL_BUTTON,
@@ -14,6 +14,7 @@ const ROLES = [
   ["autonomy", "自主活动"],
   ["delegate", "子 Agent"],
   ["background", "记忆后台"],
+  ["dream", "Dream 认知整理"],
   ["glance", "瞄一眼"],
   ["image_gen", "生图"],
   ["translation", "翻译"],
@@ -46,6 +47,8 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
   const selected = view.use[role];
   const effective = selected === "follow-chat" || (role === "delegate" && !selected) ? view.use.peter : selected;
   const plan = view.models.find((m) => m.id === effective)?.protocol === "chatgpt_plan";
+  const dream = view.models.find((m) => m.id === view.use.dream);
+  const dreamOptions = view.request_options?.dream || {};
   const background = view.models.find((m) => m.id === view.use.background);
   const saveOptions = (values: Record<string, unknown>) => onSave({
     role_options: { role, model: effective || null, previous: view.request_options?.[role] || {}, values },
@@ -88,13 +91,14 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
             className="w-1/2 rounded-xl px-3 py-2 text-sm"
             style={VEIL_INPUT_STYLE}
             disabled={busy}
-            value={view.use[id] || ""}
+            aria-label={label}
+            value={view.use[id] || (id === "dream" ? "follow-chat" : "")}
             onChange={(e) => void selectModel(id, e.target.value, e.currentTarget)}
           >
             {(id === "delegate" || id === "image_gen" || id === "translation") && (
               <option value="">{id === "delegate" ? "跟随聊天模型" : "未配置"}</option>
             )}
-            {(id === "autonomy" || id === "glance") && <option value="follow-chat">跟随聊天模型</option>}
+            {(id === "autonomy" || id === "glance" || id === "dream") && <option value="follow-chat">跟随聊天模型</option>}
             {view.models.filter((m) => id !== "image_gen" || m.protocol !== "chatgpt_plan").map((m) => (
               <option key={m.id} value={m.id}>
                 {m.label || m.model} · {m.endpoint_name}{m.key_set ? "" : m.protocol === "chatgpt_plan" ? "（订阅未授权）" : "（未配置 Key）"}
@@ -104,6 +108,22 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
         </div>
       ))}
 
+      {dream && (
+        <label className="flex items-center justify-between gap-3 text-sm">
+          Dream 推理强度
+          <select aria-label="Dream 推理强度" className="w-1/2 rounded-xl px-3 py-2" style={VEIL_INPUT_STYLE} disabled={busy}
+            value={String(dreamOptions.reasoning_effort || "")}
+            onChange={({ target }) => {
+              const values = { ...dreamOptions };
+              if (target.value) values.reasoning_effort = target.value;
+              else delete values.reasoning_effort;
+              void onSave({ role_options: { role: "dream", model: dream.id, previous: dreamOptions, values } });
+            }}>
+            {reasoningOptions(modelIcon(dream.model)).map((v) => <option key={v} value={v}>{v || "模型默认"}</option>)}
+          </select>
+        </label>
+      )}
+      <p className="text-xs">Dream 使用共享预算。跟随聊天时，推理设置也随聊天模型切换。</p>
       <div className="pt-3 border-t border-border">
         <h2 className="text-sm font-medium mb-2">备用模型</h2>
         {view.authorized_models.map((id) => {
@@ -146,7 +166,7 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
             onChange={(e) => onStateChange((prev) => ({ ...prev, role: e.target.value }))}
           >
             {ROLES.map(([id, label]) => (
-              <option key={id} value={id}>{label}</option>
+              <option key={id} disabled={id === "dream" && !dream} value={id}>{label}</option>
             ))}
           </select>
           {plan && <p className="text-xs">订阅仅支持 reasoning_effort，无法指定输出上限。</p>}

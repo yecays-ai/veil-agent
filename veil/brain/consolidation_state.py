@@ -1,7 +1,7 @@
 """Background memory settings, Dream parsing, and persistent run state."""
 import json
 from datetime import datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 
 from veil.brain.storage.primitives import event_clock_time as _parse_dt, load_json_dict
@@ -49,22 +49,9 @@ def experience_cap(store, path, fallback):
         return Decimal(0)
 
 
-DEFAULTS = {
-    'enabled': False, 'interval_hours': 24, 'max_runs_per_day': 2, 'daily_budget_cny': 1.0,
-    'timeout_seconds': 25, 'max_new_memories': 10, 'max_anchor_memories': 6,
-    'max_autonomy_items': 6, 'min_new_items': 2,
-}
-_INT_RANGES = {
-    'interval_hours': (1, 168), 'max_runs_per_day': (1, 12), 'timeout_seconds': (5, 120),
-    'max_new_memories': (2, 24), 'max_anchor_memories': (0, 16),
-    'max_autonomy_items': (0, 16), 'min_new_items': (1, 10),
-}
-_FLOAT_RANGES = {'daily_budget_cny': (0.0, 5.0)}
+DEFAULTS = {'enabled': False, 'interval_hours': 24}
 DREAM_WINDOW = timedelta(hours=8)
-MAX_COMMIT_ATTEMPTS = 3
 POLICY_VERSION = 's6-3.v1'
-MAX_RESPONSE_CHARS = 32_000
-MAX_COGNITION_UPDATES = 4
 _CODE_FENCE = '```'
 _VALID_SECTIONS = frozenset({'relationship', 'growth', 'facts'})
 
@@ -72,16 +59,8 @@ _VALID_SECTIONS = frozenset({'relationship', 'growth', 'facts'})
 def _validate_value(key, value):
     if key == 'enabled':
         return value if type(value) is bool else None
-    if key in _INT_RANGES:
-        low, high = _INT_RANGES[key]
-        return value if type(value) is int and low <= value <= high else None
-    if key in _FLOAT_RANGES and type(value) is not bool:
-        try:
-            dec = Decimal(str(value).strip())
-        except (InvalidOperation, ValueError, AttributeError):
-            return None
-        low, high = _FLOAT_RANGES[key]
-        return float(dec) if dec.is_finite() and Decimal(str(low)) <= dec <= Decimal(str(high)) else None
+    if key == 'interval_hours' and type(value) is int and 1 <= value <= 168:
+        return value
     return None
 
 
@@ -108,7 +87,7 @@ def update_settings(store, role, values, expected_revision):
     current, revision = settings_snapshot(store, role)
     if expected_revision is not None and int(expected_revision) != revision:
         return {'ok': False, 'error': '配置已在其他窗口被更新，请刷新后再保存。',
-                'status_code': 409, 'settings_revision': revision, 'settings': {**DEFAULTS, **current}}, None
+                'status_code': 409, 'settings_revision': revision, 'settings': {**DEFAULTS, **current}}
     updates, rejected = {}, {}
     for key, value in (values or {}).items():
         if key not in DEFAULTS:
@@ -122,14 +101,14 @@ def update_settings(store, role, values, expected_revision):
     path = f'{role}/cognitive-consolidation.json'
     store.replace(path, {**merged, '_revision': revision})
     return {'ok': True, 'settings': {**DEFAULTS, **merged}, 'settings_revision': revision,
-            'updated': updates, 'rejected': rejected, 'persistence_path': path}, current.get('daily_budget_cny', DEFAULTS['daily_budget_cny'])
+            'updated': updates, 'rejected': rejected, 'persistence_path': path}
 
 
 def _empty_state():
     return {
         'version': 1, 'processed_memories': {}, 'processed_autonomy': {},
         'in_flight': None, 'pending_commit': None, 'last_run_at': '', 'last_success_at': '',
-        'last_run_id': '', 'last_status': 'never', 'last_reason': '', 'day': '', 'runs_today': 0,
+        'last_run_id': '', 'last_status': 'never', 'last_reason': '', 'skip_night': '', 'day': '', 'runs_today': 0,
         'consecutive_failures': 0, 'cooldown_until': '', 'budget_backoff_streak': 0,
         'budget_exhausted_snapshot': None, 'experience_candidates': [], 'batch_retry': {},
         'totals': dict.fromkeys(('runs', 'completed', 'skipped', 'failed', 'budget_exhausted',
@@ -157,7 +136,7 @@ def record_truncation(state, batch):
     retry = state['batch_retry']
     sent = batch['new_memories'] + batch['autonomy_items']
     retry['limit'] = max(1, len(sent) // 2)
-    if len(sent) == 1 and not batch['anchor_memories']:
+    if len(sent) == 1 and not batch['inputs_summary']['anchor_memory_ids']:
         item, = sent
         # A failed manual retry goes behind the other paused items.
         blocked = retry.setdefault('blocked', {})
@@ -206,7 +185,7 @@ def _unique_object(pairs):
 
 def _parse_updates(raw_updates):
     updates = []
-    for row in raw_updates[:MAX_COGNITION_UPDATES]:
+    for row in raw_updates:
         if not isinstance(row, dict) or not isinstance(row.get('text'), str):
             continue
         kind = str(row.get('kind') or 'new').strip()
@@ -223,12 +202,12 @@ def _parse_updates(raw_updates):
         raw_retire = row.get('retire_ids') or []
         updates.append({
             'kind': kind, 'section': section,
-            'text': body if kind == 'rewrite' else body[:600],
+            'text': body,
             'replace_id': str(row.get('replace_id') or '').strip() if kind == 'revision' else '',
-            'retire_ids': ([str(r).strip() for r in raw_retire[:8] if isinstance(r, str) and r.strip()]
+            'retire_ids': ([str(r).strip() for r in raw_retire if isinstance(r, str) and r.strip()]
                            if kind == 'revision' and isinstance(raw_retire, list) else []),
-            'reason': reason[:400],
-            'evidence_refs': [r.strip() for r in refs[:12]],
+            'reason': reason,
+            'evidence_refs': [r.strip() for r in refs],
             'claim_status': claim_status if claim_status in ('evidence_backed', 'uncertain') else 'uncertain',
         })
     return updates
@@ -236,7 +215,7 @@ def _parse_updates(raw_updates):
 
 def parse_consolidation_output(raw_text):
     """Strict parser for the consolidation analyzer's JSON output."""
-    if not isinstance(raw_text, str) or not raw_text.strip() or len(raw_text) > MAX_RESPONSE_CHARS:
+    if not isinstance(raw_text, str) or not raw_text.strip():
         raise ValueError('invalid_response_size')
     text = raw_text.strip()
     if text.startswith(_CODE_FENCE) and text.endswith(_CODE_FENCE):
@@ -275,25 +254,9 @@ def parse_consolidation_output(raw_text):
                 if not isinstance(ref, str) or not ref.startswith('chat:') or not isinstance(quote, str) or not quote.strip():
                     continue
                 values.update(evidence_ref=ref, evidence_quote=quote)
-            out.append({**values, 'reason': reason[:300]})
+            out.append({**values, 'reason': reason})
         result[key] = out
     return result
-
-
-def build_run_record(*, run_id, started_at, finished_at, trigger, status, reason,
-                     batch_key='', inputs=None, results=None, cost_cny=0.0, **optional):
-    rec = {
-        'run_id': run_id, 'started_at': started_at, 'finished_at': finished_at,
-        'trigger': trigger, 'status': status, 'reason': reason,
-        'batch_key': batch_key, 'policy_version': POLICY_VERSION,
-        'inputs': inputs if inputs is not None else {},
-        'results': results if results is not None else {}, 'cost_cny': cost_cny,
-    }
-    for key in ('original_cost_cny', 'resumed_from_pending_commit', 'prompt_tokens',
-                'completion_tokens', 'cached_tokens', 'cache_status', 'duration_ms'):
-        if optional.get(key) is not None:
-            rec[key] = optional[key]
-    return rec
 
 
 def inputs_summary_for(batch):
@@ -326,13 +289,4 @@ def _redact_run_for_log(record):
         **{k: [dict(i) for i in (res.get(k) or []) if isinstance(i, dict)]
            for k in ('event_revisions', 'event_moves', 'event_closures')},
     }
-    out = {k: record.get(k, '') for k in ('run_id', 'started_at', 'finished_at', 'trigger',
-                                          'status', 'reason', 'batch_key')}
-    out.update(
-        policy_version=record.get('policy_version', POLICY_VERSION),
-        inputs=dict(record.get('inputs') or {}), results=redacted_res,
-        cost_cny=record.get('cost_cny', 0.0),
-        **{k: record[k] for k in ('original_cost_cny', 'resumed_from_pending_commit', 'prompt_tokens',
-                                  'completion_tokens', 'cached_tokens', 'cache_status', 'duration_ms') if k in record},
-    )
-    return out
+    return dict(record, results=redacted_res)

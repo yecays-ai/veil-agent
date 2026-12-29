@@ -88,7 +88,9 @@ def set_consolidation_settings(hub, values, *, expected_revision=None):
     return _with_consolidator(hub, lambda c: {**c.update_settings(values, expected_revision=expected_revision), 'status': c.status()})
 
 
-def run_consolidation(hub, *, force=False):
+def run_consolidation(hub, *, force=False, action=None):
+    if action is not None:
+        return _with_consolidator(hub, lambda c: c.control(action))
     return _with_consolidator(hub, lambda c: {**c.run_once(trigger='manual', force=bool(force)), 'consolidation': c.status()})
 
 
@@ -260,8 +262,8 @@ def overview(hub):
         except Exception:
             recall_config = None
     cs = consolidation_status(hub, runs_limit=3, experience_limit=1)
-    cons_summary = {k: cs[k] for k in ('available', 'error', 'settings', 'revision',
-                                       'effective', 'budget', 'totals', 'policy_version') if k in cs}
+    cons_summary = {k: cs[k] for k in ('available', 'error', 'settings', 'settings_revision',
+                                       'effective', 'budget', 'totals', 'policy_version', 'recent_runs') if k in cs}
     return {
         'schema_version': 1, 'source': 'brain.db', 'counts': counts,
         'trends': {'7d': trend_7d, '30d': trend_30d}, 'growth': week, 'layers': layers,

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertCircle, AlertTriangle, CheckCircle2, RefreshCw, Search } from "lucide-react";
 import { api } from "../liveChat";
 import {
@@ -86,21 +86,32 @@ type Health = {
 type DreamStatus = {
   available?: boolean;
   error?: string;
-  effective?: { status_text?: string; last_run_at?: string; last_status?: string; last_reason?: string; runs_today?: number; max_runs_per_day?: number };
-  budget?: { spent_cny?: string | null; daily_cap_cny?: string; unavailable?: boolean };
+  settings?: { enabled: boolean; interval_hours: number };
+  settings_revision?: number;
+  effective?: { status_text?: string; last_run_at?: string; last_status?: string; last_reason?: string;
+    model: string; effort?: string; follow_chat: boolean; running: boolean; code: string;
+    pending_memories: number; pending_autonomy: number; oldest?: string };
+  budget?: { pending_cny?: string; spent_cny?: string | null; remaining_cny?: string; unavailable?: boolean };
+  recent_runs?: { cost_cny: number; inputs?: { new_memory_ids?: string[]; autonomy_ids?: string[] };
+    results?: { cognition_updates?: { governance_outcome: string; section: string }[] } }[];
 };
 type EngineTab = "overview" | "recall" | "health";
 
 const dreamResult: Record<string, string> = {
   completed: "本次整理已完成",
   output_truncated: "整理输出被截断，本次未写入",
+  reasoning_exhausted: "推理用完了可用输出额度",
+  payload_too_large: "单条材料超出模型容量",
+  settings_changed: "设置已变化，将使用新配置",
   failure_backoff: "上次整理未完成，请稍后重试",
-  daily_run_limit: "今日整理次数已用完",
+  running: "整理已开始",
+  stopped: "已停止，本晚不再自动整理",
+  invalid_response: "模型未返回有效的整理结果",
+  timeout: "模型连接超时",
+  context_limit: "上下文容量不足",
   budget_exhausted: "整理额度不足",
-  budget_cap_zero: "整理日额度为 ¥0",
   already_running: "正在整理中",
   no_new_material: "没有新材料",
-  below_minimum: "新材料尚未达到整理数量",
 };
 
 function HealthIssueCard({ check }: { check: HealthCheck }) {
@@ -353,17 +364,28 @@ export function MemoryEngineView({
 
   const locked = busy || loading;
 
-  const runDream = () => {
+  const state = dream?.effective, last = dream?.recent_runs?.[0];
+  useEffect(() => {
+    if (!state?.running || tab !== "overview") return;
+    const id = window.setTimeout(reload, 3000);
+    return () => window.clearTimeout(id);
+  }, [state, tab, reload]);
+  const saveDream = (values: Record<string, boolean | number>) => run(async () => {
+    await api("/api/brain/consolidation/settings", { values, expected_revision: dream?.settings_revision });
+    setNotice("");
+    reload();
+  });
+  const runDream = (action: string) => {
     if (busy) return;
     setNotice("");
     void run(async () => {
-      const result = await api<{ status: string; reason?: string }>("/api/brain/consolidation/run", { force: false })
+      const result = await api<{ status: string; reason?: string }>("/api/brain/consolidation/run", { action })
         .catch(error => {
           if (!error?.data?.reason) throw error;
           return error.data;
         });
       const outcome = result.reason || result.status;
-      setNotice(dreamResult[outcome] || outcome);
+      if (outcome !== "running") setNotice(dreamResult[outcome] || outcome);
       reload();
     });
   };
@@ -487,14 +509,27 @@ export function MemoryEngineView({
                 <section>
                   <div className="flex justify-between items-center">
                     <h2 className="font-editorial text-[20px]">认知整理</h2>
-                    <MemoryButton disabled={busy || dream?.available === false || !dream} onClick={runDream}>整理一次</MemoryButton>
+                    <MemoryButton disabled={busy || dream?.available === false || !dream} onClick={() => runDream(state?.running ? "stop" : "start")}>
+                      {state?.running ? "停止" : state?.code === "skipped_night" ? "继续整理" : "整理一次"}
+                    </MemoryButton>
                   </div>
                   {dream?.available === false ? (
                     <p className="text-xs mt-2" role="alert">{dream.error || "暂时无法读取整理状态"}</p>
                   ) : dream?.available && (
                     <div className="text-xs mt-2 leading-6 text-ink-muted">
-                      <p>{dream.effective?.status_text || ""}</p>
-                      <p>{dream.budget?.unavailable || dream.budget?.spent_cny == null ? "今日账本暂不可读" : `今日 ¥${dream.budget.spent_cny}`} / 上限 ¥{dream.budget?.daily_cap_cny ?? "—"} · {dream.effective?.runs_today ?? 0}/{dream.effective?.max_runs_per_day ?? "—"} 次</p>
+                      <p>{state?.status_text} · {state?.model} · {state?.follow_chat ? "跟随聊天" : "独立模型"} · 推理 {state?.effort || "模型默认"}</p>
+                      <p>待整理 {state?.pending_memories} 条记忆、{state?.pending_autonomy} 次自主活动 {state?.oldest && `· 最早 ${stamp(state.oldest)}`}</p>
+                      <p>{dream.budget?.spent_cny == null ? "今日账本暂不可读" : `今日 ¥${dream.budget.spent_cny} · 共享余额 ¥${dream.budget.remaining_cny}`}</p>
+                      {Number(dream.budget?.pending_cny) > 0 && <p>在途预留 ¥{dream.budget?.pending_cny}，停止后按回执结算</p>}
+                      {last && <p>上批送出 {last.inputs?.new_memory_ids?.length || 0} 条记忆、{last.inputs?.autonomy_ids?.length || 0} 次活动 · 采纳 {last.results?.cognition_updates?.filter(u => u.governance_outcome === "accepted").length || 0} 条认知 · ¥{last.cost_cny}</p>}
+                      <div className="flex flex-wrap gap-4">
+                        <select aria-label="自动整理间隔" disabled={busy} value={Math.ceil((dream.settings?.interval_hours || 24) / 24)}
+                          onChange={e => saveDream({ interval_hours: Number(e.target.value) * 24 })}>
+                          {[1, 2, 3, 4, 5, 6, 7].map(n => <option key={n} value={n}>{n === 1 ? "每晚" : `每 ${n} 晚`}</option>)}
+                        </select>
+                        <button disabled={busy} onClick={() => saveDream({ enabled: !dream.settings?.enabled })}>{dream.settings?.enabled ? "暂停自动整理" : "开启自动整理"}</button>
+                        {dream.settings?.enabled && !state?.running && state?.code !== "skipped_night" && <button disabled={busy} onClick={() => runDream("skip")}>跳过今晚</button>}
+                      </div>
                       {dream.effective?.last_run_at && (
                         <p>上次 {stamp(dream.effective.last_run_at)} · {dreamResult[lastDream] || lastDream}</p>
                       )}

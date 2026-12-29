@@ -27,20 +27,27 @@ test("Brain overview shows authoritative consolidation state and manual run", as
     if (p === "/api/brain/overview")
       return overview({
         available: true,
+        settings: {enabled: false, interval_hours: 24}, settings_revision: 3,
         effective: {
           status_text: "fixture off",
           runs_today: 0,
-          max_runs_per_day: 2,
+          pending_memories: 171, pending_autonomy: 553, model: "fixture", effort: "high",
         },
-        budget: { spent_cny: "0", daily_cap_cny: "2" },
+        budget: { spent_cny: "0", remaining_cny: "10" },
       });
+    if (p === "/api/brain/consolidation/settings") return {ok:true};
     if (p === "/api/brain/consolidation/run")
       return { status: "completed" };
     throw Error(p);
   });
   assert.ok(f.text(f.tree).includes("fixture off"));
-  assert.ok(f.text(f.tree).includes("上限 ¥2"));
+  assert.match(f.text(f.tree), /171 条记忆、553 次自主活动/);
+  assert.match(f.text(f.tree), /共享余额 ¥10/);
   assert.ok(f.text(f.tree).includes("整理失败 · 等待重试"));
+  await f.act(f.button("开启自动整理"));
+  assert.equal(calls[1][1].values.enabled, true);
+  assert.equal(calls[1][1].expected_revision, 3);
+  calls.splice(0, 2);
   await f.act(f.button("整理一次"));
   assert.ok(f.text(f.tree).includes("本次整理已完成"));
   assert.deepEqual(calls.map(([p]) => p), [
@@ -55,7 +62,7 @@ test("A truncated manual Dream refreshes its charge and reports the retry cooldo
     if (path === "/api/brain/overview") return overview({
       available: true,
       effective: { runs_today: runs ? 1 : 0, max_runs_per_day: 2 },
-      budget: { spent_cny: runs ? "0.12" : "0", daily_cap_cny: "2" },
+      budget: { spent_cny: runs ? "0.12" : "0", remaining_cny: "9.88" },
     });
     assert.equal(path, "/api/brain/consolidation/run");
     const reason = ++runs === 1 ? "output_truncated" : "failure_backoff";
@@ -66,7 +73,7 @@ test("A truncated manual Dream refreshes its charge and reports the retry cooldo
   assert.match(f.text(f.tree), /今日 ¥0\.12/);
   await f.act(f.button("整理一次"));
   assert.match(f.text(f.tree), /稍后重试/);
-  assert.match(f.text(f.tree), /1\/2 次/);
+  assert.match(f.text(f.tree), /共享余额 ¥9.88/);
 });
 test("Brain overview shows budget unavailable instead of zero or NaN when ledger is unreadable", async () => {
   const f = await engine("overview", async (p) => {
@@ -77,7 +84,7 @@ test("Brain overview shows budget unavailable instead of zero or NaN when ledger
           code: "budget_unavailable",
           status_text: "今日费用账本暂不可读（未统计为 0，发送前仍受预算上限约束）",
           runs_today: 0,
-          max_runs_per_day: 2,
+          pending_memories: 171, pending_autonomy: 553, model: "fixture", effort: "high",
         },
         budget: { spent_cny: null, pending_cny: null, remaining_cny: null, daily_cap_cny: "2", unavailable: true },
       });
@@ -87,43 +94,6 @@ test("Brain overview shows budget unavailable instead of zero or NaN when ledger
   assert.ok(text.includes("今日账本暂不可读"));
   assert.ok(!text.includes("今日 ¥0"));
   assert.ok(!text.includes("NaN"));
-});
-test("Bookkeeping ApiBudgetPage renders unavailable consolidation budget without NaN or zero", () => {
-  const { readFileSync } = require("node:fs");
-  const path = require("node:path");
-  const vm = require("node:vm");
-  const { transformSync } = require("esbuild");
-  const src = readFileSync(path.join(__dirname, "../bookkeeping/src/components/ApiBudgetPage.tsx"), "utf8");
-  const code = transformSync(src, { loader: "tsx", format: "cjs", target: "es2022", jsx: "automatic" }).code;
-  const jsx = (type, props) => (typeof type === "function" ? type(props || {}) : { type, props: props || {} });
-  const stubs = {
-    react: { useState: (init) => [typeof init === "function" ? init() : init, () => {}] },
-    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
-    "../ledger/memberNames": { useMemberNames: () => ({ peter: "Mira", lan: "Lan" }) },
-    "lucide-react": new Proxy({}, { get: (_, k) => String(k) }),
-    "./HandDrawnIcons": { WarmCategoryIcon: "icon" },
-    "./BottomSheet": { BottomSheet: "sheet", sheetPanelClass: "" },
-    "../ledger/backend": { request: async () => ({}) },
-  };
-  const mod = { exports: {} };
-  vm.runInNewContext(code, { exports: mod.exports, module: mod, require: (id) => stubs[id] ?? assert.fail("unexpected " + id) });
-  const tree = mod.exports.ApiBudgetPage({
-    data: {
-      schema_version: 1, day: "2026-12-26", pending_cny: "0", ledger_unverified: false, categories: [],
-      daily: { spent_cny: "0.5", limit_cny: "10", remaining_cny: "9.5" },
-      monthly: { spent_cny: "1", limit_cny: "100", remaining_cny: "99" },
-      cognitive_consolidation: {
-        enabled: true, daily_cap_cny: "2", interval_hours: 24, max_runs_per_day: 2,
-        spent_cny: null, pending_cny: null, remaining_cny: null, budget_unavailable: true,
-        status_text: "今日费用账本暂不可读",
-      },
-    },
-    onRefresh: async () => {},
-  });
-  const rendered = JSON.stringify(tree);
-  assert.ok(rendered.includes("今日账本暂不可读（未计为 0）"));
-  assert.ok(!rendered.includes("NaN"));
-  assert.ok(!rendered.includes("已用 ¥0"));
 });
 test("Brain Health can run the first scan without an existing report", async () => {
   let calls = [];

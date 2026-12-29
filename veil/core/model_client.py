@@ -172,6 +172,8 @@ def _build_gemini_payload(messages, *, max_tokens, json_output, tools, options, 
         gen['thinkingConfig'] = {'thinkingBudget': 0}
     elif isinstance(tc := (options.get('extra_body') or {}).get('thinkingConfig'), dict):
         gen['thinkingConfig'] = dict(tc)
+    elif effort := options.get('reasoning_effort'):
+        gen['thinkingConfig'] = {'thinkingLevel': effort.upper()}
     payload = {'contents': contents, 'generationConfig': gen}
     if sys_parts:
         payload['systemInstruction'] = {'parts': sys_parts}
@@ -415,6 +417,7 @@ def _chat_completion_result(response, *, want_message, detail):
 
 
 def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=None):
+    import httpx
     from httpx import Client, ConnectError, ConnectTimeout
     from openai import APIConnectionError, OpenAI, RateLimitError
     clients, http_pools, lock = {}, {}, threading.Lock()
@@ -461,7 +464,7 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
         pool = _http_pool(p['base_url'])
         try:
             resp = pool.post(url, json=payload, headers=headers,
-                             timeout=max(0.001, min(timeout, request_timeout)) if request_timeout is not None else timeout)
+                             timeout=request_timeout)
         except (ConnectError, ConnectTimeout) as exc:
             raise RequestNotSent('未能建立模型连接，本次未发送。') from exc
         if resp.status_code >= 400:
@@ -473,12 +476,12 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
         raw_p = _provider if _provider is not None else provider if provider is not None else cfg.provider
         role = _purpose or purpose or ('background' if provider is not None else 'peter')
         p, key, options = _snapshot(raw_p, role)
+        duration = httpx.Timeout(timeout, read=None) if role == 'dream' else min(timeout, request_timeout or timeout)
         if p.get('protocol') == PLAN_PROTOCOL:
             from veil.core.chatgpt_plan import PlanError, access_token
 
             if p['base_url'].rstrip('/') != PLAN_URL or role == 'image_gen':
                 raise RequestNotSent('ChatGPT 订阅仅支持官方地址的文本模型请求。')
-            duration = min(timeout, request_timeout) if request_timeout is not None else timeout
             try:
                 with OpenAI(api_key=access_token(root), base_url=PLAN_URL, max_retries=0, timeout=duration,
                             http_client=Client(timeout=duration, follow_redirects=False)) as client:
@@ -510,10 +513,10 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
         if p.get('protocol') == 'gemini_native':
             return _call_gemini(p, key, messages, max_tokens=req_tokens, json_output=json_output, tools=tools,
                                 options=options, thinking_disabled=disabled, message_output=message_output,
-                                detail=detail, request_timeout=request_timeout)
+                                detail=detail, request_timeout=duration)
         client = client_for(p, key=key)
-        if request_timeout is not None:
-            client = client.with_options(timeout=max(0.001, min(timeout, request_timeout)))
+        if duration != timeout:
+            client = client.with_options(timeout=duration)
         request = _chat_completion_payload(p, messages, tools, options, req_tokens, disabled, json_output)
         try:
             response = client.chat.completions.create(**request)

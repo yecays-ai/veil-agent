@@ -1,13 +1,14 @@
 """Read the evidence Dream can use and check it again when applying its edits."""
+import json
 from pathlib import Path
 
 from veil.brain.content_safety import contains_secret as _contains_secret
-from veil.brain.dream_batch import ongoing_versions
-from veil.brain.learned_evidence import _EvidenceBudget, current_chat_evidence
+from veil.brain.dream_batch import ongoing_versions, pack_memory
+from veil.brain.learned_evidence import current_chat_evidence
 from veil.brain.profile_maintenance import ongoing_entries, relationship_entries
 from veil.brain.storage.brain_read import dream_version_fields, read_dream_memories
 from veil.brain.storage.primitives import (
-    SOURCE_REF, event_clock_time as _parse_dt, json_fingerprint, norm_text as _norm_text, normalize_paragraphs, short_text,
+    SOURCE_REF, event_clock_time as _parse_dt, json_fingerprint, norm_text as _norm_text, normalize_paragraphs,
 )
 from veil.core.facts import activity_deliveries, activity_note, autonomy_tool_refs
 from veil.tools.recorded_tools import recorded_target, recorded_tool_name
@@ -94,25 +95,79 @@ class DreamProfile:
             decision, result = activity_note(row), str(row.get('result') or '').strip()
             focus, next_step = str(row.get('current_focus') or '').strip(), str(row.get('next_step') or '').strip()
             tools = [t for t in row.get('tools') or [] if isinstance(t, dict) and t.get('tool')]
-            ok_tools = [{'tool': recorded_tool_name(t), 'path': str(recorded_target(t, t.get('path')) or '')[:80],
-                         'state': '成功', **autonomy_tool_refs(t)} for t in tools if t.get('state') == '成功'][:6]
-            lab_changed = [str(p)[:100] for p in (row.get('lab_files_changed') or [])[:6]]
+            ok_tools = [{'tool': recorded_tool_name(t), 'path': str(recorded_target(t, t.get('path')) or ''),
+                         'state': '成功', **autonomy_tool_refs(t)} for t in tools if t.get('state') == '成功']
+            lab_changed = list(row.get('lab_files_changed') or [])
             if not (ok_tools or lab_changed or decision or focus):
                 stats['excluded_unaudited'] += 1
                 continue
-            out.append({
-                'id': 'autonomy:' + started, 'started_at': started, 'result': result,
-                'decision': short_text(decision, 240), 'focus': short_text(focus, 140), 'next_step': short_text(next_step, 140),
-                'ok_tools': ok_tools, 'lab_files_changed': lab_changed,
-                'fingerprint': json_fingerprint([started, result, decision[:120], len(ok_tools), lab_changed])[:16],
-            })
-        return out, stats
+            item = dict(id='autonomy:' + started, started_at=started, result=result, decision=decision,
+                        focus=focus, next_step=next_step, ok_tools=ok_tools, lab_files_changed=lab_changed)
+            item['fingerprint'] = json_fingerprint(item)[:24]
+            item['legacy'] = json_fingerprint([started, result, decision[:120], min(6, len(ok_tools)),
+                                                [str(p)[:100] for p in lab_changed[:6]]])[:16]
+            out.append(item)
+        return list({row['id']: row for row in out}.values()), stats
 
-    def memories(self, memory_id=None, *, select=None):
-        return read_dream_memories(self.db_path, memory_id, select=select)
+    def memories(self, memory_id=None):
+        return read_dream_memories(self.db_path, memory_id)
 
     def events(self):
         return self.memory.event_memory() if self.memory is not None else None
+
+    def lookup(self, name, args, batch, limit):
+        from veil.brain.memory_lookup import MemoryLookup
+        from veil.chat.chat_search import search_chat
+        from veil.core.agent_types import user_name
+
+        if not isinstance(args, dict):
+            raise ValueError('Expected a JSON object.')
+        if name == 'dig_back':
+            mid = args.get('message_id')
+            saved = self._chats({mid} if mid else None)
+            if mid:
+                if mid not in saved:
+                    return 'No visible message.'
+                text = saved[mid]['text']
+                if not _contains_secret(text):
+                    ref = 'chat:' + mid
+                    batch.setdefault('checked', {})[ref] = json_fingerprint(text)
+                    batch['batch_refs'].append(ref)
+                return text
+            rows = [dict(row, message_id=key, content=row['text']) for key, row in saved.items()]
+            return search_chat(rows, args.get('keywords'), args.get('since'), args.get('until'),
+                               limit=limit, reader=user_name(self.cfg))[0]
+        if name == 'my_log':
+            items, _ = self.activities()
+            term = args['query'].strip().casefold() if isinstance(args.get('query'), str) else ''
+            if not term:
+                return 'Give a date, keyword or activity ID.'
+            matches = [i for i in items if term in str(i).casefold() and not _contains_secret(i)]
+            result = json.dumps(matches, ensure_ascii=False)
+            if len(result.encode()) > limit and len(matches) > 1:
+                return 'Narrow the search by date or ID: ' + ', '.join(i['id'] for i in matches)[:limit]
+            for item in matches:
+                batch.setdefault('checked', {})[item['id']] = item['fingerprint']
+                batch['batch_refs'].append(item['id'])
+            return result
+        if name == 'recall':
+            from veil.brain.recall.brain_retrieval import search_rows
+            rows, _ = search_rows(self.db_path, args['query'])
+            return json.dumps([{'memory_id': r['id'], 'title': r['title']} for r in rows], ensure_ascii=False)
+        if name == 'mem_shelf':
+            return MemoryLookup(self.memory).catalog(args, limit)[0]
+        if name != 'read_memory' or not isinstance(args.get('memory_id'), str):
+            raise ValueError('Unknown read tool or missing memory ID.')
+        mid = args['memory_id']
+        rows = self.memories(mid)
+        self.source_chats(rows)
+        result, status, _ = MemoryLookup(self.memory).read(args, limit, mark_seen=False)
+        if status == '成功' and rows and not _contains_secret(result):
+            item = rows[0]
+            if all(m['id'] != mid for m in batch['new_memories'] + batch['anchor_memories']):
+                batch['anchor_memories'].append(dict(item, whole=False))
+                batch['batch_refs'].append('memory:' + mid)
+        return result
 
     def snapshot(self):
         snap = {'facts': '', 'growth': '', 'section_capacity': {}, 'lan_text': {}, 'relationship_items': [], 'ongoing_items': []}
@@ -132,13 +187,20 @@ class DreamProfile:
         snap['ongoing_items'] = ongoing_entries(data['ongoing']['items'])
         return snap
 
+    def _chats(self, ids):
+        if not self.profile:
+            return {}
+        saved = self.profile.chat_index(self.profile.root / 'chat.jsonl', ids=ids, roles=('user', 'assistant'))
+        if saved is None:
+            raise OSError('Chat evidence unavailable')
+        return saved
+
     def source_chats(self, memories):
         """Only expose chat links whose stored quote still matches its visible original."""
         ids = {ref[5:] for m in memories for ref in m.get('chat_quotes', {})}
         saved, limit = {}, None
         if ids and self.profile:
-            saved = self.profile.chat_index(self.profile.root / 'chat.jsonl', _EvidenceBudget(self.profile.evidence_budget_ms),
-                                            ids=ids, roles=('user', 'assistant')) or {}
+            saved = self._chats(ids)
             if events := self.events():
                 limit = events.settings['evidence_chars']
         sources = {}
@@ -158,15 +220,17 @@ class DreamProfile:
                 row, quote = saved.get(ref[5:]), quotes.get(ref)
                 if current_chat_evidence(row, quote, saved_at, limit) and not _contains_secret(row['text']):
                     versions[ref] = json_fingerprint(row['text'])
-            m['chat_refs'] = [ref for ref in m['chat_refs'] if ref in versions][:6]
+            m['chat_refs'] = [ref for ref in m['chat_refs'] if ref in versions]
             if revision_ending and source in versions:
                 ending = {source: ' '.join(saved[source[5:]]['text'].split())}
             m['ending_evidence'] = {ref: q for ref, q in ending.items()
                                     if ref in versions and ' '.join(q.split()) == ' '.join(saved[ref[5:]]['text'].split())}
             m['chat_versions'] = {k: versions[k] for k in set(m['chat_refs']) | set(m['ending_evidence']) | {source} if k in versions}
+            m['legacy'] = m['fingerprint']
             if source in versions:
                 row = saved[source[5:]]
-                sources[m['id']] = {'ref': source, 'text': short_text(row['text'], 400), 'time': row['time']}
+                sources[m['id']] = {'ref': source, 'text': row['text'], 'time': row['time']}
+            m['fingerprint'] = json_fingerprint([pack_memory(m), m['chat_versions'], sources.get(m['id'])])[:24]
         return sources
 
     def _evidence_current(self, shown, refs):
@@ -182,7 +246,7 @@ class DreamProfile:
         for now in current:
             mid = now['id']
             sent = shown[mid]
-            if now['fingerprint'] != sent['fingerprint']:
+            if sent['fingerprint'] not in (now['fingerprint'], now['legacy']):
                 continue
             if 'chat_versions' not in sent and (sent.get('chat_refs') or sent.get('ending_evidence') or sent.get('source_chat_id')):
                 continue
@@ -196,7 +260,9 @@ class DreamProfile:
         return required <= verified
 
     def _accept_story(self, shown, story, *, moved_from=None):
-        for current in self.memories(shown['id']):
+        rows = self.memories(shown['id'])
+        self.source_chats(rows)
+        for current in rows:
             if current['event_story'] != normalize_paragraphs(story):
                 continue
             expected = shown
@@ -225,7 +291,14 @@ class DreamProfile:
 
     def _write_cognition(self, update, entry, mem_by_id, batch):
         def is_current(data):
-            refs = entry['evidence_refs']
+            refs = set(entry['evidence_refs'])
+            checked = batch.get('checked', {})
+            chats = {ref for ref in refs & checked.keys() if ref.startswith('chat:')}
+            if chats:
+                rows = self._chats({ref[5:] for ref in chats})
+                if any(ref[5:] not in rows or json_fingerprint(rows[ref[5:]]['text']) != checked[ref] for ref in chats):
+                    return False
+                refs -= chats
             ongoing = [ref for ref in refs if ref.startswith('ongoing:')]
             if ongoing:
                 current = ongoing_versions(ongoing_entries(data['ongoing']['items']))
@@ -235,8 +308,8 @@ class DreamProfile:
             wakes = {ref for ref in refs if ref.startswith('autonomy:')}
             if wakes:
                 active, _ = self.activities(wakes)
-                sent = {item['id']: item for item in batch['autonomy_items']}
-                if {item['id'] for item in active if item == sent.get(item['id'])} != wakes:
+                sent = {**checked, **{i['id']: i['fingerprint'] for i in batch['autonomy_items']}}
+                if {i['id'] for i in active if sent.get(i['id']) in (i['fingerprint'], i['legacy'])} != wakes:
                     return False
             return self._evidence_current(mem_by_id, refs)
 

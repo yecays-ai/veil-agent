@@ -305,7 +305,7 @@ class ChatTests(unittest.TestCase):
         self.assertNotIn(note, str(self.model.call_args.args[0]))
         self.assertEqual(self.chat.thoughts._read(), [])
 
-    def test_switch_off_stops_automatic_ideas_but_not_manual_lookup(self):
+    def test_switch_off_keeps_independent_ideas_and_manual_lookup(self):
         from veil import prompts
 
         idea = 'Fold a blue paper crane'
@@ -328,7 +328,7 @@ class ChatTests(unittest.TestCase):
         with patch.object(prompts, 'text', side_effect=lambda key: 'off' if key == 'memory.heart' else base_text(key)):
             chat.send('Read a saved idea.')
         first, last = captured
-        self.assertFalse(any(idea in str(message.get('content', '')) for message in first))
+        self.assertTrue(any(idea in str(message.get('content', '')) for message in first))
         self.assertTrue(any(message['role'] == 'tool' and idea in message['content'] for message in last))
         from veil.system import request_snapshots
         record = request_snapshots.recent(self.store.root, cfg.id)[0]
@@ -496,7 +496,8 @@ class ChatTests(unittest.TestCase):
         chat = Chat(cfg, self.store, self.budget, self.model, output=lambda _message: None)
         response = _tool_message(('quiet', 'stay_silent', {}))
         response.content = '<heart>I am touched, but I would rather say nothing.\n+ Check how blue ink dries</heart>'
-        self.model.return_value = (response, 100, 20, 0)
+        self.model.side_effect = [(_tool_message(('idea', 'thought', {'action': 'create', 'text': 'Blue ink'})), 10, 5, 0),
+                                  (response, 100, 20, 0)]
         chat.send('It is okay to say nothing.')
         rows = self.store.read(chat.path)
         self.assertEqual([row['role'] for row in rows], ['user'])
@@ -509,7 +510,7 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(result[0], 409)
         self.assertNotIn('Check how blue ink dries', str(result))
         self.assertIsNotNone(latest_heart_note(self.store, chat.cfg, chat_interactions.private_note_replies(chat)))
-        self.assertEqual(chat.thoughts._read(), [])
+        self.assertTrue(chat.thoughts.offer('shown_at', chat_interactions.private_note_sources(chat)))
         self.store.update_record(chat.path, 0, {'recalled': True})
         self.assertIsNone(latest_heart_note(self.store, chat.cfg, chat_interactions.private_note_replies(chat)))
         self.assertFalse(chat.thoughts.offer('shown_at', chat_interactions.private_note_sources(chat)))

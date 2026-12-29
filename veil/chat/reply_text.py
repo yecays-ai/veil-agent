@@ -86,7 +86,13 @@ def join_reply_continuation(previous, continuation):
 def manage_thought(chat, arguments):
     if chat.turn.thought_sources is None:
         chat.turn.thought_sources = interactions.private_note_sources(chat)
-    return chat.thoughts.invoke(arguments, sources=chat.turn.thought_sources)
+    source = None if chat.turn.autonomy else chat.turn.request_id
+    if source:
+        chat.turn.thought_sources.add(source)
+    result = chat.thoughts.invoke(arguments, sources=chat.turn.thought_sources, source=source)
+    if source and result[1] == '成功' and arguments.get('action') == 'create':
+        chat.turn.created_idea = True
+    return result
 
 
 def separate_heart(turn, text):
@@ -125,10 +131,14 @@ def delivery_heart(chat):
 
 def commit_private_note(chat, request_id, message_ids):
     try:
-        if not (fields := delivery_heart(chat)):
-            return
-        if interactions.attach_private_note(chat, request_id, message_ids, chat.turn.private_note):
-            chat.turn.recorded_heart = fields['heart_note']
+        fields = delivery_heart(chat)
+        if fields or chat.turn.created_idea:
+            note = dict(chat.turn.private_note or {})
+            if chat.turn.created_idea:
+                note['thought_source'] = request_id
+            if interactions.attach_private_note(chat, request_id, message_ids, note):
+                chat.turn.created_idea = False
+                chat.turn.recorded_heart = note.get('heart_note')
     except (OSError, UserError) as exc:
         if chat.turn.autonomy or not chat.turn.delivered:
             raise RequestFailed('Private note could not be saved.') from exc

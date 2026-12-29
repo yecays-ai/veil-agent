@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 
-from veil.brain.cognitive_consolidation import CognitiveConsolidator, DEFAULTS as CONS_DEFAULTS
+from veil.brain.cognitive_consolidation import CognitiveConsolidator
 from veil.brain.event_memory import EventMemory
 from veil.brain.experience_memory import ExperienceMemory
 from veil.brain.recall.recall_judge import RecallJudge
@@ -173,15 +173,11 @@ class Phase4M1BudgetTests(unittest.TestCase):
         day, _, pending = self.budget.totals()
         self.assertEqual((day, pending), (Decimal('0'), Decimal('0')))
 
-    def test_consolidation_default_budget_is_one_and_preserves_existing(self):
-        self.assertEqual(CONS_DEFAULTS['daily_budget_cny'], 1.0)
-        cons = CognitiveConsolidator(self.cfg, self.store, self.budget, lambda *_a, **_kw: ('{}', 10, 5, 0, 'stop'))
-        self.assertEqual(cons.settings()['daily_budget_cny'], 1.0)
-
-        # Existing user config is preserved
-        self.store.replace(cons.settings_path(), {'enabled': True, 'daily_budget_cny': 0.25, '_revision': 2})
-        cons2 = CognitiveConsolidator(self.cfg, self.store, self.budget, lambda *_a, **_kw: ('{}', 10, 5, 0, 'stop'))
-        self.assertEqual(cons2.settings()['daily_budget_cny'], 0.25)
+    def test_old_dream_cap_does_not_override_shared_budget(self):
+        cons = CognitiveConsolidator(self.cfg, self.store, self.budget, None)
+        self.store.replace(f'{self.cfg.id}/cognitive-consolidation.json', {'enabled': True, 'daily_budget_cny': 0.25, '_revision': 2})
+        self.assertEqual(cons.settings(), {'enabled': True, 'interval_hours': 24})
+        self.assertEqual(Decimal(cons.status()['budget']['remaining_cny']), min(self.budget.headroom()))
 
     @staticmethod
     def dream_batch(*_args, **_kwargs):
@@ -205,7 +201,8 @@ class Phase4M1BudgetTests(unittest.TestCase):
     def test_consolidation_budget_exhausted_backs_off_and_recovers_when_raised(self):
         model = lambda *_a, **_kw: ('{"cognition_updates": []}', 50, 20, 0, 'stop')
         cons = CognitiveConsolidator(self.cfg, self.store, self.budget, model, now_fn=lambda: self.now)
-        cons.update_settings({'enabled': True, 'daily_budget_cny': 0.001, 'min_new_items': 1})
+        cons.update_settings({'enabled': True})
+        self.budget.daily = Decimal('0.001')
 
         # Seed a pending memory batch directly via select_batch stub
         cons.select_batch = self.dream_batch
@@ -224,8 +221,8 @@ class Phase4M1BudgetTests(unittest.TestCase):
         self.assertEqual(res2['status'], 'skipped')
         self.assertEqual(res2['reason'], 'failure_backoff')
 
-        # 3. Raising daily_budget_cny clears backoff and recovers immediately
-        cons.update_settings({'daily_budget_cny': 1.0})
+        # 3. Raising the shared limit clears backoff and recovers immediately
+        self.budget.daily = Decimal('1')
         res3 = cons.run_once(trigger='scheduled', force=False)
         self.assertTrue(res3['ok'])
         self.assertEqual(res3['status'], 'completed')

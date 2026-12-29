@@ -166,8 +166,7 @@ const CHAT_POST = new Map([
   ...posts(['/api/life', '/api/chat/together'], ['life']),
   ...posts(['/api/wallet', '/api/bookkeeping'], LEDGER_VIEWS),
   ...posts(['/api/peter-page'], ['peter', 'my-profile', ...BRAIN_VIEWS]),
-  ...posts(['/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle', '/api/brain/consolidation/run'], BRAIN_VIEWS),
-  ...posts(['/api/brain/consolidation/settings'], [...BRAIN_VIEWS, ...BUDGET_VIEWS]),
+  ...posts(['/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle', '/api/brain/consolidation/run', '/api/brain/consolidation/settings'], BRAIN_VIEWS),
 ]);
 
 function allowedChatRequest(pathname, method, detachedView, body) {

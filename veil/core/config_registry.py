@@ -183,9 +183,6 @@ def consolidation_config_overview(*, role_id: str, persisted: Mapping | None = N
     specs = (
         ('enabled', '后台认知巩固开关（默认关闭）', 'boolean'),
         ('interval_hours', '认知巩固执行间隔（小时）', 'integer'),
-        ('max_runs_per_day', '认知巩固每日最多次数', 'integer'),
-        ('daily_budget_cny', '认知巩固每日费用上限（元）', 'number'),
-        ('timeout_seconds', '认知巩固单次超时（秒）', 'integer'),
     )
     entries = [
         _entry(f'memory.consolidation.{key}', label, vtype, 'next_task',

@@ -2,6 +2,7 @@
 import json
 import random
 import threading
+import uuid
 from datetime import datetime, timedelta
 
 from veil.core.agent_types import UserError
@@ -20,11 +21,12 @@ STATES = ('passing', 'kept', 'done', 'dropped')
 THOUGHT_TOOL = {'type': 'function', 'function': {
     'name': 'thought',
     'description': (
-        'List or manage saved ideas by ID. touch can revise text. Put new feelings or wishes in your private note.'),
+        'Create an independent idea or wish with text (keep=true for lasting ones). List, revisit or revise with touch, keep, finish or drop by ID.'),
     'parameters': {'type': 'object', 'properties': {
-        'action': {'type': 'string', 'enum': ['touch', 'keep', 'done', 'drop', 'list']},
+        'action': {'type': 'string', 'enum': ['create', 'touch', 'keep', 'done', 'drop', 'list']},
         'text': {'type': 'string', 'description': f'One line, at most {MAX_TEXT_CHARACTERS} characters.'},
-        'thought_id': {'type': 'string', 'description': 'Except list: ID from a shown idea or list.'},
+        'keep': {'type': 'boolean'},
+        'thought_id': {'type': 'string', 'description': 'Except create/list: ID from a shown idea or list.'},
         'memory_id': {'type': 'string', 'description': 'Source memory ID.'},
     }, 'required': ['action'], 'additionalProperties': False}}}
 
@@ -70,7 +72,7 @@ class ThoughtIndex:
         data = (json.dumps({'thoughts': thoughts}, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
         atomic_write_bytes(self.path, data, mode=None, sync_parent=False)
 
-    def _settle(self, thoughts, stamp):
+    def _settle(self, thoughts, stamp, sources=None):
         """Passing thoughts left alone fade; old closed ones are forgotten. Ombre is untouched."""
         kept = []
         for item in thoughts:
@@ -80,7 +82,7 @@ class ThoughtIndex:
             if item['state'] in ('done', 'dropped') and age > CLOSED_FORGOTTEN_AFTER:
                 continue
             kept.append(item)
-        active = [item for item in kept if item['state'] in ('passing', 'kept')]
+        active = [item for item in kept if item['state'] in ('passing', 'kept') and self._visible(item, sources)]
         while len(active) > MAX_ACTIVE:
             weakest = min((item for item in active if item['state'] == 'passing'),
                           key=lambda item: (item['touches'], item['last_touched']), default=None)
@@ -100,13 +102,13 @@ class ThoughtIndex:
         return (not origin or sources is None or origin in sources
                 or any(key in sources for key in item.get('other_source_requests', ())))
 
-    def invoke(self, args, *, sources=None):
+    def invoke(self, args, *, sources=None, source=None):
         if not isinstance(args, dict):
             return 'A JSON object of arguments is required.', '被拒绝', 'thought'
         action = args.get('action')
         with self.lock:
             stamp = self.clock()
-            thoughts = self._settle(self._read(), stamp)
+            thoughts = self._settle(self._read(), stamp, sources)
             active = [item for item in thoughts if self._visible(item, sources)]
             if action == 'list':
                 self._save(thoughts)
@@ -123,14 +125,33 @@ class ThoughtIndex:
             if memory_id is not None and (not isinstance(memory_id, str) or not memory_id.strip()
                                           or len(memory_id) > 80):
                 return 'memory_id must be a valid memory ID.', '被拒绝', 'thought'
-            if action not in ('touch', 'keep', 'done', 'drop'):
+            if action == 'create':
+                if not text or type(args.get('keep', False)) is not bool or args.get('thought_id'):
+                    return 'Create needs text and optionally keep=true.', '被拒绝', 'thought'
+                item = next((t for t in active if t['state'] in ('passing', 'kept') and t['text'] == text), None)
+                if item is None:
+                    if sum(t['state'] == 'kept' for t in active) >= MAX_ACTIVE:
+                        return 'No space; finish or drop an older idea first.', '被拒绝', 'thought'
+                    item = dict(id=uuid.uuid4().hex[:8], text=text, state='passing', touches=1,
+                                created_at=stamp.isoformat(), last_touched=stamp.isoformat(), memory_ids=[])
+                    if source:
+                        item['source_request'] = source
+                    thoughts.append(item)
+                elif item.get('source_request') and not self._visible(item, {source}):
+                    if source:
+                        item.setdefault('other_source_requests', []).append(source)
+                    else:
+                        item.pop('source_request')
+                        item.pop('other_source_requests', None)
+                if args.get('keep'):
+                    item['state'] = 'kept'
+            elif action not in ('touch', 'keep', 'done', 'drop'):
                 return 'Choose touch, keep, done, drop or list.', '被拒绝', 'thought'
-            target = args.get('thought_id')
-            if not isinstance(target, str) or not target.strip():
-                return 'Use list first, then pass the ID of the idea you want to change.', '被拒绝', 'thought'
-            item = next((entry for entry in active if entry['id'] == target), None)
-            if item is None:
-                return 'There is no such thought (it may have faded). List them or note it again.', '被拒绝', 'thought'
+            else:
+                target = args.get('thought_id')
+                item = next((entry for entry in active if entry['id'] == target), None)
+                if item is None:
+                    return 'Use an existing thought ID from list.', '被拒绝', 'thought'
             if text is not None:
                 item['text'] = text
             if memory_id and memory_id.strip() not in item['memory_ids']:
@@ -144,9 +165,12 @@ class ThoughtIndex:
                     item['state'] = 'kept'
             elif action == 'keep':
                 item['state'] = 'kept'
-            else:
+            elif action in ('done', 'drop'):
                 item['state'] = 'done' if action == 'done' else 'dropped'
-            self._save(self._settle(thoughts, stamp))
+            retained = self._settle(thoughts, stamp, sources)
+            if item not in retained:
+                return 'No space; finish or drop an older idea first.', '被拒绝', 'thought'
+            self._save(retained)
             return f'Thought {item["id"]} is now {item["state"]}: {item["text"]}', '成功', f'thought {item["id"]}'
 
     @staticmethod
@@ -168,7 +192,7 @@ class ThoughtIndex:
         with self.lock:
             stamp = self.clock()
             try:
-                thoughts = self._settle(self._read(), stamp)
+                thoughts = self._settle(self._read(), stamp, sources)
             except (UserError, OSError):
                 return {}
             thoughts = [item for item in thoughts if self._visible(item, sources)]
@@ -182,7 +206,7 @@ class ThoughtIndex:
             resting = [item for item in thoughts if item['state'] == 'kept' and fresh(item)
                        and stamp - _parse(item['last_touched']) > KEPT_RESURFACES_AFTER]
             if resting:
-                picks.append(min(resting, key=lambda item: item['last_touched']))
+                picks.append(min(resting, key=lambda item: (item.get(channel, ''), item['last_touched'])))
             passing = [item for item in thoughts if item['state'] == 'passing' and fresh(item)]
             if passing:
                 picks.append(self.rng.choice(passing))
@@ -191,7 +215,7 @@ class ThoughtIndex:
     def confirm_shown(self, channel, offered):
         with self.lock:
             stamp = self.clock()
-            thoughts = self._settle(self._read(), stamp)
+            thoughts = self._read()
             changed = False
             for item in thoughts:
                 if (item['state'] in ('kept', 'passing')

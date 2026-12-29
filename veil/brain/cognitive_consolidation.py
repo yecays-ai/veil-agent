@@ -8,7 +8,7 @@ import time
 import uuid
 from contextlib import nullcontext
 from datetime import datetime, timedelta
-from decimal import Decimal
+from dataclasses import replace
 from pathlib import Path
 
 from openai import APITimeoutError
@@ -16,8 +16,8 @@ from openai import APITimeoutError
 from veil import prompts
 from veil.brain import dream_batch
 from veil.brain.consolidation_state import (
-    DEFAULTS, DREAM_WINDOW, MAX_COMMIT_ATTEMPTS, POLICY_VERSION, _parse_dt, _redact_run_for_log,
-    build_run_record, count_dispatch, finish_batch, inputs_summary_for, load_experience_settings, load_persisted,
+    DEFAULTS, DREAM_WINDOW, POLICY_VERSION, _parse_dt, _redact_run_for_log,
+    count_dispatch, finish_batch, inputs_summary_for, load_experience_settings, load_persisted,
     load_state, parse_consolidation_output as parse_consolidation_output,
     record_failure, record_truncation, settings_snapshot, update_settings,
 )
@@ -27,20 +27,12 @@ from veil.brain.dream_batch import dream_anchors
 from veil.brain.storage.brain_lock import write_lock
 from veil.core.agent_types import BudgetExceeded, RequestNotSent, UserError, format_cny, identity_text
 from veil.core.budget import UsageUnavailable
-from veil.core.facts import CacheUsage, conservative_token_ratio, native_token_limits
+from veil.core.facts import conservative_token_ratio, native_token_limits, request_byte_size
 from veil.core.model_settings import SettingsError, request_config
 
 COST_CATEGORY = 'cognitive_consolidation'
 PROMPT_ID = 'memory.consolidation.prompt'
 TICK_SECONDS = 300
-MAX_OUTPUT_TOKENS = 2_048
-MAX_PROCESSED_MEMORIES = 4000
-MAX_PROCESSED_AUTONOMY = 2000
-
-
-SHARED_LIMITS = (('shared_daily', 'daily_limit'), ('shared_monthly', 'monthly_limit'))
-
-
 def _now():
     return datetime.now().astimezone().isoformat(timespec='seconds')
 
@@ -51,63 +43,53 @@ class CognitiveConsolidator:
     def __init__(self, cfg, store, budget, model, *, memory=None, profile=None, now_fn=None):
         self.cfg, self.store, self.budget, self.model = cfg, store, budget, model
         self._now = now_fn or _now
+        self.state_file = f'{cfg.id}/cognitive-consolidation-state.json'
+        self.log_file = f'{cfg.id}/cognitive-consolidation-runs.jsonl'
         self.evidence = DreamProfile(cfg, store, memory, profile)
         self.mutex, self._run_lock, self._scheduler = threading.RLock(), threading.Lock(), None
+        self.cancel, self.chat_active = threading.Event(), threading.Event()
+        self._manual = None
         self.recover_interrupted()
 
     # Paths & settings
-    def settings_path(self):
-        return f'{self.cfg.id}/cognitive-consolidation.json'
-
-    def state_path(self):
-        return f'{self.cfg.id}/cognitive-consolidation-state.json'
-
-    def runs_path(self):
-        return f'{self.cfg.id}/cognitive-consolidation-runs.jsonl'
-
     def settings(self):
         return {**DEFAULTS, **load_persisted(self.store, self.cfg.id)}
 
     def update_settings(self, values, *, expected_revision=None):
         with self.mutex, write_lock(self.store, self.cfg.id):
-            result, previous_cap = update_settings(self.store, self.cfg.id, values, expected_revision)
-            if result['ok'] and result['settings']['daily_budget_cny'] > previous_cap:
-                st = self._load_state()
-                if st.get('last_status') == 'budget_exhausted' or st.get('budget_exhausted_snapshot'):
-                    st.update(cooldown_until='', budget_backoff_streak=0, budget_exhausted_snapshot=None)
-                    self._save_state(st, lock=False)
+            result = update_settings(self.store, self.cfg.id, values, expected_revision)
+            if result['ok'] and result['updated'].get('enabled') is False:
+                self.cancel.set()
             return result
 
     # Durable state
     def _load_state(self):
-        return load_state(Path(self.store.root) / self.state_path())
+        return load_state(Path(self.store.root) / self.state_file)
 
     def _save_state(self, state, *, active_memory_ids=None, active_autonomy_ids=None, lock=True):
-        for key, cap, live in (('processed_memories', MAX_PROCESSED_MEMORIES, active_memory_ids),
-                               ('processed_autonomy', MAX_PROCESSED_AUTONOMY, active_autonomy_ids)):
-            entries = state.get(key) or {}
-            if live is not None and len(entries) > cap:
-                live_set = set(live)
-                state[key] = {k: v for k, v in entries.items() if k in live_set}
+        for key, live in (('processed_memories', active_memory_ids), ('processed_autonomy', active_autonomy_ids)):
+            if live is not None:
+                ids = set(live)
+                state[key] = {k: v for k, v in state[key].items() if k in ids}
         with (write_lock(self.store, self.cfg.id) if lock else nullcontext()):
-            self.store.replace(self.state_path(), state)
+            self.store.replace(self.state_file, state)
 
     def _append_run(self, record):
-        self.store.append(self.runs_path(), _redact_run_for_log(record))
+        self.store.append(self.log_file, _redact_run_for_log(record))
 
     def _finish_run(self, state, *, status, reason, finished_at, batch=None, **details):
         """Publish the same outcome to the scheduler, statistics and run history under the caller's lock."""
-        record = build_run_record(status=status, reason=reason, finished_at=finished_at, **details)
+        record = {'policy_version': POLICY_VERSION, 'status': status, 'reason': reason, 'finished_at': finished_at,
+                  'inputs': {}, 'results': {}, 'batch_key': '', 'cost_cny': 0.0, **details}
         state.update(in_flight=None, last_run_at=finished_at, last_run_id=record['run_id'],
                      last_status=status, last_reason=reason)
-        if status != 'apply_abandoned':  # The last failed attempt was already counted.
-            count = status if status in ('completed', 'budget_exhausted', 'skipped') else 'failed'
-            state['totals']['runs'] += 1
-            state['totals'][count] += 1
-            if count == 'failed':
-                record_failure(state, 'consecutive_failures', finished_at, backoff=status != 'pending_commit')
-            elif count == 'budget_exhausted':
-                record_failure(state, 'budget_backoff_streak', finished_at)
+        count = status if status in ('completed', 'budget_exhausted', 'skipped') else 'failed'
+        state['totals']['runs'] += 1
+        state['totals'][count] += 1
+        if count == 'failed':
+            record_failure(state, 'consecutive_failures', finished_at, backoff=status != 'pending_commit')
+        elif count == 'budget_exhausted':
+            record_failure(state, 'budget_backoff_streak', finished_at)
         if status == 'completed':
             self._save_state(state, active_memory_ids=batch.get('active_memory_ids'),
                              active_autonomy_ids=batch.get('active_autonomy_ids'))
@@ -118,7 +100,7 @@ class CognitiveConsolidator:
 
     def recent_runs(self, limit=20):
         try:
-            rows = self.store.read_tail(self.runs_path(), max(1, min(100, int(limit or 20))))
+            rows = self.store.read_tail(self.log_file, max(1, min(100, int(limit or 20))))
         except (OSError, UserError) as exc:
             logging.getLogger(__name__).warning('Dream run history unreadable (%s)', type(exc).__name__)
             return []
@@ -141,6 +123,7 @@ class CognitiveConsolidator:
                                                     request_ids={req_id} if req_id else None)
                     if phase == 'dispatched' and req_id:
                         cost, sent = self.budget.settlement(req_id)
+                        cost = float(cost) + in_flight.get('previous_cost', 0)
                         if not sent:
                             phase = 'not_sent'
                 except (OSError, UserError) as exc:
@@ -170,13 +153,37 @@ class CognitiveConsolidator:
             self._scheduler.start()
 
     def stop(self):
+        self.cancel.set()
         with self.mutex:
             sched = self._scheduler
         if sched is not None:
             sched.stop()
 
+    def control(self, action):
+        with self.mutex:
+            state = self._load_state()
+            if action in ('stop', 'skip'):
+                self.cancel.set()
+                now = _parse_dt(self._now())
+                night = self._night_start(now)
+                if now >= night + DREAM_WINDOW:
+                    night += timedelta(days=1)
+                state['skip_night'] = night.date().isoformat()
+                self._save_state(state)
+                return dict(ok=True, status='stopped')
+            if action != 'start':
+                return dict(ok=False, error='未知整理操作')
+            if self._run_lock.locked() or (self._manual and self._manual.is_alive()):
+                return dict(ok=True, status='already_running')
+            state['skip_night'] = ''
+            self._save_state(state)
+            self.cancel.clear()
+            self._manual = threading.Thread(target=self.run_once, kwargs={'force': True}, daemon=True)
+            self._manual.start()
+            return dict(ok=True, status='running')
+
     def tick(self, stopped=lambda: False):
-        if stopped():
+        if stopped() or self.chat_active.is_set():
             return None
         try:
             return self.run_once(trigger='scheduled', force=False, stopped=stopped)
@@ -184,84 +191,37 @@ class CognitiveConsolidator:
             logging.getLogger(__name__).warning('Scheduled Dream failed (%s)', type(exc).__name__)
             return None
 
-    # Budget helpers
-    def _budget_snapshot(self, values):
-        cap = Decimal(str(values['daily_budget_cny']))
-        stamp = self._now()
-        used = pending = Decimal('0')
-        if self.budget is not None:
-            try:
-                stamp = self.budget.clock()
-                used, pending = self.budget.category_totals(self.cfg.id, stamp=stamp, category=COST_CATEGORY)
-            except Exception as exc:
-                logging.getLogger(__name__).warning('Dream budget category totals query failed (%s)', type(exc).__name__)
-                return {'day': stamp[:10], 'daily_cap_cny': format_cny(cap), 'spent_cny': None,
-                        'pending_cny': None, 'remaining_cny': None, 'unavailable': True}
-        return {'day': stamp[:10], 'daily_cap_cny': format_cny(cap), 'spent_cny': format_cny(used),
-                'pending_cny': format_cny(pending), 'remaining_cny': format_cny(max(Decimal('0'), cap - used - pending))}
-
-    def _budget_limits_snapshot(self, values):
-        shared = {}
-        for key, attr in SHARED_LIMITS:
-            try:
-                fn = getattr(self.budget, attr, None)
-                shared[key] = str(fn()) if callable(fn) else None
-            except Exception:
-                shared[key] = None
-        return {'day': self._now()[:10], 'cap': str(Decimal(str(values['daily_budget_cny']))), **shared}
-
-    def _free_model(self):
+    def _budget_snapshot(self):
         try:
-            cfg = request_config(self.cfg, 'background', 1, ceiling=True)
-        except SettingsError:
-            return False
-        return not self.budget.estimate_reserve_amount(cfg)
-
-    def _budget_recovered(self, state, values, today):
-        if self._free_model():
-            return True
-        snap = state.get('budget_exhausted_snapshot')
-        if not isinstance(snap, dict):
-            return False
-        if snap.get('day') and snap['day'] != today:
-            return True
-        try:
-            if Decimal(str(values['daily_budget_cny'])) > Decimal(str(snap.get('cap') or '0')):
-                return True
-            for key, attr in SHARED_LIMITS:
-                if snap.get(key) is not None and callable(fn := getattr(self.budget, attr, None)):
-                    if fn() > Decimal(str(snap[key])):
-                        return True
-        except Exception as exc:
-            logging.getLogger(__name__).warning(
-                'Dream budget recovery check failed (%s)', type(exc).__name__,
-            )
-        return False
+            spent, pending = self.budget.category_totals(self.cfg.id, category=COST_CATEGORY)
+            daily, monthly = self.budget.headroom()
+            return dict(day=self.budget.clock()[:10], spent_cny=format_cny(spent), pending_cny=format_cny(pending),
+                        remaining_cny=format_cny(max(0, min(daily, monthly))))
+        except (OSError, UserError) as exc:
+            logging.getLogger(__name__).warning('Dream budget category totals query failed (%s)', type(exc).__name__)
+            return dict(day=self._now()[:10], unavailable=True, spent_cny=None, remaining_cny=None, pending_cny=None)
 
     def _due_check(self, state, values, *, trigger, force):
         if not values['enabled'] and trigger != 'manual':
             return False, 'disabled'
-        now_stamp = self._now()
-        now_dt, today = _parse_dt(now_stamp), now_stamp[:10]
+        now_dt = _parse_dt(self._now())
+        if trigger == 'scheduled' and now_dt and state.get('skip_night') == self._night_start(now_dt).date().isoformat():
+            return False, 'skipped_night'
         cooldown = None if force else _parse_dt(state.get('cooldown_until'))
         waiting = cooldown and now_dt and now_dt < cooldown
         if isinstance(state.get('pending_commit'), dict):
             # Applying an already paid result needs neither a new budget nor another nightly slot.
             return (False, 'failure_backoff') if waiting else (True, '')
-        if Decimal(str(values['daily_budget_cny'])) <= 0 and not self._free_model():
-            return False, 'budget_cap_zero'
-        runs_today = int(state.get('runs_today') or 0) if state.get('day') == today else 0
-        if runs_today >= int(values['max_runs_per_day']):
-            return False, 'daily_run_limit'
-        if waiting and not (state.get('last_status') == 'budget_exhausted' and self._budget_recovered(state, values, today)):
+        if waiting and (state['last_status'] != 'budget_exhausted'
+                        or state.get('budget_exhausted_snapshot') == self._budget_snapshot()):
             return False, 'failure_backoff'
         if trigger == 'scheduled' and not force and now_dt is not None:
             boundary = self._night_start(now_dt)
             if now_dt >= boundary + DREAM_WINDOW:
                 return False, 'outside_dream_window'
-            if (last_dt := _parse_dt(state.get('last_success_at'))) is not None:
+            if not state['batch_retry'].get('continuation') and (last_dt := _parse_dt(state.get('last_success_at'))):
                 nights = (boundary.date() - self._night_start(last_dt.astimezone(now_dt.tzinfo)).date()).days
-                if nights * 24 < float(values['interval_hours']):
+                if 0 < nights * 24 < values['interval_hours']:
                     return False, 'interval_not_elapsed'
         return True, ''
 
@@ -283,14 +243,14 @@ class CognitiveConsolidator:
         if success and previous <= success < end:
             return None
         latest = None
-        for run in self.recent_runs(limit=30):  # Newest first.
+        for run in self.recent_runs(limit=30):
             started = _parse_dt(run.get('started_at'))
             if not started or not previous <= started < end:
                 continue
             if run.get('status') == 'completed':
                 return None
-            if latest is None:
-                latest = run
+            latest = run
+            break
         if latest is None:
             detail = 'No Dream run was recorded. The reason is not known.'
         elif latest.get('status') == 'budget_exhausted':
@@ -300,203 +260,204 @@ class CognitiveConsolidator:
         return {'date': previous.date().isoformat(), 'summary': detail}
 
     # Incremental batch selection
-    @staticmethod
-    def _pick_memories(changed, load, limit):
-        """Take recent arrivals first, then pinned and important memories, oldest first on ties."""
-        chosen, examined = [], set()
+    def _backlog(self, state):
+        memories = self.evidence.memories()
+        sources = self.evidence.source_chats(memories)
+        wakes, audit = self.evidence.activities()
+        blocked = state.get('batch_retry', {}).get('blocked', {})
+        paused, pending, upgrades = [], [], {}
+        for group, items, key in (('processed_memories', memories, 'id'), ('processed_autonomy', wakes, 'started_at')):
+            waiting = []
+            for item in items:
+                mid, version = item[key], item['fingerprint']
+                old = state.get(group, {}).get(mid)
+                if old == item.get('legacy') and old:
+                    upgrades.setdefault(group, {})[mid] = version
+                elif old != version and not _contains_secret(item):
+                    waiting.append(item)
+                    if blocked.get(item['id']) in (version, item.get('legacy', '')):
+                        paused.append(item['id'])
+            pending.append(waiting)
+        return memories, wakes, sources, audit, pending, [k for k in blocked if k in paused], upgrades
 
-        def take(order, target):
-            while order and len(chosen) < target:
-                chunk = order[:target - len(chosen)]
-                order = order[len(chunk):]
-                load(chunk)
-                examined.update(m['id'] for m in chunk)
-                chosen.extend(m for m in chunk if not _contains_secret(m['title'], m['body'], m['event_story']))
+    def select_batch(self, state, values, *, retry_id=None):
+        memories, wakes, sources, audit, (changed, new_auto), paused, upgrades = self._backlog(state)
+        if upgrades:
+            with self.mutex:
+                current = self._load_state()
+                for group, updates in upgrades.items():
+                    current[group].update({k: v for k, v in updates.items() if current[group].get(k) == state[group][k]})
+                self._save_state(current)
+        if retry_id is True:
+            retry_id = paused[0] if paused else None
 
-        take(sorted(changed, key=lambda m: (m['created'], m['id']), reverse=True), min(limit, max(1, limit // 2)))
-        if len(chosen) < limit:
-            take(sorted((m for m in changed if m['id'] not in examined),
-                        key=lambda m: (not m['pinned'], -m['importance'], m['created'], m['id'])), limit)
-        return chosen, examined
+        turn = state.get('totals', {}).get('completed', 0)
 
-    def _select_anchors(self, chosen, pool, activities, sources, limit, completed):
-        while pool:
-            ranked = dream_anchors(self.evidence.db_path, chosen, pool, activities, sources, limit, completed)
-            if not ranked:
-                break
-            current = {m['id']: m for m in self.evidence.memories([m['id'] for m in ranked])}
-            anchors = [m for old in ranked if (m := current.get(old['id'])) and m['fingerprint'] == old['fingerprint']
-                       and not _contains_secret(m['title'], m['body'], m['event_story'])]
-            if len(anchors) == len(ranked):
-                return anchors
-            dropped = {m['id'] for m in ranked} - {m['id'] for m in anchors}
-            pool = [m for m in pool if m['id'] not in dropped]
-        return []
+        def rotate(items, key):
+            # Pair newest and oldest so even a small window advances both ends.
+            order = sorted((m for m in items if (m['id'] == retry_id if retry_id else m['id'] not in paused)),
+                           key=lambda m: (m[key], m['id']))
+            if (turn // 2) % 2:
+                order.reverse()
+            mid = len(order) // 2
+            return [v for pair in zip(reversed(order), order[:mid]) for v in pair] + order[mid:len(order)-mid]
 
-    def select_batch(self, state, values, *, min_items=0, retry_id=None):
-        processed_mem = state.get('processed_memories') or {}
-        processed_auto = state.get('processed_autonomy') or {}
-        blocked = dict(state.get('batch_retry', {}).get('blocked', {}))
-        blocked.pop(retry_id, None)
-        auto_limit = values['max_autonomy_items']
-        memory_limit = values['max_new_memories']
-        anchor_limit = 0 if retry_id else int(values['max_anchor_memories'])
-        auto_rows, auto_audit_stats = self.evidence.activities()
-        new_auto = [r for r in auto_rows if auto_limit
-                    and r['fingerprint'] not in (blocked.get(r['id']), processed_auto.get(r['started_at']))
-                    and not _contains_secret(r['decision'], r['focus'], r['next_step'])]
-        # A manual retry sends only the requested item. Count the whole backlog for the following night.
-        chosen_auto = [r for r in new_auto if r['id'] == retry_id] if retry_id else new_auto[:auto_limit]
-
-        def select(memories, load):
-            eligible = [m for m in memories if blocked.get(m['id']) != m['fingerprint']] if blocked else memories
-            changed = [m for m in eligible if processed_mem.get(m['id']) != m['fingerprint']]
-            requested = [m for m in changed if m['id'] == retry_id] if retry_id else changed
-            # The minimum applies to waiting material, before either per-request limit.
-            chosen, examined = self._pick_memories(requested, load, max(memory_limit, min_items))
-            available = len(chosen) + len(chosen_auto if retry_id else new_auto)
-            if available < min_items:
-                return {'new_count': available}
-            pool = [m for m in eligible if m['id'] not in examined] if anchor_limit else []
-            more = len(changed) > len(examined) or len(chosen) > memory_limit
-            return chosen[:memory_limit], pool, [m['id'] for m in memories], more, available
-
-        selected = self.evidence.memories(select=select)
-        if isinstance(selected, dict):
-            return selected
-        chosen, pool, active_ids, more, available = selected
-        sources = self.evidence.source_chats(chosen)
-        anchors = self._select_anchors(chosen, pool, chosen_auto, sources, anchor_limit,
-                                       int((state.get('totals') or {}).get('completed') or 0))
-        self.evidence.source_chats(anchors)
-        batch = {'new_memories': chosen, 'anchor_memories': anchors, 'autonomy_items': chosen_auto,
-                 'existing_cognition': self.evidence.snapshot(), 'source_chats': sources,
-                 'autonomy_audit_stats': auto_audit_stats, 'active_memory_ids': active_ids,
-                 'active_autonomy_ids': [a['started_at'] for a in auto_rows],
-                 'more': more or len(chosen_auto) < len(new_auto)}
-        return dict(batch, new_count=available, batch_key=dream_batch.batch_key(batch))
+        chosen, activity = rotate(changed, 'created'), rotate(new_auto, 'started_at')
+        if not chosen and not activity:
+            return dict(new_count=0, paused=paused, new_memories=[], anchor_memories=[], autonomy_items=[])
+        excluded = {m['id'] for m in chosen} | set(paused)
+        pool = [m for m in memories if m['id'] not in excluded and not _contains_secret(m)]
+        sources = {m['id']: sources[m['id']] for m in chosen if m['id'] in sources}
+        anchors = []
+        if pool and not retry_id:
+            anchors = dream_anchors(self.evidence.db_path, chosen, pool, activity, sources,
+                                    values.get('max_anchor_memories', 6), turn)
+        if anchors:
+            live = self.evidence.memories([m['id'] for m in anchors])
+            self.evidence.source_chats(live)
+            versions = {m['id']: m['fingerprint'] for m in live}
+            anchors = [m for m in anchors if versions.get(m['id']) == m['fingerprint']]
+        batch = dict(prefer_activity=turn % 2, new_memories=chosen, anchor_memories=anchors, autonomy_items=activity,
+                     existing_cognition=self.evidence.snapshot(), source_chats=sources,
+                     autonomy_audit_stats=audit, active_memory_ids=[m['id'] for m in memories],
+                     active_autonomy_ids=[a['started_at'] for a in wakes],
+                     more=bool(retry_id and len(changed) + len(new_auto) > len(paused)))
+        return dict(batch, new_count=len(chosen) + len(activity), batch_key=dream_batch.batch_key(batch))
 
     # Model request and accounting
-    def _prepare_messages(self, cfg, batch):
-        provider = cfg.provider
-        max_input = provider['max_input_tokens']
-        _, window = native_token_limits(provider)
-        if window:
-            max_input = min(max_input, window - 1)
-        system = identity_text(prompts.text(PROMPT_ID), self.cfg)
-        calibration = conservative_token_ratio(self.budget.input_token_ratio(cfg))
-        return dream_batch.fit_messages(system, batch, max_input, as_of=self._now(), calibration=calibration)
+    def _request_dream(self, batch, values, stopped):
+        from veil.chat.request_context import assistant_tool_turn, first_exchange_end
+        from veil.chat.tool_schemas import tool_arguments
+        from veil.tools.tool_access import valid_call_ids
 
-    def _request_dream(self, batch, values, stopped, *, trigger, force):
         if self.model is None:
             return batch, dict(reason='model_unavailable')
         try:
-            cfg = request_config(self.cfg, 'background', MAX_OUTPUT_TOKENS, ceiling=True, chat_limit=False)
+            cfg = request_config(self.cfg, 'dream', None, chat_limit=False)
         except SettingsError:
             return batch, dict(reason='model_unavailable')
+        tools = dream_batch.read_tools()
+        _, window = native_token_limits(cfg.provider)
+        limit = min(cfg.provider['max_input_tokens'], window - 1 if window else float('inf'))
+        system = identity_text(prompts.text(PROMPT_ID), self.cfg)
+        calibration = conservative_token_ratio(self.budget.input_token_ratio(cfg))
 
-        messages, tokens, size, error, prepared = self._prepare_messages(cfg, batch)
+        def prepare():
+            return dream_batch.fit_messages(system, batch, limit, as_of=self._now(), calibration=calibration, tools=tools)
+
+        messages, _, _, error, prepared = prepare()
         if error:
-            return batch, dict(reason=error)
-        if stopped():
-            return prepared, dict(status='skipped', reason='stopped')
-
-        with self.mutex:
-            state = self._load_state()
-            current = self.settings()
-            if current != values:
-                due, reason = self._due_check(state, current, trigger=trigger, force=force)
-                if not due:
-                    return prepared, dict(status='skipped', reason=reason)
-            cap = current['daily_budget_cny']
-            try:
-                cfg, tokens = self.budget.fit_background(cfg, messages, COST_CATEGORY, cap, input_tokens=tokens)
-                reservation = self.budget.reserve(cfg, estimated_input_tokens=tokens, category_daily=cap,
-                                                  category=COST_CATEGORY, accounting=COST_CATEGORY)
-            except BudgetExceeded:
-                return prepared, dict(status='budget_exhausted', reason='budget_exhausted',
-                                      limits=self._budget_limits_snapshot(current))
-            except UserError:
-                return prepared, dict(reason='ledger_unavailable')
-
-            ready = False
-            try:
+            return prepared or batch, dict(reason=error)
+        usage = dict(cost_cny=0.0, prompt_tokens=0, completion_tokens=0)
+        while not stopped():
+            while self.chat_active.is_set():
                 if stopped():
-                    return prepared, dict(status='skipped', reason='stopped')
-                inputs = prepared['inputs_summary']
-                state['in_flight'].update(
-                    request_id=reservation[0], period=self.budget.reservation_period(reservation[0]),
-                    phase='dispatched', batch_key=prepared['batch_key'],
-                    inputs={k: inputs[k] for k in ('new_memory_ids', 'anchor_memory_ids', 'autonomy_ids')})
-                self._save_state(state)
-                ready = True
-            finally:
-                if not ready:
-                    self.budget.release_not_sent(reservation[0])
-
-        response = self._dispatch_reserved(cfg, messages, reservation[0], input_bytes=size,
-                                           timeout=current['timeout_seconds'], stopped=stopped)
-        if response.get('reason') == 'request_not_sent':
+                    return prepared, dict(usage, status='skipped', reason='stopped')
+                self.cancel.wait(0.25)
+            size = self.budget.input_tokens(cfg, messages, tools)
+            while size > limit and len(messages) > 2:
+                end = first_exchange_end(messages, 2, len(messages), role='assistant')
+                if end == len(messages):
+                    break
+                del messages[2:end]
+                size = self.budget.input_tokens(cfg, messages, tools)
+            if size > limit:
+                return prepared, dict(usage, reason='context_limit')
+            models = getattr(self.cfg, 'models', None)
+            if self.settings() != values or (models and models.revision != cfg.provider['_settings_revision']):
+                return prepared, dict(usage, status='skipped', reason='settings_changed')
             try:
-                self.budget.release_not_sent(reservation[0])
-            except (OSError, UserError):
-                # Keep the known unsent outcome until its reservation can be released.
+                tokens, size = self.budget.fit_request(cfg, cfg.max_output_tokens, messages=messages, tools=tools,
+                                                       context_window=window, estimated_input_tokens=size)
+                if tokens < 1:
+                    raise BudgetExceeded('共享预算不足')
+                step = replace(cfg, max_output_tokens=tokens)
+                rid, _ = self.budget.reserve(step, estimated_input_tokens=size, category=COST_CATEGORY, accounting=COST_CATEGORY)
+            except BudgetExceeded:
+                if not usage['prompt_tokens'] and len(prepared['new_memories'] + prepared['autonomy_items']) > 1:
+                    batch['batch_limit'] = len(prepared['new_memories'] + prepared['autonomy_items']) // 2
+                    messages, _, _, error, prepared = prepare()
+                    if not error:
+                        continue
+                return prepared, dict(usage, status='budget_exhausted', reason='budget_exhausted', limits=self._budget_snapshot())
+            except UserError:
+                return prepared, dict(usage, reason='ledger_unavailable')
+            try:
                 with self.mutex:
                     state = self._load_state()
+                    state['in_flight'].update(request_id=rid, period=self.budget.reservation_period(rid), phase='dispatched',
+                                              batch_key=prepared['batch_key'], inputs=prepared['inputs_summary'],
+                                              previous_cost=usage['cost_cny'])
+                    self._save_state(state)
+            except BaseException:
+                self.budget.release_not_sent(rid)
+                raise
+            try:
+                response, settled = self.budget.dispatch_reserved_model(
+                    rid, step, self.model, messages, role='dream', stopped=stopped, tools=tools,
+                    accounting=COST_CATEGORY, category=COST_CATEGORY, input_bytes=request_byte_size(messages, tools),
+                    accept_unknown_usage=False, message_output=True, detail=True)
+            except RequestNotSent:
+                with self.mutex:
                     state['in_flight']['phase'] = 'not_sent'
                     self._save_state(state)
-                raise
-        elif response.get('dispatched'):
-            if not response.get('ok'):
-                self.budget.settle_upper_bound(reservation[0], accounting=f'{COST_CATEGORY}-recovered')
-            cost, _ = self.budget.settlement(reservation[0])
-            response['cost_cny'] = float(cost)
-        return prepared, response
-
-    def _dispatch_reserved(self, cfg, messages, request_id, *, input_bytes, timeout, stopped):
-        start = time.monotonic()
-        try:
-            response, settled = self.budget.dispatch_reserved_model(
-                request_id, cfg, self.model, messages, role='background',
-                accounting=COST_CATEGORY, category=COST_CATEGORY, input_bytes=input_bytes,
-                accept_unknown_usage=False, json_output=True, thinking='prefer_disabled', detail=True, request_timeout=timeout)
-            output, prompt, completion, cache, stop_reason = response
-        except RequestNotSent:
-            return dict(reason='request_not_sent')
-        except UsageUnavailable:
-            return dict(reason='invalid_usage', dispatched=True)
-        except Exception as exc:
-            prefix = 'timeout' if isinstance(exc, (TimeoutError, APITimeoutError)) else 'provider_error'
-            kind = type(exc).__name__
-            try:
-                detail = redact_text(exc).strip()
-            except Exception:
-                detail = ''
-            reason = f'{prefix}: {kind}: {detail}'[:240] if detail and detail != kind else f'{prefix}: {kind}'
-            return dict(reason=reason, dispatched=True)
-
-        if not isinstance(cache, CacheUsage):
-            cache = CacheUsage(cache, 'reported' if cache is not None else 'unreported')
-        usage = dict(dispatched=True, prompt_tokens=prompt, completion_tokens=completion,
-                     cached_tokens=cache.tokens, cache_status=cache.status)
-        if settled is False:
-            return dict(usage, reason='settlement_conflict')
-        if time.monotonic() - start > timeout:
-            return dict(usage, reason='timeout')
-        if stopped():
-            return dict(usage, reason='stopped')
-        if stop_reason != 'stop':
-            return dict(usage, reason='output_truncated' if stop_reason == 'length' else 'invalid_response')
-        try:
-            parsed = parse_consolidation_output(output)
-        except (ValueError, RecursionError):
-            return dict(usage, reason='invalid_response')
-        return dict(usage, ok=True, parsed=parsed)
+                self.budget.release_not_sent(rid)
+                return prepared, dict(usage, reason='request_not_sent')
+            except Exception as exc:
+                self.budget.settle_upper_bound(rid, accounting=COST_CATEGORY + '-recovered')
+                usage['cost_cny'] += float(self.budget.settlement(rid)[0])
+                reason = ('invalid_usage' if isinstance(exc, UsageUnavailable) else
+                          'timeout' if isinstance(exc, (TimeoutError, APITimeoutError)) else
+                          f'provider_error: {type(exc).__name__}: {redact_text(exc)}'[:240])
+                return prepared, dict(usage, dispatched=True, reason=reason)
+            if response is None:
+                break
+            usage['cost_cny'] += float(self.budget.settlement(rid)[0])
+            if settled is False:
+                return prepared, dict(usage, dispatched=True, reason='settlement_conflict')
+            message, prompt, completion, cache, finish = response
+            usage.update(dispatched=True, prompt_tokens=usage['prompt_tokens'] + prompt,
+                         completion_tokens=usage['completion_tokens'] + completion,
+                         cached_tokens=getattr(cache, 'tokens', cache), cache_status=getattr(cache, 'status', 'reported'))
+            if finish == 'length':
+                exhausted = completion and getattr(cache, 'reasoning_tokens', None) == completion
+                return prepared, dict(usage, reason='reasoning_exhausted' if exhausted else 'output_truncated')
+            calls = getattr(message, 'tool_calls', None)
+            if not calls:
+                try:
+                    if finish != 'stop':
+                        raise ValueError
+                    parsed = parse_consolidation_output(getattr(message, 'content', message))
+                except (ValueError, RecursionError):
+                    return prepared, dict(usage, reason='invalid_response')
+                return prepared, dict(usage, ok=True, parsed=parsed)
+            if not valid_call_ids(calls):
+                return prepared, dict(usage, reason='invalid_tool_calls')
+            messages.append(assistant_tool_turn(message, cfg.provider))
+            for call in calls:
+                if stopped():
+                    break
+                try:
+                    result = self.evidence.lookup(call.function.name, tool_arguments(call.function.arguments),
+                                                  prepared, limit)
+                    if _contains_secret(result):
+                        result = 'Sensitive material omitted.'
+                except (KeyError, TypeError, ValueError, UserError):
+                    result = 'Cannot read that source. Check the tool name and arguments.'
+                messages.append(dict(role='tool', tool_call_id=call.id, content=result))
+        return prepared, dict(usage, status='skipped', reason='stopped')
 
     def run_once(self, *, trigger='manual', force=False, stopped=lambda: False):
         if not self._run_lock.acquire(blocking=False):
             return dict(ok=False, status='skipped', reason='already_running')
         try:
+            if threading.current_thread() is not self._manual:
+                self.cancel.clear()
+            external_stop = stopped
+
+            def stopped():
+                return self.cancel.is_set() or external_stop()
+
             values = self.settings()
             with self.mutex:
                 state = self._load_state()
@@ -513,11 +474,7 @@ class CognitiveConsolidator:
 
             retry = state['batch_retry']
             try:
-                paused = self._paused_ids(retry, values)
-                retry_id = paused[0] if paused and (trigger == 'manual' or force) else None
-                continuing = retry_id or retry.get('limit') or retry.get('continuation')
-                minimum = 1 if force or continuing else int(values['min_new_items'])
-                batch = self.select_batch(state, values, min_items=minimum, retry_id=retry_id)
+                batch = self.select_batch(state, values, retry_id=trigger == 'manual' or force)
             except (OSError, sqlite3.Error, UserError) as exc:
                 if stopped():
                     return dict(ok=False, status='skipped', reason='stopped')
@@ -526,30 +483,24 @@ class CognitiveConsolidator:
                     return self._finish_run(self._load_state(), run_id='cons-' + uuid.uuid4().hex[:10],
                                             started_at=stamp, finished_at=stamp, trigger=trigger,
                                             status='failed', reason=f'inputs_unavailable:{type(exc).__name__}')
-            count = batch['new_count']
-            if count < minimum:
-                if count:
-                    reason = 'below_minimum'
-                elif paused:
-                    reason = 'output_truncated_single'
-                else:
-                    reason = 'no_new_material'
-                    if continuing:
-                        with self.mutex:
-                            current = self._load_state()
-                            finish_batch(current)
-                            self._save_state(current)
-                return dict(ok=True, status='skipped', reason=reason, new_count=count, min_required=minimum)
+            if not batch['new_count']:
+                if retry.get('continuation') or retry.get('limit'):
+                    with self.mutex:
+                        current = self._load_state()
+                        finish_batch(current)
+                        self._save_state(current)
+                reason = 'output_truncated_single' if batch.get('paused') else 'no_new_material'
+                return dict(ok=True, status='skipped', reason=reason, new_count=0)
             if retry.get('limit'):
                 batch['batch_limit'] = retry['limit']
             if trigger == 'scheduled' and not force and (note := self._previous_night_note(state, batch)):
                 batch = dict(batch, previous_night=note)
 
-            return self._run_batch(batch, values, stopped, trigger=trigger, force=force)
+            return self._run_batch(batch, values, stopped, trigger)
         finally:
             self._run_lock.release()
 
-    def _run_batch(self, batch, values, stopped, *, trigger, force):
+    def _run_batch(self, batch, values, stopped, trigger):
         run = dict(run_id='cons-' + uuid.uuid4().hex[:10], started_at=self._now(), trigger=trigger, batch_key=batch['batch_key'])
         start = time.monotonic()
         with self.mutex:
@@ -557,7 +508,7 @@ class CognitiveConsolidator:
             state['in_flight'] = dict(run, phase='starting', counted_run=False, inputs=inputs_summary_for(batch))
             self._save_state(state)
 
-        prepared, response = self._request_dream(batch, values, stopped, trigger=trigger, force=force)
+        prepared, response = self._request_dream(batch, values, stopped)
         run['batch_key'] = prepared['batch_key']
         inputs = prepared.get('inputs_summary') or inputs_summary_for(prepared)
         finished_at, duration_ms = self._now(), int((time.monotonic() - start) * 1000)
@@ -571,13 +522,13 @@ class CognitiveConsolidator:
             if not response.get('ok'):
                 status = response.get('status') or 'failed'
                 reason = response.get('reason') or 'unknown'
-                if reason == 'output_truncated':
+                if reason in ('output_truncated', 'reasoning_exhausted', 'payload_too_large', 'invalid_response', 'context_limit'):
                     record_truncation(state, prepared)
                 if status == 'budget_exhausted':
                     state['budget_exhausted_snapshot'] = response['limits']
                 return self._finish_run(state, **run, **usage, status=status, reason=reason,
                                         inputs=inputs, finished_at=finished_at, duration_ms=duration_ms)
-            state['pending_commit'] = dict(run, **usage, parsed=response['parsed'], sent_batch=prepared, attempts=0)
+            state['pending_commit'] = dict(run, **usage, parsed=response['parsed'], sent_batch=prepared)
             if isinstance(state.get('in_flight'), dict):
                 state['in_flight'].update(phase='applying', counted_run=True, batch_key=run['batch_key'], inputs=inputs)
             self._save_state(state)
@@ -590,22 +541,12 @@ class CognitiveConsolidator:
             pending = state.get('pending_commit')
             if not isinstance(pending, dict):
                 return {'ok': False, 'status': 'skipped', 'reason': 'no_pending_commit'}
-            attempts = int(pending.get('attempts') or 0)
             parsed, sent_batch = pending.get('parsed') or {'cognition_updates': []}, pending.get('sent_batch') or {}
-            run_id, orig_cost = str(pending.get('run_id') or 'cons-resume'), round(float(pending.get('cost_cny') or 0.0), 6)
-            receipt = dict(
-                run_id=run_id, started_at=str(pending.get('started_at') or self._now()),
-                trigger=str(pending.get('trigger') or 'manual'), batch_key=sent_batch.get('batch_key', ''),
-                inputs=sent_batch.get('inputs_summary') or {}, cost_cny=0.0 if resumed else orig_cost,
-                original_cost_cny=orig_cost, resumed_from_pending_commit=resumed,
-                **{k: pending.get(k) for k in ('prompt_tokens', 'completion_tokens', 'cached_tokens', 'cache_status')},
-            )
-            if attempts >= MAX_COMMIT_ATTEMPTS:
-                state['pending_commit'] = None
-                return self._finish_run(state, **receipt, finished_at=self._now(),
-                                        status='apply_abandoned', reason='max_commit_attempts_exceeded')
-            pending['attempts'] = attempts + 1
-            self._save_state(state)
+            orig_cost = pending['cost_cny']
+            receipt = {k: pending[k] for k in ('run_id', 'started_at', 'trigger', 'batch_key', 'prompt_tokens',
+                                               'completion_tokens', 'cached_tokens', 'cache_status') if k in pending}
+            receipt.update(inputs=sent_batch.get('inputs_summary', {}), cost_cny=0.0 if resumed else orig_cost,
+                           original_cost_cny=orig_cost, resumed_from_pending_commit=resumed)
             try:
                 result, profile_changed = self.evidence.apply(parsed, sent_batch, totals=state['totals'])
             except Exception as exc:
@@ -615,59 +556,60 @@ class CognitiveConsolidator:
                 finished_at = self._now()
                 if not profile_changed:
                     finish_batch(state, sent_batch)
+                else:
+                    state['batch_retry']['continuation'] = True
                 state.update(pending_commit=None, last_success_at=receipt['started_at'], consecutive_failures=0,
                              cooldown_until='', budget_backoff_streak=0, budget_exhausted_snapshot=None)
                 return self._finish_run(state, **receipt, status='completed', reason='', results=result, batch=sent_batch,
                                         finished_at=finished_at, duration_ms=int((time.monotonic() - start_mono) * 1000))
 
     # Status
-    def _paused_ids(self, retry, values):
-        if not (blocked := retry.get('blocked')):
-            return []
-        # Only count the unchanged, still visible versions. Never fetch memory bodies for the overview.
-        ids = [key for key in blocked if not key.startswith('autonomy:')]
-        memories = self.evidence.memories(ids, select=lambda rows, load: rows) if ids and values['max_new_memories'] else []
-        wakes = self.evidence.activities()[0] if len(ids) < len(blocked) and values['max_autonomy_items'] else []
-        current = {item['id'] for item in memories + wakes if blocked.get(item['id']) == item['fingerprint']}
-        return [key for key in blocked if key in current]
-
     def status(self, *, runs_limit=12, experience_page=1, experience_limit=100):
         with self.mutex:
             persisted, revision = settings_snapshot(self.store, self.cfg.id)
             values, state = {**DEFAULTS, **persisted}, self._load_state()
-        budget_info = self._budget_snapshot(values)
-        cap, today = Decimal(budget_info['daily_cap_cny']), budget_info['day']
-        remaining = None if budget_info.get('remaining_cny') is None else Decimal(budget_info['remaining_cny'])
-        runs_today = int(state.get('runs_today') or 0) if state.get('day') == today else 0
-        running = self._run_lock.locked()
-        nights = max(1, -(-int(values['interval_hours']) // 24))
-        free = self._free_model()
-        if not values['enabled']:
-            eff_code, eff_text = 'disabled', '已关闭（默认关闭）'
-        elif cap <= 0 and not free:
-            eff_code, eff_text = 'paused_budget_zero', '已开启但日额度为 ¥0（暂停运行）'
-        elif remaining is None:
-            eff_code, eff_text = 'budget_unavailable', '今日费用账本暂不可读（未统计为 0，发送前仍受预算上限约束）'
-        elif remaining <= 0 and not free:
-            eff_code, eff_text = 'budget_exhausted', '今日额度已用完（次日自动恢复）'
-        elif runs_today >= values['max_runs_per_day']:
-            eff_code, eff_text = 'daily_limit_reached', f"今日已达次数上限（{runs_today}/{values['max_runs_per_day']}）"
-        elif running:
-            eff_code, eff_text = 'running', '后台巩固运行中'
+        budget_info = self._budget_snapshot()
+        today = budget_info['day']
+        runs_today = state['runs_today'] if state.get('day') == today else 0
+        running = self._run_lock.locked() or bool(self._manual and self._manual.is_alive())
+        try:
+            _, _, _, _, (memories, wakes), paused, _ = self._backlog(state)
+        except (OSError, sqlite3.Error, UserError):
+            return dict(available=False, error='整理材料暂不可读', budget=budget_info, settings=values,
+                        recent_runs=self.recent_runs(runs_limit), effective=dict(last_status=state['last_status'],
+                        last_reason=state['last_reason'], consecutive_failures=state['consecutive_failures']))
+        dates = [m['created'] for m in memories] + [a['started_at'] for a in wakes]
+        try:
+            provider = request_config(self.cfg, 'dream', None, chat_limit=False).provider
+            options = provider.get('_request_options', {})
+            route = dict(model=provider['model'], follow_chat=provider.get('_follow_chat', True),
+                         effort=options.get('reasoning_effort') or options.get('extra_body', {}).get('reasoning_effort'))
+        except SettingsError:
+            route = dict(model='不可用')
+        if running:
+            eff_code, eff_text = 'running', '正在整理'
+        elif not values['enabled']:
+            eff_code, eff_text = 'disabled', '已暂停'
+        elif state['skip_night'] >= self._night_start(_parse_dt(self._now())).date().isoformat():
+            eff_code, eff_text = 'skipped_night', '已跳过本晚'
+        elif budget_info.get('unavailable'):
+            eff_code, eff_text = 'budget_unavailable', '费用账本暂不可读'
+        elif state['last_status'] == 'budget_exhausted' and budget_info == state['budget_exhausted_snapshot']:
+            eff_code, eff_text = 'budget_exhausted', '共享预算不足'
         else:
-            eff_code = 'active'
-            eff_text = '已启用 · 每晚检查增量' if nights == 1 else f'已启用 · 每 {nights} 晚检查增量'
-        if paused := len(self._paused_ids(state['batch_retry'], values)):
-            eff_text += f' · {paused} 条材料单独整理时被截断，点「整理一次」优先重试 1 条'
+            eff_code, eff_text = 'active', '已启用'
+        if paused:
+            eff_text += f' · {len(paused)} 条材料已暂停，点「整理一次」优先重试'
         exps = [dict(r) for r in reversed(state.get('experience_candidates') or []) if isinstance(r, dict)]
         page, limit = max(1, int(experience_page or 1)), max(1, min(500, int(experience_limit or 100)))
         start = (page - 1) * limit
         return {
-            'available': True, 'policy_version': POLICY_VERSION, 'persistence_path': self.settings_path(),
+            'available': True, 'policy_version': POLICY_VERSION,
             'settings': values, 'settings_revision': revision, 'defaults': dict(DEFAULTS),
             'effective': {
                 'code': eff_code, 'status_text': eff_text, 'running': running,
-                'runs_today': runs_today, 'max_runs_per_day': int(values['max_runs_per_day']),
+                'runs_today': runs_today, **route, 'pending_memories': len(memories),
+                'pending_autonomy': len(wakes), 'oldest': min(dates, default=''), 'paused_items': len(paused),
                 'processed_memories': len(state.get('processed_memories') or {}),
                 'processed_autonomy': len(state.get('processed_autonomy') or {}),
                 'last_run_at': state.get('last_run_at') or '', 'last_success_at': state.get('last_success_at') or '',
@@ -680,7 +622,4 @@ class CognitiveConsolidator:
             'experience_candidates': exps[start:start + limit],
             'experience_paging': {'page': page, 'limit': limit, 'total': len(exps), 'pages': max(1, (len(exps) + limit - 1) // limit)},
             'recent_runs': self.recent_runs(limit=max(1, min(16, int(runs_limit or 12)))),
-            'guards': {'default_disabled': True, 'reuses_s3_governance': True,
-                       'filters_unclean_and_unaudited_autonomy': True,
-                       'respects_lan_locks_and_vetoes': True, 'durable_pending_commit_resume': True},
         }
