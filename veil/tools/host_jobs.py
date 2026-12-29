@@ -35,19 +35,48 @@ class JobRecords:
     def _path(self, job_id):
         return self.root / (job_id + '.json')
 
-    def records(self, task_id=None):
+    def __init__(self, notices, folder):
+        self.notices = notices
+        self.root = notices.path.with_name(folder)
+        self.role = self.root.parent.name
+        self.lock = threading.RLock()
+        self.active, self.resumable, self.claimed_resumes, self.last_results = {}, {}, {}, {}
+        # Index only immutable ownership while recovering jobs. Status and results stay in the record.
+        self._tasks = {}
+        if not self.root.is_dir():
+            return
+        with os.scandir(self.root) as entries:
+            history = sorted((e.stat().st_mtime_ns, e.name[:-5]) for e in entries if e.name.endswith('.json'))
+        for _, job in history:
+            if (data := self._record(job)) is None:
+                continue
+            self._tasks[job] = data['execution_task_id']
+            if data['status'] in ACTIVE:
+                self._interrupt(data)
+                self._save(data)
+            if not data.get('notified'):
+                self._notify(data)
+
+    def _save(self, data):
+        job = data[self.id_field]
+        atomic_write_bytes(self._path(job), json.dumps(data, ensure_ascii=False).encode('utf-8'), sync_parent=False)
+        self._tasks.pop(job, None)
+        self._tasks[job] = data['execution_task_id']
+
+    def record_ids(self, task_id=None):
         with self.lock:
-            paths = sorted(self.root.glob('*.json'), key=lambda p: p.stat().st_mtime, reverse=True)
-            ids = dict.fromkeys([*self.active, *self.last_results, *(p.stem for p in paths)])
-        for job in ids:
-            row = self._record(job)
-            if row is not None and (task_id is None or row['execution_task_id'] == task_id):
-                yield row
+            ids = dict.fromkeys((*self.active, *self.last_results, *reversed(self._tasks)))
+            return [job for job in ids if task_id is None or self._tasks.get(job) == task_id]
+
+    def record(self, job, task_id):
+        row = self._record(job)
+        if row and (task_id is None or row['execution_task_id'] == task_id):
+            return row
 
     def snapshot(self, *, task_id=None):
         from itertools import islice
-        with self.lock:
-            return list(islice(self.records(task_id), max(24, len(self.active))))
+        rows = (self.record(job, task_id) for job in self.record_ids(task_id))
+        return list(islice(filter(None, rows), max(24, len(self.active))))
 
     def _record(self, job):
         with self.lock:
@@ -104,35 +133,18 @@ class HostJobs(JobRecords):
     resume_states = RESUME_STATES
 
     def __init__(self, notices):
-        self.notices = notices
-        self.root = notices.path.with_name('host-jobs')
-        self.role = self.root.parent.name
-        self.lock = threading.RLock()
-        self.active = {}
         self.child_jobs = {}
-        self.resumable = {}
-        self.claimed_resumes = {}
-        self.last_results = {}
-        for path in self.root.glob('*.json'):
-            data = self._record(path.stem)
-            if data is None:
-                continue
-            if data['status'] in ACTIVE:
-                if data.get('detach_state') == 'pending':
-                    data.update(status='unknown', ended_at=now(),
-                                error='Interrupted during app handoff. Check the app before restarting it.')
-                else:
-                    data.update(status='interrupted', ended_at=now())
-                self._save(data)
-            if not data.get('notified'):
-                self._notify(data)
+        super().__init__(notices, 'host-jobs')
+
+    def _interrupt(self, data):
+        if data.get('detach_state') == 'pending':
+            data.update(status='unknown', ended_at=now(),
+                        error='Interrupted during app handoff. Check the app before restarting it.')
+        else:
+            data.update(status='interrupted', ended_at=now())
 
     def _log(self, job_id, stream):
         return self.root / f'{job_id}.{stream}.log'
-
-    def _save(self, data):
-        atomic_write_bytes(self._path(data['job_id']),
-                           json.dumps(data, ensure_ascii=False).encode('utf-8'), sync_parent=False)
 
     def _managed(self):
         return {key: job for key, job in self.active.items() if job.status != 'detached'}
@@ -146,7 +158,7 @@ class HostJobs(JobRecords):
             ids = ', '.join(self._managed())
         return f'Active host jobs: {ids}. Use quest_check; completion will arrive automatically.' if ids else ''
 
-    def start(self, command, cwd, timeout, should_stop, *, detach=False):
+    def start(self, command, cwd, timeout, should_stop, *, detach=False, label=''):
         task = current_execution_task()
         if not task:
             raise ValueError('Background execution needs an active owner chat task.')
@@ -156,6 +168,8 @@ class HostJobs(JobRecords):
         sub_id = current_subagent_id()
         data = dict(job_id=job, execution_task_id=task, cwd=str(cwd), started_at=now(),
                     status='running', exit_code=None)
+        if label:
+            data['label'] = label
         if sub_id:
             data['subagent_id'] = sub_id
         active = ActiveJob()
@@ -185,7 +199,10 @@ class HostJobs(JobRecords):
                 self.resumable.pop(job, None)
                 self._save(dict(data, status='launch_failed', ended_at=now(), notified=True))
                 raise ValueError('The background worker did not start.') from exc
-        return json.dumps({'job_id': job, 'status': 'submitted', 'cwd': str(cwd)})
+        receipt = dict(job_id=job, status='submitted', cwd=str(cwd))
+        if label:
+            receipt['label'] = label
+        return json.dumps(receipt, ensure_ascii=False)
 
     def _detach_handoff(self, data, active, release):
         with self.lock:

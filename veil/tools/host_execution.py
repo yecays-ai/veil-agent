@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from veil.core.agent_types import TruncatedToolResult
 from veil.tools.host_files import DEFAULT_MAX_RESULT_BYTES, HOST_FILE_TOOLS, resolve_host_path
 from veil.tools.host_turn import current_subagent_id
+from veil.tools.job_control import MAX_LABEL_CHARS, job_label
 from veil.windows.windows_process import hidden_subprocess_kwargs
 
 HOST_COMMAND_TOOL_NAME = 'shell'
@@ -37,6 +38,8 @@ HOST_COMMAND_TOOL = SimpleNamespace(
         'properties': {
             'background': {'type': 'boolean', 'description': 'Return a job ID. Without timeout, no timer.'},
             'command': {'type': 'string'},
+            'label': {'type': 'string', 'maxLength': MAX_LABEL_CHARS,
+                      'description': 'Optional background job name for later lookup with quest_check.'},
             'cwd': {'type': 'string', 'description': 'Absolute or workspace-relative; default workspace.'},
             'detach': {'type': 'boolean', 'description': 'Keep app/service after success, outside job stops. Default false; timeout, failure or stop still cleans up.'},
             'timeout': {'type': 'integer', 'minimum': 1, 'description': 'Seconds; foreground defaults to 120, max 600.'},
@@ -584,7 +587,7 @@ def _rejected_by_powershell_parser(command, result):
 def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES, should_stop=None, jobs=None):
     if not isinstance(args, dict):
         return 'shell expects an object with a command string.', '被拒绝', HOST_COMMAND_TOOL_NAME
-    if unknown := set(args) - {'command', 'cwd', 'timeout', 'background', 'detach'}:
+    if unknown := set(args) - HOST_COMMAND_TOOL.inputSchema['properties'].keys():
         return f'Unknown shell argument(s): {", ".join(sorted(unknown))}.', '被拒绝', HOST_COMMAND_TOOL_NAME
     command = args.get('command')
     if not isinstance(command, str) or not command.strip() or '\x00' in command:
@@ -592,6 +595,8 @@ def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_B
     background = args.get('background', False)
     if type(background) is not bool or (background and jobs is None):
         return 'Background execution is unavailable or background is not boolean.', '被拒绝', HOST_COMMAND_TOOL_NAME
+    if 'label' in args and not background:
+        return 'label is for background jobs only.', '被拒绝', HOST_COMMAND_TOOL_NAME
     timeout = args.get('timeout', None if background else DEFAULT_COMMAND_TIMEOUT)
     if 'timeout' in args and not _validate_timeout(timeout, allow_none=False):
         return 'Use positive integer seconds for timeout, within the clock range.', '被拒绝', HOST_COMMAND_TOOL_NAME
@@ -609,7 +614,8 @@ def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_B
         return 'Only the owner task can leave an app running. Ask the parent task to launch it.', '被拒绝', HOST_COMMAND_TOOL_NAME
     if background:
         try:
-            return jobs.start(command, cwd, timeout, should_stop, detach=detach), '成功', 'host job submitted'
+            result = jobs.start(command, cwd, timeout, should_stop, detach=detach, label=job_label(args.get('label')))
+            return result, '成功', 'host job submitted'
         except (OSError, ValueError) as exc:
             return str(exc), '被拒绝', HOST_COMMAND_TOOL_NAME
     summary = ' '.join(command.split())[:120] or HOST_COMMAND_TOOL_NAME

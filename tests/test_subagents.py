@@ -693,6 +693,7 @@ class ParallelSubagentTests(unittest.TestCase):
             if messages and 'background subagent' in messages[0].get('content', ''):
                 run_schema = next(s['function'] for s in kwargs['tools'] if s['function']['name'] == 'shell')
                 self.assertNotIn('detach', run_schema['parameters']['properties'])
+                self.assertIn('working directory', run_schema['parameters']['properties']['cwd']['description'])
                 sub_turn['n'] += 1
                 if sub_turn['n'] == 1:
                     return tool_response([

@@ -22,23 +22,21 @@ from veil.core.agent_types import RequestNotSent, SubagentResult, TruncatedToolR
 from veil.core.facts import decode_tool_arguments, request_byte_size
 from veil.core.model_routing import settle_model_call
 from veil.core.model_settings import SettingsError
-from veil.paths import atomic_write_bytes
 from veil.tools.host_execution import truncate_utf8_middle
 from veil.tools.host_files import HOST_FILE_TOOL_NAMES, resolve_host_path
-from veil.tools.host_jobs import JobRecords
+from veil.tools.host_jobs import ACTIVE, JobRecords
 from veil.tools.host_turn import (
     current_execution_task, current_host_work, execution_task, host_work_scope,
     subagent_scope,
 )
-from veil.tools.job_control import HOST_OUTPUT_PAGE_BYTES, detail_page, job_status_tool
+from veil.tools.job_control import HOST_OUTPUT_PAGE_BYTES, MAX_LABEL_CHARS, detail_page, job_label, job_status_tool
 from veil.tools.tool_access import tools_with, valid_call_ids
 from veil.tools.tool_groups import EXPAND_TOOL_NAME, grouped_schemas, offer_groups, open_groups
 from veil.tools.windows_file_scope import windows_path
 from veil.windows.windows_observer import observation_image_message
 
-ACTIVE = ('running', 'stopping')
 RESUME_STATES = ('done', 'failed', 'timed_out')
-MAX_TASK_CHARS, MAX_LABEL_CHARS, MAX_CONCURRENT_SUBAGENTS = 4000, 60, 6
+MAX_TASK_CHARS, MAX_CONCURRENT_SUBAGENTS = 4000, 6
 MAX_TOOL_RESULT_BYTES, MAX_RECENT_TOOLS, MODEL_REQUEST_TIMEOUT = 12000, 12, 180
 LOG = logging.getLogger(__name__)
 
@@ -69,7 +67,9 @@ def _build_subagent_tools(tools, mcp_services, *, host_access, mode, has_host_jo
     for s in schemas:
         if (fn := s['function'])['name'] == 'shell':
             params = fn['parameters']
-            fn['parameters'] = {**params, 'properties': {k: v for k, v in params['properties'].items() if k != 'detach'}}
+            props = {k: v for k, v in params['properties'].items() if k != 'detach'}
+            props['cwd'] = {'type': 'string', 'description': 'Absolute or relative to the assigned working directory.'}
+            fn['parameters'] = {**params, 'properties': props}
             break
     if allow_host and has_host_jobs:
         schemas.append(function_schema(job_status_tool(subagent=True)))
@@ -152,25 +152,17 @@ class Subagents(JobRecords):
     resume_states = RESUME_STATES
 
     def __init__(self, notices, *, host_jobs=None):
-        self.notices, self.host_jobs = notices, host_jobs
-        self.role = notices.path.parent.name
-        self.root = notices.path.with_name('subagents')
-        self.lock = threading.RLock()
-        self.active, self.resumable, self.claimed_resumes, self.last_results = {}, {}, {}, {}
-        for path in self.root.glob('*.json') if self.root.is_dir() else ():
-            if (data := self._record(path.stem)) is None:
-                continue
-            if data['status'] in ACTIVE:
-                data.update(status='interrupted', ended_at=now(), error='Process restarted while running.')
-                self._save(data)
-            if not data.get('notified'):
-                self._notify(data)
+        self.host_jobs = host_jobs
+        super().__init__(notices, 'subagents')
+
+    def _interrupt(self, data):
+        data.update(status='interrupted', ended_at=now(), error='Process restarted while running.')
 
     def _save(self, data):
         sub_id = data['subagent_id']
         with self.lock:
             try:
-                atomic_write_bytes(self._path(sub_id), json.dumps(data, ensure_ascii=False).encode('utf-8'), sync_parent=False)
+                super()._save(data)
             except OSError:
                 self.last_results[sub_id] = dict(data)
                 LOG.exception('Could not save subagent %s; keeping result in memory', sub_id)
@@ -194,9 +186,7 @@ class Subagents(JobRecords):
             raise ValueError('Subagents require an active owner chat task.')
         if not isinstance(task, str) or not task.strip() or len(task) > MAX_TASK_CHARS:
             raise ValueError(f'Task must be 1 to {MAX_TASK_CHARS} characters.')
-        label = '' if label is None else label
-        if not isinstance(label, str) or len(label.strip()) > MAX_LABEL_CHARS:
-            raise ValueError(f'label must be a string up to {MAX_LABEL_CHARS} characters.')
+        label = job_label(label)
         if mode not in ('full', 'readonly'):
             raise ValueError('mode must be full or readonly.')
         host_access, cwd_text = bool(deps['host_access'] and mode != 'readonly'), ''
@@ -219,7 +209,7 @@ class Subagents(JobRecords):
         sub_id = 'sub-' + uuid4().hex[:16]
         data = {
             'subagent_id': sub_id, 'job_id': sub_id, 'execution_task_id': task_id,
-            'label': label.strip() or sub_id, 'mode': mode, 'cwd': cwd_text,
+            'label': label or sub_id, 'mode': mode, 'cwd': cwd_text,
             'model': deps['step_cfg'].provider.get('model', ''), 'started_at': now(),
             'status': 'running', 'steps': 0, 'tool_calls': 0, 'recent_tools': [],
             'summary': '', 'result': '', 'error': None}

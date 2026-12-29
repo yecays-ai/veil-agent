@@ -1,13 +1,21 @@
 """Status and control of background host jobs and sub-agents for long tasks."""
 import json
 import re
-from itertools import islice
 from types import SimpleNamespace
 
 from veil.core.agent_types import SubagentResult
-from veil.core.facts import text_page
+from veil.core.facts import stable_hash, text_page
 
 HOST_OUTPUT_PAGE_BYTES = 8192
+MAX_LABEL_CHARS = 60
+
+
+def job_label(value):
+    if value is None:
+        return ''
+    if not isinstance(value, str) or len(value.strip()) > MAX_LABEL_CHARS:
+        raise ValueError(f'label must be a string up to {MAX_LABEL_CHARS} characters.')
+    return value.strip()
 
 
 def detail_page(args, key, raw, version, field, label, metadata=None):
@@ -33,15 +41,20 @@ def job_status_tool(jobs=None, *, owner=False, subagent=False, task_control=Fals
     else:
         description = 'Task status and receipts. For detail (task or subagent result), continue with next_offset as offset.'
         props['limit'] = {'type': 'integer', 'minimum': 1, 'description': 'Detail characters per page.'}
+        if owner or wake_id:
+            actions.append('history')
+            props['task_id'] = {'type': 'string', 'description': 'Use history for archived task IDs, then detail with task_id.'}
         if wake_id:
             props['wake'] = {'type': 'boolean', 'description': 'With detail, read current autonomous wake receipts.'}
         if subs:
             props['wait_seconds'] = {'type': 'integer', 'minimum': 0, 'maximum': 30, 'description': 'Subagent status only.'}
         if (owner and (host or subs)) or (task_control and subs):
             actions.extend(('stop', 'list'))
-            props['limit']['description'] += ' Also list entries per page (up to 24), continue with next_offset.'
             if not owner:
                 description += ' List and stop only subagents of this task.'
+        if 'list' in actions or 'history' in actions:
+            props['limit']['description'] += ' Directories: up to 24 entries.'
+            props['version'] = {'type': 'string', 'description': 'Required with nonzero directory offset. Pass prior version and next_offset as offset.'}
     if host or subs:
         props['job_id'] = {'type': 'string', 'description': 'For a specific job.'}
     if host:
@@ -76,13 +89,15 @@ def retained_output_hint(raw):
         return 'Foreground output is not retained.' if raw.startswith('cwd: ') else ''
     if not isinstance(output, dict):
         return ''
-    if 'jobs' in output:
-        return 'Reread the same list with a smaller limit.'
+    if 'jobs' in output or 'tasks' in output:
+        return 'Reread the same directory with a smaller limit.'
     if re.fullmatch(r'sub-[0-9a-f]{16}', str(output.get('job_id', ''))):
         return f"Reread with quest_check(action=detail, job_id={output['job_id']}, offset={output.get('offset', 0)}) and a smaller limit."
     if 'text' in output and 'next_offset' in output:
-        wake = ', wake=true' if 'wake_id' in output else ''
-        return f"Reread with quest_check(action=detail{wake}, offset={output.get('offset', 0)}) and a smaller limit."
+        target = ', wake=true' if 'wake_id' in output else ''
+        if output.get('archived'):
+            target = f", task_id={output['task_id']}"
+        return f"Reread with quest_check(action=detail{target}, offset={output.get('offset', 0)}) and a smaller limit."
     if not re.fullmatch(r'host-[0-9a-f]{16}', str(output.get('job_id', ''))):
         return ''
     job = output['job_id']
@@ -93,20 +108,38 @@ def retained_output_hint(raw):
     return f'Check job_id={job} with quest_check for status and retained output.'
 
 
+DIRECTORY_KEYS = {'action', 'offset', 'limit', 'version'}
+
+
+def directory_page(args, kind, ids, lookup, fields):
+    offset, limit = args.get('offset', 0), args.get('limit', 24)
+    if type(offset) is not int or offset < 0 or type(limit) is not int or limit < 1:
+        return 'Use a non-negative offset and a positive entry limit.', '被拒绝', kind
+    version = stable_hash(ids)
+    if (offset or 'version' in args) and args.get('version') != version:
+        return 'Directory changed or version missing. Restart without offset, then pass version and next_offset as offset.', '被拒绝', kind
+    rows, next_offset = [], None
+    for index in range(offset, len(ids)):
+        if not (row := lookup(ids[index])):
+            continue
+        if len(rows) == min(limit, 24):
+            next_offset = index
+            break
+        rows.append({k: row[k] for k in fields if k in row})
+    page = {kind: rows, 'next_offset': next_offset, 'version': version}
+    return json.dumps(page, ensure_ascii=False), '成功', kind
+
+
 def job_control(jobs, args, *, owner=False, task_id=None, should_stop=None):
     host, subs = getattr(jobs, 'host_jobs', None), getattr(jobs, 'subagents', None)
     job_id, action = args.get('job_id', ''), args.get('action', 'status')
-    if action == 'list' and args.keys() <= {'action', 'offset', 'limit'} and (owner or (subs and task_id)) and (host or subs):
-        offset, limit = args.get('offset', 0), args.get('limit', 24)
-        if type(offset) is not int or offset < 0 or type(limit) is not int or limit < 1:
-            return 'Use a non-negative list offset and a positive entry limit.', '被拒绝', 'job'
-        limit = min(limit, 24)
-        records = (r for manager in (host if owner else None, subs) if manager
-                   for r in manager.records(None if owner else task_id))
-        rows = [{k: r[k] for k in ('job_id', 'label', 'status', 'started_at', 'cwd') if k in r}
-                for r in islice(records, offset, offset + limit + 1)]
-        page = {'jobs': rows[:limit], 'next_offset': offset + limit if len(rows) > limit else None}
-        return json.dumps(page, ensure_ascii=False), '成功', 'background jobs'
+    if action == 'list' and args.keys() <= DIRECTORY_KEYS and (owner or (subs and task_id)) and (host or subs):
+        scope = None if owner else task_id
+        refs = {job: manager for manager in (host if owner else None, subs) if manager
+                for job in manager.record_ids(scope)}
+        ids = sorted(refs, key=lambda job: job not in refs[job].active)
+        return directory_page(args, 'jobs', ids, lambda job: refs[job].record(job, scope),
+                              ('job_id', 'subagent_id', 'label', 'status', 'started_at', 'cwd'))
     if isinstance(job_id, str):
         if subs and job_id.startswith('sub-'):
             return subs.control({**args, 'action': action}, owner=owner, task_control=bool(task_id), should_stop=should_stop)

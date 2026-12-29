@@ -64,9 +64,9 @@ class HostCommandExecutionTests(unittest.TestCase):
         jobs = Mock()
         result = invoke_run_command(self.root, {'command': 'build', 'timeout': 7200, 'background': True}, jobs=jobs)
         self.assertEqual(result[1], '成功')
-        jobs.start.assert_called_once_with('build', self.root, 7200, None, detach=False)
+        jobs.start.assert_called_once_with('build', self.root, 7200, None, detach=False, label='')
         invoke_run_command(self.root, {'command': 'build', 'background': True}, jobs=jobs)
-        jobs.start.assert_called_with('build', self.root, None, None, detach=False)
+        jobs.start.assert_called_with('build', self.root, None, None, detach=False, label='')
         result = invoke_run_command(self.root, {'command': 'build', 'timeout': 1800}, jobs=jobs)
         self.assertEqual(result[1], '被拒绝')
 
@@ -465,13 +465,31 @@ class HostCommandExecutionTests(unittest.TestCase):
             host._save(dict(job_id=job, status='done', cwd=f'project-{i}', execution_task_id='previous' if not i else 'next'))
             os.utime(host._path(job), (1700000000 + i,) * 2)
         first = json.loads(job_control(jobs, {'action': 'list'}, owner=True)[0])
-        last = json.loads(job_control(jobs, {'action': 'list', 'offset': first['next_offset']}, owner=True)[0])
+        more = dict(action='list', offset=first['next_offset'])
+        self.assertEqual(job_control(jobs, more, owner=True)[1], '被拒绝')
+        last = json.loads(job_control(jobs, dict(more, version=first['version']), owner=True)[0])
         small = json.loads(job_control(jobs, {'action': 'list', 'limit': 2}, owner=True)[0])
-        self.assertEqual(small, {'jobs': first['jobs'][:2], 'next_offset': 2})
+        self.assertEqual(small, {'jobs': first['jobs'][:2], 'next_offset': 2, 'version': first['version']})
         self.assertIsNone(last['next_offset'])
         self.assertEqual(len(first['jobs'] + last['jobs']), 30)
         self.assertEqual(last['jobs'][-1]['cwd'], 'project-0')
-        self.assertEqual(last['jobs'][-1]['job_id'], task_jobs(jobs, 'previous')[0]['job_id'])
+        with patch.object(host, '_record', wraps=host._record) as read:
+            self.assertEqual(last['jobs'][-1]['job_id'], task_jobs(jobs, 'previous')[0]['job_id'])
+            self.assertEqual(read.call_count, 1)
+        from veil.tools.subagents import Subagents
+        subs = jobs.subagents = Subagents(host.notices)
+        sub = 'sub-' + 'a' * 16
+        subs.root.mkdir(exist_ok=True)
+        subs._save(dict(job_id=sub, subagent_id=sub, execution_task_id='next', status='running', label='research'))
+        subs.active[sub] = Mock()
+        top = json.loads(job_control(jobs, {'action': 'list', 'limit': 1}, owner=True)[0])
+        self.assertEqual(top['jobs'][0]['label'], 'research')
+        page = dict(action='list', offset=top['next_offset'], version=top['version'])
+        self.assertEqual(job_control(jobs, page, owner=True)[1], '成功')
+        subs.active.clear()
+        self.assertEqual(job_control(jobs, page, owner=True)[1], '被拒绝')
+        self.assertEqual(json.loads(job_control(jobs, {'action': 'list'}, owner=True)[0])['jobs'], first['jobs'])
+        self.assertEqual(json.loads(job_control(jobs, {'action': 'list'}, task_id='previous')[0])['jobs'], [])
 
     @unittest.skipUnless(os.name == 'nt', 'Windows app launch')
     def test_background_app_handoff_leaves_app_running_and_reports_late_stop(self):
@@ -1369,7 +1387,7 @@ enabled = true
         try:
             for name in ('a.py', 'b.py'):
                 planned.append(('shell', {'command': f'& "{sys.executable}" {name}',
-                                                'cwd': str(project), 'background': True, 'timeout': 45}))
+                                                'cwd': str(project), 'label': name, 'background': True, 'timeout': 45}))
             launched = time.monotonic()
             chat.send('Run both project scripts in the background, then write final.txt from the result.')
             self.assertEqual(len(set(jobs)), 2, results)
@@ -1390,7 +1408,9 @@ enabled = true
             HostJobs(reboot_notices)
             self.assertEqual(len(reboot_notices.pending()), 2)
             self.assertIn('first is live', status_turn('output', job_id=jobs[0]))
-            self.assertIn(jobs[1], status_turn('list'))
+            listing = status_turn('list')
+            rows = json.loads(next(line for line in listing.splitlines() if line.startswith('{')))['jobs']
+            self.assertEqual({r['label']: r['job_id'] for r in rows}, dict(zip(('a.py', 'b.py'), jobs)))
             if os.environ.get('VEIL_HOST_JOB_ACCEPTANCE') == '1':
                 time.sleep(max(0, 31 - (time.monotonic() - launched)))
                 self.assertEqual(set(by_id().values()), {'running'})

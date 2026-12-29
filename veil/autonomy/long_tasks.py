@@ -18,7 +18,7 @@ from veil.core.model_routing import (
 from veil.core.model_settings import activity_paused
 from veil.system import ledger_recovery
 from veil.tools.host_turn import current_execution_task
-from veil.tools.job_control import detail_page, job_control, task_jobs
+from veil.tools.job_control import DIRECTORY_KEYS, detail_page, directory_page, job_control, task_jobs
 from veil.tools.tool_activity import recent_tool_facts_context
 from veil.tools.tool_facts import interrupted_wake_tools
 
@@ -185,7 +185,16 @@ class LongTaskStore:
             if 'job_id' in args or args.get('action') == 'list':
                 return job_control(jobs, args, owner=owner, task_id=current_execution_task() if task_control else None, should_stop=should_stop)
             task, task_id = self.read(), current_execution_task()
-            if args.get('action') == 'detail' and args.keys() <= {'action', 'wake', 'offset', 'limit'}:
+            if args.get('action') == 'history' and args.keys() <= DIRECTORY_KEYS and (owner or wake_id):
+                archive = {r['task_id']: r for r in reversed(self.history()) if not task or r['task_id'] != task['task_id']}
+                return directory_page(args, 'tasks', list(archive), archive.get, ('task_id', 'title', 'status', 'updated_at'))
+            if args.get('action') == 'detail' and args.keys() <= {'action', 'wake', 'offset', 'limit', 'task_id'}:
+                if 'task_id' in args:
+                    if not (owner or wake_id) or 'wake' in args:
+                        return 'Use an archived task ID from history without wake.', '被拒绝', name
+                    task = next((r for r in self.history() if r['task_id'] == args['task_id']), None)
+                    if not self._valid(task):
+                        return 'Archived task not found or incomplete. Check history.', '被拒绝', name
                 if args.get('wake') is True and wake_id:
                     raw = json.dumps(wake_actions(self.store, self.character_id, wake_id), ensure_ascii=False)
                     key, field, version, label = wake_id, 'wake_id', wake_id, name
@@ -194,7 +203,8 @@ class LongTaskStore:
                     key, field, version, label = task['task_id'], 'task_id', task['updated_at'], task['title']
                 else:
                     return 'No matching task or current wake.', '被拒绝', name
-                return detail_page(args, key, raw, version, field, label)
+                return detail_page(args, key, raw, version, field, label,
+                                   {'archived': True} if 'task_id' in args else None)
             if args and args != {'action': 'status'}:
                 return 'Use status, detail for an existing task, or job_id for a job.', '被拒绝', name
             if not task_id:
@@ -287,10 +297,10 @@ class LongTaskStore:
                 raise ValueError('The current task does not exist or the task ID does not match.')
             if task['status'] == 'paused' and task.get('updated_by') == 'user':
                 raise ValueError('The user paused this task. Resume it in the task panel before continuing.')
+            if task['status'] == 'completed':
+                raise ValueError('This task is complete. Create a new task for further work.')
         progress, status = args.get('progress_update'), args.get('status')
         if status == 'completed':
-            if task['status'] == 'completed':
-                raise ValueError('The task is already complete; its saved completion evidence cannot be replaced.')
             if not progress:
                 raise ValueError('To mark the task complete, include verifiable final-result evidence in this progress_update.')
             if task['pending_action']:
