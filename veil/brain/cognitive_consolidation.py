@@ -233,7 +233,7 @@ class CognitiveConsolidator:
         messages = msg({**payload, **directory})
         if (len(json.dumps(directory, ensure_ascii=False).encode('utf-8')) > (self.cfg.tools or {}).get('max_result_bytes', 8192)
                 or estimate_request_tokens(messages, tools, calibration=calibration) > limit):
-            messages = msg({**payload, 'directory': 'Use mem_shelf and my_log to browse pending and older material.'})
+            messages = msg({**payload, 'directory': 'Use mem_shelf or my_log directory with pending_only=true to find pending material; omit it to browse older material.'})
         return messages
 
     # ---------- Model execution ----------
@@ -251,6 +251,10 @@ class CognitiveConsolidator:
             return {'status': 'failed', 'reason': 'model_unavailable'}
 
         turn = ToolTurn.dream(self.chat, cfg, run_id, stopped, self.cancel)
+        turn.turn.dream_pending = {
+            'mem_shelf': frozenset(m['id'] for m in materials['new_memories']),
+            'my_log': frozenset(a['started_at'] for a in materials['autonomy_items']),
+        }
         _, window = native_token_limits(cfg.provider)
         limit = min(cfg.provider['max_input_tokens'], window - 1 if window else float('inf'))
         usage = {'cost_cny': 0.0, 'prompt_tokens': 0, 'completion_tokens': 0, 'cached_tokens': 0,
@@ -398,6 +402,8 @@ class CognitiveConsolidator:
         with self.mutex:
             state = self._load_state()
             state.update(last_run_at=finished_at, last_run_id=run_id, last_status=status, last_reason=reason)
+            if status == 'failed' or reason == 'no_pending_progress':
+                state['skip_night'] = self._night_start(_parse_dt(started_at)).date().isoformat()
             if status == 'completed':
                 state['last_success_at'] = started_at
                 if advance:
@@ -406,8 +412,6 @@ class CognitiveConsolidator:
                 self._save_state(state, active_memory_ids=(active or {}).get('memories'),
                                  active_autonomy_ids=(active or {}).get('autonomy'))
             else:
-                if status == 'failed':
-                    state['skip_night'] = self._night_start(_parse_dt(started_at)).date().isoformat()
                 self._save_state(state)
         self.store.append(self.log_file, record)
         return dict(record, ok=status == 'completed' or reason == 'no_new_material')
@@ -427,6 +431,8 @@ class CognitiveConsolidator:
             mem_marks.update(refreshed)
             auto_marks = {a['started_at']: a['fingerprint'] for a in sent_auto}
             advance = {'memories': mem_marks, 'autonomy': auto_marks}
+            if trigger == 'scheduled' and not (sent_mem or sent_auto or edited.intersection(m['id'] for m in materials['new_memories'])):
+                reason = 'no_pending_progress'
         extra = {
             'model': outcome.get('model') or '',
             'inputs': {'new_memory_ids': [m['id'] for m in sent_mem], 'autonomy_ids': [a['id'] for a in sent_auto]},
@@ -479,6 +485,8 @@ class CognitiveConsolidator:
         elif state['skip_night'] >= self._night_start(_parse_dt(self._now())).date().isoformat():
             eff_code, eff_text = 'skipped_night', ('整理失败，本晚暂停自动重试，可手动继续'
                                                     if state['last_status'] == 'failed' else '已跳过本晚')
+            if state['last_reason'] == 'no_pending_progress':
+                eff_text = '本轮自主结束，今晚不再自动整理，可手动继续'
         elif budget_info.get('unavailable'):
             eff_code, eff_text = 'budget_unavailable', '费用账本暂不可读'
         elif state['last_status'] == 'budget_exhausted':

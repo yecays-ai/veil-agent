@@ -35,17 +35,12 @@ def _p(typ, *, description=None, **kw):
 
 
 _ACTIVITY_READ = {
-    'count': _p('integer', minimum=1, description='Maximum entries to browse; directory defaults to result capacity.'),
-    'query': _p('string', description='Filter by date, ID or note text.'),
-    'after': _p('string', description='Continue from next_after with the same filters.'),
-    'created_from': _p('string', description='YYYY-MM-DD, inclusive.'),
-    'created_to': _p('string', description='YYYY-MM-DD, inclusive.'),
-    'activity_id': _p('string', description='Exact ID for detail.'),
-    'offset': _p('integer', minimum=0), 'version': _p('string'), 'limit': _p('integer', minimum=1),
+    'count': _p('integer'), 'query': _p('string'), 'after': _p('string'),
+    'created_from': _p('string'), 'created_to': _p('string'), 'activity_id': _p('string'),
+    'offset': _p('integer'), 'version': _p('string'), 'limit': _p('integer'),
 }
-_ACTIVITY_DESCRIPTION = ('Browse past activity: directory returns IDs, times and short focus; recent gives short summaries. '
-                         'Choose detail with activity_id for real evidence, next_offset and version to continue. '
-                         'Choose count and date range; next_after continues a directory within result capacity.')
+_ACTIVITY_DESCRIPTION = ('Activity: directory (IDs), recent (summaries), detail (activity_id). Dates YYYY-MM-DD; '
+                         'continue using next_after or next_offset + version.')
 CAPABILITY_HISTORY = _fn('patch_notes', description='Look up the dated record of when your abilities were added or changed. Read-only; it grants nothing.')
 AUTONOMY_HISTORY = _fn('my_log', description=_ACTIVITY_DESCRIPTION,
     props={'view': _p('string', enum=['recent', 'directory', 'detail', 'today_stats']), **_ACTIVITY_READ})
@@ -306,6 +301,12 @@ def tool_schemas(chat, inventory=False, full=False):
     schemas = _available_schemas(chat, configurable)
     if chat.turn.dream:
         schemas = [s for s in schemas if s['function']['name'] in DREAM_TOOLS]
+        for i, schema in enumerate(schemas):
+            if schema['function']['name'] in ('mem_shelf', 'my_log'):
+                schema = deepcopy(schema)
+                schema['function']['parameters']['properties']['pending_only'] = _p(
+                    'boolean', description='Directory/recent: only items pending when this Dream began. Omit to browse all visible history.')
+                schemas[i] = schema
     if chat.tool_groups and not configurable and not chat.turn.dream:
         from veil.tools.tool_groups import expand_schema, grouped_schemas
         groups, directories = grouped_schemas(schemas, chat.tool_groups, chat.mcp_services, autonomy=chat.turn.autonomy)

@@ -334,6 +334,14 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
                     name, args, jobs=chat.user_notices, owner=not autonomy and chat.host_turn.owner_job_controls(),
                 )
             elif chat.tools:
+                if name == 'mem_shelf':
+                    args = dict(args)
+                    pending_only = args.pop('pending_only', False)
+                    args.pop('_pending_ids', None)
+                    if type(pending_only) is not bool or (pending_only and not chat.turn.dream):
+                        raise ToolRejected('pending_only=true is available during Dream only.')
+                    if pending_only:
+                        args['_pending_ids'] = chat.turn.dream_pending.get(name, frozenset())
                 visual = name in WINDOWS_DESKTOP_TOOL_NAMES or name == 'test_drive'
                 kw = {'should_stop': _stop_check(chat, autonomy)}
                 if (name in ('poke_control', 'herd_window', 'open_app')

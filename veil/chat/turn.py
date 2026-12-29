@@ -11,6 +11,7 @@ class TurnState:
     request_id: str = ''
     autonomy: bool = False
     dream: bool = False
+    dream_pending: dict = field(default_factory=dict)
     force_reply: bool = False
     reply_later_batch: str | None = None
     regeneration_parent_message_id: str | None = None

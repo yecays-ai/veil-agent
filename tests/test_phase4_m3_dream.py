@@ -400,11 +400,15 @@ class ToolFirstDreamTests(unittest.TestCase):
         self.assertNotIn('text', packets[-1]['new_memories'][0])
         self.assertNotIn(huge, json.dumps(packets[-1], ensure_ascii=False))
         self.assertEqual(cons.status()['effective']['pending_memories'], 1)
+        cons._now = lambda: '2026-12-28T23:55:00+08:00'
+        self.assertEqual(cons.tick()['reason'], 'skipped_night')
+        self.assertEqual(len(packets), 1)
+        self.assertEqual(cons.status()['effective']['last_reason'], 'no_pending_progress')
         # A genuine page is enough to make progress; Peter may stop without reading the rest.
         mode = 'read'
         self.assertTrue(cons.run_once()['ok'])
         self.assertEqual(cons.status()['effective']['pending_memories'], 0)
-        self.assertEqual(cons.tick()['reason'], 'no_new_material')
+        self.assertEqual(cons.tick()['reason'], 'skipped_night')
         mode = 'ignore'
         self.assertTrue(cons.run_once()['ok'])
         self.assertEqual(packets[-1]['new_memories'], [])
@@ -412,6 +416,81 @@ class ToolFirstDreamTests(unittest.TestCase):
         self.assertEqual(native.invoke('hold', {'title': 'Next day note', 'content': 'Sunny morning.'})[1], '成功')
         cons._now = lambda: '2026-12-29T23:50:00+08:00'
         self.assertEqual(cons.run_once(trigger='scheduled')['reason'], 'interval_not_elapsed')
+
+    def test_scheduled_dream_continues_only_while_pending_progress_occurs(self):
+        requests = []
+
+        def model(messages, **kwargs):
+            requests.append(messages[-1]['role'])
+            if messages[-1]['role'] == 'user':
+                packet = json.loads(messages[-1]['content'])
+                return _tool_msg([('read', 'read_memory', {'memory_id': packet['new_memories'][0]['memory_id']})]), 80, 10, 0, 'tool_calls'
+            return _text_msg('Reviewed.'), 80, 10, 0, 'stop'
+
+        *_, native, chat = self._build_env(model)
+        cons = chat.consolidation
+        cons.update_settings({'enabled': True})
+        native.invoke('hold', {'title': 'Morning note', 'content': 'The morning was sunny.'})
+        native.invoke('hold', {'title': 'Evening note', 'content': 'I watched a documentary.'})
+        self.assertEqual(cons.tick()['reason'], '')
+        self.assertEqual(cons.status()['effective']['pending_memories'], 1)
+        cons._now = lambda: '2026-12-28T23:50:00+08:00'
+        self.assertEqual(cons.tick()['reason'], '')
+        self.assertEqual(cons.status()['effective']['pending_memories'], 0)
+        self.assertEqual(cons.tick()['reason'], 'no_new_material')
+        self.assertEqual(len(requests), 4)
+
+    def test_large_dream_directory_can_filter_pending_without_hiding_old_material(self):
+        mode = 'prime'
+        receipts = {}
+
+        def model(messages, tools=None, **kwargs):
+            if messages[-1]['role'] == 'user':
+                packet = json.loads(messages[-1]['content'])
+                if mode == 'prime':
+                    return _tool_msg([
+                        ('old-mem', 'read_memory', {'memory_id': packet['new_memories'][0]['memory_id']}),
+                        ('old-act', 'my_log', {'view': 'detail', 'activity_id': packet['autonomy_activities'][0]['activity_id']}),
+                    ]), 100, 10, 0, 'tool_calls'
+                self.assertNotIn('new_memories', packet)
+                self.assertEqual(packet['pending_memories'], 1)
+                self.assertEqual(packet['pending_autonomy'], 100)
+                schemas = {t['function']['name']: t['function']['parameters']['properties'] for t in tools}
+                self.assertIn('pending_only', schemas['mem_shelf'])
+                self.assertIn('pending_only', schemas['my_log'])
+                return _tool_msg([
+                    ('pending-memory', 'mem_shelf', {'pending_only': True}),
+                    ('all-memory', 'mem_shelf', {}),
+                    ('pending-activity', 'my_log', {'view': 'directory', 'pending_only': True, 'count': 1}),
+                    ('all-activity', 'my_log', {'view': 'directory', 'count': 1}),
+                ]), 100, 10, 0, 'tool_calls'
+            if mode == 'browse':
+                receipts.update((m['tool_call_id'], m['content']) for m in messages if m['role'] == 'tool')
+            return _text_msg('That is enough for tonight.'), 100, 10, 0, 'stop'
+
+        _, store, _, _, native, chat = self._build_env(model)
+        cons = chat.consolidation
+        cons.update_settings({'enabled': True})
+        self.assertEqual(native.invoke('hold', {'title': 'Old lantern', 'content': 'I repaired the lantern.'})[1], '成功')
+        store.append('probe/autonomy.jsonl', {'started_at': '2026-12-28T23:00:00+08:00', 'result': '完成', 'decision': 'Old activity'})
+        self.assertTrue(cons.run_once()['ok'])
+        self.assertEqual(cons.status()['effective']['pending_memories'], 0)
+        self.assertEqual(cons.status()['effective']['pending_autonomy'], 0)
+        self.assertEqual(native.invoke('hold', {'title': 'New parcel', 'content': 'I collected a parcel.'})[1], '成功')
+        for i in range(100):
+            store.append('probe/autonomy.jsonl', {'started_at': f'2026-12-27T{i//60:02}:{i%60:02}:00+08:00',
+                                                 'result': '完成', 'decision': 'New activity'})
+        mode = 'browse'
+        self.assertTrue(cons.tick()['ok'])
+        self.assertIn('New parcel', receipts['pending-memory'])
+        self.assertNotIn('Old lantern', receipts['pending-memory'])
+        self.assertIn('Old lantern', receipts['all-memory'])
+        self.assertIn('New activity', receipts['pending-activity'])
+        self.assertNotIn('Old activity', receipts['pending-activity'])
+        self.assertIn('Old activity', receipts['all-activity'])
+        self.assertEqual(cons.status()['effective']['pending_memories'], 1)
+        self.assertEqual(cons.status()['effective']['pending_autonomy'], 100)
+        self.assertEqual(cons.tick()['reason'], 'skipped_night')
 
     def test_empty_or_truncated_reply_keeps_backlog_and_pauses_auto_retry(self):
         responses = iter([('cut', 'length'), ('', 'stop'), ('No changes needed.', 'stop'), ('Done.', 'stop')])
@@ -502,4 +581,3 @@ class ToolFirstDreamTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
-

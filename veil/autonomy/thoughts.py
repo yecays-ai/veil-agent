@@ -16,13 +16,12 @@ STATES = ('passing', 'kept', 'done', 'dropped')
 
 THOUGHT_TOOL = {'type': 'function', 'function': {
     'name': 'thought',
-    'description': ('Create a passing idea (expires after 3 idle days) or keep=true to retain. List, touch to revisit or edit, '
-                    'keep, finish or drop by ID.'),
+    'description': 'Ideas: create (expires after 3 idle days unless kept), list, touch/edit, keep, done or drop.',
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['create', 'touch', 'keep', 'done', 'drop', 'list']},
         'text': {'type': 'string'},
-        'keep': {'type': 'boolean', 'description': 'Keep on creation or when revisiting.'},
-        'thought_id': {'type': 'string', 'description': 'Except create/list: ID from a shown idea or list.'},
+        'keep': {'type': 'boolean'},
+        'thought_id': {'type': 'string', 'description': 'ID from an idea or list.'},
         'memory_id': {'type': 'string', 'description': 'Source memory ID.'},
     }, 'required': ['action'], 'additionalProperties': False}}}
 

@@ -10,6 +10,7 @@ _MODEL_APPLY = {
     'peter': 'next_request',
     'background': 'next_request',
     'autonomy': 'next_task',
+    'dream': 'next_task',
     'glance': 'next_task',
     'delegate': 'next_task',
     'image_gen': 'next_request',
@@ -86,7 +87,7 @@ def model_config_overview(*, role_id: str, settings: Mapping | None = None,
         cfg_obs = {'status': 'unknown', 'value': None, 'source': None}
         if isinstance(use, Mapping) and purpose in use:
             raw = use[purpose]
-            value = _model_id(raw, follow_chat=purpose in ('autonomy', 'glance', 'delegate'))
+            value = _model_id(raw, follow_chat=purpose in ('autonomy', 'dream', 'glance', 'delegate'))
             if value is not None or raw is None:
                 src = 'saved' if (isinstance(explicit, Mapping) and explicit.get(purpose) is True) else 'settings_default'
                 cfg_obs = _obs(src, value, 'model_id', effective=False)

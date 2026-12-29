@@ -503,7 +503,7 @@ def text_page(key, raw, offset, version, result_limit, *, id_field, limit=None, 
 
 
 def activity_history(store, cfg, count=3, query='', *, view='recent', after='', created_from='', created_to='',
-                     activity_id='', offset=0, version='', limit=None, result_limit=8192):
+                     activity_id='', offset=0, version='', limit=None, result_limit=8192, pending_ids=None):
     """Browse activities cheaply; use one exact ID to read its versioned evidence on demand."""
     if count is not None and (type(count) is not int or count < 1):
         raise UserError('count must be a positive integer.')
@@ -541,7 +541,8 @@ def activity_history(store, cfg, count=3, query='', *, view='recent', after='', 
         return page
     term = query.removeprefix('autonomy:').casefold()
     keys = [key for key in sorted(rows, reverse=True)
-            if (not created_from or key[:10] >= created_from) and (not created_to or key[:10] <= created_to)
+            if (pending_ids is None or key in pending_ids)
+            and (not created_from or key[:10] >= created_from) and (not created_to or key[:10] <= created_to)
             and (not term or term in key.casefold() or term in activity_note(rows[key]).casefold())]
     total = len(keys)
     if after:

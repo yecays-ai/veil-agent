@@ -470,9 +470,13 @@ def read_activity(chat, args):
         return json.dumps(daily_activity_stats(rows), ensure_ascii=False), '成功', name
     view = args.get('view', 'recent')
     try:
+        pending_only = args.get('pending_only', False)
+        if type(pending_only) is not bool or (pending_only and not chat.turn.dream):
+            raise UserError('pending_only=true is available during Dream only.')
         fields = {k: args[k] for k in ('query', 'after', 'created_from', 'created_to', 'activity_id', 'offset', 'version', 'limit') if k in args}
         result = activity_history(chat.store, chat.cfg, args.get('count', None if view == 'directory' else 3),
-                                  view=view, result_limit=(chat.cfg.tools or {}).get('max_result_bytes', 8192), **fields)
+                                  view=view, result_limit=(chat.cfg.tools or {}).get('max_result_bytes', 8192),
+                                  pending_ids=chat.turn.dream_pending.get(name, frozenset()) if pending_only else None, **fields)
         return result, '成功', name
     except UserError as exc:
         return str(exc), '被拒绝', name

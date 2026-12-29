@@ -76,8 +76,10 @@ class MemoryLookup:
             records.pop(key, None)
         stamps = {key: record_wall_time(created) for key, (_, created, _) in records.items()}
         stats = self._library_stats(records, stamps, counts)
+        pending_ids = args.get('_pending_ids')
         matching = [key for key, stamp in stamps.items()
-                    if (not created_from or stamp and stamp >= created_from) and (not created_to or stamp and stamp <= created_to)]
+                    if (pending_ids is None or key in pending_ids)
+                    and (not created_from or stamp and stamp >= created_from) and (not created_to or stamp and stamp <= created_to)]
         if order == 'id':
             keys = sorted(key for key in matching if key > after)
         else:

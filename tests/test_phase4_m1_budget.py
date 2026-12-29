@@ -5,6 +5,7 @@ import unittest
 from decimal import Decimal
 from pathlib import Path
 
+from tests.chat_fixture import _text_message
 from veil.brain.event_memory import EventMemory
 from veil.brain.experience_memory import ExperienceMemory
 from veil.brain.recall.recall_judge import RecallJudge
@@ -166,7 +167,7 @@ class Phase4M1BudgetTests(unittest.TestCase):
         self.assertEqual(cons.settings(), {'enabled': True, 'interval_hours': 24})
         self.assertEqual(Decimal(cons.status()['budget']['remaining_cny']), min(self.budget.headroom()))
         self.store.replace(f'{self.cfg.id}/cognitive-consolidation.json', {'enabled': True, 'daily_budget_cny': 0})
-        cons.model = lambda *a, **kw: ('{"cognition_updates":[]}', 50, 20, 0, 'stop')
+        cons.model = lambda *a, **kw: (_text_message('Reviewed the available records.'), 50, 20, 0, 'stop')
         self.assertEqual(cons.tick()['reason'], 'disabled')
         self.assertEqual(self.budget.totals(), (0, 0, 0))
         cons.update_settings({'interval_hours': 48})
@@ -179,7 +180,7 @@ class Phase4M1BudgetTests(unittest.TestCase):
         return Chat(self.cfg, self.store, self.budget, model).consolidation
 
     def test_consolidation_budget_exhausted_never_dispatches_and_recovers_when_raised(self):
-        model = lambda *_a, **_kw: ('{"cognition_updates": []}', 50, 20, 0, 'stop')
+        model = lambda *_a, **_kw: (_text_message('Reviewed the available records.'), 50, 20, 0, 'stop')
         cons = self.dream(model)
         cons.update_settings({'enabled': True})
         self.budget.daily = Decimal('0.001')

@@ -12,7 +12,7 @@ class ConfigOverviewRouteTests(TestCase):
     def setUp(self):
         self.models = Mock()
         self.models.public.return_value = {
-            'use': {'peter': 'builtin:chat', 'background': 'builtin:next'},
+            'use': {'peter': 'builtin:chat', 'background': 'builtin:next', 'dream': 'follow-chat'},
             'use_explicit': {'peter': True, 'background': True},
             'endpoints': [{'key_hint': 'fixture-secret-hint'}],
         }
@@ -34,6 +34,9 @@ class ConfigOverviewRouteTests(TestCase):
         self.assertNotIn('fixture-secret-hint', str(view))
         chat = next(entry for entry in view['entries'] if entry['key'] == 'models.peter')
         self.assertEqual('builtin:chat', chat['effective']['value'])
+        dream = next(entry for entry in view['entries'] if entry['key'] == 'models.dream')
+        self.assertEqual('follow-chat', dream['configured']['value'])
+        self.assertEqual('builtin:chat', dream['effective']['value'])
 
     def test_cannot_select_another_role(self):
         self.request.path += '?role=another'

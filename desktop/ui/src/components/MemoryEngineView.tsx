@@ -104,6 +104,7 @@ type EngineTab = "overview" | "recall" | "health";
 
 const dreamResult: Record<string, string> = {
   completed: "本次整理已完成",
+  no_pending_progress: "已自主结束，本晚不再自动整理",
   empty_response: "模型未返回整理结果，材料已保留",
   incomplete_read: "长记忆尚未读完，仍在待整理列表中",
   output_truncated: "整理输出被截断",

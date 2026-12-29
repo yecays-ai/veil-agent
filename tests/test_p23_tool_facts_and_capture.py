@@ -344,15 +344,29 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
         for forbidden in (private, 'fake-credential', '?token=', '#secret'):
             self.assertNotIn(forbidden, json.dumps(row['tools']))
 
-        dream = Mock(return_value=('{"cognition_updates":[]}', 100, 20, 0, 'stop'))
+        evidence_pages = []
+
+        def dream(messages, **kwargs):
+            receipts = [item for item in messages if item['role'] == 'tool']
+            if not receipts:
+                directory = json.loads(messages[-1]['content'])
+                args = {'view': 'detail', 'activity_id': directory['autonomy_activities'][0]['activity_id']}
+            else:
+                page = json.loads(receipts[-1]['content'])
+                evidence_pages.append(page['text'])
+                if page['next_offset'] is None:
+                    return self.message(content='Reviewed activity.'), 100, 20, 0, 'stop'
+                args = {'view': 'detail', 'activity_id': page['activity_id'],
+                        'offset': page['next_offset'], 'version': page['version']}
+            return self.message([self.tool_call('my_log', json.dumps(args), f'activity-{len(evidence_pages)}')]), 100, 20, 0, 'tool_calls'
+
         cons = chat.consolidation
         cons.model = dream
-        cons.update_settings({'enabled': True, 'min_new_items': 1})
+        cons.update_settings({'enabled': True})
         result = cons.run_once(trigger='manual')
         self.assertEqual(result['status'], 'completed', result)
-        dream.assert_called_once()
-        payload = json.loads(dream.call_args.args[0][-1]['content'])
-        tools = payload['autonomous_experiences'][0]['ok_tools']
+        payload = json.loads(''.join(evidence_pages))
+        tools = payload['ok_tools']
         self.assertEqual(len(tools), 1)
         self.assertEqual(tools[0]['tool'], tool)
         self.assertEqual(tools[0]['tool_target'], succeeded['tool_target'])
@@ -828,9 +842,9 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
         first_prompt, offered = seen_calls[0]
         self.assertIn('my_log', {item['function']['name'] for item in offered})
         self.assertFalse(any('Last autonomous activity' in str(item.get('content')) for item in first_prompt))
-        self.assertIn('count must be an integer', seen_tool_results[0]['content'])
+        self.assertIn('count must be a positive integer', seen_tool_results[0]['content'])
         history_output = seen_tool_results[-1]['content']
-        rows = [json.loads(line) for line in history_output.splitlines() if line.startswith('{')]
+        rows = json.loads(history_output)['items']
         self.assertEqual(len(rows), 3)
         # Newest first: unknown -> legacy -> garden read
         unknown_row, legacy_row, garden_row = rows
