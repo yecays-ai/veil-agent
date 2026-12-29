@@ -147,7 +147,13 @@ class NativeMemoryTools:
             return str(exc), '被拒绝', self.preview_summary(name, args)
         except UnconfirmedWrite as exc:
             return str(exc), '出错', self.preview_summary(name, args)
-        except Exception:
+        except Exception as exc:
+            if name == 'hold' and isinstance(args, dict) and args.get('target_id') is not None:
+                kind = getattr(exc, 'memory_failure_type', None) or self.memory.tool_failure(name, exc)
+                status = ('nothing was written' if getattr(exc, 'not_sent', False) is True
+                          else 'write unconfirmed')
+                return (f'Memory rewrite failed ({kind}): {status}. Read the target before retrying.',
+                        '出错', 'hold')
             return 'The memory tool failed. Check the current memory state before retrying.', '出错', self.preview_summary(name, args)
 
     def _visible_id(self, memory_id, *, include_archive=False):
@@ -638,7 +644,6 @@ class NativeMemoryTools:
             msgs = {
                 'closed': 'This experience is closed or merged; nothing was rewritten.',
                 'empty': 'content must not be empty; nothing was rewritten.',
-                'write_failed': 'Saving this revision failed; nothing was rewritten.',
                 'conflict': 'The target changed after search, so it was not updated. Run recall again before retrying.',
                 'merge_blocked': 'A memory selected for merging is closed, merged, or edited by {user_name}; nothing was updated.',
             }
@@ -670,7 +675,9 @@ class NativeMemoryTools:
         offset = args.get('offset', 0)
         if type(offset) is not int or offset < 0:
             return 'offset must be a non-negative integer.', '被拒绝', 'recall'
-        size = self.memory.retrieval_settings['candidate_k']
+        size = args.get('limit', self.memory.retrieval_settings['candidate_k'])
+        if type(size) is not int or not 1 <= size <= 32:
+            return 'limit must be an integer from 1 to 32.', '被拒绝', 'recall'
         hits = self.memory.search(query.strip(), limit=size + 1, offset=offset,
                                   date_from=args['date_from'].strip() if start else '',
                                   date_to=args['date_to'].strip() if end else '')
@@ -692,14 +699,27 @@ class NativeMemoryTools:
         if not rendered:
             return 'No relevant memories were found.' + more, '成功', query.strip()[:40]
         chunks = [f'{h}\n{d}' for _, _, h, d in rendered]
+        tails = [f'\nnext_offset: {offset + pos}' for pos, *_ in rendered[1:]] + [more]
+        if 'limit' not in args:
+            # Page at a record boundary. If even the first record is oversized,
+            # retain the searchable previews and full-text links below.
+            remaining = self.max_result_bytes
+            for i, chunk in enumerate(chunks):
+                tail = tails[i]
+                remaining -= len(chunk.encode()) + (len(separator) if i else 0)
+                if remaining < len(tail):
+                    if i:
+                        more = tails[i - 1]
+                        rendered, chunks = rendered[:i], chunks[:i]
+                    break
         result = separator.join(chunks) + more
-        found = list(rows)
+        found = [key for _, key, _, _ in rendered]
         completed_ids = set(found)
         if len(result.encode()) > self.max_result_bytes:
             remaining = self.max_result_bytes - len(marker.encode())
             for i, (pos, _, header, _) in enumerate(rendered):
                 cost = len(header.encode()) + 1 + (len(separator) if i else 0)
-                tail = f'\nnext_offset: {offset + rendered[i + 1][0]}' if i + 1 < len(rendered) else more
+                tail = tails[i]
                 if cost + len(tail) > remaining:
                     more = f'\nnext_offset: {offset + pos}'
                     rendered = rendered[:i]

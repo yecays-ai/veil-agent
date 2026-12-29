@@ -44,6 +44,8 @@ HOLD = SimpleNamespace(name='hold', inputSchema={
 SEARCH = SimpleNamespace(name='recall', inputSchema={
     'type': 'object', 'required': ['query'], 'additionalProperties': False,
     'properties': {'query': {'type': 'string'},
+                   'limit': {'type': 'integer', 'minimum': 1, 'maximum': 32,
+                             'description': 'Omit to prefer full entries. Set a count to share space among previews, or 1 for a deeper look.'},
                    'offset': {'type': 'integer', 'minimum': 0},
                    'date_from': {'type': 'string', 'description': 'Created on or after YYYY-MM-DD.'},
                    'date_to': {'type': 'string', 'description': 'Created on or before YYYY-MM-DD.'}}},
