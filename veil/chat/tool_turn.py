@@ -531,7 +531,10 @@ class ToolTurn:
             if row.get('role') != 'tool' or not (receipt := self.read_receipts.get(row.get('tool_call_id'))):
                 continue
             expected, name, result, revisions = receipt
-            if (shown := row.get('content')) != expected:
+            shown = row.get('content')
+            if name == 'read_memory' and (proof := getattr(shown, 'proof', None)):
+                revisions = {shown.page['memory_id']: proof} if shown.page['text'] else {}
+            elif shown != expected:
                 if not isinstance(shown, str) or not (bounds := getattr(result, 'read_bounds', None)):
                     continue
                 end = len(commonprefix((result, shown)))

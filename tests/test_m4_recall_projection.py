@@ -1,4 +1,5 @@
 """M4 acceptance through the same Chat and native memory tools Peter uses."""
+import json
 import re
 import unittest
 
@@ -97,6 +98,50 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
         chat.send('Tell me the full observatory story', message_id='read')
         self.assertEqual(2, model.call_count)
         self.assertEqual(STORY, memory.content_for('observatory'))
+
+    def test_request_clipped_memory_page_resumes_and_only_authorizes_append(self):
+        story = ('Along the "north" ridge.\n' * 200).strip()  # fits in the native tool's first page
+        chat, model, memory = self.setup_story(10000, story=story, history=False)
+        chat.cfg.tools['max_steps'] = 7
+        chat.cfg.memory['recall']['enabled'] = False
+        pages = []
+
+        def respond(messages, **kwargs):
+            last = messages[-1]['content']
+            match messages[-1].get('tool_call_id'):
+                case None:
+                    call = ('shelf', 'mem_shelf', {})
+                case 'shelf':
+                    key = next(x['memory_id'] for x in json.loads(last)['items'] if x['title'] == 'The observatory')
+                    call = ('first', 'read_memory', {'memory_id': key})
+                case 'first':
+                    page = json.loads(last)
+                    pages.append(page)
+                    self.assertIn('Along the "north" ridge.\n', page['text'])
+                    self.assertLess(len(page['text']), len(story))
+                    self.assertEqual(page['next_offset'], len(page['text']))
+                    call = ('second', 'read_memory', {'memory_id': page['memory_id'], 'offset': page['next_offset'],
+                                                      'version': page['version'], 'limit': 32})
+                case 'second':
+                    page = json.loads(last)
+                    pages.append(page)
+                    old = json.loads(next(m['content'] for m in messages if m.get('tool_call_id') == 'first'))
+                    self.assertLess(len(old['text']), len(pages[0]['text']))
+                    self.assertEqual(old['next_offset'], len(old['text']))
+                    self.assertEqual((page['offset'], page['version']), (pages[0]['next_offset'], pages[0]['version']))
+                    call = ('rewrite', 'hold', {'target_id': page['memory_id'], 'content': 'Replace what I saw.'})
+                case 'rewrite':
+                    self.assertEqual(memory.surfaced_versions['observatory'].spans, ((0, pages[-1]['next_offset']),))
+                    self.assertIn('partly read', last)
+                    call = ('append', 'hold', {'link_to': pages[0]['memory_id'], 'content': 'Another walk.'})
+                case 'append':
+                    self.assertIn('appended new progress', last)
+                    return _text_message('Done.'), 100, 10, 0
+            return _tool_message(call), {2: 8800, 3: 9950}.get(model.call_count, 6200), 20, 0
+
+        model.side_effect = respond
+        chat.send('Check the shelf.', message_id='read-page')
+        self.assertEqual(model.call_count, 6)
 
     def test_short_story_and_flattened_projection_are_one_memory(self):
         story = '\n\n'.join((START, UNDERSTANDING, RESULT))

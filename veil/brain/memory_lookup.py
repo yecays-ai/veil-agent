@@ -33,6 +33,24 @@ def bound_memory_result(result, result_limit):
     return (raw[:max(0, result_limit - len(suffix))] + suffix).decode('utf-8', errors='ignore')
 
 
+class MemoryReadPage(MemoryToolResult):
+    def __new__(cls, page, proof):
+        result = super().__new__(cls, json.dumps(page, ensure_ascii=False), page['memory_id'],
+                                 complete_read=proof.spans == ((0, proof.size),))
+        result.page, result.proof = page, proof
+        return result
+
+    def clip_page(self, length):
+        page, start = self.page, self.page['offset']
+        if not length:
+            return f"Retry read_memory(memory_id={page['memory_id']!r}, limit=1)."
+        chunk = page['text'][:length]
+        end = start + len(chunk)
+        fields = {k: v for k, v in page.items() if k not in ('related_memories', 'revision_sources')}
+        return MemoryReadPage(dict(fields, text=chunk, next_offset=end if end < self.proof.size else None),
+                              self.proof._replace(spans=((start, end),)))
+
+
 class MemoryLookup:
     def __init__(self, memory):
         self.memory = memory
@@ -136,12 +154,10 @@ class MemoryLookup:
         result = self._page(args, raw, extra, result_limit, f'{title[:80]}（{key}）', event[0] if event else None)
         if result[1] == '成功':
             page = json.loads(result[0])
-            complete = offset == 0 and page['next_offset'] is None
+            proof = ReadPages(revision, page['version'], len(raw), ((offset, offset + len(page['text'])),))
             if not panel:
-                end = page['next_offset'] if page['next_offset'] is not None else len(raw)
-                proof = revision if complete else ReadPages(revision, page['version'], len(raw), ((offset, end),))
                 self.memory.mark_surfaced({key: proof})
-            return MemoryToolResult(result[0], key, complete_read=complete), result[1], result[2]
+            return MemoryReadPage(page, proof), result[1], result[2]
         return result
 
     @staticmethod
