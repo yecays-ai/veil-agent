@@ -10,7 +10,7 @@
     "prestart": "npm run build:frontend",
     "build:frontend": "node package-desktop.cjs --frontend-only",
     "test": "node --test tests/*.test.cjs",
-    "test:windows": "electron tests/react-smoke.cjs && electron tests/react-chat-flows.cjs",
+    "test:windows": "electron tests/react-smoke.cjs && electron tests/react-chat-flows.cjs && electron tests/react-chat-pet.cjs",
     "package": "node package-desktop.cjs"
   },
   "devDependencies": {

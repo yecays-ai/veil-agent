@@ -3,6 +3,7 @@
 Paths and window title are configured via environment variables so no personal paths are hardcoded.
 Written and installed by Peter via VEIL's mcp_local tool (Dec 2026).
 """
+import json
 import os
 import time
 from pathlib import Path
@@ -38,7 +39,7 @@ NAMES = (
 PetAction = Literal[
     "status", "idle", "wave", "ledge", "walk", "run", "lean", "doze",
     "sit", "groove", "twirl", "cat", "heart", "flow", "moon", "fall",
-    "belly", "nuzzle", "taskbar",
+    "belly", "nuzzle", "jump", "spin", "rub", "roll", "taskbar",
 ]
 
 
@@ -81,17 +82,25 @@ def _state(hwnd: int, live: bool) -> dict:
 
 @app.tool()
 def move_pet(action: PetAction = "status", speed: int = 100) -> dict:
-    """Control a running Blender desktop pet using fixed actions.
+    """Control the pet in both VEIL chat clients and the native desktop pet.
 
     nuzzle plays a custom two-cheek-nudge animation (65-145% speed, VEIL live edition only).
     status reads current position; the live edition also reports motion and frame.
-    Does not launch executables or modify files.
+    Install in the character workspace/mcp-local directory for chat synchronization.
+    Jump, spin and roll are chat-only; taskbar is native-only. No executable launches.
     """
     if not 65 <= speed <= 145:
         return {"error": "speed must be 65..145"}
+    if action not in ("status", "taskbar"):
+        target = Path(__file__).with_name(".pet-action.json")
+        temporary = target.with_suffix(f".{time.time_ns()}.tmp")
+        temporary.write_text(json.dumps({"action": action, "at": time.time()}), encoding="utf-8")
+        temporary.replace(target)
     hwnd, live = find_pet()
     if not hwnd:
-        return {"error": "Pet window is closed"}
+        return {"chat": action, "desktop": "closed"} if action not in ("status", "taskbar") else {"error": "Pet window is closed"}
+    if action in ("jump", "spin", "roll"):
+        return {"chat": action, "desktop": "native animation not directly supported"}
     if action == "status":
         return _state(hwnd, live)
     if api.GetAsyncKeyState(1) & 32768:
@@ -110,7 +119,7 @@ def move_pet(action: PetAction = "status", speed: int = 100) -> dict:
                 return {"error": "Windows denied the command to the original pet; close it before launching the live edition."}
             raise
     time.sleep(0.16)
-    return dict(requested=action, **_state(hwnd, live))
+    return dict(requested=action, chat=action if action != "taskbar" else None, **_state(hwnd, live))
 
 
 if __name__ == "__main__":

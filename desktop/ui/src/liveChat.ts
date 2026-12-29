@@ -56,6 +56,7 @@ export type Snapshot = {
   events: TimelineEvent[];
   started_at: number;
   footprint_revision?: string;
+  pet_action?: { action: string; at: number };
   chat_appearance?: { css: string; expires_at: number } | null;
   life_revision?: number;
   ledger_revision?: number;
