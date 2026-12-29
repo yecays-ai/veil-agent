@@ -411,7 +411,7 @@ class InteractionAwarenessTests(unittest.TestCase):
         chat.store.append(f'{chat.cfg.id}/message-processing.jsonl', {
             'interaction': {'kind': 'favorite', 'actor': 'user', 'message_id': 'snapshot', 'at': stamp},
         })
-        read = chat.store.read_incremental
+        read = chat.store.incremental_state
         chat_reads = 0
 
         def counted_read(path):
@@ -420,7 +420,7 @@ class InteractionAwarenessTests(unittest.TestCase):
                 chat_reads += 1
             return read(path)
 
-        chat.store.read_incremental = counted_read
+        chat.store.incremental_state = counted_read
         chat.recent()
         self.assertEqual(chat_reads, 1)
         self.assertTrue(any(r.get('origin') == 'private_interaction_notice' for r in chat.model_history_events))

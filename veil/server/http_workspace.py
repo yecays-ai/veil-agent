@@ -203,7 +203,10 @@ class WorkspaceRoutes:
         if q:
             return http_response(400, {'error': 'Invalid bookkeeping query.'})
         try:
-            return http_response(200, bookkeeping.execute(self.hub.chat, body))
+            state = bookkeeping.execute(self.hub.chat, body)
+            if 'transactions' in state:
+                state['periods'] = bookkeeping.period_keys(state)
+            return http_response(200, state)
         except (UserError, ValueError, KeyError, TypeError) as exc:
             return http_response(400, {'error': str(exc)})
 

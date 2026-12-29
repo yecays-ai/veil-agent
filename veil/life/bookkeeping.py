@@ -6,6 +6,7 @@ import sqlite3
 from collections import Counter
 from contextlib import closing
 from datetime import date, datetime
+from heapq import nlargest
 from uuid import uuid4
 
 from veil.core.agent_types import ToolRejected, UserError
@@ -60,9 +61,16 @@ def signed_amount(row):
     return row['amount_cents'] * (1 if row['type'] == 'income' else -1)
 
 
-def get_state(db, wallet):
+def transaction_order(row):
+    return row['dateKey'], row['timeLabel'], row['id']
+
+
+def get_state(db, wallet, *, transactions=None, ordered=True):
     rows = {}
     for table in TABLES:
+        if table == 'transactions' and transactions is not None:
+            rows[table] = transactions
+            continue
         order = '' if table == 'transactions' else ' ORDER BY id'
         rows[table] = [json.loads(data) for data, in db.execute(f'SELECT data FROM {table}' + order)]
     rows['prefs'] = json.loads(db.execute('SELECT data FROM prefs').fetchone()[0])
@@ -70,7 +78,7 @@ def get_state(db, wallet):
     accounts = {a['id']: a for a in rows['accounts']}
     alipay = accounts[DEFAULT_ACCOUNT['id']]
     # Project settled transfers once from their wallet receipts, before deriving account balances.
-    for row in wallet['transactions']:
+    for row in wallet['transactions'] if transactions is None else ():
         if row.get('is_transfer'):
             category = 'allowance' if row['action'] == 'reward' else 'allowance_return'
             stamp = datetime.fromisoformat(row['at']).astimezone()
@@ -91,7 +99,8 @@ def get_state(db, wallet):
     cents(sum(cents(a['balance_cents']) for a in accounts.values()))
     cents(totals['income'])
     cents(totals['expense'])
-    rows['transactions'].sort(key=lambda t: (t['dateKey'], t['timeLabel'], t['id']), reverse=True)
+    if ordered:
+        rows['transactions'].sort(key=transaction_order, reverse=True)
     return rows
 
 
@@ -237,6 +246,12 @@ def execute(chat, body=None, *, actor='user', record_id=None):
     path = chat.store.root / chat.cfg.id / 'bookkeeping.sqlite3'
     path.parent.mkdir(parents=True, exist_ok=True)
     notice = None
+
+    def receipt(rows):
+        if actor == 'user':
+            rows['ledger_revision'] = getattr(chat, 'ledger_revision', 0)
+        return rows
+
     with chat.store.mutex, closing(sqlite3.connect(path)) as db, db:
         for table in TABLES:
             db.execute(f'CREATE TABLE IF NOT EXISTS {table} (id TEXT PRIMARY KEY, data TEXT NOT NULL)')
@@ -248,19 +263,19 @@ def execute(chat, body=None, *, actor='user', record_id=None):
         if not db.execute('SELECT 1 FROM accounts WHERE id=?', (DEFAULT_ACCOUNT['id'],)).fetchone():
             save(db, 'accounts', DEFAULT_ACCOUNT)
         wallet = snapshot(chat)
+        require(body is None or isinstance(body, dict))
+        action = body.get('action') if body is not None else 'view'
+        require(isinstance(action, str))
+        transaction_edit = ACTION_TABLE.get(action) == 'transactions'
         try:
-            state = get_state(db, wallet)
+            state = get_state(db, wallet, ordered=not transaction_edit and actor == 'user')
         except ToolRejected as exc:
             raise UserError('Stored bookkeeping balances are invalid; keep the data folder intact.') from exc
-        if body is None:
-            return state
-        require(isinstance(body,dict))
-        action, data = body.get('action'), body.get('data', {})
+        data = body.get('data', {}) if body else {}
         if actor != 'user':
             require(action in ('add_transaction','view'), 'Only the owner may edit bookkeeping settings or history.')
         if action == 'view':
-            return state
-        require(isinstance(action, str))
+            return receipt(state)
         if action in ('import_preview','import_commit'):
             merged, restore = import_data(data, state)
             token = hashlib.sha256(dump([state,data]).encode()).hexdigest()
@@ -315,18 +330,26 @@ def execute(chat, body=None, *, actor='user', record_id=None):
                 if action == 'edit_transaction':
                     require(current is not None, 'Transaction no longer exists.')
                 if item == current:
-                    return state
+                    if transaction_edit:
+                        state['transactions'].sort(key=transaction_order, reverse=True)
+                    return receipt(state)
                 if action == 'add_transaction':
                     require(current is None, 'Transaction ID already exists.')
                 save(db, table, item)
                 if table == 'transactions':
                     notice = item
-        result = get_state(db, wallet)
-        if result != state:
+        # Transaction writes cannot change the wallet projection. Reuse validated rows.
+        transactions = None
+        if transaction_edit:
+            transactions = [row for row in state['transactions'] if row is not current]
+            if not deleting:
+                transactions.append(item)
+        result = get_state(db, wallet, transactions=transactions, ordered=actor == 'user')
+        changed = (not deleting or current is not None) if transaction_edit else result != state
+        if changed:
             db.commit()
             mark_ledger_changed(chat)
-        if body.get('with_revision'):
-            result['ledger_revision'] = getattr(chat, 'ledger_revision', 0)
+        receipt(result)
     if notice:
         from veil.chat.interactions import _append_event
         try:
@@ -357,6 +380,20 @@ BOOKKEEPING_TOOL = {'type':'function','function':{
 }}
 
 
+def period_key(key, start_day):
+    if int(key[8:]) >= start_day:
+        return key[:7]
+    year, month = int(key[:4]), int(key[5:7])
+    return f'{year - (month == 1):04d}-{month - 1 or 12:02d}'
+
+
+def period_keys(state):
+    start = state['prefs']['monthStartDay']
+    dates = {row['dateKey'] for row in state['transactions']}
+    return {'current': period_key(date.today().isoformat(), start),
+            **{key: period_key(key, start) for key in dates}}
+
+
 def invoke(chat, args, record_id):
     if isinstance(args, dict) and args.get('action') == 'add_transaction' and not record_id:
         record_id = uuid4().hex
@@ -375,14 +412,7 @@ def invoke(chat, args, record_id):
     prefs = result.pop('prefs')
     start_day = prefs['monthStartDay']
 
-    def period_key(key):
-        year, month_number, day = map(int, key.split('-'))
-        if day < start_day:
-            year -= month_number == 1
-            month_number = month_number - 1 or 12
-        return f'{year:04d}-{month_number:02d}'
-
-    current = period_key(date.today().isoformat())
+    current = period_key(date.today().isoformat(), start_day)
     month = current if month == 'current' else month
     if month is not None:
         try:
@@ -390,14 +420,12 @@ def invoke(chat, args, record_id):
         except (TypeError, ValueError):
             raise ToolRejected('Use YYYY-MM or current for month.') from None
         require(first.isoformat()[:7] == month, 'Use YYYY-MM or current for month.')
-    page, spent = [], Counter()
-    income = total = 0
+    matches, spent = [], Counter()
+    income = 0
     for row in result['transactions']:
-        if (member and row['memberId'] != member) or (month and period_key(row['dateKey']) != month):
+        if (member and row['memberId'] != member) or (month and period_key(row['dateKey'], start_day) != month):
             continue
-        if offset <= total < offset + 20:
-            page.append(row)
-        total += 1
+        matches.append(row)
         if row['type'] == 'income':
             income += row['amount_cents']
         elif row['type'] == 'expense':
@@ -411,7 +439,7 @@ def invoke(chat, args, record_id):
                          'income_cents': income, 'expense_cents': expense, 'net_cents': income-expense,
                          'real_accounts_total_balance_cents': sum(a['balance_cents'] for a in result['accounts']),
                          'current_month_budgets': budgets}
-    result['transactions'] = page
-    result['total'] = total
+    result['transactions'] = nlargest(offset + 20, matches, key=transaction_order)[offset:]
+    result['total'] = total = len(matches)
     result['next_offset'] = offset + 20 if offset + 20 < total else None
     return dump(result), '成功', 'ledger'

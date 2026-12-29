@@ -136,6 +136,24 @@ class IncrementalLedgerTests(unittest.TestCase):
     def test_missing_file(self):
         self.assertEqual(self.store.read_incremental('nope.jsonl'), [])
 
+    def test_reporting_retains_old_pending_and_reindexes_replaced_periods(self):
+        fake_ledger(self.ledger, 2)
+        pending = dict(type='reserve', id='p', period=STAMP, amount='0.03', model='m')
+        self.store.append('costs.jsonl', pending)
+        today = '2026-12-29T09:00:00+08:00'
+        self.budget.clock = lambda: today
+        def snapshot():
+            return self.budget.reporting_snapshot('fake')[2]
+        old = snapshot()
+        self.assertEqual([(r['date'], r['pending_calls'], r['calls']) for r in old['breakdown']],
+                         [(STAMP[:10], 1, 0)])
+        self.store.append('costs.jsonl', dict(type='settle', id='p', amount='0.02'))
+        self.assertEqual(snapshot()['breakdown'], [])
+        self.store.append('costs.jsonl', dict(pending, period=today))
+        new = snapshot()
+        self.assertEqual(new['category_spend']['chat'], (Decimal('0.02'), Decimal(0)))
+        self.assertEqual(new['breakdown'][0]['calls'], 1)
+
     def test_large_ledger_is_fast_after_first_read(self):
         fake_ledger(self.ledger, 30000)  # 60,000 rows
         self.budget.totals()
