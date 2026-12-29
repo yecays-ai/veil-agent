@@ -258,16 +258,18 @@ class RecallLifecycle:
         candidates = [r['id'] for r in self.search_candidates(
             query, self.retrieval_settings['candidate_k'], previous=previous)]
         debug = self.last_recall_debug
-        if debug['retrieval'].get('used_previous'):
-            query = query + '\n' + previous
         enabled = chat and recall_cfg['association_enabled'] and self._recall_enabled()
         sample = []
-        if enabled and not debug['retrieval'].get('used_previous'):
+        prior = debug['retrieval'].get('previous_candidate')
+        if prior:
+            if prior not in candidates and prior not in opening and prior not in self.replacing_ids:
+                sample = [prior]
+        elif enabled:
             try:
                 sample = self.recall_index.association_candidate(self.rng, set(candidates).union(opening, self.replacing_ids))
             except (OSError, sqlite3.Error, ValueError, ImportError) as exc:
                 self.retrieval_failure('natural_association', exc)
-        debug['association'].update(mode='main_model' if enabled else 'disabled', sampled=sample)
+        debug['association'].update(mode='main_model' if enabled else 'disabled', sampled=[] if prior else sample)
         try:
             with BrainRead(self.brain_authority.db_path) as reader:
                 normal, cards = self._select_cards(reader, query, candidates, opening, sample, recall_cfg)
@@ -275,6 +277,8 @@ class RecallLifecycle:
             self.retrieval_failure('recall_visibility', exc)
             normal, cards = [], {}
             debug.update(ombre=candidates, hidden=[{'id': k, 'reason': 'unavailable'} for k in candidates])
+        if prior in sample and prior in cards:
+            cards[prior]['matches'] = brain_retrieval.match_terms(previous)
         self._blocks, dropped = select_blocks(
             normal, {k: v for k, v in opening.items() if k in cards}, cards, recall_cfg,
             suggestions=sample, wake=wake)

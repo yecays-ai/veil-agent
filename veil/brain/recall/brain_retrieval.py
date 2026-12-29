@@ -207,14 +207,6 @@ class BrainIndex:
             rows = kept
         allowed = {r[0] for r in rows} if rows is not all_rows else None
         keyword_scores = self._keyword_scores(bm25, all_rows, query, allowed)
-        # Only fall back locally. The embedding provider receives the current query alone.
-        diag['used_previous'] = False
-        if previous and not keyword_scores:
-            keyword_scores = self._keyword_scores(bm25, all_rows, previous, allowed)
-            if keyword_scores:
-                best = max(keyword_scores, key=keyword_scores.get)
-                keyword_scores = {best: keyword_scores[best]}
-                diag['used_previous'] = True
         original_vector = query_vector
         if mismatch or not vw:
             query_vector = None
@@ -242,6 +234,11 @@ class BrainIndex:
                                date_to=date_to, previous=previous, diagnostics=diag, weights=weights, offset=offset, _retry=False)
         result = [{'id': k, 'title': content[k][0], 'body': content[k][1], 'created': cr or '', 'importance': imp, 'score': round(s, 6)}
                   for s, k, (_, cr, imp, *_) in winners if k in content]
+        # Previous dialogue may suggest a clue, never change today's ranking.
+        if previous and not keyword_scores:
+            prior = self._keyword_scores(bm25, all_rows, previous, allowed)
+            if prior:
+                diag['previous_candidate'] = max(prior, key=prior.get)
         diag.update(count=len(result), keyword_only=not vector_scores,
                     stopwords_enabled=self.stopwords_enabled, candidate_k=int(limit))
         return result

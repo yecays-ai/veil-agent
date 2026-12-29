@@ -148,6 +148,7 @@ def select_blocks(normal, opening, cards, recall_cfg, *, suggestions, wake):
             pinned = key in pinned_keys
             limit = recall_cfg['excerpt_chars']
             if key in suggestions:
+                text = '(Possible association) ' + text
                 limit = min(limit or CARD_CHARS, CARD_CHARS)
                 kind = 'suggestion'
             priority = 0 if pinned else (10 if group == 'recall' else 500) + index

@@ -163,7 +163,8 @@ def fit(blocks, allowance, calibration, groups, shorten):
                 return math.ceil((offset + message_bytes(text)) * calibration) <= allowance
 
             # Keep independent complete hits before stretching an unpinned preview.
-            if not phase and not block.get('pinned') and (block.get('partial') or not fits(block['text'])):
+            if not phase and not block.get('pinned') and (
+                    block.get('kind') == 'suggestion' or block.get('partial') or not fits(block['text'])):
                 deferred.append((idx, block))
                 continue
             if not fits(block['text']):

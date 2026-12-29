@@ -114,6 +114,24 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
         return self.open_memory(rows, **options)
 
 
+    def test_previous_topic_never_boosts_a_weaker_vector_above_the_current_hit(self):
+        from unittest.mock import patch
+
+        memory = self.memory({'rose': {'content': '玫瑰花 开了吗 玫瑰'}, 'flight': {'content': '关西航空票务'}},
+                             recall={'association_enabled': False})
+        recent = [{'role': 'user', 'content': '玫瑰花开了吗？'}]
+        query = '帮我估算一下下个月去大阪的往返机票价格。'
+        with patch.object(memory.recall_index, '_vector_scores', return_value={'rose': .45, 'flight': .80}):
+            memory.context(query, recent=recent, include_opening=False)
+            self.assertEqual(memory.last_context_refs, ['flight', 'rose'])
+            memory.retrieval_settings['candidate_k'] = 1
+            memory.context(query, recent=recent, include_opening=False)
+            self.assertEqual(memory.last_recall_debug['relevant_recall'], ['flight'])
+            self.assertEqual(memory.last_context_kinds['rose'], 'suggestion')
+        memory.context(query, recent=recent, include_opening=False)
+        self.assertEqual(memory.last_context_kinds, {'rose': 'suggestion'})
+        self.assertFalse(memory.last_recall_debug['relevant_recall'])
+
     def test_context_restores_a_topic_without_overriding_a_new_one(self):
         memory = self.memory(recall={'association_enabled': False})
         recent = [{'role': 'user', 'content': 'garden roses'}, {'role': 'tool', 'content': 'movie'},

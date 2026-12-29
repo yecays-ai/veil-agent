@@ -291,7 +291,7 @@ class RealChatRestartSequenceTests(ChatAssemblyFixture, unittest.TestCase):
         self.assertEqual(state, '成功', saved)
         memory_id = saved.split('memory_id: ')[1].split()[0]
         chat.send('那我当时是什么反应？', message_id='seq-2')
-        self.assertTrue(memory.last_recall_debug['retrieval']['used_previous'])
+        self.assertTrue(memory.last_recall_debug['retrieval']['previous_candidate'])
         self.assertIn('[bucket_id:', message_text(model.call_args.args[0]))
         self.assertTrue(memory.last_context_refs)
         chat.send('今天吃什么', message_id='seq-3')
