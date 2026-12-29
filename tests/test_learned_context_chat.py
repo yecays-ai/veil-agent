@@ -42,6 +42,35 @@ class LearnedContextChatTests(unittest.TestCase):
             return ('ok', 10, 1, 0)
         return Chat(self.cfg, self.store, Budget(self.store), Mock(side_effect=fake_model), output=lambda _: None)
 
+    def test_owner_change_between_manifest_and_completion_refuses_stale_work(self):
+        self.cfg.tools = {**(self.cfg.tools or {}), 'enabled': True, 'max_steps': 4,
+                          'tool_groups': ['memory_admin']}
+        self.cfg.provider['max_input_tokens'] = 32768
+        receipts = []
+
+        def model(messages, **kwargs):
+            results = [r['content'] for r in messages if r['role'] == 'tool']
+            if not results:
+                tool = ('read', 'profile_sheet', {'section': 'ongoing'})
+            elif len(results) == 1:
+                shown, = json.loads(results[-1])['sections']['ongoing']['entries']
+                self.assertEqual(shown['text'], 'Collect the old envelope.')
+                # Owner edits that same item while the model is acting on what it just read.
+                row, = chat.profile.status()['ongoing']['items']
+                chat.profile.save_ongoing([{**row, 'text': 'Buy new envelopes.'}])
+                tool = ('finish', 'ongoing', {'action': 'complete', 'id': shown['id']})
+            else:
+                receipts.append(results[-1])
+                return _text_message('noted'), 10, 1, 0
+            return _tool_message(tool), 10, 1, 0
+
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(side_effect=model), output=lambda _: None)
+        chat.profile.invoke('ongoing', {'action': 'add', 'text': 'Collect the old envelope.'})
+        chat.send('The envelope has been collected.')
+        self.assertIn('changed after you read', receipts[-1])
+        row, = chat.profile.status()['ongoing']['items']
+        self.assertEqual((row['text'], row['status']), ('Buy new envelopes.', 'active'))
+
     def test_about_user_learns_and_replaces_a_routine_via_the_chat_tools(self):
         self.cfg.tools = {**(self.cfg.tools or {}), 'enabled': True, 'max_steps': 4,
                           'tool_groups': ['memory_admin']}
@@ -97,6 +126,33 @@ class LearnedContextChatTests(unittest.TestCase):
             self.assertNotIn('chat:routine-', system)
             self.assertIn('Do not infer their current state', system)
 
+    def test_dream_cannot_confirm_a_relationship_from_a_message_edited_since_read(self):
+        from tests import test_phase4_m3_dream as dream
+
+        receipts = []
+
+        def model(messages, **kwargs):
+            last = messages[-1]
+            if last['role'] == 'user':
+                call = ('read', 'dig_back', {'pending_only': True})
+            elif last['tool_call_id'] == 'read':
+                self.assertIn('Walk on Sundays.', last['content'])
+                ref = re.search(r'\[(chat:[\w-]+)\]', last['content'])[1]
+                chat_interactions.edit_message(chat, ref.removeprefix('chat:'), 'I meant Saturdays.')
+                call = ('note', 'jot_about_lan', {'section': 'relationship', 'ops': [{
+                    'op': 'add', 'text': 'Sunday walks together.', 'sources': [ref], 'status': 'confirmed'}]})
+            else:
+                receipts.append(last['content'])
+                return dream._text_msg('Done.'), 100, 10, 0, 'stop'
+            return dream._tool_msg([call]), 100, 10, 0, 'tool_calls'
+
+        _, store, _, _, _, chat = dream.ToolFirstDreamTests._build_env(self, model)
+        store.append(chat.path, {'role': 'user', 'message_id': 'walk', 'content': 'Walk on Sundays.',
+                                 'time': '2026-12-28T10:20:00+08:00'})
+        self.assertTrue(chat.consolidation.run_once(trigger='manual')['ok'])
+        self.assertIn('changed since reading', receipts[-1])
+        self.assertEqual([], chat.profile.relationship_items())
+
     def test_edited_and_recalled_messages_stop_confirming_previous_relationship_notes(self):
         chat = self.chat()
         for mid, text in [('first', '周末发短消息'), ('second', '周末说简短点')]:
@@ -110,8 +166,9 @@ class LearnedContextChatTests(unittest.TestCase):
         self.assertEqual((item['status'], item['missing_refs']), ('confirmed', ['chat:first']))
 
         # A temporarily unreadable evidence index cannot undo an already-observed edit.
-        with patch.object(chat.profile, '_chat_user_index', return_value=None):
+        with patch.object(chat.profile, '_chat_user_index', return_value=None) as scan:
             chat.profile.reverify_relationship_evidence()
+        scan.assert_called_once()
         self.assertEqual(chat.profile.relationship_items()[0]['missing_refs'], ['chat:first'])
 
         # Rewording the note must not give its old citation a fresh start.

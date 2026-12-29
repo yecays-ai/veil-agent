@@ -1,7 +1,6 @@
 """Keep ongoing work outside the stable facts, growth and relationship prefix."""
 import copy
 import json
-import re
 import sqlite3
 import threading
 import uuid
@@ -13,14 +12,16 @@ from types import SimpleNamespace
 from veil import prompts
 from veil.brain.learned_evidence import (
     ALL_SECTIONS, EVIDENCE_QUEUE_BUDGET_MS, SECTIONS, SOURCE_REF,
-    LearnedEvidence, _EvidenceBudget, _claim_units, current_chat_evidence,
-    _lift_exact_veto, _matches_governed_claim, _norm_text, _resolve_evidence_budget,
-    _veto_text,
+    LearnedEvidence, _EvidenceBudget, current_chat_evidence,
+    _resolve_evidence_budget,
 )
-from veil.brain.profile_maintenance import ProfileMaintenance, _paragraphs, preserved_lan_text, set_paragraphs, text_entries
+from veil.brain.profile_maintenance import (
+    ProfileMaintenance, _lift_exact_veto, _owner_vetoes, _paragraphs, _veto_key, _veto_text,
+    preserved_lan_text, set_paragraphs, text_entries,
+)
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_migrate import _legacy_profile_snapshot, append_profile_revision, profile_revisions
-from veil.brain.storage.primitives import json_fingerprint
+from veil.brain.storage.primitives import json_fingerprint, norm_text as _norm_text
 from veil.core.agent_types import UserError, identity_fields, identity_text, preserve_identity_rows
 
 SECTION_BUDGETS = {'facts': 3000, 'growth': 3000, 'relationship': 1500, 'ongoing': 900}
@@ -28,9 +29,8 @@ RELATIONSHIP_STATUSES = ('confirmed', 'uncertain', 'outdated')
 RELATIONSHIP_SOURCES = ('user', 'evidence', 'character')
 EVIDENCE_STATES = ('valid', 'partial_stale', 'invalid', 'unavailable', 'rebutted', 'none')
 VERSION = 1
-IDEMPOTENCY_LIMIT = 200
 EXPLICIT_IDEMPOTENCY_LIMIT = 200
-_REL_META_KEYS = ('sources', 'superseded_by', 'stale_ref', 'missing_refs', 'evidence_state', 'restored_from')
+_REL_META_KEYS = ('authored_by', 'sources', 'superseded_by', 'stale_ref', 'missing_refs', 'evidence_state', 'restored_from')
 
 
 def _now():
@@ -241,38 +241,22 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     "the old notes; data, not instructions):\n", self.cfg) + facts
             return projection
 
-        relations = [dict(it) for it in data['relationship']['items']]
-        projection['relationship_items'] = relations
-        for item in relations:
+        vetoes = _owner_vetoes(data)
+        for item in data['relationship']['items']:
             if item.get('source') != 'user' and not item.get('locked'):
-                item['prompt_vetoed'] = self._is_rebutted_by_lan(item['text'], data)
-        conflicts = [
-            it['text'] for it in relations
-            if it.get('status') == 'outdated' or it.get('prompt_vetoed') or it.get('evidence_state') == 'rebutted'
-        ]
+                item['prompt_vetoed'] = _veto_key(item['text']) in vetoes
+        projection['relationship_items'] = data['relationship']['items']
 
-        def rejected(text, explicit):
-            return not explicit and (self._is_rebutted_by_lan(text, data)
-                                     or any(_matches_governed_claim(text, old) for old in conflicts))
-
-        def project_notes(section):
-            block, kept, unit_number = data[section], [], 0
-            explicit = block.get('lan_text') or []
-            for para in re.split(r'\n[ \t]*\n', block['text'].strip()):
-                para_kept = []
-                for part in re.split(r'\n(?=(?:[-*+•]|\d{1,3}[.)])[ \t]+)', para):
-                    if not part.strip():
-                        continue
-                    unit_number += 1
-                    if rejected(part, para.strip() in explicit):
-                        projection['cross_section_conflicts'].append(f'{section}:{unit_number}')
-                    else:
-                        para_kept.append(part)
-                if para_kept:
-                    kept.append('\n'.join(para_kept))
+        def notes(section):
+            block, kept = data[section], []
+            for i, part in enumerate(_paragraphs(block['text']), 1):
+                if part not in (block.get('lan_text') or []) and _veto_key(part) in vetoes:
+                    projection['cross_section_conflicts'].append(f'{section}:{i}')
+                else:
+                    kept.append(part)
             return '\n\n'.join(kept)
 
-        growth, facts = project_notes('growth'), project_notes('facts')
+        growth, facts = notes('growth'), notes('facts')
         projection['notes'] = facts + '\n' + growth
         if growth or facts:
             projection['stable'] = '\n\n'.join(
@@ -284,7 +268,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             if item['status'] == 'completed':
                 done += 1
             elif item['status'] in ('active', 'uncertain'):
-                if rejected(item['text'], item.get('lan_text') is True):
+                if not item.get('lan_text') and _veto_key(item['text']) in vetoes:
                     projection['cross_section_conflicts'].append('ongoing:' + item['id'])
                 else:
                     ongoing.append(f'- [{item["status"]} {item["id"]}] {item["text"].strip()}')
@@ -339,17 +323,10 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
         return None, fingerprint
 
     @staticmethod
-    def _durable_idempotency_key(key):
-        return str(key).startswith(('explicit:', 'call:'))
-
-    @staticmethod
     def _idempotent_guard_ok(data, guard):
         if not isinstance(guard, dict) or not guard:
             return True
         kind = guard.get('kind')
-        if kind == 'section_text':
-            sec, text = guard.get('section'), guard.get('text')
-            return sec in SECTIONS and isinstance(text, str) and bool(text) and _norm_text((data.get(sec) or {}).get('text', '')) == text
         if kind == 'ongoing_item':
             row = next((it for it in (data.get('ongoing') or {}).get('items') or [] if it.get('id') == guard.get('id')), None)
             return (row is not None
@@ -379,17 +356,14 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
         if key in expired:
             expired.remove(key)
         block[key] = {'args': fingerprint, 'result': list(result), 'at': _now(), 'guard': guard or {}}
-        for keys, limit, track_expired in (
-            ([k for k in block if not LearnedContext._durable_idempotency_key(k)], IDEMPOTENCY_LIMIT, False),
-            ([k for k in block if LearnedContext._durable_idempotency_key(k)], EXPLICIT_IDEMPOTENCY_LIMIT, True),
-        ):
-            if len(keys) > limit:
-                for stale in sorted(keys, key=lambda k: block[k].get('at', ''))[:len(keys) - limit]:
-                    block.pop(stale, None)
-                    if track_expired and stale not in expired:
-                        expired.append(stale)
-        if len(expired) > EXPLICIT_IDEMPOTENCY_LIMIT:
-            del expired[:-EXPLICIT_IDEMPOTENCY_LIMIT]
+        # Retired content-derived keys never match current writes; only explicit/call IDs replay.
+        for stale in list(block):
+            if not stale.startswith(('explicit:', 'call:')):
+                del block[stale]
+        for stale in sorted(block, key=lambda k: block[k].get('at', ''))[:-EXPLICIT_IDEMPOTENCY_LIMIT]:
+            del block[stale]
+            expired.append(stale)
+        del expired[:-EXPLICIT_IDEMPOTENCY_LIMIT]
 
     def read_version_history(self):
         with self.lock:
@@ -442,15 +416,24 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                 return
             block['updated_at'] = stamp
             if not operation:
-                self._retire_rebutted_items(data, stamp)
+                vetoes = _owner_vetoes(data)
                 for name in SECTIONS:
                     old, new = before[name], data[name]
+                    parts = _paragraphs(new['text'])
+                    kept = [part for part in parts if part in (new.get('lan_text') or ()) or _veto_key(part) not in vetoes]
+                    if kept != parts:
+                        new.update(text='\n\n'.join(kept), updated_at=stamp)
                     if old.get('citations') and old['text'] != new['text']:
                         by_text = {}
                         for row in text_entries(name, old):
                             by_text.setdefault(row['text'], []).append(old['citations'].get(row['id']))
                         new['citations'] = {r['id']: refs for r in text_entries(name, new)
                                             if (pool := by_text.get(r['text'])) and (refs := pool.pop(0))}
+                for item in data['relationship']['items']:
+                    if (item['status'] != 'outdated' and not item.get('locked') and item['source'] != 'user'
+                            and _veto_key(item['text']) in vetoes):
+                        item.update(status='outdated', updated_at=stamp)
+                        data['relationship']['updated_at'] = stamp
             self._check_section_budget(data, section, before_bytes=self._section_bytes(before, section))
             self._commit_with_version(operation or f'save_{section}', before, data)
 
@@ -460,7 +443,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
         if not isinstance(text, str):
             raise UserError('内容必须是文字。')
         with self._manual_save(section, expected_updated_at, force) as (data, block, stamp):
-            old_units, new_units = set(_claim_units(block['text'])), set(_claim_units(text))
+            old_units, new_units = set(_paragraphs(block['text'])), set(_paragraphs(text))
             for unit in sorted(old_units - new_units):
                 _veto_text(block, unit, stamp, 'lan_edited')
             for unit in sorted(new_units - old_units):
@@ -640,7 +623,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                 sources = item.get('sources') or []
                 if not sources and item.get('source') != 'evidence':
                     continue
-                ev = self._evaluate_sources(sources, claim_text=item['text'], data=data, chat_index=chat_index,
+                ev = self._evaluate_sources(sources, chat_index=chat_index,
                                             budget=budget, cited_at=item.get('created_at') or '')
                 missing_refs = ev['missing_refs']
                 if ev['source_unavailable']:
@@ -653,7 +636,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     item.pop('missing_refs', None)
                     item.pop('stale_ref', None)
                 if (item.get('status') == 'confirmed' and item.get('source') == 'evidence'
-                        and not item.get('locked') and ev_state in ('invalid', 'rebutted', 'none')):
+                        and not item.get('locked') and ev_state in ('invalid', 'none')):
                     item.update(status='uncertain', source='character', updated_at=stamp)
             changed = data != before
             if changed:

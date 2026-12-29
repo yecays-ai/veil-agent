@@ -2,7 +2,6 @@
 import re
 
 from veil import prompts
-from veil.core.agent_types import semantic_role
 
 # Allow 1500 bytes of saved text plus uncertainty markers and separators.
 DEFAULT_MAX_CHARS = 1700
@@ -74,17 +73,11 @@ def select(items, *, notes='', max_chars=DEFAULT_MAX_CHARS):
         if item.get('prompt_vetoed'):
             note(item_id, 'vetoed')
             continue
-        if (item.get('evidence_state') == 'rebutted' and semantic_role(item.get('source')) != 'user'
-                and not item.get('locked')):
-            note(item_id, 'rebutted')
-            continue
         text = _normal(item.get('text'))
         if not text:
             note(item_id, 'empty')
             continue
         active_ids.append(item_id)
-        # Approximate matches are safe for withholding vetoed material, not for deduplication:
-        # superficially similar rules can contain different subjects, quantities or exceptions.
         if text in notes_lines or text in seen_text:
             note(item_id, 'duplicate')
             continue

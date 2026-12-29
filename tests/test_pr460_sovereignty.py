@@ -16,7 +16,7 @@ class SovereigntyTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.profile = LearnedContext(Path(self.tmp.name), 'test', {'file': 'learned.json'})
 
-    def test_relationship_correction_blocks_cross_section_replace_and_compound_append(self):
+    def test_relationship_correction_blocks_reinserting_the_removed_entry(self):
         wrong = 'Open the balcony door every morning before breakfast.'
         right = 'Do not open the balcony door before breakfast.'
         add_note(self.profile, 'facts', 'Spare note.')
@@ -31,7 +31,6 @@ class SovereigntyTests(unittest.TestCase):
                         {'op': 'add', 'text': wrong},
                     ]})
                 self.assertEqual(result[1], '被拒绝')
-        self.assertEqual(add_note(self.profile, 'growth', 'Another note. ' + wrong)[1], '被拒绝')
         self.assertEqual(add_note(self.profile, 'relationship', wrong[:-1] + '!')[1], '被拒绝')
         self.assertEqual(replace_note(self.profile, 'facts', 'Spare note.', wrong)[1], '被拒绝')
 
