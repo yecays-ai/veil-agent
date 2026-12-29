@@ -626,9 +626,10 @@ class TurnContext:
             content = msg.get('content')
             if protected is msg or msg.get('role') != 'tool' or not isinstance(content, str):
                 continue
-            hint = self.retained_tool_results.get(id(msg), '')
+            # Re-cut the original page so earlier cuts cannot erase ID boundaries.
+            hint, source = self.retained_tool_results.get(id(msg), ('', content))
             notice = '\n[这条较早的工具结果已缩短。' + (' ' + hint if hint else '') + ']'
-            shortened = _clip_tool_text(content, 600, notice)
+            shortened = _clip_tool_text(source, 600, notice)
             if len(shortened) >= len(content):
                 continue
             msg['content'] = shortened
@@ -659,7 +660,7 @@ class TurnContext:
     def truncate_tool_result(self, message, execution, name, offered, *, private_browser=False):
         if not isinstance(raw := execution.result, str):
             return None
-        hint = self.retained_tool_results.get(id(message), '')
+        hint, _ = self.retained_tool_results.get(id(message), ('', None))
         marker = '\n[结果已截断。' + (' ' + hint if hint else '') + ']'
         kind = SubagentResult if isinstance(execution.result, SubagentResult) else str
         render = lambda lim: model_tool_result(name, kind(_clip_tool_text(raw, lim, marker)), execution.state, private_browser=private_browser)
@@ -681,8 +682,8 @@ class TurnContext:
         msg = {'role': 'tool', 'tool_call_id': call_id, 'content': content}
         self.messages.append(msg)
         hint = retained_output_hint(execution.result) if name in ('shell', 'quest_check') and isinstance(execution.result, str) else ''
-        if hint:
-            self.retained_tool_results[id(msg)] = hint
+        if hint or getattr(content, 'recall_page', None):
+            self.retained_tool_results[id(msg)] = (hint, content)
         image = observation_image_message(execution.result, identity_names(self.cfg))
         if image:
             self.pending_image_messages.append(image)

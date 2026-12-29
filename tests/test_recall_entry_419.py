@@ -2,12 +2,15 @@
 import re
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock
 
 from test_recall_budget_419 import CAT_STAGES, ChatAssemblyFixture, message_text, native_chat_tools
 
 
 from tests.chat_fixture import _text_message, _tool_message
 from veil.brain.memory_native import NativeMemoryTools
+from veil.chat.request_context import TurnContext
+from veil.chat.turn import TurnState
 from veil.core.veil_agent import Store
 
 
@@ -71,6 +74,22 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
 
         model.side_effect = respond
         chat.send('Check the pantry', message_id='tight')
+
+    def test_another_tool_in_the_same_batch_can_shorten_the_page_again(self):
+        self.rows = {f'jar{i}': {'title': f'Jar {i}', 'content': 'Apricot jar. ' * 200} for i in range(10)}
+        _, _, memory = self.build(11000)
+        native = NativeMemoryTools(memory)
+        raw, state, _ = native.invoke('recall', {'query': 'apricot'})
+        ctx = TurnContext('', role='peter', cfg=SimpleNamespace(provider={'max_input_tokens': 1600}),
+                          memory=None, history=[], observed_ratio=1.0, opening_turn=False, turn=TurnState(), memory_query=None)
+        ctx.bind_tool_loop(Mock())
+        ctx.request_size = lambda _: sum(len(m['content']) for m in ctx.messages)
+        ctx.append_tool_result('page', SimpleNamespace(result=raw, state=state), 'recall', [])
+        self.assertIn('next_offset: 2', ctx.messages[0]['content'])
+        ctx.append_tool_result('other', SimpleNamespace(result='x' * 900, state='成功'), 'my_log', [])
+        page = ctx.messages[0]['content']
+        self.assertEqual(re.findall(r'Memory ID: (\w+)', page), ['jar0'])
+        self.assertIn('next_offset: 1', page)
 
     def test_main_model_gets_association_clue_and_reads_the_middle(self):
         self.rows = {f'jar{i}': {'title': f'Jar {i}', 'content': f'Apricot jar {i}.', 'vector': [1, 0, 0]} for i in range(8)}
