@@ -31,5 +31,6 @@
 
 ## 工程记录与历史归档
 
+- [第四阶段记忆专项旧方案](https://github.com/yecays-ai/veil-agent/blob/8587c022316bbeb2f409ff2f89b6cb88c383e3ac/docs/phase4-memory-plan.md) 仅供追溯。当前取舍见产品纲领，复审见[工程五问](../.agents/skills/quality-review/SKILL.md)。
 - [仓库维护中心](../maintenance/README.md)：实际体积、模块变动与体检记录。
 - [清理前的完整文档档案](https://github.com/yecays-ai/veil-agent/tree/16e8d8e14028ec67a00514ebab5660f1b3c3d204/docs)：旧工单、审计报告、已结案手册；[第二阶段总工单](https://github.com/yecays-ai/veil-agent/blob/16e8d8e14028ec67a00514ebab5660f1b3c3d204/veil.md) 也在同一个固定 Git 版本里。现行任务只看上述状态与验收清单。
