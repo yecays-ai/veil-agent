@@ -20,6 +20,11 @@ const wait=async(fn,label)=>{for(let i=0;i<160;i++){if(await fn())return;await d
   await run("window.fixturePetAction('nuzzle')");
   await wait(()=>run("document.querySelector('.veil-chat-pet-body')?.dataset.pose==='nuzzle'&&document.querySelector('.veil-chat-pet img').naturalWidth===320"),'nuzzle action missing');
  };
+ win.webContents.debugger.attach("1.3");
+ const motion = value => win.webContents.debugger.sendCommand("Emulation.setEmulatedMedia", {
+  features:[{name:"prefers-reduced-motion",value}]
+ });
+ await motion("no-preference");
  await verify('desktop');
  await run("window.fixturePetAction('sit')");
  await wait(()=>run("document.querySelector('.veil-chat-pet-body').dataset.pose==='sit'"),"sit missing");
@@ -61,7 +66,9 @@ const wait=async(fn,label)=>{for(let i=0;i<160;i++){if(await fn())return;await d
  await run("document.querySelector('[data-chat-scroll]').scrollTop=999999");
  await wait(()=>run("document.querySelector('.veil-chat-pet-body').dataset.pose==='fall'"),"scroll off didn't make pet fall");
  await wait(()=>run("document.querySelector('.veil-chat-pet-body').dataset.pose==='sit'&&document.querySelector('.veil-chat-pet-body').style.getPropertyValue('--pet-y')==='0px'"),"pet didn't land at input");
- console.log("PASS bubble exits viewport, fall returns to composer");win.setContentSize(430,932);await wait(()=>run("innerWidth<=600"),'mobile resize failed');await verify('mobile'); await run("document.documentElement.classList.add('mobile');document.documentElement.style.setProperty('--phone-nav-top','54px')"); const top=await run("getComputedStyle(document.querySelector('.veil-floating-chat-header'),'::before').top"); assert.equal(top,'-54px'); console.log('PASS iPhone simulated safe area: glass extends',top); const bottom=await run("getComputedStyle(document.querySelector('[data-chat-scroll]')).paddingBottom"); assert.notEqual(bottom,'94px'); console.log('PASS no pet-specific reserved space',bottom);  win.webContents.debugger.attach("1.3");
+ console.log("PASS bubble exits viewport, fall returns to composer");
+ await motion("reduce");
+ win.setContentSize(430,932);await wait(()=>run("innerWidth<=600"),'mobile resize failed');await verify('mobile'); await run("document.documentElement.classList.add('mobile');document.documentElement.style.setProperty('--phone-nav-top','54px')"); const top=await run("getComputedStyle(document.querySelector('.veil-floating-chat-header'),'::before').top"); assert.equal(top,'-54px'); console.log('PASS iPhone simulated safe area: glass extends',top); const bottom=await run("getComputedStyle(document.querySelector('[data-chat-scroll]')).paddingBottom"); assert.notEqual(bottom,'94px'); console.log('PASS no pet-specific reserved space',bottom);
  await win.webContents.debugger.sendCommand("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:2});
  const cmd=(type,touchPoints)=>win.webContents.debugger.sendCommand("Input.dispatchTouchEvent",{type,touchPoints});
  const pt=await run("(()=>{const p=document.querySelector('.veil-chat-pet-body').getBoundingClientRect();return {x:p.x+p.width/2,y:p.y+p.height/2,w:p.width}})()");
