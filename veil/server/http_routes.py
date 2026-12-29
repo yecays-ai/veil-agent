@@ -11,7 +11,6 @@ from veil.brain.profile_maintenance import cognition_budget_for
 from veil.brain.recall import recall_reports
 from veil.core.agent_types import UserError, identity_text, user_name
 from veil.persona import persona_versions
-from veil.server import settings_notices
 from veil.server.http_chat import ChatRoutes
 from veil.server.http_transport import MAX_BODY, http_response
 from veil.server.http_workspace import WorkspaceRoutes

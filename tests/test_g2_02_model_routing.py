@@ -2334,9 +2334,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(router._candidate_messages(fallback, [notice, real_user]), [notice, real_user])
 
     def test_saved_model_settings_drive_official_ported_and_relay_outbound_requests(self):
-        from types import SimpleNamespace
 
-        from veil.brain.event_memory import EventMemory
         from veil.core.facts import native_token_limits
 
         cfg = load_character(self.root, 'test')

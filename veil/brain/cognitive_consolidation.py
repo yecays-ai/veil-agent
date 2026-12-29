@@ -286,7 +286,6 @@ class CognitiveConsolidator:
         turn.turn.dream_pending = {
             'mem_shelf': frozenset(m['id'] for m in materials['new_memories']),
             'my_log': frozenset(a['started_at'] for a in materials['autonomy_items']),
-            'dig_back': tuple(materials.get('pending_chat') or ()),
             'dig_back_versions': {c['id']: c['version'][:16] for c in materials.get('pending_chat') or ()},
         }
         _, window = native_token_limits(cfg.provider)

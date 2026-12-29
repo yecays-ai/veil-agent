@@ -15,7 +15,8 @@ from veil.brain.storage.primitives import (
     is_finished,
     is_retired,
     record_time,
-    render_stage, render_stages,
+    render_stage,
+    render_stages,
     reopened,
 )
 

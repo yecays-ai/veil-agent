@@ -382,7 +382,13 @@ def query_chat_history(chat, args, wrap_untrusted_tool_data, *, tool_call_id='')
     kw, since, until = args.get('keywords'), args.get('since'), args.get('until')
     reader, limit = user_name(chat.cfg), (chat.cfg.tools or {}).get('max_result_bytes', DEFAULT_RESULT_BYTES)
     if pending_only:
-        pending_items = (getattr(chat.turn, 'dream_pending', None) or {}).get('dig_back') or ()
+        from veil.brain.experience_memory import visible_chat
+
+        # A chat may have been edited or withdrawn since Dream opened its directory.
+        versions = chat.turn.dream_pending.get('dig_back_versions', {})
+        rows = chat.store.read_incremental(chat.path) if versions else ()
+        pending_items = (item for item in visible_chat(rows, ids=versions)
+                         if versions.get(item['id']) == item['version'][:16])
         return _pending_chat_page(pending_items, after=args.get('after') or '', since=since, until=until, reader=reader, limit=limit)
     if 'tool' in args:
         return search_tool_history(

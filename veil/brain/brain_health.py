@@ -358,7 +358,9 @@ def _scan_runtime_logs(checks, rdir, deadline, *, range_requested, from_date, to
 def _check_background_maintenance(checks, experience_status, judge_status):
     exp = experience_status or {}
     judge_breaker = bool((judge_status or {}).get('breaker_open'))
-    labels = [label for active, label in ((judge_breaker, '判官已熔断'),) if active]
+    labels = ['判官已熔断'] if judge_breaker else []
+    if exp.get('enabled') and exp.get('available') is False:
+        labels.append('近期经历与漏记补录不可用')
     identity = runtime_identity()
     pending_chat = exp.get('pending_chat')
     chat_note = f'待 Dream 补查聊天 {pending_chat} 条' if pending_chat is not None else '由 Dream 夜间补查'
@@ -367,7 +369,7 @@ def _check_background_maintenance(checks, experience_status, judge_status):
         f"判官熔断：{'已熔断' if judge_breaker else '未熔断'}。"
         f"运行代码 {identity['code_version']}，进程启动 {identity['process_started_at']}。"
     )
-    _check(checks, 'H-9', '记忆辅助机制与护栏状态', 'warn' if judge_breaker else 'good',
+    _check(checks, 'H-9', '记忆辅助机制与护栏状态', 'warn' if labels else 'good',
            ' · '.join(labels) if labels else '护栏正常', impact,
            obj='ExperienceMemory / RecallJudge',
            basis='直接读取运行组件 status()', source='live runtime components',

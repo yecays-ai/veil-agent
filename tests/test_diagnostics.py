@@ -224,9 +224,10 @@ class ReportTests(Base):
             data = overview(self.root, self.role, hub=live)
         paths = [call.args[0] for call in read.call_args_list]
         for source in ('tools.jsonl', 'provider-errors.jsonl', 'context-log.jsonl',
-                       'autonomy.jsonl', 'memory/_agent/diagnostics.jsonl', 'experience-memory.jsonl'):
+                       'autonomy.jsonl', 'memory/_agent/diagnostics.jsonl'):
             self.assertEqual(paths.count(self.root / self.role / source), 1, source)
         mcp.view.assert_called_once()
+        self.assertNotIn(self.root / self.role / 'experience-memory.jsonl', paths)
         experience.status.assert_called_once()
         self.assertEqual({row['id']: row['state'] for row in data['modules']}['mcp'], 'error')
         self.assertTrue(any(row['kind'] == 'mcp_error' for row in data['issues']))

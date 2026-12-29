@@ -1,9 +1,7 @@
 """Ticket 421 & Stage 1 continuation regressions: direct linking, standalone promotion, chat withdrawal, and concurrency."""
 import json
-import sqlite3
 import threading
 import unittest
-from contextlib import closing
 from datetime import datetime
 from decimal import Decimal
 
@@ -12,8 +10,6 @@ from test_memory import seed_brain_memory
 from test_native_memory import fixture_event_append
 
 from veil.brain.storage.brain_authority import ProjectionLocked
-from veil.brain.storage.brain_read import BrainRead
-from veil.chat.interactions import delete_messages, edit_message
 from veil.core.veil_agent import Character
 
 

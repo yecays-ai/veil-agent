@@ -18,7 +18,6 @@ from veil.brain.storage.brain_authority import ProjectionLocked, Sidecar, attach
 from veil.brain.storage.brain_lock import event_write_lock, write_lock
 from veil.brain.storage.brain_migrate import migrate_role
 from veil.brain.storage.brain_read import BrainRead, effective_memory_body
-from veil.brain.storage.primitives import recall_visible
 from veil.core.agent_types import RequestNotSent, UserError
 
 ERASE_NOTE = '记忆文件和程序保存的旧版本都已从硬盘抹掉。'

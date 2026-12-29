@@ -3,15 +3,14 @@ from __future__ import annotations
 
 import json
 from os.path import commonprefix
-from datetime import datetime
 
 from veil.brain.storage.primitives import (
     ACTIVE_MEMORY_SQL,
     current_event_sql,
     event_clock_time,
     parse_frontmatter,
-    render_stages,
     record_time,
+    render_stages,
 )
 
 SCHEMA_VERSION = 5

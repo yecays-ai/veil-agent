@@ -6,10 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from tests.chat_fixture import _text_message
-from veil.brain.event_memory import EventMemory
-from veil.brain.experience_memory import ExperienceMemory
 from veil.brain.recall.recall_judge import RecallJudge
-from veil.core.agent_types import RequestFailed
 from veil.core.veil_agent import Budget, BudgetExceeded, Character, Chat, RequestNotSent, Store
 from veil.life.calendar_agreements import CalendarAgreements
 

@@ -3,7 +3,6 @@ import sqlite3
 from contextlib import closing
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
 
 from test_p3_1_brain_only import BrainFixture
 from veil.brain.event_memory import EventMemory

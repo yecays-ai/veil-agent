@@ -3,10 +3,9 @@ import re
 import unittest
 
 from test_recall_budget_419 import ChatAssemblyFixture, message_text, native_chat_tools
-from tests.chat_fixture import _text_message, _tool_message
-from veil.brain.event_memory import EventMemory
-from veil.brain.experience_memory import ExperienceMemory, load_settings
 
+from tests.chat_fixture import _text_message, _tool_message
+from veil.brain.experience_memory import ExperienceMemory, load_settings
 
 QUOTE = 'For the observatory, please tell me what changed, not another promise.'
 START = 'At the observatory I thought I needed to make another promise.'
@@ -49,6 +48,7 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
     def add_recent_notes(self, chat, model, memory):
         import sqlite3
         from contextlib import closing
+
         from veil.brain.storage import brain_writer
         stamp = memory.budget.clock()
         with closing(sqlite3.connect(memory.brain_authority.db_path)) as db, db:

@@ -39,6 +39,8 @@ class FormationFlowTests(unittest.TestCase):
     def env(self, model):
         _, self.store, _, self.memory, self.native, self.chat = dream.ToolFirstDreamTests._build_env(
             self, model, max_input_tokens=64000)
+        self.output = []
+        self.chat.output = self.output.append
         self.cons = self.chat.consolidation
 
     def test_chat_appends_to_the_visible_order_before_dream(self):
@@ -60,6 +62,7 @@ class FormationFlowTests(unittest.TestCase):
         self.memory.surfaced_versions.clear()
         self.chat.send('The stickers arrived!', message_id='delivery')
         self.assertEqual(calls, ['user', 'tool'])
+        self.assertTrue(any('hold' in str(row) for row in self.output), self.output)
         result = self.native.invoke('recall', {'query': 'stickers'})[0]
         self.assertIn('picked stickers', result)
         self.assertIn('Stickers arrived!', result)
@@ -101,6 +104,25 @@ class FormationFlowTests(unittest.TestCase):
         save(target_id=a, content='Corrected to red\n\nErrand')
         self.assertEqual(self.native.invoke('trace_mem', split)[1], '成功')
         self.assertEqual(self.memory.content_for(a), 'Corrected to red')
+
+    def test_dream_browses_only_still_current_pending_chat(self):
+        def model(messages, **kwargs):
+            if messages[-1]['role'] == 'user':
+                edit_message(self.chat, 'A', 'corrected delivery')
+                delete_messages(self.chat, ['B'])
+                return dream._tool_msg([('browse', 'dig_back', {'pending_only': True})]), 100, 10, 0, 'tool_calls'
+            self.assertIn('Delivery C', messages[-1]['content'])
+            self.assertNotIn('Delivery A', messages[-1]['content'])
+            self.assertNotIn('Delivery B', messages[-1]['content'])
+            return dream._text_msg('Done.'), 100, 10, 0, 'stop'
+
+        self.env(model)
+        for mid in 'ABC':
+            self.store.append(self.chat.path, _msg_row(mid, 'user', 'Delivery ' + mid, datetime.now().astimezone()))
+        result = self.cons.run_once()
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['inputs']['chat_ids'], ['C'])
+        self.assertEqual(self.cons.status()['effective']['pending_chat'], 1)
 
     def test_dream_original_is_withdrawn_on_edit_or_delete(self):
         def model(messages, **kwargs):

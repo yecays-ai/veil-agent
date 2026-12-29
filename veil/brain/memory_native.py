@@ -20,7 +20,7 @@ from veil.brain.memory_tool_protocol import (
 from veil.brain.recall.brain_retrieval import SEARCH_SPARE_HITS, match_terms
 from veil.brain.recall.recall_budget import matched_excerpt
 from veil.brain.storage.brain_authority import (
-    AmbiguousMemoryPassage, EditedMemoryBody, ProjectionLocked, UnconfirmedWrite, trace_changes,
+    AmbiguousMemoryPassage, EditedMemoryBody, ProjectionLocked, UnconfirmedWrite,
 )
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import BrainRead, effective_memory_body

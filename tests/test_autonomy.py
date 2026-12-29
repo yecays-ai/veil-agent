@@ -17,7 +17,7 @@ from unittest.mock import Mock, patch
 from tests.file_tool_fixture import file_tool_options
 
 from veil.autonomy.autonomy import AutonomyController, activity_command
-from veil.core.veil_agent import ActivityState, Budget, BudgetExceeded, Chat, RequestFailed, Store, UserError
+from veil.core.veil_agent import ActivityState, Budget, Chat, RequestFailed, Store, UserError
 from veil.server.web_agent import ChatInput, Hub
 from veil.tools.tool_access import ToolBinding, ToolDirectory
 

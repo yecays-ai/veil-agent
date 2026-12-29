@@ -8,7 +8,11 @@ from functools import partial
 from itertools import count
 
 from veil import prompts
-from veil.brain.content_safety import contains_secret, redact_text, safe_tool_activity_detail
+from veil.brain.content_safety import (
+    contains_secret,
+    redact_text,
+    safe_tool_activity_detail,
+)
 from veil.chat import interactions as chat_interactions
 from veil.chat import processing, reply_text
 from veil.chat import tool_schemas as chat_tools

@@ -63,6 +63,13 @@ class ExperienceMemoryStage1Tests(unittest.TestCase):
             self.cfg, self.store, self.budget, self.memory, load_settings({'enabled': True, 'recent_days': 7, 'recent_chars': 2000}),
         )
 
+    def test_unreadable_chat_is_not_reported_as_healthy(self):
+        self.experience.pending_chat = Mock(side_effect=OSError('unreadable'))
+        with self.assertLogs('veil.brain.experience_memory', level='WARNING'):
+            status = self.experience.status()
+        self.assertFalse(status['available'])
+        self.assertIsNone(status['pending_chat'])
+
     def test_enabled_switch_persists_across_instances(self):
         self.assertTrue(self.experience.enabled())
         self.assertFalse(self.experience.set_enabled(False))

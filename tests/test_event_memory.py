@@ -18,13 +18,17 @@ from test_memory_363 import memory_character
 from test_native_memory import fixture_event_append, fixture_event_read
 
 from veil.brain.brain_growth import memory_changes
-from veil.brain.event_memory import EventMemory, facts
+from veil.brain.event_memory import facts
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import MemoryToolResult, NativeMemoryTools
 from veil.brain.storage import brain_events, brain_writer
-from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
-from veil.brain.storage.brain_events import belief_history, ordered_stages, stage_summary
-from veil.brain.storage.brain_read import BrainRead, read_dream_memories
+from veil.brain.storage.brain_authority import ProjectionLocked
+from veil.brain.storage.brain_events import (
+    belief_history,
+    ordered_stages,
+    stage_summary,
+)
+from veil.brain.storage.brain_read import read_dream_memories
 from veil.brain.storage.brain_writer import save_sidecar
 from veil.core.veil_agent import Budget, Chat, Store
 from veil.tools.tools_agent import FilesystemTools, mount_tools
@@ -267,7 +271,9 @@ class EventMemoryTests(EventFixture):
         self.assertEqual((row['body'], row['why_remembered']), ('Lantern at dawn.', 'My own reason.'))
 
     def test_native_timeline_and_trace_receipts_reach_the_follow_up_request(self):
-        from test_p23_tool_facts_and_capture import P23ToolFactsAndCaptureTests as fixture
+        from test_p23_tool_facts_and_capture import (
+            P23ToolFactsAndCaptureTests as fixture,
+        )
 
         first = self.events.record('The charcoal note arrived before dawn.', 'The charcoal note')
         self.events.record('The charcoal note got a new drawing at noon.', 'The charcoal note',

@@ -177,9 +177,9 @@ def erase_experience_drafts(store, role, memory_id):
             for raw in path.read_bytes().splitlines(keepends=True):
                 try:
                     row = json.loads(raw)
-                except (ValueError, UnicodeError):
+                except (ValueError, UnicodeError) as exc:
                     if needle in raw:
-                        raise ValueError('Damaged experience record may belong to the memory being erased')
+                        raise ValueError('Damaged experience record may belong to the memory being erased') from exc
                     lines.append(raw)
                     continue
                 if not isinstance(row, dict):
@@ -326,7 +326,7 @@ class ExperienceMemory:
             logging.getLogger(__name__).warning('Experience pending chat unavailable: %s', type(exc).__name__)
         return {
             'enabled': self.enabled(),
-            'available': self.memory is not None,
+            'available': self.memory is not None and pending_count is not None,
             'pending_chat': pending_count,
             'recent_days': self.settings['recent_days'],
         }

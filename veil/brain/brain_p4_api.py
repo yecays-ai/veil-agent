@@ -234,7 +234,7 @@ def overview(hub):
         layer('vector', '向量混合索引', present and not pending, '语义向量 + 关键词混合检索 · 降级自动保底',
               reason='与混合检索管线绑定，异常时自动切换关键词保底',
               warning=f'待补索引 {pending} 条' if present else '主记忆库不可用'),
-        layer('experience', '近期经历与漏记补录', exp_state in ('observed', 'idle'),
+        layer('experience', '近期经历与漏记补录', exp_state == 'idle',
               exp_detail,
               enabled=bool(exp_s.get('enabled')), warning='暂不可用'),
         layer('judge', '想起判官', judge_s.get('available') and not paused, f"今日 ¥{judge_s.get('spent_today', '0')}",
@@ -327,7 +327,7 @@ def toggle_layer(hub, layer_id, enabled):
     enabled = bool(enabled)
     mem = getattr(chat, 'memory', None)
     targets = {
-        'experience': (getattr(chat, 'experience', None), 'set_enabled', '自动经历整理'),
+        'experience': (getattr(chat, 'experience', None), 'set_enabled', '近期经历与漏记补录'),
         'judge': (getattr(mem, 'judge', None), 'set_enabled', '想起判官'),
         'association': (mem, 'set_association_enabled', '联想候选'),
     }
