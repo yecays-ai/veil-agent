@@ -15,6 +15,32 @@ from veil.core.veil_agent import Store
 
 
 class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
+    def test_recall_depth_and_continuation(self):
+        # A late turning point in a story that fits on its own.
+        story = 'Apricot ' + 'x' * 1510 + ' I was proud of us. ' + 'y' * 299
+        self.rows = {f'jar{i}': {'title': f'Jar {i}', 'content': story} for i in range(10)}
+        _, _, memory = self.build(30000)
+        native, tools = native_chat_tools(memory)
+        page, state, _ = tools.invoke('recall', {'query': 'apricot'})
+        self.assertEqual(state, '成功', page)
+        self.assertIn(story, page)
+        self.assertLessEqual(len(page.encode()), 8192)
+        ids = re.findall(r'Memory ID: (\w+)', page)
+        self.assertEqual(page.completed_ids, set(ids))
+        offset = int(re.search(r'next_offset: (\d+)', page)[1])
+        self.assertEqual(offset, len(ids))
+        self.assertNotIn(f'jar{offset}', memory.surfaced_versions)
+        more, _, _ = tools.invoke('recall', {'query': 'apricot', 'offset': offset, 'limit': 1})
+        self.assertIn(f'Memory ID: jar{offset}', more)
+        self.assertIn(story, more)
+        self.assertIn(f'next_offset: {offset + 1}', more)
+        scan, _, _ = tools.invoke('recall', {'query': 'apricot', 'limit': 8})
+        self.assertEqual(scan.count('Memory ID:'), 8)
+        self.assertFalse(scan.complete_read)
+        self.assertLessEqual(len(scan.encode()), native.max_result_bytes)
+        for invalid in (0, -1, True, 33, '1'):
+            self.assertEqual(native.invoke('recall', {'query': 'apricot', 'limit': invalid})[1], '被拒绝')
+
     def test_continues_search_from_offered_offset_then_reads_a_late_hit(self):
         self.rows = {f'jar{i}': {'title': f'Jar {i}', 'content': f'Apricot jar number {i}.'} for i in range(10)}
         chat, model, memory = self.build(30000)
@@ -28,9 +54,12 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
             if not results:
                 schema = next(t['function'] for t in kwargs['tools'] if t['function']['name'] == 'recall')
                 self.assertIn('offset', schema['parameters']['properties'])
-                return _tool_message(('find', 'recall', {'query': 'apricot'})), 100, 10, 0
+                self.assertIn('limit', schema['parameters']['properties'])
+                return _tool_message(('find', 'recall', {'query': 'apricot', 'limit': 2})), 100, 10, 0
             last = results[-1]
             if len(results) <= 2:
+                if len(results) == 1:
+                    self.assertIn('next_offset: 2', last)
                 pages.extend(re.findall(r'Memory ID: (\w+)', last))
                 if match := re.search(r'next_offset: (\d+)', last):
                     return _tool_message(('more', 'recall', {'query': 'apricot', 'offset': int(match[1])})), 100, 10, 0
@@ -79,7 +108,7 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
         self.rows = {f'jar{i}': {'title': f'Jar {i}', 'content': 'Apricot jar. ' * 200} for i in range(10)}
         _, _, memory = self.build(11000)
         native = NativeMemoryTools(memory)
-        raw, state, _ = native.invoke('recall', {'query': 'apricot'})
+        raw, state, _ = native.invoke('recall', {'query': 'apricot', 'limit': 8})
         ctx = TurnContext('', role='peter', cfg=SimpleNamespace(provider={'max_input_tokens': 1600}),
                           memory=None, history=[], observed_ratio=1.0, opening_turn=False, turn=TurnState(), memory_query=None)
         ctx.bind_tool_loop(Mock())
