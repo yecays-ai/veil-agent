@@ -13,7 +13,6 @@ from pathlib import Path
 from statistics import mean
 
 from veil.life.phone_health import (
-    DATE,
     instant,
     merge_sleep,
     number,
@@ -161,6 +160,10 @@ def excluded(db, settings, kind, day):
     )
 
 
+def _phone_stamp(d):
+    return f'{d.year:04}年{d.month:02}月{d.day:02}日 {d.hour:02}:{d.minute:02}'
+
+
 def _heart_excluded(db, settings, period):
     # A sleep range has no individual timestamps left. Keep it only if all its dates are allowed.
     first, last = day_of(period['start'][:10]), day_of(period['end'][:10])
@@ -269,14 +272,14 @@ def import_snapshots(db, settings, events, now, *, parsed=None):
                 if not any(excluded(db, settings, 'sleep', v['end'][:10]) for v in body.get('choices', [])):
                     kept.append((at, kind, label + ' ' + content))
             elif metric == 'heart':
-                kept.append((at, kind, f'心率 心率时间：{measured.strftime(DATE)}；心率：{body["latest"]:g}'))
+                kept.append((at, kind, f'心率 心率时间：{_phone_stamp(measured)}；心率：{body["latest"]:g}'))
             else:
                 pending_steps.append((day, source, measured, body['count']))
         if pending_steps:
             days, source, measured, counts = zip(*pending_steps)
-            head = '' if source[0] == 'legacy' else f'日结来源：{source[0]}；采集时间：{measured[0].strftime(DATE)}；'
+            head = '' if source[0] == 'legacy' else f'日结来源：{source[0]}；采集时间：{_phone_stamp(measured[0])}；'
             stamps = [
-                d.strftime(DATE) if str(d.date()) == day else f'{day_of(day):%Y年%m月%d日} 00:00'
+                _phone_stamp(d if str(d.date()) == day else datetime.fromisoformat(day))
                 for day, d in zip(days, measured)
             ]
             kept.append((at, kind, f'{label} {head}步数日期：{"；".join(stamps)}；步数：{"；".join(map(str, counts))}'))
