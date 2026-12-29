@@ -206,7 +206,6 @@ def overview(hub):
 
     mem = getattr(chat, 'memory', None)
     exp_s = chat.experience.status() if getattr(chat, 'experience', None) is not None else {'enabled': False, 'available': False}
-    judge_s = mem.judge.status() if getattr(mem, 'judge', None) is not None else {'enabled': False, 'available': False}
     learned_s = chat.profile.status(with_text=False) if chat and hasattr(getattr(chat, 'profile', None), 'status') else {}
     cog_budget = cognition_budget_for(learned_s)
     def layer(key, name, ready, detail, *, enabled=True, reason='', warning='暂不可用', **extra):
@@ -221,7 +220,6 @@ def overview(hub):
     pending = counts['pending_vector']
     profile = learned_s.get('available', False)
     degraded = learned_s.get('capacity_degraded')
-    paused = judge_s.get('breaker_open')
     pending_chat = exp_s.get('pending_chat')
     exp_state = experience_health(exp_s)
     exp_detail = (
@@ -237,8 +235,6 @@ def overview(hub):
         layer('experience', '近期经历与漏记补录', exp_state == 'idle',
               exp_detail,
               enabled=bool(exp_s.get('enabled')), warning='暂不可用'),
-        layer('judge', '想起判官', judge_s.get('available') and not paused, f"今日 ¥{judge_s.get('spent_today', '0')}",
-              enabled=bool(judge_s.get('enabled')), warning='已熔断暂停' if paused else '暂不可用'),
         layer('cognition', '关系底座与习得认知', profile and not degraded,
               f"四区独立预算 {cog_budget['used_bytes']} / {cog_budget['max_bytes']} B" if profile else '认知笔记不可读',
               reason='每轮人格与关系上下文底座，受保护不可关闭', warning='容量超限，已降级' if profile else '暂不可用',
@@ -250,7 +246,7 @@ def overview(hub):
         mem_cfg = getattr(cfg, 'memory', None) or {}
         assoc = {'available': False, 'recall_enabled': bool(mem_cfg.get('enabled', True)),
                  'enabled': load_rot_settings(mem_cfg)['association_enabled'], 'effective_mode': 'disabled'}
-    control = layer('association', '联想候选', assoc['effective_mode'] in ('judge', 'main_model'), '只扩展候选，是否想起及如何使用由模型判断',
+    control = layer('association', '联想候选', assoc['effective_mode'] == 'main_model', '只扩展候选，是否想起及如何使用由模型判断',
                     enabled=assoc['enabled'], warning='已启用 · 等待召回就绪', effective_mode=assoc['effective_mode'])
     assoc = {**assoc, 'status_text': control['status_text'], 'controls': [control]}
     latest_health = load_latest_report(data_root, cfg.id) if (data_root is not None and cfg is not None) else None
@@ -268,7 +264,7 @@ def overview(hub):
         'schema_version': 1, 'source': 'brain.db', 'counts': counts,
         'trends': {'7d': trend_7d, '30d': trend_30d}, 'growth': week, 'layers': layers,
         'activities': _format_activities(*activity),
-        'experience': exp_s, 'recall_judge': judge_s, 'recall_association': assoc,
+        'experience': exp_s, 'recall_association': assoc,
         'recall_config': recall_config, 'consolidation': cons_summary,
         'health_summary': latest_health.get('summary') if latest_health else None,
         'health_scanned_at': latest_health.get('scanned_at') if latest_health else None,
@@ -328,7 +324,6 @@ def toggle_layer(hub, layer_id, enabled):
     mem = getattr(chat, 'memory', None)
     targets = {
         'experience': (getattr(chat, 'experience', None), 'set_enabled', '近期经历与漏记补录'),
-        'judge': (getattr(mem, 'judge', None), 'set_enabled', '想起判官'),
         'association': (mem, 'set_association_enabled', '联想候选'),
     }
     if layer_id not in targets:

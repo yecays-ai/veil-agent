@@ -46,12 +46,6 @@ input_cny_per_million = "0"
 # dedup = true              # show a reviewed event once, keeping distinct source details
 # excerpt_chars = 0         # use the shared request budget unless a smaller preview is explicitly wanted
 # association_enabled = true
-# [memory.recall_judge]
-# enabled = true            # the memory page switch overrides this. Off sends extra clues directly to the chat model.
-# timeout_seconds = 2.5
-# vector_candidates = 8
-# breaker_failures = 3
-# breaker_seconds = 300
 # Recent-experience context & Dream unreviewed-chat catch-up (no daytime background LLM calls).
 [memory.experience]
 enabled = true

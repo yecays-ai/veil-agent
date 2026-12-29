@@ -125,8 +125,6 @@ class Memory(RecallLifecycle):
         return self
 
     def __exit__(self, *_):
-        if getattr(self, 'judge', None) is not None:
-            self.judge.close()
         if (embedder := getattr(self, '_embedder', None)) is not None and hasattr(embedder, 'close'):
             embedder.close()
 

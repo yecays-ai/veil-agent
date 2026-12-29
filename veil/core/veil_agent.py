@@ -616,7 +616,6 @@ def prepare_chat(root, cfg, store, budget):
                 from veil.brain.memory_agent import Memory
                 from veil.brain.memory_native import NativeMemoryTools
                 memory = stack.enter_context(Memory(cfg, store, budget, model, runtime_monitor=options.get('runtime_monitor')))
-                memory.attach_recall_judge(background_cfg(cfg), bg_model or model, warm=True)
                 native = NativeMemoryTools(memory, cfg.tools['max_result_bytes'], model=model)
             tools, windows, interaction, display = open_tool_services(
                 stack, files, native, lambda path, config: WebTools(path, config, budget=budget),

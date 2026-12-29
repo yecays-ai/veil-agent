@@ -40,13 +40,14 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
         self.assertCountEqual(pages, self.rows)
         self.assertEqual(model.call_count, 4)
 
-    def test_main_model_gets_extra_semantic_clue_and_reads_the_middle(self):
+    def test_main_model_gets_association_clue_and_reads_the_middle(self):
         self.rows = {f'jar{i}': {'title': f'Jar {i}', 'content': f'Apricot jar {i}.', 'vector': [1, 0, 0]} for i in range(8)}
         self.rows['ribbon'] = {'title': 'Kitchen ribbon', 'content': 'Yellow fruit. ' * 80 +
                                'I changed my mind.' + ' The sun rose.' * 80, 'vector': [1, 0.1, 0]}
         chat, model, memory = self.build(30000)
         chat.opening_pending = False
-        memory.judge.set_enabled(False)
+        memory.set_association_enabled(True)
+        memory.retrieval_settings.update(weight_vector=0, weight_keyword=1)
         _, chat.tools = native_chat_tools(memory)
 
         def respond(messages, **kwargs):
@@ -60,8 +61,6 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
 
         model.side_effect = respond
         chat.send('apricot', message_id='fruit')
-        self.assertEqual(memory.judge.model.calls, [])
-        self.assertEqual(memory.last_recall_debug['vector'], ['ribbon'])
         self.assertIn('ribbon', memory.last_recall_debug['lifecycle']['received'])
         self.assertEqual(model.call_count, 2)
 
@@ -96,24 +95,20 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
 
 
 class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
-    def test_single_character_survives_unbroken_text_in_judge_chat_and_active_search(self):
+    def test_single_character_survives_unbroken_text_in_chat_and_active_search(self):
         self.rows = {'long': {'title': 'Outing', 'vector': [1, 0, 0],
                               'content': '前面的一些细节' * 180 + '她把那只猫带回了家' + '后面的一些细节' * 180}}
         chat, model, memory = self.build(6500)
-        memory.judge.model.pick = ['她把那只猫带回了家']
         chat.send('那只猫呢？', message_id='cat')
-        self.assertIn('她把那只猫带回了家', memory.judge.model.calls[0][0][1]['content'])
         self.assertIn('她把那只猫带回了家', message_text(model.call_args.args[0]))
         native = NativeMemoryTools(memory, max_result_bytes=230)
         self.assertIn('她把那只猫带回了家', native.invoke('recall', {'query': '猫'})[0])
 
-    def test_middle_match_reaches_judge_and_chat(self):
+    def test_middle_match_reaches_chat(self):
         self.rows = {'trip': {'title': 'Kyoto', 'vector': [1, 0, 0],
                               'content': '我记得天气很好。' + '出发了。' * 170 + '\n\n她选了振袖。\n\n' + '回家了。' * 170}}
         chat, model, memory = self.build(30000)
-        memory.judge.model.pick = ['她选了振袖。']
         chat.send('你还记得那件振袖吗？', message_id='trip')
-        self.assertIn('她选了振袖。', memory.judge.model.calls[0][0][1]['content'])
         sent = message_text(model.call_args.args[0])
         self.assertIn('她选了振袖。', sent)
         self.assertIn('trip', chat.turn.memory_refs)
@@ -139,7 +134,6 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
         memory.brain_authority.write_event_rows(add_events)
         chat.send('How did I feel about the picnic by the river?', message_id='picnic')
         sent = message_text(model.call_args.args[0])
-        self.assertCountEqual(memory.last_recall_debug['judge']['picked'], self.rows)
         self.assertCountEqual(chat.turn.memory_refs, self.rows)
         self.assertCountEqual([it['event'] for it in memory.last_recall_debug['items']], ['picnic-early', 'picnic-later'])
         for key, row in self.rows.items():
@@ -159,8 +153,6 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
                   'content': 'I copied the notation:\n\n[bucket_id:a] a quotation, not another hit.'},
         }
         chat, model, memory = self.build(30000)
-        memory.judge.close()
-        memory.judge = None
         chat.opening_pending = False
         chat.send('observatory window telescope', message_id='search-example')
         sent = '\n'.join(m['content'] for m in model.call_args.args[0] if m['role'] == 'system')
@@ -192,8 +184,6 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
                 }, index, commit=False, ensure=False)
             brain_writer.apply_digest(db)
         # Only the middle stage is a search hit. The ending must arrive through the tool.
-        memory.judge.close()
-        memory.judge = None
         memory.cfg.memory['events'] = {'enabled': True}
         memory.cfg.memory.setdefault('recall', {})['association_enabled'] = False
         native, chat.tools = native_chat_tools(memory)
@@ -237,7 +227,7 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
 class RealChatRestartSequenceTests(ChatAssemblyFixture, unittest.TestCase):
     def test_topic_switch_history_trim_return_and_new_chat_memory(self):
         self.seed_history(rounds=20)
-        chat, _, memory = self.build(9000, cooldown=3)
+        chat, model, memory = self.build(9000, cooldown=3)
         first = chat.send('video night brass lamp', message_id='seq-1')
         self.assertTrue(first)
         self.assertTrue(memory.last_context_refs)
@@ -249,9 +239,12 @@ class RealChatRestartSequenceTests(ChatAssemblyFixture, unittest.TestCase):
         saved, state, _ = NativeMemoryTools(memory).invoke('hold', {'title': 'Silverleaf film', 'content': body})
         self.assertEqual(state, '成功', saved)
         memory_id = saved.split('memory_id: ')[1].split()[0]
-        for index, unrelated in enumerate(('那我当时是什么反应？', '今天吃什么'), 2):
-            chat.send(unrelated, message_id=f'seq-{index}')
-            self.assertEqual(memory.last_context_refs, [])
+        chat.send('那我当时是什么反应？', message_id='seq-2')
+        self.assertTrue(memory.last_recall_debug['retrieval']['used_previous'])
+        self.assertIn('[bucket_id:', message_text(model.call_args.args[0]))
+        self.assertTrue(memory.last_context_refs)
+        chat.send('今天吃什么', message_id='seq-3')
+        self.assertEqual(memory.last_context_refs, [])
         chat.send('video night brass lamp', message_id='seq-4')
         self.assertTrue(memory.last_context_refs)
         chat.mcp_services.close()

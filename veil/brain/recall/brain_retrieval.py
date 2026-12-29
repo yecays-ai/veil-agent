@@ -1,7 +1,6 @@
 """Retrieve memory candidates from the local Brain index."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from functools import lru_cache
@@ -67,15 +66,6 @@ def tokenize(text, *, stopwords_enabled=False):
 def match_terms(query):
     terms = tokenize(query, stopwords_enabled=True)
     return sorted(dict.fromkeys(terms), key=len, reverse=True)
-
-
-@dataclass
-class RecallVector:
-    """Scores belong to this query and this exact index snapshot."""
-    values: tuple
-    rows: list | None = None
-    scores: dict | None = None
-    skipped_dim: int = 0
 
 
 class BrainIndex:
@@ -154,12 +144,6 @@ class BrainIndex:
     def _vector_scores(self, query_vector, rows, embedding_model, diag):
         if not query_vector or not rows:
             return {}
-        shared = query_vector if isinstance(query_vector, RecallVector) else None
-        if shared:
-            if shared.rows is rows:
-                diag['skipped_dim'] = shared.skipped_dim
-                return shared.scores
-            query_vector = shared.values
         scores = {}
         try:
             query_norm = math.sqrt(sum(map(mul, query_vector, query_vector)))
@@ -174,8 +158,6 @@ class BrainIndex:
                     diag['skipped_dim'] += 1
                     continue
                 scores[key] = max(0.0, cosine(query_vector, vector, query_norm=query_norm))
-        if shared:
-            shared.rows, shared.scores, shared.skipped_dim = rows, scores, diag['skipped_dim']
         return scores
 
     def _keyword_scores(self, bm25, rows, query, allowed):
@@ -187,14 +169,14 @@ class BrainIndex:
         if scores:
             return scores
         terms = set(tokens)
-        return {row[0]: len(terms.intersection(freqs)) for row, freqs in zip(rows, bm25.doc_freqs)
-                if allowed is None or row[0] in allowed}
+        return {row[0]: len(hits) for row, freqs in zip(rows, bm25.doc_freqs)
+                if (allowed is None or row[0] in allowed) and (hits := terms.intersection(freqs))}
 
     def can_embed(self, model):
         return bool(self.rows and (not model or not self.embedding_model or str(model).strip() == self.embedding_model))
 
     def search(self, query, limit=8, embedder=None, *, query_vector=None, model='', date_from='', date_to='',
-               diagnostics=None, weights=None, offset=0, _retry=True):
+               previous='', diagnostics=None, weights=None, offset=0, _retry=True):
         start_date, end_date = (created_date(date_from) if date_from else ''), (created_date(date_to) if date_to else '')
         if date_from and not start_date:
             raise ValueError('invalid date_from')
@@ -225,6 +207,14 @@ class BrainIndex:
             rows = kept
         allowed = {r[0] for r in rows} if rows is not all_rows else None
         keyword_scores = self._keyword_scores(bm25, all_rows, query, allowed)
+        # Only fall back locally. The embedding provider receives the current query alone.
+        diag['used_previous'] = False
+        if previous and not keyword_scores:
+            keyword_scores = self._keyword_scores(bm25, all_rows, previous, allowed)
+            if keyword_scores:
+                best = max(keyword_scores, key=keyword_scores.get)
+                keyword_scores = {best: keyword_scores[best]}
+                diag['used_previous'] = True
         original_vector = query_vector
         if mismatch or not vw:
             query_vector = None
@@ -249,7 +239,7 @@ class BrainIndex:
         if len(content) != len(winners) and _retry:
             self.refresh(force=True)
             return self.search(query, limit, query_vector=original_vector, model=model, date_from=date_from,
-                               date_to=date_to, diagnostics=diag, weights=weights, offset=offset, _retry=False)
+                               date_to=date_to, previous=previous, diagnostics=diag, weights=weights, offset=offset, _retry=False)
         result = [{'id': k, 'title': content[k][0], 'body': content[k][1], 'created': cr or '', 'importance': imp, 'score': round(s, 6)}
                   for s, k, (_, cr, imp, *_) in winners if k in content]
         diag.update(count=len(result), keyword_only=not vector_scores,
@@ -266,29 +256,6 @@ class BrainIndex:
             row = rng.choice(choices)
         return [row[0]] if row[0] in self._winner_content([row]) else []
 
-    def vector_candidates(self, query_vector, *, model='', limit=8, excluded=(), diagnostics=None, _retry=True):
-        diag = diagnostics if isinstance(diagnostics, dict) else {}
-        diag.update(skipped_dim=0, skipped_model=False)
-        if not query_vector:
-            return []
-        with self.lock:
-            self.refresh()
-            rows, embedding_model = self.rows, self.embedding_model
-            if not rows:
-                return []
-            if model and embedding_model and str(model).strip() != embedding_model:
-                diag.update(skipped_model=True, stored_model=embedding_model, current_model=str(model).strip())
-                return []
-        scores, taken = self._vector_scores(query_vector, rows, embedding_model, diag), set(excluded)
-        ranked = sorted(((s, k) for k, s in scores.items() if k not in taken), reverse=True)
-        keys = [k for _, k in ranked[:min(limit, 30)]] if limit > 0 else []
-        winners = set(keys)
-        content = self._winner_content([r for r in rows if r[0] in winners]) if winners else {}
-        if len(content) != len(keys) and _retry:
-            self.refresh(force=True)
-            return self.vector_candidates(query_vector, model=model, limit=limit, excluded=taken, diagnostics=diag, _retry=False)
-        return [k for k in keys if k in content]
-
 
 @lru_cache(maxsize=32)
 def _cached_index(path, stopwords):
@@ -303,11 +270,11 @@ def format_hit(item):
     return f"[bucket_id:{item['id']}] {item['title']}\n{item['body']}"
 
 
-def search_rows(db_path, query, limit=8, embedder=None, settings=None, *, query_vector=None, model='', date_from='', date_to='', offset=0):
+def search_rows(db_path, query, limit=8, embedder=None, settings=None, *, previous='', query_vector=None, model='', date_from='', date_to='', offset=0):
     settings, started, diagnostics = settings or DEFAULTS, time.monotonic(), {}
     results = get_index(db_path, settings).search(
         query, limit=limit, embedder=embedder, query_vector=query_vector, model=model, date_from=date_from,
-        date_to=date_to, offset=offset, diagnostics=diagnostics, weights=(settings['weight_vector'], settings['weight_keyword']))
+        date_to=date_to, offset=offset, previous=previous, diagnostics=diagnostics, weights=(settings['weight_vector'], settings['weight_keyword']))
     return results, {'elapsed_ms': round((time.monotonic() - started) * 1000, 1), 'count': len(results),
                      'ids': [it['id'] for it in results], **diagnostics}
 
@@ -389,13 +356,6 @@ class QueryEmbedder:
         if not vector:
             raise ValueError('empty embedding')
         return vector
-
-    def ping(self):
-        try:
-            from veil.core.model_client import CONNECTION_WARM_TIMEOUT_SECONDS
-            self._ensure_client().models.list(timeout=CONNECTION_WARM_TIMEOUT_SECONDS)
-        except Exception:
-            pass
 
     def close(self):
         if self._client is not None:

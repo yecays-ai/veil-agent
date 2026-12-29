@@ -3,7 +3,6 @@ import unittest
 from dataclasses import replace
 from unittest.mock import Mock, patch
 
-from test_recall_judge import FakeEmbedder, FakeJudgeModel
 from test_recall_rotation import RecallMemoryFixture, seed_brain_rows
 
 from tests.chat_fixture import _text_message, _tool_message
@@ -35,7 +34,6 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         debug = self.memory.last_recall_debug
         self.assertTrue(debug['ombre'])
         self.assertEqual(debug['injected'], ['rose'])
-        self.assertEqual(debug['judge']['status'], 'skipped')  # no judge attached
         self.memory.bind_recall_request('r1')
         self.memory.save_recall_debug('r1')
         raw = (self.store.root / 'fake' / 'recall-diagnostics.jsonl').read_text(encoding='utf-8')
@@ -46,7 +44,7 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual(row['injected'], ['rose'])
         self.assertEqual(row['query_chars'], len('garden roses'))
         self.assertEqual(row['association']['mode'], 'disabled')
-        self.assertEqual(row['association']['picked'], [])
+        self.assertEqual(row['association']['sampled'], [])
         self.memory.context('garden roses')
         self.memory.finish_recall(space=0)
         self.memory.finish_recall(space=0)  # A second trim doesn't report a drop twice.
@@ -59,27 +57,12 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual(persisted['injected'], [])
         self.assertEqual(persisted['opening'], [])
 
-    def test_association_reports_the_judgment_not_search_fallback(self):
+    def test_association_reports_main_model(self):
         memory = self.memory
         memory.set_association_enabled(True)
         memory.context('garden roses')
-        self.assertEqual(memory.last_recall_debug['association']['mode'], 'skipped')
-        self.assertEqual(memory.last_recall_debug['association']['picked'], [])
-
-        model = FakeJudgeModel(pick=['garden roses'])
-        memory.embedder = lambda: FakeEmbedder()
-        memory.attach_recall_judge(memory.cfg, model)
-        memory.context('garden roses')
-        self.assertEqual(memory.last_recall_debug['association']['picked'], ['rose'])
-        model.pick = []
-        memory.context('garden roses')
-        self.assertEqual(memory.last_recall_debug['association']['reason'], 'judge_selected_none')
-        model.error = ConnectionError('down')
-        memory.context('garden roses')
-        debug = memory.last_recall_debug
-        self.assertEqual(debug['injected'], ['rose'])
-        self.assertEqual(debug['association']['mode'], 'fallback')
-        self.assertEqual(debug['association']['picked'], [])
+        self.assertEqual(memory.last_recall_debug['association']['mode'], 'main_model')
+        self.assertIn('rose', memory.last_recall_debug['relevant_recall'])
 
     def counts(self, hub):
         return {item['memory_id']: item['recalled'] for item in library(hub, {'status': ['all']})['items']}
@@ -149,10 +132,10 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         memory.opening = []  # Only the two scripted searches contribute to delivery receipts.
         batches = iter([('rose',), later])
         def candidates(*_a, **_kw):
-            return list(next(batches)), None
+            return [{'id': key} for key in next(batches)]
 
         with patch.object(hub.input_coordinator, 'wait_for_complete_expression'), patch.object(
-                memory, '_find_recall_candidates', side_effect=candidates), patch.dict(
+                memory, 'search_candidates', side_effect=candidates), patch.dict(
                 memory.recall_settings, {'cooldown_turns': 0}):
             if name == 'no_final_delivery':
                 with self.assertRaises(RequestFailed):

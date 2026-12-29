@@ -1,29 +1,18 @@
 """P6-S1: deterministic retrieval, card and metadata fixes.
-
-Covers: CRLF/BOM card_text and raw_markdown metadata sync (G-A04); one shared embedding per
-turn (G-A05); active search date filter and configured weights (G-A09); dynamic embedding
-dimensions plus model-identity protection (G-A14); separate embedding/judge-model timeouts and
-explicit degradation diagnostics (G-A12).
-
-All fixtures are fictional, local and zero-cost: fake embedders and fake judge models only.
 """
-from test_brain_writer import seed_memory, edit_seed
-import json
 import sqlite3
-from contextlib import contextmanager
 import tempfile
-import time
 import unittest
-from decimal import Decimal
+from contextlib import contextmanager
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from test_brain_writer import edit_seed, seed_memory
+
+from veil.brain.memory_agent import Memory
 from veil.brain.recall import brain_retrieval
 from veil.brain.storage import brain_writer
 from veil.brain.storage.brain_read import BrainRead
-from veil.brain.memory_agent import Memory
-from veil.brain.recall.recall_judge import DEFAULTS as JUDGE_DEFAULTS, JudgeFailed, RecallJudge, card_text
 from veil.core.veil_agent import Budget, Character, Store
 
 CRLF_RAW = ('---\r\nid: old\r\ntitle: 老记忆\r\nimportance: 8\r\ntags:\r\n- 那年\r\n---\r\n'
@@ -40,15 +29,6 @@ class CountingEmbedder:
     def embed(self, _text):
         self.calls += 1
         return list(self.vector)
-
-
-class FakeJudgeModel:
-    def __init__(self, answer='{"ids": []}', usage=(900, 7, 0)):
-        self.answer, self.usage, self.calls = answer, usage, []
-
-    def __call__(self, messages, **_kwargs):
-        self.calls.append(messages)
-        return (self.answer, *self.usage)
 
 
 class BrainFixture(unittest.TestCase):
@@ -92,19 +72,6 @@ class BrainFixture(unittest.TestCase):
 
 
 class CardAndMetadataTests(BrainFixture):
-    def test_card_text_reads_structured_crlf_body_without_markdown(self):
-        from test_recall_rotation import seed_brain_rows
-        from veil.brain.storage.brain_read import BrainRead
-
-        body = CRLF_RAW.partition('---\r\n')[2].partition('---\r\n')[2]
-        seed_brain_rows(self.db, {'test-card': {'title': '老记忆', 'content': body}})
-        with BrainRead(self.db) as reader:
-            card = card_text(reader.memory('test-card'))
-        self.assertIn('老记忆', card)
-        self.assertIn('开头一句关于蓝色玩笑', card)
-        self.assertIn('结尾是那只蓝色风筝', card)
-        self.assertEqual(card_text(None), '')
-
     def test_apply_update_syncs_crlf_metadata_without_rewriting_the_body(self):
         with self.db_conn() as connection:
             created = seed_memory(
@@ -136,11 +103,6 @@ class EmbeddingDimensionTests(BrainFixture):
             self.db, '别的东西', embedder=CountingEmbedder([0.4] * 1024, 'tiny-3d'))
         self.assertEqual(meta['skipped_dim'], 1)
         self.assertIn(matching, {row['id'] for row in rows})
-        index = brain_retrieval.BrainIndex(self.db)
-        self.assertEqual(index.vector_candidates([0.4] * 1024), [matching])
-        diag = {}
-        self.assertEqual(index.vector_candidates([0.4] * 1024, diagnostics=diag), [matching])
-        self.assertEqual(diag['skipped_dim'], 1)
 
     def test_a_different_embedding_model_is_never_mixed(self):
         with self.db_conn() as connection:
@@ -203,73 +165,21 @@ class SharedEmbeddingTests(BrainFixture):
     def test_one_turn_embeds_the_query_once_and_reuses_it(self):
         self.memory.call('hold', {'content': '蓝色风筝挂在墙上', 'title': '风筝'})
         self.memory._embedder.calls = 0
-        self.memory.attach_recall_judge(
-            self.cfg, FakeJudgeModel(),
-            {**JUDGE_DEFAULTS, 'timeout_seconds': 1.0, 'enabled': True})
         with patch.object(brain_retrieval, 'cosine', wraps=brain_retrieval.cosine) as cosine:
             self.memory.context('风筝')
-        self.assertEqual(cosine.call_count, 1)  # hybrid and judge share this row's score
+        self.assertEqual(cosine.call_count, 1)
         self.assertEqual(self.memory._embedder.calls, 1)
-        self.assertEqual(self.memory.last_recall_debug['retrieval'].get('embedding'), 'shared')
-        self.assertIn(self.memory.last_recall_debug['judge']['status'], ('chosen', 'empty'))
-        self.assertEqual(self.memory.last_recall_debug['judge']['embedding_seconds'] >= 0, True)
 
     def test_scored_vector_does_not_cross_visibility_or_index_reload(self):
         index = brain_retrieval.BrainIndex(self.db)
-        query = brain_retrieval.RecallVector([1.0, 0.0])
-        embed = CountingEmbedder(query.values, 'tiny')
+        query = [1.0, 0.0]
+        embed = CountingEmbedder(query, 'tiny')
         a = self.create('first bird', created='2026-11-01', embedder=embed)
         b = self.create('later bird', created='2026-12-01', embedder=embed)
         index.search('bird', query_vector=query, date_to='2026-11-02')
-        self.assertEqual(set(index.vector_candidates(query)), {a, b})
+        self.assertEqual({r['id'] for r in index.search('', query_vector=query)}, {a, b})
         with self.db_conn() as db:
             db.execute('UPDATE memories SET is_deleted=1 WHERE id=?', (a,))
             db.commit()
-        self.assertEqual(index.vector_candidates(query), [b])
-        self.assertEqual(index.vector_candidates(query, model='different'), [])
-
-class JudgeTimerTests(unittest.TestCase):
-    """The judge's embedding and model calls keep separate clocks (G-A12)."""
-
-    def _judge(self, model, timeout):
-        cfg = SimpleNamespace(provider={'model': 'fake', 'max_input_tokens': 2000,
-                                        'input_cny_per_million': Decimal(0),
-                                        'output_cny_per_million': Decimal(0),
-                                        'cached_input_cny_per_million': Decimal(0)})
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        store = Store(Path(tmp.name))
-        cfg.id = 'fake'
-        judge = RecallJudge(cfg, model, {'timeout_seconds': timeout,
-                            'vector_candidates': 8, 'enabled': True, 'breaker_failures': 3, 'breaker_seconds': 60},
-                            store=store, budget=Budget(store), embedder=None)
-        self.addCleanup(judge.close)
-
-        def fake_ask(_messages):
-            time.sleep(model.delay)
-            return json.dumps({'ids': []}), {}
-        judge._ask = fake_ask
-        return judge
-
-    def test_a_slow_embedding_no_longer_eats_the_model_timeout(self):
-        judge = self._judge(SimpleNamespace(delay=0.3), timeout=0.5)
-        def slow_embedding(query):
-            time.sleep(0.8)
-            return [0.0]
-
-        judge.embed_query = slow_embedding
-        _, report = judge.prepare('q')
-        self.assertEqual(judge.choose('q', {'a': {'body': 'body a'}}, report), [])
-        # Success after an embedding longer than the model timeout proves the clocks are separate.
-        self.assertEqual(report['status'], 'empty')
-        self.assertGreater(report['embedding_seconds'], 0.6)
-        self.assertGreater(report['model_seconds'], 0.2)
-
-    def test_a_slow_model_fails_as_a_model_timeout(self):
-        judge = self._judge(SimpleNamespace(delay=0.9), timeout=0.2)
-        with self.assertRaises(JudgeFailed) as caught:
-            judge.choose('q', {'a': {'body': 'body a'}}, {'embedding_seconds': 0.0})
-        self.assertEqual(caught.exception.reason, 'timeout')
-        self.assertEqual(caught.exception.detail, 'model')
-        self.assertEqual(judge.last['kind'], 'failed')
-        self.assertEqual(judge.last['reason'], 'timeout')
+        self.assertEqual([r['id'] for r in index.search('', query_vector=query)], [b])
+        self.assertEqual(index.search('', query_vector=query, model='different'), [])

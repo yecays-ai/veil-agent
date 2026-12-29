@@ -82,6 +82,11 @@ ROWS = {
 }
 
 
+class FakeEmbedder:
+    def embed(self, text):
+        return [1., 0., 0.]
+
+
 class RecallMemoryFixture:
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -109,36 +114,15 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
         return self.open_memory(rows, **options)
 
 
-    def test_judge_receives_the_recent_exchange_and_bound_candidate_pool_once(self):
-        from types import SimpleNamespace
-
+    def test_context_restores_a_topic_without_overriding_a_new_one(self):
         memory = self.memory(recall={'association_enabled': False})
-        recent = [{'role': 'user', 'content': 'we are talking about roses'}]
-        vector = [0.4, 0.6]
-        calls = []
-
-        def prepare(query, *, wake):
-            return vector, {'status': 'skipped', 'embedding_wait_ms': 30}
-
-        def choose(query, pool, report, **options):
-            report.update(status='chosen', picked=['garden'])
-            calls.append((query, pool, options))
-            return [key for key in pool if key == 'garden']
-
-        memory.judge = SimpleNamespace(active=lambda: True, prepare=prepare, choose=choose,
-                                       vector_candidates=Mock(return_value=[]),
-                                       close=Mock(), settings={'timeout_seconds': 1})
-        result = memory.context('roses', recent=recent, include_opening=False)
-        (query, pool, options), = calls
-        self.assertEqual(query, 'roses')
-        self.assertIs(memory.judge.vector_candidates.call_args.args[0], vector)
-        self.assertEqual(memory.last_recall_debug['judge']['hybrid_candidates'], len(pool))
-        self.assertEqual(options, dict(wake=False, recent=recent, associate=False))
-        self.assertIn('garden', pool)
-        self.assertIn('garden roses planted together in spring', str(result))
-        self.assertFalse(memory.last_recall_debug['failure'])
-        self.assertEqual(memory.last_recall_debug['retrieval']['embedding_wait_ms'], 30)
-        self.assertTrue(any('[bucket_id:garden]' in msg['content'] for msg in result))
+        recent = [{'role': 'user', 'content': 'garden roses'}, {'role': 'tool', 'content': 'movie'},
+                  {'role': 'user', 'content': 'umbrella', 'recalled': True}]
+        self.assertIn('garden roses', str(memory.context('又来了', recent=recent, include_opening=False)))
+        changed = str(memory.context('train', recent=recent, include_opening=False))
+        self.assertIn('train trip', changed)
+        self.assertNotIn('garden roses', changed)
+        self.assertNotIn('garden roses', str(memory.context('又来了', recent=recent, wake=True, include_opening=False)))
 
     @staticmethod
     def recall(memory, query, **kwargs):

@@ -109,16 +109,15 @@ def bookends(text, fits):
     return prefix + tail if tail else ''
 
 
-def select_blocks(normal, opening, cards, recall_cfg, *, judge, wake):
+def select_blocks(normal, opening, cards, recall_cfg, *, suggestions, wake):
     candidates = list(dict.fromkeys(normal))
     pinned_keys = {key for key in set(candidates).union(opening) if cards[key]['pinned']}
-    ordered = [k for k in opening if k in pinned_keys or wake or judge['status'] not in ('chosen', 'empty')]
     dropped, kept, opening_shown = [], [], []
     source_only, owners = set(), {}
-    for key in candidates + ordered:
+    for key in candidates + list(opening):
         if key in pinned_keys and (event := cards[key].get('reviewed')):
             owners.setdefault(event, key)
-    for key in dict.fromkeys(candidates + ordered):
+    for key in dict.fromkeys(candidates + list(opening)):
         direct = key in candidates
         card = cards[key]
         event = card.get('reviewed')
@@ -129,7 +128,6 @@ def select_blocks(normal, opening, cards, recall_cfg, *, judge, wake):
                 dropped.append({'id': key, 'reason': 'same_event'})
                 continue
         (kept if direct else opening_shown).append(key)
-    suggestions = set(judge.get('suggestions', ()))
 
     def resolved(key):
         meta = cards[key]

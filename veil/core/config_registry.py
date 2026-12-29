@@ -120,32 +120,26 @@ def model_config_overview(*, role_id: str, settings: Mapping | None = None,
 
 
 def recall_runtime_overview(cfg, memory):
-    judge = getattr(memory, 'judge', None)
     recall = (memory.effective_recall_settings() if hasattr(memory, 'effective_recall_settings')
               else getattr(memory, 'recall_settings', None))
     return recall_config_overview(
         role_id=cfg.id, memory_cfg=cfg.memory, retrieval_runtime=getattr(memory, 'retrieval_settings', None),
-        recall_runtime=recall, judge_enabled=judge.enabled() if judge else None,
-        judge_timeout=judge.settings.get('timeout_seconds') if judge else None)
+        recall_runtime=recall)
 
 
 
 def recall_config_overview(*, role_id: str, memory_cfg: Mapping | None = None,
                            retrieval_runtime: Mapping | None = None,
-                           recall_runtime: Mapping | None = None,
-                           judge_enabled: bool | None = None,
-                           judge_timeout: float | None = None) -> dict:
+                           recall_runtime: Mapping | None = None) -> dict:
     """Project configured vs runtime-effective recall/retrieval/association settings."""
     _check_role(role_id)
     from veil.brain.recall.brain_retrieval import load_settings as load_ret
-    from veil.brain.recall.recall_judge import load_settings as load_judge
     from veil.brain.recall.recall_rotation import settings as load_rot
 
     mem = memory_cfg if isinstance(memory_cfg, Mapping) else {}
     ret_raw = mem.get('retrieval') if isinstance(mem.get('retrieval'), Mapping) else {}
-    judge_raw = mem.get('recall_judge') if isinstance(mem.get('recall_judge'), Mapping) else {}
     rot_raw = mem.get('recall') if isinstance(mem.get('recall'), Mapping) else {}
-    ret_cfg, judge_cfg, rot_cfg = load_ret(ret_raw), load_judge(judge_raw), load_rot(mem)
+    ret_cfg, rot_cfg = load_ret(ret_raw), load_rot(mem)
     ret_eff = retrieval_runtime if isinstance(retrieval_runtime, Mapping) else ret_cfg
     rot_eff = recall_runtime if isinstance(recall_runtime, Mapping) else rot_cfg
 
@@ -159,13 +153,6 @@ def recall_config_overview(*, role_id: str, memory_cfg: Mapping | None = None,
         _entry('memory.retrieval.candidate_k', '混合检索候选数 K', 'integer', 'next_request',
                _obs(src(ret_raw, 'candidate_k'), int(ret_cfg['candidate_k']), 'integer', effective=False),
                _obs('runtime', int(ret_eff.get('candidate_k', 8)), 'integer', effective=True)),
-        _entry('memory.recall_judge.enabled', '召回判官总开关', 'boolean', 'immediate',
-               _obs(src(judge_raw, 'enabled'), bool(judge_cfg['enabled']), 'boolean', effective=False),
-               _obs('runtime' if type(judge_enabled) is bool else None, judge_enabled, 'boolean', effective=True)),
-        _entry('memory.recall_judge.timeout_seconds', '召回判官模型超时（秒）', 'number', 'restart',
-               _obs(src(judge_raw, 'timeout_seconds'), float(judge_cfg['timeout_seconds']), 'number', effective=False),
-               _obs('startup' if type(judge_timeout) in (int, float) else None,
-                    float(judge_timeout) if type(judge_timeout) in (int, float) else None, 'number', effective=True)),
         _entry('memory.recall.association_enabled', '自然联想总开关', 'boolean', 'next_request',
                _obs(src(rot_raw, 'association_enabled'), bool(rot_cfg['association_enabled']), 'boolean', effective=False),
                _obs('runtime', bool(rot_eff.get('association_enabled', True)), 'boolean', effective=True)),

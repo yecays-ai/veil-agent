@@ -410,8 +410,7 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.assertEqual(h9['severity'], 'good')
         self.assertIn('待 Dream 补查聊天 5 条', h9['impact'])
         warn_report = self.run_scan(
-            judge_status={'enabled': True, 'breaker_open': True},
-            experience_status={'enabled': True, 'available': True, 'pending_chat': 5},
+            experience_status={'enabled': True, 'available': False, 'pending_chat': 5},
         )
         self.assertEqual(self.check(warn_report, 'H-9')['severity'], 'warn')
 

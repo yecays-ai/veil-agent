@@ -57,36 +57,49 @@ def read_pointer(key, event_id, tools):
     return '(Use ' + ' or '.join(where) + ' to read the complete record.)' if where else ''
 
 
-def matched_excerpt(body, terms, shown, fits):
-    """Prefer a whole matching sentence. Mark both cuts in an unbroken passage."""
-    visible, plain = shown.lower(), body.lower()
-    term = next((t for t in terms if t not in visible and t in plain), '')
-    if not term and (shown or not body.strip()):
-        return ''
-    if term:
-        for sentence in sentence_parts(body):
-            if term in sentence.lower() and fits(sentence):
-                return sentence
-    pos = plain.find(term)
+def excerpt(text, terms, allowed, title=''):
+    if allowed(text):
+        return text
+    plain = text.lower()
+    term = next((word for word in terms if word in plain), '')
+    # A topic repeated throughout a story barely locates it. In that case
+    # check whether the existing title gives a more specific location.
+    if title and (not term or plain.count(term) > 1):
+        from veil.brain.recall.brain_retrieval import match_terms
+        phrases = (w for w in (term, *match_terms(title)) if len(w) > 1 and w in plain)
+        term = min(phrases, key=plain.count, default=term)
+    pos = plain.rfind(term) if term else 0
+    sentences = list(sentence_parts(text))
+    if len(sentences) > 1:
+        # Grow adjacent original sentences around the latest match. Preserve
+        # the opening and outcome when they fit, and mark each missing span.
+        starts, end = [], 0
+        for sentence in sentences:
+            starts.append(text.index(sentence, end))
+            end = starts[-1] + len(sentence)
+        center = max(0, bisect_right(starts, pos) - 1)
+
+        def passage(radius):
+            left, right = max(0, center - radius), min(len(sentences) - 1, center + radius)
+            start = starts[left] if left > 1 else 0
+            stop = starts[right] + len(sentences[right]) if right < len(sentences) - 2 else len(text)
+            return ((sentences[0] + '\n\n[…]\n\n' if start else '') + text[start:stop]
+                    + ('\n\n[…]\n\n' + sentences[-1] if stop < len(text) else ''))
+
+        size = bisect_right(range(len(sentences)), False, key=lambda n: not allowed(passage(n))) - 1
+        if size >= 0:
+            return passage(size)
+        if not term:
+            return bookends(text, allowed)
+        if allowed(sentences[center]):
+            return sentences[center]
 
     def window(radius):
         start, end = max(0, pos - radius), pos + len(term) + radius
-        return ('[…]' if start else '') + body[start:end] + ('[…]' if end < len(body) else '')
+        return ('[…]' if start else '') + text[start:end] + ('[…]' if end < len(text) else '')
 
-    size = bisect_right(range(len(body) + 1), False, key=lambda n: not fits(window(n))) - 1
-    return window(size) if size >= 0 and (term or size >= min(12, len(body))) else ''
-
-
-def excerpt(text, terms, allowed):
-    if allowed(text):
-        return text
-    preview = bookends(text, allowed)
-    match = matched_excerpt(text, terms, preview, allowed)
-    if match and preview and '\n\n[…]\n\n' in preview:
-        combined = preview.replace('\n\n[…]\n\n', '\n\n' + match + '\n\n', 1)
-        if allowed(combined):
-            return combined
-    return match or preview
+    size = bisect_right(range(len(text) + 1), False, key=lambda n: not allowed(window(n))) - 1
+    return window(size) if size >= 0 and (term or size >= min(12, len(text))) else ''
 
 
 def project(block, tools, fits=None):
@@ -108,16 +121,17 @@ def project(block, tools, fits=None):
         return (not limit or len(part) <= limit) and (not fits or fits(render(part)))
 
     terms = block.get('matches', ())
+    title = header.partition('] ')[2]
 
     # Keep a reviewed correction with its source. If both are long, reserve
     # equal space first, then give the story whatever the source did not use.
-    source = excerpt(body, terms, lambda part: room(part + '\n\n' + related)) if related else excerpt(body, terms, room)
+    source = excerpt(body, terms, lambda part: room(part + '\n\n' + related)) if related else excerpt(body, terms, room, title)
     if related and not source:
         label, _, story = related.partition('\n')
         bridge = '\n\n' + label + '\n'
         # Charge a second copy only for sizing, including UTF-8 bytes and JSON escaping.
         source = excerpt(body, terms, lambda part: room(part + bridge + part))
-        end = excerpt(story, terms, lambda part: room(source + bridge + part)) if source else ''
+        end = excerpt(story, terms, lambda part: room(source + bridge + part), title) if source else ''
         related = label + '\n' + end if end else ''
         if not related:
             source = ''

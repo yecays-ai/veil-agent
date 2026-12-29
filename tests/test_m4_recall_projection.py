@@ -28,8 +28,6 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
             self.store.append('peter/chat.jsonl', {'role': 'assistant', 'content': 'Which part?',
                                                   'message_id': 'reply-to-quote'})
         chat, model, memory = self.build(limit)
-        memory.judge.close()
-        memory.judge = None
         chat.opening_pending = False
         memory.cfg.memory['events'] = {'enabled': True}
         if native_tools:

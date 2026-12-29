@@ -355,10 +355,9 @@ def _scan_runtime_logs(checks, rdir, deadline, *, range_requested, from_date, to
     return False
 
 
-def _check_background_maintenance(checks, experience_status, judge_status):
+def _check_background_maintenance(checks, experience_status):
     exp = experience_status or {}
-    judge_breaker = bool((judge_status or {}).get('breaker_open'))
-    labels = ['判官已熔断'] if judge_breaker else []
+    labels = []
     if exp.get('enabled') and exp.get('available') is False:
         labels.append('近期经历与漏记补录不可用')
     identity = runtime_identity()
@@ -366,12 +365,11 @@ def _check_background_maintenance(checks, experience_status, judge_status):
     chat_note = f'待 Dream 补查聊天 {pending_chat} 条' if pending_chat is not None else '由 Dream 夜间补查'
     impact = (
         f"近期经历与漏记补录：{'已开启' if exp.get('enabled') else '已关闭'}（可用={bool(exp.get('available'))}，{chat_note}）；"
-        f"判官熔断：{'已熔断' if judge_breaker else '未熔断'}。"
         f"运行代码 {identity['code_version']}，进程启动 {identity['process_started_at']}。"
     )
     _check(checks, 'H-9', '记忆辅助机制与护栏状态', 'warn' if labels else 'good',
            ' · '.join(labels) if labels else '护栏正常', impact,
-           obj='ExperienceMemory / RecallJudge',
+           obj='ExperienceMemory',
            basis='直接读取运行组件 status()', source='live runtime components',
            confidence='高可信（实时状态读数）',
            evidences=[], scope='current', runtime=identity)
@@ -496,7 +494,7 @@ def _scan_database(conn, checks, stats, period, bounds, deadline):
 
 
 def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
-                    experience_status=None, judge_status=None, timeout_s=5.0,
+                    experience_status=None, timeout_s=5.0,
                     configured_embedding_model='', persist=True):
     """Execute deterministic, strictly read-only P5 inspection against brain.db and logs."""
     if not _SCAN_LOCK.acquire(blocking=False):
@@ -545,7 +543,7 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
             timed_out = _scan_runtime_logs(checks, rdir, deadline, range_requested=range_requested,
                                            from_date=from_date, to_date=to_date, dt_from=dt_from, dt_to=dt_to)
         if not timed_out:
-            _check_background_maintenance(checks, experience_status, judge_status)
+            _check_background_maintenance(checks, experience_status)
         if range_requested:
             _scan_historical_snapshots(root, role_id, rdir, period, dt_from, dt_to, timed_out)
 
@@ -693,7 +691,7 @@ def health_target(hub):
 def run_target_health_scan(target, *, from_date='', to_date=''):
     chat, data_root, role_id, db_path = target
     memory, experience = getattr(chat, 'memory', None), getattr(chat, 'experience', None)
-    judge, authority = getattr(memory, 'judge', None), getattr(memory, 'brain_authority', None)
+    authority = getattr(memory, 'brain_authority', None)
     configured_model = ''
     if authority is not None and hasattr(authority, 'embedding_model'):
         try:
@@ -703,7 +701,6 @@ def run_target_health_scan(target, *, from_date='', to_date=''):
     return run_health_scan(
         data_root, role_id, db_path, from_date=from_date, to_date=to_date,
         experience_status=experience.status() if experience else None,
-        judge_status=judge.status() if judge else None,
         configured_embedding_model=configured_model, timeout_s=5.0,
     )
 

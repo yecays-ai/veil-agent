@@ -67,7 +67,7 @@ VEIL 所做的，是为他提供连续的记忆、生活环境，以及将想法
 | 经历 | 保存原始聊天与自主活动；近期经历和心情可以在当前对话中自然延续。 | [近期经历与心情](veil/brain/recent_experiences.py) · [请求上下文](veil/chat/request_context.py) |
 | 形成记忆 | 定期从聊天中整理真正值得留下的经历；同一件事可以在原事件上继续发展，保留时间、阶段及原始依据。 | [经历整理](veil/brain/experience_memory.py) · [事件记忆](veil/brain/event_memory.py) · [事件叙事](veil/brain/event_story.py) |
 | Dream | 夜间回顾新旧记忆，修订或归并事件，更新对 Lan 的认识、关系与自身成长。 | [夜间整理](veil/brain/cognitive_consolidation.py) · [认知更新](veil/brain/dream_profile.py) |
-| 自然想起 | BM25 与向量混合检索，加上自然联想候选，由模型判断此刻哪些记忆值得想起；也可以不选。 | [检索](veil/brain/recall/brain_retrieval.py) · [召回判官](veil/brain/recall/recall_judge.py) |
+| 自然想起 | BM25 与向量混合检索，加上自然联想候选，由模型判断此刻哪些记忆值得想起；也可以不选。 | [检索](veil/brain/recall/brain_retrieval.py) · [上下文与回查](veil/brain/recall/recall_budget.py) |
 | 延续生活 | 按上下文预算读入所选记忆，模型自己决定是否提起；也可以主动回查完整内容。然后新的经历再进入这个循环。 | [记忆入口](veil/brain/memory_agent.py) · [召回预算](veil/brain/recall/recall_budget.py) · [记忆工具](veil/brain/memory_native.py) |
 
 ## 从哪里逛起
