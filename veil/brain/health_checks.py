@@ -7,7 +7,6 @@ from veil.brain.storage.brain_events import STAGE_EVIDENCE
 from veil.brain.storage.primitives import json_load as _json_load, record_wall_time as _parse_dt, sha256_hex
 
 ORPHAN_SAMPLE_LIMIT = 15
-STAGE_EVIDENCE_LIMIT = 20000
 
 
 class _ScanTimeout(Exception):
@@ -42,31 +41,24 @@ def _safe_title(title, memory_id):
     return (text[:40] + ('…' if len(text) > 40 else '')) if text else str(memory_id)
 
 
-def _exact_duplicate_groups(memories):
-    sha_groups, norm_groups = {}, {}
-    for record in memories:
-        body = record['body'] or ''
-        sha = record['body_sha256'] or sha256_hex(body)
-        sha_groups.setdefault(sha, []).append(record)
-        norm = _norm_text(body)
-        if len(norm) >= 12:
-            norm_groups.setdefault(norm, []).append(record)
+def _exact_duplicate_groups(memories, stories):
     groups = {}
-    for group in (*sha_groups.values(), *norm_groups.values()):
-        if len(group) > 1:
-            groups.setdefault(tuple(sorted(record['id'] for record in group)), group)
-    return groups
+    for record in memories:
+        body = stories.get(record['id'], record['body']) or ''
+        norm = _norm_text(body)
+        groups.setdefault(norm if len(norm) >= 12 else body, []).append(record)
+    return {tuple(sorted(r['id'] for r in group)): group for group in groups.values() if len(group) > 1}
 
 
-def _check_duplicates(checks, active_mems):
-    groups = list(_exact_duplicate_groups(active_mems).values())
+def _check_duplicates(checks, active_mems, stories):
+    groups = list(_exact_duplicate_groups(active_mems, stories).values())
     evidences = [{'memId': g[0]['id'], 'label': f"{_safe_title(g[0]['title'], g[0]['id'])} 等 {len(g)} 条",
                   'note': '正文内容完全一致或规范化相同'} for g in groups]
     _check(checks, 'H-2', '重复记忆检查', 'warn' if evidences else 'good',
            f"发现 {len(evidences)} 组重复" if evidences else '未见重复记忆',
            f"发现 {len(evidences)} 组正文完全一致或规范化相同的记录（仅提示供人工查看，不自动合并删除）。"
            if evidences else '当前未检测到精确或规范化重复记忆。',
-           obj='memories (body_sha256, body)', basis='精确哈希 + 规范化正文全量比对',
+           obj='当前有效正文', basis='精确原文 + 规范化有效正文全量比对',
            confidence='高可信（精确比对）', evidences=evidences[:20])
 
 
@@ -90,7 +82,8 @@ def _check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_row
                         'note': 'sidecar 关联目标不存在或已删除（悬空引用，仅报告）',
                         'basis': 'relations.target_id (legacy: sidecar_state.links_json) vs memories.id'})
         sources = _json_load(r['sources_json'], []) if 'sources_json' in r.keys() else []
-        if ((isinstance(sources, list) and any(isinstance(item, str) and item.strip() for item in sources))
+        if ((isinstance(sources, list) and any((isinstance(item, str) and item.strip()) or
+                                               (isinstance(item, dict) and item.get('via')) for item in sources))
                 or (isinstance(sources, dict) and sources)):
             linked_memory_ids.add(mid)
         merged_into = r['merged_into']
@@ -175,13 +168,10 @@ def _check_events(conn, tables, checks, live_ids, event_rows, event_total, event
         mid = ev['memory_id']
         if mid and mid not in live_ids:
             ev_link_issues.append({'eventId': eid, 'label': title, 'note': f"关联记忆 {mid} 不在有效记忆库中"})
-    stage_total = conn.execute(
-        "SELECT COUNT(*) FROM event_ledger WHERE kind='stage-evidence'").fetchone()[0] if 'event_ledger' in tables else 0
-    _guard(deadline)
-    stage_rows = conn.execute(
-        "SELECT payload_json FROM event_ledger WHERE kind='stage-evidence' LIMIT ?",
-        (STAGE_EVIDENCE_LIMIT,)).fetchall() if 'event_ledger' in tables else []
-    chat_count = sum(1 for row in stage_rows if _json_load(row['payload_json'], {}).get('kind') == 'chat')
+    stage_total, chat_count = conn.execute("""
+        SELECT count(*),count(*) FILTER (WHERE json_extract(CASE WHEN json_valid(payload_json)
+            THEN payload_json END,'$.kind')='chat') FROM event_ledger WHERE kind='stage-evidence'
+    """).fetchone() if 'event_ledger' in tables else (0, 0)
     checked = f"{len(event_rows)}/{event_total}"
     _check(checks, 'H-4', '事件来源与记忆链接完整性',
            'warn' if (ev_link_issues or events_sampled) else 'good',
@@ -223,15 +213,15 @@ def _check_events(conn, tables, checks, live_ids, event_rows, event_total, event
     return ev_link_issues
 
 
-def _check_distribution(checks, live_mems, stats):
+def _check_distribution(checks, live_mems, stats, stories):
     by_bucket, total_chars = {}, 0
     for r in live_mems:
         bucket = r['bucket'] or 'unknown'
         by_bucket[bucket] = by_bucket.get(bucket, 0) + 1
-        total_chars += len(r['body'] or '')
+        total_chars += len(stories.get(r['id'], r['body']) or '')
     _check(checks, 'H-1', '记忆增长与各层数据分布', 'good', '分布正常',
            f"活跃记忆 {stats['active_memories']} 条（置顶 {stats['pinned_memories']} 条），已归档 {stats['archived_memories']} 条，"
-           f"事件故事 {stats['events_total']} 段，累计正文 {total_chars:,} 字。",
+           f"事件故事 {stats['events_total']} 段，累计有效正文 {total_chars:,} 字。",
            obj='memories / events / versions / learned-context',
            basis=f"分桶分布：{', '.join(f'{k}={v}' for k, v in sorted(by_bucket.items())) or '无'}",
            confidence='高可信（精确 SQLite 统计）')

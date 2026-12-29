@@ -24,7 +24,7 @@ from veil.brain.health_checks import (
 )
 from veil.brain.storage.brain_read import (
     RAW_MARKDOWN_SQL, connect_readonly as _ro_connect,
-    continuation_targets,
+    continuation_targets, event_bodies, resolved_event_body,
 )
 from veil.brain.storage.primitives import load_json_dict as _read_json_dict, record_wall_time as _parse_dt
 from veil.core.facts import reportable_cache_tokens
@@ -196,7 +196,7 @@ def _save_report(root, role_id, report):
     _write_json(rdir / 'latest.json', report)
 
 
-def _scan_dated_changes(conn, tables, checks, period, dt_from, dt_to, deadline, *, mem_rows,
+def _scan_dated_changes(conn, tables, checks, period, dt_from, dt_to, deadline, *, mem_rows, stories,
                         event_rows, stats, dangling_evidences, ev_link_issues, vec_by_id, vector_identity, vector_issues):
     _guard(deadline)
     event_total, stage_total, version_total = stats['events_total'], stats['event_stages_total'], stats['versions_total']
@@ -210,7 +210,7 @@ def _scan_dated_changes(conn, tables, checks, period, dt_from, dt_to, deadline, 
     stage_times = conn.execute('SELECT at FROM event_stages LIMIT ?', (EVENT_ROW_LIMIT,)).fetchall() if 'event_stages' in tables else []
     version_times = conn.execute('SELECT time FROM versions ORDER BY seq DESC LIMIT ?', (EVENT_ROW_LIMIT,)).fetchall() if 'versions' in tables else []
 
-    p_dups = list(_exact_duplicate_groups(period_mems))
+    p_dups = list(_exact_duplicate_groups(period_mems, stories))
     event_links = [ev for ev in ev_link_issues if ev.get('eventId') in period_event_ids]
     p_dangling = [ev for ev in dangling_evidences if ev.get('memId') in period_ids] + event_links
     p_index = [
@@ -474,8 +474,13 @@ def _scan_database(conn, checks, stats, period, bounds, deadline):
         archived_memories=len(live_mems) - len(active_mems),
         versions_total=version_total, vectors_total=len(vector_rows),
     )
-    _check_distribution(checks, live_mems, stats)
-    _check_duplicates(checks, active_mems)
+    # Old cards may contain a projection. H-1/H-2 inspect what the reader sees;
+    # integrity and vector checks below still inspect original SQLite bytes.
+    owners = event_bodies(conn, [r['id'] for r in active_mems])
+    stories = {r['id']: resolved_event_body(r['body'], *entry[1:])
+               for r in active_mems if (entry := owners.get(r['id']))}
+    _check_distribution(checks, live_mems, stats, stories)
+    _check_duplicates(checks, active_mems, stories)
     dangling = _check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_rows, deadline)
     ev_links = _check_events(conn, tables, checks, live_ids, event_rows, event_total, events_sampled,
                              deadline, archived_ids={r['id'] for r in live_mems if r['bucket'] == 'archive'})
@@ -486,7 +491,7 @@ def _scan_database(conn, checks, stats, period, bounds, deadline):
                  vector_dimensions=vector_identity['dimensions'])
     if period['requested']:
         _scan_dated_changes(conn, tables, checks, period, *bounds, deadline,
-                            mem_rows=mem_rows, event_rows=event_rows, stats=stats,
+                            mem_rows=mem_rows, stories=stories, event_rows=event_rows, stats=stats,
                             dangling_evidences=dangling, ev_link_issues=ev_links,
                             vec_by_id=vec_by_id, vector_identity=vector_identity, vector_issues=vector_issues)
     if events_sampled:
