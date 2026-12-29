@@ -23,7 +23,7 @@ from veil.windows.windows_discovery import (
     sensitive_control_label,
 )
 
-MAX_CONTROLS, MAX_TREE_DEPTH, MAX_SCAN_CONTROLS = 120, 32, 2500
+MAX_TREE_DEPTH, MAX_SCAN_CONTROLS = 32, 2500
 MAX_WINDOW_TITLE, MAX_CONTROL_TEXT = 180, 1200
 MAX_SCREENSHOT_BYTES, MAX_CAPTURE_PIXELS = 5 * 1024 * 1024, 8_000_000
 UIA_SEARCH_TIMEOUT_SECONDS = 2
@@ -300,7 +300,7 @@ class WindowsDesktopBackend:
                     auto_id = _safe_attr(lambda c=control: _text(c.AutomationId, 160), '')
                     sensitive = sensitive_control_label(control, name, auto_id)
                     sens_input = sens_parent or (sensitive and kind in ('EditControl', 'DocumentControl'))
-                    if (len(controls) <= MAX_CONTROLS or sensitive or sens_input) and not bool(control.IsOffscreen):
+                    if not bool(control.IsOffscreen):
                         item = {'control_id': _control_identity(current['id'], control, path, auto_id, kind, name), 'type': kind[:80],
                                 'name': '' if sens_parent else name, 'automation_id': auto_id, 'parent_type': parent_type,
                                 'enabled': bool(control.IsEnabled), 'offscreen': False}

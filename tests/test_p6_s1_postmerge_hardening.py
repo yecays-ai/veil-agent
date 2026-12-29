@@ -4,32 +4,21 @@ Covers the two blockers and the non-blocking diagnostics gaps found after #452 m
   1. an embedding-model switch must not re-embed (and pay for) incompatible pending vectors on
      every retry; the explicit reindex restores recovery;
   2. the new structured retrieval/degradation diagnostics reach the API layers P4/P5 read;
-  3. the judge's failed request keeps its real candidate count and the shared embedding wait time;
   4. a keyword-only retrieval fallback keeps the vector failure reason in diagnostics.
 """
-from test_brain_writer import seed_memory
 import json
-import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from test_p6_s1_deterministic_fixes import BrainFixture as MemoryFixture, CountingEmbedder
-from veil.server.activity_view import live_context, tool_activity_snapshot
+from test_brain_writer import seed_memory
+from test_p6_s1_deterministic_fixes import BrainFixture as MemoryFixture
+from test_p6_s1_deterministic_fixes import CountingEmbedder
+
 from veil.brain.storage import brain_writer
-from veil.system import diagnostics
 from veil.brain.storage.brain_read import BrainRead
-from veil.brain.recall.recall_judge import DEFAULTS as JUDGE_DEFAULTS
-
-
-class FakeJudgeModel:
-    def __init__(self, delay=0.0, answer='{"ids": []}'):
-        self.delay, self.answer = delay, answer
-
-    def __call__(self, _messages, **_kwargs):
-        if self.delay:
-            time.sleep(self.delay)
-        return (self.answer, 900, 7, 0)
+from veil.server.activity_view import live_context, tool_activity_snapshot
+from veil.system import diagnostics
 
 
 class ModelSwitchRetryTests(MemoryFixture):
@@ -77,23 +66,6 @@ class ModelSwitchRetryTests(MemoryFixture):
 
 
 class DiagnosticsVisibilityTests(MemoryFixture):
-    def test_a_timed_out_judge_keeps_candidates_and_records_the_shared_embedding_wait(self):
-        self.memory.call('hold', {'content': '蓝色风筝挂在墙上', 'title': '风筝'})
-        self.memory._embedder.calls = 0
-        worker = self.memory.attach_recall_judge(
-            self.cfg, FakeJudgeModel(delay=0.9), {**JUDGE_DEFAULTS, 'timeout_seconds': 0.2})
-        # The timed-out request still writes usage. Drain it before deleting the test store.
-        self.addCleanup(worker._pool.shutdown, wait=True)
-        self.memory.context('风筝')
-        judge = self.memory.last_recall_debug['judge']
-        self.assertEqual(judge['status'], 'failed')
-        self.assertEqual(judge['reason'], 'timeout')
-        self.assertEqual(judge['detail'], 'model')
-        self.assertGreater(judge.get('candidates', 0), 0,
-                           'a failed judge request must keep the real candidate count')
-        self.assertGreater(judge.get('embedding_wait_ms', -1), -1)
-        self.assertEqual(self.memory.last_recall_debug['degraded']['stage'], 'judge')
-
     def test_a_keyword_only_fallback_keeps_the_vector_failure_reason(self):
         self.memory.call('hold', {'content': '蓝色风筝挂在墙上', 'title': '风筝'})
 

@@ -17,8 +17,8 @@ from veil.brain.memory_tool_protocol import (
     MERGED_MEMORY_LIMIT_BYTES, NATIVE_TOOLS, PINNED_LIMIT, SEARCH, TITLE_LIMIT, TRACE, WHY_LIMIT,
     MemoryToolResult, turn_provenance,
 )
-from veil.brain.recall.brain_retrieval import SEARCH_SPARE_HITS, match_terms
-from veil.brain.recall.recall_budget import matched_excerpt
+from veil.brain.recall.brain_retrieval import match_terms
+from veil.brain.recall.recall_budget import excerpt
 from veil.brain.storage.brain_authority import (
     AmbiguousMemoryPassage, EditedMemoryBody, ProjectionLocked, UnconfirmedWrite,
 )
@@ -667,43 +667,66 @@ class NativeMemoryTools:
             return 'date_from and date_to must be dates written YYYY-MM-DD.', '被拒绝', 'recall'
         if start and end and start > end:
             return 'date_from cannot be later than date_to.', '被拒绝', 'recall'
-        hits = self.memory.search(query.strip(), limit=3 + SEARCH_SPARE_HITS,
+        offset = args.get('offset', 0)
+        if type(offset) is not int or offset < 0:
+            return 'offset must be a non-negative integer.', '被拒绝', 'recall'
+        size = self.memory.retrieval_settings['candidate_k']
+        hits = self.memory.search(query.strip(), limit=size + 1, offset=offset,
                                   date_from=args['date_from'].strip() if start else '',
                                   date_to=args['date_to'].strip() if end else '')
-        rows = self.memory.visible_records((h['id'] for h in hits), with_story=True)
-        found = list(rows)[:3]
+        rows = self.memory.visible_records((h['id'] for h in hits[:size]), with_story=True)
+        separator = '\n---\n'
+        marker = '\n[已截断]'
+        more = f'\nnext_offset: {offset + size}' if len(hits) > size else ''
         rendered = []
-        for key in found:
+        for pos, hit in enumerate(hits[:size]):
+            key = hit['id']
+            if key not in rows:
+                continue
             body = rows[key]['body']
             title = rows[key]['title'] or rows[key]['name'] or '标题未登记'
             event_id = rows[key].get('event_id') if self.events else None
             timeline = f' | memory_timeline event_id: {event_id}' if event_id else ''
-            rendered.append((f'[Memory ID: {key} | Title: {title}{timeline}]', body))
-        separator = '\n---\n'
-        result = separator.join(f'{h}\n{d}' for h, d in rendered) if rendered else 'No relevant memories were found.'
+            header = f'[Memory ID: {key} | Title: {title}{timeline}]'
+            rendered.append((pos, key, header, body))
+        if not rendered:
+            return 'No relevant memories were found.' + more, '成功', query.strip()[:40]
+        chunks = [f'{h}\n{d}' for _, _, h, d in rendered]
+        result = separator.join(chunks) + more
+        found = list(rows)
         completed_ids = set(found)
-        if rendered and len(result.encode('utf-8')) > self.max_result_bytes:
-            marker = '\n[已截断]'
-            remaining, picked = self.max_result_bytes - len(marker.encode('utf-8')), []
+        if len(result.encode()) > self.max_result_bytes:
+            remaining = self.max_result_bytes - len(marker.encode())
+            for i, (pos, _, header, _) in enumerate(rendered):
+                cost = len(header.encode()) + 1 + (len(separator) if i else 0)
+                tail = f'\nnext_offset: {offset + rendered[i + 1][0]}' if i + 1 < len(rendered) else more
+                if cost + len(tail) > remaining:
+                    more = f'\nnext_offset: {offset + pos}'
+                    rendered = rendered[:i]
+                    break
+                remaining -= cost
+            if not rendered:
+                return 'Result capacity too small for a memory entry.', '出错', 'recall'
+            remaining -= len(more)
             terms = match_terms(query)
-            for key, (header, display) in zip(found, rendered):
-                cost = len(header.encode('utf-8')) + 1 + (len(separator) if picked else 0)
-                if cost <= remaining:
-                    remaining -= cost
-                    picked.append((key, header, display))
-            chunks, shown, completed_ids = [], [], set()
-            for i, (key, header, display) in enumerate(picked):
-                space = remaining // (len(picked) - i)
-                excerpt = display.encode('utf-8')[:space].decode('utf-8', errors='ignore')
-                excerpt = matched_excerpt(display, terms, excerpt, lambda s, n=space: len(s.encode('utf-8')) <= n) or excerpt
-                if excerpt.strip():
-                    shown.append(key)
-                    if excerpt == display:
+            chunks, found, completed_ids = [], [], set()
+            for i, (_, key, header, display) in enumerate(rendered):
+                space = remaining // (len(rendered) - i)
+                part = excerpt(display, terms, lambda s, n=space: len(s.encode()) <= n)
+                if part.strip():
+                    found.append(key)
+                    if part == display:
                         completed_ids.add(key)
-                remaining -= len(excerpt.encode('utf-8'))
-                chunks.append(f'{header}\n{excerpt}')
-            result = separator.join(chunks) + marker
-            found = shown
+                remaining -= len(part.encode())
+                chunks.append(f'{header}\n{part}')
+            result = separator.join(chunks) + marker + more
         self.memory.mark_surfaced({key: card_revision(rows[key]) for key in found})
         wrapped = MemoryToolResult(result, found[0] if found else '', complete_read=len(completed_ids) == len(found), completed_ids=completed_ids)
+        # A later request-budget cut must resume at the first ID not shown.
+        start = 0
+        wrapped.recall_page = []
+        for (pos, _, header, _), chunk in zip(rendered, chunks):
+            wrapped.recall_page.append((start, start + len(header), offset + pos))
+            start += len(chunk) + len(separator)
+        wrapped.recall_tail = (start - len(separator), more)
         return wrapped, '成功', query.strip()[:40]

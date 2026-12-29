@@ -322,10 +322,11 @@ class NativeMemoryTests(Fixture):
     def test_search_header_without_text_cannot_unlock_a_revision(self):
         native, _ = self._two_search_hits_with_timeline()
         header = '[Memory ID: a-001 | Title: 花园 a-001 | memory_timeline event_id: event-new-long]'
-        native.max_result_bytes = len((header + '\n\n[已截断]').encode())
+        native.max_result_bytes = len((header + '\n\n[已截断]\nnext_offset: 1').encode())
         text, state, _ = native.invoke('recall', {'query': 'garden'})
         self.assertEqual(state, '成功')
         self.assertIn(header, text)
+        self.assertIn('next_offset: 1', text)
         self.assertNotIn('a-001', self.memory.surfaced_versions)
 
     def test_search_does_not_cut_off_later_timeline_ids(self):

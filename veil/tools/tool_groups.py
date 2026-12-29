@@ -127,17 +127,21 @@ def grouped_schemas(schemas, configured, services, *, autonomy=False):
         group = effective_group(name, configured, services=services, autonomy=autonomy)
         groups.setdefault(group, {})[name] = schema
     directories = {g for g, entries in groups.items() if g in GITHUB_GROUPS or
-                   g and g.startswith(SERVICE_GROUP_PREFIX) and sum(map(schema_bytes, entries.values())) > BUDGET['group']}
+                   g and any(n.startswith('mcp__') for n in entries)
+                   and sum(map(schema_bytes, entries.values())) > BUDGET['group']}
     return groups, directories
 
 
 def expand_schema(hidden, *, directories, can_clear):
     def label(group):
         names = hidden[group]
+        if group in directories and len(names) == 1:
+            return f'{group} (select with tools: {next(iter(names))})'
         description = f'{len(names)} selectable tools' if group in directories else ', '.join(
             'minime: delegate to a subagent' if name == 'minime' else name for name in sorted(names))
         return f'{group} ({description})'
-    listing = '; '.join(label(group) for group in hidden)
+    listing = '; '.join([*(label(group) for group in hidden),
+                         *(f'{g} (fully selected)' for g in can_clear if g not in hidden)])
     return {'type': 'function', 'function': {
         'name': EXPAND_TOOL_NAME,
         'description': f'Choose a tool group: {listing}.',
@@ -154,10 +158,10 @@ def offer_groups(schemas, groups, directories, expanded):
     hidden = {group: names for group, entries in groups.items()
               if group and (group in directories or group not in expanded)
               and (names := entries.keys() - expanded)}
-    if not hidden:
+    can_clear = sorted(g for g in directories if groups[g].keys() & expanded)
+    if not hidden and not can_clear:
         return schemas
     omitted = set().union(*hidden.values())
-    can_clear = sorted(g for g in directories if groups[g].keys() & expanded)
     return [s for s in schemas if s['function']['name'] not in omitted] + [
         expand_schema(hidden, directories=directories, can_clear=can_clear)]
 

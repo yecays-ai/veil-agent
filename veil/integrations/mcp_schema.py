@@ -42,7 +42,7 @@ def model_schema(service, tool, github_work):
             'capture': {'type': 'boolean', 'description': 'true to render a clean visual snapshot of this thread (or capture_floor) and return a temporary capture_ref for bubble_up.'},
             'capture_floor': {'type': 'integer', 'minimum': 1, 'description': 'Optional floor number in this thread to capture instead of the opening view.'},
         }}
-    description = str(tool.description or tool.name)[:500]
+    description = str(tool.description or tool.name)
     if service.get('managed') == GITHUB_SERVICE and github_work:
         repo, prefix, default = github_work
         if tool.name in GITHUB_WORK_TOOLS:
@@ -57,5 +57,5 @@ def model_schema(service, tool, github_work):
         params = {**params, 'properties': {**(params.get('properties') or {}), 'text': {'type': 'string', 'description': 'Click unique exact visible text when no ref is available.'}}}
         description += ' Prefer exact visible text for custom controls instead of JavaScript. Click already returns a new snapshot.'
     elif service.get('managed') == CHROME_BRIDGE_SERVICE and tool.name == 'browser_evaluate':
-        description += ' For custom players, target the first video with `HTMLMediaElement.prototype.play.call(document.querySelector("video"))` (also pause or audio).'
+        description += ' `HTMLMediaElement.prototype.play.call(document.querySelector("video"))` plays only the first video (also pause or audio).'
     return description, params

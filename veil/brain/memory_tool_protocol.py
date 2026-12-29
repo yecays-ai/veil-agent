@@ -44,9 +44,10 @@ HOLD = SimpleNamespace(name='hold', inputSchema={
 SEARCH = SimpleNamespace(name='recall', inputSchema={
     'type': 'object', 'required': ['query'], 'additionalProperties': False,
     'properties': {'query': {'type': 'string'},
+                   'offset': {'type': 'integer', 'minimum': 0},
                    'date_from': {'type': 'string', 'description': 'Created on or after YYYY-MM-DD.'},
                    'date_to': {'type': 'string', 'description': 'Created on or before YYYY-MM-DD.'}}},
-    description='Find saved memories when automatic recall misses them.')
+    description='Find memories. Continue with next_offset as offset and the same query and dates. Use read_memory for full text.')
 
 TRACE = SimpleNamespace(name='trace_mem', inputSchema={
     'type': 'object', 'required': ['bucket_id'], 'additionalProperties': False,
@@ -90,8 +91,8 @@ TRACE = SimpleNamespace(name='trace_mem', inputSchema={
     }}, description=(
         'Correct or rethink an existing memory by its exact bucket_id; never guess an ID. '
         'For new later progress on the same thing, prefer hold with link_to. content replaces the whole body; '
-        'or old_str/new_str replaces one exact passage; not both. title renames it. importance 1-10 controls '
-        'recall priority; pinned=true keeps it in the opening front row. move_stage+move_to or split_stages '
+        'or old_str/new_str replaces one exact passage; not both. title renames it. importance 1-10 affects '
+        'opening order; pinned=true keeps it in the opening front row. move_stage+move_to or split_stages '
         'fixes mis-grouped timeline stages while keeping provenance. merge_into archives a duplicate; '
         'restore=true unarchives; close_event=true closes a finished event; delete=true asks the user '
         '(autonomous activity creates a pending request). edit_reason is kept in VEIL history.'))

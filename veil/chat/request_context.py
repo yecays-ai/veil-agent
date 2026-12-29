@@ -48,10 +48,35 @@ RAW_MESSAGE_BATCH = re.compile(r'\A(?=[\s\S]*\[\s*message\s+1\s*\])(?=[\s\S]*\[\
 
 
 def _clip_tool_text(text, end, notice):
+    if page := getattr(text, 'recall_page', None):
+        # Use the tool's own boundaries. Body text can contain arbitrary IDs.
+        for start, header_end, offset in page:
+            if end < header_end:
+                if not start:
+                    return notice
+                return text[:min(end, start)].rstrip() + notice + f'\nnext_offset: {offset}'
+        body_end, more = text.recall_tail
+        return text[:min(end, body_end)] + notice + more
     prefix, closing = text[:end], _UNTRUSTED_END.search(text)
     if closing and f'<{closing[1]}>' in prefix and end < closing.end():
         return f'{prefix[:closing.start()]}{notice}\n{closing.group().strip()}'
     return prefix + notice
+
+
+def shorten_tool_results(messages, hints=None, protected=None):
+    """Shorten oldest results one at a time so callers can stop as soon as the request fits."""
+    for msg in messages:
+        content = msg.get('content')
+        if protected is msg or msg.get('role') != 'tool' or not isinstance(content, str):
+            continue
+        # Always cut from the original page to keep its ID boundaries.
+        hint, source = (hints or {}).get(id(msg), ('', content))
+        notice = '\n[这条较早的工具结果已缩短。' + (' ' + hint if hint else '') + ']'
+        shortened = _clip_tool_text(source, 600, notice)
+        if len(shortened) >= len(content):
+            continue
+        msg['content'] = shortened
+        yield msg
 
 
 def project_recent_print(chat, history, events, wrap, labels):
@@ -334,7 +359,7 @@ class TurnContext:
         self.memory, self.opening_turn, self.role = memory, opening_turn, role
         self.current_text, self.skip_recall = str(text), role == 'glance'
         wake = turn.autonomy and isinstance(memory_query, str)
-        self.recall_mode = {'wake': True} if wake else {'rotate': turn.autonomy}
+        self.recall_mode = {'wake': True} if wake else {'direct_only': turn.autonomy}
         self.defer_recall = bool(memory and not self.skip_recall and getattr(memory, 'budgets_recall', None) is True)
         if self.defer_recall:
             self.recall_mode['defer'] = True
@@ -613,16 +638,8 @@ class TurnContext:
     def fit_old_tool_results(self, offered, protected=None):
         if (size := self.request_size(offered)) <= self.limit:
             return size
-        for msg in self.messages[self.history_start + self.history_count:]:
-            content = msg.get('content')
-            if protected is msg or msg.get('role') != 'tool' or not isinstance(content, str):
-                continue
-            hint = self.retained_tool_results.get(id(msg), '')
-            notice = '\n[这条较早的工具结果已缩短。' + (' ' + hint if hint else '') + ']'
-            shortened = _clip_tool_text(content, 600, notice)
-            if len(shortened) >= len(content):
-                continue
-            msg['content'] = shortened
+        older = self.messages[self.history_start + self.history_count:]
+        for msg in shorten_tool_results(older, self.retained_tool_results, protected):
             self.journal.record_truncation(msg)
             if (size := self.request_size(offered)) <= self.limit:
                 return size
@@ -650,7 +667,7 @@ class TurnContext:
     def truncate_tool_result(self, message, execution, name, offered, *, private_browser=False):
         if not isinstance(raw := execution.result, str):
             return None
-        hint = self.retained_tool_results.get(id(message), '')
+        hint, _ = self.retained_tool_results.get(id(message), ('', None))
         marker = '\n[结果已截断。' + (' ' + hint if hint else '') + ']'
         kind = SubagentResult if isinstance(execution.result, SubagentResult) else str
         render = lambda lim: model_tool_result(name, kind(_clip_tool_text(raw, lim, marker)), execution.state, private_browser=private_browser)
@@ -672,8 +689,8 @@ class TurnContext:
         msg = {'role': 'tool', 'tool_call_id': call_id, 'content': content}
         self.messages.append(msg)
         hint = retained_output_hint(execution.result) if name in ('shell', 'quest_check') and isinstance(execution.result, str) else ''
-        if hint:
-            self.retained_tool_results[id(msg)] = hint
+        if hint or getattr(content, 'recall_page', None):
+            self.retained_tool_results[id(msg)] = (hint, content)
         image = observation_image_message(execution.result, identity_names(self.cfg))
         if image:
             self.pending_image_messages.append(image)

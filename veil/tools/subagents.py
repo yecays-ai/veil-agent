@@ -14,11 +14,12 @@ from uuid import uuid4
 from veil import prompts
 from veil.tools.tool_activity import PRIVATE_BROWSER_RESULT, private_browser_tool, tool_activity_facts
 from veil.tools.tool_facts import (
-    is_file_overwrite, receipt_hashes, record_tool_activity, replay_receipt, replay_refusal, requires_replay_guard, tool_fact_rows,
+    is_file_overwrite, receipt_hashes, record_tool_activity, replay_receipt, replay_refusal, requires_replay_guard,
+    tool_fact_rows, tool_made_progress,
 )
-from veil.chat.request_context import assistant_tool_turn, first_exchange_end, model_tool_result
+from veil.chat.request_context import assistant_tool_turn, first_exchange_end, model_tool_result, shorten_tool_results
 from veil.core.agent_types import RequestNotSent, SubagentResult, TruncatedToolResult, UserError, identity_names, now
-from veil.core.facts import decode_tool_arguments, request_byte_size
+from veil.core.facts import decode_tool_arguments, request_byte_size, text_page
 from veil.core.model_routing import settle_model_call
 from veil.core.model_settings import SettingsError
 from veil.paths import atomic_write_bytes
@@ -29,7 +30,7 @@ from veil.tools.host_turn import (
     current_execution_task, current_host_work, execution_task, host_work_scope,
     subagent_scope,
 )
-from veil.tools.job_control import is_live_job_poll, job_status_tool
+from veil.tools.job_control import HOST_OUTPUT_PAGE_BYTES, job_status_tool
 from veil.tools.tool_access import tools_with, valid_call_ids
 from veil.tools.tool_groups import EXPAND_TOOL_NAME, grouped_schemas, offer_groups, open_groups
 from veil.tools.windows_file_scope import windows_path
@@ -38,7 +39,7 @@ from veil.windows.windows_observer import observation_image_message
 ACTIVE = ('running', 'stopping')
 RESUME_STATES = ('done', 'failed', 'timed_out')
 MAX_TASK_CHARS, MAX_LABEL_CHARS, MAX_CONCURRENT_SUBAGENTS = 4000, 60, 6
-MAX_RESULT_CHARS, MAX_TOOL_RESULT_BYTES, MAX_RECENT_TOOLS, MODEL_REQUEST_TIMEOUT = 16000, 12000, 12, 180
+MAX_TOOL_RESULT_BYTES, MAX_RECENT_TOOLS, MODEL_REQUEST_TIMEOUT = 12000, 12, 180
 LOG = logging.getLogger(__name__)
 
 SUBAGENT_READONLY_NAMES = tools_with('d')
@@ -88,7 +89,7 @@ def _subagent_mcp_tools(mcp_services, configured, host_access, mode):
     return native, groups, directories
 
 def _resolve_call_paths(name, args, cwd, workspace, host_access):
-    base = Path(cwd)
+    base = Path(cwd or workspace)
     if name == 'shell':
         value = args.get('cwd')
         if value in (None, ''):
@@ -101,7 +102,7 @@ def _resolve_call_paths(name, args, cwd, workspace, host_access):
         return
 
     def resolve(value, *, local=False):
-        if not isinstance(value, str) or not value.strip() or Path(value).is_absolute() or windows_path(value):
+        if not isinstance(value, str) or not value.strip() or windows_path(value):
             return value
         path = base / value
         return str(path.relative_to(workspace) if local or not host_access else path)
@@ -124,17 +125,17 @@ def _trim_messages_to_fit(messages, tools, cfg, budget, receipts, store):
     size = budget.input_tokens(cfg, messages, tools)
     if size <= limit:
         return size
-    for msg in messages[2:]:
-        if msg.get('role') == 'tool' and isinstance(msg.get('content'), str) and len(msg['content'].encode('utf-8')) > 600:
-            msg['content'] = truncate_utf8_middle(msg['content'], 600)
-            if receipt := receipts.pop(id(msg), None):
-                item, sub_id, call_id = receipt
-                item['result_state'] = '已截断'
-                record_tool_activity(
-                    store, cfg.id, sub_id, item['tool'], item['target'], item['state'],
-                    call_id=call_id, detail=None, stamp=now(),
-                    metadata={'subagent_id': sub_id, 'category': 'delegate', 'result_state': '已截断'})
-    size = budget.input_tokens(cfg, messages, tools)
+    for msg in shorten_tool_results(messages[2:]):
+        if receipt := receipts.pop(id(msg), None):
+            item, sub_id, call_id = receipt
+            item['result_state'] = '已截断'
+            record_tool_activity(
+                store, cfg.id, sub_id, item['tool'], item['target'], item['state'],
+                call_id=call_id, detail=None, stamp=now(),
+                metadata={'subagent_id': sub_id, 'category': 'delegate', 'result_state': '已截断'})
+        size = budget.input_tokens(cfg, messages, tools)
+        if size <= limit:
+            return size
     while len(messages) > 6 and size > limit:
         end = first_exchange_end(messages, 2, len(messages), role='assistant')
         if end >= len(messages):
@@ -254,11 +255,6 @@ class Subagents(JobRecords):
         try:
             with execution_task(data['execution_task_id']), host_work_scope(work), subagent_scope(sub_id):
                 status, result_text, error_text = self._run_loop(data, task, deps, stopped)
-            if len(result_text) > MAX_RESULT_CHARS:
-                marker = '\n[truncated]\n'
-                head = (MAX_RESULT_CHARS - len(marker)) // 2
-                result_text = result_text[:head] + marker + result_text[-head:]
-                data['result_state'] = '已截断'
             data.update(status=status, result=result_text,
                         summary=(error_text or result_text or status)[:300], error=error_text)
         except Exception:
@@ -363,10 +359,10 @@ class Subagents(JobRecords):
                 if stopped():
                     return 'stopped', '', 'Stopped.'
                 data['tool_calls'] += 1
-                result_text, state, summary, images, waiting = self._invoke_tool(
+                result_text, state, summary, images, progress = self._invoke_tool(
                     call, allowed_names, deps, host_access, stopped, data, step, index, visibility=(configured, selected))
-                if max_steps == float('inf') and not waiting:
-                    batch.append((call.function.name, call.function.arguments, result_text))
+                if max_steps == float('inf'):
+                    batch.append(None if progress else (call.function.name, call.function.arguments, result_text))
                 msg = {'role': 'tool', 'tool_call_id': call.id, 'content': result_text}
                 messages.append(msg)
                 item = {'tool': call.function.name, 'target': str(summary)[:120], 'state': state}
@@ -379,7 +375,7 @@ class Subagents(JobRecords):
                 self._save(data)
                 pending_images.extend(images)
             messages.extend(pending_images)
-            repeated = repeated + 1 if batch and batch == previous_batch else 0
+            repeated = repeated + 1 if batch and None not in batch and batch == previous_batch else 0
             if repeated >= 2:
                 return 'failed', '', 'Repeated the same tool results without progress.'
             previous_batch = batch
@@ -400,7 +396,7 @@ class Subagents(JobRecords):
             _, groups, directories = _subagent_mcp_tools(deps['mcp_services'], configured, host_access, data['mode'])
             result, state = open_groups(args, groups, directories, selected)
             return result, state, name, [], False
-        if data['cwd']:
+        if data['cwd'] or (name in HOST_FILE_TOOL_NAMES and args.get('operation') in ('hash', 'move')):
             try:
                 _resolve_call_paths(name, args, data['cwd'], deps['workspace'], host_access)
             except ValueError:
@@ -474,7 +470,8 @@ class Subagents(JobRecords):
         summary = name if private_browser else summary
         delivered, state = record(state, summary, result)
         image = observation_image_message(result, identity_names(deps['step_cfg'])) if state == '成功' else None
-        return delivered, state, summary, [image] if image else [], is_live_job_poll(name, args, result)
+        progress = tool_made_progress(name, args, result, state, side_effect)
+        return delivered, state, summary, [image] if image else [], progress
 
     def _notify(self, data):
         sub_id = data['subagent_id']
@@ -517,15 +514,22 @@ class Subagents(JobRecords):
 
     def control(self, args, *, owner, task_control=False, should_stop=None):
         action, task_id, sub_id = args.get('action'), current_execution_task(), args.get('job_id')
-        allowed_keys = {'action', 'job_id'} | ({'wait_seconds'} if action == 'status' else set())
-        if action not in ('status', 'stop') or not isinstance(sub_id, str) or not re.fullmatch(r'sub-[0-9a-f]{16}', sub_id) or set(args) - allowed_keys:
-            return 'Use a valid job_id with status or stop.', '被拒绝', 'quest_check'
+        allowed_keys = {'action', 'job_id'} | ({'wait_seconds'} if action == 'status' else {'offset'} if action == 'detail' else set())
+        if action not in ('status', 'stop', 'detail') or not isinstance(sub_id, str) or not re.fullmatch(r'sub-[0-9a-f]{16}', sub_id) or set(args) - allowed_keys:
+            return 'Use a valid job_id with status, detail or stop.', '被拒绝', 'quest_check'
         with self.lock:
             data = self._record(sub_id)
             same_task = bool(task_id and data and data.get('execution_task_id') == task_id)
-            if not data or not (owner or (same_task and (action == 'status' or task_control))):
+            if not data or not (owner or (same_task and (action in ('status', 'detail') or task_control))):
                 return 'Unknown or unavailable subagent.', '被拒绝', sub_id
             done = self.active[sub_id][1] if sub_id in self.active else None
+        if action == 'detail':
+            raw, offset = data.get('result', ''), args.get('offset', 0)
+            if type(offset) is not int or not 0 <= offset <= len(raw):
+                return 'Invalid result offset.', '被拒绝', sub_id
+            page = text_page(sub_id, raw, offset, data.get('ended_at'), HOST_OUTPUT_PAGE_BYTES,
+                             id_field='job_id', metadata={'status': data['status'], 'result_state': data.get('result_state')})
+            return SubagentResult(page), '成功', sub_id
         if action == 'stop':
             data = self.stop_one(sub_id)
         else:
@@ -538,6 +542,10 @@ class Subagents(JobRecords):
                     done.wait(0.25)
                 with self.lock:
                     data = self._record(sub_id) or data
+        if len(data.get('result', '').encode('utf-8')) > HOST_OUTPUT_PAGE_BYTES:
+            data = dict(data)
+            del data['result']
+            data['read_result'] = 'Use quest_check(action=detail, job_id=' + sub_id + ') for the full result.'
         result = SubagentResult(json.dumps(data, ensure_ascii=False))
         if data.get('result_state'):
             result.result_state = data['result_state']

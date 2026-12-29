@@ -125,8 +125,6 @@ class Memory(RecallLifecycle):
         return self
 
     def __exit__(self, *_):
-        if getattr(self, 'judge', None) is not None:
-            self.judge.close()
         if (embedder := getattr(self, '_embedder', None)) is not None and hasattr(embedder, 'close'):
             embedder.close()
 
@@ -136,9 +134,9 @@ class Memory(RecallLifecycle):
         payload = json.dumps(args, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
         return hmac.new(self._fingerprint_key, payload.encode('utf-8'), hashlib.sha256).hexdigest()
 
-    def search(self, query, *, limit=8, date_from='', date_to='', use_vectors=True):
+    def search(self, query, *, limit=8, date_from='', date_to='', use_vectors=True, offset=0):
         try:
-            results, _ = self._search(query or '', limit or 8,
+            results, _ = self._search(query or '', limit or 8, offset=offset,
                                       vector=None if use_vectors else (), date_from=str(date_from or ''),
                                       date_to=str(date_to or ''))
             return results
@@ -233,7 +231,6 @@ class Memory(RecallLifecycle):
                 return False
             erase_experience_drafts(self.store, self.cfg.id, memory_id)
             brain_writer.hard_delete(conn, memory_id, 'erase after confirmed delete')
-        self.release_recall((memory_id,))
         if self.reverify_relationship_evidence:
             try:
                 self.reverify_relationship_evidence()

@@ -125,12 +125,9 @@ class BrainRetrievalTests(unittest.TestCase):
             self.assertEqual([r['id'] for r in keyword], [r['id'] for r in first])
             embedding.assert_not_called()
             self.assertEqual(seen, [])
-            query = brain_retrieval.RecallVector([1.0] * 1024)
+            query = [1.0] * 1024
             index.search('blue color', query_vector=query, model='model-a')
             self.assertEqual(set(seen), {'blue', 'fight', 'hidden'})
-            count = len(seen)
-            self.assertTrue(index.vector_candidates(query, model='model-a', limit=1))
-            self.assertEqual(len(seen), count, 'hybrid and judge must share exact scores within one turn')
         self.assertTrue(all(len(row) == 5 for row in index.rows))  # metadata and revision only, not bodies
 
     def test_common_terms_cannot_cancel_vector_hits_or_hide_date_matches(self):

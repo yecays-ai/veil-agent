@@ -32,7 +32,6 @@ WEIGHTS = {
     'test_phase4_m3_dream': 13,
     'test_recall_budget_419': 91,
     'test_recall_entry_419': 28,
-    'test_recall_judge': 36,
     'test_recall_rotation': 24,
     'test_tools': 15,
     'test_web': 69,

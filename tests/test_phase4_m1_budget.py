@@ -6,7 +6,6 @@ from decimal import Decimal
 from pathlib import Path
 
 from tests.chat_fixture import _text_message
-from veil.brain.recall.recall_judge import RecallJudge
 from veil.core.veil_agent import Budget, BudgetExceeded, Character, Chat, RequestNotSent, Store
 from veil.life.calendar_agreements import CalendarAgreements
 
@@ -74,15 +73,6 @@ class Phase4M1BudgetTests(unittest.TestCase):
         # Small message reserve is dominated by max_output_tokens (0.008192) + tiny input (< 0.001)
         self.assertLess(amt_small, Decimal('0.01'))
         # Not-sent reservations release to zero
-        day, _, pending = self.budget.totals()
-        self.assertEqual((day, pending), (Decimal('0'), Decimal('0')))
-
-    def test_recall_judge_releases_not_sent(self):
-        judge = RecallJudge(self.cfg, lambda *_a, **_kw: (_ for _ in ()).throw(RequestNotSent('no key')),
-                            {'timeout_seconds': 5.0}, store=self.store, budget=self.budget, embedder=None)
-        with self.assertRaises(RequestNotSent):
-            judge._ask([{'role': 'user', 'content': 'hi'}])
-
         day, _, pending = self.budget.totals()
         self.assertEqual((day, pending), (Decimal('0'), Decimal('0')))
 

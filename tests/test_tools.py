@@ -627,6 +627,16 @@ max_result_bytes = 200
         tool_text = [message.get('content') or '' for message in third if message.get('role') == 'tool']
         self.assertFalse(any('Same result as step' in text for text in tool_text))
 
+    def test_verification_after_write_starts_a_fresh_repeat_window(self):
+        reads = [self.message([self.tool_call('read_notes', json.dumps({'path': str(i)}), f'r{i}')])
+                 for i in range(6)]
+        write = self.message([self.tool_call('scribble', '{"path":"draft","content":"new"}', 'save')])
+        chat, tools = self._tool_loop(reads + [write] + reads + [self.message(content='Verified.')],
+                                      ('ok', '成功', 'draft'), tool_names=('read_notes', 'scribble'))
+        self.cfg.tools['max_steps'] = 0
+        self.assertEqual(chat.send('Compare, write, verify.'), 'Verified.')
+        self.assertEqual(tools.invoke.call_count, 13)
+
     def test_repeated_read_preserves_receipts_without_deciding_the_next_action(self):
         call = self.tool_call('read_notes', '{"path":"one.txt"}', 'one')
         responses = [self.message([call]), self.message([call]), self.message([call]),
@@ -1272,7 +1282,7 @@ max_result_bytes = 200
         social_schema = {'type': 'function', 'function': {
             'name': 'mcp__galatea_garden__get_thread', 'description': 'x' * 150_000,
             'parameters': {'type': 'object', 'properties': {}}}}
-        expand = self.tool_call('expand_capability', '{"groups":["social"]}', 'expand')
+        expand = self.tool_call('expand_capability', '{"groups":["social"],"tools":["get_thread"]}', 'expand')
         read = self.tool_call('mcp__galatea_garden__get_thread', '{}', 'read')
         responses = [self.message([expand]), self.message([read]),
                      self.message(content='I read the posts and finished the reply.')]
@@ -1301,6 +1311,8 @@ max_result_bytes = 200
                             for schema in requests[1]),
                         [schema['function']['name'] for schema in requests[1]])
         self.assertEqual(len(set(stable_facts)), 1)
+        directory = next(s['function'] for s in requests[0] if s['function']['name'] == 'expand_capability')
+        self.assertIn('mcp__galatea_garden__get_thread', directory['description'])
         self.assertNotIn('mcp__galatea_garden__get_thread', {s['function']['name'] for s in requests[0]})
         chat.mcp_services.invoke.assert_called_once()
         diagnostics = [row for row in self.store.read('test/context-log.jsonl')
@@ -1318,7 +1330,7 @@ max_result_bytes = 200
             'name': 'mcp__galatea_garden__get_thread', 'description': 'x' * 100_000,
             'parameters': {'type': 'object', 'properties': {}}}}
         model = Mock(side_effect=lambda messages, **_kwargs: (
-            self.message([self.tool_call('expand_capability', '{"groups":["social"]}', 'expand')]),
+            self.message([self.tool_call('expand_capability', '{"groups":["social"],"tools":["get_thread"]}', 'expand')]),
             max(1, round(request_byte_size(messages, _kwargs.get('tools')) * 0.1)), 20, 0))
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, output=output.append)

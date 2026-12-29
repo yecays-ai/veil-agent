@@ -365,6 +365,35 @@ class ParallelSubagentTests(unittest.TestCase):
         self.assertEqual(writes, ['成功'] * 3)
         self.assertEqual(target.read_text(encoding='utf-8'), 'A')
 
+    def test_uncapped_child_distinguishes_identical_writes_from_idle_reads(self):
+        cfg, store = _make_role(self.root)
+        cfg.tools['max_steps'] = 0
+        files = FilesystemTools(self.root, cfg, store)
+        cmd = "Add-Content -LiteralPath lines.txt -Value demo" if os.name == 'nt' else 'echo demo >> lines.txt'
+
+        def model(messages, **kwargs):
+            if 'background subagent' in messages[0]['content']:
+                step = sum(m['role'] == 'tool' for m in messages)
+                if step < 4:
+                    call = _call('shell', {'command': cmd}, str(step)) if writing else _call(
+                        'read_notes', {'path': 'lines.txt'}, str(step))
+                    return tool_response([call]), 30, 10, 0
+            elif messages[-1]['role'] != 'tool':
+                return tool_response([_call('minime', dict(task='Run the fixture'))]), 30, 10, 0
+            return _text_message('Done.'), 20, 5, 0
+
+        chat = Chat(cfg, store, Budget(store), model, **file_tool_options(files), output=lambda *_: None)
+        self.addCleanup(chat.mcp_services.close)
+        subs = chat.user_notices.subagents
+        for writing in (True, False):
+            chat.send('Delegate the write.' if writing else 'Delegate the read.')
+            _wait(lambda: not subs.active)
+            latest = subs.snapshot()[0]
+            self.assertEqual(latest['status'], 'done' if writing else 'failed', latest.get('error'))
+            if not writing:
+                self.assertIn('without progress', latest['error'])
+            self.assertEqual((files.workspace / 'lines.txt').read_text().splitlines(), ['demo'] * 4)
+
     def test_subagent_checks_receipt_before_repeating_a_write_after_timeout(self):
         self._try_repeating_child_write(verified_absent=False)
 
@@ -502,11 +531,11 @@ class ParallelSubagentTests(unittest.TestCase):
         self.assertFalse((files.workspace / 'unsent.txt').exists())
         self.assertIn('failed', chat.user_notices.claim_wake()[0])
 
-    def test_long_subagent_answer_keeps_the_ending_and_reports_truncation(self):
+    def test_long_subagent_answer_is_readable_after_restart(self):
         cfg, store = _make_role(self.root, host_execution=False)
         files = FilesystemTools(self.root, cfg, store)
         subs = Subagents(UserNotices(store.root, cfg.id))
-        answer = 'Start' + 'x' * 16000 + 'End'
+        answer = '甲' * 9000 + 'KEY-EVIDENCE' + '乙' * 9000
         with execution_task('task-report'):
             raw = subs.start('Report', deps={
                 'model': Mock(return_value=(_text_message(answer), 20, 2000, 0)),
@@ -516,10 +545,39 @@ class ParallelSubagentTests(unittest.TestCase):
             })
         result, state, _ = subs.control(dict(action='status', job_id=json.loads(raw)['job_id'],
                                              wait_seconds=10), owner=True)
-        self.assertEqual((state, result.result_state), ('成功', '已截断'))
-        text = json.loads(result)['result']
-        self.assertTrue(text.startswith('Start') and text.endswith('End'))
-        self.assertIn('[truncated]', text)
+        self.assertEqual(state, '成功')
+        self.assertIn('read_result', json.loads(result))
+        from veil.autonomy.long_tasks import LongTaskStore
+        from veil.tools.host_turn import HostTurn, host_work_scope
+
+        notices = UserNotices(store.root, cfg.id)
+        notices.subagents = Subagents(notices)
+        ids = [item['id'] for item in notices.pending()]
+        task = notices.execution_task_for_batch(ids)
+        self.assertEqual(task, 'task-report')
+        turn = HostTurn(cfg.id)
+        chat = SimpleNamespace(cfg=cfg, bg=None, user_notices=notices)
+        tasks = LongTaskStore(store, cfg.id)
+        args = dict(action='detail', job_id=ids[0])
+        with execution_task('another-task'):
+            self.assertEqual(tasks.invoke('quest_check', args, jobs=notices)[1], '被拒绝')
+        parts = []
+        with notices.host_resume(ids, task) as work, execution_task(task), host_work_scope(work), turn.scope(
+                chat, 'notice', False, dict(system_event=True, persist_user=False)):
+            access = dict(jobs=notices, owner=turn.owner_job_controls(), task_control=turn.host_access())
+            status, state, _ = tasks.invoke('quest_check', dict(args, action='status'), **access)
+            self.assertEqual(state, '成功')
+            self.assertIn(ids[0], json.loads(status)['read_result'])
+            self.assertEqual(tasks.invoke('quest_check', dict(args, action='stop'), **access)[1], '被拒绝')
+            while True:
+                raw, state, _ = tasks.invoke('quest_check', args, **access)
+                self.assertEqual(state, '成功')
+                page = json.loads(raw)
+                parts.append(page['text'])
+                if page['next_offset'] is None:
+                    break
+                args['offset'] = page['next_offset']
+        self.assertEqual(''.join(parts), answer)
 
     def test_subagent_logs_what_fit_in_its_own_tool_reply(self):
         cfg, store = _make_role(self.root)
@@ -542,7 +600,7 @@ class ParallelSubagentTests(unittest.TestCase):
         files = FilesystemTools(self.root, cfg, store)
         calls, seen = [], []
         for i in range(14):
-            (files.workspace / f'{i}.txt').write_text('x' * 7400)
+            (files.workspace / f'{i}.txt').write_text('x' * 3700 + 'KEY-MIDDLE' + 'y' * 3690)
             calls.append(_call('read_notes', {'path': f'{i}.txt'}, str(i)))
 
         def model(messages, **kwargs):
@@ -560,11 +618,13 @@ class ParallelSubagentTests(unittest.TestCase):
         subs = chat.user_notices.subagents
         _wait(lambda: not subs.active)
         self.assertEqual(len(seen), len(calls))
-        self.assertTrue(all('truncated' in text for text in seen))
+        clipped = ['KEY-MIDDLE' not in text for text in seen]
+        self.assertTrue(any(clipped))
+        self.assertFalse(clipped[-1])
         rows = [r for r, _ in tool_fact_rows(store.read('test/tools.jsonl')) if r.get('subagent_id')]
         self.assertEqual(len(rows), len(calls))
-        for row in rows + subs.snapshot()[0]['recent_tools']:
-            self.assertEqual((row['state'], row.get('result_state')), ('成功', '已截断'))
+        for records in (rows, subs.snapshot()[0]['recent_tools']):
+            self.assertEqual([r.get('result_state') == '已截断' for r in records], clipped[-len(records):])
 
     def test_subagent_reads_hashes_and_moves_the_same_project_file(self):
         cfg, store = _make_role(self.root, host_execution=True)
@@ -579,13 +639,16 @@ class ParallelSubagentTests(unittest.TestCase):
 
         def model(messages, **kwargs):
             if 'background subagent' in messages[0]['content']:
-                if messages[-1]['role'] == 'tool':
-                    receipts.extend(m['content'] for m in messages if m['role'] == 'tool')
+                if messages[-1]['role'] != 'tool':
+                    return tool_response([_call('case_the_lab', {'operation': 'tree'}, 'list')]), 20, 5, 0
+                if messages[-1]['tool_call_id'] != 'list':
+                    receipts.extend(m['content'] for m in messages if m.get('tool_call_id') in ('read', 'hash'))
                     return _text_message('Done.'), 20, 5, 0
+                path = messages[-1]['content'].removeprefix('[FILE] ')
                 return tool_response([
-                    _call('read_notes', {'path': 'a.txt'}, 'read'),
-                    _call('case_the_lab', {'operation': 'hash', 'path': 'a.txt'}, 'hash'),
-                    _call('scribble', {'operation': 'move', 'path': 'a.txt', 'destination': 'b.txt'}, 'move'),
+                    _call('read_notes', {'path': path}, 'read'),
+                    _call('case_the_lab', {'operation': 'hash', 'path': path}, 'hash'),
+                    _call('scribble', {'operation': 'move', 'path': path, 'destination': 'b.txt'}, 'move'),
                     _call('scribble', {'path': '@desktop/copy.txt', 'source': 'b.txt'}, 'copy'),
                 ]), 30, 10, 0
             if messages[-1]['role'] != 'tool':

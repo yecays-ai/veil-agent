@@ -16,8 +16,7 @@ from veil.brain.memory_agent import Memory
 from veil.brain.storage.brain_authority import Sidecar
 from veil.brain.recall.recall_budget import (assemble, bookends, protected_recent_tokens, split,
                            tokens_for)
-from veil.brain.recall.recall_judge import DEFAULTS as JUDGE_DEFAULTS
-from test_recall_judge import FakeEmbedder, FakeJudgeModel
+from test_recall_rotation import FakeEmbedder
 from test_recall_rotation import RecallMemoryFixture, seed_brain_rows
 from veil.core.veil_agent import Store, estimate_message_tokens
 
@@ -88,10 +87,13 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
             sent = memory.finish_recall(space=space, request_id='long')
             text = message_text(sent)
             self.assertIn('她选了振袖', text)
-            self.assertIn('read_memory', text)
-            self.assertEqual(2, text.count('[…]'))
+            if space == 3000:
+                self.assertIn('前' * 1100 + ' 她选了振袖 ' + '后' * 1100, text)
+            else:
+                self.assertIn('read_memory', text)
+                self.assertEqual(2, text.count('[…]'))
             self.assertLessEqual(estimate_message_tokens(sent, 0.4), space)
-            self.assertFalse(memory.last_recall_debug['items'][0]['complete'])
+            self.assertEqual(space == 3000, memory.last_recall_debug['items'][0]['complete'])
         memory.stage_recall_attempt(sent, 'long')
         memory.receive_recall('long')
         self.assertIn('long', memory.surfaced_versions)
@@ -124,9 +126,20 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
         memory.stage_recall_attempt(sent, 'pointer')
         memory.receive_recall('pointer')
         self.assertNotIn('long', memory.surfaced_versions)
-        self.assertNotIn('long', memory.rotation.last)
         self.assertNotIn('long', memory.last_context_refs)
         self.assertTrue(memory.last_recall_debug['items'][0]['not_shown'])
+
+    def test_repeated_match_includes_nearby_correction_and_outcome(self):
+        story = '我以为她不喜欢丝带。' + '商量包装。' * 180 + '又聊到丝带。她担心扣子刮花画。' + '检查包装。' * 180 + '后来寄出了。'
+        memory = self.memory({'parcel': {'title': '包装和丝带', 'content': story}})
+        memory.context('如何包装', include_opening=False, defer=True)
+        sent = memory.finish_recall(space=400)
+        text = message_text(sent)
+        self.assertIn('她担心扣子刮花画。', text)
+        self.assertIn('后来寄出了。', text)
+        self.assertEqual(text.count('[…]'), 2)
+        self.assertIn('read_memory', text)
+        self.assertLessEqual(estimate_message_tokens(sent, 0.4), 400)
 
     def test_title_match_does_not_replace_the_sentence_under_pressure(self):
         memory = self.memory({'trip': {'title': 'Kyoto', 'content': 'Travel notes. ' * 45 + 'Kyoto was our last stop.'}})
@@ -201,13 +214,11 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
                            'created': '2026-10-10T10:00:00'}}
         memory = self.memory(rows)
         memory.embedder = lambda: FakeEmbedder()
-        memory.attach_recall_judge(memory.cfg, FakeJudgeModel(pick=['suspended']),
-                                   {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
         memory.context('was it ever suspended', include_opening=False)
         self.assertEqual(['claude'], memory.last_context_refs)
         self.assertIn('finally suspended', memory.context('was it ever suspended', include_opening=False)[-1]['content'])
 
-    def test_an_association_candidate_still_reaches_the_judge_when_search_fills_the_pool(self):
+    def test_an_association_candidate_still_reaches_chat_when_search_fills_the_pool(self):
         rows = {f'hit{i}': {'content': f'Video night {i} about the brass lamp and the film.',
                             'title': f'Night {i}', 'importance': 5,
                             'created': f'2026-10-{10 + i:02d}T10:00:00'} for i in range(8)}
@@ -216,15 +227,9 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
                          'created': '2026-10-01T10:00:00'}
         memory = self.memory(rows, recall={'cooldown_turns': 0, 'association_enabled': True})
         memory.embedder = lambda: FakeEmbedder()
-        memory.attach_recall_judge(memory.cfg, FakeJudgeModel(pick=['photographed']),
-                                   {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
-        # This fictional vault has no embeddings.db; the vector channel is not what this covers.
-        memory.judge.vector_candidates = lambda query_vector, taken, report: []
         memory.context('brass lamp film', include_opening=False)
-        # Search returned its eight hits; the association candidate was appended after them and
-        # must still be on the card list the judge sees.
-        self.assertEqual(9, memory.last_recall_debug['judge']['candidates'])
-        self.assertEqual(['assoc'], memory.last_context_refs)
+        self.assertIn('assoc', memory.last_context_refs)
+        self.assertNotIn('assoc', memory.last_recall_debug['relevant_recall'])
 
     def test_short_chat_can_surface_a_non_search_memory_without_forcing_recall(self):
         rows = {f'fixed{i}': {'content': f'Fictional project review {i}.', 'importance': 9,
@@ -235,45 +240,25 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
                     deleted={'content': 'Deleted private fiction', 'title': 'Never surface', 'deleted': True},
                     archived={'content': 'Archived private fiction', 'title': 'Never surface archive', 'type': 'archived'})
         memory = self.memory(rows, recall={'association_enabled': True, 'dedup': False})
-        model = FakeJudgeModel(pick=['Paper boat'])
         memory.embedder = lambda: FakeEmbedder()
-        memory.attach_recall_judge(memory.cfg, model, {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
-        memory.judge.vector_candidates = lambda query_vector, taken, report: []
+        memory.rng.choice = lambda rows: next(row for row in rows if row[0] == 'old')
         memory.context('哈哈', include_opening=False)
-        self.assertEqual(['old'], memory.last_context_refs)
         self.assertNotIn('old', memory.last_recall_debug['ombre'])
         self.assertEqual(['old'], memory.last_recall_debug['association']['sampled'])
-        self.assertEqual(1, len(model.calls))
-        request = model.calls[0][0][1]['content']
-        self.assertIn('Natural association: enabled', request)
-        self.assertIn('Paper boat', request)
-        self.assertNotIn('Never surface', request)
-        # A successful empty response is still a choice, not a mandatory random memory.
-        model.pick = []
-        memory.context('嘿嘿', include_opening=False)
-        self.assertEqual([], memory.last_context_refs)
-        self.assertEqual(2, len(model.calls))
         # The existing switch disables independent associative candidates, not direct retrieval.
+        self.assertIn('old', memory.last_context_refs)
         memory.set_association_enabled(False)
-        model.pick = ['Paper boat']
         memory.context('哈哈', include_opening=False)
-        self.assertEqual([], memory.last_context_refs)
-        self.assertNotIn('Paper boat', model.calls[-1][0][1]['content'])
-        self.assertIn('Natural association: disabled', model.calls[-1][0][1]['content'])
-
+        self.assertEqual(['fixed0'], memory.last_context_refs)
 
     def test_natural_sampling_dependency_failure_preserves_direct_recall(self):
         from veil.brain.recall.brain_retrieval import BrainIndex
         memory = self.memory({'lamp': {'content': 'We found a brass lamp.', 'title': 'Brass lamp'}},
                              recall={'association_enabled': True, 'dedup': False})
-        model = FakeJudgeModel(pick=['Brass lamp'])
         memory.embedder = lambda: FakeEmbedder()
-        memory.attach_recall_judge(memory.cfg, model, {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
-        memory.judge.vector_candidates = lambda query_vector, taken, report: []
         with patch.object(BrainIndex, 'association_candidate', side_effect=ImportError('rank_bm25')):
             memory.context('brass lamp', include_opening=False)
         self.assertEqual(['lamp'], memory.last_context_refs)
-        self.assertEqual(1, len(model.calls))
 
 
 
@@ -339,8 +324,6 @@ max_steps = 2
             seed_brain_rows(self.store.root / 'peter' / 'brain.db', self.rows)
         memory = Memory(cfg, self.store, budget, model)
         memory.embedder = lambda: FakeEmbedder()
-        memory.attach_recall_judge(cfg, FakeJudgeModel(pick=[row['title'] for row in self.rows.values()]),
-                                   {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
         chat.memory = memory
         self.addCleanup(memory.__exit__, None, None, None)
         self.addCleanup(chat.mcp_services.close)
@@ -367,15 +350,15 @@ class ChatAssemblyBudgetTests(ChatAssemblyFixture, unittest.TestCase):
 
         from veil.core.agent_types import BudgetExceeded
 
+        self.rows['ev0']['vector'] = [1., 0., 0.]
         chat, model, memory = self.build(24000)
         budget = chat.budget
         memory.cfg.memory['input_cny_per_million'] = '1'
-        memory.judge.embedder = lambda: embedding_client(memory.cfg, budget, lambda _: [1., 0., 0.], tokens=100)
+        memory.embedder = lambda: embedding_client(memory.cfg, budget, lambda _: [1., 0., 0.], tokens=100)
         with chat.background_turn('first'):
             chat.send('wake', autonomy=True, memory_query='video night brass lamp')
         spent = budget.totals()[0]
         self.assertEqual(budget.wake_cost(chat.cfg.id, 'first'), spent)
-        self.assertGreater(budget.category_totals(chat.cfg.id, category='recall_judge')[0], 0)
         self.assertTrue(any(row.get('accounting') == 'embedding-usage' for row in self.store.read('costs.jsonl')))
         budget.autonomy_daily = spent
         with chat.background_turn('second'), self.assertRaises(BudgetExceeded):

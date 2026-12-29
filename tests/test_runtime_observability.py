@@ -337,7 +337,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertEqual({row['source'] for row in notices.maintenance_items()}, {'health', 'runtime'})
         from veil.brain.brain_health import _check_background_maintenance
         checks = []
-        _check_background_maintenance(checks, {'enabled': True, 'available': True, 'pending_chat': 0}, {})
+        _check_background_maintenance(checks, {'enabled': True, 'available': True, 'pending_chat': 0})
         self.assertEqual('good', checks[0]['severity'])
         self.assertEqual(crash.read_text(encoding='utf-8'), 'historical failure')
         self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')

@@ -72,7 +72,6 @@ class RegenerationTests(unittest.TestCase):
         chat.memory = MagicMock(context=Mock(return_value=[]))
         chat.model.return_value = ('replacement', 100, 10, 0)
         chat.send(**processing.prepare_regeneration(chat, 'a1'))
-        chat.memory.release_recall.assert_called_once_with(['m1', 'm2'])
 
     def test_failed_replacement_keeps_the_original_and_allows_another_attempt(self):
         chat = self.chat([])

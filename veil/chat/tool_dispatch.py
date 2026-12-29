@@ -303,7 +303,8 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
                     activity_detail = result.detail
             elif chat.long_tasks.handles(name):
                 result, state, summary = chat.long_tasks.invoke(
-                    name, args, jobs=chat.user_notices, owner=not autonomy and chat.host_turn.owner_job_controls(),
+                    name, args, jobs=chat.user_notices, wake_id=chat.bg.run_id if autonomy and chat.bg else None,
+                    owner=not autonomy and chat.host_turn.owner_job_controls(),
                     task_control=not autonomy and chat.host_turn.host_access(), should_stop=_stop_check(chat, autonomy),
                 )
             elif chat.tools:

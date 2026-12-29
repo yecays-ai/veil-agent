@@ -125,50 +125,33 @@ class BrainOnlyTests(BrainFixture):
             self.memory.context('hello')
         self.assertEqual(self.memory.last_recall_debug['opening'], [low, pin])
 
-    def test_context_rechecks_pending_deletion_after_judge_and_recovers(self):
+    def test_context_rechecks_pending_deletion_after_search_and_recovers(self):
         marker = 'fixture lantern protected text'
         memory_id = self.memory.created_id(self.memory.call('hold', {'content': marker, 'title': 'Lantern', 'pinned': True}))
         self.memory.refresh_opening()
-        judge = self.memory.attach_recall_judge(self.cfg, Mock())
-
-        def delete_during_judge(_query, pool, *_args, **_kwargs):
-            self.assertIn(memory_id, pool)
+        with patch.object(self.memory, 'search_candidates', return_value=[{'id': memory_id}]):
             NativeMemoryTools(self.memory)._save_delete_request({
                 'request_id': 'r-late', 'memory_id': memory_id, 'status': 'pending'})
-            return list(pool)
-
-        judge.choose = Mock(side_effect=delete_during_judge)
-        with patch.object(self.memory, 'search_candidates', return_value=[
-                {'id': memory_id, 'title': 'Lantern', 'body': marker}]):
             messages = self.memory.context('lantern')
             self.assertNotIn(marker, str(messages))
             self.assertTrue(self.memory.is_hidden(memory_id))
             with closing(sqlite3.connect(self.db)) as db, db:
                 db.execute("UPDATE delete_requests SET status='rejected' WHERE request_id='r-late'")
-            judge.choose.side_effect = lambda _query, pool, *_args, **_kwargs: list(pool)
             messages = self.memory.context('lantern')
             self.assertIn(marker, str(messages))
             self.assertFalse(self.memory.is_hidden(memory_id))
 
-    def test_context_uses_the_new_text_after_an_edit_during_judging(self):
+    def test_context_uses_the_new_text_after_an_edit_after_search(self):
         old = 'uncorrected lantern text'
         new = 'corrected private draft'
         memory_id = self.memory.created_id(self.memory.call('hold', {'content': old, 'title': 'Old title',
                                                                     'pinned': True}))
         self.memory.refresh_opening()
         hits = self.memory.search_candidates('lantern', 5)
-        judge = self.memory.attach_recall_judge(self.cfg, Mock())
-
-        def edit_during_judge(_query, pool, *_args, **_kwargs):
-            self.assertIn(memory_id, pool)
-            self.assertEqual(self.memory.visible_records(pool)[memory_id]['body'], old)
+        with patch.object(self.memory, 'search_candidates', return_value=hits):
             ok, message = NativeMemoryTools(self.memory).panel_edit(
                 memory_id, {'content': new, 'title': 'New title'})
             self.assertTrue(ok, message)
-            return list(pool)
-
-        judge.choose = Mock(side_effect=edit_during_judge)
-        with patch.object(self.memory, 'search_candidates', return_value=hits):
             messages = str(self.memory.context('lantern'))
         self.assertIn(new, messages)
         self.assertIn('New title', messages)
