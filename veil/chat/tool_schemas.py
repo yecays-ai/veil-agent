@@ -3,6 +3,7 @@ from copy import deepcopy
 
 from veil import prompts
 from veil.chat.interactions import MESSAGE_INTERACT_TOOL
+from veil.chat.turn import activity_status
 from veil.core.agent_types import identity_text
 from veil.core.budget import ActivityState
 from veil.core.facts import decode_tool_arguments
@@ -314,13 +315,6 @@ def current_capability_snapshot(chat, schemas=None):
         elif chat.tools and getattr(chat.files, 'enabled', True) is False:
             rows.append('- File tools: disabled by this role configuration.')
     return 'CURRENT CAPABILITIES (live runtime):\n' + '\n'.join(rows) + '\n' + activity_status(chat)
-
-
-def activity_status(chat):
-    activity = chat.bg is not None or chat.activity_enabled()
-    glance = chat.glance_enabled() if callable(getattr(chat, 'glance_enabled', None)) else False
-    return (f'Autonomous activity: {"enabled" if activity else "paused or unavailable"}. '
-            f'Glance: {"enabled" if glance else "paused or unavailable"}.')
 
 
 def capability_history_record(chat):

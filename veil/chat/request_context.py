@@ -18,7 +18,7 @@ from veil.chat.interactions import (
     memory_mode, project_open_state, quote_sources, recall_context, self_facts,
 )
 from veil.chat.message_media import degrade_oldest_media
-from veil.chat.turn import turn_output
+from veil.chat.turn import activity_status, turn_output
 from veil.core.agent_types import (
     MESSAGE_ID_RE, QQ_CHANNEL_TAG, ChatOutput, SubagentResult, TooLong, UserError, character_chat_batch_text,
     character_chat_text, identity_names, identity_text, is_shared_chat_message,
@@ -767,7 +767,6 @@ def _runtime_facts(chat, request, stamp, system_event):
     if chat.turn.autonomy:
         blocks.append(unverified_autonomous_actions(chat))
     if request.tool_schema:
-        from veil.chat.tool_schemas import activity_status
         blocks.append(activity_status(chat))
     if not chat.turn.autonomy:
         blocks.append(wake_quota_fact(chat))

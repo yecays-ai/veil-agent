@@ -177,6 +177,13 @@ def _bg_attr(chat, attr, autonomy):
     return getattr(chat, attr)
 
 
+def activity_status(chat):
+    activity = chat.bg is not None or chat.activity_enabled()
+    glance = chat.glance_enabled() if callable(getattr(chat, 'glance_enabled', None)) else False
+    return (f'Autonomous activity: {"enabled" if activity else "paused or unavailable"}. '
+            f'Glance: {"enabled" if glance else "paused or unavailable"}.')
+
+
 def turn_output(chat, autonomy=None):
     return _bg_attr(chat, 'output', autonomy)
 

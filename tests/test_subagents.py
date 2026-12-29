@@ -679,7 +679,7 @@ class ParallelSubagentTests(unittest.TestCase):
             self.assertIn('fixture account', messages[-1]['content'])
             return _text_message('Account inspected.'), 60, 15, 0
 
-        chat = Chat(cfg, store, Budget(store), model, **file_tool_options(FilesystemTools(self.root, cfg, store)))
+        chat = Chat(cfg, store, Budget(store), model, output=Mock(), **file_tool_options(FilesystemTools(self.root, cfg, store)))
         self.addCleanup(chat.mcp_services.close)
         subs = chat.user_notices.subagents
         with patch.multiple(chat.mcp_services, schemas=Mock(return_value=tools), managed_provider=Mock(return_value='github'),

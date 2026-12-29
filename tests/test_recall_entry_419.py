@@ -1,5 +1,4 @@
 """Recall across tool steps, history trimming and chat restarts."""
-import copy
 from types import SimpleNamespace
 import unittest
 

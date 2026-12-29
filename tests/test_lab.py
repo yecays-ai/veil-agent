@@ -479,8 +479,9 @@ persistent_append_file = "growth-journal.md"
             return SimpleNamespace(content=content, tool_calls=tool_calls, reasoning_content='',
                                    model_dump=lambda **kw: payload), 100, 20, 0
 
-        from veil.life.lab_games import LabGames
         from contextlib import ExitStack
+
+        from veil.life.lab_games import LabGames
         from veil.tools.tools_agent import attach_game_tool, open_tool_services
 
         self.cfg.tools['max_steps'] = 8

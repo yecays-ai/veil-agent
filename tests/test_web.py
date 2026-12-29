@@ -140,7 +140,7 @@ class WebTests(unittest.TestCase):
         self._attach_chat(chat)
         chat.life_records.set_auto_record_enabled(False)
         self.model.return_value = (_text_message('Hi.'), 100, 20, 0, 'stop')
-        for limit, decorated in ((6300, False), (32000, True)):
+        for limit, decorated in ((6000, False), (32000, True)):
             cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': limit}}})
             self.assertEqual(chat.send('Hi'), 'Hi.')
             names = {s['function']['name'] for s in self.model.call_args.kwargs['tools']}
