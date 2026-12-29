@@ -308,6 +308,11 @@ class ChatRoutes:
                     raise OSError('attachment unavailable')
                 _, attachment_data = saved
                 size = len(attachment_data)
+            elif media.get('kind') == 'voice' and (media.get('delivery_pending') or media.get('request_id') == 'voice-' + media_id):
+                # Windows cannot unlink an open draft if sending fails during audio preload.
+                with self.hub.media.lock, path.open('rb') as recording:
+                    attachment_data = recording.read(MAX_VOICE_UPLOAD_BYTES + 1)
+                size = len(attachment_data)
             else:
                 attachment_data = None
             limit = (MAX_GENERATED_VOICE_BYTES if media.get('mime') == VOICE_MIME else

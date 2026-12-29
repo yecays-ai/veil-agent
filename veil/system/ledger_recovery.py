@@ -317,6 +317,7 @@ class LedgerTotals:
     def __init__(self):
         self.gen, self.seen = None, 0
         self.reserves, self.settles, self.dispatches = {}, {}, {}
+        self.report_days = {}  # settled date -> request IDs, None for outstanding reservations
         self.wake_requests = {}  # (character, wake_id) -> request IDs
         self.day, self.month = {}, {}          # settled spend by 'YYYY-MM-DD' / 'YYYY-MM'
         self.pending = Decimal(0)
@@ -327,6 +328,12 @@ class LedgerTotals:
     def _bump(table, key, amount):
         table[key] = table.get(key, Decimal(0)) + amount
 
+    def report_rows(self, since):
+        for day, ids in self.report_days.items():
+            if not day or day >= since:
+                for key in ids:
+                    yield key, self.reserves[key]
+
     def _apply(self, key, sign):
         reserve = self.reserves.get(key)
         if reserve is None:
@@ -336,6 +343,13 @@ class LedgerTotals:
         if not amount.is_finite() or amount < 0:
             raise ValueError('invalid amount')
         amount *= sign
+        day = reserve['period'][:10] if settled is not None else None
+        if sign > 0:
+            self.report_days.setdefault(day, {})[key] = None
+        else:
+            del self.report_days[day][key]
+            if not self.report_days[day]:
+                del self.report_days[day]
         category, character = reserve.get('category'), reserve.get('character')
         categories = {category, reserve.get('module_category')} - {None}
         valid_character = isinstance(character, str) and bool(character)
