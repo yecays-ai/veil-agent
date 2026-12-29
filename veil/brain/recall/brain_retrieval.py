@@ -24,6 +24,8 @@ CHINESE_STOPWORDS = frozenset("""
 吗 呢 啊 吧 呀 哦 嗯 哈 嘛 啦 就 都 也 还 又 很 太 更 最 有 会 能 可以 要 想 觉得 知道
 已经 一直 还是 但是 因为 所以 如果 然后 而且 只是 就是 真的 有点 一些 事情 时候 感觉 自己 一样
 """.split())
+# Personal pronouns can rank ordinary recall; by themselves they do not establish a new topic.
+CONTEXT_STOPWORDS = CHINESE_STOPWORDS.union("我 你 他 她 它 我们 你们 他们 她们 它们".split())
 
 
 def created_date(value):
@@ -160,8 +162,8 @@ class BrainIndex:
                 scores[key] = max(0.0, cosine(query_vector, vector, query_norm=query_norm))
         return scores
 
-    def _keyword_scores(self, bm25, rows, query, allowed):
-        if bm25 is None or not (tokens := tokenize(query, stopwords_enabled=self.stopwords_enabled)):
+    def _keyword_scores(self, bm25, rows, tokens, allowed):
+        if bm25 is None or not tokens:
             return {}
         # A common term can have negative BM25 weight. It must not erase a semantic hit.
         scores = {row[0]: float(score) for row, score in zip(rows, bm25.get_scores(tokens))
@@ -206,7 +208,8 @@ class BrainIndex:
                     kept.append(row)
             rows = kept
         allowed = {r[0] for r in rows} if rows is not all_rows else None
-        keyword_scores = self._keyword_scores(bm25, all_rows, query, allowed)
+        tokens = tokenize(query, stopwords_enabled=self.stopwords_enabled)
+        keyword_scores = self._keyword_scores(bm25, all_rows, tokens, allowed)
         original_vector = query_vector
         if mismatch or not vw:
             query_vector = None
@@ -235,8 +238,9 @@ class BrainIndex:
         result = [{'id': k, 'title': content[k][0], 'body': content[k][1], 'created': cr or '', 'importance': imp, 'score': round(s, 6)}
                   for s, k, (_, cr, imp, *_) in winners if k in content]
         # Previous dialogue may suggest a clue, never change today's ranking.
-        if previous and not keyword_scores:
-            prior = self._keyword_scores(bm25, all_rows, previous, allowed)
+        if previous and bm25 and (not keyword_scores or not any(t in bm25.idf for t in set(tokens) - CONTEXT_STOPWORDS)):
+            prior_terms = [t for t in match_terms(previous) if t not in CONTEXT_STOPWORDS]
+            prior = self._keyword_scores(bm25, all_rows, prior_terms, allowed)
             if prior:
                 diag['previous_candidate'] = max(prior, key=prior.get)
         diag.update(count=len(result), keyword_only=not vector_scores,

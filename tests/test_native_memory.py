@@ -309,7 +309,7 @@ class NativeMemoryTests(Fixture):
     def _two_search_hits_with_timeline(self):
         native = self.native
         native.max_result_bytes = 330
-        entries = {'a-001': '最近的长记忆' * 180, 'a-002': 'Earlier garden visit.'}
+        entries = {'a-001': '第一次看见花。' + '最近的长记忆' * 180, 'a-002': 'Earlier garden visit.'}
         native.events = Mock()
         for key, event in [('a-001', 'event-new-long'), ('a-002', 'event-old-visit')]:
             _seed_brain_md(self.memory, key, f'---\nid: {key}\ntitle: 花园 {key}\ntype: dynamic\n---\n{entries[key]}')
@@ -318,6 +318,49 @@ class NativeMemoryTests(Fixture):
         response = [{'id': key, 'title': 'garden', 'body': 'snippet'} for key in entries]
         self.memory.search = Mock(return_value=response)
         return native, entries
+
+    def test_excerpt_allows_append_but_not_overwriting_unread_text(self):
+        native, entries = self._two_search_hits_with_timeline()
+        native.events = None
+        key = 'a-001'
+        excerpt = native.invoke('recall', {'query': 'garden', 'limit': 2})[0]
+        self.assertIn('第一次看见花。', excerpt)
+        self.assertIn(key, self.memory.surfaced_versions)
+        rewrite = {'target_id': key, 'content': 'This would replace the unseen ending.'}
+        self.assertEqual(native.invoke('hold', rewrite)[1], '被拒绝')
+        trace = {'bucket_id': key, 'content': 'short replacement'}
+        self.assertEqual(native.invoke('trace_mem', trace)[1], '被拒绝')
+        native.invoke('trace_mem', {'bucket_id': key, 'importance': 6})
+        self.assertEqual(native.invoke('hold', rewrite)[1], '被拒绝')
+        self.assertIn(entries[key], self.memory.content_for(key))
+        # A unique exact passage is safe to correct without replacing the unseen text.
+        native.max_result_bytes = 9000
+        self.assertEqual(native.invoke('trace_mem', {'bucket_id': key, 'old_str': '第一次看见花。', 'new_str': '第二次看见花。'})[1], '成功')
+        self.assertEqual(native.invoke('hold', rewrite)[1], '被拒绝')
+        page = json.loads(native.invoke('read_memory', {'memory_id': key, 'limit': 32})[0])
+        self.assertTrue(native.panel_edit(key, {'title': 'Changed locally'})[0])
+        self.assertEqual(native.invoke('read_memory', {'memory_id': key, 'offset': 32, 'version': page['version']})[1], '被拒绝')
+        self.assertEqual(native.invoke('hold', rewrite)[1], '被拒绝')
+        self.assertIn('第二次看见花。', self.memory.content_for(key))
+
+    def test_jump_to_last_read_page_does_not_cover_the_missing_middle(self):
+        key = 'story'
+        body = 'She kept the long story. ' * 45
+        _seed_brain_md(self.memory, key, f'---\nid: {key}\ntitle: Story\n---\n{body}')
+        self.native.max_result_bytes = 9000
+        def page(**args):
+            result, state, _ = self.native.invoke('read_memory', {'memory_id': key, **args})
+            self.assertEqual(state, '成功', result)
+            return json.loads(result)
+        first = page(limit=123)
+        args = {'version': first['version']}
+        start_tail = len(body) - 30
+        page(offset=start_tail, **args)
+        rewrite = {'target_id': key, 'content': 'A faithful revision.'}
+        self.assertEqual(self.native.invoke('hold', rewrite)[1], '被拒绝')
+        page(offset=first['next_offset'], limit=start_tail-first['next_offset'], **args)
+        self.assertEqual(self.native.invoke('hold', rewrite)[1], '成功')
+        self.assertIn(body.strip(), self.native.invoke('memory_history', {'memory_id': key})[0])
 
     def test_search_header_without_text_cannot_unlock_a_revision(self):
         native, _ = self._two_search_hits_with_timeline()

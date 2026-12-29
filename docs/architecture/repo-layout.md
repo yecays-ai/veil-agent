@@ -85,7 +85,7 @@ veil-agent/
 | `veil/persona/`（5） | `persona_versions`, `user_persona`, `voice_style`, `profile_notes`, `background` |
 | `veil/brain/storage/`（8） | `primitives`, `brain_lock`, `brain_events`, `brain_read`, `brain_writer`, `brain_authority`, `brain_migrate`, `veil_brain` |
 | `veil/brain/recall/`（5） | `brain_retrieval`, `recall_budget`, `recall_lifecycle`, `recall_reports`, `recall_rotation` |
-| `veil/brain/`（20） | `memory_agent`, `memory_native`, `memory_lookup`, `memory_tool_protocol`, `event_memory`, `event_story`, `experience_memory`, `recent_experiences`, `learned_context`, `learned_evidence`, `relationship_base`, `profile_maintenance`, `cognitive_consolidation`, `consolidation_state`, `brain_p4_api`, `brain_growth`, `brain_health`, `health_checks`, `content_safety`, `background_tick` |
+| `veil/brain/`（21） | `background_tick`, `brain_growth`, `brain_health`, `brain_p4_api`, `checkups`, `cognitive_consolidation`, `consolidation_state`, `content_safety`, `event_changes`, `event_memory`, `experience_memory`, `health_checks`, `learned_context`, `learned_evidence`, `memory_agent`, `memory_lookup`, `memory_native`, `memory_tool_protocol`, `profile_maintenance`, `recent_experiences`, `relationship_base` |
 
 VEIL-03 将记忆底层共享基础原语下沉至无内聚依赖的 `veil/brain/storage/primitives.py`，存储层收敛为严格无环单向 DAG（`primitives → brain_events → brain_read → brain_writer → brain_authority`），退役了 `brain_authority_init`、`memory_sidecar`、`json_response`、`recall_delivery`、`event_grouping`、`event_regroup`、`event_recovery` 等碎片与跨层转发文件；`brain_p4_api` 不再直接执行 SQLite 查询，全部结构化读取统一归口 `brain_read` / `brain_growth`。
 

@@ -7,10 +7,10 @@ import json
 import re
 from sqlite3 import Error as SQLiteError
 
-from veil.brain.memory_tool_protocol import MemoryToolResult
+from veil.brain.memory_tool_protocol import MemoryToolResult, ReadPages
 from veil.core.facts import text_page
 from veil.brain.storage.brain_read import (
-    BrainRead, effective_memory_body, event_bodies, raw_markdown, resolved_event_body, stage_reasons,
+    BrainRead, event_bodies, raw_markdown, resolved_event_body, stage_reasons,
 )
 from veil.brain.storage.primitives import archived_card, card_revision, public_memory_visible, record_wall_time
 
@@ -131,9 +131,12 @@ class MemoryLookup:
                 extra['revision_sources'] = refs
         result = self._page(args, raw, extra, result_limit, f'{title[:80]}（{key}）', event[0] if event else None)
         if result[1] == '成功':
+            page = json.loads(result[0])
+            complete = offset == 0 and page['next_offset'] is None
             if not panel:
-                self.memory.mark_surfaced({key: revision})
-            complete = json.loads(result[0])['next_offset'] is None
+                end = page['next_offset'] if page['next_offset'] is not None else len(raw)
+                proof = revision if complete else ReadPages(revision, page['version'], len(raw), ((offset, end),))
+                self.memory.mark_surfaced({key: proof})
             return MemoryToolResult(result[0], key, complete_read=complete), result[1], result[2]
         return result
 
@@ -168,17 +171,8 @@ class MemoryLookup:
         if not out:
             return 'No experience with that id; nothing was read.', '被拒绝', event_id[:40]
         result_text = out[0]
-        # Only the first timeline page includes the current body.
-        result_text.complete_read = offset == 0
-        if offset == 0 and (event := events.event(event_id.strip())) and (mid := event.get('memory_id')):
-            def read_rev(reader):
-                row = reader.memory(mid)
-                if not row or not public_memory_visible(row) or mid in self.memory.replacing_ids:
-                    return None
-                eff = effective_memory_body(reader.connection, mid, row['body'])
-                return card_revision({**row, 'body': eff})
-            if rev := self.memory._brain_read(read_rev):
-                self.memory.mark_surfaced({mid: rev})
+        if (proof := result_text.read_revision) and proof[0] not in self.memory.replacing_ids:
+            self.memory.mark_surfaced({proof[0]: proof[1]})
         return result_text, '成功', event_id[:40]
 
     def history(self, args, result_limit):

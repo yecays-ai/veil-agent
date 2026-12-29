@@ -365,7 +365,7 @@ class CognitiveConsolidator:
             if settled is False:
                 return {**usage, 'status': 'failed', 'reason': 'settlement_conflict'}
             message, prompt, completion, cache, finish = response
-            turn.accept_dream_reads(outbound)
+            turn.accept_read_receipts(outbound)
             usage['prompt_tokens'] += prompt
             usage['completion_tokens'] += completion
             usage['cached_tokens'] += int(getattr(cache, 'tokens', 0) or 0)

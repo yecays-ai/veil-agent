@@ -171,6 +171,10 @@ class NativeMemoryTools:
             return {**row, 'body': eff}
         return self.memory._brain_read(read)
 
+    def _fully_read(self, memory_id):
+        seen = self.memory.surfaced_versions.get(memory_id)
+        return bool(isinstance(seen, str) and seen and (card := self._effective_card(memory_id)) and seen == card_revision(card))
+
     def _mark_current(self, memory_id):
         if card := self._effective_card(memory_id):
             if recall_visible(card):
@@ -331,10 +335,12 @@ class NativeMemoryTools:
             target_mid = (ev.get('memory_id') if (ev := self.events.event(target)) else target)
             if not target_mid or target_mid not in self.memory.surfaced_versions or not self.memory.refresh_visibility(target_mid):
                 return 'move_to must be a shown active memory_id or event_id. Read or search it first.', '被拒绝', summary
+            target_read = self._fully_read(target_mid)
             if not self.events.move_stage(move_stage.strip(), target, why=why, source_id=event_id):
                 return 'Not moved. Check the source, target, locks and whether the stage is a separate paragraph.', '被拒绝', summary
             self._mark_current(memory_id)
-            self._mark_current(target_mid)
+            if target_read:
+                self._mark_current(target_mid)
             return MemoryToolResult(f'Moved stage {move_stage.strip()} to {target} (provenance preserved).', target_mid, edited=True), '成功', f'{summary}（移出阶段）'
         if not isinstance(split_stages, list) or not split_stages or any(not isinstance(s, str) or not s.strip() for s in split_stages):
             return 'split_stages must be a non-empty list of stage IDs from memory_timeline.', '被拒绝', summary
@@ -401,17 +407,21 @@ class NativeMemoryTools:
             return error, '被拒绝', summary
         editing = patch or bool(args.get('content')) or 'title' in args or 'why_remembered' in args
         revision = self.memory.surfaced_versions.get(memory_id) if editing else None
-        if editing and revision != card_revision(card):
+        current_revision = card_revision(card) if editing else None
+        fully_read = editing and revision == current_revision
+        # A unique exact passage can be corrected without replacing the unread remainder.
+        excerpt_patch = patch and (revision == '' or getattr(revision, 'revision', None) == current_revision)
+        if editing and not fully_read and not (excerpt_patch and 'title' not in args and 'why_remembered' not in args):
             return 'This memory changed or has not been read. Read it again before editing.', '被拒绝', summary
         provenance = _merge_provenance(self.memory, explicit_sources)
-        trace_args = {**args, **({'expected_sha256': revision} if revision else {})}
+        trace_args = {**args, **({'expected_sha256': current_revision} if editing else {})}
         if editing and provenance:
             trace_args['_source_versions'] = provenance.pop('versions', None)
             trace_args['_revision'] = {'source': provenance}
             if patch or not args.get('content'):
                 trace_args['_revision']['patch'] = True
         result = self._apply_trace(trace_args, summary, by_lan=False)
-        if result[1] == '成功':
+        if result[1] == '成功' and fully_read:
             self._mark_current(memory_id)
         return result
 
@@ -583,9 +593,11 @@ class NativeMemoryTools:
             pinned=pinned, importance=importance, link_to=link_to,
         ).items() if v}
         source = _merge_provenance(self.memory, explicit_sources)
+        target_read = link_to and self._fully_read(link_to)
         saved = record_memory(self.memory, fields, events=self.events, via='hold', source=source)
         memory_id = saved['memory_id']
-        self._mark_current(memory_id)
+        if target_read or (memory_id != link_to and not saved.get('duplicate')):
+            self._mark_current(memory_id)
         if saved.get('duplicate') and not saved.get('changed'):
             return MemoryToolResult(f'This entry is already saved (memory {memory_id}). Nothing changed.', memory_id), '成功', summary
         if event_id := saved.get('event_id'):
@@ -627,7 +639,7 @@ class NativeMemoryTools:
                        + ' on the memory page, so you cannot change, merge or archive it. Save what is new as a separate memory with link_to instead.')
             return refusal, '被拒绝', summary
         if any(card_revision(cards[key]) != seen[key] for key in ids):
-            return 'A memory changed after you read it. Read it again before rewriting or merging.', '被拒绝', summary
+            return 'A memory changed or was only partly read. Read the full current version before rewriting or merging.', '被拒绝', summary
         sources = {key: cards[key]['body'] for key in source_ids}
         provenance = _merge_provenance(self.memory, explicit_sources)
         try:
@@ -740,12 +752,15 @@ class NativeMemoryTools:
                 remaining -= len(part.encode())
                 chunks.append(f'{header}\n{part}')
             result = separator.join(chunks) + marker + more
-        self.memory.mark_surfaced({key: card_revision(rows[key]) for key in found})
+        self.memory.mark_surfaced({key: card_revision(rows[key]) if key in completed_ids else '' for key in found})
         wrapped = MemoryToolResult(result, found[0] if found else '', complete_read=len(completed_ids) == len(found), completed_ids=completed_ids)
         # A later request-budget cut must resume at the first ID not shown.
         start = 0
         wrapped.recall_page = []
-        for (pos, _, header, _), chunk in zip(rendered, chunks):
+        wrapped.read_bounds = {}
+        for (pos, key, header, _), chunk in zip(rendered, chunks):
+            if key in found:
+                wrapped.read_bounds[key] = (start + len(header) + 1, start + len(chunk))
             wrapped.recall_page.append((start, start + len(header), offset + pos))
             start += len(chunk) + len(separator)
         wrapped.recall_tail = (start - len(separator), more)

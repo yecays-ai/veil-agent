@@ -83,7 +83,7 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
         chat.opening_pending = False
         chat.cfg.tools['max_steps'] = 4
         _, chat.tools = native_chat_tools(memory)
-        seen = []
+        seen, complete = [], set()
 
         def respond(messages, **kwargs):
             pages = [m['content'] for m in messages if m['role'] == 'tool']
@@ -93,6 +93,7 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
             self.assertTrue(ids)
             self.assertFalse(set(ids).intersection(seen))
             seen.extend(ids)
+            complete.update(k for k in ids if self.rows[k]['content'] in pages[-1])
             if len(pages) == 1:
                 self.assertLess(len(ids), 8)
                 cursor = int(re.search(r'next_offset: (\d+)', pages[-1])[1])
@@ -103,6 +104,8 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
 
         model.side_effect = respond
         chat.send('Check the pantry', message_id='tight')
+        self.assertEqual({k for k, revision in memory.surfaced_versions.items() if revision}, complete)
+        self.assertTrue(set(memory.surfaced_versions) <= set(seen))
 
     def test_another_tool_in_the_same_batch_can_shorten_the_page_again(self):
         self.rows = {f'jar{i}': {'title': f'Jar {i}', 'content': 'Apricot jar. ' * 200} for i in range(10)}

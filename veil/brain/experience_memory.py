@@ -261,7 +261,7 @@ class ExperienceMemory:
             budget = int(self.settings['recent_chars'])
             with BrainRead(self.memory.brain_authority.db_path) as reader:
                 recent = reader.recent_active_memories(cutoff, limit=24)
-            lines, used, surfaced = [], 0, {}
+            lines, used = [], 0
             for card in recent:
                 mid = card['id']
                 if mid in self.memory.replacing_ids or not (text := card['body']):
@@ -285,11 +285,7 @@ class ExperienceMemory:
                     body = ' '.join(snippet.split())
                     line = prefix + (body + pointer).strip()
                     truncated = True
-                lines.append({'id': mid, 'body': body, 'line': line})
-                if not truncated:
-                    surfaced[mid] = card_revision(card)
-                elif mid not in self.memory.surfaced_versions:
-                    surfaced[mid] = ''
+                lines.append({'id': mid, 'body': body, 'line': line, 'revision': '' if truncated else card_revision(card)})
                 used += sep + len(line)
             # Older chat stays in the original, editable history. Only expose pointers outside the live window.
             if used < budget:
@@ -304,8 +300,6 @@ class ExperienceMemory:
                     lines.append({'id': ref, 'body': '', 'line': line})
                     used += len(line) + 1
             lines.reverse()
-            if surfaced:
-                self.memory.mark_surfaced(surfaced)
             if entries is not None:
                 entries.extend(lines)
             return {'role': 'system', 'content': '\n'.join((CONTEXT_HEADING, *(item['line'] for item in lines)))} if lines else None

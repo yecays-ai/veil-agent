@@ -96,7 +96,28 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
             self.assertEqual(space == 3000, memory.last_recall_debug['items'][0]['complete'])
         memory.stage_recall_attempt(sent, 'long')
         memory.receive_recall('long')
+        native = NativeMemoryTools(memory)
         self.assertIn('long', memory.surfaced_versions)
+        update = {'target_id': 'long', 'content': 'Only the preview'}
+        self.assertEqual(native.invoke('hold', update)[1], '被拒绝')
+        full = memory.finish_recall(space=3000, request_id='full')
+        memory.stage_recall_attempt(full, 'full')
+        memory.receive_recall('full')
+        self.assertEqual(native.invoke('hold', update)[1], '成功')
+
+    def test_chinese_particle_hit_does_not_hide_previous_turn_clue(self):
+        memory = self.memory({'whale': {'content': '陶瓷蓝鲸托起了一座小小图书馆。'},
+                              'sand': {'content': '那是我发现的沙丘。'}})
+        opts = {'previous': '陶瓷蓝鲸', 'weights': (0, 1)}
+        current, previous = {}, {}
+        first = memory.recall_index.search('那我当时是什么反应？', diagnostics=current, weights=(0, 1))
+        with_prior = memory.recall_index.search('那我当时是什么反应？', diagnostics=previous, **opts)
+        self.assertTrue(first)
+        self.assertEqual(first, with_prior)
+        self.assertEqual(previous.get('previous_candidate'), 'whale')
+        previous = {}
+        memory.recall_index.search('沙丘', diagnostics=previous, **opts)
+        self.assertNotIn('previous_candidate', previous)
 
     def test_one_long_hit_cannot_consume_a_short_independent_hit(self):
         memory = self.memory({

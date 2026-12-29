@@ -9,6 +9,7 @@ import threading
 import time
 from contextlib import contextmanager
 
+from veil.brain.memory_tool_protocol import ReadPages
 from veil.brain.recall import brain_retrieval, recall_budget
 from veil.brain.recall.recall_rotation import select_blocks
 from veil.brain.recall.recall_rotation import settings as recall_settings
@@ -219,9 +220,8 @@ class RecallLifecycle:
                            for k in debug['ombre'] if k not in visible]
         cards = {k: row for k, row in visible.items() if not row.get('cold')}
         for row in cards.values():
-            # Keep body intact for revision checks even when the revised story supersedes it.
-            story = row.get('story') if row.get('primary') else None
-            row['display'] = story or row['body'] or ''
+            if row.get('primary') and row.get('story'):
+                row['body'] = row['story']
             row['matches'] = terms
         normal = [k for k in normal + sample if k in cards]
         if config['directory'] and normal:
@@ -339,10 +339,18 @@ class RecallLifecycle:
         if self._delivery is not None:
             self._delivery['id'] = self.last_recall_debug['request_id'] = request_id
 
-    def stage_recall_attempt(self, messages, request_id):
+    def stage_recall_attempt(self, messages, request_id, experience=None, entries=()):
         if (receipt := self._delivery) and receipt['id'] == request_id:
-            receipt['attempt'] = {it['id']: (it['kind'], it['revision'])
-                                  for msg, items in self._shown.values() if any(msg is m for m in messages) for it in items}
+            attempt = {it['id']: (it['kind'], it['revision'] if it['complete'] else '')
+                       for msg, items in self._shown.values() if any(msg is m for m in messages) for it in items}
+            if experience and any(m is experience for m in messages):
+                lines = set(experience['content'].splitlines())
+                for item in entries:
+                    if 'revision' in item and item['line'] in lines:
+                        key = item['id']
+                        kind, revision = attempt.get(key, ('experience', ''))
+                        attempt[key] = kind, revision or item['revision']
+            receipt['attempt'] = attempt
 
     def recall_attempt(self, request_id):
         if (receipt := self._delivery) and receipt['id'] == request_id:
@@ -355,10 +363,10 @@ class RecallLifecycle:
                 return
             seen = receipt['seen']
             for key, (kind, revision) in receipt.pop('attempt', {}).items():
-                if key not in seen:
-                    seen[key] = (self.surfaced_versions.get(key), revision, kind)
-                    if revision is not None:
-                        self.mark_surfaced({key: revision})
+                if key not in seen or revision and not seen[key][1]:
+                    prior = seen[key][0] if key in seen else self.surfaced_versions.get(key)
+                    self.mark_surfaced({key: revision})
+                    seen[key] = (prior, self.surfaced_versions[key], kind)
             self.last_recall_debug['lifecycle'].update(received=list(seen))
             return {k: kind for k, (_, _, kind) in seen.items()}
 
@@ -413,16 +421,15 @@ class RecallLifecycle:
                 self._turn_local.isolated = previous
 
     def mark_surfaced(self, revisions):
-        """Keep the revision at delivery, even for an excerpt."""
-        if (isolated := getattr(self._turn_local, 'isolated', None)) is not None:
-            isolated.update(revisions)
-            return
+        """An excerpt identifies a link target; only a complete version permits a rewrite."""
         with self.mutex:
+            seen = self.surfaced_versions
             for key, revision in revisions.items():
-                self._surfaced_versions.pop(key, None)
-                self._surfaced_versions[key] = revision
-            while len(self._surfaced_versions) > self.SURFACED_LIMIT:
-                self._surfaced_versions.pop(next(iter(self._surfaced_versions)))
+                prior = seen.pop(key, '')
+                seen[key] = revision.add_to(prior) if isinstance(revision, ReadPages) else revision or prior
+            if seen is self._surfaced_versions:
+                while len(seen) > self.SURFACED_LIMIT:
+                    seen.pop(next(iter(seen)))
 
     # ---------- Recall switches & diagnostics ----------
 

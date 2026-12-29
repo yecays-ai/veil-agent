@@ -1,6 +1,7 @@
 """Memory tool schemas, live turn provenance context, and structured tool receipts."""
 from contextvars import ContextVar
 from types import SimpleNamespace
+from typing import NamedTuple
 
 from veil.brain.storage.primitives import MERGED_MEMORY_LIMIT_BYTES as MERGED_MEMORY_LIMIT_BYTES
 
@@ -141,6 +142,28 @@ def is_memory_tool_record(row):
     from veil.tools.recorded_tools import recorded_tool_name
     name = recorded_tool_name(row)
     return name in NATIVE_TOOLS or name == 'dig_back'
+
+
+class ReadPages(NamedTuple):
+    """Coverage of a single version; jumping to the last page is not a full read."""
+    revision: str
+    version: str
+    size: int
+    spans: tuple
+
+    def add_to(self, prior):
+        if prior == self.revision:
+            return prior
+        spans = self.spans
+        if isinstance(prior, ReadPages) and prior[:3] == self[:3]:
+            spans += prior.spans
+        merged = []
+        for start, end in sorted(spans):
+            if merged and start <= merged[-1][1]:
+                merged[-1] = merged[-1][0], max(end, merged[-1][1])
+            else:
+                merged.append((start, end))
+        return self.revision if merged == [(0, self.size)] else self._replace(spans=tuple(merged))
 
 
 class MemoryToolResult(str):

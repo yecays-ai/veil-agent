@@ -395,10 +395,21 @@ class P4P5BrainRoutesTest(TestCase):
             self.assertEqual(write('read')['resolved'], [0])
             self.assertEqual(write('read')['artwork'], [image])
             self.assertEqual(write('resolve', archive_id=current, revision=4, index=0)['resolved'], [])
-            write('delete', archive_id=current, revision=5)
+            append = dict(archive_id=current, text='随笔')
+            write('notes', archive_id=current, revision=5, text='## 检查\n章节批注')
+            write('append', revision=6, **append)
+            self.assertEqual(write('append', revision=7, **append)['notes'].count('## 角色总评'), 1)
+            write('delete', archive_id=current, revision=8)
             self.assertEqual(client.get(url).json()['issues'], [])
             key = '../other'
             write('create', 400, report='test')
+            key = '2027-01-01-001'
+            write('create', report=original)
+            from veil.brain.brain_health import health_reports_dir
+            path = health_reports_dir(self.hub.chat.store.root, 'peter') / 'archive' / (key + '.json')
+            path.write_text('{broken', encoding='utf-8')
+            self.assertIn('损坏', write('read', 500)['error'])
+            self.assertEqual(path.read_text(encoding='utf-8'), '{broken')
         self.assertEqual(self.before_db_bytes, self.db_path.read_bytes())
 
     def test_health_scan_is_strictly_read_only_and_exports_sanitized_report(self):
