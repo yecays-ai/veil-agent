@@ -280,7 +280,7 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
                     if not isinstance(report, str) or not report.strip():
                         raise ValueError
                     folder.mkdir(parents=True, exist_ok=True)
-                    item = {'archive_id': uuid4().hex, 'report': report, 'notes': '', 'draft': '', 'revision': 1}
+                    item = {'archive_id': uuid4().hex, 'report': report, 'notes': '', 'revision': 1}
                 else:
                     if not path.exists():
                         return http_response(404, {'error': '档案不存在，请刷新。'})
@@ -296,9 +296,9 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
                     if action == 'delete':
                         path.unlink()
                         return http_response(200, {'deleted': True})
-                    if action not in ('notes', 'draft') or not isinstance(body.get('text'), str):
+                    if action != 'notes' or not isinstance(body.get('text'), str):
                         raise ValueError
-                    item[action] = body['text']
+                    item['notes'] = body['text']
                     item['revision'] += 1
                 brain_health._write_json(path, item)
                 return http_response(200, item)

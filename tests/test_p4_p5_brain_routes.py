@@ -373,15 +373,15 @@ class P4P5BrainRoutesTest(TestCase):
             self.hub.chat.cfg.id = 'peter'
             old = write('read')['archive_id']
             write('notes', archive_id=old, revision=1, text='批注')
-            write('draft', 409, archive_id=old, revision=1, text='旧稿')
-            write('draft', archive_id=old, revision=2, text='可公开')
-            self.assertEqual(write('read'), dict(archive_id=old, report=original, notes='批注', draft='可公开', revision=3))
-            write('delete', archive_id=old, revision=3)
+            write('notes', 409, archive_id=old, revision=1, text='另一端的批注')
+            write('draft', 400, archive_id=old, revision=2, text='旧客户端')
+            self.assertEqual(write('read'), dict(archive_id=old, report=original, notes='批注', revision=2))
+            write('delete', archive_id=old, revision=2)
 
             rebuilt = write('create', report=original)
             current = rebuilt['archive_id']
             self.assertNotEqual(current, old)
-            for action in ('notes', 'draft', 'delete'):
+            for action in ('notes', 'delete'):
                 write(action, 409, archive_id=old, revision=1, text='旧页面')
                 write(action, 409, revision=1, text='无编号页面')
                 self.assertEqual(write('read'), rebuilt)

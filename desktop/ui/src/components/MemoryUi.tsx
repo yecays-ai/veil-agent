@@ -196,15 +196,6 @@ export function MemoryPagination({
   );
 }
 
-export function downloadMarkdown(markdown: string, downloadName: string) {
-  const url = URL.createObjectURL(new Blob([markdown], { type: "text/markdown" }));
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = downloadName;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 export function MemoryMarkdownReport({
   title,
   markdown,
@@ -230,7 +221,16 @@ export function MemoryMarkdownReport({
           复制报告
         </MemoryButton>
         {downloadName && (
-          <MemoryButton onClick={() => downloadMarkdown(markdown, downloadName)}>
+          <MemoryButton
+            onClick={() => {
+              const url = URL.createObjectURL(new Blob([markdown], { type: "text/markdown" }));
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = downloadName;
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(url), 1000);
+            }}
+          >
             下载 Markdown
           </MemoryButton>
         )}
