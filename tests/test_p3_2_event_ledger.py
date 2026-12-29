@@ -54,6 +54,23 @@ class EventLedgerTests(LedgerFixture):
         self.assertTrue((self.role_dir / 'event-dream.json').is_file())
         self.assertEqual(migrate_role(self.store, 'fake')['migrated_files'], 4)
 
+    def test_missing_identity_cannot_retire_unimported_event_or_stage(self):
+        for name, valid, incomplete in (
+            ('events.jsonl', {'event_id': 'E1', 'story': 'First'}, {'story': 'Unidentified'}),
+            ('event-stages.jsonl', {'event_id': 'E1', 'stage_id': 'S1'}, {'event_id': 'E1', 'text': 'Lost stage'}),
+        ):
+            with self.subTest(name=name):
+                path = self.role_dir / name
+                original = ('\n'.join(json.dumps(r) for r in [valid, incomplete]) + '\n').encode()
+                path.write_bytes(original)
+                with self.assertRaisesRegex(RuntimeError, name + ' 第 2 行'):
+                    migrate_role(self.store, 'fake')
+                self.assertEqual(path.read_bytes(), original)
+                with closing(sqlite3.connect(self.db)) as db:
+                    for table in ('events', 'event_stages', 'event_ledger_imports'):
+                        self.assertEqual(db.execute('SELECT count(*) FROM ' + table).fetchone()[0], 0)
+                path.unlink()
+
     def test_failed_archive_retry_keeps_later_story_edits_and_exact_original_bytes(self):
         from veil.brain.storage import brain_writer, veil_brain
 

@@ -113,7 +113,7 @@ def _import_file(db, name, kind, raw, imported_at):
                 wrote = brain_events.upsert_event(db, row, commit=False, ensure=False)
             else:
                 wrote = brain_events.upsert_stage(db, row, index, commit=False, ensure=False)
-            if row.get('event_id' if kind == 'events' else 'stage_id') and not wrote:
+            if not wrote:
                 raise RuntimeError(f'{name} 第 {index + 1} 行未写入 Brain')
     else:
         db.execute('DELETE FROM event_ledger WHERE source_file=?', (name,))
