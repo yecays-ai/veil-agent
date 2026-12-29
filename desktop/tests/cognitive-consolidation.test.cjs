@@ -30,6 +30,7 @@ test("Brain overview shows authoritative consolidation state and manual run", as
         settings: {enabled: false, interval_hours: 24}, settings_revision: 3,
         effective: {
           status_text: "fixture off",
+          ...(calls.length > 1 && {last_status:"completed", last_run_at:"2026-12-29T08:00:00+08:00"}),
           runs_today: 0,
           pending_memories: 171, pending_autonomy: 553, model: "fixture", effort: "high",
         },
@@ -37,7 +38,7 @@ test("Brain overview shows authoritative consolidation state and manual run", as
       });
     if (p === "/api/brain/consolidation/settings") return {ok:true};
     if (p === "/api/brain/consolidation/run")
-      return { status: "completed" };
+      return { status: "running" };
     throw Error(p);
   });
   assert.ok(f.text(f.tree).includes("fixture off"));
@@ -49,6 +50,7 @@ test("Brain overview shows authoritative consolidation state and manual run", as
   assert.equal(calls[1][1].expected_revision, 3);
   calls.splice(0, 2);
   await f.act(f.button("整理一次"));
+  assert.equal(calls[1][1].action, "start");
   assert.ok(f.text(f.tree).includes("本次整理已完成"));
   assert.deepEqual(calls.map(([p]) => p), [
     "/api/brain/overview",
@@ -56,24 +58,24 @@ test("Brain overview shows authoritative consolidation state and manual run", as
     "/api/brain/overview",
   ]);
 });
-test("A truncated manual Dream refreshes its charge and reports the retry cooldown", async () => {
-  let runs = 0;
+test("Manual Dream reads the final receipt after starting, including empty work", async () => {
+  let reason = "invalid_response";
   const f = await engine("overview", async (path) => {
     if (path === "/api/brain/overview") return overview({
       available: true,
-      effective: { runs_today: runs ? 1 : 0, max_runs_per_day: 2 },
-      budget: { spent_cny: runs ? "0.12" : "0", remaining_cny: "9.88" },
+      effective: { last_run_at: "2026-12-29T08:00:00+08:00", last_reason: reason },
+      budget: { spent_cny: "0.12", remaining_cny: "9.88" },
     });
     assert.equal(path, "/api/brain/consolidation/run");
-    const reason = ++runs === 1 ? "output_truncated" : "failure_backoff";
-    throw Object.assign(Error("请求没有成功"), { data: { ok: false, reason } });
+    reason = reason === "invalid_response" ? "output_truncated" : "no_new_material";
+    return { status: "running" };
   });
   await f.act(f.button("整理一次"));
   assert.match(f.text(f.tree), /输出被截断/);
-  assert.match(f.text(f.tree), /今日 ¥0\.12/);
   await f.act(f.button("整理一次"));
-  assert.match(f.text(f.tree), /稍后重试/);
-  assert.match(f.text(f.tree), /共享余额 ¥9.88/);
+  assert.match(f.text(f.tree), /没有新材料/);
+  assert.doesNotMatch(f.text(f.tree), /输出被截断/);
+  assert.match(f.text(f.tree), /今日 ¥0\.12/);
 });
 test("Brain overview shows budget unavailable instead of zero or NaN when ledger is unreadable", async () => {
   const f = await engine("overview", async (p) => {

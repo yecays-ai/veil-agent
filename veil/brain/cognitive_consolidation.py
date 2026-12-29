@@ -96,7 +96,7 @@ class CognitiveConsolidator:
         else:
             self._save_state(state, lock=status != 'apply_failed')
         self._append_run(record)
-        return dict(record, ok=status == 'completed')
+        return dict(record, ok=status == 'completed' or reason == 'no_new_material')
 
     def recent_runs(self, limit=20):
         try:
@@ -465,43 +465,45 @@ class CognitiveConsolidator:
                     if not self.recover_interrupted():
                         return dict(ok=False, status='skipped', reason='billing_recovery_unavailable')
                     state = self._load_state()
-                pending = isinstance(state.get('pending_commit'), dict)
                 due, reason = self._due_check(state, values, trigger=trigger, force=force)
                 if not due:
                     return dict(ok=False, status='skipped', reason=reason)
-            if pending:
-                return self._commit_pending(resumed=True)
+                if state['pending_commit'] is not None:
+                    if stopped():
+                        return dict(ok=False, status='skipped', reason='stopped')
+                    return self._commit_pending(state, resumed=True)
 
+            run = dict(run_id='cons-' + uuid.uuid4().hex[:10], started_at=self._now(), trigger=trigger)
             retry = state['batch_retry']
             try:
                 batch = self.select_batch(state, values, retry_id=trigger == 'manual' or force)
             except (OSError, sqlite3.Error, UserError) as exc:
                 if stopped():
                     return dict(ok=False, status='skipped', reason='stopped')
-                stamp = self._now()
                 with self.mutex:
-                    return self._finish_run(self._load_state(), run_id='cons-' + uuid.uuid4().hex[:10],
-                                            started_at=stamp, finished_at=stamp, trigger=trigger,
+                    return self._finish_run(self._load_state(), **run, finished_at=self._now(),
                                             status='failed', reason=f'inputs_unavailable:{type(exc).__name__}')
             if not batch['new_count']:
-                if retry.get('continuation') or retry.get('limit'):
-                    with self.mutex:
-                        current = self._load_state()
-                        finish_batch(current)
-                        self._save_state(current)
                 reason = 'output_truncated_single' if batch.get('paused') else 'no_new_material'
+                with self.mutex:
+                    current = self._load_state()
+                    finish_batch(current)
+                    if trigger == 'manual':
+                        return self._finish_run(current, **run, status='skipped', reason=reason, finished_at=self._now())
+                    if current['batch_retry'] != retry:
+                        self._save_state(current)
                 return dict(ok=True, status='skipped', reason=reason, new_count=0)
             if retry.get('limit'):
                 batch['batch_limit'] = retry['limit']
             if trigger == 'scheduled' and not force and (note := self._previous_night_note(state, batch)):
                 batch = dict(batch, previous_night=note)
 
-            return self._run_batch(batch, values, stopped, trigger)
+            return self._run_batch(batch, values, stopped, run)
         finally:
             self._run_lock.release()
 
-    def _run_batch(self, batch, values, stopped, trigger):
-        run = dict(run_id='cons-' + uuid.uuid4().hex[:10], started_at=self._now(), trigger=trigger, batch_key=batch['batch_key'])
+    def _run_batch(self, batch, values, stopped, run):
+        run['batch_key'] = batch['batch_key']
         start = time.monotonic()
         with self.mutex:
             state = self._load_state()
@@ -519,6 +521,8 @@ class CognitiveConsolidator:
             state = self._load_state()
             if response.get('dispatched'):
                 count_dispatch(state, state['in_flight']['period'][:10])
+            if stopped():
+                response = dict(status='skipped', reason='stopped')
             if not response.get('ok'):
                 status = response.get('status') or 'failed'
                 reason = response.get('reason') or 'unknown'
@@ -532,36 +536,33 @@ class CognitiveConsolidator:
             if isinstance(state.get('in_flight'), dict):
                 state['in_flight'].update(phase='applying', counted_run=True, batch_key=run['batch_key'], inputs=inputs)
             self._save_state(state)
-        return self._commit_pending()
+            return self._commit_pending(state)
 
-    def _commit_pending(self, *, resumed=False):
+    def _commit_pending(self, state, *, resumed=False):
+        # Stop and commit must be serialized under the same lock.
         start_mono = time.monotonic()
-        with self.mutex:
-            state = self._load_state()
-            pending = state.get('pending_commit')
-            if not isinstance(pending, dict):
-                return {'ok': False, 'status': 'skipped', 'reason': 'no_pending_commit'}
-            parsed, sent_batch = pending.get('parsed') or {'cognition_updates': []}, pending.get('sent_batch') or {}
-            orig_cost = pending['cost_cny']
-            receipt = {k: pending[k] for k in ('run_id', 'started_at', 'trigger', 'batch_key', 'prompt_tokens',
-                                               'completion_tokens', 'cached_tokens', 'cache_status') if k in pending}
-            receipt.update(inputs=sent_batch.get('inputs_summary', {}), cost_cny=0.0 if resumed else orig_cost,
-                           original_cost_cny=orig_cost, resumed_from_pending_commit=resumed)
-            try:
-                result, profile_changed = self.evidence.apply(parsed, sent_batch, totals=state['totals'])
-            except Exception as exc:
-                return self._finish_run(self._load_state(), **receipt, status='apply_failed', reason=type(exc).__name__,
-                                        finished_at=self._now(), duration_ms=int((time.monotonic() - start_mono) * 1000))
+        pending = state['pending_commit']
+        parsed, sent_batch = pending.get('parsed') or {'cognition_updates': []}, pending.get('sent_batch') or {}
+        orig_cost = pending['cost_cny']
+        receipt = {k: pending[k] for k in ('run_id', 'started_at', 'trigger', 'batch_key', 'prompt_tokens',
+                                           'completion_tokens', 'cached_tokens', 'cache_status') if k in pending}
+        receipt.update(inputs=sent_batch.get('inputs_summary', {}), cost_cny=0.0 if resumed else orig_cost,
+                       original_cost_cny=orig_cost, resumed_from_pending_commit=resumed)
+        try:
+            result, profile_changed = self.evidence.apply(parsed, sent_batch, totals=state['totals'])
+        except Exception as exc:
+            return self._finish_run(self._load_state(), **receipt, status='apply_failed', reason=type(exc).__name__,
+                                    finished_at=self._now(), duration_ms=int((time.monotonic() - start_mono) * 1000))
+        else:
+            finished_at = self._now()
+            if not profile_changed:
+                finish_batch(state, sent_batch)
             else:
-                finished_at = self._now()
-                if not profile_changed:
-                    finish_batch(state, sent_batch)
-                else:
-                    state['batch_retry']['continuation'] = True
-                state.update(pending_commit=None, last_success_at=receipt['started_at'], consecutive_failures=0,
-                             cooldown_until='', budget_backoff_streak=0, budget_exhausted_snapshot=None)
-                return self._finish_run(state, **receipt, status='completed', reason='', results=result, batch=sent_batch,
-                                        finished_at=finished_at, duration_ms=int((time.monotonic() - start_mono) * 1000))
+                state['batch_retry']['continuation'] = True
+            state.update(pending_commit=None, last_success_at=receipt['started_at'], consecutive_failures=0,
+                         cooldown_until='', budget_backoff_streak=0, budget_exhausted_snapshot=None)
+            return self._finish_run(state, **receipt, status='completed', reason='', results=result, batch=sent_batch,
+                                    finished_at=finished_at, duration_ms=int((time.monotonic() - start_mono) * 1000))
 
     # Status
     def status(self, *, runs_limit=12, experience_page=1, experience_limit=100):

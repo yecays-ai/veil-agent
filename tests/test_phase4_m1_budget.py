@@ -178,6 +178,16 @@ class Phase4M1BudgetTests(unittest.TestCase):
         self.store.replace(f'{self.cfg.id}/cognitive-consolidation.json', {'enabled': True, 'daily_budget_cny': 0.25, '_revision': 2})
         self.assertEqual(cons.settings(), {'enabled': True, 'interval_hours': 24})
         self.assertEqual(Decimal(cons.status()['budget']['remaining_cny']), min(self.budget.headroom()))
+        self.store.replace(f'{self.cfg.id}/cognitive-consolidation.json', {'enabled': True, 'daily_budget_cny': 0})
+        cons.select_batch = self.dream_batch
+        cons.model = lambda *a, **kw: ('{"cognition_updates":[]}', 50, 20, 0, 'stop')
+        cons._now = self.budget.clock
+        self.assertEqual(cons.tick()['reason'], 'disabled')
+        self.assertEqual(self.budget.totals(), (0, 0, 0))
+        cons.update_settings({'interval_hours': 48})
+        self.assertFalse(cons.settings()['enabled'])
+        cons.update_settings({'enabled': True})
+        self.assertTrue(cons.tick()['ok'])
 
     @staticmethod
     def dream_batch(*_args, **_kwargs):

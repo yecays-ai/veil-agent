@@ -65,7 +65,10 @@ def _validate_value(key, value):
 
 
 def _stored_settings(raw):
-    return {k: v for k in DEFAULTS if k in raw and (v := _validate_value(k, raw[k])) is not None}
+    settings = {k: v for k in DEFAULTS if k in raw and (v := _validate_value(k, raw[k])) is not None}
+    if raw.get('daily_budget_cny') == 0:  # Legacy zero was an explicit pause.
+        settings['enabled'] = False
+    return settings
 
 
 def settings_from(overrides):

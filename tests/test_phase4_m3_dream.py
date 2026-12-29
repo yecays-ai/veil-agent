@@ -148,6 +148,40 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertGreater(model.call_args.kwargs['max_tokens'], 2048)
         self.assertEqual(cons.status()['budget']['pending_cny'], '0')
 
+    def test_stop_at_final_response_settles_without_applying_or_advancing(self):
+        _, cfg, budget, memory, profile, native = self.brain()
+        self.hold(native, 'Monday', 'A fictional drawing session.')
+
+        def reply(messages, **kwargs):
+            mid = json.loads(messages[1]['content'])['new_experiences'][0]['memory_id']
+            self.assertEqual(cons.control('stop')['status'], 'stopped')
+            update = rewrite('growth', 'Do not commit this.', mid, 'A lesson.')
+            return json.dumps({'cognition_updates': [update]}), 100, 20, 0, 'stop'
+
+        cons = self.dream(memory, profile, reply, now_fn=budget.clock)
+        with patch.object(cons.evidence, 'apply', wraps=cons.evidence.apply) as apply:
+            result = cons.run_once()
+            self.assertEqual((result['status'], result['reason']), ('skipped', 'stopped'))
+            apply.assert_not_called()
+        self.assertEqual(budget.category_totals(cfg.id, category='cognitive_consolidation'), (Decimal('0.00036'), 0))
+        self.assertFalse(cons.status()['effective']['has_pending_commit'])
+        self.assertEqual(cons.status()['effective']['pending_memories'], 1)
+
+    def test_manual_empty_after_failure_reports_result_without_calling_again(self):
+        store, cfg, budget, memory, profile, native = self.brain()
+        model = Mock(return_value=('not JSON', 100, 5, 0, 'stop'))
+        cons = self.dream(memory, profile, model, now_fn=budget.clock)
+        self.hold(native, 'Ferry', 'An imaginary ferry ride.')
+        failed = cons.run_once()
+        self.assertEqual(failed['reason'], 'invalid_response')
+        self.assertTrue(native.panel_delete(failed['inputs']['new_memory_ids'][0])[0])
+        self.assertEqual(cons.control('start')['status'], 'running')
+        cons._manual.join(5)
+        state = cons.status()['effective']
+        self.assertFalse(state['running'])
+        self.assertEqual(state['last_reason'], 'no_new_material')
+        model.assert_called_once()
+
     def test_free_dream_runs_at_zero_money_cap(self):
         now = ['2026-12-04T23:45:00+08:00']
         _, cfg, budget, memory, profile, native = self.brain(now)
