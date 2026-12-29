@@ -239,26 +239,9 @@ def publish_maintenance(hub):
             emit('health', 'missing', '自动巡检持续未生成报告。请在诊断查看。')
 
     def experience():
-        worker = getattr(chat, 'experience', None)
-        if worker is None:
-            return
-        state = worker.status()
-        recovery = state.get('recovery') or {}
-        from veil.brain.recent_experiences import experience_health
-        code = experience_health(state)
-        if code == 'stalled':
-            emit('experience', 'worker_stalled', '经历整理后台没有按期推进。请查看诊断。')
-        elif code == 'error':
-            emit('experience', 'error', '经历整理失败，已保留进度。请查看 Brain 健康页。')
-        elif code != 'unknown':
-            emit('experience', '', '')
-        review = int(recovery.get('needs-review') or 0)
-        source = int(recovery.get('needs-source') or 0)
-        if review or source:
-            emit('experience_review', [review, source],
-                 f'经历整理待人工核查 {review} 条，待补来源 {source} 条。可查看待核查条目。')
-        else:
-            emit('experience_review', '', '经历整理当前没有待人工核查或待补来源的记录。')
+        # Clear any retired daytime background-consolidation maintenance notices.
+        emit('experience', '', '')
+        emit('experience_review', '', '')
 
     def mcp():
         services = getattr(chat, 'mcp_services', None)
@@ -338,35 +321,6 @@ def publish_maintenance(hub):
         chat.user_notices.maintenance_transition(changes)
     except Exception:
         logging.getLogger(__name__).exception('Cannot publish maintenance observations')
-
-
-def memory_review_action(hub, body=None):
-    """List or close drafts in the original recovery ledger, never in diagnostics exports."""
-    from veil.brain.content_safety import contains_secret, safe_tool_activity_detail
-
-    worker = getattr(hub.chat, 'experience', None)
-    if worker is None or not callable(getattr(worker, 'review_queue', None)):
-        return (503, {'error': '经历整理记录还没准备好。'})
-    if body is not None:
-        if body.get('action') != 'dismiss' or not all(isinstance(body.get(k), str) for k in ('source_key', 'ref')):
-            return (400, {'error': '未指定要关闭的整理草稿。'})
-        try:
-            if not worker.dismiss_review(body['source_key'], body['ref']):
-                return (409, {'error': '这条草稿已处理，请刷新清单。'})
-        except (UserError, OSError):
-            return (500, {'error': '没能关闭经历草稿，请重试。'})
-        return (200, {'ok': True})
-
-    rows = []
-    for item in reversed(worker.review_queue()):
-        draft = item.get('draft')
-        row = {k: item[k] for k in ('ref', 'source_key', 'status', 'time', 'memory_id')}
-        row['message_count'] = len(item['message_ids'])
-        row['title'] = safe_tool_activity_detail(str(item.get('title') or ''), limit=120)
-        row['reason'] = safe_tool_activity_detail(str(item.get('last_error') or ''), limit=180)
-        row['draft'] = draft if isinstance(draft, str) and not contains_secret(draft) else ''
-        rows.append(row)
-    return (200, {'items': rows})
 
 
 def approval_decided(hub, item, action):

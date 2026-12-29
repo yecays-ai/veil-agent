@@ -8,7 +8,11 @@ from functools import partial
 from itertools import count
 
 from veil import prompts
-from veil.brain.content_safety import contains_secret, redact_text
+from veil.brain.content_safety import (
+    contains_secret,
+    redact_text,
+    safe_tool_activity_detail,
+)
 from veil.chat import interactions as chat_interactions
 from veil.chat import processing, reply_text
 from veil.chat import tool_schemas as chat_tools
@@ -81,8 +85,10 @@ class ToolTurn:
         context = TurnContext('', role='dream', cfg=cfg, memory=None, history=[], opening_turn=False,
                               observed_ratio=chat.budget.input_token_ratio(cfg), turn=chat.turn, memory_query=None)
         context.rows = []
-        context.dream_surfaced, context.dream_changes, context.dream_edited_memories, context.dream_base = {}, [], {}, 2
-        context.dream_read_receipts, context.dream_activity_reads = {}, {}
+        context.dream_surfaced, context.dream_completed_reads = {}, {}
+        context.dream_changes, context.dream_edited_memories, context.dream_base = [], {}, 2
+        context.dream_read_receipts, context.dream_activity_reads, context.dream_chat_reads = {}, {}, {}
+        context.dream_offsets = {}
         return cls(chat, context, retry_of_request_id=None, kind='dream')
 
     def __init__(self, chat, context, *, retry_of_request_id, kind):
@@ -443,6 +449,31 @@ class ToolTurn:
             '_voice_replay_call_id': replay['tool_call_id'],
         })
 
+    def _live_memory_provenance(self):
+        if self.turn.dream:
+            return {'kind': 'dream', 'run_id': self.turn.request_id,
+                    'chat_versions': self.turn.dream_pending.get('dig_back_versions', {})}
+        if self.turn.autonomy:
+            from veil.brain.memory_tool_protocol import is_memory_tool_record
+            run_id = (self.background.run_id if self.background and self.background.run_id else self.turn.request_id) or ''
+            completed = [
+                {'tool': item.get('tool') or '', 'state': item.get('state') or '',
+                 'detail': safe_tool_activity_detail(' '.join(filter(None, (
+                     item.get('tool_target') or item.get('path'),
+                     item.get('result_id') if item.get('state') == '成功' else None))), limit=300)}
+                for item in (self.turn.tool_summaries or ())
+                if isinstance(item, dict) and item.get('tool') and not is_memory_tool_record(item)
+            ]
+            return {'kind': 'autonomy', 'activity_id': f'autonomy:{run_id}', 'run_id': run_id,
+                    'completed_tools': completed}
+        mids = [r['message_id'] for r in (self.context.rows or ()) if isinstance(r, dict) and r.get('message_id')]
+        if not mids:
+            mids = [m for m in (getattr(self.context, 'mids', None) or ()) if isinstance(m, str) and m]
+        mids = list(dict.fromkeys(mids))
+        if len(mids) == 1:
+            return {'kind': 'chat', 'message_ids': mids}
+        return {'kind': 'chat', 'run_id': self.turn.request_id} if mids else None
+
     def _run_batch_call(self, attempt, refusal, overflow, next_offered):
         attempt.prepare(self.chat)
         if refusal and not overflow:
@@ -453,13 +484,17 @@ class ToolTurn:
         revisions = {} if source_read else self.context.dream_surfaced if self.turn.dream else {}
         reads = (self.chat.memory.isolated_reads(revisions)
                  if self.turn.dream and self.chat.memory else nullcontext({}))
+        from veil.brain.memory_tool_protocol import turn_provenance
         from veil.brain.storage.brain_authority import dream_writes
         writes = {} if self.turn.dream and attempt.name in ('hold', 'trace_mem') else None
+        prov = self._live_memory_provenance() if attempt.name in ('hold', 'trace_mem') else None
         token = dream_writes.set(writes)
+        prov_token = turn_provenance.set(prov)
         try:
             with reads:
                 execution = attempt.execute(self.chat, self.offered, self.messages, refusal)
         finally:
+            turn_provenance.reset(prov_token)
             dream_writes.reset(token)
         if self.turn.dream and contains_secret(execution.result):
             execution = _ToolExecution('Sensitive material omitted.', '被拒绝', attempt.name)
@@ -472,17 +507,9 @@ class ToolTurn:
                 if writes:
                     self.context.dream_edited_memories.update(writes)
                 self._record_dream_change(attempt, execution)
-                if (source_read and revisions or attempt.name == 'my_log') and result_state not in ('已截断', '结果过长'):
-                    activity = {}
-                    if attempt.name == 'my_log':
-                        try:
-                            page = json.loads(execution.result)
-                            if isinstance(page, dict) and page.get('text') and page.get('activity_id', '').startswith('autonomy:'):
-                                activity[page['activity_id'].removeprefix('autonomy:')] = page['version']
-                        except (ValueError, TypeError, KeyError):
-                            pass
-                    if source_read and revisions or activity:
-                        self.context.dream_read_receipts[attempt.call.id] = (message['content'], revisions if source_read else {}, activity)
+                if (source_read and revisions or attempt.name in ('my_log', 'dig_back')) and result_state not in ('已截断', '结果过长'):
+                    self.context.dream_read_receipts[attempt.call.id] = (
+                        message['content'], attempt.name, execution.result, revisions if source_read else {})
             if execution.state == '成功' and (replay := getattr(execution.result, 'voice_replay', None)):
                 self._append_voice_replay(replay)
         receipt = attempt.finish(execution, result_state, message)
@@ -494,17 +521,40 @@ class ToolTurn:
         return receipt
 
     def accept_dream_reads(self, outbound):
-        # A catalog, failed lookup or receipt clipped before dispatch never authorizes a write or advances progress.
+        """Only consecutive pages of one version actually sent to the model count as a full read."""
+        ctx = self.context
         for row in outbound:
             if row.get('role') != 'tool':
                 continue
-            key = row.get('tool_call_id')
-            receipt = self.context.dream_read_receipts.get(key)
-            if receipt is not None and receipt[0] == row.get('content'):
-                _, revisions, activity = receipt
-                self.context.dream_surfaced.update(revisions)
-                self.context.dream_activity_reads.update(activity)
-        self.context.dream_read_receipts.clear()
+            receipt = ctx.dream_read_receipts.get(row.get('tool_call_id'))
+            if not receipt or receipt[0] != row.get('content'):
+                continue
+            _, name, result, revisions = receipt
+            ctx.dream_surfaced.update(revisions)
+            if name in ('read_memory', 'my_log', 'dig_back') and result.startswith('{'):
+                try:
+                    page = json.loads(result)
+                except ValueError:
+                    continue
+                if 'next_offset' in page:
+                    key = (name, page['version'])
+                    if page['offset'] > ctx.dream_offsets.get(key, 0):
+                        continue
+                    if page['next_offset'] is not None:
+                        ctx.dream_offsets[key] = max(ctx.dream_offsets.get(key, 0), page['next_offset'])
+                        continue
+                    ctx.dream_offsets.pop(key, None)
+                    if name == 'my_log':
+                        ctx.dream_activity_reads[page['activity_id'].removeprefix('autonomy:')] = page['version']
+            if name == 'dig_back':
+                ctx.dream_chat_reads.update(getattr(result, 'dream_chat_reads', None) or {})
+            elif revisions:
+                complete = getattr(result, 'completed_ids', None)
+                if complete is not None:
+                    ctx.dream_completed_reads.update((k, v) for k, v in revisions.items() if k in complete)
+                elif getattr(result, 'complete_read', True):
+                    ctx.dream_completed_reads.update(revisions)
+        ctx.dream_read_receipts.clear()
 
     def _record_dream_change(self, attempt, execution):
         name, args = attempt.name, attempt.args if isinstance(attempt.args, dict) else {}

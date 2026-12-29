@@ -164,14 +164,6 @@ def requires_user_wake_after_system(provider):
     return thinking_enabled(provider) or is_deepseek_official(provider)
 
 
-def disable_thinking_for_story(provider):
-    if not isinstance(provider, dict) or provider.get('thinking') == 'disabled':
-        return False
-    if provider.get('story_thinking') in ('enabled', 'disabled'):
-        return provider['story_thinking'] == 'disabled'
-    return provider.get('model') == 'deepseek-flash' and is_deepseek_official(provider)
-
-
 def native_token_limits(provider):
     if is_deepseek_v4(provider) and is_deepseek_official(provider):
         return 393_216, 1_048_576

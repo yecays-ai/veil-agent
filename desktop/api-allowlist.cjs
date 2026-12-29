@@ -107,7 +107,6 @@ const CHAT_GET = new Map([
     (p, keys) => noQuery(p, keys) || (keys.length === 1 && p.get('failures') === '1'),
     DIAGNOSTIC_VIEWS,
   ]],
-  ['/api/diagnostics/memory-review', [noQuery, ['diagnostics', 'brain-health']]],
   ['/api/diagnostics/issues', [
     (p, keys) => onlyKeys('hours', 'module', 'limit', 'failures')(p, keys)
       && validFailures(p)
@@ -155,7 +154,6 @@ const CHAT_POST = new Map([
   ], MAIN_ONLY),
   ...posts(['/api/activity', '/api/glance', '/api/quiet-hours'], ['activity']),
   ...posts(MEMORY_POSTS, MEMORY_VIEWS),
-  ...posts(['/api/diagnostics/memory-review'], ['diagnostics', 'brain-health']),
   ...posts(['/api/models/use', '/api/models/fetch', '/api/windows-apps'], SETTINGS_VIEWS),
   ...posts(['/api/models', '/api/budget/category'], BUDGET_VIEWS),
   ...posts(['/api/exit'], ['more']),

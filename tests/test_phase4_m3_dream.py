@@ -108,6 +108,7 @@ class ToolFirstDreamTests(unittest.TestCase):
                     ('read-d', 'read_memory', {'memory_id': by_title['Morning walk follow-up']['memory_id']}),
                     ('read-a', 'my_log', {'view': 'detail', 'activity_id': payload['autonomy_activities'][0]['activity_id']}),
                     ('c1', 'dig_back', {'message_id': 'u1'}),
+                    ('c1b', 'dig_back', {'message_id': 'u2'}),
                     ('c2', 'memory_timeline', {'event_id': by_title['Lost umbrella']['event_id']}),
                     ('c3', 'profile_sheet', {}),
                 ]), 200, 40, 0, 'tool_calls'
@@ -174,7 +175,7 @@ class ToolFirstDreamTests(unittest.TestCase):
 
         # Actual modifications are persisted in Brain, LearnedContext, and ThoughtIndex.
         events = {e['title']: e for e in native.events.events().values()}
-        self.assertIn('keep weekend mornings quiet', events['Morning walk']['story'])
+        self.assertIn('keep weekend mornings quiet', memory.content_for(events['Morning walk']['memory_id']))
         self.assertEqual(events['Morning walk follow-up']['status'], 'merged')
         self.assertEqual(events['Lost umbrella']['status'], 'closed')
         # Closed event remains searchable on demand.
@@ -476,14 +477,14 @@ class ToolFirstDreamTests(unittest.TestCase):
         self.assertEqual(cons.tick()['reason'], 'skipped_night')
         self.assertEqual(len(packets), 1)
         self.assertEqual(cons.status()['effective']['last_reason'], 'no_pending_progress')
-        # A genuine page is enough to make progress; Peter may stop without reading the rest.
+        # Peter can stop, but the unseen remainder must stay discoverable.
         mode = 'read'
         self.assertTrue(cons.run_once()['ok'])
-        self.assertEqual(cons.status()['effective']['pending_memories'], 0)
+        self.assertEqual(cons.status()['effective']['pending_memories'], 1)
         self.assertEqual(cons.tick()['reason'], 'skipped_night')
         mode = 'ignore'
         self.assertTrue(cons.run_once()['ok'])
-        self.assertEqual(packets[-1]['new_memories'], [])
+        self.assertEqual(len(packets[-1]['new_memories']), 1)
         self.assertEqual(packets[-1]['last_review'], 'Reviewed what mattered.')
         self.assertEqual(native.invoke('hold', {'title': 'Next day note', 'content': 'Sunny morning.'})[1], '成功')
         cons._now = lambda: '2026-12-29T23:50:00+08:00'

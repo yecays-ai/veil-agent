@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import base64
-import logging
 import json
 import os
 import sqlite3
@@ -13,11 +12,7 @@ from pathlib import Path
 from veil.brain.storage import brain_events
 from veil.brain.storage import brain_writer
 from veil.brain.storage.brain_lock import write_lock
-from veil.brain.storage.primitives import (
-    FAILURE_LEDGER, LOOKUP_TYPES, REVIEW_ARCHIVE_PREFIX, REVIEW_LEDGER,
-    legacy_failure_ref, parse_frontmatter, record_time, review_slots, sha256_hex,
-)
-from veil.core.agent_types import UserError
+from veil.brain.storage.primitives import LOOKUP_TYPES, parse_frontmatter, sha256_hex
 from veil.paths import atomic_write_bytes
 
 
@@ -129,49 +124,6 @@ def _import_file(db, name, kind, raw, imported_at):
     db.execute('INSERT OR REPLACE INTO event_ledger_imports(source_file,sha256,row_count,completed_at) VALUES(?,?,?,?)',
                (name, digest, len(rows), imported_at))
     return {'rows': len(rows), 'sha256': digest, 'kind': kind}
-
-
-def _reconcile_panel_stories(db):
-    """Before native panel edits updated both, only replay a demonstrable latest user body edit."""
-    key = 'panel_event_story_v1'
-    if db.execute('SELECT 1 FROM meta WHERE key=?', (key,)).fetchone():
-        return
-
-    rows = db.execute("""SELECT e.event_id,m.body,e.payload_json,v.time,v.operation_reason,s.lan_edited,
-               e.story,v.old_content
-        FROM events e JOIN memories m ON e.memory_id=m.id JOIN sidecar_state s ON s.memory_id=m.id
-        JOIN versions v ON v.seq=(SELECT MAX(h.seq) FROM versions h WHERE h.memory_id=m.id
-            AND EXISTS (SELECT 1 FROM json_each(h.fields_json) WHERE value='body'))
-        WHERE m.is_deleted=0 AND m.is_tombstone=0 AND s.lan_edited IS NOT NULL
-          AND NOT EXISTS (SELECT 1 FROM json_each(v.fields_json) WHERE value='story')
-          AND e.status IS NOT 'merged' AND e.story IS NOT m.body""")
-    edits = []
-    for event_id, body, raw, stamp, reason, mark, story, prior in rows:
-        if not (reason or '').endswith((' edited this memory in the memory page.',
-                                       ' restored an earlier version on the memory page.')):
-            continue
-        # The old editor could show a head/tail projection. Never discard its unseen middle.
-        _, original = parse_frontmatter(prior or '')
-        if ' '.join(original.split()) != ' '.join((story or '').split()):
-            if not story or original.count(' … ') != 1 or body.count(' … ') != 1:
-                continue  # No exact correspondence: retain both pieces of evidence untouched.
-            left, right = original.split(' … ')
-            new_left, new_right = body.split(' … ')
-            if not left or not right or not story.startswith(left) or not story.endswith(right):
-                continue
-            body = new_left + story[len(left):-len(right)] + new_right
-        version, marked = record_time(stamp), record_time(mark)
-        saved = record_time(json.loads(raw or '{}').get('last_story_at'))
-        # Old versions used second precision, their matching panel receipt recorded microseconds.
-        if version and marked and version == marked.replace(microsecond=0):
-            version = marked
-        if version and (not saved or version.astimezone() > saved.astimezone()):
-            edits.append((body, event_id))
-    if edits:
-        brain_writer.verify_trusted_digest(db)
-        db.executemany('UPDATE events SET story=? WHERE event_id=?', edits)
-        brain_writer.apply_digest(db)
-    db.execute('INSERT INTO meta(key,value) VALUES(?,?)', (key, '1'))
 
 
 def _compact_event_extensions(db):
@@ -352,125 +304,6 @@ def compact_cards(connection):
         connection.execute('INSERT INTO meta(key,value) VALUES(?,?)', (key, '1'))
 
 
-def pending_review(row):
-    items = row.get('items') or [{'kind': 'update', 'id': row.get('memory_id'),
-             'ref': row.get('ref') or f"update:{row.get('memory_id') or ''}",
-             'draft': row.get('draft'), 'seen': row.get('seen'), 'dismissed_at': row.get('dismissed_at'),
-             'problem': 'fact_mismatch', 'what': 'fact_mismatch'}]
-    return {**row, 'kind': 'manual-review', 'items': items}
-
-
-def migrate_experience_reviews(store, role):
-    """Normalize old draft/receipt shapes on startup, with a byte-exact restorable copy."""
-
-    name = f'{role}/{REVIEW_LEDGER}'
-    path = Path(store.root) / name
-    if not path.exists() and not (path.parent / FAILURE_LEDGER).exists():
-        return True
-    with store.mutex:
-        rows = store.read_incremental(name)
-        old = {'deferred-update', 'deferred-applied', 'deferred-conflict', 'update-pending-review'}
-        try:
-            failures = {legacy_failure_ref(r): r for r in store.read(f'{role}/{FAILURE_LEDGER}')
-                        if isinstance(r.get('draft'), str) and r['draft'].strip()}
-        except (OSError, UserError):
-            logging.getLogger(__name__).warning('Legacy experience failure ledger preserved; repair it to retry draft migration')
-            return False
-        if not failures and not any(row.get('kind') in old for row in rows):
-            return True
-        # Explicit recovery-state always outranked an old deferred receipt, regardless of order.
-        states = {(r.get('source_key'), r.get('ref')) for r in rows if r.get('kind') == 'recovery-state'}
-        rewritten = []
-        for row in rows:
-            kind = row.get('kind')
-            if kind == 'deferred-update':
-                if not (key := row.get('deferred_key')):
-                    continue  # The original bytes are retained in the archive.
-                item = {'kind': 'update', 'id': row.get('memory_id'), 'ref': 'deferred',
-                        'draft': row.get('text'), 'seen': row.get('seen'), 'deferred': True}
-                row = {**row, 'kind': 'manual-review', 'source_key': key, 'items': [item], 'legacy': True}
-            elif kind == 'update-pending-review':
-                row = pending_review(row)
-            elif kind in ('deferred-applied', 'deferred-conflict'):
-                key = row.get('deferred_key')
-                if (key, 'deferred') in states:
-                    continue
-                row = {'kind': 'recovery-state', 'source_key': key, 'ref': 'deferred',
-                       'status': 'recovered' if kind == 'deferred-applied' else 'historical',
-                       'time': row.get('time') or ''}
-            if kind in ('deferred-update', 'update-pending-review'):
-                # Keep the draft only inside the review, so dismissing it actually removes it.
-                row = {k: v for k, v in row.items() if k not in ('text', 'draft', 'seen')}
-            if failures and not row.get('source_key'):
-                if row.get('kind') == 'recovery-state' and (failure := failures.get(row.get('ref'))):
-                    row = {**row, 'source_key': failure.get('source_key') or ''}
-                elif row.get('kind') == 'manual-review':
-                    items = [it for _, it in review_slots(row) if isinstance(it, dict)]
-                    if any(it['ref'] in failures for it in items):
-                        for item in items:
-                            failure = failures.get(item['ref'], {})
-                            rewritten.append({**row, 'items': [item], 'source_key': failure.get('source_key') or '',
-                                              'message_ids': failure.get('message_ids') or row.get('message_ids') or []})
-                        continue
-            rewritten.append(row)
-        known = {i.get('ref') for r in rewritten if r.get('kind') == 'manual-review'
-                 for i in r.get('items') or [] if isinstance(i, dict)}
-        for ref, f in failures.items():
-            if ref in known:
-                continue
-            item = {k: f.get(k) for k in ('id', 'title', 'continues', 'seen', 'entry_index', 'model', 'draft', 'what')}
-            item.update(ref=ref, kind=f.get('kind') or ('update' if f.get('id') else 'entry'),
-                        problem=f.get('problem') or f.get('what') or 'legacy failure', failure_time=f.get('time'))
-            rewritten.append({'kind': 'manual-review', 'legacy': True, 'time': f.get('time'), 'items': [item],
-                              'source_key': f.get('source_key') or '', 'covers': f.get('covers') or [],
-                              'message_ids': f.get('message_ids') or []})
-        if rewritten == rows:
-            return True
-        if path.exists():
-            raw = path.read_bytes()
-            backup = path.parent / 'archive' / (REVIEW_ARCHIVE_PREFIX + sha256_hex(raw)[:16]) / path.name
-            atomic_write_bytes(backup, raw)
-        atomic_write_bytes(path, b''.join((json.dumps(r, ensure_ascii=False) + '\n').encode() for r in rewritten))
-    return True
-
-
-def _migrate_experience_revisions(db, store, role):
-    event_key, card_key = 'experience_event_receipts_v1', 'experience_card_receipts_v1'
-    done = {r[0] for r in db.execute('SELECT key FROM meta WHERE key IN (?,?)', (event_key, card_key))}
-    if len(done) == 2:
-        return
-    receipts, cards = [], {}
-    for row in store.read_incremental(f'{role}/{REVIEW_LEDGER}'):
-        event_id, key, mid = row.get('event_id'), row.get('source_key'), row.get('memory_id')
-        if row.get('kind') != 'update' or not isinstance(key, str) or not key:
-            continue
-        if not event_id and mid and card_key not in done and isinstance(row.get('source'), dict):
-            cards.setdefault(mid, []).append(row)
-        elif (event_key not in done and isinstance(event_id, str) and event_id
-              and db.execute('SELECT 1 FROM events WHERE event_id=?', (event_id,)).fetchone()
-              and not brain_events.revision_recorded(db, key)):
-            receipts.append({'event_id': event_id, 'memory_id': mid, 'source_key': key, 'at': row.get('time')})
-
-    # Only pair complete, ordered histories. Never guess which version a missing receipt belonged to.
-    for mid, updates in cards.items():
-        versions = db.execute("""SELECT seq FROM versions WHERE memory_id=? AND operation_reason='经历整理：按后来的变化重写'
-            AND EXISTS (SELECT 1 FROM json_each(fields_json) WHERE value='body') ORDER BY seq""", (mid,)).fetchall()
-        if len(versions) != len(updates):
-            continue
-        for row, (seq,) in zip(updates, versions):
-            if not brain_events.revision_recorded(db, row['source_key']):
-                receipts.append({'memory_id': mid, 'source_key': row['source_key'], 'at': row.get('time'),
-                                 'version_seq': seq, 'source': {k: v for k, v in row['source'].items() if k != 'versions'}})
-    if receipts:
-        brain_writer.verify_trusted_digest(db)
-        for receipt in receipts:
-            brain_events.append_ledger(db, 'event-revision', {
-                **receipt, 'state': 'done', 'legacy': True,
-                'revision_id': 'legacy-experience:' + sha256_hex(receipt['source_key'])[:16]})
-        brain_writer.apply_digest(db)
-    db.executemany('INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)', [(event_key, '1'), (card_key, '1')])
-
-
 def _promote_event_history(db, *, imported=False):
     """Match an old timeline original to its exact card history once, not whenever Lan opens it."""
     marker = 'event_history_v1'
@@ -519,8 +352,6 @@ def migrate_role(store, role, archive_root=None):
     kinds = {'events.jsonl': 'events', 'event-stages.jsonl': 'event-stages',
              **brain_events.EVENT_LEDGER_FILES, brain_events.EVENT_STATE_FILE: 'event-state'}
     with write_lock(store, role), closing(sqlite3.connect(db_path, timeout=30)) as db:
-        draft = role_dir / (brain_events.PENDING_DIGEST + '.json')
-        legacy_draft = draft.read_bytes() if draft.is_file() else None
         files = {name: path.read_bytes() for name in kinds if (path := role_dir / name).is_file()}
         brain_writer.ensure_schema(db)
         reconcile_sidecar_state(db)
@@ -533,9 +364,6 @@ def migrate_role(store, role, archive_root=None):
             db.execute("CREATE INDEX IF NOT EXISTS events_memory ON events(memory_id)")
             db.execute("CREATE INDEX IF NOT EXISTS stages_owner ON event_stages(event_id)")
             db.execute("DROP INDEX IF EXISTS versions_memory")  # the covering index has the same leftmost key
-            if (not db.execute("SELECT 1 FROM meta WHERE key='experience_reviews_v1'").fetchone()
-                    and migrate_experience_reviews(store, role)):
-                db.execute("INSERT INTO meta(key,value) VALUES('experience_reviews_v1','1')")
             _repair_legacy_visibility(db)
             if brain_writer.migrate_continuations(db):
                 brain_writer.apply_digest(db)
@@ -547,28 +375,14 @@ def migrate_role(store, role, archive_root=None):
                 brain_writer.verify_trusted_digest(db)
                 brain_events.ensure_schema(db, commit=False)
                 brain_writer.apply_digest(db)
-            db.execute(brain_events.REVISION_INDEX)
             _compact_event_extensions(db)
             manifest = {}
             if files:
                 brain_writer.verify_trusted_digest(db)
                 manifest = {name: _import_file(db, name, kinds[name], raw, stamp) for name, raw in files.items()}
                 brain_writer.apply_digest(db)
-            if legacy_draft is not None:
-                # A crash after commit can leave an identical copy. Never replace a different batch.
-                saved, = _read_records(legacy_draft, draft.name, state=True)
-                current = brain_events.read_state(db, brain_events.PENDING_DIGEST)
-                if current and current != saved:
-                    raise ValueError('Conflicting pending experience batches')
-                brain_writer.verify_trusted_digest(db)
-                brain_events.write_state(db, brain_events.PENDING_DIGEST, saved)
-                brain_writer.apply_digest(db)
-            _reconcile_panel_stories(db)
             _promote_event_history(db, imported='event-versions.jsonl' in files)
-            _migrate_experience_revisions(db, store, role)
             index_library_text(db)
-        if legacy_draft is not None and draft.read_bytes() == legacy_draft:
-            draft.unlink()
         if not manifest:
             return {'migrated_files': 0, 'rows': 0}
 

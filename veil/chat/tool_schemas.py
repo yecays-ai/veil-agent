@@ -255,10 +255,15 @@ def tool_schemas(chat, inventory=False, full=False):
     if chat.turn.dream:
         schemas = [s for s in schemas if s['function']['name'] in DREAM_TOOLS]
         for i, schema in enumerate(schemas):
-            if schema['function']['name'] in ('mem_shelf', 'my_log'):
+            if schema['function']['name'] in ('mem_shelf', 'my_log', 'dig_back'):
                 schema = deepcopy(schema)
-                schema['function']['parameters']['properties']['pending_only'] = _p(
-                    'boolean', description='Directory/recent: only items pending when this Dream began. Omit to browse all visible history.')
+                props = schema['function']['parameters']['properties']
+                props['pending_only'] = _p(
+                    'boolean', description='Only items pending when this Dream began. Omit to browse all visible history.')
+                if schema['function']['name'] == 'dig_back':
+                    props['offset'] = _p('integer', description='With message_id: continue at next_offset, passing version.')
+                    props['version'] = _p('string', description='Version of the long message being continued.')
+                    props['after'] = _p('string', description='With pending_only=true: resume after the previous page\'s next_after message ID.')
                 schemas[i] = schema
     if chat.tool_groups and not configurable and not chat.turn.dream:
         groups, directories = grouped_schemas(schemas, chat.tool_groups, chat.mcp_services, autonomy=chat.turn.autonomy)

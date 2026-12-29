@@ -224,9 +224,10 @@ class ReportTests(Base):
             data = overview(self.root, self.role, hub=live)
         paths = [call.args[0] for call in read.call_args_list]
         for source in ('tools.jsonl', 'provider-errors.jsonl', 'context-log.jsonl',
-                       'autonomy.jsonl', 'memory/_agent/diagnostics.jsonl', 'experience-memory.jsonl'):
+                       'autonomy.jsonl', 'memory/_agent/diagnostics.jsonl'):
             self.assertEqual(paths.count(self.root / self.role / source), 1, source)
         mcp.view.assert_called_once()
+        self.assertNotIn(self.root / self.role / 'experience-memory.jsonl', paths)
         experience.status.assert_called_once()
         self.assertEqual({row['id']: row['state'] for row in data['modules']}['mcp'], 'error')
         self.assertTrue(any(row['kind'] == 'mcp_error' for row in data['issues']))
@@ -549,7 +550,7 @@ class S2MaintenanceClosureTests(Base):
             mcp_error_times={'garden': iso(6)},
         )
         kinds = {row['kind'] for row in issues}
-        self.assertTrue({'health_scheduler_error', 'consolidation_error', 'experience_run_error', 'crash', 'mcp_error'} <= kinds)
+        self.assertTrue({'health_scheduler_error', 'consolidation_error', 'crash', 'mcp_error'} <= kinds)
         mcp_issue = next(row for row in issues if row['kind'] == 'mcp_error')
         self.assertTrue(mcp_issue['time'])
 
@@ -562,7 +563,6 @@ class S2MaintenanceClosureTests(Base):
             self.assertNotIn(secret, text)
         for private in ('MEMORY-TITLE-TEXT', 'MEMORY-DRAFT-TEXT', 'MODEL-OUTPUT-TEXT'):
             self.assertNotIn(private, text)
-        self.assertIn('too long', text)
         self.assertIn('[已隐藏]', text)
         self.assertIn('web_service_traceback.txt', '\n'.join(str(i) for i in issues))
 

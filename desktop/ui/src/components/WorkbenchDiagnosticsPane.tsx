@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { Copy } from "lucide-react";
-import { MemoryReviewDialog } from "./MemoryReviewDialog";
 import type { WorkbenchPaneStatus } from "./WorkbenchInstructionsPane";
 import { api, copyText } from "../liveChat";
 import { VEIL_BUTTON, VEIL_PANEL_STYLE, formatShortTime, useAsyncTask } from "./uiPrimitives";
@@ -54,13 +53,11 @@ export function WorkbenchDiagnosticsPane({
   active,
   isMobile,
   refreshTick,
-  showReviewDialog,
   onStatus,
 }: {
   active: boolean;
   isMobile: boolean;
   refreshTick: number;
-  showReviewDialog: boolean;
   onStatus: (status: WorkbenchPaneStatus) => void;
 }) {
   const [overview, setOverview] = useState<Overview | null>(null);
@@ -151,7 +148,6 @@ export function WorkbenchDiagnosticsPane({
 
   return (
     <div hidden={!active} className={active ? "flex-1 flex flex-col min-h-0 overflow-hidden veil-stage-enter" : "hidden"}>
-      {active && showReviewDialog && <div className="px-5 pt-3"><MemoryReviewDialog /></div>}
       {task.error && <p role="alert" className="text-sm px-5 py-2 text-danger">{task.error}</p>}
       {task.busy && !overview && <p className="text-sm px-5 py-2">读取中…</p>}
       <div className="overflow-y-auto veil-scroll flex-1">

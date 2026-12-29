@@ -38,7 +38,7 @@ GET = STRICT_QUERIES | {
     '/api/brain/health', '/api/brain/health/export',
     '/api/instructions', '/api/budget/summary', '/api/mcp', '/api/mobile/nowhere',
     '/api/diagnostics/overview', '/api/diagnostics/issues',
-    '/api/diagnostics/trace', '/api/diagnostics/report', '/api/diagnostics/memory-review',
+    '/api/diagnostics/trace', '/api/diagnostics/report',
 }
 PAGE_WRITES = {
     '/api/peter-page', '/api/instructions',
@@ -49,7 +49,6 @@ PAGE_WRITES = {
     '/api/brain/consolidation/settings', '/api/brain/consolidation/run',
     '/api/budget/category', '/api/models', '/api/models/fetch', '/api/experience-memory', '/api/work-checkpoint',
     '/api/activity', '/api/glance', '/api/quiet-hours', '/api/mcp',
-    '/api/diagnostics/memory-review',
 }
 POST = PAGE_WRITES | {
     '/api/send', '/api/composing', '/api/stop', '/api/media',

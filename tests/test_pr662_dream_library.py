@@ -76,19 +76,11 @@ class DreamLibraryReviewTest(TestCase):
             selected = owner + 'west'
             self.assertEqual(self.items(id=mid)[0]['event']['event_id'], selected)
             self.assertEqual(read_dream_memories(self.db, mid)[0]['event_id'], selected)
-            with BrainRead(self.db) as db:
-                self.assertEqual(db.experience_candidates([mid], events=True)[mid]['event_id'], selected)
             self.put_events(mid, [(owner + east_closed[0], *east_closed[1:])])
             self.assertEqual(read_dream_memories(self.db, mid)[0]['event_id'], owner + 'west')
-            with BrainRead(self.db) as db:
-                self.assertEqual(db.experience_candidates([mid], events=True)[mid]['event_id'], owner + 'west')
-            self.assertEqual(self.memory.experience_candidates([mid], events=self.tools.events)[mid]['event_id'], owner + 'west')
             self.put_events(mid, [(owner + west_finished[0], *west_finished[1:])])
             self.assertEqual(read_dream_memories(self.db, mid), [])
             self.assertNotIn(mid, [item['id'] for item in read_dream_memories(self.db)])
-            # Experience may revisit a finished story; Dream must not reorganise it.
-            with BrainRead(self.db) as db:
-                self.assertEqual(db.experience_candidates([mid], events=True)[mid]['event_id'], owner + 'west')
         same_instant = self.hold('UTC tie', title='UTC tie')
         self.put_events(same_instant, [
             ('z-tie', '2026-05-01T10:00:00-04:00', 'open', ''),
@@ -98,8 +90,6 @@ class DreamLibraryReviewTest(TestCase):
         self.assertEqual(self.items(id=same_instant)[0]['event']['event_id'], 'a-tie')
         self.put_events(same_instant, [('z-tie', '2026-05-01T12:00:00-04:00', 'closed', 'finished')])
         self.assertEqual(read_dream_memories(self.db, same_instant)[0]['event_id'], 'a-tie')
-        self.assertEqual(self.memory.experience_candidates([same_instant], events=self.tools.events)
-                         [same_instant]['event_id'], 'z-tie')
 
     def test_search_matches_display_without_edit_normalisation(self):
         mid = self.hold('  moon\r\n', why_remembered='book')

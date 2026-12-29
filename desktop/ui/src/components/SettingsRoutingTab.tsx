@@ -82,7 +82,7 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
   return (
     <div className={`${VEIL_PANEL} space-y-4`} style={VEIL_PANEL_STYLE}>
       <p className="text-xs leading-relaxed">
-        {chatSubscription ? planBillingNotice(background) : "经历整理、事件故事和已开启的日历自动记事按聊天模型计费。"}
+        {chatSubscription ? planBillingNotice(background) : "已开启的日历自动记事按聊天模型计费。"}
       </p>
       {ROLES.map(([id, label]) => (
         <div key={id} className="flex items-center justify-between gap-3">

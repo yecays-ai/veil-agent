@@ -151,15 +151,11 @@ class WorkspaceRoutes:
             stamp, activity_spend, snapshot = budget.reporting_snapshot(cfg.id)
         except (UserError, OSError, UnicodeError):
             return http_response(503, {'error': '暂时无法核对费用账本。'})
-        experience = getattr(self.hub.chat, 'experience', None)
-        experience_budget = experience.status() if experience is not None else None
         autonomy_limits = self.hub.activity.autonomy_settings(cfg)
         wake_active = getattr(getattr(self.hub, 'autonomy', None), 'active', False)
         periods = {period: {f'{key}_cny': format_cny(value) for key, value in totals.items()}
                    for period, totals in snapshot['periods'].items()}
         caps = snapshot['category_caps']
-        if experience_budget:
-            caps['experience_memory'] = experience_budget['daily_budget_cny']
         for key in caps:
             snapshot['category_spend'].setdefault(key, (0, 0))
 
@@ -183,7 +179,6 @@ class WorkspaceRoutes:
                 'max_tool_steps': cfg.autonomy.get('max_tool_steps', (cfg.tools or {}).get('max_steps', 1)),
                 'glance_max_steps': min((cfg.glance or {}).get('max_steps', 4), 4),
             },
-            'experience_memory': experience_budget,
         })
 
     def _post_category_budget(self, body):

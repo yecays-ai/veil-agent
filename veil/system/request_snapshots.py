@@ -127,7 +127,7 @@ def _source(label):
     from veil import prompts
     data_sources = {
         'memory.learned': 'Brain 习得认知 · learned-context',
-        'memory.experience': '近期经历 · experience-memory.jsonl + 当前记忆正文',
+        'memory.experience': '近期经历 · 当前记忆正文与待回顾聊天索引',
         'relationship_base': 'Brain 关系底座 · learned-context',
         'background': '本轮匹配的背景资料',
         'assistant': '本轮 assistant 消息与工具调用',

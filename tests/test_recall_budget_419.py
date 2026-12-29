@@ -585,7 +585,7 @@ class AdjacentStoryOwnershipTests(MemoryLevelFixture, unittest.TestCase):
         text = '\n'.join(message['content'] for message in memory.finish_recall())
         self.assertIn('OWN_END_A', text)
         self.assertIn('OWN_END_B', text)
-        events = EventMemory(memory, {'enabled': True}, model=None)
+        events = EventMemory(memory, {'enabled': True})
         a, _, _ = events.timeline('ea')
         b, _, _ = events.timeline('eb')
         self.assertIn('OWN_END_A', a)

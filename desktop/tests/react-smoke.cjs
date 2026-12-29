@@ -279,20 +279,16 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     'voice style save did not finish before checkpoint close');
   await run('window.confirm=()=>true;[...document.querySelectorAll("button")].find(e=>e.textContent==="结束断点").click()');
   await wait(()=>checkpoint.status==='closed','checkpoint close did not use the real endpoint');
-  // Diagnostics tab: time filter, trace, and MemoryReviewDialog portal unmount across tab switches
+  // Diagnostics tab: time filter and trace across tab switches
   await run('[...document.querySelectorAll("[role=tab]")].find(e=>e.textContent.includes("系统诊断")).click()');
   await wait(()=>run('document.body.textContent.includes("异常-72h")'),'diagnostics issues not loaded');
   await run('[...document.querySelectorAll("button")].find(b=>b.textContent==="查看这一轮").click()');
   await wait(()=>run('document.body.textContent.includes("trace-tr-72")'),'diagnostics trace not loaded');
   await run(`(()=>{const s=document.querySelector("select");s.value="24";s.dispatchEvent(new Event("change",{bubbles:true}));})()`);
   await wait(()=>run('document.body.textContent.includes("异常-24h") && !document.body.textContent.includes("trace-tr-72")'),'diagnostics time filter did not refresh or clear trace');
-  await run('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="待核查草稿").click()');
-  await wait(()=>run('!!document.querySelector("[role=dialog][aria-label=待核查的记忆草稿]") && document.body.textContent.includes("核查草稿1")'),'memory review dialog portal did not open');
-  // Switch back to Instructions tab while review dialog is open -> portal must unmount and draft must survive
   const instructionReads=()=>requests.filter(([method,url])=>method==='GET'&&url==='/api/instructions').length;
   const previousReads=instructionReads();
   await run('[...document.querySelectorAll("[role=tab]")].find(e=>e.textContent.includes("指令集")).click()');
-  await wait(()=>run('!document.querySelector("[role=dialog][aria-label=待核查的记忆草稿]")'),'memory review portal leaked across tab switch');
   assert.equal(await run('document.querySelector("textarea")?.value'),'未保存草稿A','instruction draft lost across 3-tab round-trip');
   // Wait for the entry refresh before clicking, then control the old response explicitly.
   const refreshReady=()=>run('document.querySelector("button[aria-label=刷新]")?.disabled===false');
@@ -317,13 +313,6 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   await run('window.confirm=()=>true;[...document.querySelectorAll("button")].find(b=>b.textContent.includes("恢复默认")).click()');
   await wait(()=>instructionWrites.length===2,'instruction reset not sent');
   assert.deepEqual(instructionWrites[1],{id:'inst-b',action:'reset'});
-  // Re-enter Diagnostics and verify MemoryReviewDialog reopens and closes cleanly
-  await run('[...document.querySelectorAll("[role=tab]")].find(e=>e.textContent.includes("系统诊断")).click()');
-  await wait(()=>run('[...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="待核查草稿")'),'review trigger missing on re-enter');
-  await run('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="待核查草稿").click()');
-  await wait(()=>run('!!document.querySelector("[role=dialog][aria-label=待核查的记忆草稿]")'),'review dialog did not reopen');
-  await run('document.querySelector("[role=dialog][aria-label=待核查的记忆草稿] button[aria-label=关闭]").click()');
-  await wait(()=>run('!document.querySelector("[role=dialog][aria-label=待核查的记忆草稿]")'),'review dialog did not close');
   await run(`document.querySelector('button[aria-label="聊天"]').click()`);
   await wait(()=>run(`!!document.querySelector('button[aria-label="聊天设置"]')`),'chat settings missing');
   await run(`document.querySelector('button[aria-label="聊天设置"]').click()`);

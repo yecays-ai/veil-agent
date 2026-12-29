@@ -264,7 +264,7 @@ class MemoryFailureClassificationTests(unittest.TestCase):
 
         send = self.embedding_sender()
         self.budget.daily = Decimal('0.00001')
-        events = EventMemory(self.memory, model=None)
+        events = EventMemory(self.memory)
         first = events.record('The teal whale print.', 'Whale', at='2026-10-01')
         self.assertTrue(first['index_pending'])
         self.assertEqual(send.call_count, 0)
@@ -276,7 +276,6 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         result = events.revise(
             second['event_id'], 'Rain made the ride home feel quiet.',
             seen=self.memory.content_for(second['memory_id']),
-            seen_story=events.story.event(second['event_id'])['story'],
             why='tidy',
         )
         self.assertEqual(result, 'revised')

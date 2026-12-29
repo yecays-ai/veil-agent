@@ -13,7 +13,7 @@ from test_recall_rotation import seed_brain_rows
 from veil.brain.memory_agent import Memory, memory_dir
 from veil.brain.memory_native import NativeMemoryTools
 from veil.brain.storage import brain_writer
-from veil.brain.storage.brain_migrate import migrate_experience_reviews, migrate_role
+from veil.brain.storage.brain_migrate import migrate_role
 from veil.core.veil_agent import Budget, Character, Chat, Store, UserError
 
 
@@ -133,8 +133,7 @@ class MemoryTests(unittest.TestCase):
         self.assertIn('没有这个记忆编号', self.memory.command(f'/delete {key} 确认'))
         self.assertFalse((self.store.root / 'fake/memory/_agent/state.jsonl').exists())
 
-    def test_panel_delete_erases_migrated_drafts_without_losing_other_reviews(self):
-        from veil.brain.storage.primitives import legacy_failure_ref
+    def test_panel_delete_erases_legacy_experience_drafts_without_losing_other_reviews(self):
         key, other = self.save('private marker'), self.save('keep this')
         ledger, failures = 'fake/experience-memory.jsonl', 'fake/experience-memory-failures.jsonl'
         self.store.append(ledger, dict(kind='deferred-update', deferred_key='x', memory_id=key,
@@ -142,46 +141,16 @@ class MemoryTests(unittest.TestCase):
         self.store.append(ledger, dict(kind='manual-review', source_key='y', items=[
             dict(id=key, ref='a', draft='private marker'), dict(id=other, ref='b', draft='keep this')]))
         self.store.append(failures, dict(kind='update', id=key, draft='private marker', seen='private marker'))
-        legacy = dict(time='old', kind='entry', title='private marker', draft='private marker', source_key='z')
-        self.store.append(failures, legacy)
-        self.store.append(ledger, dict(kind='recovery-state', source_key='z', ref=legacy_failure_ref(legacy),
-                                       status='recovered', memory_id=key))
-        migrate_experience_reviews(self.store, 'fake')
-        backup, = (self.store.root / 'fake/archive').glob('experience-reviews-*/experience-memory.jsonl')
-        self.assertIn(b'private marker', backup.read_bytes())
         native = NativeMemoryTools(self.memory, 500)
         with patch('veil.brain.storage.brain_writer.save_delete_request', side_effect=OSError('receipt unavailable')):
             self.assertEqual(native.panel_delete(key), (False, '未确认删除，稍后可以重试。'))
         self.assertTrue(self.open().refresh_visibility(key))
-        # Even a later damaged target line must be detected before any former file is rewritten.
-        original = backup.read_bytes()
-        backup.write_bytes(original + ('{"memory_id":"' + key).encode())
-        failure_file = self.store.root / failures
-        before = failure_file.read_bytes()
-        self.assertFalse(native.panel_delete(key)[0])
-        self.assertEqual(failure_file.read_bytes(), before)
-        torn_other = b'{"unrelated_incomplete":'
-        backup.write_bytes(original + torn_other)
-        from veil.paths import atomic_write_bytes
-        def unavailable(path, data):
-            if path == backup:
-                raise OSError('fixture: archive unavailable after first write')
-            atomic_write_bytes(path, data)
-        with patch('veil.paths.atomic_write_bytes', side_effect=unavailable):
-            ok, message = native.panel_delete(key)
-        self.assertFalse(ok)
-        self.assertIn('不再参与召回', message)
-        self.assertFalse(self.open().refresh_visibility(key))
-        self.assertNotEqual(failure_file.read_bytes(), before)
-        self.assertTrue(self.open()._brain_read(lambda r: r.confirmed_delete_pending(key)))
-        self.assertTrue(NativeMemoryTools(self.open(), 500).panel_delete(key)[0])
-        self.assertTrue(backup.read_bytes().endswith(torn_other))
-        migrate_experience_reviews(self.store, 'fake')
+        self.assertTrue(native.panel_delete(key)[0])
         self.assertTrue(self.open().deleted_for(key))
-        for path in (self.store.root / ledger, self.store.root / failures, backup):
+        for path in (self.store.root / ledger, self.store.root / failures):
             self.assertNotIn(b'private marker', path.read_bytes())
         self.assertEqual(next(r['items'] for r in self.store.read(ledger) if r.get('source_key') == 'y'),
-                         [dict(id=other, ref='b', draft='keep this', entry_index=1)])
+                         [dict(id=other, ref='b', draft='keep this')])
 
     def test_memories_deleted_before_erase_existed_are_erased_once_on_start(self):
         key = self.save('old secret')
@@ -207,27 +176,6 @@ class MemoryTests(unittest.TestCase):
         self.assertTrue(reopened.deleted_for(key))
         self.assertFalse(reopened._brain_read(lambda reader: reader.confirmed_delete_pending(key)))
         self.assertEqual(reopened.notices(), [])
-
-    def test_torn_optional_failure_ledger_does_not_block_memory_and_can_be_retried(self):
-        ledger = self.store.root / 'fake/experience-memory-failures.jsonl'
-        torn = b'{"kind":'
-        ledger.write_bytes(torn)
-        def migrated():
-            with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
-                return db.execute("SELECT 1 FROM meta WHERE key='experience_reviews_v1'").fetchone()
-        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db, db:
-            db.execute("DELETE FROM meta WHERE key='experience_reviews_v1'")
-        with self.assertLogs('veil.brain.storage.brain_migrate', level='WARNING'):
-            reopened = self.open()
-        self.assertEqual(ledger.read_bytes(), torn)
-        self.assertIsNone(migrated())
-        self.assertIn('新建→', reopened.call('hold', {'title': 'A note', 'content': 'fictional live memory'}))
-        ledger.write_text(json.dumps({'kind': 'entry', 'draft': 'fixed fictional draft', 'source_key': 'fixture'})+'\n',
-                          encoding='utf8')
-        self.open()
-        self.assertTrue(migrated())
-        reviews = self.store.read('fake/experience-memory.jsonl')
-        self.assertIn('fixed fictional draft', [item['draft'] for row in reviews for item in row.get('items', [])])
 
     def test_failed_delete_stays_private_until_retry_here_or_after_restart(self):
         kept, immediate, later = [self.save(label) for label in ('kept body', 'immediate retry', 'later retry')]
@@ -325,7 +273,7 @@ class MemoryTests(unittest.TestCase):
         with patch.object(self.memory, '_search', side_effect=MemoryToolError('unknown')):
             self.memory.context('FICTIONAL_QUERY')
         from veil.brain.brain_health import _runtime_failures
-        groups = _runtime_failures([self.memory.last_recall_debug], [], [])[1]
+        groups = _runtime_failures([self.memory.last_recall_debug], [])[1]
         self.assertEqual(groups, {'retrieval:search_failed:MemoryToolError': 1})
         row = json.loads(self.diagnostics_text().splitlines()[-1])
         self.assertEqual(row, {

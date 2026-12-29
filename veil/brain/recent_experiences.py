@@ -194,22 +194,9 @@ def recent_experience_context(store, cfg, *, now_stamp=None, for_autonomy=False)
 
 
 def experience_health(status):
-    """One current-work verdict for health inspection, diagnostics and maintenance notices."""
-    last, recovery = status.get('last') or {}, status.get('recovery') or {}
+    """Health verdict for recent-experience context and Dream unreviewed-chat switch."""
     if status.get('enabled') is False:
         return 'paused'
     if status.get('available') is False:
         return 'unknown'
-    if status.get('enabled') and status.get('available') and status.get('worker_exited'):
-        return 'stalled'
-    backlog = sum(int(recovery.get(key) or 0) for key in ('pending', 'needs-review', 'needs-source'))
-    pending = status.get('pending_chars')
-    if last.get('kind') == 'error' and (pending is None or pending > 0 or backlog):
-        return 'error'
-    if any(recovery.get(key) for key in ('needs-review', 'needs-source')):
-        return 'attention'
-    if last.get('kind') == 'budget':
-        return 'budget'
-    if last:
-        return 'observed'
     return 'idle' if status.get('enabled') and status.get('available') else 'unknown'

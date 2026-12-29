@@ -309,12 +309,9 @@ test('Peter page API is allowed for the main and detached window', async () => {
   assert.equal(allowed('/api/events?after=0', 'GET', 'unknown-window'), false);
   assert.equal(allowed('/api/mcp?retry=1', 'GET', 'mcp'), true);
   assert.equal(allowed('/api/mcp?retry=1', 'GET', 'more'), false);
-  assert.equal(allowed('/api/diagnostics/memory-review', 'GET', 'diagnostics'), true);
-  assert.equal(allowed('/api/diagnostics/memory-review?', 'GET', 'brain-health'), false);
-  assert.equal(allowed('/api/diagnostics/memory-review#ignored', 'GET', 'brain-health'), false);
-  assert.equal(allowed('/api/diagnostics/memory-review', 'POST', 'brain-health'), true);
+  assert.equal(allowed('/api/diagnostics/memory-review', 'GET', 'diagnostics'), false);
+  assert.equal(allowed('/api/diagnostics/memory-review', 'POST', 'brain-health'), false);
   assert.equal(allowed('/api/diagnostics/verify-tool', 'POST', 'brain-health'), false);
-  assert.equal(allowed('/api/diagnostics/memory-review', 'GET', 'activity'), false);
   assert.equal(allowed('/api/brain/health?format=markdown', 'GET', 'brain-health'), true);
   assert.equal(allowed('/api/brain/health?format=html', 'GET', 'brain-health'), false);
   assert.equal(allowed('/api/brain/health/scan', 'POST', 'brain-home'), true);
@@ -351,22 +348,10 @@ test('chat IPC scopes memory and maintenance actions to their supported windows'
       ['/api/memory/lock', { id: 'memory', locked: true }],
     ]) assert.equal((await handler({ view, trusted: true }, route, body)).status, 200);
   }
-  const diagnosticsActions = [
-    ['/api/diagnostics/memory-review', { action: 'dismiss', ref: 'fixture', source_key: 'test' }],
-  ];
-  for (const [route, body] of diagnosticsActions) {
-    for (const view of [null, 'chat', 'diagnostics'])
-      assert.equal((await handler({ view, trusted: true }, route, body)).status, 200);
-    for (const view of ['memory', 'context', 'workspace-events'])
-      assert.equal((await handler({ view, trusted: true }, route, body)).status, 403);
-    assert.equal((await handler({ view: 'diagnostics', trusted: false }, route, body)).status, 403);
-  }
   assert.equal((await handler({ view: 'diagnostics', trusted: true }, '/api/diagnostics/overview', {})).status, 403);
-  assert.equal((await handler({ view: 'diagnostics', trusted: true }, '/api/diagnostics/memory-review')).status, 200);
-  assert.equal((await handler({ view: 'brain-health', trusted: true }, '/api/diagnostics/memory-review')).status, 200);
   const diagnostics = { view: 'diagnostics', trusted: true };
   assert.equal((await handler(diagnostics, '/api/diagnostics/links')).status, 403);
-  for (const retired of ['handoff', 'verify-tool'])
+  for (const retired of ['handoff', 'verify-tool', 'memory-review'])
     assert.equal((await handler(diagnostics, '/api/diagnostics/' + retired, {})).status, 403);
   for (const route of [
     '/api/diagnostics/overview?failures=1',

@@ -14,7 +14,7 @@ from veil.autonomy import phone_push
 from veil.brain.content_safety import redact_text
 from veil.paths import atomic_write_bytes
 from veil.system.diagnostic_report import (
-    AUTONOMY_LOG, CONSOLIDATION_STATE, CONTEXT_LOG, EXPERIENCE_LOG,
+    AUTONOMY_LOG, CONSOLIDATION_STATE, CONTEXT_LOG,
     MEMORY_DIAGNOSTICS, PROVIDER_LOG, TOOLS_LOG,
     _guard, _json, _now, _parse_time, _state_files,
     _dir_size as _dir_size, _git_info as _git_info, read_observations,
@@ -33,7 +33,7 @@ STATE_LABELS = {
 }
 MODULE_LABELS = {
     'chat': '聊天服务', 'model': '模型接口', 'memory': '记忆',
-    'memory_tidy': '记忆后台整理', 'consolidation': '认知巩固', 'brain_health': 'Brain 健康巡检',
+    'memory_tidy': '近期经历与漏记补录', 'consolidation': '认知巩固', 'brain_health': 'Brain 健康巡检',
     'autonomy': '自主活动', 'glance': '瞄一眼',
     'tools': '工具执行', 'mcp': 'MCP 服务',
     'long_task': '长期任务', 'budget': '后台预算', 'desktop': '桌面连接',
@@ -44,8 +44,8 @@ MODULE_DEPENDENCIES = {
     'budget': [],
     'model': ['budget'],
     'memory': ['model', 'budget'],
-    'memory_tidy': ['memory', 'model', 'budget'],
-    'consolidation': ['memory', 'memory_tidy', 'model', 'budget'],
+    'memory_tidy': ['memory'],
+    'consolidation': ['memory', 'model', 'budget'],
     'brain_health': ['memory'],
     'mcp': ['chat'],
     'tools': ['chat', 'mcp'],
@@ -291,8 +291,7 @@ def _diagnostic_history(root, role, *, overview=False):
     return {TOOLS_LOG: _rows(base / TOOLS_LOG), PROVIDER_LOG: _rows(base / PROVIDER_LOG, 400),
             CONTEXT_LOG: _rows(base / CONTEXT_LOG, 400 if overview else 200),
             AUTONOMY_LOG: list(activities),
-            MEMORY_DIAGNOSTICS: _rows(base / MEMORY_DIAGNOSTICS, 300),
-            EXPERIENCE_LOG: _rows(base / EXPERIENCE_LOG, 80)}
+            MEMORY_DIAGNOSTICS: _rows(base / MEMORY_DIAGNOSTICS, 300)}
 
 
 def _budget_state(budget_row, daily, unverified):
@@ -351,32 +350,13 @@ def _memory_module(tools, memory_diag, memory_live):
     return _module('memory', 'unknown', '没有记忆调用记录')
 
 
-def _experience_module(experience, exp_status):
+def _experience_module(status):
     from veil.brain.recent_experiences import experience_health
 
-    status = exp_status or {}
-    when, row = _latest(experience, lambda _: True) or (None, {})
-    last = status.get('last') or row
-    state = experience_health({**status, 'last': last})
-    recovery = status.get('recovery') or {}
-    review, source = (int(recovery.get(key) or 0) for key in ('needs-review', 'needs-source'))
-    evidence = {
-        'paused': '自动经历整理开关是关的',
-        'stalled': '经历整理后台没有按期推进',
-        'error': '最近整理失败且仍有未完成的整理任务',
-        'attention': f'recovery-state 有 {review + source} 条待人工核查记录',
-        'budget': 'experience-memory.jsonl 最近一次记录是预算搁置',
-        'observed': 'experience-memory.jsonl 最近一次整理记录（历史证据）',
-        'idle': '自动经历整理可用，等待下一批共同经历',
-        'unknown': '没有整理记录',
-    }
-    stamp = last.get('time') or (when if last is row else None)
-    detail = (f'待人工核查 {review} 条 · 待补来源 {source} 条' if state == 'attention' else
-              last.get('reason') or last.get('detail') if state in ('error', 'stalled') else '')
-    return _module('memory_tidy', 'error' if state == 'stalled' else 'paused' if state == 'budget' else state,
-                   evidence[state], reason=redact_text(detail)[:120],
-                   last_ok=stamp if last.get('kind') == 'checkpoint' else None,
-                   last_fail=stamp if state in ('error', 'budget') else None)
+    state = experience_health(status or {})
+    evidence = {'paused': '近期经历与漏记补录已关闭', 'unknown': '近期经历状态不可用',
+                'idle': '近期经历已开启，聊天可供 Dream 回顾'}
+    return _module('memory_tidy', state, evidence[state])
 
 
 def _consolidation_module(cons):
@@ -589,15 +569,6 @@ def _memory_issues(base, history, cutoff, consolidation, health):
         elif code == 'provider_input_context_limit':
             yield _issue(when, 'memory', 'memory_limit', 'notice',
                           '模型输入超过上限（记忆侧记录）', detail=row.get('model'))
-    for when, row in _recent(_rows(base / 'experience-memory-failures.jsonl', 40), cutoff):
-        # Only technical labels may enter a report; the file can also hold drafts and model output.
-        safe = ' · '.join(_text(row.get(key)) for key in ('stage', 'problem', 'finish_reason', 'model') if row.get(key))
-        yield _issue(when, 'memory_tidy', 'experience_failed', 'error', '后台记忆整理失败',
-                      detail=safe)
-    for when, row in _recent(history[EXPERIENCE_LOG], cutoff):
-        if row.get('kind') == 'error':
-            yield _issue(when, 'memory_tidy', 'experience_run_error', 'error', '经历整理周期异常',
-                          detail=_text(row.get('reason') or row.get('detail')))
     cons_eff, cons_failed = _consolidation_failure(consolidation)
     if cons_failed:
         when = _parse_time(cons_eff.get('last_run_at'))
@@ -730,7 +701,7 @@ def overview(root, role, hub=None, hours=72, *, issue_limit=60, failures_only=Fa
         modules = _attach_dependencies([
             _chat_state(live), _model_module(history[CONTEXT_LOG], history[PROVIDER_LOG]),
             _memory_module(tools, history[MEMORY_DIAGNOSTICS][-200:], live.get('memory')),
-            _experience_module(history[EXPERIENCE_LOG], live.get('experience')),
+            _experience_module(live.get('experience')),
             _consolidation_module(consolidation),
             _brain_health_module(health, now),
             _autonomy_module(history[AUTONOMY_LOG][-100:], live.get('enabled'), live.get('autonomy', {}), now),
