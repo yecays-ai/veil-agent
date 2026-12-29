@@ -35,7 +35,7 @@ def _ledger_route(row):
 
 def today_model_costs(run, stamp, *, by_route=False):
     totals = {}
-    for k, row in run.reserves.items():
+    for k, row in run.report_rows(stamp[:10]):
         settled = run.settles.get(k)
         if settled is not None and row['period'][:10] != stamp[:10]:
             continue
@@ -66,12 +66,10 @@ def breakdown(run, stamp, days=30):
     cutoff = (today_date - timedelta(days=max(1, int(days)) - 1)).isoformat() if today_date else ''
     try:
         buckets = {}
-        for key, ev in run.reserves.items():
+        for key, ev in run.report_rows(cutoff):
             if ev.get('accounting') == 'bubble-translation':
                 continue
             date, settled = str(ev.get('period') or '')[:10], run.settles.get(key)
-            if cutoff and date and date < cutoff and settled is not None:
-                continue
             route = str(_ledger_route(ev) or '')
             route = route if re.fullmatch(r'[a-f0-9]{64}', route) else ''
             bkey = (date or stamp[:10], str(ev.get('category') or 'chat'), str(ev.get('model') or '未知'), route)

@@ -205,20 +205,24 @@ class Chat:
             return False
 
     def recent(self, *, reaction_notice=None, dropped_groups=None):
-        events = self.store.read_incremental(self.path)
         try:
             try:
                 state = json.loads(self.session_path.read_text(encoding='utf-8'))
             except FileNotFoundError:
                 state = {'start': 0}
-            if type(start := state['start']) is not int or not 0 <= start <= len(events):
+            if type(start := state['start']) is not int or start < 0:
                 raise ValueError('invalid session cursor')
         except (OSError, ValueError, UnicodeError, TypeError, KeyError) as exc:
             raise UserError('新对话状态无法读取，已停止；请保留 data 文件夹。') from exc
         try:
             self.session_start = start
             notices = []
-            groups = conversation_groups(events, start, notices=notices)
+            with self.store.mutex:
+                ledger, extra = self.store.incremental_state(self.path)
+                events = ledger['rows'] + extra if ledger else []
+                if start > len(events):
+                    raise UserError('新对话状态无法读取，已停止；请保留 data 文件夹。')
+                groups = conversation_groups(events, start, notices=notices, ledger=None if extra else ledger)
         except (KeyError, ValueError, TypeError) as exc:
             raise UserError('聊天记录无法读取，已停止；请保留 data 文件夹。') from exc
         total, keep = len(groups), history_keep(len(groups), self.cfg.history_rounds)
@@ -251,7 +255,8 @@ class Chat:
         ], key=lambda r: timeline_time(r.get('time')))
         model_history = model_history_messages(
             self, self.model_history_events, identity_text('[{user_name} sent a photo]', self.cfg),
-            autonomy_facts=autonomy_message_facts(events[start:], id_for=chat_interactions.message_id_for))
+            autonomy_facts=autonomy_message_facts(events[start:], id_for=chat_interactions.message_id_for)
+            if any(m.get('autonomy_run_id') for m in self.model_history_events) else {})
         return model_history, sum(any(m['role'] == 'assistant' for m in g) for g in groups)
 
     def reply_route_for_user(self, event):

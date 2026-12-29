@@ -149,7 +149,11 @@ class BookkeepingTests(unittest.TestCase):
         preview = self.api('import_preview', backup)
         self.assertTrue(preview['restore'])
         self.assertEqual(preview['counts'], dict(categories=0, accounts=0, transactions=1))
-        self.assertEqual(self.api('import_commit', backup, token=preview['token']), backup)
+        restored = self.api('import_commit', backup, token=preview['token'])
+        self.assertEqual(restored, self.api())
+        self.assertEqual(restored.pop('ledger_revision'), 1)
+        self.assertGreater(backup.pop('ledger_revision'), 1)
+        self.assertEqual(restored, backup)
         self.api('save_category', dict(daily, label='Local'))
         self.api('import_preview', backup, status=400)
 

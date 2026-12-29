@@ -54,6 +54,7 @@ export type WalletData = {
 };
 
 export type LedgerData = {
+  ledger_revision: number;
   periods: Record<string, string>;
   accounts: Array<Omit<RealAccount, 'balance' | 'original'> & {balance_cents: number; opening_cents: number}>;
   transactions: Array<Omit<TransactionItem, 'amount' | 'monthKey' | 'dateLabel' | 'dateGroupLabel' | 'original' | 'accountId'>

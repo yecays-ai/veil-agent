@@ -84,7 +84,7 @@ export function useLedger() {
     }
   }
   const loaded = useRef<number | undefined>(undefined);
-  const applySnapshot = (raw: LedgerData & {ledger_revision?: number}) => {
+  const applySnapshot = (raw: LedgerData) => {
     loaded.current = raw.ledger_revision;
     setSnapshot(snapshotToView(raw));
     applyWallet(raw.wallet);
@@ -120,7 +120,7 @@ export function useLedger() {
     {success, ...options}: {id?: string; token?: string; expected?: object | null; success?: string} = {}) => {
     const version = ++requestVersion.current;
     try {
-      const raw = await request<LedgerData>('/api/bookkeeping', {action, data, ...options, with_revision: true});
+      const raw = await request<LedgerData>('/api/bookkeeping', {action, data, ...options});
       if (version === requestVersion.current) applySnapshot(raw);
       else void refresh();
       const notice = raw.warning || success;
@@ -177,7 +177,7 @@ export function useLedger() {
 
   const handleExportData = async () => {
     try {
-      const {wallet, transactions, periods, ...ledger} = await request<LedgerData>('/api/bookkeeping');
+      const {wallet, transactions, periods, ledger_revision, ...ledger} = await request<LedgerData>('/api/bookkeeping');
       const backup = {
         ...ledger,
         transactions: transactions.filter(tx => !tx.linkedReceiptId),

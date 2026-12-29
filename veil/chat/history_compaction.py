@@ -17,9 +17,16 @@ _CHAT_REF = re.compile(r'\[chat:([^\]\s]+)\]')
 _IN_FLIGHT, _LOCK = set(), threading.Lock()
 
 
-def conversation_groups(events, start, *, notices=None):
-    groups = []
-    for row in events[start:]:
+def conversation_groups(events, start, *, notices=None, ledger=None):
+    # Ledger state is discarded on rewrite. Only append-only sessions may reuse groups.
+    previous = ledger.pop('conversation', None) if ledger is not None else None
+    cursor, groups = start, []
+    if previous and previous[0] == start:
+        _, cursor, groups, prior_notices = previous
+        notices.extend(prior_notices)
+        if groups and cursor < len(events):
+            groups[-1] = groups[-1].copy()
+    for row in events[cursor:]:
         if row.get('deleted'):
             continue
         role = row['role']
@@ -32,6 +39,9 @@ def conversation_groups(events, start, *, notices=None):
         if (role == 'user' and not row.get('delivery_rejected')) or not groups:
             groups.append([])
         groups[-1].append(row)
+    if ledger is not None:
+        ledger['conversation'] = start, len(events), groups, notices
+        return groups.copy()
     return groups
 
 
