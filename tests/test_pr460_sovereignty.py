@@ -69,9 +69,7 @@ class SovereigntyTests(unittest.TestCase):
         old = 'Lan accepts phone calls during long work meetings.'
         add_note(self.profile, 'facts', old)
         self.profile.save_section('facts', 'Lan does not take calls at work.')
-        growth = self.profile.read()['growth']['text']
-        self.assertEqual(self.profile.rewrite_dream_section(
-            'growth', growth, growth + '\n\n' + old)[1], '被拒绝')
+        self.assertEqual(add_note(self.profile, 'growth', old)[1], '被拒绝')
         self.assertEqual(replace_note(self.profile, 'facts', 'Lan does not take calls at work.', 'Lan does take calls at work.')[1], '被拒绝')
 
     def test_veto_remains_after_more_than_200_subsequent_deletions(self):

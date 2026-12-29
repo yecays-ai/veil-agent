@@ -293,37 +293,26 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.assertEqual('character', [row for row in entries if row['id'] == 'o25'][0]['author'])
         self.assertFalse([row for row in entries if row['id'] == 'o25'][0]['requires_approval'])
 
-    def test_dream_sees_sources_and_skips_a_protected_item(self):
-        from veil.brain import dream_batch, dream_profile
-        from veil.brain.cognitive_consolidation import parse_consolidation_output
+    def test_autonomy_profile_edit_sees_sources_and_skips_protected_item(self):
         self.seed(relationship=[
             item('u', '她不喜欢被追问行程。', source='user'),
             item('c', '他记得她喜欢安静的店。', status='uncertain'),
         ])
         chat = self.chat()
-        snap = chat.consolidation.evidence.snapshot()
-        batch = {'existing_cognition': snap, 'new_memories': [], 'anchor_memories': [],
-                 'autonomy_items': [], 'previous_night': None}
-        payload = dream_batch.build_payload(batch, as_of='2026-12-11T20:00:00')
-        self.assertEqual(2, len(payload['existing_cognition']['relationship']))
-        self.assertEqual(list, type(payload['existing_cognition']['relationship'][0]['sources']))
-
-        updates = parse_consolidation_output(json.dumps({"cognition_updates": [
-            {'kind': 'revision', 'section': 'relationship', 'text': '她不想被追问行程。',
-             'replace_id': 'u', 'reason': 'same note', 'evidence_refs': ['chat:x'], 'claim_status': 'uncertain'},
-            {'kind': 'revision', 'section': 'relationship', 'text': '她喜欢安静的店。',
-             'replace_id': 'c', 'reason': 'same note', 'evidence_refs': ['chat:y'], 'claim_status': 'uncertain'},
-        ]}))["cognition_updates"]
-        first, first_state, first_detail = dream_profile.apply_relationship(chat.profile, updates[0], 'cons:u')
-        self.assertEqual('被拒绝', first_state, first)
-        self.assertEqual('blocked_sovereignty', first_detail['code'])
-        second, second_state, second_detail = dream_profile.apply_relationship(chat.profile, updates[1], 'cons:c')
-        self.assertEqual('成功', second_state, second)
-        self.assertEqual('accepted', second_detail['code'])
         entries = self.manifest(chat, 'relationship')['relationship']['entries']
-        self.assertIn(second_detail['item']['id'], {row['id'] for row in entries})
-        self.assertEqual(1, len([row for row in entries if row['id'] == 'u' and row['text'] == '她不喜欢被追问行程。']))
-        self.assertTrue(any('安静的店' in row['text'] for row in entries))
+        self.assertEqual(2, len(entries))
+        self.assertEqual(list, type(entries[0]['sources']))
+        first, first_state, _ = chat.profile.profile_edit({'section': 'relationship', 'ops': [
+            {'op': 'replace', 'id': 'u', 'text': '她不想被追问行程。'},
+        ]})
+        self.assertEqual('被拒绝', first_state, first)
+        second, second_state, _ = chat.profile.profile_edit({'section': 'relationship', 'ops': [
+            {'op': 'replace', 'id': 'c', 'text': '她喜欢安静的店。'},
+        ]})
+        self.assertEqual('成功', second_state, second)
+        after = self.manifest(chat, 'relationship')['relationship']['entries']
+        self.assertEqual(1, len([row for row in after if row['id'] == 'u' and row['text'] == '她不喜欢被追问行程。']))
+        self.assertTrue(any('安静的店' in row['text'] for row in after))
 
     def test_facts_batch_can_retire_first_and_replace_a_later_paragraph(self):
         self.seed(facts='第一段。\n\n第二段。\n\n第三段。')

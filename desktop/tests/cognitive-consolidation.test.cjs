@@ -168,10 +168,13 @@ test("Electron api-allowlist allows active consolidation routes and rejects reti
 });
 
 // Ledger default-off, frequency, cost and revision-bound save are exercised in react-smoke.cjs (real Electron iframe).
-test("cognition evidence and full historical experience list retained", async () => {
+test("cognition evidence, tool-driven Dream changes, and full historical experience list retained", async () => {
   const requests=[];
-  const f=fixture("MemoryCognitionPanel",async p=>{requests.push(p);return p.startsWith("/api/brain/consolidation?")?{available:true,experience_candidates:[{id:"second",trigger_condition:"second experience",guidance:"more details",evidence_refs:["second source"]}],experience_paging:{page:2,pages:2}}:{learned:{relationship:{items:[{text:"confirmed relationship",status:"confirmed",sources:["relationship evidence"]}]}},consolidation:{available:true,recent_runs:[{results:{cognition_updates:[{text:"prior thought",evidence_refs:["prior evidence"]}]}}],experience_candidates:[{id:"first",trigger_condition:"first experience",guidance:"first details"}],experience_paging:{page:1,pages:2,limit:1}}};});
-  await f.settle();assert.match(f.text(f.tree),/relationship evidence/);assert.match(f.text(f.tree),/prior evidence/);assert.match(f.text(f.tree),/first experience/);
+  const f=fixture("MemoryCognitionPanel",async p=>{requests.push(p);return p.startsWith("/api/brain/consolidation?")?{available:true,experience_candidates:[{id:"second",trigger_condition:"second experience",guidance:"more details",evidence_refs:["second source"]}],experience_paging:{page:2,pages:2}}:{learned:{relationship:{items:[{text:"confirmed relationship",status:"confirmed",sources:["relationship evidence"]}]}},consolidation:{available:true,recent_runs:[{status:"completed",note:"整理了两条重复经历",changes:[{tool:"trace_mem",summary:"伞（已结案）",result:"Experience event closed"}],results:{cognition_updates:[{text:"prior thought",evidence_refs:["prior evidence"]}]}}],experience_candidates:[{id:"first",trigger_condition:"first experience",guidance:"first details"}],experience_paging:{page:1,pages:2,limit:1}}};});
+  await f.settle();
+  const out = f.text(f.tree);
+  assert.match(out,/relationship evidence/);assert.match(out,/prior evidence/);assert.match(out,/first experience/);
+  assert.match(out,/整理了两条重复经历/);assert.match(out,/trace_mem/);assert.match(out,/伞（已结案）/);
   await f.act(f.button("加载更多经验"));assert.match(f.text(f.tree),/first experience/);assert.match(f.text(f.tree),/second experience/);assert.match(f.text(f.tree),/second source/);assert.ok(requests.some(p=>p.includes("experience_page=2")));
 });
 // The legacy brain-cognition window reads and renders the real API response in react-smoke.cjs.

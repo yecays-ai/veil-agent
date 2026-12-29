@@ -285,15 +285,18 @@ def _available_schemas(chat, configurable):
     return schemas
 
 
+DREAM_TOOLS = frozenset({
+    'recall', 'read_memory', 'mem_shelf', 'memory_timeline', 'memory_history', 'hold', 'trace_mem',
+    'profile_sheet', 'jot_about_lan', 'ongoing', 'dig_back', 'my_log', 'thought',
+})
+
+
 def tool_schemas(chat, inventory=False, full=False):
     configurable = inventory or full
     schemas = _available_schemas(chat, configurable)
     if chat.turn.dream:
-        # No live conversation to deliver to. Only the verified Dream commit can edit cognition.
-        excluded = {'bubble_up', 'stay_silent', 'reply_later', 'unsend', 'card_action', 'nudge', 'decorate_chat',
-                    'ambush_screen', 'swap_brain', 'hold', 'trace_mem', 'jot_about_lan', 'ongoing'}
-        schemas = [s for s in schemas if s['function']['name'] not in excluded]
-    if chat.tool_groups and not configurable:
+        schemas = [s for s in schemas if s['function']['name'] in DREAM_TOOLS]
+    if chat.tool_groups and not configurable and not chat.turn.dream:
         from veil.tools.tool_groups import expand_schema, grouped_schemas
         groups, directories = grouped_schemas(schemas, chat.tool_groups, chat.mcp_services, autonomy=chat.turn.autonomy)
         hidden = {g: names for g, entries in groups.items() if g and (g in directories or g not in chat.expanded_groups)

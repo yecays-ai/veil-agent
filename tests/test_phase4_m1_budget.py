@@ -188,8 +188,6 @@ class Phase4M1BudgetTests(unittest.TestCase):
         self.assertFalse(res1['ok'])
         self.assertEqual(res1['status'], 'budget_exhausted')
 
-        state = cons._load_state()
-        self.assertEqual(state['consecutive_failures'], 0)
         self.assertEqual(cons.tick()['status'], 'budget_exhausted')
         self.assertEqual(self.budget.totals(), (0, 0, 0))
         self.assertEqual(cons.status()['effective']['code'], 'budget_exhausted')

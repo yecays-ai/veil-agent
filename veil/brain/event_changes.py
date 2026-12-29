@@ -167,16 +167,6 @@ def close_event_tx(db, event_id, why, if_current):
     return 'closed'
 
 
-def validate_attach(source, target, stages, snapshots, projection):
-    for row, count, seen in zip((source, target), stages, snapshots):
-        if (row.get('story_pending') or row['memory_id'] != seen['id'] or row['event_id'] != seen['event_id']
-                or row.get('story') != seen['event_story'] or count != seen['stage_count']):
-            return 'conflict'
-        if projection(row.get('story')).split() != seen['body'].split():
-            return 'needs_full_revision'
-    return None
-
-
 def recover_stage_owner(db, draft):
     """Follow historical same-card merges without reviving a retired story."""
     seed = draft['event_row']

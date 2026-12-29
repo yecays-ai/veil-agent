@@ -8,7 +8,7 @@ from functools import partial
 from itertools import count
 
 from veil import prompts
-from veil.brain.content_safety import contains_secret
+from veil.brain.content_safety import contains_secret, redact_text
 from veil.chat import interactions as chat_interactions
 from veil.chat import processing, reply_text
 from veil.chat import tool_schemas as chat_tools
@@ -82,7 +82,8 @@ class ToolTurn:
         chat.user_stop = cancel
         context = TurnContext('', role='dream', cfg=cfg, memory=None, history=[], opening_turn=False,
                               observed_ratio=chat.budget.input_token_ratio(cfg), turn=chat.turn, memory_query=None)
-        context.rows, context.dream_reads = [], []
+        context.rows = []
+        context.dream_surfaced, context.dream_changes, context.dream_edited_memories, context.dream_base = {}, [], set(), 2
         return cls(chat, context, retry_of_request_id=None, kind='dream')
 
     def __init__(self, chat, context, *, retry_of_request_id, kind):
@@ -509,8 +510,9 @@ class ToolTurn:
             attempt.refuse(refusal)
             return False, unsent_reply
 
-        reads = self.chat.memory.isolated_reads() if self.turn.dream and self.chat.memory else nullcontext({})
-        with reads as revisions:
+        reads = (self.chat.memory.isolated_reads(self.context.dream_surfaced)
+                 if self.turn.dream and self.chat.memory else nullcontext({}))
+        with reads:
             execution = attempt.execute(self.chat, self.offered, self.messages, refusal)
         if self.turn.dream and contains_secret(execution.result):
             execution = _ToolExecution('Sensitive material omitted.', '被拒绝', attempt.name)
@@ -526,8 +528,8 @@ class ToolTurn:
             result_state = self.context.append_tool_result(
                 attempt.call.id, execution, attempt.name, next_offered, reply_note=note, private_browser=attempt.private_browser)
             message = self.messages[-1]
-            if self.turn.dream and execution.state == '成功' and not result_state:
-                self.context.dream_reads.append((message, attempt, execution.result, revisions))
+            if self.turn.dream and execution.state == '成功':
+                self._record_dream_change(attempt, execution)
             if execution.state == '成功' and (replay := getattr(execution.result, 'voice_replay', None)):
                 self._append_voice_replay(replay)
         advances = attempt.finish(execution, result_state, message, bounded=self.max_steps != float('inf'))
@@ -538,6 +540,26 @@ class ToolTurn:
                 processing.finish_steer(self.chat)
         return advances, unsent_reply
 
+    def _record_dream_change(self, attempt, execution):
+        name, args = attempt.name, attempt.args if isinstance(attempt.args, dict) else {}
+        if name not in ('hold', 'trace_mem', 'jot_about_lan', 'ongoing', 'thought'):
+            return
+        if name in ('ongoing', 'thought') and args.get('action') == 'list':
+            return
+        self.context.dream_changes.append({
+            'tool': name,
+            'summary': str(execution.summary or name)[:120],
+            'result': redact_text(str(execution.result or ''))[:240],
+        })
+        if name == 'hold':
+            for key in (args.get('target_id'), *(args.get('merge_ids') or ())):
+                if isinstance(key, str) and key:
+                    self.context.dream_edited_memories.add(key)
+            if (receipt := getattr(execution.result, 'memory_receipt', None)) and receipt[0]:
+                self.context.dream_edited_memories.add(receipt[0])
+        elif name == 'trace_mem' and isinstance(bid := args.get('bucket_id'), str) and bid:
+            self.context.dream_edited_memories.add(bid)
+
     def _stage_tool_batch(self, step, message, next_offered):
         assistant_record = assistant_tool_turn(message, self.context.cfg.provider)
         if not self.turn.autonomy and step + 1 == self.max_steps - 1:
@@ -546,8 +568,9 @@ class ToolTurn:
                 'content': 'Tool steps are finished. Reply with confirmed results and say what is unfinished. No more tools.',
             })
         if self.turn.dream:
-            # Only earlier complete exchanges may leave the window. Keep the source packet and current call.
-            self.context.history_start, self.context.history_count = 2, len(self.messages) - 2
+            # Only earlier complete tool exchanges may leave the window; keep system + source packet.
+            base = self.context.dream_base
+            self.context.history_start, self.context.history_count = base, len(self.messages) - base
         self.messages.append(assistant_record)
         placeholders = [{'role': 'tool', 'tool_call_id': c.id, 'content': OMITTED_RESULT} for c in message.tool_calls]
         self.messages.extend(placeholders)

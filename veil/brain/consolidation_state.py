@@ -1,14 +1,18 @@
-"""Background memory settings, Dream parsing, and persistent run state."""
+"""Background memory settings and minimal persistent Dream state."""
 import json
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from veil.brain.storage.primitives import event_clock_time as _parse_dt, load_json_dict
+from veil.brain.storage.primitives import event_clock_time as _parse_dt  # noqa: F401
+from veil.brain.storage.primitives import load_json_dict
 
-EXPERIENCE_DEFAULTS = {'enabled': False, 'min_chars': 3000, 'floor_chars': 200, 'idle_minutes': 30,
-            'day_end': '23:30', 'day_end_idle_minutes': 10, 'daily_budget_cny': Decimal('1'),
-            'recent_days': 3, 'recent_chars': 1500}
+EXPERIENCE_DEFAULTS = {
+    'enabled': False, 'min_chars': 3000, 'floor_chars': 200, 'idle_minutes': 30,
+    'day_end': '23:30', 'day_end_idle_minutes': 10, 'daily_budget_cny': Decimal('1'),
+    'recent_days': 3, 'recent_chars': 1500,
+}
+
 
 def load_experience_settings(raw):
     """Validated [memory.experience] table; unknown keys are refused."""
@@ -51,9 +55,6 @@ def experience_cap(store, path, fallback):
 
 DEFAULTS = {'enabled': False, 'interval_hours': 24}
 DREAM_WINDOW = timedelta(hours=8)
-POLICY_VERSION = 's6-3.v1'
-_CODE_FENCE = '```'
-_VALID_SECTIONS = frozenset({'relationship', 'growth', 'facts'})
 
 
 def _validate_value(key, value):
@@ -107,161 +108,22 @@ def update_settings(store, role, values, expected_revision):
             'updated': updates, 'rejected': rejected, 'persistence_path': path}
 
 
-def _empty_state():
-    return {
-        'version': 1, 'processed_memories': {}, 'processed_autonomy': {},
-        'in_flight': None, 'pending_commit': None, 'last_run_at': '', 'last_success_at': '',
-        'last_run_id': '', 'last_status': 'never', 'last_reason': '', 'skip_night': '',
-        'consecutive_failures': 0, 'cooldown_until': '',
-        'experience_candidates': [], 'paused_items': {},
-        'totals': dict.fromkeys(('runs', 'completed', 'skipped', 'failed', 'budget_exhausted',
-                                 'cognition_written', 'cognition_revised', 'cognition_blocked'), 0),
-    }
-
-
 def load_state(path):
     raw = load_json_dict(path, {})
-    state = _empty_state()
-    if isinstance(raw.get('batch_retry'), dict) and isinstance(old := raw['batch_retry'].get('blocked'), dict):
-        state['paused_items'] = old
+    state = {
+        'version': 1,
+        'processed_memories': {},
+        'processed_autonomy': {},
+        'last_run_at': '',
+        'last_success_at': '',
+        'last_run_id': '',
+        'last_status': 'never',
+        'last_reason': '',
+        'skip_night': '',
+        'experience_candidates': [],
+    }
     for key, default in state.items():
         value = raw.get(key)
-        if key == 'totals' and isinstance(value, dict):
-            default.update({k: n for k, n in value.items() if k in default and type(n) is int and n >= 0})
-        elif type(value) is type(default) or (default is None and isinstance(value, dict)):
+        if type(value) is type(default):
             state[key] = value
     return state
-
-
-def finish_batch(state, batch):
-    revised_anchors = [m for m in batch['anchor_memories'] if m.get('revised')]
-    for item in batch['new_memories'] + revised_anchors:
-        state['processed_memories'][item['id']] = item['fingerprint']
-    for wake in batch['autonomy_items']:
-        state['processed_autonomy'][wake['started_at']] = wake['fingerprint']
-    for item in batch['new_memories'] + batch['autonomy_items']:
-        state['paused_items'].pop(item['id'], None)
-
-
-def record_failure(state, streak, stamp, *, max_doublings=3):
-    state[streak] = int(state.get(streak) or 0) + 1
-    if (now := _parse_dt(stamp)) is not None:
-        state['cooldown_until'] = (now + timedelta(minutes=15 * 2 ** min(state[streak] - 1, max_doublings))).isoformat(timespec='seconds')
-
-
-def _unique_object(pairs):
-    obj = {}
-    for key, value in pairs:
-        if key in obj:
-            raise ValueError('duplicate JSON key')
-        obj[key] = value
-    return obj
-
-
-def _parse_updates(raw_updates):
-    updates = []
-    for row in raw_updates:
-        if not isinstance(row, dict) or not isinstance(row.get('text'), str):
-            continue
-        kind = str(row.get('kind') or 'new').strip()
-        section = str(row.get('section') or '').strip()
-        body = row['text'].strip()
-        reason = str(row.get('reason') or '').strip()
-        refs = row.get('evidence_refs')
-        if (section not in _VALID_SECTIONS
-                or (section in ('facts', 'growth') and kind != 'rewrite')
-                or (section == 'relationship' and kind not in ('new', 'revision')) or not body or not reason
-                or not isinstance(refs, list) or not all(isinstance(r, str) and r.strip() for r in refs)):
-            continue
-        claim_status = str(row.get('claim_status') or 'uncertain').strip()
-        raw_retire = row.get('retire_ids') or []
-        updates.append({
-            'kind': kind, 'section': section,
-            'text': body,
-            'replace_id': str(row.get('replace_id') or '').strip() if kind == 'revision' else '',
-            'retire_ids': ([str(r).strip() for r in raw_retire if isinstance(r, str) and r.strip()]
-                           if kind == 'revision' and isinstance(raw_retire, list) else []),
-            'reason': reason,
-            'evidence_refs': [r.strip() for r in refs],
-            'claim_status': claim_status if claim_status in ('evidence_backed', 'uncertain') else 'uncertain',
-        })
-    return updates
-
-
-def parse_consolidation_output(raw_text):
-    """Strict parser for the consolidation analyzer's JSON output."""
-    if not isinstance(raw_text, str) or not raw_text.strip():
-        raise ValueError('invalid_response_size')
-    text = raw_text.strip()
-    if text.startswith(_CODE_FENCE) and text.endswith(_CODE_FENCE):
-        _, sep, rest = text.partition('\n')
-        if sep and rest[:-3].strip():
-            text = rest[:-3].strip()
-    parsed = json.loads(text, object_pairs_hook=_unique_object)
-    if not isinstance(parsed, dict):
-        raise ValueError('response_not_object')
-    allowed = {'cognition_updates', 'type'} if parsed.get('type') == 'json_object' else {'cognition_updates'}
-    if set(parsed) - {'importance_proposals', 'experience_candidates', 'event_moves', 'event_closures', 'event_revisions'} != allowed:
-        raise ValueError('unexpected_or_missing_top_keys')
-    raw_updates = parsed.get('cognition_updates', [])
-    if not isinstance(raw_updates, list):
-        raise ValueError('invalid_cognition_updates')
-
-    result = {'cognition_updates': _parse_updates(raw_updates)}
-    for key, fields in (('event_moves', ('memory_ref', 'to_event_ref')),
-                        ('event_revisions', ('memory_ref',)),
-                        ('event_closures', ('event_ref',))):
-        rows = parsed.get(key, [])
-        if not isinstance(rows, list):
-            raise ValueError('invalid_' + key)
-        out = []
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            values = {name: str(row.get(name) or '').strip() for name in fields}
-            reason = str(row.get('reason') or '').strip()
-            if not reason or any(not v for v in values.values()):
-                continue
-            if key != 'event_closures' and isinstance(row.get('story'), str):
-                values['story'] = row['story'].strip()
-            if key == 'event_closures':
-                ref, quote = row.get('evidence_ref'), row.get('evidence_quote')
-                if not isinstance(ref, str) or not ref.startswith('chat:') or not isinstance(quote, str) or not quote.strip():
-                    continue
-                values.update(evidence_ref=ref, evidence_quote=quote)
-            out.append({**values, 'reason': reason})
-        result[key] = out
-    return result
-
-
-def inputs_summary_for(batch):
-    audit = batch.get('autonomy_audit_stats') or {}
-    return {
-        'new_memory_ids': [m['id'] for m in batch['new_memories']],
-        'anchor_memory_ids': [m['id'] for m in batch['anchor_memories']],
-        'autonomy_ids': [a['id'] for a in batch['autonomy_items']],
-        'trimmed_new_count': int(batch.get('trimmed_new_count') or 0),
-        'trimmed_auto_count': int(batch.get('trimmed_auto_count') or 0),
-        'excluded_autonomy_unclean': int(audit.get('excluded_unclean') or 0),
-        'excluded_autonomy_unaudited': int(audit.get('excluded_unaudited') or 0),
-        'existing_relationship_count': len(batch['existing_cognition']['relationship_items']),
-    }
-
-
-def _redact_run_for_log(record):
-    """Strip personal cognitive prose from append-only operational run logs."""
-    res = record.get('results') if isinstance(record.get('results'), dict) else {}
-    redacted_res = {} if not res else {
-        'reverify': dict(res.get('reverify') or {}),
-        'rejected_ungrounded': int(res.get('rejected_ungrounded') or 0),
-        'skipped_duplicates': int(res.get('skipped_duplicates') or 0),
-        'cognition_updates': [
-            {k: (list(u.get(k) or []) if k == 'evidence_refs' else u.get(k, ''))
-             for k in ('kind', 'section', 'item_id', 'evidence_refs', 'requested_status',
-                       'governance_outcome', 'effective_status')}
-            for u in (res.get('cognition_updates') or []) if isinstance(u, dict)
-        ],
-        **{k: [dict(i) for i in (res.get(k) or []) if isinstance(i, dict)]
-           for k in ('event_revisions', 'event_moves', 'event_closures')},
-    }
-    return dict(record, results=redacted_res)

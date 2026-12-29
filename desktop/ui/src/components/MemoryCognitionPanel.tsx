@@ -39,6 +39,8 @@ type Consolidation = {
     status?: string;
     reason?: string;
     cost_cny?: number;
+    note?: string;
+    changes?: { tool?: string; summary?: string; result?: string }[];
     results?: { cognition_updates?: { text?: string; replace_old_text?: string; item_id?: string; reason?: string; evidence_refs?: string[] }[] };
   }[];
   experience_candidates?: Experience[];
@@ -279,8 +281,15 @@ export function MemoryCognitionPanel() {
                           {[format(r.finished_at || r.started_at), r.status, r.cost_cny == null ? "" : `¥${r.cost_cny}`].filter(Boolean).join(" · ")}
                         </summary>
                         {r.reason && <p className="mt-1.5 text-xs text-ink-muted">{r.reason}</p>}
-                        {r.results?.cognition_updates?.map((u, j) => (
+                        {r.note && <p className="mt-1.5 text-xs whitespace-pre-wrap">{r.note}</p>}
+                        {r.changes?.map((c, j) => (
                           <div key={j} className="mt-2 pt-2 text-xs space-y-1 border-t border-hairline">
+                            <p className="font-medium">{c.tool}{c.summary && c.summary !== c.tool ? ` · ${c.summary}` : ""}</p>
+                            {c.result && <p className="text-ink-muted whitespace-pre-wrap">{c.result}</p>}
+                          </div>
+                        ))}
+                        {r.results?.cognition_updates?.map((u, j) => (
+                          <div key={`legacy-${j}`} className="mt-2 pt-2 text-xs space-y-1 border-t border-hairline">
                             <p className="whitespace-pre-wrap">
                               {u.replace_old_text && `旧：${u.replace_old_text}\n`}
                               {u.text || section.relationship?.items?.find((item) => item.id === u.item_id)?.text}

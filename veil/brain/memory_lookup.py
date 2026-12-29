@@ -146,10 +146,13 @@ class MemoryLookup:
             return 'The event timeline is not available for this role.', '被拒绝', 'memory_timeline'
         if not isinstance(event_id, str) or not event_id.strip():
             return 'event_id is required.', '被拒绝', 'memory_timeline'
-        text = events.timeline(event_id.strip(), offset=args.get('offset') or 0,
-                               limit=args.get('limit'))
+        offset = args.get('offset') or 0
+        text = events.timeline(event_id.strip(), offset=offset, limit=args.get('limit'))
         if not text:
             return 'No experience with that id; nothing was read.', '被拒绝', event_id[:40]
+        if offset == 0 and (event := events.story.event(event_id.strip())) and (mid := event.get('memory_id')):
+            if (row := self.memory._brain_read(lambda r: r.memory(mid))) and public_memory_visible(row) and mid not in self.memory.replacing_ids:
+                self.memory.mark_surfaced({mid: card_revision(row)})
         return text[0], '成功', event_id[:40]
 
     def history(self, args, result_limit):

@@ -72,6 +72,8 @@ TRACE = SimpleNamespace(name='trace_mem', inputSchema={
             'Bring an archived memory back into normal recall.'},
         'archive': {'type': 'boolean', 'description':
             'Move this memory to the archived list without deleting it.'},
+        'close_event': {'type': 'boolean', 'description':
+            'Mark this finished experience event closed (stays searchable and reopens on new stages). Requires edit_reason.'},
         'delete': {'type': 'boolean', 'description':
             'Ask the user to delete this memory; during autonomous activity it becomes a pending request.'},
         'delete_reason': {'type': 'string', 'description': 'Why this memory should be deleted.'},
@@ -81,7 +83,7 @@ TRACE = SimpleNamespace(name='trace_mem', inputSchema={
         'in its timeline with hold/link_to. content replaces the whole body; '
         'or old_str/new_str replaces one exact passage; not both. title renames it. importance 1-10 controls '
         'how strongly it surfaces. pinned=true keeps it in the opening front row. '
-        'merge_into archives a duplicate; restore=true unarchives; '
+        'merge_into archives a duplicate; restore=true unarchives; close_event=true closes a finished event; '
         'delete=true asks the user (autonomous activity creates a pending request).'
         ' edit_reason says why you change it now and is kept only in VEIL history.'))
 

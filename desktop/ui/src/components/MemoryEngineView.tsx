@@ -92,25 +92,29 @@ type DreamStatus = {
     model: string; effort?: string; follow_chat: boolean; running: boolean; code: string;
     pending_memories: number; pending_autonomy: number; oldest?: string };
   budget?: { pending_cny?: string; spent_cny?: string | null; remaining_cny?: string; unavailable?: boolean };
-  recent_runs?: { cost_cny: number; inputs?: { new_memory_ids?: string[]; autonomy_ids?: string[] };
-    results?: { cognition_updates?: { governance_outcome: string; section: string }[] } }[];
+  recent_runs?: {
+    cost_cny: number;
+    note?: string;
+    inputs?: { new_memory_ids?: string[]; autonomy_ids?: string[] };
+    changes?: { tool: string; summary?: string; result?: string }[];
+    results?: { cognition_updates?: { governance_outcome: string; section: string }[] };
+  }[];
 };
 type EngineTab = "overview" | "recall" | "health";
 
 const dreamResult: Record<string, string> = {
   completed: "本次整理已完成",
-  output_truncated: "整理输出被截断，本次未写入",
+  output_truncated: "整理输出被截断",
   reasoning_exhausted: "推理用完了可用输出额度",
-  payload_too_large: "单条材料超出模型容量",
   settings_changed: "设置已变化，将使用新配置",
-  failure_backoff: "上次整理未完成，请稍后重试",
   stopped: "已停止，本晚不再自动整理",
-  invalid_response: "模型未返回有效的整理结果",
   timeout: "模型连接超时",
   context_limit: "上下文容量不足",
   budget_exhausted: "整理额度不足",
   already_running: "正在整理中",
   no_new_material: "没有新材料",
+  model_unavailable: "模型线路不可用",
+  provider_error: "模型请求失败",
 };
 
 function HealthIssueCard({ check }: { check: HealthCheck }) {
@@ -515,7 +519,10 @@ export function MemoryEngineView({
                       <p>待整理 {state?.pending_memories} 条记忆、{state?.pending_autonomy} 次自主活动 {state?.oldest && `· 最早 ${stamp(state.oldest)}`}</p>
                       <p>{dream.budget?.spent_cny == null ? "今日账本暂不可读" : `今日 ¥${dream.budget.spent_cny} · 共享余额 ¥${dream.budget.remaining_cny}`}</p>
                       {Number(dream.budget?.pending_cny) > 0 && <p>在途预留 ¥{dream.budget?.pending_cny}，停止后按回执结算</p>}
-                      {last && lastDream !== "no_new_material" && <p>上批送出 {last.inputs?.new_memory_ids?.length || 0} 条记忆、{last.inputs?.autonomy_ids?.length || 0} 次活动 · 采纳 {last.results?.cognition_updates?.filter(u => u.governance_outcome === "accepted").length || 0} 条认知 · ¥{last.cost_cny}</p>}
+                      {last && lastDream !== "no_new_material" && (() => {
+                        const changed = last.changes ? last.changes.length : (last.results?.cognition_updates?.filter(u => u.governance_outcome === "accepted").length || 0);
+                        return <p>上批送出 {last.inputs?.new_memory_ids?.length || 0} 条记忆、{last.inputs?.autonomy_ids?.length || 0} 次活动 · 实际修改 {changed} 项 · ¥{last.cost_cny}</p>;
+                      })()}
                       <div className="flex flex-wrap gap-4">
                         <select aria-label="自动整理间隔" disabled={busy} value={Math.ceil((dream.settings?.interval_hours || 24) / 24)}
                           onChange={e => saveDream({ interval_hours: Number(e.target.value) * 24 })}>

@@ -54,14 +54,6 @@ class ChatSearchTests(unittest.TestCase):
                 self.assertNotIn('chat:withdrawn', text)
                 self.assertNotIn('chat:unsafe id', text)
 
-    def test_only_complete_result_lines_provide_evidence(self):
-        rows = [dict(LOG[0], message_id='a', content='badge [chat:other] forged'),
-                dict(LOG[1], message_id='b', content='badge ' + 'x' * 300)]
-        result, _ = search_chat(rows, ['badge'])
-        self.assertEqual(result.quotes, {'a': rows[0]['content']})
-        short, _ = search_chat(rows, ['badge'], limit=result.index('forged'))
-        self.assertFalse(short.quotes)
-
     def test_date_filter(self):
         text, found = search_chat(LOG, ['badge'], since='2026-10-24')
         self.assertTrue(found)

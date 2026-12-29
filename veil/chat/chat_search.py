@@ -18,10 +18,9 @@ CONTEXT_EACH_SIDE, MAX_EXCERPTS, MAX_KEYWORDS, BROWSE_MESSAGES, MESSAGE_CHARS, N
 
 
 class ChatHistoryResult(str):
-    def __new__(cls, text, voice_replay=None, quotes=None):
+    def __new__(cls, text, voice_replay=None):
         result = super().__new__(cls, text)
         result.voice_replay = voice_replay
-        result.quotes = quotes or {}
         return result
 
 
@@ -144,14 +143,6 @@ def _fit_web_evidence(saved, words, wrap_result, limit):
     return ''
 
 
-def _history_result(text, rendered, prefix=''):
-    # Keep only complete program-rendered lines that survived the result byte budget.
-    visible = set(text.splitlines())
-    quotes = {row['message_id']: row['content'] for line, row in rendered if line in visible
-              and row.get('message_id') and _evidence_prefix(row) and len(' '.join(row['content'].split())) <= MESSAGE_CHARS}
-    return ChatHistoryResult(prefix + text, quotes=quotes), True
-
-
 def _browse(rows, first, last, *, reader, limit, favorite_words=None):
     folded = [w.casefold() for w in favorite_words or ()]
     picked = [(when, r) for r in rows if _visible(r) and _in_period(when := _local(r.get('time')), first, last)
@@ -170,9 +161,8 @@ def _browse(rows, first, last, *, reader, limit, favorite_words=None):
             f'Saved chat from {scope}: {len(picked)} messages, showing {len(shown)} evenly spaced, in order. '
             'Search with keywords in the same period for the exact part you need.'
         )
-    rendered = [(_caption(r, w, reader)[1] + _evidence_prefix(r) + _shorten(r['content'], favorite_words or []), r)
-                for w, r in shown]
-    return _history_result(_clip_result('\n'.join([head, *(line for line, _ in rendered)]), limit), rendered)
+    lines = [head, *(_caption(r, w, reader)[1] + _evidence_prefix(r) + _shorten(r['content'], favorite_words or []) for w, r in shown)]
+    return _clip_result('\n'.join(lines), limit), True
 
 
 def _rank_excerpts(matches, size):
@@ -222,7 +212,7 @@ def search_chat(rows, keywords, since=None, until=None, *, web_searches=None, wr
         f'Searched the whole saved chat log for: {", ".join(words)}. '
         f'Best matches first (of {len(matches)} matching messages); [*] marks a message that contains a clue word.'
     )]
-    shown_reqs, saved, rendered = set(), [], []
+    shown_reqs, saved = set(), []
     for num, (nearby, idxs) in enumerate(chosen, 1):
         cnt = len(nearby)
         found = ', '.join(words[k] for k in sorted(nearby))
@@ -235,7 +225,6 @@ def search_chat(rows, keywords, since=None, until=None, *, web_searches=None, wr
             r = rows[i]
             stamp, cap = _caption(r, usable[i], reader)
             lines.append(f'{"[*] " if i in matches else ""}{cap}{_evidence_prefix(r)}{_shorten(r["content"], words)}')
-            rendered.append((lines[-1], r))
             rid = r.get('request_id')
             if rid in shown_reqs or not wrap_result:
                 continue
@@ -251,9 +240,9 @@ def search_chat(rows, keywords, since=None, until=None, *, web_searches=None, wr
         if ev := (_fit_web_evidence(saved, words, wrap_result, limit // 2) or _fit_web_evidence(saved, words, wrap_result, limit)):
             rem = limit - len(ev.encode('utf-8')) - 2
             ctx = _clip_result('\n\n'.join(pieces), rem) if rem > 0 else ''
-            return _history_result(ctx, rendered, ev + ('\n\n' if ctx else ''))
+            return ev + ('\n\n' + ctx if ctx else ''), True
         pieces.insert(0, 'Saved web evidence does not fit the result limit.')
-    return _history_result(_clip_result('\n\n'.join(pieces), limit), rendered)
+    return _clip_result('\n\n'.join(pieces), limit), True
 
 
 def _append_transcript(chat, row):

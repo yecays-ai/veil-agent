@@ -39,7 +39,7 @@ class RecallLifecycle:
             self.opening = self._read_opening_rows()
         except Exception as exc:
             raise UserError('开场记忆读取失败，请保留记忆库后重开。') from exc
-        self._delivery, self._shown, self.surfaced_versions = None, {}, {}
+        self._delivery, self._shown, self._surfaced_versions = None, {}, {}
         self._blocks, self._include_opening = [], True
         self.recall_settings = recall_settings(cfg.memory)
         self.retrieval_settings = brain_retrieval.load_settings((cfg.memory or {}).get('retrieval'))
@@ -495,14 +495,27 @@ class RecallLifecycle:
         return {id(msg): 'memory.opening' if name == 'opening' else 'memory.recalled'
                 for name, (msg, _) in self._shown.items()}
 
+    @property
+    def surfaced_versions(self):
+        isolated = getattr(self._turn_local, 'isolated', None)
+        return self._surfaced_versions if isolated is None else isolated
+
+    @surfaced_versions.setter
+    def surfaced_versions(self, value):
+        self._surfaced_versions = value
+
     @contextmanager
-    def isolated_reads(self):
+    def isolated_reads(self, store=None):
         # A background read cannot authorize editing a newer version in the foreground.
-        self._turn_local.isolated = {}
+        previous = getattr(self._turn_local, 'isolated', None)
+        self._turn_local.isolated = {} if store is None else store
         try:
             yield self._turn_local.isolated
         finally:
-            del self._turn_local.isolated
+            if previous is None:
+                del self._turn_local.isolated
+            else:
+                self._turn_local.isolated = previous
 
     def mark_surfaced(self, revisions):
         """Keep the revision at delivery, even for an excerpt."""
@@ -511,10 +524,10 @@ class RecallLifecycle:
             return
         with self.mutex:
             for key, revision in revisions.items():
-                self.surfaced_versions.pop(key, None)
-                self.surfaced_versions[key] = revision
-            while len(self.surfaced_versions) > self.SURFACED_LIMIT:
-                self.surfaced_versions.pop(next(iter(self.surfaced_versions)))
+                self._surfaced_versions.pop(key, None)
+                self._surfaced_versions[key] = revision
+            while len(self._surfaced_versions) > self.SURFACED_LIMIT:
+                self._surfaced_versions.pop(next(iter(self._surfaced_versions)))
 
     # ---------- Recall switches, judge & diagnostics ----------
 

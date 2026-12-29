@@ -9,9 +9,7 @@ import uuid
 from datetime import datetime, timedelta
 
 from veil import prompts
-from veil.brain.consolidation_state import record_failure
-from veil.brain.event_changes import close_event_tx, edit_state, recover_stage_owner, regroup_stages, repair_duplicate_events, validate_attach, withdraw_chat_drafts
-from veil.brain.content_safety import contains_secret
+from veil.brain.event_changes import close_event_tx, edit_state, recover_stage_owner, regroup_stages, repair_duplicate_events, withdraw_chat_drafts
 from veil.brain.event_story import (
     EventStory, event_title, facts, narrative_fields, preview, render_stages,
 )
@@ -412,25 +410,6 @@ class EventMemory:
             'source': stage.get('source'), 'stage_id': stage['stage_id'],
         }
 
-    @_serialized
-    def apply_dream_revision(self, mem, op, *, if_current=None, source_key=''):
-        story = normalize_paragraphs(op.get('story', ''))
-        if not mem.get('whole') or not story or contains_secret(story):
-            return 'needs_full_revision'
-        with BrainRead(self.story.db_path) as reader:
-            reader.connection.execute('BEGIN')
-            event, stages = brain_events.event_snapshot(reader.connection, mem['event_id'])
-        if (not event or event.get('memory_id') != mem['id'] or event.get('story_pending')
-                or event.get('status') not in ('open', 'uncertain') or len(stages) != mem['stage_count']):
-            return 'conflict'
-        if story == normalize_paragraphs(mem['event_story']):
-            return 'unchanged'
-        status = self.revise(mem['event_id'], story, why=op['reason'], seen=mem['body'],
-                             seen_story=mem['event_story'], if_current=if_current, source_key=source_key)
-        if status == 'write_failed':
-            raise RuntimeError('event_revision_write_failed')
-        return status
-
     def _merged_source(self, memory_ids):
         # Capture each side before its stages change owners, including any later chat revisions.
         cards = brain_read.read_dream_memories(self.story.db_path, memory_ids)
@@ -532,33 +511,6 @@ class EventMemory:
     def close_event(self, event_id, why='', *, if_current=None):
         return self.memory.brain_authority.write_event_rows(lambda db: close_event_tx(db, event_id, why, if_current))
 
-    @_serialized
-    def attach_memory(self, memory_id, to_event_id, why='整理：接到旧事件', *, story=None, snapshots=None, if_current=None):
-        source, target = self.story.event(self.event_for_memory(memory_id)), self.story.event(to_event_id)
-        if not target or is_retired(target) or not self.story.visible(target) or not target.get('memory_id'):
-            return 'unknown'
-        if not source:
-            return 'already' if (self.memory.sidecar.get(memory_id).get('merged_into') == target['memory_id']) else 'unknown'
-        if source['event_id'] == to_event_id:
-            return 'already'
-        if is_retired(source) or not self.story.visible(source):
-            return 'unknown'
-        for event in (source, target):
-            state, _ = self._projection(event)
-            if state:
-                return state
-        if (source_count := len(self.stages(source['event_id']))) != 1:
-            return 'not_single'
-        if not story or not snapshots:
-            return 'needs_full_revision'
-        if validation := validate_attach(source, target, (source_count, len(self.stages(to_event_id))), snapshots, self.story.projection):
-            return validation
-        status = self.revise(to_event_id, story, why=why, seen=snapshots[1]['body'],
-                             seen_story=snapshots[1]['event_story'], merge_sources={memory_id: snapshots[0]['body']}, if_current=if_current)
-        if status == 'write_failed':
-            raise RuntimeError('event_merge_write_failed')
-        return 'moved' if status == 'revised' else status
-
     # --- Replay pending stages and rebuild unfinished stories ---
     def retry_pending(self, limit=10, *, errors=None):
         authority, fixed, attempted = self.memory.brain_authority, 0, 0
@@ -648,7 +600,9 @@ class EventMemory:
                     if pending:
                         if self.model and stages:
                             failed_rebuilds += 1
-                            record_failure(retry, 'failures', datetime.now().astimezone().isoformat(), max_doublings=6)
+                            retry['failures'] = int(retry.get('failures') or 0) + 1
+                            delay = timedelta(minutes=15 * 2 ** min(retry['failures'] - 1, 6))
+                            retry['cooldown_until'] = (datetime.now().astimezone() + delay).isoformat(timespec='seconds')
                             retries[eid] = retry
                         continue
                     event.update(narrative_fields(story, source_name, False, stages), belief_history=None)

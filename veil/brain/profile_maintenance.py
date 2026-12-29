@@ -182,47 +182,6 @@ class ProfileMaintenance:
         raise UserError(f'{section} 分区超出独立上限 {over} 字节（当前 {after} / {limit} B）；没有保存。'
                         f'请精简 {section} 分区至少 {over} 字节，其他分区不受影响。')
 
-    def rewrite_dream_section(self, section, old_text, new_text, *, status='uncertain', sources=(), idempotency_key=None, if_current=None):
-        name = 'profile_replace'
-        if section not in ('facts', 'growth') or not isinstance(old_text, str) or not isinstance(new_text, str):
-            return 'Dream rewrite needs facts or growth and complete text.', '被拒绝', {'code': 'rejected'}
-        args = {'section': section, 'old_text': old_text, 'new_text': new_text,
-                'status': status, 'sources': list(sources), 'full_section': True,
-                **({'idempotency_key': idempotency_key} if idempotency_key is not None else {})}
-        with self.lock:
-            try:
-                data = self.read()
-                key, fingerprint = self._operation_identity(name, args)
-                replayed = self._idempotent_result(data, key, fingerprint)
-            except UserError as exc:
-                return str(exc), '被拒绝', {'code': 'rejected'}
-            if replayed is not None:
-                message, state, _ = self._capacity_receipt(data, section, replayed)
-                return message, state, {'code': 'accepted'}
-            before = data[section]['text']
-            if before != old_text:
-                return 'Section changed since the request; nothing was changed.', '被拒绝', {'code': 'conflict_stale'}
-            after = re.sub(r'\n{3,}', '\n\n', new_text).strip()
-            old_parts, new_parts = Counter(_paragraphs(before)), Counter(_paragraphs(after))
-            if _owned_paragraphs(data[section].get('lan_text'), old_parts) - new_parts:
-                return identity_text('Cannot replace text saved by {user_name}.', self.cfg), '被拒绝', {'code': 'blocked_sovereignty'}
-            if error := self._automatic_write_error(data, '\n\n'.join((new_parts - old_parts).elements())):
-                return error, '被拒绝', {'code': 'blocked_sovereignty'}
-            before_bytes, old_data = self._section_bytes(data, section), deepcopy(data)
-            data[section].update(text=after, updated_at=now())
-            after_bytes, limit = self._section_bytes(data, section), self.section_budgets[section]
-            if after_bytes > limit and after_bytes > before_bytes:
-                return _full_section(section, before_bytes, after_bytes, limit), '被拒绝', {'code': 'rejected_budget'}
-            result = ('Saved. It takes effect from the next request.', '成功', name)
-            if key is not None:
-                self._remember_idempotent(data, key, fingerprint, result,
-                                          guard={'kind': 'section_text', 'section': section, 'text': _norm_text(after)})
-            if if_current and not if_current(data):
-                return 'Evidence changed.', '被拒绝', {'code': 'stale_evidence'}
-            self._commit_with_version(name, old_data, data, sources=sources)
-            message, state, _ = self._capacity_receipt(data, section, result)
-            return message, state, {'code': 'accepted'}
-
     # ---------------------------------------------------------------- read
 
     def profile_manifest(self, args=None):
@@ -395,9 +354,9 @@ class ProfileMaintenance:
             return 'offset must be a non-negative integer.', '被拒绝', 'ongoing'
         return format_ongoing_history(data['ongoing']['items'], status, offset), '成功', 'ongoing'
 
-    def profile_edit(self, args, *, approval_preview=False, approved_base=None, dream=False, if_current=None):
-        def refused(msg, code='rejected'):
-            return msg, '被拒绝', ({'code': code} if dream else 'jot_about_lan')
+    def profile_edit(self, args, *, approval_preview=False, approved_base=None):
+        def refused(msg):
+            return msg, '被拒绝', 'jot_about_lan'
 
         if not isinstance(args, dict):
             return refused('arguments must be an object.')
@@ -423,32 +382,68 @@ class ProfileMaintenance:
                 if stale_base:
                     return refused(
                         'The section changed after you read it. Nothing was changed; read profile_sheet again and retry.',
-                        'conflict_stale',
                     )
             plan = self._plan_edit(data, args, allow_protected=allow_protected)
             if plan.get('error'):
-                return refused(plan['error'], plan.get('code', 'rejected'))
+                return refused(plan['error'])
             if 'approval_prompt' in plan:
                 if approval_preview:
                     return {**plan, 'base': {'section': section, 'updated_at': block.get('updated_at', ''),
                                              'fingerprint': _fingerprint(data, section)}}
-                return refused(plan['approval_message'], 'blocked_sovereignty')
+                return refused(plan['approval_message'])
             sources = ()
-            if section == 'facts':
-                refs = [ref for op in ops for ref in (op.get('sources') or []) if isinstance(ref, str) and ref.startswith('chat:')]
-                if refs:
-                    sources = [row['id'] for row in self._evaluate_sources(refs)['raw_origins']]
-                    if set(refs) - set(sources):
-                        return refused('Use a chat reference from a real user message. Nothing was changed.')
-            if if_current and not if_current(data):
-                return refused('Evidence changed.', 'stale_evidence')
+            if section in ('facts', 'growth'):
+                verified, err = self._verify_section_sources(section, ops)
+                if err:
+                    return refused(err)
+                sources = verified
             self._commit_with_version('profile_edit', data, plan['data'], sources=sources)
-            if not dream:
-                return plan['message'], '成功', 'jot_about_lan'
-            items = plan['data']['relationship']['items']
-            added = items[len(data['relationship']['items']):]
-            item = next((row for row in added if row.get('status') != 'outdated'), None)
-            return plan['message'], '成功', {'code': 'accepted', 'item': item}
+            return plan['message'], '成功', 'jot_about_lan'
+
+    def _verify_section_sources(self, section, ops):
+        refs = []
+        for op in ops:
+            raw = op.get('sources')
+            if raw is None:
+                continue
+            if not isinstance(raw, list) or not all(isinstance(r, str) and r.strip() for r in raw):
+                return (), 'sources must be a list of non-empty strings. Nothing was changed.'
+            refs.extend(r.strip() for r in raw)
+        if not refs:
+            return (), None
+        chat_refs = [r for r in dict.fromkeys(refs) if r.startswith('chat:')]
+        db_refs = [r for r in dict.fromkeys(refs) if r.startswith(('memory:', 'event:'))]
+        verified = []
+        if chat_refs:
+            found = [row['id'] for row in self._evaluate_sources(chat_refs)['raw_origins']]
+            if set(chat_refs) - set(found):
+                return (), 'Use a chat reference from a real user message. Nothing was changed.'
+            verified.extend(found)
+        if db_refs:
+            from veil.brain.storage.brain_read import BrainRead
+            from veil.brain.storage.primitives import recall_visible
+            db_path = self.root / 'brain.db'
+            if not db_path.is_file():
+                return (), 'Use real, current memory or event references. Nothing was changed.'
+            with BrainRead(db_path) as reader:
+                for ref in db_refs:
+                    kind, _, key = ref.partition(':')
+                    if kind == 'event':
+                        ev = reader.event(key)
+                        card = reader.memory(ev['memory_id']) if ev and ev.get('memory_id') else None
+                    else:
+                        card = reader.memory(key)
+                    if not recall_visible(card):
+                        return (), f'Source reference {ref} does not exist or was deleted. Nothing was changed.'
+                    verified.append(ref)
+        for ref in dict.fromkeys(refs):
+            if ref.startswith(('chat:', 'memory:', 'event:')):
+                continue
+            if ref.startswith(('autonomy:', 'long_task:')) and len(ref.partition(':')[2]) > 0:
+                verified.append(ref)
+                continue
+            return (), 'Use real chat:, memory:, event:, autonomy: or long_task: references. Nothing was changed.'
+        return verified, None
 
     # ---------------------------------------------------------------- planning
 

@@ -58,29 +58,6 @@ class IdempotentWriteTests(unittest.TestCase):
         self.assertEqual(versions, self.versions_count())
         self.assertEqual(1, len(self.profile.read()['relationship']['items']))
 
-    def test_dream_replace_replays_after_commit_and_restart_but_refuses_a_different_edit(self):
-        self.profile.rewrite_dream_section('facts', '', 'Old note.')
-        args = ('facts', 'Old note.', 'A quiet morning walk.')
-        real_commit = self.profile._commit_with_version
-
-        def commit_then_lose_response(*a, **kw):
-            real_commit(*a, **kw)
-            raise ConnectionError('response lost after commit')
-
-        with patch.object(self.profile, '_commit_with_version', side_effect=commit_then_lose_response):
-            with self.assertRaises(ConnectionError):
-                self.profile.rewrite_dream_section(*args, idempotency_key='walk')
-        versions = self.versions_count()
-        restarted = self.reopen()
-        replay = restarted.rewrite_dream_section(*args, idempotency_key='walk')
-        self.assertEqual('成功', replay[1])
-        self.assertEqual(restarted.rewrite_dream_section(*args, idempotency_key='walk'), replay)
-        bad = restarted.rewrite_dream_section('facts', '', 'Different.', idempotency_key='walk')
-        self.assertEqual('被拒绝', bad[1])
-        self.assertIn('幂等键', bad[0])
-        self.assertEqual(versions, self.versions_count())
-        self.assertEqual('A quiet morning walk.', restarted.read()['facts']['text'])
-
     def test_concurrent_retries_write_one_row_and_one_version(self):
         args = {'action': 'add', 'text': 'Water the plants.'}
         results = []
@@ -176,19 +153,6 @@ class IdempotentWriteTests(unittest.TestCase):
         active = [row for row in self.profile.read()['relationship']['items'] if row['status'] != 'outdated']
         self.assertEqual(1, len(active))
         self.assertIn('chat:uB', active[0]['sources'])
-
-    def test_expired_explicit_key_is_rejected_instead_of_rewriting(self):
-        with patch.object(lc_mod, 'EXPLICIT_IDEMPOTENCY_LIMIT', 2):
-            run = self.profile.rewrite_dream_section
-            self.assertEqual('成功', run('facts', '', 'First.', idempotency_key='keep-me')[1])
-            self.assertEqual('成功', run('facts', 'First.', 'Second.', idempotency_key='k2')[1])
-            self.assertEqual('成功', run('facts', 'Second.', 'Third.', idempotency_key='k3')[1])
-            versions = self.versions_count()
-            again = run('facts', '', 'First.', idempotency_key='keep-me')
-        self.assertEqual('被拒绝', again[1])
-        self.assertIn('过期', again[0])
-        self.assertEqual(versions, self.versions_count())
-        self.assertEqual('Third.', self.profile.read()['facts']['text'])
 
     def test_expired_call_identity_is_rejected_instead_of_rewriting(self):
         with patch.object(lc_mod, 'EXPLICIT_IDEMPOTENCY_LIMIT', 2):

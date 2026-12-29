@@ -196,10 +196,7 @@ class EventStory:
         if event.get('memory_id'):
             lines.append('memory:' + event['memory_id'])
         lines.append(f'next_offset: {next_offset}' if next_offset is not None else f'next_offset: None\ntotal: {len(stages)}')
-        rendered = MemoryToolResult('\n'.join(lines), event_id, stage_count=len(stages))
-        if offset == 0 and event.get('memory_id'):
-            rendered.story_read = (event['memory_id'], event_id, story)
-        return rendered, next_offset, len(stages)
+        return MemoryToolResult('\n'.join(lines), event_id, stage_count=len(stages)), next_offset, len(stages)
 
     def compose(self, stages, fallback, event=None):
         event = event or {}

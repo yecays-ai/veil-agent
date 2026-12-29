@@ -226,7 +226,7 @@ def _consolidation_snapshot(root, role, hub=None):
 
 def _consolidation_failure(cons):
     eff = (cons or {}).get('effective') or {}
-    return eff, eff.get('last_status') == 'error' or int(eff.get('consecutive_failures') or 0) > 0
+    return eff, eff.get('last_status') in ('error', 'failed')
 
 
 def _brain_health_module(snapshot, now):

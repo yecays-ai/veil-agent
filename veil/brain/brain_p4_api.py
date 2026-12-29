@@ -261,7 +261,7 @@ def overview(hub):
             recall_config = None
     cs = consolidation_status(hub, runs_limit=3, experience_limit=1)
     cons_summary = {k: cs[k] for k in ('available', 'error', 'settings', 'settings_revision',
-                                       'effective', 'budget', 'totals', 'policy_version', 'recent_runs') if k in cs}
+                                       'effective', 'budget', 'recent_runs') if k in cs}
     return {
         'schema_version': 1, 'source': 'brain.db', 'counts': counts,
         'trends': {'7d': trend_7d, '30d': trend_30d}, 'growth': week, 'layers': layers,
