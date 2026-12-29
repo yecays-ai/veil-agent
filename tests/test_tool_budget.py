@@ -133,13 +133,14 @@ tool_groups = [{groups}]
         status, _ = archive(root, role, dict(action='create', key=key, report='# Test\n## Recall\nHello',
                                              artwork=['data:image/svg+xml;base64,PHN2Zy8+']))
         self.assertEqual(status, 200)
+        self.chat.turn.autonomy = True
         chat_tools.expand_capability(self.chat, {'groups': ['memory_admin']})
         name = 'memory_checkup'
         self.assertIn(name, self.names())
 
         def call(action, **args):
             request = SimpleNamespace(id=name, function=SimpleNamespace(name=name, arguments=json.dumps(dict(action=action, **args))))
-            return _execute_tool_call(self.chat, request, 'probe', name, False, offered=chat_tools.tool_schemas(self.chat))
+            return _execute_tool_call(self.chat, request, 'probe', name, True, offered=chat_tools.tool_schemas(self.chat))
 
         self.assertEqual(json.loads(call('list').result)[0]['title'], 'Test')
         item = json.loads(call('read', key=key).result)

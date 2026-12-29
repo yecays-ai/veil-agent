@@ -128,7 +128,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
         let raw=''; for await(const chunk of req) raw+=chunk;
         const {key,action,index}=JSON.parse(raw);
         data={archive_id:key,revision:1,report:'# Checkup '+key+'\n## Recall\n[chat:sample]',notes:'## Recall\nMargin note',
-          artwork:['data:image/svg+xml;base64,PHN2Zy8+'],resolved:action==='resolve'?[index]:[]};
+          artwork:['data:image/svg+xml;base64,'+Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="10"/></svg>').toString('base64')],resolved:action==='resolve'?[index]:[]};
       }
     }
     else if(u.pathname==='/api/memory/library') data={items:[{memory_id:'mem_fixture',title:'Fictional memory title',body:'Fictional memory detail'}],filtered:1};
@@ -472,6 +472,13 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   await mem.call(`(()=>{const s=document.querySelector('select[aria-label="对照期号"]');s.selectedIndex=1;s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   await visibleInMemory('Checkup 2027-01-01-001');
   assert.equal(await mem.call('document.querySelectorAll(".exam-compare .exam-art img").length'),2);
+  await mem.call(`Promise.all([...document.querySelectorAll('.exam-art img')].map(img=>img.decode())).then(()=>true)`);
+  assert.equal(await mem.call(`(()=>{
+    document.querySelector('.exam-vault').style.width='360px';
+    const pair=document.querySelector('.exam-compare');
+    pair.scrollLeft=pair.scrollWidth;
+    return pair.scrollLeft>0 && pair.lastElementChild.getBoundingClientRect().right<=pair.getBoundingClientRect().right+1;
+  })()`),true);
   await closeView('memory',mem);
   for(const [view,route,text] of [
     ['workspace-events','/api/memory/events','Fictional event'],['brain-health','/api/brain/health','Fictional health status'],['brain-recall','/api/brain/recall-turns','fictional-recall-model'],['brain-cognition','/api/peter-page','Fictional retained fact'],['life','/api/life',null],['chat','/api/events','Fictional saved history']

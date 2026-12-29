@@ -5,14 +5,14 @@ import threading
 from datetime import date
 from uuid import uuid4
 
-from veil.brain.brain_health import health_reports_dir, _write_json
+from veil.brain import brain_health
 
 _lock = threading.Lock()
 _key = re.compile(r'\d{4}-\d{2}-\d{2}-\d{3,6}')
 
 
 def archive(root, role, body=None):
-    folder = health_reports_dir(root, role) / 'archive'
+    folder = brain_health.health_reports_dir(root, role) / 'archive'
     try:
         with _lock:
             if body is None:
@@ -51,7 +51,7 @@ def archive(root, role, body=None):
                 if action == 'read':
                     if not item.get('archive_id'):
                         item['archive_id'] = uuid4().hex
-                        _write_json(path, item)
+                        brain_health._write_json(path, item)
                     return 200, item
                 if not item.get('archive_id') or body.get('archive_id') != item['archive_id'] or body.get('revision') != item['revision']:
                     return 409, {'error': '另一端已更新，请复制未保存的文字后重新打开。'}
@@ -63,6 +63,9 @@ def archive(root, role, body=None):
                     if action == 'append':
                         if not text.strip():
                             raise ValueError
+                        text = text.strip()
+                        if item['notes'] and not text.startswith('## '):
+                            text = '## 角色总评\n' + text
                         text = '\n\n'.join(filter(None, (item['notes'], text)))
                     item['notes'] = text
                 elif action == 'resolve':
@@ -81,7 +84,7 @@ def archive(root, role, body=None):
                         r'data:image/(?:svg\+xml|png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*', src) for src in images):
                     raise ValueError
                 item['artwork'] = images
-            _write_json(path, item)
+            brain_health._write_json(path, item)
             return 200, item
     except ValueError:
         return 400, {'error': '请检查日期、期号、报告内容和图片格式。'}
@@ -99,8 +102,8 @@ def role_checkup(chat, args):
         return result['error'], '被拒绝', name
     if action == 'list':
         result = [{'key': key, 'title': cover['title']} for key, cover in result['covers'].items()]
+    elif action == 'append':
+        result = {'saved': True, 'revision': result['revision']}
     else:
         result = {k: result[k] for k in ('archive_id', 'revision', 'report', 'notes', 'resolved') if k in result}
-        if action == 'append':
-            result = {'saved': True, 'revision': result['revision']}
     return json.dumps(result, ensure_ascii=False), '成功', name

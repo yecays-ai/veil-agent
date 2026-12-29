@@ -19,7 +19,11 @@ function ChatSource({ id }: { id: string }) {
     if (!e.currentTarget.open) return;
     setError("");
     setMessages([]);
-    try { setMessages((await fetchArchive(new URLSearchParams({id}))).items); }
+    try {
+      const { items } = await fetchArchive(new URLSearchParams({id}));
+      if (items.length) setMessages(items);
+      else setError("这条聊天记录已不可用。");
+    }
     catch (e) { setError(errorText(e)); }
   }}>
     <summary>查看关联聊天 · {id}</summary>
@@ -63,6 +67,7 @@ function Report({ current, issue, open, resolve }: {
         {!note && index >= 0 && <span className="font-mono text-xs tracking-widest mt-1 text-[var(--veil-accent)]">{String(index+1).padStart(2,"0")}</span>}
         <h3 className="flex-1 text-base font-semibold">{index < 0 ? "摘要" : kind === "attached" ? "角色批注" : title.replace(reference, "")}</h3>
         {!note && index >= 0 && <button className="exam-resolve" disabled={!resolve}
+          title={current.resolved?.includes(index) && resolve ? "撤销已处理" : undefined}
           aria-pressed={!!current.resolved?.includes(index)} onClick={() => resolve?.(index)}>
           {current.resolved?.includes(index) ? "✓ 已处理" : resolve ? "标为已处理" : "未标记"}
         </button>}
@@ -82,7 +87,9 @@ function Report({ current, issue, open, resolve }: {
     if (title) byTitle.set(title, byTitle.has(title) ? general : part.notes);
   }
   for (const note of current.notes.split(/\n(?=## +)/)) {
-    if (note.trim()) (byTitle.get(headingOf(note)) ?? general).push(note);
+    if (!note.trim()) continue;
+    const title = headingOf(note);
+    (title === "角色总评" ? general : byTitle.get(title) ?? general).push(note);
   }
   return <div className="exam-paper">
       <header className="border-b border-current pb-5">
@@ -144,7 +151,7 @@ export function HealthArchive({ open }: { open: (id: string) => void }) {
     } catch (e) { setError(errorText(e)); }
     finally { setBusy(false); }
   }
-  return <div key={mode} className="flex-1 min-h-0 overflow-y-auto">
+  return <div key={mode} className="exam-vault flex-1 min-h-0 overflow-y-auto">
     <fieldset disabled={busy} className={"mx-auto min-w-0 space-y-4 py-3 pb-12 " + (other ? "max-w-7xl" : "max-w-4xl")}>
       {list.loading && <p className="text-sm opacity-70">正在读取档案…</p>}
       {mode === "list" ? <>
@@ -186,6 +193,7 @@ export function HealthArchive({ open }: { open: (id: string) => void }) {
             <MemoryButton onClick={() => show("notes", item.notes)}>录入批注</MemoryButton>
             <MemoryButton onClick={() => show("artwork")}>管理作品</MemoryButton>
           </>}
+          {other && <span className="exam-swipe">左右滑动对照</span>}
           {issues.length > 1 && <select style={surface} className="rounded-xl p-2 min-w-0 max-w-full" aria-label="对照期号"
             value={other?.id ?? ""} onChange={e => e.target.value ? request("compare", e.target.value) : setOther(undefined)}>
             <option value="">{other ? "退出对照" : "选择另一期对照"}</option>
