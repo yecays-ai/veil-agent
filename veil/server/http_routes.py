@@ -182,6 +182,8 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
     def _get_brain(self, query):
         url = self.request.url
         path = url.path
+        if path == '/api/brain/health/archive':
+            return self._health_archive()
         if path in ('/api/brain/health', '/api/brain/health/export'):
             return self._get_brain_health(query, export=path.endswith('/export'))
         params = {key: values[0] for key, values in query.items()}
@@ -249,6 +251,13 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
 
     def _health_context(self):
         return brain_health.health_target(self.hub) or (None, None, None, None)
+
+    def _health_archive(self, body=None):
+        chat, root, role, _ = self._health_context()
+        if chat is None:
+            return http_response(503, {'error': '服务尚未就绪。'})
+        from veil.brain.checkups import archive
+        return http_response(*archive(root, role, body))
 
     def _get_brain_health(self, query, *, export=False):
         chat, root, role, _db = self._health_context()

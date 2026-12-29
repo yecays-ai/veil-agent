@@ -15,6 +15,7 @@ import {
   useMemoryRead,
   VeilSelect,
 } from "./MemoryUi";
+import { HealthArchive } from "./HealthArchive";
 import { MemoryEventsPanel } from "./MemoryEventsPanel";
 import { MemoryCognitionPanel } from "./MemoryCognitionPanel";
 
@@ -41,7 +42,7 @@ type Memory = {
   peter_after_lan?: boolean;
 };
 type Version = { index: number; time?: string; reason?: string; body?: string; restorable?: boolean };
-type VaultTab = "memories" | "events" | "cognition";
+type VaultTab = "archive" | "memories" | "events" | "cognition";
 
 const PAGE_SIZE = 30;
 const SOURCES = [["all", "全部来源"], ["experience", "经历整理"], ["chat", "日常记录"], ["lan", "手动编辑"]];
@@ -230,6 +231,7 @@ export function MemoryVaultView({
     ["memories", "记忆档案"],
     ["events", "共同经历"],
     ["cognition", "习得认知"],
+    ["archive", "体检"],
   ] as const).filter(([k]) => scope !== "memory" || k !== "cognition");
 
   return (
@@ -530,6 +532,7 @@ export function MemoryVaultView({
           onOpenMemory={(id) => { setTab("memories"); void openMemory(id); }}
         />
       )}
+      {actualTab === "archive" && <HealthArchive open={(id) => { setTab("memories"); void openMemory(id); }} />}
       {actualTab === "cognition" && <MemoryCognitionPanel />}
     </div>
   );
