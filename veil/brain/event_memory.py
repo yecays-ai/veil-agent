@@ -497,7 +497,10 @@ class EventMemory:
 
     @_serialized
     def _regroup(self, stage_ids, why, **destination):
-        return self.memory.brain_authority.write_event_rows(lambda db: regroup_stages(db, stage_ids, why, **destination))
+        result = self.memory.brain_authority.write_event_rows(lambda db: regroup_stages(db, stage_ids, why, **destination))
+        if result and self.memory.reverify_relationship_evidence:
+            self.memory.reverify_relationship_evidence()
+        return result
 
     def move_stage(self, stage_id, to_target_id, why='纠正归组', *, source_id=None):
         return bool(to_target_id and self._regroup([stage_id], why, source_id=source_id, target_id=to_target_id))

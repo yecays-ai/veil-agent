@@ -158,7 +158,7 @@ def call_effect(name, arguments):
     if name == 'quest_check':
         return action == 'stop'
     if name in ('life_record', 'thought', 'pocket', 'ledger'):
-        return action not in ('list', 'view')
+        return action not in ('list', 'view', 'list_closed')
     if name == 'scribble' and arguments.get('dryRun') is True:
         return False
     return None

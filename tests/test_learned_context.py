@@ -128,12 +128,13 @@ class LearnedContextTests(unittest.TestCase):
         self.assertIn('not being cared for', self.ctx.read()['growth']['text'])
 
     def test_stable_and_dynamic_blocks(self):
+        (self.root / 'test' / 'chat.jsonl').write_text('{"message_id":"m1","role":"user","content":"desk"}\n')
         add_note(self.ctx, 'growth', 'When she is angry, do not explain like a report.')
         self.ctx.invoke('ongoing', {'action': 'add', 'text': 'We argued about the desk; she has not replied.',
                                            'sources': ['chat:m1']})
         prompt = self.ctx.build_prompt()
         stable = prompt['stable']
-        self.assertIn('RELATIONSHIP GROWTH', stable)
+        self.assertIn('PERSONAL GROWTH', stable)
         self.assertIn('do not explain', stable)
         self.assertIn('IMPORTANT FACTS', stable)
         self.assertIn('Lan likes blue.', stable)
@@ -145,7 +146,7 @@ class LearnedContextTests(unittest.TestCase):
     def test_finished_items_are_not_injected_but_their_count_is(self):
         # archived is gone; finished items leave the context but he is told how many exist.
         self.ctx.invoke('ongoing', {'action': 'add', 'text': 'unfinished'})
-        item_id = self.ctx.read()['ongoing']['items'][0]['id']
+        item_id = self.ctx.build_prompt()['ongoing'].split('[active ')[1].split(']')[0]
         self.ctx.invoke('ongoing', {'action': 'complete', 'id': item_id})
         dynamic = self.ctx.build_prompt()['ongoing']
         self.assertNotIn('unfinished', dynamic)

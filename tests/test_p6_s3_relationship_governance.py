@@ -8,8 +8,7 @@ from unittest.mock import patch
 
 from veil.brain.learned_context import LearnedContext, SECTION_BUDGETS
 from veil.brain.relationship_base import (build as build_relationship_base,
-                                           select as select_relationship_base,
-                                           settings as relationship_settings)
+                                           select as select_relationship_base)
 from veil.brain.storage.veil_brain import SCHEMA as BRAIN_SCHEMA
 from veil.brain.storage.brain_events import ensure_schema as ensure_event_schema
 from veil.core.agent_types import UserError
@@ -308,17 +307,13 @@ class ProductionPipelineAndCompressionTests(unittest.TestCase):
         self.budget = Budget(self.store)
         self.model = FakeChatModel('收到。')
 
-    def test_five_saved_consensuses_reach_chat_and_autonomous_model_requests(self):
-        # Use the production request builder with a fake provider, not just the selector.
-        self.assertGreaterEqual(relationship_settings(None)['max_chars'],
-                                SECTION_BUDGETS['relationship'] + 20 * 8 + 8)
-        topics = ("Quiet mornings", "Weekend plans", "Asking first", "Say it directly", "Taking a break")
-        notes = [topic + ": " + chr(97 + i) * 244 for i, topic in enumerate(topics)]
+    def test_all_current_notes_fit_chat_and_autonomy(self):
+        notes = [f'Topic {i}: ' + chr(97 + i) * 107 for i in range(11)]
         lc = LearnedContext(self.root / 'data', self.cfg.id, self.cfg.profile)
         lc.save_relationship([
-            {'id': f'consensus{i}', 'text': note, 'status': 'confirmed', 'locked': True}
+            {'id': f'n{i}', 'text': note, 'status': 'confirmed' if i < 7 else 'uncertain'}
             for i, note in enumerate(notes)
-        ])
+        ] + [{'id': 'old', 'text': 'obsolete', 'status': 'outdated'}])
 
         chat = Chat(self.cfg, self.store, self.budget, self.model, output=lambda _: None)
         chat.send('hello')
@@ -329,6 +324,8 @@ class ProductionPipelineAndCompressionTests(unittest.TestCase):
                       if message.get('role') == 'system'
                       and message['content'].startswith('CURRENT BETWEEN YOU AND THE USER')]
             self.assertEqual(len(blocks), 1)
+            self.assertNotIn('obsolete', blocks[0])
+            self.assertEqual(blocks[0].count('(not confirmed yet)'), 4)
             for note in notes:
                 self.assertIn(note, blocks[0])
 

@@ -93,17 +93,17 @@ LOCAL_TOOL = _fn(
                  'Call without arguments for the folder and revision. Research, write and test a Python stdio MCP <id>.py with host tools. '
                  'Install discovers and connects it directly. Expand and actually call it. Disable then enable to reload edits. Remove unregisters but keeps source.'),
     props={'action': _p('string', enum=['install', 'disable', 'enable', 'remove']), 'id': _p('string', description='self_<short_lowercase_name>'), 'revision': _p('integer')})
-SECTION_PARAM = _p('string', description='facts=user details; growth=your lessons; relationship=shared agreements/boundaries.', enum=['facts', 'growth', 'relationship'])
+SECTION_PARAM = _p('string', description='facts=preferences/routines; growth=my reflections; relationship=agreements or my understanding.', enum=['facts', 'growth', 'relationship'])
 RELATIONSHIP_STATUS = _p('string', description='relationship only: confirmed needs user evidence (chat:/event:/memory:); else uncertain.', enum=['confirmed', 'uncertain'])
-RELATIONSHIP_SOURCES = _p('array', description='Cite chat:<id> for facts, or chat:/event:/memory: for relationship.', items=_p('string'))
+RELATIONSHIP_SOURCES = _p('array', description='Per entry: chat:<id> (dig_back), memory:/event: (read_memory or memory_timeline), autonomy: (my_log), long_task:.', items=_p('string'))
 PROFILE_MANIFEST = _fn(
     'profile_sheet',
-    description="Read the editable profile on demand: each section's used/limit bytes and every current entry's id, exact text, author, lock, sources, byte size and whether it needs the user's approval. Use it before merging, shortening or retiring anything; do not guess ids or old text. Not carried on every turn.",
+    description="Current entries with IDs, text, sources, author, locks, approval and byte budgets.",
     props={'section': _p('string', description='Omit to read all four sections.', enum=['facts', 'growth', 'relationship', 'ongoing'])})
 PROFILE_EDIT = _fn(
     'jot_about_lan',
-    description='Atomic profile edit (read profile_sheet first). Ops: add (text), replace (id, text, optional inherit_from), retire (id). To merge, replace one with inherit_from and retire the others. Omit sources when reorganizing; new claims need sources. User-authored entries need approval; locked entries cannot change.',
-    props={'section': SECTION_PARAM, 'ops': _p('array', minItems=1, maxItems=20, items={
+    description='Atomic edit. Read profile_sheet for IDs. Ops: add (text), replace (id, text, optional inherit_from), retire (id). To merge, replace one with inherit_from and retire the others. Omit sources to inherit, cite fresh sources for corrections. Personal reflections need no proof. User-authored entries need approval; locked entries cannot change.',
+    props={'section': SECTION_PARAM, 'ops': _p('array', minItems=1, items={
         'type': 'object', 'required': ['op'], 'additionalProperties': False, 'properties': {
             'op': _p('string', enum=['add', 'replace', 'retire']), 'id': _p('string', description='Manifest id for replace/retire.'),
             'text': _p('string', description='Entry text for add/replace.'), 'status': RELATIONSHIP_STATUS, 'sources': RELATIONSHIP_SOURCES,
@@ -111,10 +111,10 @@ PROFILE_EDIT = _fn(
         }})}, req=('section', 'ops'))
 ONGOING_TOOL = _fn(
     'ongoing',
-    description='Track unfinished promises, plans, disputes, or active work (shown every turn; keep short). Check chat/memory before add/update/complete and keep sources (or status=uncertain). For complete, cite ending evidence in sources. Use action=list to read completed items. Shorten or complete old items when near budget.',
+    description='Keep open matters, update, complete or reopen by id. List includes completed history. Completion closes this note only; cite actual results for actions.',
     props={'action': _p('string', enum=['add', 'update', 'complete', 'reopen', 'list']), 'id': _p('string', description='Required for update/complete/reopen.'),
            'offset': _p('integer', description='Pagination offset for list.', minimum=0), 'text': _p('string', description='Short current state (required for add).'),
-           'sources': _p('array', description='chat:<id>, memory:<id>, long_task:<id>.', items=_p('string')),
+           'sources': RELATIONSHIP_SOURCES,
            'status': _p('string', description='update: active/uncertain; list: filter (default completed).', enum=['active', 'uncertain', 'completed', 'all'])}, req=('action',))
 
 

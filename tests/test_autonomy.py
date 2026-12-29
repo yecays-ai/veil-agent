@@ -561,7 +561,7 @@ daily_budget_cny = "2"
         self.model.side_effect = RequestFailed('synthetic request failed')
         self.controller.run()
         self.assertIn(idea, str(self.model.call_args))
-        self.assertFalse(self.chat.thoughts._read()[0].get('shown_at'))
+        self.assertTrue(self.chat.thoughts.offer(set()))
 
     def test_wake_knows_how_long_user_was_away_despite_own_messages(self):
         path = self.store.root / 'test' / 'chat.jsonl'
@@ -1054,6 +1054,16 @@ daily_budget_cny = "2"
         row.update(result='完成', tools=[{'tool': 'peek_screen', 'path': '', 'state': '已降级'}])
         self.assertEqual(activity_view(row)['tools'][0]['state'], '已降级')
         self.assertEqual(activity_view(row)['result'], row['result'])
+
+    def test_wake_exposes_lab_directory_for_on_demand_browsing(self):
+        workspace = self.root.resolve()
+        lab = workspace / 'lab'
+        lab.mkdir()
+        (lab / 'notes.md').write_text('Newest idea: a cursor-stealing pet.', encoding='utf-8')
+        self.chat.files = SimpleNamespace(workspace=workspace, lab=lab)
+        context = self.controller._context()
+        self.assertIn('Lab directory (workspace-relative): "lab". Browse with case_the_lab.', context)
+        self.assertNotIn('Newest idea: a cursor-stealing pet.', context)
 
     def test_autonomy_context_labels_previous_tool_failure_as_historical(self):
         self.store.append('test/autonomy.jsonl', {

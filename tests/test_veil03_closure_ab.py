@@ -176,7 +176,7 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
     def test_private_context_omission_clears_the_projected_heart(self):
         request = TurnContext.__new__(TurnContext)
         request.heart_message = {'content': 'private'}
-        request.thought_offer, request.heart_time = None, None
+        request.heart_time = None
         request.turn = TurnState(projected_heart='note')
         request.time_ledger, request.time_ledger_base = {'content': ''}, ''
         messages = [request.heart_message]

@@ -1,1 +1,1 @@
-RELATIONSHIP GROWTH (what you learned; not shared rules):
+PERSONAL GROWTH (my reflections on shared and independent experiences, not shared rules):

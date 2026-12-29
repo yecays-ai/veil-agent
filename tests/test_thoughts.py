@@ -1,5 +1,4 @@
 import json
-import random
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -35,7 +34,7 @@ class ThoughtIndexTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.clock = Clock()
         self.index = ThoughtIndex(SimpleNamespace(root=Path(self.temp.name)), 'peter',
-                                  clock=self.clock, rng=random.Random(1))
+                                  clock=self.clock)
 
     def note(self, text, **extra):
         result, state, _ = self.index.invoke(dict(action='create', text=text, **extra))
@@ -45,7 +44,7 @@ class ThoughtIndexTests(unittest.TestCase):
     def saved(self):
         return json.loads((Path(self.temp.name) / 'peter' / 'thoughts.json').read_text(encoding='utf-8'))['thoughts']
 
-    def test_only_explicitly_kept_thought_outlives_the_passing_one(self):
+    def test_open_ideas_survive_until_explicitly_closed(self):
         fleeting = self.note('Why do pigeons bob their heads?')
         lasting = self.note('Build a tiny web-slinging physics toy', memory_id='mem-1')
         for _ in range(2):
@@ -57,7 +56,7 @@ class ThoughtIndexTests(unittest.TestCase):
         listing, state, _ = self.index.invoke({'action': 'list'})
         self.assertEqual(state, '成功')
         self.assertIn(lasting, listing)
-        self.assertNotIn(fleeting, listing)
+        self.assertIn(fleeting, listing)
         self.assertEqual(next(i for i in self.saved() if i['id'] == lasting)['memory_ids'], ['mem-1'])
 
     def test_he_can_change_finish_drop_and_pick_up_again(self):
@@ -68,7 +67,9 @@ class ThoughtIndexTests(unittest.TestCase):
         self.assertIn('horoscope', result)
         self.assertEqual(self.index.invoke({'action': 'drop', 'thought_id': thought})[1], '成功')
         self.assertIn('No thoughts', self.index.invoke({'action': 'list'})[0])
-        self.assertEqual(self.index.invoke({'action': 'touch', 'thought_id': thought})[1], '成功')
+        history = self.index.invoke({'action': 'list_closed'})[0]
+        self.assertIn('horoscope', history)
+        self.assertEqual(self.index.invoke({'action': 'touch', 'thought_id': history.split()[1]})[1], '成功')
         self.assertEqual(self.saved()[0]['state'], 'passing')
         self.assertEqual(self.index.invoke({'action': 'done', 'thought_id': thought})[1], '成功')
 
@@ -79,40 +80,32 @@ class ThoughtIndexTests(unittest.TestCase):
         for mid in links:
             self.index.invoke(dict(action='touch', thought_id=key, memory_id=mid))
         self.assertEqual(self.saved()[0]['memory_ids'], links)
+        self.assertIn('memory:mem-6', self.index.offer(set())[key])
         self.assertIn(text, self.index.invoke({'action': 'list'})[0])
         self.assertEqual(self.index.invoke(dict(action='create', text=' '))[1], '被拒绝')
         self.assertEqual(self.index.invoke(dict(action='touch', thought_id='missing'))[1], '被拒绝')
 
-    def test_shared_offer_keeps_the_existing_cooldown_per_entry(self):
-        self.assertEqual(self.index.offer('shown_at', set()), {})
-        kept = self.note('Learn why spider silk is so strong')
-        self.index.invoke({'action': 'keep', 'thought_id': kept})
-        self.note('Make a desktop pet that steals her cursor')
-        self.note('Look up my own fan edits')
-        self.clock.advance(days=2, hours=1)
-        for channel in ('chat_shown_at', 'shown_at', 'glance_shown_at'):
-            offered = self.index.offer(channel, set())
-            self.assertEqual(len(offered), 2)
-            self.assertIn(kept, self.index.offer(channel, set()))
-            self.index.confirm_shown(channel, offered)
-            self.assertNotIn(kept, self.index.offer(channel, set()))
-        self.clock.advance(days=1, minutes=1)
-        self.assertIn(kept, self.index.offer('shown_at', set()))
+    def test_both_contexts_can_see_open_ideas_immediately_and_days_later(self):
+        ids = {self.note('blue'), self.note('green'), self.note('red', keep=True)}
+        for days in (0, 0, 5):
+            self.clock.advance(days=days)
+            self.assertEqual(set(self.index.offer(set())), ids)
 
     def test_legacy_multiple_sources_still_control_visibility(self):
         key = seed_legacy_idea(self.index, 'Try a new fold', source_request='first', other_source_requests=['second'])
         self.assertNotIn(key, self.index.invoke({'action': 'list'}, sources=set())[0])
-        self.assertIn(key, self.index.offer('shown_at', {'second'}))
-        self.assertIn(key, self.index.offer('shown_at', {'first'}))
+        self.assertIn(key, self.index.offer({'second'}))
+        self.assertIn(key, self.index.offer({'first'}))
         self.index.invoke({'action': 'done', 'thought_id': key})
-        self.assertFalse(self.index.offer('chat_shown_at', {'first'}))
+        self.assertFalse(self.index.offer({'first'}))
 
-    def test_edit_during_dispatch_does_not_consume_the_new_version(self):
+    def test_edited_idea_is_visible_in_the_next_offer(self):
         key = self.note('blue')
-        offered = self.index.offer('shown_at', set())
-        self.index.invoke({'action': 'touch', 'thought_id': key, 'text': 'green'})
-        self.index.confirm_shown('shown_at', offered)
-        self.assertEqual(self.index.offer('shown_at', set())[key][1], 'green')
+        previous = self.index.offer(set())
+        self.assertEqual(self.index.invoke({'action': 'touch', 'thought_id': key, 'text': 'green'})[1], '成功')
+        self.assertEqual(previous[key][2], 'blue')
+        self.assertEqual(self.index.offer(set())[key][2], 'green')
+        self.assertIn('green', self.index.invoke({'action': 'list'})[0])
 
 
 if __name__ == '__main__':

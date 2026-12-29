@@ -443,7 +443,7 @@ class ChatTests(unittest.TestCase):
             self.assertNotIn(feeling, str(self.model.call_args))
             self.assertNotIn('first-person <heart>', str(self.model.call_args))
 
-    def test_real_sdk_keeps_one_dated_heart_with_source_then_leaves_history(self):
+    def test_real_sdk_keeps_one_dated_heart_after_source_leaves_history(self):
         from veil.system import request_snapshots
         note = 'That quiet disagreement is still on my mind.'
         outputs = ['I heard you.<heart>' + note + '</heart>', 'Nice colors.', 'Blue, I think.', 'Sure.']
@@ -463,10 +463,23 @@ class ChatTests(unittest.TestCase):
             snapshots = request_snapshots.for_request(self.store.root, cfg.id, record['request_id'])
             self.assertNotIn(note, str(snapshots))
             self.assertIn('[Private feeling omitted]', str(snapshots))
-            chat.send('What color?')
-            self.assertNotIn(note, str(sent[-1]['messages']))
-            chat.send('Okay again.')
-            self.assertNotIn(note, str(sent[-1]['messages']))
+            for question in ('What color?', 'Okay again.'):
+                chat.send(question)
+                self.assertIn(note, str(sent[-1]['messages']))
+
+    def test_old_feeling_and_kept_interest_reach_chat_and_wake_independently(self):
+        from veil.brain.recent_experiences import record_experience
+        record_experience(self.store, self.cfg, {'kind': 'heart', 'id': 'heart', 'time': '2025-01-01T01:00:00+08:00',
+                                                'heart_note': 'Still hurt.'})
+        self.chat.thoughts.invoke({'action': 'create', 'text': 'Try origami.', 'keep': True})
+        self.model.return_value = ('Nice colors.', 100, 20, 0)
+        for wake in (False, True):
+            chat = Chat(self.cfg, self.store, self.budget, self.model, output=lambda _: None)
+            chat.send('Look at this sketch.', autonomy=wake)
+            private = str([m for m in self.model.call_args.args[0] if m['role'] == 'system'])
+            self.assertIn('Still hurt.', private)
+            self.assertIn('Try origami.', private)
+            self.assertIn('2025-01-01', private)
 
     def test_chosen_silence_keeps_private_update_with_recallable_user_row(self):
         from veil.brain.recent_experiences import latest_heart_note
@@ -488,10 +501,10 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(result[0], 409)
         self.assertNotIn('Check how blue ink dries', str(result))
         self.assertIsNotNone(latest_heart_note(self.store, chat.cfg, chat_interactions.private_note_replies(chat)))
-        self.assertTrue(chat.thoughts.offer('shown_at', chat_interactions.private_note_sources(chat)))
+        self.assertTrue(chat.thoughts.offer(chat_interactions.private_note_sources(chat)))
         self.store.update_record(chat.path, 0, {'recalled': True})
         self.assertIsNone(latest_heart_note(self.store, chat.cfg, chat_interactions.private_note_replies(chat)))
-        self.assertFalse(chat.thoughts.offer('shown_at', chat_interactions.private_note_sources(chat)))
+        self.assertFalse(chat.thoughts.offer(chat_interactions.private_note_sources(chat)))
 
     def test_late_note_marks_and_updates_the_exact_saved_bubble(self):
         from veil.server.chat_timeline import post_message_action
