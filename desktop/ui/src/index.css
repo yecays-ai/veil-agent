@@ -661,3 +661,65 @@ html.mobile .font-editorial {
 .veil-attachment-dialog::backdrop{background:#0005;backdrop-filter:blur(3px)}
 .veil-attachment-dialog button{display:block;margin:0 0 8px auto;padding:6px 10px;border-radius:12px;background:var(--veil-surface-muted)}
 .veil-attachment-dialog iframe{width:100%;height:calc(100% - 44px);border:0;background:white}
+/* The floating chat controls cover only the upper edge of the scrolling conversation. */
+.veil-chat-stage { --veil-chat-header-height: 116px; }
+.veil-floating-chat-header {
+  position: absolute; z-index: 29; inset: 0 0 auto; height: var(--veil-chat-header-height);
+  display: flex; justify-content: space-between; align-items: flex-start;
+  padding: 13px 18px; pointer-events: none;
+}
+.veil-floating-chat-header::before {
+  transition-property: none;
+  content: ""; position: absolute; inset: -80px 0 0; pointer-events: none;
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--veil-shell-solid) calc(var(--veil-chat-glass-opacity, .26496) * 100%), transparent), transparent);
+  -webkit-backdrop-filter: blur(13.25px) saturate(115%); backdrop-filter: blur(13.25px) saturate(115%);
+  -webkit-mask-image: linear-gradient(#000 0%, #000 calc(100% - 108px), #0008 calc(100% - 50px), transparent 100%); mask-image: linear-gradient(#000 0%, #000 calc(100% - 108px), #0008 calc(100% - 50px), transparent 100%);
+}
+html.mobile .veil-floating-chat-header::before { top: calc(-1 * var(--phone-nav-top, env(safe-area-inset-top, 0px))); }
+.veil-chat-header-controls { position: relative; z-index: 1; display: flex; align-items: center; gap: 6px; pointer-events: auto; }
+.veil-chat-header-button, .veil-chat-header-name {
+  background: color-mix(in srgb, var(--veil-shell-solid) calc(var(--veil-chat-glass-opacity, .26496) * 100%), transparent);
+  border: 1px solid var(--veil-border); box-shadow: var(--veil-shadow-bubble);
+  -webkit-backdrop-filter: blur(11.59px); backdrop-filter: blur(11.59px);
+}
+.veil-chat-header-button {
+  width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center;
+  color: var(--veil-ink-secondary); cursor: pointer; flex-shrink: 0;
+}
+.veil-chat-header-portrait {
+  position: absolute; z-index: 2; left: 50%; top: 7px; transform: translateX(-50%);
+  display: flex; flex-direction: column; align-items: center; pointer-events: auto;
+}
+.veil-chat-header-avatar {
+  position: relative; z-index: 2; width: 60px; height: 60px; border-radius: 50%; overflow: hidden;
+  border: 0; padding: 0; background: var(--veil-glass-strong); box-shadow: 0 2px 9px #25354d16; cursor: pointer;
+}
+.veil-chat-header-name {
+  position: relative; z-index: 1; margin-top: -5px; padding: 5px 10px 5px 12px;
+  display: flex; align-items: center; gap: 7px; border-radius: 20px; font-size: 16px; line-height: 20px;
+}
+.veil-chat-header-extras { padding-top: var(--veil-chat-header-height); position: relative; z-index: 1; }
+.veil-chat-header-extras:empty { display: none; }
+.veil-chat-stage [data-chat-scroll] { padding-top: calc(var(--veil-chat-header-height) + 12px); }
+.veil-chat-header-extras:not(:empty) + [data-chat-scroll] { padding-top: 12px; }
+.veil-chat-pet { position: absolute; top: 0; left: 10px; right: 10px; height: 0; z-index: 35; pointer-events: none; }
+.veil-chat-pet-body {
+  position: absolute; top: 0; left: 0; width: var(--pet-size, 100px); height: var(--pet-size, 100px); padding: 0; border: 0; background: none;
+  pointer-events: auto; cursor: pointer; touch-action: none; translate: var(--pet-x, 0px) var(--pet-y, 0px);
+  transition-property: none; will-change: translate; transform: translateY(-86.875%);
+}
+.veil-chat-pet-body img { width: 100%; height: 100%; display: block; pointer-events: none; user-select: none; filter: drop-shadow(0 1px 1px #604d5220); }
+.veil-chat-pet-body.left img { transform: scaleX(-1); }
+/* Original desktop frame contact points: palms 250/320, soles 278/320. */
+.veil-chat-pet-body:is([data-pose="sit"], [data-pose="fall"]) { transform: translateY(-78.125%); }
+.veil-chat-pet-body:is([data-pose="ledge"], [data-pose="lean"], [data-pose="doze"]) { transform: translateY(-67%); }
+.veil-chat-pet-body:is([data-pose="jump"], [data-pose="spin"], [data-pose="groove"], [data-pose="twirl"], [data-pose="cat"], [data-pose="heart"], [data-pose="flow"], [data-pose="moon"]) {
+  transform: translateY(-90.94%);
+}
+@media(max-width: 640px) {
+  .veil-floating-chat-header { padding: 10px 12px 0; }
+  .veil-chat-header-avatar { width: 58px; height: 58px; }
+  .veil-chat-header-controls { gap: 2px; }
+  .veil-chat-header-button { width: 34px; height: 34px; }
+  .veil-chat-pet-body { width: var(--pet-size, 91px); height: var(--pet-size, 91px); }
+}

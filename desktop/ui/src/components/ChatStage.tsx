@@ -261,9 +261,10 @@ export function ChatStage(props: ChatStageProps) {
   const liveCard = messages.find((m) => m.id === activeCardId);
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 relative">
+    <div className="veil-chat-stage flex-1 flex flex-col min-h-0 relative">
       <ChatHeader {...props} />
 
+      <div className="veil-chat-header-extras">
       {approvalSlot}
 
       {selectMode && (
@@ -289,6 +290,8 @@ export function ChatStage(props: ChatStageProps) {
           </div>
         </div>
       )}
+
+      </div>
 
       <div
         ref={scrollContainerRef}

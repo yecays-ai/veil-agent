@@ -222,10 +222,11 @@ function useAppearance() {
     root.setAttribute("data-theme", theme);
     root.classList.toggle("dark", theme === "midnight");
     root.style.setProperty("--veil-bubble-opacity", String(appearance.bubbleOpacity));
+    root.style.setProperty("--veil-chat-glass-opacity", String(appearance.surfaceOpacity * 0.3312));
     root.style.setProperty("--veil-chat-font-size", appearance.fontSize === "compact" ? "13.5px" : appearance.fontSize === "large" ? "16px" : "14.5px");
     const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
     if (meta) meta.content = THEME_COLORS[theme];
-  }, [theme, appearance.bubbleOpacity, appearance.fontSize]);
+  }, [theme, appearance.bubbleOpacity, appearance.surfaceOpacity, appearance.fontSize]);
 
   useEffect(() => {
     const bridge = window.veilDesktop;
