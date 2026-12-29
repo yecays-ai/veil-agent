@@ -362,6 +362,8 @@ class BrainAuthority:
         if isinstance(merge_into, str) and merge_into:
             if memory_id == merge_into or not all(recall_visible(current.get(k)) for k in (memory_id, merge_into)):
                 raise ProjectionLocked('Merge needs two distinct active memories. Nothing changed. Search again.')
+            effective = effective_memory_body(conn, memory_id, current[memory_id]['body'])
+            brain_writer._check_expected_sha(conn, memory_id, args.get('expected_sha256') or '', story=effective)
             brain_writer.apply_merge_into(conn, memory_id, merge_into, 'tool merge')
             return f'已归档→{memory_id}', False, memory_id
         for src, seen in seen_bodies.items():

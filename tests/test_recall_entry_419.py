@@ -308,6 +308,17 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
 
 
 class RealChatRestartSequenceTests(ChatAssemblyFixture, unittest.TestCase):
+    def test_followup_keeps_the_prior_clue_alongside_a_literal_word_collision(self):
+        self.rows = {'whale': {'title': '窗台陶瓷', 'content': '陶瓷蓝鲸托起了一座小小图书馆。'},
+                     'sand': {'title': '修理日志', 'content': '我在修收音机，当时调台没反应。沙丘是它的牌子。'}}
+        chat, model, memory = self.build(10000)
+        chat.send('陶瓷蓝鲸')
+        chat.send('那我当时是什么反应？')
+        self.assertEqual(memory.last_recall_debug['retrieval'].get('previous_candidate'), 'whale')
+        self.assertIn('[bucket_id:whale]', message_text(model.call_args.args[0]))
+        chat.send('沙丘')
+        self.assertNotIn('previous_candidate', memory.last_recall_debug['retrieval'])
+
     def test_topic_switch_history_trim_return_and_new_chat_memory(self):
         self.seed_history(rounds=20)
         chat, model, memory = self.build(9000, cooldown=3)

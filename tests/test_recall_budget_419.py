@@ -107,7 +107,7 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
 
     def test_chinese_particle_hit_does_not_hide_previous_turn_clue(self):
         memory = self.memory({'whale': {'content': '陶瓷蓝鲸托起了一座小小图书馆。'},
-                              'sand': {'content': '那是我发现的沙丘。'}})
+                              'sand': {'content': '那是我发现的沙丘。我在修收音机，当时调台没反应。'}})
         opts = {'previous': '陶瓷蓝鲸', 'weights': (0, 1)}
         current, previous = {}, {}
         first = memory.recall_index.search('那我当时是什么反应？', diagnostics=current, weights=(0, 1))

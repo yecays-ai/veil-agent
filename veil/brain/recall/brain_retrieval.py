@@ -24,8 +24,6 @@ CHINESE_STOPWORDS = frozenset("""
 吗 呢 啊 吧 呀 哦 嗯 哈 嘛 啦 就 都 也 还 又 很 太 更 最 有 会 能 可以 要 想 觉得 知道
 已经 一直 还是 但是 因为 所以 如果 然后 而且 只是 就是 真的 有点 一些 事情 时候 感觉 自己 一样
 """.split())
-# Personal pronouns can rank ordinary recall; by themselves they do not establish a new topic.
-CONTEXT_STOPWORDS = CHINESE_STOPWORDS.union("我 你 他 她 它 我们 你们 他们 她们 它们".split())
 
 
 def created_date(value):
@@ -238,9 +236,12 @@ class BrainIndex:
         result = [{'id': k, 'title': content[k][0], 'body': content[k][1], 'created': cr or '', 'importance': imp, 'score': round(s, 6)}
                   for s, k, (_, cr, imp, *_) in winners if k in content]
         # Previous dialogue may suggest a clue, never change today's ranking.
-        if previous and bm25 and (not keyword_scores or not any(t in bm25.idf for t in set(tokens) - CONTEXT_STOPWORDS)):
-            prior_terms = [t for t in match_terms(previous) if t not in CONTEXT_STOPWORDS]
-            prior = self._keyword_scores(bm25, all_rows, prior_terms, allowed)
+        # A direct title or literal topic already has its own anchor. Scattered words in a
+        # story (e.g. “当时…反应”) are not enough to suppress a separate prior-turn clue.
+        topic = query.casefold().strip(' \t\r\n.,!?;:，。！？；：')
+        if previous and bm25 and topic and not any(
+                topic in r['body'].casefold() or (r['title'] and r['title'].casefold() in topic) for r in result):
+            prior = self._keyword_scores(bm25, all_rows, match_terms(previous), allowed)
             if prior:
                 diag['previous_candidate'] = max(prior, key=prior.get)
         diag.update(count=len(result), keyword_only=not vector_scores,

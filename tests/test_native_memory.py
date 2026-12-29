@@ -332,6 +332,8 @@ class NativeMemoryTests(Fixture):
         self.assertEqual(native.invoke('trace_mem', trace)[1], '被拒绝')
         native.invoke('trace_mem', {'bucket_id': key, 'importance': 6})
         self.assertEqual(native.invoke('hold', rewrite)[1], '被拒绝')
+        merge = {'bucket_id': key, 'merge_into': 'a-002'}
+        self.assertEqual(native.invoke('trace_mem', merge)[1], '被拒绝')
         self.assertIn(entries[key], self.memory.content_for(key))
         # A unique exact passage is safe to correct without replacing the unseen text.
         native.max_result_bytes = 9000
@@ -457,6 +459,31 @@ class MemoryToolGuardTests(Fixture):
         self.assertEqual(reopened.content_for(key).strip(), 'old memory updated body')
         self.assertEqual(len(reopened._brain_read(lambda reader: reader.versions(key))), 1)
 
+    def test_later_panel_write_is_not_part_of_the_tool_write_receipt(self):
+        key = 'mem001'
+        self.call('read_memory', {'memory_id': key})
+        real = self.memory.call
+
+        def write_then_panel(name, args, **kw):
+            result = real(name, args, **kw)
+            real('trace_mem', {'bucket_id': key, 'content': 'A sentence only Lan saw.', '_panel_edit': True})
+            return result
+
+        with patch.object(self.memory, 'call', side_effect=write_then_panel):
+            self.assertEqual(self.call('trace_mem', {'bucket_id': key, 'content': 'My own first edit.'})[1], '成功')
+        self.assertEqual(self.call('trace_mem', {'bucket_id': key, 'content': 'My second edit.'})[1], '被拒绝')
+        self.assertEqual(self.memory.content_for(key), 'A sentence only Lan saw.')
+
+    def test_legacy_plain_text_read_returns_the_current_event_story_and_preserves_original(self):
+        key = 'legacy'
+        original, story = 'The old projection.', 'A correction in the event story.'
+        _seed_brain_md(self.memory, key, original)
+        fixture_event_append(self.memory, 'events', {'event_id': 'e-legacy', 'memory_id': key,
+                                                     'status': 'open', 'story': story})
+        response, state, _ = self.call('read_memory', {'memory_id': key})
+        self.assertEqual((state, json.loads(response)['text']), ('成功', story))
+        self.assertEqual(self.memory._brain_read(lambda r: r.raw(key)), original)
+
     def test_merge_checks_the_source_version_not_only_its_body(self):
         target, source = 'mem001', 'source'
         _seed_brain_md(self.memory, source, '---\nid: source\ntitle: Source\n---\nAnother note')
@@ -464,15 +491,18 @@ class MemoryToolGuardTests(Fixture):
             self.assertEqual(self.call('read_memory', {'memory_id': key})[1], '成功')
         original_call = self.memory.call
 
-        def edit_before_write(name, args, **kwargs):
-            if name == 'trace_mem' and not args.get('_panel_edit'):
-                self.assertTrue(self.native.panel_edit(source, {'why_remembered': 'User clarified the note'})[0])
-            return original_call(name, args, **kwargs)
+        for tool, change in [('hold', {'target_id': target, 'content': 'Merged draft', 'merge_ids': [source]}),
+                             ('trace_mem', {'bucket_id': source, 'merge_into': target})]:
+            self.call('read_memory', {'memory_id': source})
+            def edit_before_write(name, args, **kwargs):
+                if name == 'trace_mem' and not args.get('_panel_edit'):
+                    self.assertTrue(self.native.panel_edit(source, {'why_remembered': 'User intervened: ' + tool})[0])
+                return original_call(name, args, **kwargs)
 
-        with patch.object(self.memory, 'call', side_effect=edit_before_write):
-            result, state, _ = self.call('hold', {'target_id': target, 'content': 'Merged draft', 'merge_ids': [source]})
-        self.assertNotEqual(state, '成功', result)
-        self.assertFalse(self.memory.is_archived(source))
+            with patch.object(self.memory, 'call', side_effect=edit_before_write):
+                result, state, _ = self.call(tool, change)
+            self.assertNotEqual(state, '成功', result)
+            self.assertFalse(self.memory.is_archived(source))
         self.assertEqual(self.memory.content_for(target).strip(), 'old memory body')
 
     def test_trace_preserves_exact_snapshot_reasons_and_read_only_history(self):
@@ -745,6 +775,7 @@ class MemoryToolGuardTests(Fixture):
         cases = ({'content': 'Peter correction'}, {'title': 'Peter title', '_panel_edit': True},
                  {'importance': 9}, {'archive': True}, {'merge_into': 'merge-target'})
         _seed_brain_md(self.memory, 'merge-target', 'target')
+        self.assertEqual(self.call('read_memory', {'memory_id': 'merge-target'})[1], '成功')
         for changes in cases:
             with self.subTest(changes=changes):
                 self.assertTrue(native.panel_lock('mem001', False)[0])

@@ -12,7 +12,7 @@ from veil.core.facts import text_page
 from veil.brain.storage.brain_read import (
     BrainRead, event_bodies, raw_markdown, resolved_event_body, stage_reasons,
 )
-from veil.brain.storage.primitives import archived_card, card_revision, public_memory_visible, record_wall_time
+from veil.brain.storage.primitives import archived_card, card_revision, public_memory_visible, record_wall_time, split_frontmatter
 
 
 def date_bound(value, *, upper):
@@ -122,6 +122,10 @@ class MemoryLookup:
             if event and record['raw_markdown'] == b'' and not record['why_remembered']:
                 record['why_remembered'] = stage_reasons(reader.connection, [event[0]]).get(event[0], '')
             raw = raw_markdown(record) or ''
+            if isinstance(record['raw_markdown'], str):
+                # Old cards can store the entire imported Markdown, not just its header.
+                header = split_frontmatter(raw)
+                raw = (''.join(header[:-1]) if header else '') + record['body']
             try:
                 related = [r for r in reader.related_memory_refs(key) if r['memory_id'] not in self.memory.replacing_ids] if not offset else []
             except SQLiteError:

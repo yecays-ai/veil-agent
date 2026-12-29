@@ -341,12 +341,13 @@ class EventMemory:
                      revision=int(event.get('revision') or 0) + 1)
         addition = render_stage(stage) if before or stage.get('interpretation') else stage['text']
         body = '\n\n'.join(filter(None, ((before or '').rstrip(), addition)))
-        return self.memory.brain_authority.commit_event_bundle(
+        saved = self.memory.brain_authority.commit_event_bundle(
             event=event, stages=seed, stage=stage, body=body, title=event.get('title') or 'Event',
             importance=importance, pinned=pinned, embedder=self._embedder(),
             ledger_rows=self._stage_evidence_ledger(stage, source, record_time(stamp)),
             operation_reason='追加经历进展' if before else '新建经历',
             seen_event=current, seen_body=before, if_current=guard)
+        return {**saved, '_addition': addition} if saved else None
 
     @_serialized
     def record(self, text, title='', *, why='', at=None, importance=None, pinned=None,
@@ -417,7 +418,7 @@ class EventMemory:
         return {
             'event_id': event['event_id'], 'title': event.get('title') or title,
             'memory_id': result['memory_id'], 'updated': before is not None,
-            'changed': result['changed'], 'locked': False, 'index_pending': result['index_pending'],
+            'changed': result['changed'], 'locked': False, 'index_pending': result['index_pending'], '_addition': result['_addition'],
             'at': stage.get('at'), 'at_known': stage.get('at_known'), 'saved_at': stage.get('saved_at'),
             'source': stage.get('source'), 'stage_id': stage['stage_id'],
         }
