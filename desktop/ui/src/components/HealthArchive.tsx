@@ -1,8 +1,11 @@
 import { useState } from "react";
-import { Archive, ArrowLeft, ChevronRight, Star } from "lucide-react";
+import { Archive, ArrowLeft, ChevronRight, Bookmark } from "lucide-react";
 import { api } from "../liveChat";
 import { downloadMarkdown, errorText, fieldFull, MemoryButton, surface, useMemoryDraftGuard, useMemoryRead } from "./MemoryUi";
 
+import { ReportBody } from "./ReportBody";
+
+const reference = /\[\[([A-Za-z0-9_-]{1,100})\]\]/g;
 const url = "/api/brain/health/archive";
 type Issue = { report: string; notes: string; draft: string; revision: number };
 type Mode = "list" | "create" | "read" | "notes" | "draft";
@@ -40,22 +43,34 @@ export function HealthArchive({ open }: { open: (id: string) => void }) {
     } catch (e) { setError(errorText(e)); }
     finally { setBusy(false); }
   }
-  function section(value: string, index: number) {
-    const ids = [...new Set(Array.from(value.matchAll(/\[\[([A-Za-z0-9_-]{1,100})\]\]/g), m => m[1]))];
+  function section(value: string, index: number, note = false) {
+    const ids = [...new Set(Array.from(value.matchAll(reference), m => m[1]))];
     const heading = value.match(/^#{1,2} +(.+)(?:\r?\n|$)/);
-    return <article key={index} className="rounded-2xl p-4 space-y-3" style={surface}>
-      {heading && <h3 className="font-semibold break-words">{heading[1]}</h3>}
-      <div className="whitespace-pre-wrap text-sm leading-7 [overflow-wrap:anywhere]">{heading ? value.slice(heading[0].length) : value}</div>
-      <div className="flex flex-wrap gap-2">
-        {ids.map(id => <MemoryButton key={id} onClick={() => open(id)}>查看 {id}</MemoryButton>)}
-        <MemoryButton className="inline-flex items-center gap-1" onClick={() => show("draft", [item?.draft, value].filter(Boolean).join("\n\n"))}>
-          <Star size={14}/> 选入公开稿
-        </MemoryButton>
-      </div>
+    const selected = chosen.has(value.trim());
+    const body = (heading ? value.slice(heading[0].length) : value).replace(reference, "");
+    const title = heading?.[1] ?? (note ? "角色批注" : "体检记录");
+    const action = selected ? "查看公开稿" : "选入公开稿";
+    return <article key={index} className={note ? "exam-note" : "exam-entry"}>
+      <header className="flex items-start gap-3 mb-2">
+        {!note && index >= 0 && <span className="font-mono text-xs tracking-widest mt-1 text-[var(--veil-accent)]">{String(index+1).padStart(2,"0")}</span>}
+        <h3 className="flex-1 text-base font-semibold">{index < 0 ? "摘要" : note && anchors[index] >= 0 ? "角色批注" : title.replace(reference, "")}</h3>
+        <button title={action} aria-label={action} className="p-1 text-[var(--veil-accent)] hover:scale-110"
+          onClick={() => show("draft", selected ? item!.draft : [item?.draft, value].filter(Boolean).join("\n\n"))}>
+          <Bookmark size={18} fill={selected ? "currentColor" : "none"}/>
+        </button>
+      </header>
+      <ReportBody text={body}/>
+      {ids.map(id => <button key={id} className="mt-2 mr-4 text-xs underline underline-offset-4" onClick={() => open(id)}>查看 {id}</button>)}
     </article>;
   }
+  const chosen = new Set(item?.draft.split(/\n(?=##\s)/).map(s => s.trim()));
+  const parts = item?.report.split(/\n(?=##\s)/) ?? [];
+  const intro = parts[0]?.match(/^# +(.+)(?:\r?\n|$)/);
+  const notes = item?.notes.split(/\n(?=##\s)/).filter(n => n.trim()) ?? [];
+  const sections = intro ? parts.slice(1) : parts;
+  const anchors = notes.map(note => sections.findIndex(s => s.startsWith("## ") && s.split("\n",1)[0].trim() === note.split("\n",1)[0].trim()));
   return <div key={mode} className="flex-1 min-h-0 overflow-y-auto">
-    <fieldset disabled={busy} className="mx-auto max-w-3xl min-w-0 space-y-4 py-3 pb-12">
+    <fieldset disabled={busy} className="mx-auto max-w-4xl min-w-0 space-y-4 py-3 pb-12">
       {list.loading && <p className="text-sm opacity-70">正在读取档案…</p>}
       {mode === "list" ? <>
         <div className="flex items-center justify-between">
@@ -80,18 +95,35 @@ export function HealthArchive({ open }: { open: (id: string) => void }) {
         <MemoryButton className="inline-flex items-center gap-1" onClick={() => {
           if (!dirty || window.confirm(prompt)) show(mode === "read" || mode === "create" ? "list" : "read");
         }}><ArrowLeft size={14}/> 返回</MemoryButton>
-        <h2 className="font-medium">{mode === "read" ? "No." + key.slice(11) + " · " + key.slice(0,10) : labels[mode]}</h2>
+        <h2 className="font-medium">{mode === "read" ? "No." + key.slice(11) : labels[mode]}</h2>
       </div>}
       {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
       {mode === "read" && item && <>
-        <div className="flex flex-wrap gap-2">
-          <MemoryButton onClick={() => show("notes", item.notes)}>录入批注</MemoryButton>
-          <MemoryButton className="inline-flex items-center gap-1" onClick={() => show("draft", item.draft)}>预览公开稿</MemoryButton>
-          <MemoryButton onClick={() => { if (window.confirm("删除该期报告、批注和公开稿？无法恢复。")) void request("delete"); }}>删除</MemoryButton>
+        <div className="exam-paper">
+          <header className="border-b border-current pb-5">
+            <div className="flex flex-wrap justify-between items-center gap-2 text-xs mb-5">
+              <span className="font-mono tracking-[.16em]">VEIL / {key.slice(0,10)}</span>
+              <div className="flex gap-4">
+                <button onClick={() => show("notes", item.notes)}>录入批注</button>
+                <button onClick={() => show("draft", item.draft)}>预览公开稿 ↗</button>
+              </div>
+            </div>
+            <h2 className="text-2xl sm:text-3xl font-semibold mb-2">{intro?.[1] ?? "记忆体检报告"}</h2>
+            {intro && parts[0].slice(intro[0].length).trim() && section(parts[0], -1)}
+          </header>
+          {sections.map((s,i) => <div className={"exam-row" + (anchors.includes(i) ? " annotated" : "")} key={i}>
+            {section(s,i)}
+            {anchors.includes(i) && <aside>{notes.map((n,j) => anchors[j] === i && section(n,j,true))}</aside>}
+          </div>)}
+          {(!notes.length || anchors.includes(-1)) && <div className="mt-6">
+            <h3 className="text-sm font-semibold mb-3">角色批注</h3>
+            {notes.length ? notes.map((n,j) => anchors[j] === -1 && section(n,j,true)) : <p className="text-sm opacity-60">尚无批注</p>}
+          </div>}
+          <footer className="mt-8 flex justify-between text-xs text-[var(--veil-ink-secondary)]">
+            <span>体检档案　/　No.{key.slice(11)}</span>
+            <button onClick={() => { if (window.confirm("删除该期报告、批注和公开稿？无法恢复。")) void request("delete"); }}>删除本期</button>
+          </footer>
         </div>
-        {item.report.split(/\n(?=##\s)/).map(section)}
-        <h3 className="font-semibold">角色批注</h3>
-        {item.notes ? item.notes.split(/\n(?=##\s)/).map(section) : <p className="text-sm opacity-60">尚无批注</p>}
       </>}
       {mode !== "list" && mode !== "read" && <>
         {mode === "create" && <div className="footprints flex gap-3 text-sm">
@@ -100,7 +132,8 @@ export function HealthArchive({ open }: { open: (id: string) => void }) {
         </div>}
         <p className="text-sm leading-6 opacity-75">{mode === "draft"
           ? "下方全文将原样导出。请自行删去私人信息和内部编号，导出不会自动发布。"
-          : "粘贴文字或导入 Markdown。用 ## 分条，用 [[记忆编号]] 关联原文。"}</p>
+          : mode === "notes" ? "用与报告相同的 ## 小标题把批注贴在对应段落，也可以直接写总评。"
+          : "导入 Markdown，用 # 写标题、## 分条、[[记忆编号]] 关联原文。表格按项目列出一到两组同单位数字，即可切换图表。"}</p>
         {mode !== "draft" && <input type="file" accept=".md,.txt" className="w-full text-sm" onChange={async e => {
           const file = e.target.files?.[0];
           if (!file) return;

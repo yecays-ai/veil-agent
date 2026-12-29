@@ -1,0 +1,36 @@
+.exam-paper {
+  --exam-blue: #437a83;
+  --exam-ochre: #be914f;
+  background: var(--veil-shell-solid);
+  border: 1px solid var(--veil-border);
+  border-radius: 3px;
+  box-shadow: 0 5px 16px #3829140a, 0 3px var(--veil-shell-solid), 0 4px var(--veil-border);
+  padding: clamp(16px, 3vw, 40px);
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+.exam-row { border-bottom: 1px solid var(--veil-border); padding: 23px 0; }
+.exam-entry { min-width: 0; }
+.exam-note {
+  margin: 12px 2px;
+  padding: 18px;
+  color: #244d70;
+  background: repeating-linear-gradient(transparent 0 27px,#627c9317 27px 28px), #f7eed3;
+  box-shadow: 1px 4px 8px #442d1010;
+  position: relative;
+  font-family: "Segoe Print", "KaiTi", cursive;
+}
+.exam-note::before {
+  content: ""; position: absolute; left: 35%; top: -6px;
+  width: 30%; height: 14px; background: #d8bc8070; transform: rotate(-3deg);
+}
+[data-theme="midnight"] .exam-paper { --exam-blue:#78b2ba; --exam-ochre:#d1ab70; }
+[data-theme="midnight"] .exam-note { background: #393326; color: #b5d5f0; }
+@container (min-width: 620px) {
+  .exam-row.annotated { display: grid; grid-template-columns: minmax(0, 1fr) 31%; gap: 32px; }
+  .exam-note { transform: rotate(-1deg); }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .exam-paper { animation: exam-open .24s ease-out; }
+  @keyframes exam-open { from { opacity: .5; transform: translateY(6px); } }
+}

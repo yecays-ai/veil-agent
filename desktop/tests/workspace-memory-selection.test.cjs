@@ -224,3 +224,19 @@ test("event search opens the selected history and guards pending stage changes",
 });
 
 test("rejected health settings write retains chosen draft for retry",async()=>{const f=fixture("MemoryEngineView",async(p)=>{if(p==="/api/brain/health/settings")throw Error("fixture save rejected");return {settings:{enabled:true,schedule:"daily_night"},report:{checks:[]}};},{mode:"desktop",tab:"health"});await f.settle();await change(f,"检查频率","every_6h");await f.act(f.button("保存"));assert.match(f.text(f.tree),/fixture save rejected/);assert.equal(input(f,"检查频率").props.value,"every_6h");assert.equal(input(f,"检查频率").props.disabled,false);});
+
+test("体检报告按同单位画图，表格保留原值和混合单位", async () => {
+  const f = fixture("ReportBody", null, { text: [
+    "上周与本周", "| 项目 | 上周 | 本周 |", "|---|---:|---:|", "| 记录 | 0 条 | 12 条 |",
+    "", "项目 | 时长 | 占比", "---|---|---", "召回 | 30 ms | 75%",
+  ].join("\n") });
+  await f.settle();
+  const tables = () => f.all().filter(n => n.type === "table");
+  assert.equal(tables().length, 1);
+  assert.match(f.text(tables()[0]), /30 ms75%/);
+  await f.act(f.button("看表"));
+  assert.equal(tables().length, 2);
+  assert.match(f.text(tables()[0]), /0 条12 条/);
+  await f.act(f.button("看图"));
+  assert.equal(tables().length, 1);
+});
