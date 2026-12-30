@@ -48,9 +48,3 @@ QQ 适配逻辑集中在 `veil/integrations/qq_*.py`；主聊天通过既有 MCP
 ## 历史交接
 
 [2026-12-22 清理前交接与设计参考](https://github.com/yecays-ai/veil-agent/blob/e4399bd1cf455580291683d7b7da4450e1c5834c/HANDOFF.md) 保留原始调研和操作说明。
-
-## 旧记忆格式退出的部署前置条件
-
-- 从旧版升级/恢复旧备份时，先停实例并冷备。旧事件账本、前置写回执与删除状态、TEXT 卡、旧认知 JSON/JSONL 仅在历史提交 `55d371f5` 里迁移；用该版核对迁移标记及 Brain 完整性。新版本拒绝未完成升级的角色，不重建空库。
-- 尚有 `story_pending` 的旧事件须在旧版独立副本中用 `uncovered_stages_map` 与 `resolved_event_body` 将有效故事保存为 `events.story`，在现有事务内去掉 `story_pending/dirty`；归档卡本身、阶段、来源、历史版本及覆盖证据保持原样。确认有效正文、归档恢复、来源回查和指纹后才启用新版本。此过程不调用模型，不作为日常运行路径。
-- 已迁移的原始备份文件无需再导入；保留 SQLite 内已有回执及历史，完整的新角色直接创建当前库。
