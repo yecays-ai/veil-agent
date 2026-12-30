@@ -33,6 +33,7 @@ def serve(server):
 
 class FakeDesktop(BaseHTTPRequestHandler):
     model_status = 200
+    role_id = 'fixture'
 
     def do_GET(self):
         self.reply()
@@ -62,6 +63,8 @@ class FakeDesktop(BaseHTTPRequestHandler):
                         'extra_body': {'seed': 7}, 'extra_headers': {'X-Private': 'local'}}},
                     'presets': {'desktop': {'extra_body': {'seed': 9}}},
                 }}
+            elif self.path == '/api/health':
+                value = {'role_id': self.role_id, 'character_name': 'Fixture', 'ready': True}
             elif self.path == '/api/mcp':
                 value = {'enabled': True, 'revision': 7, 'services': [
                     {'id': 'fixture', 'enabled': True, 'permission': 'ask',
@@ -91,7 +94,7 @@ class MobileLanTest(TestCase):
         desktop.persona = "Existing desktop persona"
         with serve(desktop) as port:
             (Path(folder) / 'web_service.json').write_text(
-                json.dumps({'port': port, 'token': LOCAL_KEY, 'gateway_token': GATEWAY_KEY}), encoding='utf8')
+                json.dumps({'port': port, 'token': LOCAL_KEY, 'gateway_token': GATEWAY_KEY, 'role_id': 'fixture'}), encoding='utf8')
             gateway = create_server('127.0.0.1', 0, '127.0.0.0/24', folder, KEY, 'fixture', **options)
             if https_request:
                 gateway.scheme = 'https'  # Exercise HTTPS-only routing; this fixture uses loopback HTTP.
@@ -110,6 +113,38 @@ class MobileLanTest(TestCase):
                 return response.status, response.headers, response.read()
         finally:
             connection.close()
+
+    def test_current_phone_pairing_does_not_follow_a_different_desktop_character(self):
+        with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
+            endpoint_path = Path(folder) / 'web_service.json'
+            endpoint = json.loads(endpoint_path.read_text(encoding='utf-8'))
+            admin = '/api/mobile/activity'
+            key = json.loads(self.request(port, admin, {'action': 'pair'})[2])['key']
+            self.assertEqual(self.request(port, '/api/mobile/report', {'event': '记录 天气 虚构样本'}, key=key)[0], 200)
+            self.assertIn('虚构样本', query_history(Path(folder) / 'fixture', {'topic': '天气'})[0])
+            self.assertEqual(self.request(port, '/api/health')[0], 200)
+            calls.clear()
+            endpoint_path.write_text(json.dumps({**endpoint, 'role_id': 'other'}), encoding='utf-8')
+            for route in ('/api/health', '/api/life', '/api/events'):
+                status, _, raw = self.request(port, route)
+                self.assertEqual(status, 409)
+                self.assertIn('重启正确角色', json.loads(raw)['error'])
+            self.assertEqual(calls, [])
+            self.assertIn('虚构样本', query_history(Path(folder) / 'fixture', {'topic': '天气'})[0])
+            self.assertEqual(query_history(Path(folder) / 'other', {'topic': '天气'})[1], '被拒绝')
+            # Same-role restart keeps the existing paired data and restores forwarding.
+            endpoint_path.write_text(json.dumps(endpoint), encoding='utf-8')
+            self.assertEqual(self.request(port, '/api/life')[0], 200)
+            # Legacy endpoint index verifies role via authenticated health before forwarding.
+            endpoint.pop('role_id')
+            endpoint_path.write_text(json.dumps(endpoint), encoding='utf-8')
+            calls.clear()
+            self.assertEqual(self.request(port, '/api/life')[0], 200)
+            self.assertEqual([call[1] for call in calls], ['/api/health', '/api/life'])
+            with patch.object(FakeDesktop, 'role_id', None):
+                self.assertEqual(self.request(port, '/api/life')[0], 503)
+            with patch.object(FakeDesktop, 'role_id', 'other'):
+                self.assertEqual(self.request(port, '/api/life')[0], 409)
 
     def test_invalid_health_json_does_not_blame_the_activity_limit_or_echo_values(self):
         with TemporaryDirectory() as folder, self.phone(folder) as (port, _):

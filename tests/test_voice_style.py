@@ -119,7 +119,7 @@ class ChatTests(unittest.TestCase):
         desktop = create_local_server(hub, LOCAL_KEY, 0)
         with serve(desktop) as desktop_port:
             (data / 'web_service.json').write_text(
-                json.dumps({'port': desktop_port, 'token': LOCAL_KEY}), encoding='utf-8')
+                json.dumps({'port': desktop_port, 'token': LOCAL_KEY, 'role_id': 'test'}), encoding='utf-8')
             with serve(create_server('127.0.0.1', 0, '127.0.0.0/24', data, KEY, 'test')) as phone_port:
                 status, _, body = request(phone_port, '/api/voice-style', {'text': '> hi\nhey you'})
                 self.assertEqual(status, 200)

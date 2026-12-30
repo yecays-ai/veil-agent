@@ -1013,8 +1013,8 @@ class WebTests(unittest.TestCase):
             self.assertEqual(attachment['name'], 'proof.html')
             self.assertEqual(self.hub.media.read_attachment(attachment['id'])[1], raw)
 
-        (root / 'web_service.json').write_text(json.dumps({'port': self.port, 'token': TOKEN}), encoding='utf-8')
-        gateway = create_server('127.0.0.1', 0, '127.0.0.0/24', root, KEY, 'fixture')
+        (root / 'web_service.json').write_text(json.dumps({'port': self.port, 'token': TOKEN, 'role_id': cfg.id}), encoding='utf-8')
+        gateway = create_server('127.0.0.1', 0, '127.0.0.0/24', root, KEY, cfg.id)
         with serve(gateway) as phone_port:
             url = f'http://127.0.0.1:{phone_port}/mobile-preview/{sent[-1]["filename"]}?t={KEY}'
             with urllib.request.urlopen(url, timeout=5) as preview:
@@ -3203,7 +3203,7 @@ class WebTests(unittest.TestCase):
         self.hub.chat = chat
         self.hub.ready = True
         save_endpoint(self.store.root / 'web_service.json', self.port, TOKEN,
-                      self.server.gateway_token)
+                      self.server.gateway_token, role_id=self.cfg.id)
         gateway = create_server('127.0.0.1', 0, '127.0.0.0/24', self.store.root, KEY, self.cfg.id)
         gateway.scheme = 'https'
 
@@ -3380,7 +3380,7 @@ class WebTests(unittest.TestCase):
         from veil.server.local_http import save_endpoint
         from veil.server.mobile_gateway import create_server
         save_endpoint(Path(folder) / 'web_service.json', self.port, TOKEN,
-                      self.server.gateway_token)
+                      self.server.gateway_token, role_id='test')
         server = create_server('127.0.0.1', 0, '127.0.0.0/24', folder, token, 'test')
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()

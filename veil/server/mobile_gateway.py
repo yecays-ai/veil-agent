@@ -313,6 +313,20 @@ class MobileGateway(MobileAssets, HTTPTransport):
         try:
             endpoint = json.loads((self.server.data_dir / 'web_service.json').read_text(encoding='utf-8'))
             headers = {'X-Token': endpoint['token']}
+            conn = HTTPConnection('127.0.0.1', int(endpoint['port']), timeout=UPSTREAM_TIMEOUT.get(path, 12))
+            role_id = endpoint.get('role_id')
+            if role_id is None:  # Old endpoint index: verify identity on the same connection.
+                conn.request('GET', '/api/health', headers=headers)
+                reply = conn.getresponse()
+                raw = reply.read(16385)
+                if reply.status != 200 or len(raw) > 16384:
+                    return http_response(503, {'error': '桌面角色身份暂不可用，请重启连接。'})
+                health = json.loads(raw)
+                role_id = health.get('role_id') if isinstance(health, dict) else None
+                if not role_id:
+                    return http_response(503, {'error': '桌面角色身份暂不可用，请重启连接。'})
+            if role_id != self.server.character:
+                return http_response(409, {'error': '电脑已切换角色，请重启正确角色的手机连接后再打开页面。'})
             if path in ('/api/send', '/api/composing', '/api/mobile/screen-share') and endpoint.get('gateway_token'):
                 headers['X-Veil-Gateway'] = endpoint['gateway_token']
             if path == '/api/events' and (view := self.headers.get('X-Veil-Phone-View')) and endpoint.get('gateway_token'):
@@ -323,7 +337,6 @@ class MobileGateway(MobileAssets, HTTPTransport):
             target = path + ('?' + urlencode(query, doseq=True) if query else '')
             if body is not None:
                 headers['Content-Type'] = self.headers.get('Content-Type', 'application/json')
-            conn = HTTPConnection('127.0.0.1', int(endpoint['port']), timeout=UPSTREAM_TIMEOUT.get(path, 12))
             if memory_message is not None:
                 conn.request('POST', '/api/message/action',
                              json.dumps({'action':'memory', 'message_id':memory_message}),

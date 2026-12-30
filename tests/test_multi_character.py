@@ -137,8 +137,10 @@ class MultiCharacterTests(unittest.TestCase):
 
     def test_two_roles_use_own_chat_tools_and_http_views(self):
         from types import SimpleNamespace
+
         from starlette.applications import Starlette
         from starlette.testclient import TestClient
+
         from veil.brain.brain_health import health_target
         from veil.server.web_agent import Hub, LocalRequestHandler
 

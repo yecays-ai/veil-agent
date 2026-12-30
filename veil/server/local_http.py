@@ -22,10 +22,12 @@ from veil.server.http_transport import (
 )
 
 
-def save_endpoint(path, port, token, gateway_token=None):
+def save_endpoint(path, port, token, gateway_token=None, *, role_id=None):
     endpoint = {'port': port, 'token': token}
     if gateway_token:
         endpoint['gateway_token'] = gateway_token
+    if role_id is not None:
+        endpoint['role_id'] = role_id
     atomic_write_bytes(path, json.dumps(endpoint).encode('utf-8'), sync_parent=False)
 
 

@@ -888,7 +888,7 @@ def main(argv=None):
                 server = start_server(hub, token, args.port)
             except OSError:
                 raise UserError('网页服务未能启动；请稍后重试。') from None
-            save_endpoint(endpoint_path, server.server_address[1], token, server.gateway_token)
+            save_endpoint(endpoint_path, server.server_address[1], token, server.gateway_token, role_id=cfg.id)
             failed = False
             try:
                 with connect(approval=hub.approval, output=hub.output, runtime_monitor=runtime_monitor) as chat:
