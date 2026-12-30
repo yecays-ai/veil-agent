@@ -73,6 +73,7 @@ class InteractionAwarenessTests(unittest.TestCase):
         state = project_message_states(chat)['u1']
         self.assertTrue(state['favorite'])
         self.assertEqual(state['character_favorite_note'], 'new')
+        self.assertEqual(state['character_favorite_at'], seen[3]['activity']['time'])
         self.assertEqual((chat.store.root / chat.path).read_bytes(), original)
         self.assertEqual(len(interaction.recent_interaction_activity(chat)), 4)
         visible = interaction.recent_interaction_activity(chat)
@@ -108,7 +109,7 @@ class InteractionAwarenessTests(unittest.TestCase):
         chat.send('hello')
         self.assertEqual(str(calls[-1]['messages']).count('UniqueRewardRetry'), 1)
 
-    def test_replaced_reply_cannot_receive_character_interaction(self):
+    def test_replaced_reply_cannot_receive_interactions_from_either_side(self):
         chat, _ = _make_chat(self.root)
         row = {'role': 'assistant', 'message_id': 'old', 'content': 'old reply', 'time': datetime.now(timezone.utc).isoformat()}
         chat.store.append(chat.path, row)
@@ -116,6 +117,13 @@ class InteractionAwarenessTests(unittest.TestCase):
         chat.turn.regeneration_replaced_ids = {'old'}
         result = interaction.execute_message_interact(chat, '{"action":"favorite","message_id":"old","favorite":true}')
         self.assertIn('cannot be interacted with', result[0])
+        from threading import Condition
+
+        from veil.server.chat_timeline import post_message_action
+        hub = SimpleNamespace(chat=chat, cond=Condition())
+        status, response = post_message_action(hub, {'action': 'react', 'message_id': 'old', 'emoji': '❤️'})
+        self.assertEqual(status, 400)
+        self.assertFalse(response['ok'])
         self.assertEqual(interaction.read_interactions(chat), [])
 
     def test_voice_source_state_preserves_both_listen_and_transcript(self):
@@ -183,12 +191,12 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertEqual(update(chat, edit, actor='user', record_id='correction'), state)
         with self.assertRaises(UserError):
             update(chat, edit, actor='user', record_id='stale')
-        self.assertIn('修改', notices[-1]['text'])
+        self.assertIn('修改', notices[-1]['activity']['text'])
         state = update(chat, {'action':'delete','target_id':'wrong','target_revision':'correction'}, actor='user', record_id='removed')
         self.assertEqual((state['pocket_cents'],state['goal_remaining_cents']), (-29,308))
         self.assertNotIn('wrong', [row['id'] for row in state['transactions']])
         self.assertEqual(state['revision'], 5)
-        self.assertIn('删除', notices[-1]['text'])
+        self.assertIn('删除', notices[-1]['activity']['text'])
         state = update(chat, {'action':'owed','amount_cents':29}, actor='character')
         self.assertEqual((state['pocket_cents'],state['goal_remaining_cents']), (0,279))
         self.assertEqual(state['goal']['amount_cents'],279)
@@ -234,8 +242,8 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertEqual((state['pocket_cents'], state['savings_cents']), (28, 50))
         self.assertEqual(len(state['transactions']), 7)
         self.assertEqual(len(events), 7)
-        self.assertIn('First allowance', events[0]['text'])
-        self.assertTrue(all(event['kind'] == 'user_activity' for event in events))
+        self.assertIn('First allowance', events[0]['activity']['text'])
+        self.assertTrue(all(event['kind'] == 'wallet' for event in events))
         self.assertEqual(len(interaction.recent_interaction_activity(chat)), 7)
         self.assertIn('First allowance', str(model_interaction_timeline(chat)))
         self.assertIn('pocket ¥0.28', context_line(chat))
@@ -297,13 +305,13 @@ class InteractionAwarenessTests(unittest.TestCase):
         activity = []
         chat.interaction_updated = activity.append
         record_voice_state(chat, 'a_voice', 'played_partial')
-        self.assertEqual([x['kind'] for x in activity], ['voice_state'])
+        self.assertEqual([x['activity'] for x in activity], [None])
         activity.clear()
         record_voice_state(chat, 'a_voice', 'played_complete')
         record_voice_state(chat, 'a_voice', 'transcript_viewed')
         record_voice_state(chat, 'a_voice', 'played_complete')
-        self.assertEqual([x['kind'] for x in activity], ['user_activity'] * 3)
-        self.assertTrue(all(x.get('time') for x in activity))
+        self.assertEqual([x['kind'] for x in activity], ['voice_played', 'voice_transcript', 'voice_replayed'])
+        self.assertTrue(all(x['activity']['time'] for x in activity))
         chat.send('wake', autonomy=True, persist_user=False)
         request = '\n'.join(str(m['content']) for m in calls[0]['messages'])
         self.assertIn('完整听了 Peter 的语音 [chat:a_voice]', request)
@@ -312,6 +320,8 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertNotIn('开始听', request)
         tool_result = next(m['content'] for m in calls[1]['messages'] if m['role'] == 'tool')
         self.assertIn('[chat:a_voice] Goodnight, sleep well.', tool_result)
+        self.assertIn('Voice listened to 2 times by Lan', tool_result)
+        self.assertIn('transcript viewed by Lan', tool_result)
         self.assertIn('查看了', request)
         self.assertNotIn('without playing audio', request)
 
@@ -379,6 +389,7 @@ class InteractionAwarenessTests(unittest.TestCase):
                     args = {'message_id': ref}
                 else:
                     self.assertIn(original, result)
+                    self.assertIn('Favorited by Peter at', result)
                     args = {'favorites_only': True, 'keywords': ['decoy']}
             else:
                 if index == 8:
@@ -495,8 +506,8 @@ class InteractionAwarenessTests(unittest.TestCase):
         record_character_chat_review(chat, since='2026-12-01', until='2026-12-08')
         self.assertEqual(len(events_seen), 1)
         self.assertEqual(events_seen[0]['kind'], 'chat_review')
-        self.assertTrue(events_seen[0]['soft_notice'])
-        self.assertFalse(events_seen[0].get('notify_user', False))
+        self.assertTrue(events_seen[0]['activity']['optional_interaction'])
+        self.assertFalse(events_seen[0].get('soft_notice'))
 
         # Assistant old messages also expose [chat:<id>] in search_chat_history and respect user_name.
         from veil.chat.chat_search import search_chat
@@ -602,7 +613,7 @@ class InteractionAwarenessTests(unittest.TestCase):
         from dataclasses import replace
         chat.cfg = replace(chat.cfg, name='Ghost', user_name='Mira')
         self.assertIn('Ghost 又听了一遍 Mira 的语音',
-                      interaction.interaction_activity(chat, interaction.read_interactions(chat)[-3])['text'])
+                      interaction.recent_interaction_activity(chat)[-3]['text'])
         self.assertNotIn('[voice message]', updates[0]['activity']['text'])
 
     def test_temporary_css_is_scoped_and_only_a_real_user_clear_notifies(self):

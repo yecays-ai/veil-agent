@@ -27,21 +27,18 @@ from veil.life.life_state import local_time_label
 from veil.tools.recorded_tools import recorded_tool_name
 
 VOICE_STATES = frozenset({'transcript_viewed', 'played_partial', 'played_complete'})
-
-
 USER_VOICE_EVENTS = {'voice_transcript', 'voice_played', 'voice_replayed'}
-
-
 CHARACTER_VOICE_EVENTS = {'voice_listened', 'voice_replayed', 'voice_transcript_read'}
-
-
+VOICE_EVENTS = USER_VOICE_EVENTS | CHARACTER_VOICE_EVENTS
+MESSAGE_STATE_EVENTS = VOICE_EVENTS | {'react', 'unreact', 'favorite', 'unfavorite'}
 LEDGER_EVENTS = {'wallet', 'wallet_transfer_failed', 'bookkeeping'}
 
-
-SHARED_ACTIVITY = LEDGER_EVENTS | {'relationship', 'whisper_opened'}
-
-
-CHARACTER_ACTIVITY = SHARED_ACTIVITY | CHARACTER_VOICE_EVENTS | {'favorite'}
+# Text-only events use the same wording live, after restart and on model turns.
+ACTIVITY_TEXT = {
+    'typing_cancelled': '{actor} 输入后清空了草稿，未发送',
+    'chat_css_cleared': '{actor} 清空了 {other} 的临时 CSS',
+    'whisper_opened': '{actor} 拆开了悄悄话',
+}
 
 
 MESSAGE_INTERACT_TOOL = {'type': 'function', 'function': {
@@ -68,10 +65,10 @@ def _clean_emoji(value):
 
 
 def read_interactions(chat, records=None, *, message_id=None):
-    return [{**ev, 'at': ev.get('at') or r.get('time') or ''}
+    return [ev
             for r in processing_records(chat, records)
             if isinstance(r, dict) and isinstance(ev := r.get('interaction'), dict) and isinstance(ev.get('kind'), str)
-            and (message_id is None or ev.get('message_id') == message_id)]
+            and isinstance(ev.get('at'), str) and (message_id is None or ev.get('message_id') == message_id)]
 
 
 RELATIONSHIP_FIELDS = {'block': 'blocked', 'remark': 'remark', 'signature': 'signature', 'pat_text': 'pat_text'}
@@ -84,10 +81,7 @@ def relationship_state(chat, events=None):
     state = {actor: {'blocked': False, 'remark': '', 'signature': '', 'pat_text': ''} for actor in ('user', 'character')}
     for event in read_interactions(chat) if events is None else events:
         if event['kind'] == 'relationship' and event.get('actor') in state and (field := RELATIONSHIP_FIELDS.get(event.get('action'))):
-            value = event['value']
-            if field == 'pat_text' and value and not event.get('pat_template'):
-                value = '拍了拍{name} ' + value
-            state[event['actor']][field] = value
+            state[event['actor']][field] = event['value']
     return state
 
 
@@ -117,7 +111,6 @@ def relationship_action(chat, actor, body):
             if state[other]['blocked']:
                 raise UserError('对方已拉黑你，拍一拍未送达。')
             event['value'] = state[other]['pat_text']
-            event['pat_template'] = True
         else:
             field = RELATIONSHIP_FIELDS[action]
             value = body['blocked'] if action == 'block' else body['value'].strip()
@@ -131,8 +124,6 @@ def relationship_action(chat, actor, body):
             if state[actor][field] == value:
                 return state
             state[actor][field] = event['value'] = value
-            if action == 'pat_text':
-                event['pat_template'] = True
         event = _append_event(chat, event, emit=False)
     publish_event(chat, event)
     return state
@@ -152,37 +143,26 @@ def publish_event(chat, event, *, offer_reply=False):
         return
     kind, actor, mid = event['kind'], event.get('actor'), event.get('message_id')
     item = interaction_activity(chat, event, find_chat_row(chat, mid))
-    state = (project_message_states(chat, read_interactions(chat, message_id=mid)).get(mid, {})
-             if kind in ('react', 'unreact', 'favorite', 'unfavorite') or kind in USER_VOICE_EVENTS | CHARACTER_VOICE_EVENTS else {})
-    voice = state.get('voice' if actor == 'user' else 'character_voice') if kind in USER_VOICE_EVENTS | CHARACTER_VOICE_EVENTS else None
-    if actor == 'user' or kind in SHARED_ACTIVITY:
-        if item:
-            if kind == 'relationship':
-                item['relationship'] = relationship_state(chat)
-            if kind in ('react', 'unreact'):
-                item['reactions'] = state.get('reactions', {})
-            elif kind in ('favorite', 'unfavorite'):
-                item['favorite'] = state.get('favorite', False)
-            if voice:
-                item['voice_state'] = voice
-            cb({'kind': 'user_activity', **item, 'offer_reply': offer_reply, 'emoji': event.get('emoji')})
-        elif voice:
-            cb({'kind': 'voice_state', 'message_id': mid, 'voice_state': voice})
-        return
     payload = {'kind': kind, 'message_id': mid, 'activity': item}
-    if kind in ('react', 'unreact'):
-        payload['reactions'] = state.get('reactions', {})
-        payload['emoji'] = event.get('emoji')
-        payload['soft_notice'] = bool(item and (_is_older_message(chat, mid) or chat.turn.autonomy))
-    elif kind in ('favorite', 'unfavorite'):
-        payload.update(character_favorite=state.get('character_favorite', False),
-                       character_favorite_note=state.get('character_favorite_note', ''), soft_notice=bool(item))
-    elif voice:
-        payload['voice_state'] = voice
+    if kind == 'relationship':
+        payload['relationship'] = relationship_state(chat)
+    elif mid and kind in MESSAGE_STATE_EVENTS:
+        state = project_message_states(chat, read_interactions(chat, message_id=mid))[mid]
+        if kind in ('react', 'unreact'):
+            payload.update(reactions=state.get('reactions', {}), emoji=event.get('emoji'), offer_reply=offer_reply)
+        elif kind in ('favorite', 'unfavorite'):
+            if actor == 'user':
+                payload['favorite'] = state['favorite']
+            else:
+                payload.update(character_favorite=state['character_favorite'],
+                               character_favorite_note=state.get('character_favorite_note', ''))
+        else:
+            payload['voice_state'] = state['voice' if actor == 'user' else 'character_voice']
+        if actor == 'character':
+            push = kind == 'favorite' or (kind == 'react' and (chat.turn.autonomy or _is_older_message(chat, mid)))
+            payload['soft_notice'] = bool(item and push)
     elif not item:
         return
-    elif kind == 'chat_review':
-        payload['soft_notice'] = True
     cb(payload)
 
 
@@ -204,29 +184,35 @@ def _apply_voice_receipt(state, event):
     return voice
 
 
-def project_message_states(chat, events=None):
+def project_message_states(chat, events=None, *, targets=None):
     """Project current reactions, character favorite, and voice playback state per message_id."""
     states = {}
     for ev in (read_interactions(chat) if events is None else events):
-        if not (mid := ev.get('message_id')):
+        if not (mid := ev.get('message_id')) or (targets is not None and mid not in targets):
             continue
         kind, actor, st = ev.get('kind'), ev.get('actor'), states.setdefault(mid, {})
         if kind == 'react' and actor in ('user', 'character') and ev.get('emoji'):
             st.setdefault('reactions', {})[actor] = ev['emoji']
+            st.setdefault('reaction_at', {})[actor] = ev['at']
         elif kind == 'unreact' and actor in ('user', 'character') and (rx := st.get('reactions')):
             rx.pop(actor, None)
+            st['reaction_at'].pop(actor, None)
             if not rx:
-                st.pop('reactions', None)
-        elif kind in ('favorite', 'unfavorite') and actor == 'user':
-            st['favorite'] = kind == 'favorite'
-        elif kind in ('favorite', 'unfavorite') and actor == 'character':
-            st['character_favorite'] = kind == 'favorite'
-            if kind == 'unfavorite':
-                st.pop('character_favorite_note', None)
-            elif 'note' in ev:
-                st['character_favorite_note'] = ev['note']
+                st.pop('reactions')
+                st.pop('reaction_at')
+        elif kind in ('favorite', 'unfavorite') and actor in ('user', 'character'):
+            field = 'favorite' if actor == 'user' else 'character_favorite'
+            if kind == 'favorite':
+                st.setdefault(field + '_at', ev['at'])
+                if actor == 'character' and 'note' in ev:
+                    st['character_favorite_note'] = ev['note']
+            else:
+                st.pop(field + '_at', None)
+                st.pop(field + '_note', None)
+            st[field] = kind == 'favorite'
         elif (actor == 'user' and kind in USER_VOICE_EVENTS) or (actor == 'character' and kind in CHARACTER_VOICE_EVENTS):
             _apply_voice_receipt(st, ev)
+            st['voice_at' if actor == 'user' else 'character_voice_at'] = ev['at']
     return states
 
 
@@ -240,11 +226,30 @@ def _voice_status_label(voice, reader):
     return f'Voice transcript viewed by {reader}, audio not played' if viewed else ''
 
 
-def project_open_state(chat, history, events, *, include_read_receipts=False, reaction_notice=None):
+def message_state_text(chat, row, state, reaction_notice=None):
+    reader, character = user_name(chat.cfg), chat.cfg.name
+    notes = []
+    field = 'voice' if row['role'] == 'assistant' else 'character_voice'
+    if _is_voice_row(row) and (voice := state.get(field)):
+        if label := _voice_status_label(voice, reader if field == 'voice' else character):
+            at = local_time_label(state[field + '_at'], include_seconds=True)
+            notes.append(f'{label}; last voice interaction at {at}')
+    for actor, emoji in state.get('reactions', {}).items():
+        stamp = state['reaction_at'][actor]
+        if actor == 'user' and reaction_notice == (row['message_id'], stamp, emoji):
+            continue
+        name = reader if actor == 'user' else character
+        notes.append(f'Reaction by {name} at {local_time_label(stamp, include_seconds=True)}: {emoji}')
+    for field, name in (('favorite', reader), ('character_favorite', character)):
+        if state.get(field):
+            notes.append(f"Favorited by {name} at {local_time_label(state[field + '_at'], include_seconds=True)}")
+    return '; '.join(notes)
+
+
+def project_open_state(chat, history, events, *, interactions=None, include_read_receipts=False, reaction_notice=None):
     if not events:
         return None
-    records = processing_records(chat)
-    receipts, reader = (read_receipts(chat, records) if include_read_receipts else {}), user_name(chat.cfg)
+    receipts, reader = (read_receipts(chat) if include_read_receipts else {}), user_name(chat.cfg)
     for ev, msg in reversed(list(zip(events, history))) if include_read_receipts else ():
         if ev.get('recalled'):
             continue
@@ -255,13 +260,7 @@ def project_open_state(chat, history, events, *, include_read_receipts=False, re
             status = (f'Read by {reader} at {local_time_label(seen)}' if seen else
                       f"{ev['source'].upper()} accepted; remote read status unknown" if external_chat_source(ev.get('source')) else f'Unread by {reader}')
             msg['content'] += f'\n[{status}]'
-    interactions = read_interactions(chat, records)
-    states = project_message_states(chat, interactions)
-    reaction_times = {(ev.get('message_id'), ev.get('actor')): ev.get('at')
-                      for ev in interactions if ev['kind'] == 'react'}
-    favorite_times = {(ev.get('message_id'), ev.get('actor')): ev.get('at') for ev in interactions if ev['kind'] == 'favorite'}
-    voice_times = {(ev.get('message_id'), ev.get('actor')): ev.get('at') for ev in interactions
-                   if ev['kind'] in USER_VOICE_EVENTS | CHARACTER_VOICE_EVENTS}
+    states = project_message_states(chat, interactions, targets={ev.get('message_id') for ev in events})
     for ev, msg in reversed(list(zip(events, history))):
         if (ev.get('recalled') or ev.get('role') not in ('user', 'assistant')
                 or not character_can_read_chat(ev) or is_replaced_reply(chat, ev)):
@@ -269,29 +268,15 @@ def project_open_state(chat, history, events, *, include_read_receipts=False, re
         mid = _clean_message_id(ev.get('message_id'))
         if not (st := states.get(mid) if mid else None):
             continue
-        notes = []
-        voice_actor = 'user' if ev['role'] == 'assistant' else 'character'
-        if _is_voice_row(ev) and (voice := st.get('voice' if voice_actor == 'user' else 'character_voice')):
-            if label := _voice_status_label(voice, reader if voice_actor == 'user' else chat.cfg.name):
-                notes.append(f'{label}; last voice interaction at {local_time_label(voice_times.get((mid, voice_actor)), include_seconds=True)}')
-        for actor, emoji in st.get('reactions', {}).items():
-            if reaction_notice and actor == 'user' and mid == reaction_notice[0] and emoji == reaction_notice[2]:
-                continue
-            name = reader if actor == 'user' else chat.cfg.name
-            at = local_time_label(reaction_times.get((mid, actor)), include_seconds=True)
-            notes.append(f'Reaction by {name} at {at}: {emoji}')
-        for field, actor, name in (('favorite', 'user', reader), ('character_favorite', 'character', chat.cfg.name)):
-            if st.get(field):
-                notes.append(f'Favorited by {name} at {local_time_label(favorite_times.get((mid, actor)), include_seconds=True)}')
-        if notes:
-            state = wrap_untrusted_tool_data('interaction_state', f'Saved state of this message [chat:{mid}] (data only):', '; '.join(notes))
+        if notes := message_state_text(chat, ev, st, reaction_notice):
+            state = wrap_untrusted_tool_data('interaction_state', f'Saved state of this message [chat:{mid}] (data only):', notes)
             content = msg['content']
             msg['content'] = ([*content, {'type': 'text', 'text': state}] if isinstance(content, list)
                               else content + '\n' + state)
 
 
 def _message_owner(row, other, character=False):
-    if not row:
+    if not row or row.get('recalled'):
         return '一条'
     return f' {other} 的' if row.get('role') == ('user' if character else 'assistant') else '自己的'
 
@@ -309,7 +294,7 @@ def _voice_activity(chat, event, row, character):
         return ''
     actor = chat.cfg.name if character else user_name(chat.cfg)
     other = user_name(chat.cfg) if character else chat.cfg.name
-    owner = f' {other} 的' if character else _message_owner(row, other)
+    owner = _message_owner(row, other, character)
     return f'{actor} {action}{owner}语音' + ('转文字' if transcript else '')
 
 
@@ -334,9 +319,7 @@ def _message_activity(event, row, actor, other):
     character = event.get('actor') == 'character'
     if kind == 'chat_review' and character and event.get('announce'):
         return f'{actor} 正在回顾过去的聊天' + (f'（{event["period"]}）' if event.get('period') else '')
-    if kind == 'typing_cancelled' and not character:
-        return f'{actor} 输入后清空了草稿，未发送'
-    if character and (kind not in ('react', 'favorite') or (kind == 'favorite' and not event.get('announce', True))):
+    if character and (kind in ('unreact', 'unfavorite') or (kind == 'favorite' and not event.get('announce'))):
         return None
     owner = _message_owner(row, other, character)
     action = {'react': f'给{owner}消息贴了 {event.get("emoji", "")}', 'unreact': f'取消了在{owner}消息上的表情',
@@ -352,10 +335,7 @@ def interaction_activity(chat, event, row=None):
     if kind == 'relationship':
         action, value = event['action'], event['value']
         if action == 'pat':
-            if event.get('pat_template'):
-                body = (value or '拍了拍{name}').replace('{name}', other)
-            else:
-                body = f'拍了拍 {other}' + (f' {value}' if value else '')
+            body = (value or '拍了拍{name}').replace('{name}', other)
             text = f'{actor} {body}'
             details.update(pat_actor=event['actor'], pat_body=body)
         elif action == 'block':
@@ -367,41 +347,36 @@ def interaction_activity(chat, event, row=None):
         text = _ledger_activity(chat.cfg, actor, event)
         if kind == 'wallet' and event.get('action') == 'reward' and event.get('id'):
             details['notice_id'] = 'wallet-' + event['id']
-    elif kind in USER_VOICE_EVENTS or kind in CHARACTER_VOICE_EVENTS:
+    elif kind in VOICE_EVENTS:
         text = _voice_activity(chat, event, row, character)
-    elif kind == 'whisper_opened':
-        text = f'{chat.cfg.name} 拆开了悄悄话'
-    elif kind == 'chat_css_cleared':
-        text = f'{actor} 清空了 {other} 的临时 CSS'
-        details['optional_interaction'] = True
+    elif kind in ACTIVITY_TEXT:
+        text = ACTIVITY_TEXT[kind].format(actor=actor, other=other)
+        if kind != 'whisper_opened':
+            details['optional_interaction'] = True
     else:
         text = _message_activity(event, row, actor, other)
         details['optional_interaction'] = True
     if text:
-        return {'text': text, 'time': event['at'], 'message_id': event.get('message_id'), **details}
+        target = event.get('message_id') if row and not row.get('recalled') else None
+        if event.get('message_id') and not target:
+            text += '（原消息已不可用）'
+        return {'text': text, 'time': event['at'], 'message_id': target, **details}
 
 
 def recent_interaction_activity(chat, *, after='', exclude=None, interaction_events=None, chat_events=None, for_model=False):
-    cutoff, events, rx = _parse_iso(after), [], {}
+    cutoff, events = _parse_iso(after), []
     for ev in (read_interactions(chat) if interaction_events is None else interaction_events):
-        kind, actor, mid, emoji = ev['kind'], ev.get('actor'), ev.get('message_id'), ev.get('emoji')
-        if actor == 'character':
-            if kind == 'unreact':
-                rx.pop(mid, None)
-            if kind == 'react':
-                if not emoji or rx.get(mid) == emoji:
-                    continue
-                rx[mid] = emoji
-            elif kind not in CHARACTER_ACTIVITY and not (kind == 'chat_review' and ev.get('announce')):
-                continue
-        elif actor != 'user' or (kind == 'react' and (mid, ev['at'], emoji) == exclude):
+        if ev.get('actor') not in ('character', 'user'):
+            continue
+        if ev['kind'] == 'react' and ev['actor'] == 'user' and (ev.get('message_id'), ev['at'], ev.get('emoji')) == exclude:
             continue
         if cutoff is None or ((at := _parse_iso(ev['at'])) is not None and at > cutoff):
             events.append(ev)
-    if not events:
-        return []
-    rows = {message_id_for(r): r for r in (chat.store.read_incremental(chat.path) if chat_events is None else chat_events)
-            if not r.get('deleted')}
+    targets = {ev['message_id'] for ev in events if ev.get('message_id')}
+    rows = {}
+    if targets:
+        source = chat.store.read_incremental(chat.path) if chat_events is None else chat_events
+        rows = {mid: r for r in source if not r.get('deleted') and (mid := message_id_for(r)) in targets}
     if for_model:
         events = [ev for ev in events if not is_replaced_reply(chat, ev)
                   and character_can_read_chat(rows.get(ev.get('message_id')) or {})]
@@ -417,11 +392,17 @@ def model_interaction_timeline(chat, *, after='', exclude=None, chat_events=None
              **({'notice_id': item['notice_id']} if 'notice_id' in item else {})} for item in items]
 
 
+def _interaction_source(chat, mid):
+    row = find_chat_row(chat, mid)
+    if row and row.get('role') in ('user', 'assistant') and not row.get('recalled') and not is_replaced_reply(chat, row):
+        return row
+
+
 def record_user_reaction(chat, message_id, emoji):
     if not (mid := _clean_message_id(message_id)):
         raise UserError('无效的消息标识。')
-    row = find_chat_row(chat, mid)
-    if row is None or row.get('role') not in ('user', 'assistant') or row.get('recalled'):
+    row = _interaction_source(chat, mid)
+    if not row:
         raise UserError('这条消息无法添加表情回应。')
     cleaned, events = _clean_emoji(emoji), read_interactions(chat, message_id=mid)
     reactions = project_message_states(chat, events).get(mid, {}).get('reactions', {})
@@ -440,8 +421,7 @@ def record_user_reaction(chat, message_id, emoji):
 
 def record_user_favorite_event(chat, message_id, favorite):
     mid = _clean_message_id(message_id)
-    row = find_chat_row(chat, mid)
-    if not row or row.get('role') not in ('user', 'assistant') or row.get('recalled') or type(favorite) is not bool:
+    if not _interaction_source(chat, mid) or type(favorite) is not bool:
         raise UserError('Invalid message or favorite state.')
     with chat.store.mutex:
         current = project_message_states(chat, read_interactions(chat, message_id=mid)).get(mid, {}).get('favorite', False)
@@ -455,7 +435,7 @@ def record_user_favorite_event(chat, message_id, favorite):
 def record_voice_state(chat, message_id, state):
     if not (mid := _clean_message_id(message_id)) or state not in VOICE_STATES:
         raise UserError('无效的语音状态。')
-    if (row := find_chat_row(chat, mid)) is None or row.get('recalled') or not _is_voice_row(row):
+    if not _is_voice_row(row := _interaction_source(chat, mid)) or row['role'] != 'assistant':
         raise UserError('找不到对应的语音消息。')
     message = project_message_states(chat, read_interactions(chat, message_id=mid)).get(mid, {})
     voice = message.get('voice', {})
@@ -475,8 +455,8 @@ def record_character_voice_listen(chat, message_id, media_id, request_id, tool_c
     mid, media_id = _clean_message_id(message_id), str(media_id or '')
     if not mid or not MESSAGE_ID_RE.fullmatch(media_id) or not all(isinstance(v, str) and v for v in (request_id, tool_call_id)):
         return False
-    row = find_chat_row(chat, mid)
-    if not _is_voice_row(row) or row.get('role') != 'user' or row.get('recalled') or row['media'].get('id') != media_id:
+    row = _interaction_source(chat, mid)
+    if not _is_voice_row(row) or row['role'] != 'user' or not character_can_read_chat(row) or row['media'].get('id') != media_id:
         return False
     kind = 'voice_transcript_read' if transcript else 'voice_replayed' if replay else 'voice_listened'
     events = [e for e in read_interactions(chat, message_id=mid) if e.get('actor') == 'character']
@@ -548,8 +528,8 @@ def execute_message_interact(chat, raw_arguments):
         return json.dumps(state, ensure_ascii=False), '成功', 'nudge'
     if action not in ('react', 'favorite') or not mid:
         return 'Provide action ("react" or "favorite") and a valid message_id.', '被拒绝', 'nudge'
-    row = find_chat_row(chat, mid)
-    if row is None or row.get('role') not in ('user', 'assistant') or row.get('recalled') or is_replaced_reply(chat, row) or (row['role'] == 'user' and row.get('delivery_rejected')):
+    row = _interaction_source(chat, mid)
+    if not row or not character_can_read_chat(row):
         return 'That message could not be found or cannot be interacted with.', '被拒绝', 'nudge'
     st = project_message_states(chat, read_interactions(chat, message_id=mid)).get(mid, {})
     if action == 'react':

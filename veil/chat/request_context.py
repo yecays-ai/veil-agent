@@ -809,13 +809,12 @@ def _private_context(chat, request):
     return heart_prompt if turn.heart_enabled else ''
 
 
-def _runtime_facts(chat, request, stamp, system_event):
+def _runtime_facts(chat, request, stamp, system_event, events):
     from veil.life.wallet import context_line
     from veil.tools.pending_approvals import wake_quota_fact
 
     cfg = request.cfg
     stable, changing = self_facts(cfg, chat.budget, request.memory, request.tool_schema)
-    events = interaction.read_interactions(chat)
     blocks = [changing, context_line(chat, events)]
     relationship = interaction.relationship_state(chat, events)
     if any(any(side.values()) for side in relationship.values()):
@@ -857,7 +856,8 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
     cfg, tool_schema = request.cfg, request.tool_schema
     autonomy, reply_later_batch = chat.turn.autonomy, chat.turn.reply_later_batch
     tool_rows = chat.recent_tools
-    stable, changing = _runtime_facts(chat, request, stamp, system_event)
+    interactions = interaction.read_interactions(chat)
+    stable, changing = _runtime_facts(chat, request, stamp, system_event, interactions)
     ongoing = _identity_context(request, stable, chat.profile, chat.user_persona, chat.voice_style)
     request.read_tools, request.experience_entries = reading_tools(tool_schema), []
     request.experience_message = request.experience_original = (
@@ -923,7 +923,8 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
     history = [message for _, message in pairs]
     hist_events = dict(zip(map(id, history), events))
     request.labels.update({mid: 'private_print_history' if row.get('private_original') else 'history' for mid, row in hist_events.items()})
-    project_open_state(chat, history, events, include_read_receipts=autonomy or not persist_user, reaction_notice=reaction_notice)
+    project_open_state(chat, history, events, interactions=interactions,
+                       include_read_receipts=autonomy or not persist_user, reaction_notice=reaction_notice)
     search_ev = project_search_history(history, events, tool_rows[-400:], wrap_untrusted_tool_data)
     project_recent_print(chat, history, events, wrap_untrusted_tool_data, request.labels)
     try:

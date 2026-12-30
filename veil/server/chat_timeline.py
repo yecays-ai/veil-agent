@@ -201,10 +201,6 @@ def bubble_fields(hub, row, *, state=None, heart_ids=()):
         fields['attachments'] = attachments
     media = row.get('media')
     if row.get('role') == 'user':
-        # Only legacy rows lack a message ID. A request can span several bubbles.
-        mid = fields.get('message_id')
-        if not media and not row.get('recalled') and (not mid or mid.startswith('legacy-')) and row.get('request_id'):
-            media = hub.media.media_for_request(row['request_id'])
         media = _voice_status(media, hub.media.info)
     elif isinstance(media, dict):
         media = hub.media.register_voice_media(media)
@@ -238,34 +234,19 @@ def _offer_reaction_reply(hub, payload):
 
 
 def publish_interaction_update(hub, chat, payload):
-    kind, mid = payload.get('kind'), payload.get('message_id')
-    if mid and 'voice_state' in payload:
-        hub.push('message_updated', '', message_id=mid, voice_state=payload['voice_state'])
-    if kind == 'user_activity':
-        if 'reactions' in payload:
-            hub.push('message_updated', '', message_id=mid, reactions=payload['reactions'])
-        if 'favorite' in payload:
-            hub.push('message_updated', '', message_id=mid, favorite=payload['favorite'])
-        hub.push('interaction_activity', payload['text'], time=payload['time'], message_id=mid, optional_interaction=payload.get('optional_interaction', False),
-                 **({k: payload[k] for k in ('pat_actor', 'pat_body')} if payload.get('pat_actor') else {}))
-        if 'relationship' in payload:
-            hub.push('relationship_updated', '', relationship=payload['relationship'])
-        if payload.get('offer_reply'):
-            _offer_reaction_reply(hub, payload)
-        return
-    if mid:
-        if kind == 'heart':
-            hub.push('message_updated', '', message_id=mid, has_heart=payload['has_heart'])
-        elif kind in ('react', 'unreact'):
-            hub.push('message_updated', '', message_id=mid, reactions=payload.get('reactions') or {})
-        elif kind in ('favorite', 'unfavorite'):
-            hub.push('message_updated', '', message_id=mid, character_favorite=bool(payload.get('character_favorite')),
-                     character_favorite_note=payload.get('character_favorite_note', ''))
+    fields = {key: payload[key] for key in ('has_heart', 'voice_state', 'reactions', 'favorite',
+                                             'character_favorite', 'character_favorite_note') if key in payload}
+    if fields:
+        hub.push('message_updated', '', message_id=payload['message_id'], **fields)
     if activity := payload.get('activity'):
         eid = hub.push('interaction_activity', **activity)
-        if kind in ('favorite', 'react') and payload.get('soft_notice'):
+        if payload.get('soft_notice'):
             from veil.autonomy import phone_push
             phone_push.notify(chat.cfg, 'interaction', store=chat.store, body=activity['text'], view=(hub, eid))
+        if payload.get('offer_reply'):
+            _offer_reaction_reply(hub, {**activity, 'emoji': payload['emoji']})
+    if 'relationship' in payload:
+        hub.push('relationship_updated', '', relationship=payload['relationship'])
 
 
 def _heart_ids(chat, rows):
@@ -301,12 +282,14 @@ def restore_chat_timeline(hub, chat, *, unsent=()):
                 virtual_cards.act_on_virtual_card(chat, card['recipient'], mid, 'receive')
             except (UserError, ValueError, OSError):
                 hub.push('notice', '转账已入账，卡片回执未能保存。请检查存储后重启重试。')
-    states, cutoff = interaction.project_message_states(chat, interaction_events), getattr(chat, 'history_window', {}).get('cutoff', '')
+    visible = [row for row in chat.history_events if is_shared_chat_message(row)]
+    targets = {r['message_id'] for r in chat.history_events if r.get('message_id') and not r.get('recalled')}
+    states = interaction.project_message_states(chat, interaction_events, targets=targets)
+    cutoff = getattr(chat, 'history_window', {}).get('cutoff', '')
     activities = [{'role': 'interaction_activity', **i}
                   for i in interaction.recent_interaction_activity(chat, after=cutoff,
                                                                         interaction_events=interaction_events)]
     heart_ids = _heart_ids(chat, chat.history_events)
-    visible = [row for row in chat.history_events if is_shared_chat_message(row)]
     user_ids = {row['message_id'] for row in visible if row['role'] == 'user'}
     request_ids = {row['request_id'] for row in visible if row['role'] in ('user', 'assistant') and row.get('request_id')}
     traces = []
@@ -332,7 +315,7 @@ def restore_chat_timeline(hub, chat, *, unsent=()):
         if msg['role'] == 'interaction_activity':
             hub.push('interaction_activity', history=True, **{k: v for k, v in msg.items() if k != 'role'})
             continue
-        state = states.get(msg['message_id']) or {}
+        state = states.get(msg['message_id'], {})
         hub.push(msg['role'], msg['content'], time=msg['time'], history=True, source=msg.get('source'), favorite=state.get('favorite', False),
                  **({'recalled': True} if msg.get('recalled') else {}),
                  **bubble_fields(hub, msg, state=state, heart_ids=heart_ids))
@@ -482,11 +465,12 @@ def archive_search(chat, query, attachment_info=None):
     if target := query.get('id', [''])[0]:
         rows = _archive_rows(chat)
         hearts = _heart_ids(chat, rows)
-        stars = interaction.project_message_states(chat)
         idx = next((i for i, r in enumerate(rows) if r['message_id'] == target), None)
         if idx is None:
             return 404, {'error': '这条消息已经不在聊天记录里。'}
-        items = [_row_view(r, stars, attachment_info, hearts) for r in rows[max(0, idx - 5):idx + 6]]
+        window = rows[max(0, idx - 5):idx + 6]
+        stars = interaction.project_message_states(chat, targets={row['message_id'] for row in window})
+        items = [_row_view(r, stars, attachment_info, hearts) for r in window]
         return 200, {'items': project_timeline_quotes(chat, items)}
     term, fav = query.get('q', [''])[0].strip().casefold(), query.get('favorites') == ['1']
     kind, sender = query.get('kind', [''])[0], query.get('sender', [''])[0]

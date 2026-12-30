@@ -885,6 +885,11 @@ class ChatSendUITests(unittest.TestCase):
                                      "content": "A real archived note, not copied into the notice.",
                                      "time": datetime.now(timezone.utc).isoformat()})
         execute_message_interact(chat, json.dumps({"action": "favorite", "message_id": "notice-source", "favorite": True}))
+        chat.store.append(chat.path, {"role": "assistant", "message_id": "voice-receipt", "content": "[voice]",
+                                     "media": {"kind": "voice", "id": "sample", "filename": "sample.wav", "mime": "audio/wav", "duration": 3},
+                                     "time": datetime.now(timezone.utc).isoformat()})
+        self.assertTrue(request('/api/message/action', {'action': 'voice_state', 'message_id': 'voice-receipt',
+                                                        'state': 'played_complete'})['ok'])
         execute_message_interact(chat, json.dumps({"action": "pat"}))
         pat = next(event for event in fixture.hub.events if event.get("pat_actor") == "character")
         with chat_browser(fixture, token) as (browser, port, expect):
@@ -905,6 +910,12 @@ class ChatSendUITests(unittest.TestCase):
                 notice.click()
                 expect(page.locator('[data-message-id="notice-source"]')).to_be_visible()
                 expect(page.get_by_text("A real archived note, not copied into the notice.", exact=True)).to_be_visible()
+                expect(page.locator('[data-message-id="voice-receipt"]').get_by_text('已完整听过 1 次')).to_be_visible()
+            self.assertTrue(request('/api/message/action', {'action': 'delete', 'message_id': 'notice-source'})['ok'])
+            for page in (phone, desktop):
+                page.reload()
+                expect(page.get_by_text('Peter 收藏了一条消息（原消息已不可用）', exact=True)).to_be_visible()
+                expect(page.get_by_role('button', name='Peter 收藏了 Lan 的消息')).to_have_count(0)
 
     def test_detached_favorites_and_phone_push_preserve_draft(self):
         fixture, token, request = self.paired_chat()
@@ -936,7 +947,8 @@ class ChatSendUITests(unittest.TestCase):
         from veil.server.chat_timeline import bubble_fields
 
         fixture, token, request = self.paired_chat()
-        fixture.hub.chat.bind_channel_hooks(virtual_card_changed=fixture.hub.publish_virtual_card)
+        fixture._attach_chat(fixture.hub.chat)
+        fixture.hub.busy = False
 
         def incoming(content):
             row, _ = create_virtual_card(fixture.hub.chat, 'assistant', 'gift', {'content': content})
@@ -1562,7 +1574,8 @@ class ChatSendUITests(unittest.TestCase):
                 expect(page.locator(f'[data-message-id="{first}"]')).to_have_count(1)
                 expect(page.locator(f'[data-message-id="{first}"]').get_by_text(re.compile('^已(送达|读)$'))).to_be_visible()
                 page.evaluate('() => window.releaseSend()')
-                if mobile: composer.blur()
+                if mobile:
+                    composer.blur()
                 expect(composer).to_have_value('')
                 expect(page.get_by_text('storage',exact=True)).to_have_count(0)
 
@@ -1586,7 +1599,8 @@ class ChatSendUITests(unittest.TestCase):
                 expect(composer).to_have_value(sentence + '\n  next draft')
                 composer.fill('  ' + sentence + '  \n  next draft edited  ')
                 page.evaluate("() => {window.testSendMode='ok'; window.releaseReceipts()}")
-                if mobile: composer.blur()
+                if mobile:
+                    composer.blur()
                 expect(composer).to_have_value('  next draft edited  ')
                 expect(page.get_by_role('button', name=re.compile('storage'))).to_have_count(0)
                 _, second = sent

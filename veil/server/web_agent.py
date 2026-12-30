@@ -576,17 +576,21 @@ class Hub:
                     event['text'] = text
             self.push('message_updated', text, message_id=mid, edited=True)
 
-    def _refresh_activities(self, mid, row):
-        # Match the live notice to the same interaction used by timeline restoration.
-        notices = {e['time']: e for e in self.events if e['kind'] == 'interaction_activity' and e.get('message_id') == mid}
-        if not notices:
-            return {}
+    def _retire_activity_links(self, ids):
+        notices = {}
+        for event in self.events:
+            if event['kind'] == 'interaction_activity' and event.get('message_id') in ids:
+                mid = event.pop('message_id')
+                notices[mid, event['time']] = event
         changes = {}
-        for item in interaction.read_interactions(self.chat):
-            if item.get('message_id') == mid and (notice := notices.get(item['at'])):
-                if activity := interaction.interaction_activity(self.chat, item, row):
-                    changes[notice['id']] = notice['text'] = activity['text']
-        return {'activity_texts': changes}
+        if notices:
+            for item in interaction.read_interactions(self.chat):
+                mid = item.get('message_id')
+                if notice := notices.get((mid, item['at'])):
+                    if activity := interaction.interaction_activity(self.chat, item):
+                        notice['text'] = activity['text']
+                        changes.setdefault(mid, {})[notice['id']] = activity['text']
+        return changes
 
     def publish_removed(self, rows, *, recalled=False, draft_id=None):
         ids = {r['message_id'] for r in rows}
@@ -595,10 +599,11 @@ class Hub:
         if draft_id:
             media_ids.add(draft_id)
         with self.cond:
+            changes = self._retire_activity_links(ids)
             # Replay must not expose retired payloads, even before the client applies the removal.
             kept = []
             for event in self.events:
-                if event.get('message_id') in ids and event['kind'] != 'interaction_activity':
+                if event.get('message_id') in ids:
                     if recalled and event['kind'] in ('user', 'assistant'):
                         stub = {k: event[k] for k in ('id', 'kind', 'time', 'message_id', 'request_id', 'input_message_ids') if k in event}
                         kept.append({**stub, 'text': '[Message recalled]', 'recalled': True})
@@ -610,7 +615,7 @@ class Hub:
             for row in rows:
                 self.push('message_recalled' if recalled else 'message_removed',
                           '[Message recalled]' if recalled else '', message_id=row['message_id'],
-                          **self._refresh_activities(row['message_id'], {'role': row.get('role'), 'recalled': True} if recalled else None))
+                          activity_texts=changes.get(row['message_id'], {}))
             if any(r.get('role') == 'user' for r in rows) and (mid := latest_read_message_id(self.chat)):
                 if not any(e['kind'] == 'message_read' and e.get('message_id') == mid for e in kept):
                     self.push('message_read', '', message_id=mid)

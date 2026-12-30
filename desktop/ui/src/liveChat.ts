@@ -346,7 +346,7 @@ export const changesQuote = (e: TimelineEvent) => e.edited || e.kind === "messag
 export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]): ChatMessage[] {
   const rows = new Map(previous.map((m) => [m.id, m]));
   for (const e of events) {
-    const interaction = e.kind === "interaction_activity" || e.kind === "interaction_notice";
+    const interaction = e.kind === "interaction_activity";
     const id = (!interaction && e.message_id) || "event-" + e.id;
     if (e.kind === "trace" && e.trace) {
       let block: ChatMessage | undefined;
@@ -403,12 +403,13 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
     }
     for (const [key, text] of Object.entries(e.activity_texts ?? {})) {
       const activity = rows.get("event-" + key);
-      if (activity) rows.set(activity.id, { ...activity, content: text });
+      if (activity) rows.set(activity.id, { ...activity, content: text, interactionTarget: undefined });
     }
     const old = rows.get(id);
     if (changesQuote(e)) {
       const preview = e.edited ? previewChatText(e.text).slice(0, 200) : "原消息不可用";
       for (const row of rows.values()) {
+        if (!e.edited && row.interactionTarget === id) rows.set(row.id, { ...row, interactionTarget: undefined });
         if (row.quote?.id === id) rows.set(row.id, { ...row, quote: e.edited ? { ...row.quote, preview } : { preview } });
       }
     }
@@ -429,7 +430,7 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
       continue;
     }
     const update = e.kind === "message_updated",
-      system = ["system", "notice", "interaction_activity", "interaction_notice", "error", "approval"].includes(e.kind);
+      system = ["system", "notice", "interaction_activity", "error", "approval"].includes(e.kind);
     if (update && !old) continue;
     const fromUser = isSubmission(e);
     if (!update && !system && !fromUser && e.kind !== "assistant") continue;

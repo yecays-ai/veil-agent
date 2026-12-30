@@ -182,16 +182,32 @@ class WebTests(unittest.TestCase):
         self.assertIn('patch_notes', names)
         self.assertNotIn('decorate_chat', names)
 
+    def test_retired_interaction_keeps_history_without_a_dead_target(self):
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        self._attach_chat(chat)
+        self.hub.busy = False
+        for action in ('delete', 'recall'):
+            mid = 'source-' + action
+            self.store.append(chat.path, {'message_id': mid, 'role': 'user', 'content': 'private original',
+                                          'time': datetime.now(timezone.utc).isoformat()})
+            self.assertEqual(self.call('/api/message/action', {'action': 'favorite', 'message_id': mid, 'favorite': True})[0], 200)
+            self.assertEqual(self.call('/api/message/action', {'action': action, 'message_id': mid})[0], 200)
+            self.assertEqual(self.call('/api/chat/search?id=' + mid)[0], 404)
+        live = [e for e in self.hub.events if e['kind'] == 'interaction_activity']
+        restored = interaction.recent_interaction_activity(chat)
+        self.assertEqual(len(live), 2)
+        self.assertEqual([e['text'] for e in live], [e['text'] for e in restored])
+        self.assertFalse(any(e.get('message_id') for e in live + restored))
+        model = interaction.model_interaction_timeline(chat)
+        self.assertEqual([e['content'] for e in model], [e['text'] for e in live])
+        self.assertNotIn('private original', str(model))
+
     def test_relationship_actions_share_one_state_and_notification_timeline(self):
         from veil.server.chat_timeline import restore_chat_timeline
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self.hub.chat = chat
         self.hub.ready = True
         restore_chat_timeline(self.hub, chat)
-        # Older stored suffix settings remain usable, without rewriting the ledger.
-        chat.store.append(f'{chat.cfg.id}/{processing.PROCESSING_LOG}', {'interaction': {
-            'kind': 'relationship', 'actor': 'user', 'action': 'pat_text', 'value': '的肩膀', 'at': datetime.now(timezone.utc).isoformat()}})
-        self.assertEqual(interaction.relationship_state(chat)['user']['pat_text'], '拍了拍{name} 的肩膀')
         actions = [('remark', 'Little spider'), ('pat_text', '你揉了揉{name}的脑袋，猫咪晃晃尾巴')]
         for action, value in actions:
             self.assertEqual(self.call('/api/message/action', {'action': action, 'value': value})[0], 200)
@@ -219,7 +235,7 @@ class WebTests(unittest.TestCase):
 
         from veil.chat.request_context import _runtime_facts
         _, context = _runtime_facts(reopened, SimpleNamespace(cfg=reopened.cfg, memory=reopened.memory, tool_schema=[], role='chat'),
-                                    datetime.now(timezone.utc).isoformat(), False)
+                                    datetime.now(timezone.utc).isoformat(), False, interaction.read_interactions(reopened))
         self.assertIn('user=Lan, character=Test', context)
         self.assertIn("each side's remark names the other person", context)
         self.assertIn('"remark": "Little spider"', context)
@@ -540,7 +556,6 @@ class WebTests(unittest.TestCase):
             record_character_chat_review(chat, since='2026-12-01')
             self.assertEqual(2, push.call_count)
         events = self.call('/api/events')[1]['events']
-        self.assertFalse(any(e['kind'] == 'interaction_notice' for e in events))
         activity = [e for e in events if e['kind'] == 'interaction_activity']
         self.assertEqual(4, len(activity))  # favorite, old and recent reactions, one review
         self.assertEqual(activity[1]['message_id'], 'older')
@@ -559,7 +574,6 @@ class WebTests(unittest.TestCase):
         replay_events = replay.events
         self.assertEqual([(e['text'], e['time']) for e in activity],
                          [(e['text'], e['time']) for e in replay_events if e['kind'] == 'interaction_activity'])
-        self.assertFalse(any(e['kind'] == 'interaction_notice' for e in replay_events))
         original = next(e for e in replay_events if e['kind'] == 'user' and e.get('message_id') == 'older')
         self.assertEqual(original.get('reactions'), {'character': '🙂'}, original)
         self.model.assert_not_called()
@@ -651,7 +665,7 @@ class WebTests(unittest.TestCase):
 
         for mid, actor in (('answer-1', 'character'), ('lan-1', 'user'), ('recalled-1', 'user')):
             self.store.append(f'test/{PROCESSING_LOG}', {'interaction': {
-                'message_id': mid, 'kind': 'favorite', 'actor': actor}})
+                'message_id': mid, 'kind': 'favorite', 'actor': actor, 'at': today.isoformat()}})
         saved = self.call('/api/chat/search?favorites=1')[1]['items']
         self.assertEqual([(row['id'], row['favorite'], row['character_favorite']) for row in saved],
                          [('answer-1', False, True), ('lan-1', True, False)])
@@ -1579,7 +1593,7 @@ class WebTests(unittest.TestCase):
                          '[from desktop] [Lan sent a photo] [chat:test-request-1]')
         self.assertEqual(reopened_user['content'][-1]['image_url'], sent_user['content'][-1]['image_url'])
         reopened = self._restart_hub()
-        self.assertEqual(reopened.media.media_for_request('test-request-1')['id'], media['id'])
+        self.assertEqual(reopened.media.info(media['id'])['request_id'], 'test-request-1')
         self.assertEqual(reopened.submit('[图片]', 'test-request-1', media['id']).status, 'duplicate')
 
         # Losing an old photo must degrade that turn to a placeholder instead
