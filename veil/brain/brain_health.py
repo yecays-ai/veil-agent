@@ -474,7 +474,7 @@ def _read_health_memory_rows(conn, deadline):
     if 'sidecar_state' in tables:
         cols = {r[1] for r in conn.execute('PRAGMA table_info(sidecar_state)')}
         sources = ', sources_json' if 'sources_json' in cols else ''
-        links = continuation_targets(conn, has_meta='meta' in tables)
+        links = continuation_targets()
         sidecar_rows = conn.execute(f'SELECT memory_id,{links} AS links_json{sources},merged_into FROM sidecar_state s').fetchall()
     return tables, mem_rows, sidecar_rows
 

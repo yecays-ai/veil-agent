@@ -16,6 +16,7 @@ from veil.brain.event_memory import EventMemory
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
 from veil.brain.storage import brain_events, brain_read, brain_writer, veil_brain
+from veil.brain.storage.primitives import split_frontmatter
 from veil.core.veil_agent import Chat, RequestFailed, Store, pending_deletion_context
 from veil.tools.tool_access import permitted_tools
 
@@ -54,7 +55,7 @@ def _seed_brain_md(memory, key, raw, bucket='dynamic'):
             'raw_markdown,raw_sha256,frontmatter_raw,frontmatter_json,created,importance,pinned,'
             'type,is_hidden,is_deleted,dont_surface,extra_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
             (key, bucket, f'{bucket}/{key}.md', title, title, body, brain_writer._sha(body),
-             raw, brain_writer._sha(raw), header, json.dumps(meta, ensure_ascii=False),
+             ("".join(split_frontmatter(raw)[:-1]).encode("utf-8") if split_frontmatter(raw) else b""), brain_writer._sha(raw), header, json.dumps(meta, ensure_ascii=False),
              meta.get('created', ''), int(meta.get('importance') or 5), meta.get('pinned') == 'true',
              mtype, hidden, 'deleted_at' in meta, meta.get('dont_surface') == 'true', '{}'))
         brain_writer.refresh_digest(db)
@@ -136,12 +137,7 @@ class NativeMemoryTests(Fixture):
         for bucket, key, metadata in cards:
             _seed_brain_md(self.memory, key, f'---\nid: {key}\ntitle: {key}\n{metadata}---\nprivate',
                            bucket=bucket)
-        from veil.brain.storage.brain_migrate import migrate_role
         _seed_brain_md(self.memory, 'ordinary-archive', '---\ntype: archived\n---\nA saved note', bucket='archive')
-        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db, db:
-            db.execute('UPDATE memories SET is_hidden=1,dont_surface=1')
-            brain_writer.refresh_digest(db)
-        migrate_role(self.store, self.memory.cfg.id)
         catalog = json.loads(native.invoke('mem_shelf', {})[0])['items']
         self.assertEqual({item['memory_id'] for item in catalog}, {'visible', 'secret'})
         self.assertTrue(native.panel_unarchive('ordinary-archive')[0])
@@ -485,15 +481,16 @@ class MemoryToolGuardTests(Fixture):
         self.assertEqual(self.call('trace_mem', {'bucket_id': key, 'content': 'My second edit.'})[1], '被拒绝')
         self.assertEqual(self.memory.content_for(key), 'A sentence only Lan saw.')
 
-    def test_legacy_plain_text_read_returns_the_current_event_story_and_preserves_original(self):
+    def test_native_card_read_returns_the_current_event_story_and_preserves_original(self):
         key = 'legacy'
         original, story = 'The old projection.', 'A correction in the event story.'
         _seed_brain_md(self.memory, key, original)
         fixture_event_append(self.memory, 'events', {'event_id': 'e-legacy', 'memory_id': key,
                                                      'status': 'open', 'story': story})
         response, state, _ = self.call('read_memory', {'memory_id': key})
-        self.assertEqual((state, json.loads(response)['text']), ('成功', story))
-        self.assertEqual(self.memory._brain_read(lambda r: r.raw(key)), original)
+        self.assertEqual(state, '成功')
+        self.assertTrue(json.loads(response)['text'].endswith(story))
+        self.assertTrue(self.memory._brain_read(lambda r: r.raw(key)).endswith(original))
 
     def test_merge_checks_the_source_version_not_only_its_body(self):
         target, source = 'mem001', 'source'
@@ -757,18 +754,9 @@ class MemoryToolGuardTests(Fixture):
         store = self.memory.store
         args = {'content': 'same unsent text', 'title': 'Old intent'}
         self.memory.call('hold', {**args, 'title': 'Unrelated op'})
-        source = store.root / 'fake/memory/_agent/write-reconciliation.jsonl'
-        store.append('fake/memory/_agent/write-reconciliation.jsonl', {
-            'operation_id': 'old-unknown', 'fingerprint': self.memory.write_fingerprint(args), 'status': 'submitted'})
-        # Reproduce an actual pre-upgrade database: only the file holds the old role's HMAC key.
-        source.with_suffix('.key').write_bytes(self.memory._fingerprint_key)
         with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db, db:
-            db.execute("DELETE FROM meta WHERE key='write_fingerprint_key'")
-        original = source.read_bytes()
-        with patch.object(Path, 'rename', side_effect=OSError('crash before archiving')):
-            with self.assertRaises(OSError):
-                Memory(self.cfg, store, self.memory.budget)
-        self.assertEqual(source.read_bytes(), original)
+            brain_writer._journal(db, 'legacy_claim', None,
+                {'operation_id': 'old-unknown', 'pending_fingerprint': self.memory.write_fingerprint(args)}, 'unconfirmed')
         reopened = Memory(self.cfg, store, self.memory.budget)
         self.addCleanup(reopened.__exit__, None, None, None)
         reopened.embedder = lambda: None
@@ -781,8 +769,6 @@ class MemoryToolGuardTests(Fixture):
         self.assertEqual(native.invoke('read_memory', {'memory_id': 'mem001'})[1], '成功')
         linked, state, _ = native.invoke('hold', {**args, 'link_to': 'mem001'})
         self.assertEqual(state, '出错', linked)
-        self.assertFalse(source.exists())
-        self.assertEqual(next(source.parent.glob('*.pre-sqlite')).read_bytes(), original)
         with closing(sqlite3.connect(reopened.brain_authority.db_path)) as db:
             detail = db.execute("SELECT detail_json FROM write_journal WHERE operation='legacy_claim'").fetchone()[0]
             self.assertNotIn(args['content'], detail)
@@ -792,17 +778,18 @@ class MemoryToolGuardTests(Fixture):
 
     def test_legacy_trace_receipt_uses_the_original_arguments_and_does_not_reapply_patch(self):
         path = self.memory.brain_authority.db_path
-        ledger = 'fake/memory/_agent/write-reconciliation.jsonl'
+        fingerprints = {}
         for key in ('committed', 'unconfirmed'):
             _seed_brain_md(self.memory, key, 'A')
             args = {'bucket_id': key, 'old_str': 'A', 'new_str': 'AA'}
             original_args = {**args, 'delete': False, 'edit_reason': '', 'archive_raw': True}
-            self.store.append(ledger, {'operation_id': key, 'status': 'submitted',
-                                       'fingerprint': self.memory.write_fingerprint(original_args)})
+            fingerprints[key] = self.memory.write_fingerprint(original_args)
         with closing(sqlite3.connect(path)) as db, brain_writer._write_tx(db):
             brain_writer.apply_update_memory(db, 'committed', {'body': 'AA'}, archive_raw=True)
-            db.execute("UPDATE write_journal SET detail_json=json_set(detail_json,'$.operation_id','committed') "
-                       "WHERE memory_id='committed' AND operation='update'")
+            db.execute("UPDATE write_journal SET detail_json=json_set(detail_json,'$.operation_id','committed','$.pending_fingerprint',?,'$.reply','已更新→committed ⏳ 向量索引待同步') "
+                       "WHERE memory_id='committed' AND operation='update'", (fingerprints['committed'],))
+            brain_writer._journal(db, 'legacy_claim', None, {'operation_id': 'unconfirmed',
+                                 'pending_fingerprint': fingerprints['unconfirmed']}, 'unconfirmed')
         # An identical body without proof must not be treated as completion either.
         _seed_brain_md(self.memory, 'unconfirmed', 'AA')
         reopened = Memory(self.cfg, self.store, self.memory.budget)
@@ -870,8 +857,9 @@ class MemoryToolGuardTests(Fixture):
         with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
             operation = db.execute("SELECT json_extract(detail_json,'$.operation_id') FROM write_journal "
                                    "WHERE operation='create' AND memory_id=?", (key,)).fetchone()[0]
-        self.memory.store.append('fake/memory/_agent/write-reconciliation.jsonl', {
-            'operation_id': operation, 'fingerprint': self.memory.write_fingerprint(args), 'status': 'submitted'})
+        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db, db:
+            db.execute("UPDATE write_journal SET detail_json=json_set(detail_json,'$.pending_fingerprint',?,'$.reply',?) "
+                       "WHERE json_extract(detail_json,'$.operation_id')=?", (self.memory.write_fingerprint(args), '新建→' + key, operation))
         reopened = Memory(self.cfg, self.memory.store, self.memory.budget)
         self.addCleanup(reopened.__exit__, None, None, None)
         reopened.embedder = lambda: None

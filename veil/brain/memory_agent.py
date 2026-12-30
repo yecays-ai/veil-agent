@@ -102,7 +102,6 @@ class Memory(RecallLifecycle):
             budget.reconcile_unsettled({'ombre-model-estimate', 'embedding-estimate', 'memory-extraction'})
         super().__init__(cfg, store, budget, authority)
         self._fingerprint_key = prepare_write_receipts(self)
-        self._retire_legacy_shadow()
 
     def event_memory(self):
         config = self.cfg.memory or {}
@@ -240,27 +239,6 @@ class Memory(RecallLifecycle):
             except (OSError, UserError) as exc:
                 self.messages.put(f'记忆已删除，关系依据暂时无法复核（{type(exc).__name__}）。')
         return True
-
-    def _retire_legacy_shadow(self):
-        relative = f'{self.cfg.id}/memory/_agent/state.jsonl'
-        path = self.store.root / relative
-        if not path.is_file():
-            return
-        rows = self.store.read(relative)
-        entries = rows[-1].get('state', {}).get('entries', {}) if rows else {}
-        if not isinstance(entries, dict):
-            raise UserError('无法核对旧记忆删除记录，已保留原文件。')
-        erased = 0
-        for key, row in entries.items():
-            if not isinstance(row, dict) or not row.get('deleted') or row.get('erased'):
-                continue
-            if row.get('delete_pending'):
-                self._mark_delete_retry(key)
-            else:
-                erased += self.erase(key)
-        path.unlink()
-        if erased:
-            self.messages.put(f'已彻底抹掉 {erased} 条之前删除的记忆。')
 
     def _mark_delete_retry(self, memory_id):
         with write_lock(self.store, self.cfg.id), closing(brain_writer.connect_write(self.brain_authority.db_path)) as db:

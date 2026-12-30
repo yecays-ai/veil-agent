@@ -886,7 +886,7 @@ class Stage1AcceptanceTests(unittest.TestCase):
 
     def test_legacy_db_story_pending_archived_divergence_locks_and_interruption(self):
         db_path = self.memory.brain_authority.db_path
-        # 4a. Seed a legacy active event with story_pending=True and an uncovered stage.
+        # 4a. Seed the normalized legacy story and both original stages.
         r1, _, _ = self.native.invoke('hold', {'title': '旧库事件', 'content': '旧阶段一：出发。'})
         mid_legacy = r1.memory_receipt[0]
         eid_legacy = self.events.event_for_memory(mid_legacy)
@@ -901,7 +901,7 @@ class Stage1AcceptanceTests(unittest.TestCase):
                 }
                 brain_events.upsert_stage(db, s2, commit=False, ensure=False)
                 brain_events.upsert_event(db, {
-                    **ev, 'story': '旧阶段一：出发。', 'story_pending': True, 'dirty': True,
+                    **ev, 'story': '旧阶段一：出发。\n\n旧阶段二：未合并的新进展。',
                     'story_coverage': [s1['stage_id']], 'stage_count': 2,
                 }, commit=False, ensure=False)
 

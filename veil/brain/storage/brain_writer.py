@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import array
 from contextlib import closing, contextmanager
-import hashlib
 import json
 import sqlite3
 import time
@@ -145,19 +144,7 @@ def connect_write(path, *, timeout=30):
     try:
         row = db.execute("SELECT value FROM meta WHERE key='digest'").fetchone()
         if not row or not row[0].startswith('{'):
-            with db:
-                db.execute('BEGIN IMMEDIATE')
-                current = db.execute("SELECT value FROM meta WHERE key='digest'").fetchone()
-                stored = current[0] if current else None
-                if stored and not stored.startswith('{'):
-                    legacy = hashlib.sha256(b'[')
-                    fingerprints = table_fingerprints(db, legacy=legacy)
-                    legacy.update(b']')
-                    if stored != legacy.hexdigest():
-                        raise sqlite3.DatabaseError('Brain integrity fingerprint does not match the legacy baseline')
-                    db.execute("UPDATE meta SET value=? WHERE key='digest'", (json.dumps(fingerprints, sort_keys=True),))
-                elif not stored:
-                    raise sqlite3.DatabaseError('Brain integrity fingerprint is missing')
+            raise sqlite3.DatabaseError('旧记忆指纹需要先使用 55d371f5 完成升级。')
         db.watch()
         return db
     except BaseException:
@@ -352,11 +339,10 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
     body_sha, raw_hash = _sha(body), ''
     if card != b'':
         metadata = {k: changes[k] for k in ('title', 'importance', 'pinned', 'why_remembered') if k in changes}
-        if isinstance(card, bytes) and not metadata:
+        if not metadata:
             raw_hash = _sha(card + body.encode('utf-8'))
         else:
-            raw = _with_metadata(card.decode('utf-8') if isinstance(card, bytes) else card, metadata,
-                                 body=body if isinstance(card, bytes) or body_changed else None)
+            raw = _with_metadata(card.decode('utf-8'), metadata, body=body)
             card, raw_hash = card_storage(raw, body), _sha(raw)
     connection.execute(
         'UPDATE memories SET body=?,body_sha256=?,raw_markdown=?,raw_sha256=?,title=COALESCE(?,title),importance=COALESCE(?,importance),'
@@ -438,8 +424,6 @@ def _store_state(db, memory_id, **fields):
 
 def save_sidecar(connection, row):
     with _write_tx(connection):
-        if row.get('kind') in ('link', 'unlink'):
-            migrate_continuations(connection)
         apply_sidecar(connection, row)
 
 
@@ -683,24 +667,6 @@ def _state_list(db, key, field):
 def add_source(connection, memory_id, via, when=None):
     sources = [*_state_list(connection, memory_id, 'sources_json'), {'time': when or now(), 'via': via}][-SOURCES_KEPT:]
     _store_state(connection, memory_id, sources_json=json.dumps(sources, ensure_ascii=False))
-
-
-def migrate_continuations(db):
-    key = 'continuations_v1'
-    if db.execute('SELECT 1 FROM meta WHERE key=?', (key,)).fetchone():
-        return
-    verify_trusted_digest(db)
-    db.execute("""INSERT INTO relations(memory_id,ord,target_id,type)
-        SELECT s.memory_id, j.key + 1 + coalesce((SELECT max(ord) FROM relations WHERE memory_id=s.memory_id),-1),
-               j.value,'continuation'
-        FROM sidecar_state s JOIN json_each(CASE WHEN json_valid(s.links_json)
-            THEN CASE WHEN json_type(s.links_json)='array' THEN s.links_json END END) j
-        WHERE j.type='text' AND NOT EXISTS(SELECT 1 FROM tombstones WHERE memory_id IN (s.memory_id,j.value))
-        ORDER BY s.memory_id,j.key""")
-    db.execute("UPDATE sidecar_state SET links_json='[]' WHERE links_json!='[]'")
-    db.execute("CREATE INDEX relations_continued_by ON relations(target_id,memory_id) WHERE type='continuation'")
-    db.execute('INSERT INTO meta(key,value) VALUES(?,?)', (key, '1'))
-    return True
 
 
 def _set_link(connection, memory_id, target_id, *, present):

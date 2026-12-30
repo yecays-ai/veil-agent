@@ -43,6 +43,7 @@ class BrainRetrievalTests(unittest.TestCase):
         self.db = self.root / 'brain.db'
         with closing(sqlite3.connect(self.db)) as connection, connection:
             connection.executescript(veil_brain.SCHEMA)
+            brain_writer.ensure_schema(connection)
             def vector(first, second=0.0):
                 values = [0.0] * 1024
                 values[0], values[1] = first, second
@@ -60,7 +61,7 @@ class BrainRetrievalTests(unittest.TestCase):
                     'raw_markdown,raw_sha256,frontmatter_raw,frontmatter_json,created,importance,'
                     'type,is_tombstone,is_deleted,extra_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                     (mid, bucket, rel, title, title, body, brain_writer._sha(body),
-                     body, brain_writer._sha(body), '', '{}', created, imp, mtype, tomb, dele, '{}'))
+                     b'', brain_writer._sha(body), '', '{}', created, imp, mtype, tomb, dele, '{}'))
             connection.execute("UPDATE memories SET dont_surface=1 WHERE id='hidden'")
             for memory_id, blob in (('blue', vector(1.0)), ('fight', vector(0.9, 1.0)),
                                     ('dead', vector(1.0)), ('hidden', vector(1.0)),

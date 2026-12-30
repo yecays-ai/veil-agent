@@ -73,13 +73,15 @@ class BrainFixture(unittest.TestCase):
 
 class CardAndMetadataTests(BrainFixture):
     def test_apply_update_syncs_crlf_metadata_without_rewriting_the_body(self):
+        from veil.brain.storage.primitives import parse_frontmatter
+        body = parse_frontmatter(CRLF_RAW)[1]
         with self.db_conn() as connection:
             created = seed_memory(
-                connection, {'body': 'body text', 'title': 'Old'}, embedder=None)
+                connection, {'body': body, 'title': 'Old'}, embedder=None)
             memory_id = created['memory_id']
         with self.db_conn() as connection:
             connection.execute('UPDATE memories SET raw_markdown=? WHERE id=?',
-                               (CRLF_RAW, memory_id))
+                               (brain_writer.card_storage(CRLF_RAW, body), memory_id))
             connection.commit()
         with self.db_conn() as connection:
             edit_seed(connection, memory_id, {'title': 'New', 'importance': 9})

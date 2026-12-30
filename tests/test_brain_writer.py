@@ -170,7 +170,7 @@ class WriterTests(unittest.TestCase):
             self.assertIn('old body', old_raw)
             # The old body text also appears in a frontmatter value: the raw replace used to hit it.
             connection.execute("UPDATE memories SET raw_markdown=? WHERE id=?",
-                               (old_raw.replace('title: One', 'title: old body title'), memory_id))
+                               (brain_writer.card_storage(old_raw.replace('title: One', 'title: old body title'), 'old body'), memory_id))
             connection.commit()
             edit_seed(connection, memory_id, {'body': 'new body'},
                                        embedder=None)
@@ -210,27 +210,19 @@ class WriterTests(unittest.TestCase):
                 meta, body = veil_brain.parse_frontmatter(reader.versions('native')[0]['old_content'])
             self.assertEqual((title, why, 'original body'), (meta['title'], meta['why_remembered'], body))
 
-    def test_compaction_preserves_bytes_history_and_exceptional_legacy_cards(self):
-        from veil.brain.storage.brain_migrate import compact_cards
+    def test_compacted_header_preserves_bytes_and_history(self):
         body = '正文\r\n第二行\n\n'
         header = '\ufeff---\r\nid: sample\r\ncustom: 原文\ntitle: Old\r\n---\r\n'
         raw = header + body
         with closing(self.connect()) as db:
             brain_events.ensure_schema(db)
             db.commit()
-            for key, default_body in (('sample', body), ('separate', 'normalized body')):
-                seed_memory(db, {'id': key, 'body': default_body, 'title': 'Old'})
-            db.execute('UPDATE memories SET raw_markdown=?, raw_sha256=?',
-                       (raw, brain_writer._sha(raw)))
+            seed_memory(db, {'id': 'sample', 'body': body, 'title': 'Old'})
+            db.execute('UPDATE memories SET raw_markdown=?, raw_sha256=?', (header.encode('utf-8'), brain_writer._sha(raw)))
             brain_writer.refresh_digest(db)
-            compact_cards(db)
-            self.assertEqual(db.execute(
-                'SELECT id,raw_markdown FROM memories ORDER BY id').fetchall(),
-                [('sample', header.encode('utf8')), ('separate', raw)])
             self.assertTrue(veil_brain.check_db(self.db)['digest_ok'])
         with BrainRead(self.db) as reader:
             self.assertEqual(reader.raw('sample'), raw)
-            self.assertEqual(reader.raw('separate'), raw)
             self.assertEqual(reader.catalog_snapshot()[0]['sample'][2], len(raw.encode('utf8')))
         revision = brain_writer.memory_edit_revision(body, 'Old', '')
         with closing(brain_writer.connect_write(self.db)) as stale, closing(brain_writer.connect_write(self.db)) as winner:

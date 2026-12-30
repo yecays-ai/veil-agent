@@ -1,5 +1,4 @@
 """VEIL Brain schema, canonical digest, check_db, and inspect tests."""
-import json
 import shutil
 from contextlib import closing
 import sqlite3
@@ -8,7 +7,7 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
-from veil.brain.storage import brain_events, brain_writer, primitives, veil_brain
+from veil.brain.storage import brain_events, brain_writer, veil_brain
 
 
 class VeilBrainTests(unittest.TestCase):
@@ -27,9 +26,7 @@ class VeilBrainTests(unittest.TestCase):
                 "raw_markdown,raw_sha256,frontmatter_raw,frontmatter_json,created,importance,extra_json) "
                 "VALUES('m1','dynamic','dynamic/m1.md','First','First','Alpha body.',?,'raw',?,'','{}','2026-10-19',7,'{}')",
                 (brain_writer._sha('Alpha body.'), brain_writer._sha('raw')))
-            digest = veil_brain.canonical_digest(conn)
-            conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('digest', ?)", (digest,))
-            conn.commit()
+            brain_writer.refresh_digest(conn)
 
     def test_check_db_and_portable_copy(self):
         res = veil_brain.check_db(self.db)
@@ -111,19 +108,15 @@ class VeilBrainTests(unittest.TestCase):
             }
             self.assertEqual(veil_brain.table_fingerprints(db, expected), expected)
 
-    def test_legacy_upgrade_reads_each_canonical_table_once_without_changing_its_proof(self):
-        with closing(sqlite3.connect(self.db)) as db:
+    def test_legacy_digest_requires_the_previous_release(self):
+        with closing(sqlite3.connect(self.db)) as db, db:
             legacy = veil_brain.canonical_digest(db)
-            expected = veil_brain.table_fingerprints(db)
-            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        with patch.object(primitives, '_digest_table', wraps=primitives._digest_table) as stream:
-            with closing(brain_writer.connect_write(self.db)) as db:
-                self.assertEqual(veil_brain.canonical_digest(db), legacy)
-                self.assertEqual(json.loads(db.execute(
-                    "SELECT value FROM meta WHERE key='digest'").fetchone()[0]), expected)
-        scans = [call.args[1] for call in stream.call_args_list]
-        existing = [t for t in expected if t in tables]
-        self.assertEqual(scans, existing * 2)  # one upgrade pass, one explicit verification
+            db.execute("UPDATE meta SET value=? WHERE key='digest'", (legacy,))
+        before = self.db.read_bytes()
+        self.assertTrue(veil_brain.check_db(self.db)['digest_ok'])
+        with self.assertRaisesRegex(sqlite3.DatabaseError, '55d371f5'):
+            brain_writer.connect_write(self.db)
+        self.assertEqual(self.db.read_bytes(), before)
 
     def test_receipt_write_does_not_resave_or_scan_canonical_digest(self):
         with closing(brain_writer.connect_write(self.db)) as db:
@@ -155,8 +148,9 @@ class VeilBrainTests(unittest.TestCase):
         self.assertEqual(committed, [True])
         self.assertFalse(veil_brain.check_db(self.db)['digest_ok'])
 
-    def test_legacy_digest_must_verify_before_upgrade(self):
+    def test_legacy_digest_must_never_rebase_tampering(self):
         with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE meta SET value=? WHERE key='digest'", (veil_brain.canonical_digest(db),))
             db.execute("UPDATE memories SET body='out-of-band' WHERE id='m1'")
             db.commit()
         with self.assertRaises(sqlite3.DatabaseError):

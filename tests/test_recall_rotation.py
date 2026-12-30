@@ -20,12 +20,12 @@ from veil.core.veil_agent import Budget, Character, Store
 
 def seed_brain_rows(db_path, rows, vectors=None):
     """Populate a Brain SQLite database with fictional test memories and optional vectors."""
-    from veil.brain.storage import brain_events, brain_writer, veil_brain
+    from veil.brain.storage import brain_authority, brain_events, brain_writer
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    if not db_path.is_file():
+        brain_authority.initialize(db_path)
     with closing(sqlite3.connect(db_path, timeout=30)) as conn:
-        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories'").fetchone():
-            conn.executescript(veil_brain.SCHEMA)
         brain_writer.ensure_schema(conn)
         brain_events.ensure_schema(conn)
         for key, row in rows.items():
@@ -48,7 +48,7 @@ def seed_brain_rows(db_path, rows, vectors=None):
                 'type,is_hidden,is_tombstone,is_deleted,extra_json,pinned,why_remembered,dont_surface) '
                 'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                 (key, bucket, f'{bucket}/{key}.md', title, title, body, brain_writer._sha(body),
-                 raw, brain_writer._sha(raw), '', fm_json, row.get('created', '2026-10-20T10:00:00'),
+                 brain_writer.card_storage(raw, body), brain_writer._sha(raw), '', fm_json, row.get('created', '2026-10-20T10:00:00'),
                  row.get('importance', 5), mtype, 0, int(bool(row.get('tombstone'))),
                  int(bool(row.get('deleted'))), '{}', bool(row.get('pinned')),
                  row.get('why_remembered', ''), bool(row.get('dont_surface'))))

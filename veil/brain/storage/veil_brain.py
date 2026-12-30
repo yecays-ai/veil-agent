@@ -70,7 +70,7 @@ def inspect(db_path, memory_id=None, limit=10):
             for item in versions:
                 lines.append('- %s · %s · %s' % (item['time'], item['operation_reason'],
                                                  str(item['old_sha256'])[:12]))
-            links = brain_read.continuation_targets(connection)
+            links = brain_read.continuation_targets()
             state = connection.execute(f'SELECT s.*, {links} AS continuations FROM sidecar_state s WHERE memory_id=?',
                                        (memory_id,)).fetchone()
             if state:
