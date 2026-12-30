@@ -587,7 +587,12 @@ class ChatSendUITests(unittest.TestCase):
             desk = desktop_page(browser, request, '?view=life')
             phone = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
             phone.goto(f'http://127.0.0.1:{port}/mobile/?t={token}&view=life')
-            expect(phone.get_by_role('button', name='自动入历')).to_be_enabled()
+            add = phone.get_by_role('button', name='添加记录')
+            capture = phone.locator('form').filter(has=add).get_by_role('textbox')
+            capture.fill('Readiness probe')
+            expect(add).to_be_enabled()
+            capture.fill('')
+            expect(phone.get_by_role('button', name='自动入历')).to_have_count(0)
             records = fixture.hub.chat.life_records
             records.invoke({'action': 'create', 'kind': 'event', 'title': 'Shared outing', 'date': date.today().isoformat()})
             for page in (desk, phone):
@@ -1575,10 +1580,15 @@ class ChatSendUITests(unittest.TestCase):
                     first_bubble = page.locator(f'[data-message-id="{first}"]')
                     second_bubble = page.locator(f'[data-message-id="{second}"]')
                     expect(first_bubble).to_be_visible()
-                    self.assertTrue(fixture.call('/api/chat/search?favorites=1')[1]['items'])
+                    self.assertEqual([row['id'] for row in fixture.call('/api/chat/search?favorites=1')[1]['items']], [first])
                     second_bubble.click(button='right')
-                    page.get_by_text('收藏',exact=True).click()
-                    self.assertTrue(fixture.wait(lambda: len(fixture.call('/api/chat/search?favorites=1')[1]['items']) == 2))
+                    with page.expect_response(lambda res: res.url.endswith('/api/message/action') and res.request.method == 'POST'
+                                              and res.request.post_data_json == {'action': 'favorite', 'message_id': second, 'favorite': True}) as favorite:
+                        page.get_by_text('收藏',exact=True).click()
+                    self.assertEqual(favorite.value.status, 200)
+                    self.assertEqual(favorite.value.request.post_data_json,
+                                     {'action': 'favorite', 'message_id': second, 'favorite': True})
+                    self.assertCountEqual([row['id'] for row in fixture.call('/api/chat/search?favorites=1')[1]['items']], [first, second])
                     page.get_by_role('button',name='打开收藏页面').click()
                     tabs = page.get_by_role('tab',name=re.compile('的收藏 · 1'))
                     expect(tabs).to_have_count(2)
@@ -1587,8 +1597,13 @@ class ChatSendUITests(unittest.TestCase):
                     tabs.first.click()
                     page.get_by_role('button',name='定位原消息').click()
                     second_bubble.click(button='right')
-                    page.get_by_text('取消收藏',exact=True).click()
-                    self.assertTrue(fixture.wait(lambda: len(fixture.call('/api/chat/search?favorites=1')[1]['items']) == 1))
+                    with page.expect_response(lambda res: res.url.endswith('/api/message/action') and res.request.method == 'POST'
+                                              and res.request.post_data_json == {'action': 'favorite', 'message_id': second, 'favorite': False}) as favorite:
+                        page.get_by_text('取消收藏',exact=True).click()
+                    self.assertEqual(favorite.value.status, 200)
+                    self.assertEqual(favorite.value.request.post_data_json,
+                                     {'action': 'favorite', 'message_id': second, 'favorite': False})
+                    self.assertEqual([row['id'] for row in fixture.call('/api/chat/search?favorites=1')[1]['items']], [first])
 
                 answers = []
                 worker = Thread(target=lambda: answers.append(fixture.hub.approval('Fictional approval')), daemon=True)
