@@ -17,6 +17,8 @@ interface ChatSettingsDrawerProps {
   onClose: () => void;
   showInteraction: boolean;
   onToggleInteraction: (enabled: boolean) => void;
+  showPet?: boolean;
+  onTogglePet: () => void;
   onNewConversation: () => void;
   newConversationDisabled: boolean;
   peterName: string;
@@ -42,6 +44,8 @@ export function ChatSettingsDrawer({
   onClose,
   showInteraction,
   onToggleInteraction,
+  showPet,
+  onTogglePet,
   onNewConversation,
   newConversationDisabled,
   peterName,
@@ -180,6 +184,10 @@ export function ChatSettingsDrawer({
             <span className="text-[13.5px] font-semibold">互动通知</span>
             <HairlineSwitch ariaLabel="互动通知" checked={showInteraction} onChange={() => onToggleInteraction(!showInteraction)} />
           </div>
+          {showPet !== undefined && <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-hairline">
+            <span className="text-[13px] font-medium">聊天桌宠</span>
+            <HairlineSwitch ariaLabel="聊天桌宠" checked={showPet} onChange={onTogglePet} />
+          </div>}
           <button type="button" disabled={newConversationDisabled} onClick={onNewConversation} className="text-[13px] cursor-pointer disabled:opacity-40 bg-accent text-accent-ink">新对话</button>
         </section>
         <section className="rounded-[20px] p-4 space-y-3.5 veil-card">

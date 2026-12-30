@@ -76,13 +76,7 @@ function TransferCard({ transfer, peterName = "角色", onClick }: { transfer: T
     <button
       type="button"
       onClick={onClick}
-      className="group/card veil-focus-ring text-left max-w-full w-[252px] sm:w-[268px] rounded-[20px] overflow-hidden transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.985] cursor-pointer focus-visible:outline-none focus-visible:ring-2"
-      style={{
-        background: "linear-gradient(135deg, rgba(208, 165, 110, 0.44), rgba(181, 138, 88, 0.34))",
-        border: "1px solid rgba(154, 120, 74, 0.28)",
-        boxShadow: "0 6px 18px -10px rgba(72, 52, 30, 0.14)",
-        color: "var(--veil-ink)",
-      }}
+      className="group/card veil-transaction-card veil-focus-ring text-left max-w-full w-[252px] sm:w-[268px] rounded-[20px] overflow-hidden transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.985] cursor-pointer focus-visible:outline-none focus-visible:ring-2"
     >
       <div className="relative px-4 pt-3.5 pb-3 flex items-center gap-3.5">
         <div
@@ -91,11 +85,7 @@ function TransferCard({ transfer, peterName = "角色", onClick }: { transfer: T
           aria-hidden="true"
         />
         <div
-          className="w-10 h-10 rounded-full flex items-center justify-center shrink-0"
-          style={{
-            backgroundColor: "rgba(138, 102, 58, 0.16)",
-            border: "1px solid rgba(138, 102, 58, 0.24)",
-          }}
+          className="veil-transaction-icon w-10 h-10 rounded-full flex items-center justify-center shrink-0"
         >
           {isReceived ? <Check className="w-[18px] h-[18px] stroke-[2.2]" /> : <ArrowLeftRight className="w-[17px] h-[17px] stroke-[1.9]" />}
         </div>
@@ -109,12 +99,7 @@ function TransferCard({ transfer, peterName = "角色", onClick }: { transfer: T
         </div>
       </div>
       <div
-        className="px-4 py-1.5 flex items-center justify-between text-[11px]"
-        style={{
-          backgroundColor: "rgba(255, 252, 246, 0.36)",
-          borderTop: "1px solid rgba(138, 102, 58, 0.14)",
-          color: "var(--veil-ink-muted)",
-        }}
+        className="veil-transaction-footer px-4 py-1.5 flex items-center justify-between text-[11px]"
       >
         <span>{transfer.receipt ? "转账回执" : "VEIL 转账"}</span>
         <span className="flex items-center gap-0.5 opacity-90">

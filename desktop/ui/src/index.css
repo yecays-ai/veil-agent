@@ -379,6 +379,22 @@ html.mobile .font-editorial {
   background: var(--veil-ink-muted);
 }
 
+.veil-transaction-card {
+  background: linear-gradient(135deg, rgba(208, 165, 110, 0.44), rgba(181, 138, 88, 0.34));
+  border: 1px solid rgba(154, 120, 74, 0.28);
+  box-shadow: 0 6px 18px -10px rgba(72, 52, 30, 0.14);
+  color: var(--veil-ink);
+}
+.veil-transaction-icon {
+  background-color: rgba(138, 102, 58, 0.16);
+  border: 1px solid rgba(138, 102, 58, 0.24);
+}
+.veil-transaction-footer {
+  background-color: rgba(255, 252, 246, 0.36);
+  border-top: 1px solid rgba(138, 102, 58, 0.14);
+  color: var(--veil-ink-muted);
+}
+
 .veil-bubble-user {
   background-color: var(--veil-bubble-user);
   color: var(--veil-bubble-user-ink);

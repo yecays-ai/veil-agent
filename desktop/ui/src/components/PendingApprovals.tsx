@@ -42,16 +42,15 @@ export function ApprovalChatCard({ prompt, caption, children, approvalId, title 
   title?: string;
 }) {
   return (
-    <article data-approval-id={approvalId} className="max-w-full w-[252px] sm:w-[268px] rounded-[20px] overflow-hidden border border-hairline shadow-xs"
-      style={{ backgroundColor: "color-mix(in srgb, var(--veil-approval-surface, var(--veil-surface-strong)) 82%, transparent)" }}>
+    <article data-approval-id={approvalId} className="veil-transaction-card max-w-full w-[252px] sm:w-[268px] rounded-[20px] overflow-hidden">
       <div className="px-4 pt-3.5 pb-3 flex items-start gap-3">
-        <div className="w-10 h-10 rounded-[15px] flex items-center justify-center shrink-0 bg-accent-soft text-accent border border-hairline"><ShieldCheck size={19} /></div>
+        <div className="veil-transaction-icon w-10 h-10 rounded-full flex items-center justify-center shrink-0"><ShieldCheck size={19} /></div>
         <div className="min-w-0 flex-1">
           <div className="text-sm font-semibold">{title}</div>
           <p className="text-xs mt-1 leading-relaxed text-ink-secondary whitespace-pre-wrap [overflow-wrap:anywhere]">{prompt}</p>
         </div>
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-1.5 px-3 py-1.5 border-t border-hairline bg-surface-muted text-[11px] text-ink-muted">
+      <div className="veil-transaction-footer flex flex-wrap items-center justify-between gap-1.5 px-4 py-1.5 text-[11px]">
         <span className="min-w-0 [overflow-wrap:anywhere]">{caption}</span>
         {children && <div className="flex gap-1.5 ml-auto">{children}</div>}
       </div>

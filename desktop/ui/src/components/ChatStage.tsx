@@ -327,11 +327,14 @@ export function ChatStage(props: ChatStageProps) {
                   {cards || <div className="my-3 pl-11 min-w-0"><ApprovalChatCard prompt={msg.content} caption="申请记录" /></div>}
                 </div>;
               }
-              if (msg.id.endsWith(":decision") || msg.id.endsWith(":revoked"))
+              if (msg.id.endsWith(":decision") || msg.id.endsWith(":revoked")) {
+                const separator = msg.content.indexOf("：");
                 return <div key={msg.id} data-message-id={msg.id} data-push-event={msg.timelineId} className="self-end max-w-[85%] my-2 flex flex-col items-end">
-                  <div className="veil-bubble-user rounded-[20px] rounded-br-[6px] px-4 py-2.5 text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{msg.content}</div>
+                  <ApprovalChatCard title={separator > 0 ? msg.content.slice(0, separator) : "授权回执"}
+                    prompt={separator > 0 ? msg.content.slice(separator + 1) : msg.content} caption="授权回执" />
                   <span className="font-mono-num text-[11px] text-ink-faint mt-1">{msg.timestamp}</span>
                 </div>;
+              }
             }
             if (msg.approvalId !== undefined)
               return <ApprovalMessage key={msg.id} msg={msg} pendingApprovalId={props.pendingApprovalId}

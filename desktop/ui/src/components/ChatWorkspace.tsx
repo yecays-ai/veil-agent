@@ -72,6 +72,8 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
   const [confirmNew, setConfirmNew] = useState(false);
   const [showInteractionRaw, setShowInteractionRaw] = useStoredString("veil-show-interaction-activity");
   const showInteraction = showInteractionRaw === "true";
+  const [petRaw, setPetRaw] = useStoredString("veil.chat.pet");
+  const showPet = snapshot?.role_id === "peter" ? petRaw !== "0" : undefined;
 
   const tray = useRef(false);
   const locateSeq = useRef(0);
@@ -336,7 +338,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
           onToggleTranslation={toggleTranslation}
           disabled={!snapshot?.ready || sending}
           isBusy={replying && typing}
-          showPet={snapshot?.role_id === "peter"}
+          showPet={showPet}
           peterName={displayName}
         />
       )}
@@ -367,6 +369,8 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
       <ChatSettingsDrawer
         showInteraction={showInteraction}
         onToggleInteraction={(enabled) => setShowInteractionRaw(String(enabled))}
+        showPet={showPet}
+        onTogglePet={() => setPetRaw(showPet ? "0" : "1")}
         onNewConversation={() => setConfirmNew(true)}
         newConversationDisabled={newConversationDisabled}
         open={chatSettingsOpen}
