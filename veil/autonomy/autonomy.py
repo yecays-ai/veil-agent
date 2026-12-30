@@ -529,6 +529,13 @@ class AutonomyController:
         return (self.chat.cfg.autonomy.get('garden_wake_enabled') is True
                 and self.chat.mcp_services.permission_for('mcp__galatea_garden__get_my_status', host_task=False) != 'deny')
 
+    def queue_garden_wake(self):
+        if (not self.garden_wake_enabled() or not self.activity.enabled()
+                or activity_paused(self.chat.cfg, 'autonomy') or self._wake_blocked(datetime.now().astimezone(), [])):
+            return None
+        coalesced, self.garden_wake_pending = self.garden_wake_pending, True
+        return coalesced
+
     def due(self, *, allow_periodic=True):
         return self._scheduled_wake(allow_periodic, claim=False)
 
@@ -537,10 +544,12 @@ class AutonomyController:
 
     def _scheduled_wake(self, allow_periodic, *, claim):
         if not self.activity.enabled() or activity_paused(self.chat.cfg, 'autonomy'):
+            self.garden_wake_pending = False
             return False
         current = datetime.now().astimezone()
         alarms = [a for a in self._pending_alarms() if self._local_time(a['at']) <= current]
         if self._wake_blocked(current, alarms):
+            self.garden_wake_pending = False
             return False
         if alarms:
             if claim:
@@ -556,6 +565,7 @@ class AutonomyController:
             if claim:
                 self.claimed_alarm_ids.clear()
                 self.claimed_wake_reason = wake_context.GARDEN_WAKE_HINT
+                self.garden_wake_pending = False
             return True
         next_at = self.next_wake() if allow_periodic else None
         if next_at is None or current < next_at:
@@ -665,8 +675,6 @@ class AutonomyController:
                 if ids:
                     self._transition_alarms(ids, 'pending')
             finally:
-                if wake_reason == wake_context.GARDEN_WAKE_HINT:
-                    self.garden_wake_pending = False
                 if state := self._background_state():
                     state.reset_claim()
             return
@@ -725,8 +733,6 @@ class AutonomyController:
             finally:
                 delivery.close()
                 self.active = False
-                if wake_reason == wake_context.GARDEN_WAKE_HINT:
-                    self.garden_wake_pending = False
             if not self.rows or self.rows[-1].get('started_at') != started_at:
                 self._append(record)
             self.active_path.unlink(missing_ok=True)

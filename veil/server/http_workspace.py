@@ -60,8 +60,6 @@ class WorkspaceRoutes:
         return http_response(200, view)
 
     def _post_garden_wake(self, body):
-        from veil.core.model_settings import activity_paused
-
         if set(body) != {'role_id', 'reason'} or body.get('reason') != 'game_turn_required':
             return http_response(400, {'error': 'unsupported Garden wake request'})
         with self.hub.cond:
@@ -69,11 +67,8 @@ class WorkspaceRoutes:
             if (self.hub.stopping or self.hub.stopped or not controller
                     or body['role_id'] != controller.chat.cfg.id):
                 return http_response(409, {'error': 'Garden wake target is not active'})
-            if (not controller.garden_wake_enabled() or not self.hub.activity.enabled()
-                    or activity_paused(controller.chat.cfg, 'autonomy') or self.hub.autonomy_interrupted.is_set()):
-                return http_response(409, {'error': 'Garden wake or autonomous activity is disabled or stopped'})
-            coalesced = controller.garden_wake_pending
-            controller.garden_wake_pending = True
+            if self.hub.autonomy_interrupted.is_set() or (coalesced := controller.queue_garden_wake()) is None:
+                return http_response(409, {'error': 'Garden wake unavailable: check the current activity, quiet hours and wake limits'})
             self.hub.cond.notify_all()
             return http_response(202, {'accepted': True, 'coalesced': coalesced})
 

@@ -128,22 +128,39 @@ daily_budget_cny = "2"
         self.hub.input_coordinator.set_composing(False)
         with patch.object(self.controller, 'in_quiet', return_value=True):
             self.assertFalse(self.controller.due())
+            self.assertFalse(self.controller.garden_wake_pending)
+            self.assertEqual(signal()[0], 409)
+        self.assertEqual(signal(), (202, {'accepted': True, 'coalesced': False}))
         self.assertEqual(self.hub.input_fn(), AUTONOMY_WAKE)
-        self.assertEqual(signal(), (202, {'accepted': True, 'coalesced': True}))
+
+        def next_turn_arrives(messages, **kwargs):
+            self.assertTrue(self.controller.active)
+            self.assertIn('External wake hint', str(messages))
+            self.assertEqual(signal(), (202, {'accepted': True, 'coalesced': False}))
+            self.assertEqual(signal(), (202, {'accepted': True, 'coalesced': True}))
+            return self.model.return_value
+
+        self.model.side_effect = next_turn_arrives
         self.controller.run()
+        self.model.side_effect = None
         self.assertEqual(len(self.controller.rows), 1)
         self.assertEqual(self.controller._eligible_count(), 1)
+        self.assertTrue(self.controller.garden_wake_pending)
+        self.assertEqual(self.hub.input_fn(), AUTONOMY_WAKE)
+        self.controller.run()
+        self.assertEqual(len(self.controller.rows), 2)
+        self.assertEqual(self.controller._eligible_count(), 2)
         self.assertFalse(self.controller.garden_wake_pending)
         self.assertIn('External wake hint', str(self.model.call_args.args[0]))
         self.assertNotIn(envelope['message'], str(self.model.call_args.args[0]))
         self.assertFalse(any(r.get('role') == 'user' for r in self.chat.history_events))
-        self.assertEqual(signal()[0], 202)
-        with patch.object(self.controller, '_eligible_count', return_value=self.controller.daily_max_runs):
-            self.assertFalse(self.controller.due())
+        self.assertEqual(signal()[0], 409)  # daily wake limit reached
+        self.assertFalse(self.controller.due())
+        self.assertFalse(self.controller.garden_wake_pending)
         self.assertTrue(self.hub.set_activity(False, notify=False))
         self.assertFalse(self.controller.garden_wake_pending)
         self.assertEqual(signal()[0], 409)
-        self.assertEqual(len(self.controller.rows), 1)
+        self.assertEqual(len(self.controller.rows), 2)
 
     def autonomous_message_chat(self, calls):
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 8, 'max_output_tokens': 50})
