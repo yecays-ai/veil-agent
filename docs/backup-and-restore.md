@@ -42,7 +42,7 @@ $backup = "X:\VEIL-backups\VEIL-Agent-Backup-实际时间戳"
 
 旧整理工具 `desktop_tidy` 的独立恢复脚本已退役。若历史备份仍有 `desktop_tidy_runs.jsonl` 或旧整理回收目录，先在隔离副本中使用 [历史恢复工具](https://github.com/yecays-ai/veil-agent/blob/322d299cb4833794db0a34f1b7f4d14b020380fa/scripts/restore_legacy_tidy.py) 的 dry-run 核对，再决定恢复；保留原始记录和文件。
 
-长期任务旧快照仍含非空 `pending_action` 时不再直接恢复或启动；先用 [旧版本 322d299c](https://github.com/yecays-ai/veil-agent/tree/322d299cb4833794db0a34f1b7f4d14b020380fa) 离线核实未确认操作，再重新备份。现行任务的真实工具回执仍由统一账本保留。
+备份创建、校验只检查文件完整性。恢复前会核对每个长期任务的最后状态；仍有非空 `pending_action` 时请先使用 [旧版本 322d299c](https://github.com/yecays-ai/veil-agent/tree/322d299cb4833794db0a34f1b7f4d14b020380fa) 离线核实未确认操作。仍含旧 `tool_events` 的任务或三元模型路由参数，先用 [旧版本 41d7e65b](https://github.com/yecays-ai/veil-agent/tree/41d7e65b791946e0cf0abf395bcbb3b1af46b89f) 在隔离副本中整理为现行进展与四元路由，再恢复；原始记录保留。现行任务的真实工具回执仍由统一账本保留。
 
 ## 恢复被打断了怎么办
 

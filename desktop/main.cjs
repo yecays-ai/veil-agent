@@ -639,18 +639,8 @@ if (!process.env.VEIL_DESKTOP_TEST && !app.requestSingleInstanceLock()) app.quit
 else {
   app.on('second-instance', () => { if (app.isReady()) void showChat(); });
   app.whenReady().then(async () => {
-    let needsSave = false;
     try { Object.assign(settings, JSON.parse(await fs.readFile(settingsPath(), 'utf8'))); }
-    catch {
-      if (app.isPackaged) {
-        try {
-          const legacy = path.join(path.dirname(process.execPath), 'data', 'desktop.json');
-          Object.assign(settings, JSON.parse(await fs.readFile(legacy, 'utf8')));
-          needsSave = true;
-        } catch {}
-      }
-    }
-    if (needsSave) await save().catch(() => {});
+    catch {}
     const { session } = require('electron');
     session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) =>
       callback(canRequestChatMedia(contents, permission, details)));

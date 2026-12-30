@@ -33,7 +33,7 @@ def chat_rows(last_lan, proactive=()):
 
 def task(status, title='整理实验室旧文件', task_id='t1'):
     return {'task_id': task_id, 'title': title, 'goal': '把旧文件归档', 'status': status, 'progress': [],
-            'next_step': '先列出 2025 年的文件', 'waiting_for': '', 'tool_events': [], 'pending_action': None,
+            'next_step': '先列出 2025 年的文件', 'waiting_for': '', 'pending_action': None,
             'completion_evidence': '', 'created_at': '2026-11-08T10:00:00+08:00',
             'updated_at': '2026-11-10T10:00:00+08:00'}
 

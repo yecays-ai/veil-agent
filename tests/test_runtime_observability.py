@@ -176,7 +176,6 @@ class RuntimeMonitorTests(unittest.TestCase):
 
         hub = make_hub()
         request = self._start_fixture_http(hub)
-        hub.chat.user_notices.maintenance_transition([('unverified_actions', ['unknown', 1], 'Legacy manual review')])
         settings_notices.publish_maintenance(hub)
         snapshot = request('/api/events?after=0')
         self.assertEqual(snapshot['events'], [])
@@ -254,7 +253,6 @@ class RuntimeMonitorTests(unittest.TestCase):
                              {'id': 'H-8', 'severity': 'warn', 'runtime': runtime_identity(),
                               'scope': 'current+retained-history'}]}
         _save_report(root, 'fixture', report)
-        notices.maintenance_transition([('recall_health', 'warning', 'Historical H-8 warning')])
         self.monitor.observe_tool('shell', '\u51fa\u9519', side_effect=True)
         settings_notices.publish_maintenance(hub)
         self.assertEqual({row['source'] for row in notices.maintenance_items()},

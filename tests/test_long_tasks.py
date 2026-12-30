@@ -168,14 +168,16 @@ class LongTaskTests(unittest.TestCase):
             LongTaskStore(self.store, 'peter')
         self.assertEqual(self.tasks.path.read_bytes(), before)
 
-    def test_unmigrated_archived_pending_task_refuses_startup(self):
-        self.create()
+    def test_unmigrated_archived_pending_task_is_not_executable(self):
+        task_id = self.create()
         old = {**self.tasks.read(), 'task_id': 'old', 'pending_action': {'tool': 'append_file'}}
         self.store.append('peter/long-task-history.jsonl', old)
         archive = self.store.root / 'peter/long-task-history.jsonl'
         before = archive.read_bytes()
-        with self.assertRaisesRegex(UserError, '322d299c'):
-            LongTaskStore(self.store, 'peter')
+        reopened = LongTaskStore(self.store, 'peter')
+        self.assertEqual(reopened.read()['task_id'], task_id)
+        self.assertEqual(reopened.invoke('quest_check', {'action': 'detail', 'task_id': 'old'}, owner=True)[1], '\u88ab\u62d2\u7edd')
+        self.assertIn('incomplete', reopened.invoke('quest_check', {'action': 'detail', 'task_id': 'old'}, owner=True)[0])
         self.assertEqual(archive.read_bytes(), before)
 
     def test_old_null_pending_marker_and_current_tasks_keep_working(self):

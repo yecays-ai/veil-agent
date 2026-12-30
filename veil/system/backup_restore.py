@@ -443,16 +443,6 @@ def verify_backup(backup):
             sha256_file(path), entry["sha256"]
         ):
             raise BackupError(f"备份文件完整性校验失败：{PurePosixPath(entry['path']).name}")
-    # Old task snapshots may contain unverified effects absent from the tool ledger.
-    # Refuse before restore can replace the target; resolve them with the pinned old version.
-    for path in (*payload.glob("data/*/long-task.json"), *payload.glob("data/*/long-task-history.jsonl")):
-        try:
-            rows = ([json.loads(path.read_text(encoding="utf-8"))] if path.suffix == ".json"
-                    else [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()])
-        except (OSError, ValueError) as exc:
-            raise BackupError("Long-task backup is unreadable; restore stopped.") from exc
-        if any(isinstance(row, dict) and row.get("pending_action") is not None for row in rows):
-            raise BackupError("Legacy pending task actions require recovery with VEIL 322d299c before restore.")
     _validate_character_files(payload)
     return manifest
 
@@ -625,8 +615,31 @@ def _apply_brain_tombstones(stage, sources, manifest, *, replacing):
     return changed
 
 
+def _check_task_restore(payload):
+    """Only restore checks legacy task compatibility; backup/verify check integrity."""
+    for role in (payload / "data").iterdir() if (payload / "data").is_dir() else ():
+        try:
+            latest = {}
+            if (history := role / "long-task-history.jsonl").is_file():
+                with history.open(encoding="utf-8") as stream:
+                    for line in stream:
+                        if line.strip():
+                            row = json.loads(line)
+                            latest[row["task_id"]] = row
+            if (current := role / "long-task.json").is_file():
+                row = json.loads(current.read_text(encoding="utf-8"))
+                latest[row["task_id"]] = row
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            raise BackupError("Long-task backup is unreadable; restore stopped.") from exc
+        if any(row.get("pending_action") is not None for row in latest.values()):
+            raise BackupError("Legacy pending task actions require recovery with VEIL 322d299c before restore.")
+        if any(row.get("tool_events") for row in latest.values()):
+            raise BackupError("Legacy task receipts require conversion with VEIL 41d7e65b before restore.")
+
+
 def _restore_inputs(backup, target):
     full_manifest = verify_backup(backup)
+    _check_task_restore(Path(backup).expanduser().resolve() / "payload")
     desktop_prefix = f"payload/{DESKTOP_COMPONENT}"
     desktop_names = [PurePosixPath(entry["path"]).name for entry in full_manifest["files"]
                      if entry["path"].startswith(desktop_prefix + "/")]

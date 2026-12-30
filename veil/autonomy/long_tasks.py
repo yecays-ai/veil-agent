@@ -32,7 +32,6 @@ def wake_actions(store, character, run_id):
 
 TASK_STATUS = ('active', 'paused', 'blocked', 'completed')
 MAX_PROGRESS_ITEMS = 40
-MAX_TOOL_EVENTS = 12
 
 TASK_UPDATE_TOOL = SimpleNamespace(name='quest_update', description=(
     'Create with title + goal. Update with task_id from quest_check. '
@@ -60,8 +59,6 @@ class LongTaskStore:
         self.path = Path(store.root) / character_id / 'long-task.json'
         self.revision = 0
         self._read_file()
-        if any(row.get('pending_action') is not None for row in self._archived_tasks().values()):
-            raise UserError('Legacy pending task actions require recovery with VEIL 322d299c before startup.')
 
     def handles(self, name):
         return name in ('quest_check', 'quest_update')
@@ -79,6 +76,8 @@ class LongTaskStore:
             raise UserError('Long-task state is corrupted and processing stopped. Keep the data folder intact.') from exc
         if isinstance(value, dict) and value.get('pending_action') is not None:
             raise UserError('Legacy pending task actions require recovery with VEIL 322d299c before startup.')
+        if isinstance(value, dict) and value.get('tool_events'):
+            raise UserError('Legacy task receipts require conversion with VEIL 41d7e65b before startup.')
         if not self._valid(value):
             raise UserError('Long-task state is incomplete and processing stopped. Keep the data folder intact.')
         return value
@@ -90,15 +89,14 @@ class LongTaskStore:
         fields = ('task_id', 'title', 'goal', 'status', 'next_step', 'waiting_for', 'created_at', 'updated_at')
         if (not all(isinstance(value.get(key), str) for key in fields)
                 or value['status'] not in TASK_STATUS or value.get('pending_action') is not None
+                or value.get('tool_events')
                 or not isinstance(value.get('completion_evidence', ''), str)):
             return False
-        for key, keys, limit in (('progress', ('time', 'text'), MAX_PROGRESS_ITEMS),
-                                 ('tool_events', ('time', 'tool', 'target', 'state', 'evidence'), MAX_TOOL_EVENTS)):
-            items = value.get(key)
-            if not isinstance(items, list) or len(items) > limit:
-                return False
-            if not all(isinstance(item, dict) and all(isinstance(item.get(k), str) for k in keys) for item in items):
-                return False
+        items = value.get('progress')
+        if not isinstance(items, list) or len(items) > MAX_PROGRESS_ITEMS:
+            return False
+        if not all(isinstance(item, dict) and all(isinstance(item.get(k), str) for k in ('time', 'text')) for item in items):
+            return False
         try:
             datetime.fromisoformat(value['created_at'])
             datetime.fromisoformat(value['updated_at'])
@@ -137,8 +135,6 @@ class LongTaskStore:
                                                'waiting_for', 'created_at', 'updated_at')}
         summary['completion_evidence'] = task.get('completion_evidence', '')
         summary['progress'] = self._full_progress(task) if detail else task['progress'][-3:]
-        events = task['tool_events'] if detail else task['tool_events'][-4:]
-        summary['tool_events'] = [self._model_event(event) for event in events]
         return summary
 
     def status_text(self, task=None, *, detail=False):
@@ -146,18 +142,6 @@ class LongTaskStore:
         if not task:
             return 'There is no active long-term task.'
         return json.dumps(self._summary(task, detail=detail), ensure_ascii=False, separators=(',', ':'))
-
-    @staticmethod
-    def _model_event(event):
-        event = {**event, 'tool': recorded_tool_name(event)}
-        labels = {'经检查确认': 'verified by inspection', '被拒绝': 'rejected',
-                  '成功，需核实': 'succeeded; verification required', '结果不确定': 'outcome uncertain',
-                  '无法核实，已阻塞': 'unverifiable; task marked blocked'}
-        if event.get('state') in labels:
-            event['state'] = labels[event['state']]
-        if event.get('evidence', '').startswith('工具返回状态：'):
-            event['evidence'] = event['evidence'].replace('工具返回状态：', 'Tool returned state: ', 1)
-        return event
 
     def _archived_tasks(self):
         return self._latest_tasks(self.store.read_incremental(f'{self.character_id}/long-task-history.jsonl'))
@@ -281,7 +265,7 @@ class LongTaskStore:
                         f"status: {existing['status']}); it cannot be replaced.", '被拒绝', existing['title'])
             task = {'task_id': uuid.uuid4().hex, 'title': title.strip(), 'goal': goal.strip(),
                     'status': 'active', 'progress': [], 'next_step': '', 'waiting_for': '',
-                    'tool_events': [], 'completion_evidence': '', 'created_at': now()}
+                    'completion_evidence': '', 'created_at': now()}
         else:
             task = existing
             if not task or task['task_id'] != args.get('task_id'):
@@ -359,14 +343,6 @@ class LongTaskStore:
         last = task['progress'][-1]['text'] if task['progress'] else identity_text('尚无经 {character_name} 确认的阶段成果。', None)
         if task['status'] == 'completed':
             last = task.get('completion_evidence') or last
-        elif task['tool_events']:
-            event = task['tool_events'][-1]
-            if event['state'] == '经检查确认':
-                last = f"已核实：{recorded_tool_name(event)} {event['target']}"
-            elif event['state'] == '被拒绝':
-                last = f"上次操作未执行：{recorded_tool_name(event)} {event['target']}"
-            elif event['state'] == '无法核实，已阻塞':
-                last = f"无法核实，已标记阻塞：{recorded_tool_name(event)} {event['target']}"
         return {'title': task['title'], 'status': task['status'], 'progress': last,
                 'next_step': task['next_step'], 'waiting_for': task['waiting_for']}
 

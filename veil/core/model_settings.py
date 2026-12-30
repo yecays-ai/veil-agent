@@ -156,12 +156,11 @@ def _check_modalities(modalities, *, unique=False):
     return list(dict.fromkeys(modalities))
 
 
-def _route_key(provider, *, legacy=False):
+def _route_key(provider):
     if not provider:
         return None
-    parts = [provider.get('api_key_env'), (provider.get('base_url') or '').rstrip('/'), provider.get('model')]
-    if not legacy:
-        parts.append(provider.get('protocol', 'openai'))
+    parts = [provider.get('api_key_env'), (provider.get('base_url') or '').rstrip('/'),
+             provider.get('model'), provider.get('protocol', 'openai')]
     return json.dumps(parts, ensure_ascii=False, separators=(',', ':'))
 
 
@@ -173,9 +172,7 @@ def billing_route_key(provider):
 def request_options_for(provider, data, role):
     generic = data.get('request_options', {}).get(role, {})
     by_route = data.get('route_request_options', {}).get(role, {})
-    scoped = by_route.get(_route_key(provider))
-    if scoped is None and provider:
-        scoped = by_route.get(_route_key(provider, legacy=True), {})
+    scoped = by_route.get(_route_key(provider), {})
     if provider and provider.get('protocol') == PLAN_PROTOCOL:
         return {k: v for k, v in (scoped or {}).items() if k == 'reasoning_effort'}
     return {**generic, **(scoped or {})}
@@ -385,7 +382,14 @@ class ModelSettings:
             r: {k: {n: v for n, v in self._request_options({r: o}).get(r, {}).items() if n in ROUTE_REQUEST_FIELDS} for k, o in by.items()}
             for r, by in profiles.items()
         }
-        self._store_options(data, self._request_options(raw.get('request_options', {})), migrate='route_request_options' not in raw)
+        try:
+            if any(not isinstance(parts := json.loads(key), list) or len(parts) != 4
+                   for by in profiles.values() for key in by):
+                raise ValueError
+        except (TypeError, ValueError):
+            raise SettingsError('Old model route keys require conversion with VEIL 41d7e65b.') from None
+        if any(set(values) & ROUTE_REQUEST_FIELDS for values in data['request_options'].values()):
+            raise SettingsError('Old generic request options require conversion with VEIL 41d7e65b.')
         return data
 
     def _settings_options(self, fields, *, persisted=False):
@@ -455,25 +459,23 @@ class ModelSettings:
     def _active_provider(self, data, role):
         return self._provider(data, self._effective_id(data, role)) or {}
 
-    def _store_options(self, data, options, *, migrate=False, previous=None):
+    def _store_options(self, data, options, *, previous):
         profiles, generic = data['route_request_options'], {}
         data['request_options'] = generic
         for role in ROLES:
             cur = options.get(role, {})
             active = self._active_provider(data, role)
-            if previous and active.get('protocol') == PLAN_PROTOCOL:
+            if active.get('protocol') == PLAN_PROTOCOL:
                 if set(cur) - {'reasoning_effort'}:
                     raise SettingsError('ChatGPT 订阅仅支持设置推理强度 reasoning_effort，无法指定输出上限。')
                 cur = {**cur, **previous['request_options'].get(role, {})}
             if basic := {k: v for k, v in cur.items() if k not in ROUTE_REQUEST_FIELDS}:
                 generic[role] = basic
-            if not migrate and previous is None:
-                continue
             route = _route_key(active)
-            before = self._active_provider(previous, role) if previous is not None else {}
+            before = self._active_provider(previous, role)
             scoped = {k: v for k, v in cur.items() if k in ROUTE_REQUEST_FIELDS}
-            if route is None or (previous is not None and _route_key(before) != route):
-                old = request_options_for(before, previous, role) if previous is not None else {}
+            if route is None or _route_key(before) != route:
+                old = request_options_for(before, previous, role)
                 if scoped and any(old.get(k) != v for k, v in scoped.items()):
                     raise SettingsError('请先保存模型选择，再设置该模型的专属请求参数。')
                 continue

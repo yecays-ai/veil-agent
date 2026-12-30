@@ -214,7 +214,6 @@ def publish_maintenance(hub):
         changes.append((source, state, '维护：' + text))
 
     def health():
-        emit('recall_health', '', '')  # H-8 is history, not a pending repair.
         settings = load_health_settings(root, role)
         if not settings.get('enabled') or settings.get('schedule') == 'manual_only':
             message = '自动巡检已关闭或改为仅手动。此前巡检结果仍可在诊断查看。'
@@ -239,11 +238,6 @@ def publish_maintenance(hub):
                 emit('health', '', '已有新的完整巡检，未发现完整性错误。')
         elif getattr(hub, 'started_at', now.timestamp()) < (now - timedelta(hours=25)).timestamp():
             emit('health', 'missing', '自动巡检持续未生成报告。请在诊断查看。')
-
-    def experience():
-        # Clear any retired daytime background-consolidation maintenance notices.
-        emit('experience', '', '')
-        emit('experience_review', '', '')
 
     def mcp():
         services = getattr(chat, 'mcp_services', None)
@@ -271,8 +265,6 @@ def publish_maintenance(hub):
             emit('budget', 'unverified', '费用账本待人工核实，付费请求已暂停。请查看诊断。')
         else:
             emit('budget', '', '费用账本的待核实标记已解除。')
-        # Retire the old manual queue without changing receipts or replay protection.
-        emit('unverified_actions', '', '')
         monitor = getattr(chat, 'runtime_monitor', None)
         if isinstance(monitor, RuntimeMonitor):
             state = monitor.snapshot()
@@ -314,7 +306,7 @@ def publish_maintenance(hub):
         else:
             emit('service_exit', '', '服务已恢复，旧的退出记录保留在诊断页。')
 
-    for publish in (health, experience, mcp, runtime, autonomy, service):
+    for publish in (health, mcp, runtime, autonomy, service):
         try:
             publish()
         except Exception:

@@ -839,14 +839,32 @@ output_cny_per_million = "2"
         self.assertEqual(settings.public()['request_options']['peter'], desktop)
         self.assertEqual(store.read('test/calendar-agreements.jsonl'), [])
 
-    def test_legacy_options_stay_on_original_route_when_model_row_is_reused(self):
+    def test_old_options_require_offline_conversion_without_rewriting_config(self):
         cfg, relay = self.add_relay()
         settings = cfg.models
         settings.use('peter', relay)
+        settings.save({'request_parameters': {'role': 'peter', 'values': {'reasoning_effort': 'high'}}})
         raw = json.loads(settings.path.read_text(encoding='utf8'))
-        raw.pop('route_request_options')
-        raw['request_options'] = {'peter': {'reasoning_effort': 'high', 'temperature': 0.4, 'max_tokens': 42}}
-        settings.path.write_text(json.dumps(raw), encoding='utf8')
+        route, options = next(iter(raw['route_request_options']['peter'].items()))
+        old_key = json.dumps(json.loads(route)[:3], separators=(',', ':'))
+        cases = [
+            {**raw, 'route_request_options': {'peter': {old_key: options}}},
+            {**raw, 'request_options': {'peter': {'reasoning_effort': 'low'}}},
+        ]
+        for old in cases:
+            original = json.dumps(old).encode('utf-8')
+            settings.path.write_bytes(original)
+            with self.assertRaisesRegex(SettingsError, '41d7e65b'):
+                settings.reload()
+            self.assertEqual(settings.path.read_bytes(), original)
+
+    def test_scoped_options_stay_on_original_route_when_model_row_is_reused(self):
+        cfg, relay = self.add_relay()
+        settings = cfg.models
+        settings.use('peter', relay)
+        settings.save({'request_parameters': {'role': 'peter', 'values': {
+            'reasoning_effort': 'high', 'temperature': 0.4, 'max_tokens': 42}}})
+        raw = json.loads(settings.path.read_text(encoding='utf8'))
         settings.reload()
         before = settings.public()
         original_model = raw['models'][0]['model']
