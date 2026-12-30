@@ -98,7 +98,7 @@ class CalendarAgreementsTest(unittest.TestCase):
         agent = self.agent(None)
         with patch.object(threading.Thread, 'start'):
             agent.consider('tomorrow\n' + message, 'ok', user_events=batch)
-        user, _, recent = agent.pending.pop()
+        user, _, recent, _ = agent.pending.pop()
         for visible in (user, str(recent)):
             self.assertIn('tomorrow', visible)
             self.assertIn('visible-card', visible)
@@ -131,6 +131,23 @@ class CalendarAgreementsTest(unittest.TestCase):
         self.assertEqual(row['time'], '15:00')
         self.assertEqual(self.notices[0].life_id, row['id'])
         self.assertIsNone(self.journal()[0]['before'])
+        self.records.undo_auto(self.notices[0].calendar_undo_id)
+        self.assertIsNone(agent.take_notice())
+
+    def test_changed_chat_cannot_create_an_appointment(self):
+        row = dict(message_id='plan', role='user', content='Meet tomorrow at 15:00')
+        self.history([row])
+
+        def model(*args, **kwargs):
+            self.history([{**row, 'content': 'Cancelled'}])
+            return json.dumps(dict(action='create', date=self.target, title='Meet')), 12, 25, 0
+
+        agent = self.agent(model)
+        with patch.object(threading.Thread, 'start'):
+            agent.consider(row['content'], 'Yes', user_events=[row])
+        agent._drain()
+        self.assertEqual(self.records.read(), [])
+        self.assertFalse(self.notices)
 
     def test_confirm_and_cancel_turns_queue_in_order(self):
         started, release = threading.Event(), threading.Event()

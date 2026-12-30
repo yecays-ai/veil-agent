@@ -69,7 +69,7 @@ def history(directory, events, topic, day, now, offset, limit, *, mobile=False):
     if day in ('today', 'yesterday'):
         day = str(today - timedelta(days=day == 'yesterday'))
     index = day in ('', 'recent')
-    record_day = str(today) if index else day
+    custom = False
     lines = []
     alternatives = []
     for stamp, kind, value in reversed(events):
@@ -77,7 +77,8 @@ def history(directory, events, topic, day, now, offset, limit, *, mobile=False):
             continue
         label, _, content = value.partition(' ')
         moment = datetime.fromtimestamp(stamp)
-        if kind == '记录' and label == topic and str(moment.date()) == record_day:
+        if kind == '记录' and label == topic and (index or str(moment.date()) == day):
+            custom = True
             lines.append(f'{moment:%Y-%m-%d %H:%M:%S} 记录 {label}（{content}）')
         elif kind == '快照' and (index or str(moment.date()) == day):
             if label != topic and not (topic in _WEATHER_QUERIES and label in _WEATHER_SNAPSHOTS):
@@ -107,6 +108,8 @@ def history(directory, events, topic, day, now, offset, limit, *, mobile=False):
                         _daily_detail(name, row) if mobile else f'{name} 日记录 ' + json.dumps(row, ensure_ascii=False)
                     )
     header = f'{topic} · 最近7个自然日，按日期展开详情（day=YYYY-MM-DD）' if index else f'{topic} · {day} 的上报记录'
+    if index and (custom or (not lines and topic not in metrics.TOPICS and topic not in _WEATHER_QUERIES)):
+        header = f'{topic} · 自定义记录仅含今天和昨天，快照最多7天（day=YYYY-MM-DD）'
     if more:
         header += f' · 下一页 offset={offset + limit}'
     if not lines and not offset and topic in _WEATHER_QUERIES:
