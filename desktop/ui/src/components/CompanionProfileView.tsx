@@ -2,7 +2,7 @@ import type { Relationship } from "../types/veil";
 import { useEffect, useRef, useState, type ComponentPropsWithoutRef } from "react";
 import { Camera } from "lucide-react";
 import { api } from "../liveChat";
-import { PeterAvatar, SparkFlameIcon } from "./icons/VeilIcons";
+import { CharacterAvatar, SparkFlameIcon } from "./icons/VeilIcons";
 import { PROFILE_COVER } from "./VeilWallpaperLayer";
 import { ImageFilePicker, useImageCrop } from "./ImagePicker";
 import { VEIL_ACCENT_STYLE, VEIL_PANEL_STYLE, errorMessage, useAsyncTask, useStoredString } from "./uiPrimitives";
@@ -17,6 +17,7 @@ type PersonaPage = {
 type EditKind = "persona" | "background" | "user_persona" | "identity_reference";
 
 interface LiveProfileProps {
+  roleId: string;
   userName: string;
   peterName: string;
   peterAvatarUrl?: string | null;
@@ -53,6 +54,7 @@ function ProfileAction({
 
 export function LiveProfileView({
   member = "character",
+  roleId,
   userName,
   peterName,
   peterAvatarUrl,
@@ -68,8 +70,9 @@ export function LiveProfileView({
   const [page, setPage] = useState<PersonaPage | null>(null);
   const [localAvatar, setLocalAvatar] = useState(peterAvatarUrl);
   useEffect(() => setLocalAvatar(peterAvatarUrl), [peterAvatarUrl]);
-  const [userAvatar, setUserAvatar] = useStoredString("veil.profile.user.avatar");
-  const [coverPhoto, setCoverPhoto] = useStoredString(`veil.profile.cover.${member}`);
+  const roleSuffix = roleId === "peter" ? "" : `:${roleId}`;
+  const [userAvatar, setUserAvatar] = useStoredString(`veil.profile.user.avatar${roleSuffix}`);
+  const [coverPhoto, setCoverPhoto] = useStoredString(`veil.profile.cover.${member}${roleSuffix}`);
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
   const crop = useImageCrop();
   const [loadError, setLoadError] = useState("");
@@ -293,7 +296,7 @@ export function LiveProfileView({
                 style={{ ...(member === "user" && !userAvatar ? SURFACE_STYLE : {}), border: "4px solid var(--veil-shell-solid)" }}
               >
                 {member === "character" ? (
-                  <PeterAvatar src={localAvatar} name={name} className="w-full h-full object-cover" />
+                  <CharacterAvatar src={localAvatar} name={name} className="w-full h-full object-cover" />
                 ) : userAvatar ? (
                   <img src={userAvatar} alt={name} className="w-full h-full object-cover" />
                 ) : (

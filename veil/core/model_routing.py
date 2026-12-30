@@ -33,12 +33,11 @@ CONTEXT_LIMIT_MARKERS = (
 
 MODEL_ROUTING_TOOL = {'type': 'function', 'function': {
     'name': 'swap_brain',
-    'description': ('Inspect current and actual model/channel, authorized candidates, capabilities, recent failures, '
-                    'cooldowns, latency and cost, or temporarily switch to an authorized candidate for this turn without changing the long-term default.'),
+    'description': 'Inspect models, routes, capabilities, failures, cooldowns, latency and cost. Switch only for this turn.',
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['inspect', 'select', 'reset']},
-        'model_id': {'type': 'string', 'maxLength': 80, 'description': 'Required for select: authorized candidate id from inspect.'},
-        'reason': {'type': 'string', 'maxLength': 200, 'description': 'Optional brief reason for switching.'},
+        'model_id': {'type': 'string', 'maxLength': 80, 'description': 'Select an authorized ID from inspect.'},
+        'reason': {'type': 'string', 'maxLength': 200},
     }, 'required': ['action'], 'additionalProperties': False},
 }}
 
@@ -497,12 +496,15 @@ class ModelRouter:
             has_real = self._should_check_key(chat.cfg, chat.model)
             run_id = str((chat.bg.run_id if chat.bg else '') or '') if autonomy else ''
             source = 'glance' if run_id.startswith('glance:') else 'autonomy' if run_id else 'chat'
+            closing = autonomy and chat.turn.closing_wake
             for cand in ordered:
                 if len(attempted) >= MAX_TOTAL_ATTEMPTS:
                     break
                 cid = cand['id']
                 route_key = billing_route_key(cand['provider'])
                 same = route_key == previous_route if previous_route else cand['is_default']
+                if closing and not same:
+                    continue
                 try:
                     reason, prep = self._prepare_candidate(chat.cfg, chat.budget, chat.model, cand, role, messages, tools, autonomy=chat.turn.autonomy,
                                                            switched_tool_route=tool_turn and not same, precomputed_tokens=precomputed_tokens if same else None,
@@ -555,7 +557,7 @@ class ModelRouter:
                 except RequestNotSent:
                     attempted.pop()
                     chat.turn.actual_model = previous_model
-                    if not autonomy or not has_real or len(ordered) == 1:
+                    if closing or not autonomy or not has_real or len(ordered) == 1:
                         raise
                     failed.append((cid, 'not_sent'))
                     continue
@@ -563,7 +565,7 @@ class ModelRouter:
                     exc, kind, allow = err
                     prov_fail = (kind, request_failed(chat, exc, cand_cfg.provider, kind, len(attempted)))
                     failed.append((cid, kind))
-                    if not autonomy or not allow:
+                    if closing or not autonomy or not allow:
                         break
                     continue
                 if resp is None and not autonomy and chat.user_stop.is_set():
@@ -588,7 +590,7 @@ class ModelRouter:
         if not_sent_err and all(reason == 'not_sent' for _, reason in failed):
             raise not_sent_err
         raise _dispatch_failure(chat, role, failed, prov_fail, attempts=len(attempted),
-                                resumable=autonomy)
+                                resumable=autonomy and not closing)
 
 
 def _dispatch_failure(chat, role, failed, prov_fail, *, attempts, resumable):

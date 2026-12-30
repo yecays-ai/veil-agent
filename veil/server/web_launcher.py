@@ -1,5 +1,5 @@
 """Short-lived launcher for the detached local web chat service."""
-from veil.core.agent_types import identity_text
+from veil.core.agent_types import UserError, identity_text
 import ctypes
 import argparse
 import json
@@ -51,7 +51,7 @@ class StartupMutex:
             kernel.CloseHandle(self.handle)
 
 
-def read_endpoint(require_ready=False):
+def read_endpoint(require_ready=False, *, character=None):
     try:
         value = json.loads(ENDPOINT.read_text(encoding='utf-8'))
         port, token = value.get('port'), value.get('token')
@@ -63,6 +63,9 @@ def read_endpoint(require_ready=False):
             state = json.loads(response.read())
         if state.get('stopped') is not False:
             return None
+        role_id = state.get('role_id') or (value.get('role_id') if state.get('ready') is not True else None)
+        if character is not None and role_id != character:
+            raise UserError('电脑正在运行其他角色或角色身份尚不可用，请先结束当前服务再切换。')
         if require_ready and state.get('ready') is not True:
             return None
         return f'http://127.0.0.1:{port}/?t={token}'
@@ -139,27 +142,30 @@ def start_service(character, port):
 def main():
     try:
         parser = argparse.ArgumentParser(description='VEIL 聊天服务启动器（桌面版后端）')
-        parser.add_argument('--character', default='peter')
+        parser.add_argument('--character')
         parser.add_argument('--port', type=int, default=0)
         parser.add_argument('--no-browser', action='store_true', help=argparse.SUPPRESS)  # kept for older desktop builds
         args = parser.parse_args()
         with StartupMutex():
-            url = read_endpoint(require_ready=True)
+            url = read_endpoint(require_ready=True, character=args.character)
             if url is None:
                 process = None
-                if read_endpoint() is None:   # nothing running; a starting service is waited for
+                if read_endpoint(character=args.character) is None:   # nothing running; a starting service is waited for
                     STARTUP_ERROR.unlink(missing_ok=True)
-                    process = start_service(args.character, args.port)
+                    process = start_service(args.character or 'peter', args.port)
                 deadline = time.monotonic() + STARTUP_WAIT
                 while time.monotonic() < deadline:
                     time.sleep(0.2)
-                    url = read_endpoint(require_ready=True)
+                    url = read_endpoint(require_ready=True, character=args.character)
                     if url or (process is not None and process.poll() is not None):
                         break
                 if not url:
                     report_error(startup_error())
                     return 1
         return 0
+    except UserError as exc:
+        report_error(str(exc))
+        return 1
     except Exception:
         report_error(FAILED)
         return 1

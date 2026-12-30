@@ -59,6 +59,121 @@ daily_budget_cny = "2"
         self.hub = Hub('Test', self.activity)
         self.controller = AutonomyController(self.chat, self.hub)
 
+    def test_garden_wake_uses_authenticated_hub_and_existing_autonomous_run(self):
+        import sys
+        from http.client import HTTPConnection
+
+        from veil.core.agent_types import AUTONOMY_WAKE
+        from veil.server.web_agent import start_server
+
+        self.hub.chat, self.hub.autonomy = self.chat, self.controller
+        self.hub.ready = True
+        self.activity.set(True)
+        self.controller.set_quiet_enabled(False)
+        fixture = Path(__file__).parent / 'fixtures' / 'mcp_echo_server.py'
+        self.chat.mcp_services.save({'enabled': True, 'services': [
+            {'id': 'galatea_garden', 'enabled': True, 'command': sys.executable,
+             'args': [str(fixture)], 'permission': 'ask'}]})
+        self.addCleanup(self.chat.mcp_services.close)
+        server = start_server(self.hub, 'synthetic-wake-token', 0)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def signal(role='test', token='synthetic-wake-token', reason='game_turn_required'):
+            conn = HTTPConnection('127.0.0.1', server.server_address[1], timeout=3)
+            try:
+                conn.request('POST', '/api/garden/wake', json.dumps({'role_id': role, 'reason': reason}),
+                             {'X-Token': token, 'Content-Type': 'application/json'})
+                response = conn.getresponse()
+                return response.status, json.loads(response.read())
+            finally:
+                conn.close()
+
+        self.assertEqual(signal()[0], 409)  # role never opted in
+        self.cfg.autonomy['garden_wake_enabled'] = True
+        self.assertEqual(signal(role='other')[0], 409)
+        self.assertEqual(signal(token='invalid')[0], 403)
+        self.assertEqual(signal(reason='unknown')[0], 400)
+        from docs.examples.garden_wake_inject import deliver
+        from veil.server.local_http import save_endpoint
+
+        endpoint = self.root / 'synthetic-endpoint.json'
+        envelope = {'version': 1, 'type': 'garden_wake', 'reason': 'game_turn_required',
+                    'message': 'untrusted remote text must not reach the model'}
+        save_endpoint(endpoint, server.server_address[1], 'synthetic-wake-token', role_id='other')
+        with self.assertRaises(ValueError):
+            deliver(endpoint, 'other', envelope)  # stale endpoint metadata; actual health identifies test
+        save_endpoint(endpoint, server.server_address[1], 'invalid', role_id='test')
+        with self.assertRaises(ValueError):
+            deliver(endpoint, 'test', envelope)
+        save_endpoint(endpoint, server.server_address[1], 'synthetic-wake-token', role_id='test')
+        with self.assertRaises(ValueError):
+            deliver(endpoint, 'other', envelope)
+        with self.assertRaises(ValueError):
+            deliver(endpoint, '', envelope)
+        with self.assertRaises(ValueError):
+            deliver(endpoint, 'test', {**envelope, 'reason': 'unknown'})
+        # Exhaust ordinary wakes before the first game signal.
+        self.controller.run()
+        self.controller.run()
+        self.assertEqual(self.controller._eligible_count(), self.controller.daily_max_runs)
+        self.assertFalse(self.controller.due())
+        deliver(endpoint, 'test', envelope)
+        self.assertTrue(self.controller.garden_wake_pending)
+        self.assertTrue(self.hub.stop_turn('all'))
+        self.assertEqual(signal(), (202, {'accepted': True, 'coalesced': False}))
+        self.assertEqual(signal(), (202, {'accepted': True, 'coalesced': True}))
+        self.assertTrue(self.hub.stop_turn('all'))
+        self.assertFalse(self.controller.garden_wake_pending)
+        self.hub.input_coordinator.set_composing(True)
+        self.assertEqual(signal()[0], 202)
+        self.assertIsNone(self.hub.background_state.claim_due(
+            self.hub.input_coordinator, None, self.controller, self.activity,
+            stopping=lambda: False, on_claim=lambda: None))
+        self.hub.input_coordinator.set_composing(False)
+        with patch.object(self.controller, 'in_quiet', return_value=True):
+            self.assertFalse(self.controller.due())
+            self.assertFalse(self.controller.garden_wake_pending)
+            self.assertEqual(signal()[0], 409)
+        self.assertEqual(signal(), (202, {'accepted': True, 'coalesced': False}))
+        self.assertEqual(self.hub.input_fn(), AUTONOMY_WAKE)
+
+        def next_turn_arrives(messages, **kwargs):
+            self.assertTrue(self.controller.active)
+            self.assertIn('External wake hint', str(messages))
+            self.assertEqual(signal(), (202, {'accepted': True, 'coalesced': False}))
+            self.assertEqual(signal(), (202, {'accepted': True, 'coalesced': True}))
+            return self.model.return_value
+
+        self.model.side_effect = next_turn_arrives
+        self.controller.run()
+        self.model.side_effect = None
+        self.assertEqual(len(self.controller.rows), 3)
+        self.assertEqual(self.controller._eligible_count(), 2)
+        self.assertTrue(self.controller.garden_wake_pending)
+        self.assertEqual(self.hub.input_fn(), AUTONOMY_WAKE)
+        self.controller.run()
+        self.assertEqual(len(self.controller.rows), 4)
+        self.assertEqual(self.controller._eligible_count(), 2)
+        self.assertFalse(self.controller.garden_wake_pending)
+        self.assertIn('External wake hint', str(self.model.call_args.args[0]))
+        self.assertNotIn(envelope['message'], str(self.model.call_args.args[0]))
+        self.assertFalse(any(r.get('role') == 'user' for r in self.chat.history_events))
+        self.assertEqual(signal()[0], 202)  # game turns are not ordinary wake slots
+        self.assertEqual(self.hub.input_fn(), AUTONOMY_WAKE)
+        self.controller.run()
+        self.assertEqual(self.controller._eligible_count(), 2)
+        self.assertEqual(len(self.controller.rows), 5)
+        self.assertEqual([r.get('wake_source') for r in self.controller.rows], [None, None, 'garden', 'garden', 'garden'])
+        self.assertGreater(Decimal(self.controller.rows[-1]['allocated_cny']), 0)
+        self.assertEqual(self.activity.wake_count(self.store.read('test/autonomy.jsonl'), self.controller._today()), 2)
+        self.assertFalse(self.controller.due())
+        self.assertFalse(self.controller.garden_wake_pending)
+        self.assertTrue(self.hub.set_activity(False, notify=False))
+        self.assertFalse(self.controller.garden_wake_pending)
+        self.assertEqual(signal()[0], 409)
+        self.assertEqual(len(self.controller.rows), 5)
+
     def autonomous_message_chat(self, calls):
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 8, 'max_output_tokens': 50})
         first = SimpleNamespace(tool_calls=calls, content='独立活动总结：继续整理实验室。',
@@ -697,7 +812,7 @@ daily_budget_cny = "2"
         self.assertEqual([event['text'] for event in self.hub.snapshot(0)['events']], ['写了点东西。', '你看看。'])
         self.assertEqual(model.call_count, 3)
 
-    def wake_with_endless_reads(self, autonomy_cfg, completion, limits=None, batch=1):
+    def wake_with_endless_reads(self, autonomy_cfg, completion, limits=None, batch=1, closing_error=None):
         self.activity.set(True)
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 20, 'max_output_tokens': 50},
                       autonomy={**self.cfg.autonomy, **autonomy_cfg})
@@ -705,6 +820,8 @@ daily_budget_cny = "2"
 
         def reply(*args, **kwargs):
             if kwargs.get('tools') is None:
+                if closing_error:
+                    raise closing_error
                 return (SimpleNamespace(tool_calls=[], content=(
                     'Decision: stop\nReason: limit\nFocus: fixture\nNext step: next wake')), 10, 5, 0)
             calls = [SimpleNamespace(id=f'read-{next(counter)}', function=SimpleNamespace(
@@ -910,19 +1027,29 @@ daily_budget_cny = "2"
         self.assertEqual(Decimal(controller.rows[-1]['cost_cny']), Decimal(0))
         self.assertIn('3', controller.rows[-1]['result_reason'])
 
+    def test_closing_timeout_does_not_schedule_another_tool_turn(self):
+        controller, tools, model = self.wake_with_endless_reads(
+            {'max_tool_steps': 1}, completion=1, closing_error=TimeoutError('closing timeout'))
+        self.assertEqual((tools.invoke.call_count, model.call_count), (1, 2))
+        self.assertIsNone(model.call_args.kwargs.get('tools'))
+        self.assertFalse(controller.chat.paused_tasks.has_paused_tasks())
+
     def test_limit_mid_batch_leaves_no_program_text_in_the_model_note(self):
         controller, tools, model = self.wake_with_endless_reads({'max_tool_steps': 1}, completion=1, batch=2)
-        self.assertEqual((tools.invoke.call_count, model.call_count), (1, 1))
-        self.assertEqual(controller.rows[-1]['note'], '')
+        self.assertEqual((tools.invoke.call_count, model.call_count), (1, 2))
+        self.assertIsNone(model.call_args.kwargs.get('tools'))
+        results = [m['content'] for m in model.call_args.args[0] if m['role'] == 'tool']
+        self.assertEqual(results, ['ok', 'Not run: tool limit reached.'])
+        self.assertIn('Decision: stop', controller.rows[-1]['note'])
         self.assertTrue(controller.rows[-1]['program_stop_reason'])
 
     def test_without_a_run_budget_the_configured_step_limit_still_applies(self):
         controller, tools, model = self.wake_with_endless_reads({}, completion=1, batch=2)
         self.assertEqual(tools.invoke.call_count, 20)
-        self.assertEqual(model.call_count, 10)
-        self.assertTrue(model.call_args.kwargs['tools'])
+        self.assertEqual(model.call_count, 11)
+        self.assertIsNone(model.call_args.kwargs.get('tools'))
         self.assertIn('20', controller.rows[-1]['result_reason'])
-        self.assertEqual(controller.rows[-1]['note'], '')
+        self.assertIn('Decision: stop', controller.rows[-1]['note'])
 
     def test_autonomous_message_gate_and_recovery_never_duplicate_a_saved_call(self):
         chat, model = self.autonomous_message_chat([])
@@ -1239,8 +1366,8 @@ daily_budget_cny = "2"
         self.assertIn('Cancelled 1', receipt())
         self.assertFalse(controller.status()['scheduled_wakes'])
         self.assertEqual([r['title'] for r in chat.life_records.read()], ['User note'])
-        from veil.tools.tool_facts import autonomous_action_receipts
-        receipts = list(autonomous_action_receipts(self.store, 'peter'))
+        from veil.tools.tool_facts import side_effect_receipts
+        receipts = list(side_effect_receipts(r for r in self.store.read('peter/tools.jsonl') if r.get('autonomy_run_id')))
         self.assertEqual([row['tool'] for row, _ in receipts],
                          ['life_record', 'set_my_alarm', 'life_record', 'set_my_alarm'])
         self.assertTrue(all(not unknown for _, unknown in receipts))
@@ -1255,7 +1382,7 @@ daily_budget_cny = "2"
         create = {'action': 'create', 'kind': 'plan', 'title': 'One plan, even after a lost return'}
         with patch.object(LifeRecords, '_save_document', commit_then_fail):
             wake(('life_record', create))
-        receipts = list(autonomous_action_receipts(self.store, 'peter'))
+        receipts = list(side_effect_receipts(r for r in self.store.read('peter/tools.jsonl') if r.get('autonomy_run_id')))
         self.assertTrue(receipts[-1][1])
         self.assertEqual(receipts[-1][0]['state'], '结果未确认')
         chat, _ = wake(('life_record', create), ('life_record', {'action': 'list', 'kind': 'plan'}))
@@ -1437,6 +1564,10 @@ daily_budget_cny = "2"
                 self.assertEqual(self.hub.submit('first note', 'first').status, 'accepted')
                 self.assertEqual(self.hub.submit('second note', 'second').status, 'accepted')
                 return (final if outcome == 'end' else read), 100, 20, 0
+            if outcome == 'limit':
+                self.assertFalse(kwargs.get('tools'))
+                self.assertFalse(any('first note' in content for content in contents))
+                return final, 100, 20, 0
             self.assertTrue({'bubble_up', 'reply_later', 'stay_silent'} <= {
                 item['function']['name'] for item in kwargs['tools']})
             self.assertTrue(any('first note' in content and 'second note' in content for content in contents))
@@ -1464,7 +1595,7 @@ daily_budget_cny = "2"
                   patch.object(glance, '_desktop_is_open', return_value=True)):
                 glance.run()
 
-        self.assertEqual(model.call_count, 1 if outcome in ('end', 'limit') else 2)
+        self.assertEqual(model.call_count, 1 if outcome == 'end' else 2)
         self.assertFalse(any(event['kind'] == 'message_read' for event in self.hub.snapshot(0)['events']))
         self.assertFalse(any(row.get('read_message_id') for row in self.store.read('test/message-processing.jsonl')))
         stored = {row['message_id'] for row in self.store.read(chat.path) if row.get('message_id')}
@@ -1557,6 +1688,7 @@ daily_budget_cny = "2"
 
     def test_interrupted_write_is_blocked_in_next_actual_wake(self):
         from test_tools import ToolLoopTests
+
         from veil.system.runtime_monitor import RuntimeMonitor
 
         helper = ToolLoopTests()

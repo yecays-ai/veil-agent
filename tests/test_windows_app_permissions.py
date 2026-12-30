@@ -66,6 +66,7 @@ class ApprovedAppCardTests(unittest.TestCase):
             app_args = {'app_id': 'fastorange', 'window_id': self.WID}
             approval = Mock(side_effect=AssertionError('ordinary playback should not ask'))
             tools.observer = Mock()
+            tools.observer.append_action_state.return_value = None
             with execution_task('fixture-play'), host_work_scope(None):
                 for name, rest in [('herd_window', {'action': 'restore'}),
                                    ('poke_control', {'control_id': CONTROL_ID, 'action': 'set_text', 'text': 'sample'}),
@@ -73,8 +74,10 @@ class ApprovedAppCardTests(unittest.TestCase):
                     if rest['action'] == 'invoke':
                         backend.control.update(type='ButtonControl', name='Play', patterns=['invoke'])
                     result, state, _ = tools.invoke(name, dict(app_args, observe='force') | rest, approval, owner_task=True)
-                    tools.observer.append_action_state.assert_not_called()
                     self.assertEqual(state, '成功', result)
+                    tools.observer.append_action_state.assert_called_once()
+                    self.assertEqual(tools.observer.append_action_state.call_args.args[2], 'force')
+                    tools.observer.reset_mock()
             self.assertFalse((Path(directory) / 'approved.json').exists())
             self.assertEqual(backend.actions, [('restore', None), ('set_text', 'sample'), ('invoke', None)])
             invoke_args = app_args | {'control_id': CONTROL_ID, 'action': 'invoke'}

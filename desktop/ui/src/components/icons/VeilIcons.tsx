@@ -36,48 +36,16 @@ export const VeilLogoMark = decorativeIcon(() => (
   </>
 ), 'w-6 h-6', '0 0 28 28');
 
-export function PeterAvatar({ className = 'w-9 h-9', src, name = '角色' }: IconProps & {
+export function CharacterAvatar({ className = 'w-9 h-9', src, name = '角色' }: IconProps & {
   src?: string | null; name?: string;
 }) {
   if (src) return <img src={src} alt={name} className={className + ' object-cover'} />;
   return (
-    <svg viewBox="0 0 48 48" fill="none" className={className} aria-label={name}>
-      <defs>
-        <linearGradient id="peterSuit" x1="6" y1="4" x2="42" y2="44" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#C95248" />
-          <stop offset="55%" stopColor="#9E3631" />
-          <stop offset="100%" stopColor="#2E3A52" />
-        </linearGradient>
-        <radialGradient id="peterGlow" cx="35%" cy="28%" r="65%">
-          <stop offset="0%" stopColor="#F5C7A9" stopOpacity="0.28" />
-          <stop offset="100%" stopColor="#1B191C" stopOpacity="0.15" />
-        </radialGradient>
-      </defs>
-      <circle cx="24" cy="24" r="24" fill="url(#peterSuit)" />
-      <circle cx="24" cy="24" r="24" fill="url(#peterGlow)" />
-      <g stroke="#2A1D21" strokeWidth="0.9" strokeOpacity="0.34">
-        <path d="M24 2V46" />
-        <path d="M8 8L40 40" />
-        <path d="M40 8L8 40" />
-        <path d="M12 16C18 19 30 19 36 16" />
-        <path d="M9 28C17 25 31 25 39 28" />
-      </g>
-      <path
-        d="M11.8 20.2C14.8 18.6 19.6 20.5 21.3 25.1C18.1 26.8 13.7 25.6 11.8 20.2Z"
-        fill="#FAF6EF"
-        stroke="#221D1B"
-        strokeWidth="2.1"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M36.2 20.2C33.2 18.6 28.4 20.5 26.7 25.1C29.9 26.8 34.3 25.6 36.2 20.2Z"
-        fill="#FAF6EF"
-        stroke="#221D1B"
-        strokeWidth="2.1"
-        strokeLinejoin="round"
-      />
-      <circle cx="15.4" cy="22.1" r="1.1" fill="#FFFFFF" opacity="0.9" />
-      <circle cx="32.6" cy="22.1" r="1.1" fill="#FFFFFF" opacity="0.9" />
+    <svg viewBox="0 0 48 48" className={className} aria-label={name} role="img">
+      <circle cx="24" cy="24" r="24" fill="currentColor" opacity="0.10" />
+      <text x="24" y="24" textAnchor="middle" dominantBaseline="central" fontSize="22" fill="currentColor">
+        {Array.from(name.trim())[0] || "?"}
+      </text>
     </svg>
   );
 }

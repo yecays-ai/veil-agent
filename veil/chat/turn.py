@@ -2,7 +2,7 @@
 import uuid
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 
 @dataclass
@@ -21,6 +21,7 @@ class TurnState:
     read_message_id: str | None = None
     reply_route: Any = None
     reply_origin: str | None = None
+    reply_current: Callable[[], bool] | None = None
     persisted: bool = False
     delivery_rejected: bool = False
     autonomy_reply_delivered: bool = False
@@ -52,6 +53,10 @@ class TurnState:
     autonomy_limit: Literal["cost", "steps"] | None = None
     autonomy_budget_reason: str | None = None
     execution_task_id: str = ''
+
+    @property
+    def closing_wake(self):
+        return self.autonomy and self.autonomy_limit == 'steps'
 
     @property
     def turn_done(self):
@@ -162,6 +167,7 @@ class BackgroundContext:
     should_yield: Any = None
     glance_steps: Any = None
     run_budget: Any = None
+    wake_source: str | None = None
     turn: Any = None
     stopped: bool = False
 

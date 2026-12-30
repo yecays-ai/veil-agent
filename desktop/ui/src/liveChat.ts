@@ -71,6 +71,7 @@ export type Snapshot = {
   activity_enabled?: boolean;
   name?: string;
   character_name?: string;
+  role_id?: string | null;
   user_name?: string;
   models?: {
     revision?: string;
@@ -98,6 +99,7 @@ declare global {
       request: (path: string, body?: unknown, timeoutMs?: number) => Promise<{ ok: boolean; status?: number; data: any }>;
       mediaUrl: (name: string) => Promise<string>;
       stickerUrl: (name: string) => Promise<string>;
+      chooseCharacter?: () => Promise<boolean>;
       getAvatar: () => Promise<string | null>;
       getBackground?: () => Promise<string | null>;
       saveAvatar?: (data: string) => Promise<unknown>;
@@ -199,12 +201,6 @@ export async function copyText(text: string) {
 
 const localDay = new Intl.DateTimeFormat("sv-SE");
 const localTime = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" });
-
-export function patWording(value: string, actor: string, target: string) {
-  const text = value.trim();
-  const prefix = [actor, "你"].find((name) => name && text.startsWith(name));
-  return ((prefix ? text.slice(prefix.length).trimStart() : text) || "拍了拍{name}").replaceAll("{name}", target);
-}
 
 export function messageStamp(date: Date) {
   return Number.isNaN(date.getTime())

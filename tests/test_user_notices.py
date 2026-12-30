@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from veil.autonomy.autonomy import AutonomyController
-from veil.core.agent_types import ModelStopped, UserError
+from veil.core.agent_types import ModelStopped, RequestFailed, UserError
 from veil.core.veil_agent import ActivityState, Budget, Chat, Store, run_chat
 from veil.server.web_agent import ChatInput, Hub
 from veil.tools import pending_approvals, user_notices
@@ -515,6 +515,25 @@ class UserNoticeTests(NoticeFixture):
         self.assertIn('USER ACTION NOTICES', chats[0])
         self.assertEqual(notices.pending(), [])
         self.assertEqual(notices.chat_context(), '')
+
+    def test_daily_wake_skips_done_tasks_and_leaves_one_hint_after_failure(self):
+        records = self.chat.life_records
+        with patch('veil.life.life_records.now', return_value='2026-12-01T23:30:00+08:00'):
+            done, pending = [records.write(dict(kind='note', title=t, repeat='daily'), 'user')
+                             for t in ('Finished task', 'Remaining task')]
+            due = records.claim_daily_reminder()
+            records.write(dict(id=done['id'], state='completed'), 'user')
+            self.model.side_effect = RequestFailed('offline')
+            user_notices.daily_due(self.chat, due, Mock())
+        self.model.assert_called_once()
+        prompt = str(self.model.call_args.args[0])
+        self.assertIn('2026-12-01: Remaining task.', prompt)
+        with patch('veil.life.life_records.now', return_value='2026-12-02T00:05:00+08:00'):
+            self.assertIsNone(records.claim_daily_reminder())
+            hint = records.claim_daily_hint()
+            self.assertIn(pending['title'], hint)
+            self.assertNotIn(done['title'], hint)
+            self.assertIsNone(records.claim_daily_hint())
 
     def test_calendar_read_failure_is_distinct_from_an_interrupted_wake_receipt(self):
         due = dict(id='calendar-1', title='fictional calendar title', date='2026-06-05',

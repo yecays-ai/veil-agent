@@ -342,6 +342,21 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertEqual(crash.read_text(encoding='utf-8'), 'historical failure')
         self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
 
+    def test_late_receipt_and_replacement_refresh_wake_index(self):
+        from veil.tools.tool_facts import unresolved_autonomous_actions
+
+        ledger = 'fixture/tools.jsonl'
+        row = dict(tool='scribble', side_effect=True, autonomy_run_id='wake', request_id='r', call_id='c')
+        self.store.append(ledger, dict(row, state='进行中'))
+        self.assertTrue(list(unresolved_autonomous_actions(self.store, 'fixture')))
+        self.store.append(ledger, dict(row, state='成功'))
+        self.assertFalse(list(unresolved_autonomous_actions(self.store, 'fixture')))
+        path = self.store.root / ledger
+        replacement = path.with_suffix('.new')
+        replacement.write_text(json.dumps(dict(row, state='结果未确认')), encoding='utf-8')
+        replacement.replace(path)
+        self.assertTrue(list(unresolved_autonomous_actions(self.store, 'fixture')))
+
     def test_foreground_failure_needs_the_exact_receipt_not_a_later_success(self):
         from veil.tools.tool_facts import unresolved_foreground_actions
 

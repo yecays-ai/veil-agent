@@ -151,7 +151,7 @@ def live_context(hub, tool_snapshot, limit=10):
 
 
 def _tool_inventory(chat, counts):
-    # Chat publishes its completed definition snapshot; polling never starts MCP workers.
+    # The inventory reads connected tools without starting workers.
     listed = getattr(chat, 'tool_inventory_snapshot', None)
     if not isinstance(listed, dict):
         return None
@@ -179,10 +179,10 @@ def _recall_details(hub):
             if isinstance(item, dict) and item.get('request_id'):
                 diagnostics[item['request_id']] = {
                     **{key: list(item.get(key) or []) for key in (
-                        'ombre', 'hidden', 'vector', 'dropped', 'injected', 'opening', 'budget_dropped',
-                        'items', 'reused', 'carried', 'relevant_recall')},
+                        'candidate_ids', 'ombre', 'hidden', 'vector', 'dropped', 'injected', 'opening', 'budget_dropped',
+                        'items', 'reused', 'carried', 'relevant_recall') if key in item},
                     **{key: item[key] if isinstance(item.get(key), dict) else {} for key in (
-                        'judge', 'budget', 'retrieval', 'degraded', 'relationship_base', 'association')},
+                        'judge', 'budget', 'retrieval', 'degraded', 'relationship_base', 'association') if key in item},
                     'final_trim': item.get('final_trim') or '',
                     'failure': item.get('failure') or '',
                 }

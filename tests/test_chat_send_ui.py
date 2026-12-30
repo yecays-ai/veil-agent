@@ -85,6 +85,7 @@ LATE_RESULT = r"""async (next, path, fail) => {
         await window.holdReceipts;
         return events;
     }
+    if (path === '/api/approve' && window.testApprovalFail) return fail();
     if (path !== '/api/send') return next();
     if (window.testSendMode === 'reject') return fail();
     const reply = await next();
@@ -124,7 +125,7 @@ class ChatSendUITests(unittest.TestCase):
         token = 'fictional_phone_key_12345'
         (fixture.store.root / 'web_service.json').write_text(json.dumps({
             'port': fixture.port, 'token': web.TOKEN,
-            'gateway_token': fixture.server.gateway_token,
+            'gateway_token': fixture.server.gateway_token, 'role_id': 'test',
         }), encoding='utf8')
         return fixture, token
 
@@ -1573,12 +1574,24 @@ class ChatSendUITests(unittest.TestCase):
                 worker.start()
                 self.assertTrue(fixture.wait(lambda: fixture.hub.pending is not None))
                 approval_id = fixture.hub.pending
-                card = page.locator('article').filter(has_text='Fictional approval')
+                card = page.locator('button.veil-transaction-card').filter(has_text='Fictional approval')
                 try:
-                    expect(card.get_by_role('button',name='拒绝')).to_be_visible()
                     expect(card).to_be_visible()
+                    card_id = card.locator('..').get_attribute('data-message-id')
+                    card = page.locator(f'[data-message-id="{card_id}"] button.veil-transaction-card')
+                    card.click()
+                    dialog = page.get_by_role('dialog', name='授权申请')
+                    expect(dialog.get_by_role('button', name='拒绝')).to_be_visible()
+                    page.evaluate('window.testApprovalFail = true')
+                    dialog.get_by_role('button', name='同意', exact=True).click()
+                    expect(dialog.get_by_role('alert')).to_contain_text('storage')
+                    self.assertEqual(fixture.hub.pending, approval_id)
+                    page.evaluate('window.testApprovalFail = false')
+                    # A decision arriving from the other device settles this request too.
                     self.assertEqual(fixture.call('/api/approve', {'id': approval_id, 'answer': 'n'})[0], 200)
-                    expect(card.get_by_text('审批已结束')).to_be_visible()
+                    expect(card).to_have_attribute('data-settled', 'true')
+                    expect(dialog.get_by_text('审批已结束')).to_be_visible()
+                    dialog.get_by_role('button', name='知道了').click()
                 finally:
                     if fixture.hub.pending == approval_id:
                         fixture.hub.answer(approval_id, 'n')

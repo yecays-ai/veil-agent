@@ -144,11 +144,9 @@ class Chat:
         if self.consolidation:
             self.consolidation.stop()
 
-    def refresh_tool_inventory(self):
-        try:
-            self.tool_inventory_snapshot = chat_tools.tool_schemas(self, inventory=True)
-        except Exception:
-            pass
+    @property
+    def tool_inventory_snapshot(self):
+        return chat_tools.tool_schemas(self, inventory=True)
 
     def claim_due_reply_later(self):
         return chat_cadence.claim_due_reply_later(self)
@@ -483,12 +481,13 @@ class Chat:
               regeneration_parent_message_id=None, replaced_replies=(), force_reply=False, reply_later_batch=None, user_events=None,
               memory_query=None, transient_images=None, on_input_committed=None, retry_of_request_id=None,
               system_event=False, event_time=None, paused_task_id=None, reaction_notice=None,
-              reply_route=None, reply_origin=None, retry_batch=None):
+              reply_route=None, reply_origin=None, retry_batch=None, reply_current=None):
         dropped = self._begin_send(
             autonomy, force_reply, reply_later_batch, user_events,
             regeneration_parent_message_id, replaced_replies, reaction_notice=reaction_notice,
         )
         self.turn.reply_origin = reply_origin or retry_of_request_id
+        self.turn.reply_current = reply_current
         if retry_batch:
             if retry_batch['state'] != 'replied':
                 self.turn.processing_batch = retry_batch['batch_id']
@@ -525,8 +524,6 @@ class Chat:
         turn = None
         try:
             processing.commit_input(self, context, request_id, received, stamp, persist_user, on_input_committed)
-            if not hasattr(self, 'tool_inventory_snapshot'):
-                self.refresh_tool_inventory()
             kind = request_kind(self, autonomy)
             self._log_context(kind, request_id, context)
             self.last_self = facts

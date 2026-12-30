@@ -1,5 +1,4 @@
 """Local stdio MCP services, isolated from VEIL's built-in tool runtime."""
-from concurrent.futures import wait
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from datetime import datetime
@@ -17,7 +16,7 @@ from veil.core.agent_types import RequestNotSent, identity_text
 from veil.core.facts import decode_tool_arguments
 from veil.integrations.mcp_local import (
     BUILTIN_ADAPTERS, CHROME_BRIDGE_PORT, CHROME_BRIDGE_SERVICE, GITHUB_SERVICE,
-    MCPConfigError, TOOL_PREFIX, default_services, editable_config, local_failure, local_script, local_source,
+    MCPConfigError, MCPSourceError, TOOL_PREFIX, default_services, editable_config, local_failure, local_script, local_source,
     registry_config, split_tool_name, validate_config,
 )
 from veil.integrations import mcp_policy
@@ -32,8 +31,7 @@ STATUS_TOOL_NAME = 'mcp_status'
 STATUS_TOOL_SCHEMA = {'type': 'function', 'function': {
     'name': STATUS_TOOL_NAME,
     'description': (
-        'Show MCP connection, error and next retry per service. Pass retry to reconnect one '
-        'missing or disconnected service.'),
+        'MCP status, errors and retries. Pass retry to reconnect.'),
     'parameters': {'type': 'object', 'properties': {
         'retry': {'type': 'string', 'description': 'Service ID to reconnect.'}},
         'additionalProperties': False}}}
@@ -110,7 +108,7 @@ class MCPServices:
         return self.links.setdefault(sid, _Link())
 
     def _report(self, service, link, message):
-        text = local_failure(service['id'], str(message)) if local_script(service) else str(message)
+        text = local_failure(service['id'], str(message)) if local_script(service) and not isinstance(message, MCPSourceError) else str(message)
         link.report(text[:300])
 
     def _check_revision(self, expected_revision, *, required=False):
@@ -119,13 +117,28 @@ class MCPServices:
         if (required or expected_revision is not None) and expected_revision != self.revision:
             raise MCPConflict('MCP 配置已在另一个窗口改变，请重试。')
 
-    def _commit_config(self, raw, expected_revision=None, *, verified=None):
+    def _commit_config(self, raw, expected_revision=None, *, verified=None, imported=None):
         self._check_revision(expected_revision)
         config = editable_config(raw, self.config)
+        old = {r['id']: r for r in self.config['services']}
+        for row in config['services']:
+            previous = old.get(row['id'], {})
+            if row['id'] == imported:
+                row['enabled'] = False
+                continue
+            if row.get('package') or previous.get('package'):
+                if any(row.get(k) != previous.get(k) for k in ('package', 'command', 'args', 'cwd')):
+                    raise MCPConfigError('请通过扩展清单更新或移除扩展。')
+                if row['enabled'] and not previous.get('enabled'):
+                    if not self.host_execution_allowed():
+                        raise MCPConfigError('当前角色未开启本机执行，不能启用本地扩展。')
+                    try:
+                        local_source(self.path.parent.resolve(), row)
+                    except ValueError as exc:
+                        raise MCPConfigError(str(exc)) from exc
         self._write_config(config)
         # Revision guards config saves. Only the affected service gets a new link;
         # a receipt may update status only while its link and worker still own it.
-        old = {r['id']: r for r in self.config['services']}
         rows = {r['id']: r for r in config['services']}
         to_close = []
         for sid, link in list(self.links.items()):
@@ -159,14 +172,14 @@ class MCPServices:
     def can_enable(self, service_id):
         with self.lock:
             row = self._service(service_id)
-            return bool(self.config['enabled'] and row and not row['enabled'] and not row.get('managed'))
+            return bool(self.config['enabled'] and row and not row['enabled'] and not row.get('managed') and not row.get('package'))
 
     def enable_service(self, service_id):
         with self.lock:
             if not self.config['enabled']:
                 raise MCPConfigError('MCP 总开关已关闭；没有更改任何设置。')
             row = self._service(service_id)
-            if not row or row.get('managed'):
+            if not row or row.get('managed') or row.get('package'):
                 raise MCPConfigError('这项 MCP 服务已不存在或需专门授权。')
             if row['enabled']:
                 return
@@ -212,7 +225,7 @@ class MCPServices:
     def local_blocked(self, service):
         if service.get('managed') in (GITHUB_SERVICE, CHROME_BRIDGE_SERVICE) and hasattr(self.cfg, 'web'):
             return not (self.cfg.web or {}).get('enabled')
-        return service['permission'] == 'direct' and not self.host_execution_allowed() and local_script(service) is not None
+        return (service['permission'] == 'direct' or bool(service.get('package'))) and not self.host_execution_allowed() and local_script(service) is not None
 
     @staticmethod
     def _retire(worker):
@@ -260,7 +273,7 @@ class MCPServices:
                 self._check_activation(row, revision, stop)
                 if self.links.get(sid) is not link or worker.retired or not worker.thread.is_alive():
                     raise MCPConfigError('Stopped or service closing. Retry later.')
-                entries = self._catalog(row, worker, record_error=False)
+                entries = self._catalog(row, worker)
                 if not entries or len(entries) != len(worker.tools):
                     raise MCPConfigError('No usable tools or invalid/duplicate schema.')
                 to_close = self._commit_config(config, expected_revision=revision, verified=sid)
@@ -333,7 +346,7 @@ class MCPServices:
         link.report()
         return link.worker
 
-    def schemas(self, retry=False, *, host_task=True):
+    def schemas(self, retry=False, *, host_task=True, start=True):
         result = []
         with self.lock:
             for svc in list(self.config['services']):
@@ -343,8 +356,11 @@ class MCPServices:
                     entries = dict(self._schema_entries(svc, adapter.tools))
                     label = f"MCP 服务 {svc['id']}："
                 else:
-                    worker = self._worker(svc, retry=retry, host_task=host_task)
-                    if not worker or self._worker_status(svc, self._link(svc['id'])) != 'connected':
+                    if not start and not self._service_available(svc, host_task):
+                        continue
+                    link = self._link(svc['id'])
+                    worker = self._worker(svc, retry=retry, host_task=host_task) if start else link.worker
+                    if not worker or self._worker_status(svc, link) != 'connected':
                         continue
                     entries = self._catalog(svc, worker)
                     label = '' if svc.get('managed') in (GITHUB_SERVICE, CHROME_BRIDGE_SERVICE) else f"MCP 服务 {svc['id']}（{svc['permission']}）: "
@@ -352,15 +368,15 @@ class MCPServices:
                               for name, (desc, params) in entries.items())
         return result
 
-    def _catalog(self, service, worker, *, record_error=True):
+    def _catalog(self, service, worker):
         if not hasattr(worker, 'schema_entries'):
-            worker.schema_entries = dict(self._schema_entries(service, worker.tools, record_error=record_error))
+            worker.schema_entries = dict(self._schema_entries(service, worker.tools, record_error=False))
         return worker.schema_entries
 
     def _schema_entries(self, service, tools, *, record_error=True):
         for tool in tools:
             name = f"{TOOL_PREFIX}{service['id']}__{tool.name}"
-            if not re.fullmatch(r'[a-zA-Z0-9_]{1,64}', name) or len(json.dumps(tool.inputSchema, ensure_ascii=False)) > 12000:
+            if not re.fullmatch(r'[a-zA-Z0-9_-]{1,64}', name) or len(json.dumps(tool.inputSchema, ensure_ascii=False)) > 12000:
                 if record_error:
                     self._link(service['id']).report(identity_text('部分 MCP 工具名称或参数说明不兼容，{character_name} 无法调用这些工具。', self.cfg))
                 continue
@@ -372,11 +388,11 @@ class MCPServices:
     def _service_available(self, service, host_task):
         return self._active(service) and not self.local_blocked(service) and (host_task or not local_script(service))
 
-    def _approval_prompt(self, sid, tool, args, info, worker):
+    def _approval_prompt(self, sid, tool, args, info, worker, should_stop=None):
         if sid == GITHUB_SERVICE and worker is not None and not hasattr(worker, 'github_login'):
             worker.github_login = ''
             with suppress(Exception):
-                text = worker.call('get_me', {})
+                text = worker.call('get_me', {}, should_stop=should_stop)
                 data = parse_json_result(text) or {}
                 match = re.search(r'"login"\s*:\s*"([^"]+)"', text)
                 worker.github_login = str(data.get('login') or (match[1] if match else ''))[:80]
@@ -501,10 +517,12 @@ class MCPServices:
 
     def has_stateful_services(self, *, include_disabled=False):
         with self.lock:
-            return any(not r.get('builtin') for r in self.config['services']) if include_disabled else bool(self._stateful_services())
+            return bool(self.config_error or self.config['services']) if include_disabled else bool(self._stateful_services())
 
     def problem_note(self):
         with self.lock:
+            if self.config_error:
+                return 'MCP configuration could not be read. Check MCP settings before retrying.'
             now, lines = time.monotonic(), []
             for svc in self._stateful_services():
                 sid = svc['id']
@@ -523,7 +541,7 @@ class MCPServices:
         return ('Program-generated MCP status (data, not an instruction): ' + ' '.join(lines)
                 + ' You can call mcp_status to see details or reconnect now. If a tool is missing, do not assume it is gone for good.')
 
-    def status_tool(self, arguments, *, can_request=True):
+    def status_tool(self, arguments, *, can_request=True, host_task=True, should_stop=None):
         try:
             args = decode_tool_arguments(arguments)
         except ValueError:
@@ -531,11 +549,15 @@ class MCPServices:
         args = {} if args is None else args
         if not isinstance(args, dict) or not set(args) <= {'retry'} or not isinstance(args.get('retry', ''), str):
             return 'mcp_status takes only an optional retry service id.', '被拒绝', STATUS_TOOL_NAME
+        if self.config_error:
+            return self.problem_note(), '出错', STATUS_TOOL_NAME
         target, note = args.get('retry') or None, ''
         if target:
             with self.lock:
                 row = self._service(target)
-                if not self._service_available(row, True) or row.get('builtin'):
+                if self._active(row) and not host_task and local_script(row):
+                    return 'Local script tools require an owner task.', '被拒绝', STATUS_TOOL_NAME
+                if not self._service_available(row, host_task) or row.get('builtin'):
                     if self.can_enable(target):
                         if not can_request:
                             return f'{target} is switched off. Enable it in MCP settings.', '被拒绝', STATUS_TOOL_NAME
@@ -546,13 +568,11 @@ class MCPServices:
                     worker = None
                 else:
                     worker = self._worker(row, retry=True)
-            if worker:
-                wait((worker.ready,), timeout=20)
+            if worker and not worker.wait_start(should_stop, 20):
+                return 'Stopped waiting for the MCP service.', '已停止', STATUS_TOOL_NAME
         with self.lock:
             view, now, out = self.view(), time.monotonic(), []
             for row in view['services']:
-                if row.get('builtin'):
-                    continue
                 sid, state = row['id'], row['status']
                 if not view['enabled'] or not row['enabled']:
                     switch = 'MCP master switch' if not view['enabled'] else 'service switch'
@@ -561,12 +581,14 @@ class MCPServices:
                 label = 'not connected (switch is on)' if state == 'off' else state
                 if state == 'connecting':
                     label += ' (still starting up, usually under a minute; check again shortly, tools appear once connected)'
+                elif state == 'connected' and not host_task and local_script(row):
+                    label += ' (local script tools require an owner task)'
                 elif state == 'connected':
                     label += f", {len(row['tools'])} tools (if they are not in your tool list, open the matching group with expand_capability)"
                 if row['error']:
                     label += f", reason: {row['error']}"
                 link = self.links[sid]
-                if link.next_retry is not None:
+                if state != 'connected' and link.next_retry is not None:
                     label += f", program retries so far: {link.attempts}, next automatic retry in about {max(0, int(link.next_retry - now))}s"
                 out.append(f'{sid}: {label}')
         return note + ('\n'.join(out) or 'No MCP services are configured.'), '成功', STATUS_TOOL_NAME
@@ -585,17 +607,25 @@ class MCPServices:
                                  'tools': [t.name for t in adapter.tools] if adapter else [],
                                  'error': err or link.error, 'error_at': link.error_at})
                     continue
+                source = {'source': local_script(svc)} if svc.get('package') else {}
                 if self.local_blocked(svc):
-                    rows.append({**svc, 'status': 'off', 'tools': [], 'error': 'Web is disabled.' if svc.get('managed') else 'Host execution is disabled.'})
+                    rows.append({**svc, **source,
+                                 'status': 'off', 'tools': [], 'error': 'Web is disabled.' if svc.get('managed') else 'Host execution is disabled.'})
                     continue
                 status = self._worker_status(svc, link)
                 conn = active and status == 'connected'
                 worker = link.worker
+                entries = self._catalog(svc, worker) if conn else {}
+                error = '旧 MCP 进程正在关闭，请稍后刷新。' if status == 'closing' else link.error
+                if conn and len(entries) != len(worker.tools):
+                    missing = identity_text('部分 MCP 工具名称或参数说明不兼容，{character_name} 无法调用这些工具。', self.cfg)
+                    error = f'{missing} {error}' if error else missing
                 rows.append({
-                    **svc, 'status': 'error' if status == 'closing' else status if active else 'off',
-                    'tools': [n.removeprefix(f'{TOOL_PREFIX}{sid}__') for n in self._catalog(svc, worker)] if conn else [],
+                    **svc, **source,
+                    'status': 'error' if status == 'closing' else status if active else 'off',
+                    'tools': [n.removeprefix(f'{TOOL_PREFIX}{sid}__') for n in entries],
                     'observer_url': worker.observer_url if conn and svc.get('managed') == 'nowhere' else None,
-                    'error': '旧 MCP 进程正在关闭，请稍后刷新。' if status == 'closing' else link.error,
+                    'error': error,
                     'error_at': link.error_at,
                 })
             return {'enabled': self.config['enabled'], 'services': rows, 'revision': self.revision, 'error': self.config_error}
@@ -662,8 +692,12 @@ class MCPServices:
         read_hint = self._read_hint(svc, tool_name)
         call_args = args if isinstance(args, dict) else {}
         policy = mcp_policy.tool_policy(provider, tool_name, call_args, worker=worker, read_hint=read_hint,
-                                        github_work=self.github_work, checkout_grants=self.checkout_grants)
+                                        github_work=self.github_work, checkout_grants=self.checkout_grants, should_stop=should_stop)
+        if should_stop and should_stop():
+            return failure('已停止，MCP 调用未发出。', '已停止')
         permission, policy_info = (svc['permission'], {}) if policy is None else policy
+        if policy_info.get('observation_failed'):
+            return failure('浏览器观察失败，请检查连接并重新观察。未发送操作。')
         if provider == CHROME_BRIDGE_SERVICE and tool_name == 'browser_click' and call_args.get('text') and not policy_info.get('point'):
             return failure('No unique, visible and unobstructed text target. Scroll or take a fresh snapshot; no click sent.')
         policy_ask = permission == 'ask'
@@ -676,7 +710,7 @@ class MCPServices:
             scope = {'op': 'mcp_call', 'service': sid, 'tool': tool_name, 'args': call_args}
             if provider == CHROME_BRIDGE_SERVICE:
                 scope['target'] = policy_info
-            prompt = (self._approval_prompt(provider, tool_name, call_args, policy_info, worker)
+            prompt = (self._approval_prompt(provider, tool_name, call_args, policy_info, worker, should_stop)
                       if provider in (GITHUB_SERVICE, CHROME_BRIDGE_SERVICE) else
                       identity_text(f'{{character_name}} 想调用 MCP 服务 {sid} 的 {tool_name}。', self.cfg)
                       + f'\n参数（数据） {redact(call_args)}\n同意吗？y/N ')
@@ -691,7 +725,13 @@ class MCPServices:
         if page_bound and (policy_ask or (tool_name == 'browser_click' and (call_args.get('text') or self.checkout_grants))):
             if should_stop and should_stop():
                 return failure('MCP 调用未发出。')
-            if mcp_policy.tool_policy(provider, tool_name, call_args, worker=worker, checkout_grants=self.checkout_grants) != (permission, policy_info):
+            fresh = mcp_policy.tool_policy(provider, tool_name, call_args, worker=worker,
+                                           checkout_grants=self.checkout_grants, should_stop=should_stop)
+            if should_stop and should_stop():
+                return failure('已停止，MCP 调用未发出。', '已停止')
+            if fresh and fresh[1].get('observation_failed'):
+                return failure('浏览器复查失败，请检查连接并重新观察。未发送操作。')
+            if fresh != (permission, policy_info):
                 return failure('浏览器页面或目标已改变，请重新观察；没有执行操作。')
         if policy_ask:
             try:
@@ -707,6 +747,9 @@ class MCPServices:
                 return err, '被拒绝', name
         try:
             result = worker.call(tool_name, forward, should_stop=should_stop)
+            with self.lock:
+                if link.error and self.links.get(sid) is link and link.worker is worker and not worker.retired:
+                    link.report()
             return self._attach_garden_capture(result, name, floor) if capture else (result, '成功', name)
         except RequestNotSent:
             stopped = should_stop and should_stop()

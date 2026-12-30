@@ -228,6 +228,19 @@ class WindowsInteractionTests(unittest.TestCase):
         self.assertEqual(backend.launches, 0)
         self.assertEqual(backend.actions, [('activate', None)])
 
+    def test_scout_reuses_approved_window_id_after_restart(self):
+        tools, backend = self.make_tools()
+        tools.configured_app_ids = frozenset()
+        tools.applications['notepad']['launch_path'] = None
+        tools.discovery.discover_applications.return_value = [dict(
+            app_id='notepad_2', label='Notepad', launch_path=NOTEPAD_PATH, process_paths=[NOTEPAD_PATH],
+            can_interact=True, can_launch=True, can_observe=True, discovered=True)]
+        result, _, _ = tools.invoke('scout_desktop', {'view': 'apps'})
+        row, = json.loads(str(result).split('\n', 1)[1])['applications']
+        self.assertEqual(row['app_id'], 'notepad')
+        self.assertEqual(tools.invoke('open_app', {'app_id': row['app_id']})[1], '成功')
+        self.assertEqual(backend.launches, 0)
+
     def test_unallowlisted_launch_and_wrong_process_window_are_refused(self):
         tools, backend = self.make_tools()
         result, state, _ = tools.invoke('open_app', {'app_id': 'powershell'})
@@ -483,6 +496,27 @@ class WindowsInteractionTests(unittest.TestCase):
                                      monitor, monitor.snapshot())
 
         self.assertEqual(control.sent_keys, 0)
+
+    def test_missing_automation_id_uses_the_same_identity_for_observation_and_action(self):
+        class Button:
+            ControlTypeName, Name = 'ButtonControl', 'Save'
+            IsOffscreen, IsEnabled = False, True
+            GetChildren = list
+            GetInvokePattern = Mock()
+
+            @property
+            def AutomationId(self):
+                raise OSError('UIA property unavailable')
+
+        backend = WindowsInteractionBackend()
+        selected = FakeInteractionBackend().windows[0]
+        backend._revalidate = lambda window, stop: window
+        backend._check_default_desktop = Mock()
+        backend._uia_search = lambda *_: contextlib.nullcontext()
+        backend._uia = lambda: SimpleNamespace(ControlFromHandle=lambda _: Button())
+        row, = backend.read_controls(selected, lambda: False)
+        meta = backend.inspect_control(selected, row['control_id'], lambda: False)
+        self.assertEqual((meta['name'], meta['automation_id']), ('Save', ''))
 
     def test_native_invoke_receipt_does_not_compare_unrelated_control_trees(self):
         backend, monitor = WindowsInteractionBackend(), FakeInputMonitor()

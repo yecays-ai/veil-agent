@@ -280,7 +280,7 @@ function RecallDetails({ turn, setError }: { turn: Turn; setError: (message: str
         <div className="mt-2 flex flex-wrap gap-2">
           {(turn.recall_chain || []).map((s) => (
             <span className={pill} style={surface} key={s.key}>
-              {s.label} · {s.state === "missing" ? "证据缺失" : s.state === "not_run" ? "未执行" : s.state === "hit" ? "命中 " + (s.count ?? "") : "未命中"}
+              {s.label} · {s.state === "missing" ? "证据缺失" : s.state === "not_run" ? "未执行" : s.state === "failed" ? "执行失败" : s.state === "hit" ? "命中 " + (s.count ?? "") : "未命中"}
             </span>
           ))}
         </div>
@@ -584,7 +584,7 @@ export function MemoryEngineView({
                 <option value="">全部用途</option>
                 <option value="chat">聊天</option>
                 <option value="experience">经历整理</option>
-                <option value="judge">想起判官</option>
+                <option value="judge">想起判官（历史）</option>
               </select>
               <input {...filterField("model")} placeholder="模型" />
               <select {...filterField("status")} aria-label="召回状态">

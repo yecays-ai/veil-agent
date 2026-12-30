@@ -117,12 +117,20 @@ def parse_json_result(text):
     return data if isinstance(data, dict) else None
 
 
-def _evaluate(worker, expression):
+def _observe(worker, tool, args, should_stop):
+    if should_stop is None:
+        return worker.call(tool, args)
+    if should_stop():
+        raise InterruptedError('Browser observation stopped.')
+    return worker.call(tool, args, should_stop=should_stop)
+
+
+def _evaluate(worker, expression, should_stop):
     if worker is not None:
         try:
-            return parse_json_result(worker.call('browser_evaluate', {'expression': expression})) or {}
+            return parse_json_result(_observe(worker, 'browser_evaluate', {'expression': expression}, should_stop)) or {}
         except Exception:
-            pass
+            return {'observation_failed': True}
     return {}
 
 
@@ -251,7 +259,7 @@ def checkout_handoff_allowed(args, info, grants):
                 and re.fullmatch(r'(?:立即支付|立即付款|pay now)(?:\s*[¥￥$]\s*[\d.,]+)?', label, re.I))
 
 
-def tool_policy(sid, tool, args=None, *, worker=None, read_hint=False, github_work=None, checkout_grants=None):
+def tool_policy(sid, tool, args=None, *, worker=None, read_hint=False, github_work=None, checkout_grants=None, should_stop=None):
     """Return (decision, page_info) for managed services, or None for others."""
     if sid == GITHUB_SERVICE:
         return ('allow' if readable(sid, tool, read_hint) or github_work_allowed(tool, args, github_work) else 'ask'), {}
@@ -266,7 +274,7 @@ def tool_policy(sid, tool, args=None, *, worker=None, read_hint=False, github_wo
         safe = _web_url(url) or url == 'about:blank'
         if tool == 'browser_navigate':
             safe = (action == 'goto' and safe) or action in ('back', 'forward', 'reload')
-        return ('allow' if safe else 'ask'), ({'url': url} if safe or tool == 'browser_new_tab' else _evaluate(worker, _PAGE_JS))
+        return ('allow' if safe else 'ask'), ({'url': url} if safe or tool == 'browser_new_tab' else _evaluate(worker, _PAGE_JS, should_stop))
     if tool in ('browser_evaluate', 'browser_wait_for'):
         expr = str(args.get('expression') or '')
         if expr in _MEDIA_STATUS or expr in (_MEDIA_CONTROL if tool == 'browser_evaluate' else ('',)):
@@ -276,25 +284,25 @@ def tool_policy(sid, tool, args=None, *, worker=None, read_hint=False, github_wo
                   if tool != 'browser_press_key' else {})
         if tool == 'browser_click' or (tool == 'browser_press_key' and args.get('key') == 'Enter' and not args.get('modifiers')):
             target['activate'] = True
-        info = _evaluate(worker, f'({_ELEMENT_JS})({json.dumps(target)})')
+        info = _evaluate(worker, f'({_ELEMENT_JS})({json.dumps(target)})', should_stop)
         if tool == 'browser_click' and checkout_handoff_allowed(args, info, checkout_grants):
             return 'allow', info
         return action_decision(tool, args, info), info
     if worker is not None and tool in ('browser_handle_dialog', 'browser_close_tab'):
         try:
-            tabs = str(worker.call('browser_tabs', {}))
+            tabs = str(_observe(worker, 'browser_tabs', {}, should_stop))
             for m in re.finditer(r'(?m)^([ *+]) \[(\d+)\] ([^\r\n]*)\r?\n +([^\r\n]+)', tabs):
                 if (str(args['tabId']) == m[2] if tool == 'browser_close_tab' and 'tabId' in args else m[1] == '*'):
                     info = {'tab': int(m[2]), 'title': m[3], 'url': m[4]}
                     if tool == 'browser_handle_dialog':
-                        dialog = re.search(r'(?m)^A .+ dialog is open and blocking the page: .+$', str(worker.call('browser_snapshot', {})))
+                        dialog = re.search(r'(?m)^A .+ dialog is open and blocking the page: .+$', str(_observe(worker, 'browser_snapshot', {}, should_stop)))
                         if not dialog:
                             return 'ask', {}
                         info['dialog'] = dialog[0]
                     return 'ask', info
         except Exception:
-            return 'ask', {}
-    return 'ask', _evaluate(worker, _PAGE_JS)
+            return 'ask', {'observation_failed': True}
+    return 'ask', _evaluate(worker, _PAGE_JS, should_stop)
 
 
 def readable(sid, tool, read_hint=False):

@@ -18,7 +18,7 @@ import {
   ChevronDown,
 } from "lucide-react";
 import type { ChatMessage } from "../types/veil";
-import { PeterAvatar } from "./icons/VeilIcons";
+import { CharacterAvatar } from "./icons/VeilIcons";
 import { encodeWhisper, previewChatText, api, readMemoryRaw } from "../liveChat";
 import { ModalShell } from "./OverlayShells";
 import { RequestStepDetails, type RequestDetail } from "./RequestStepDetails";
@@ -299,7 +299,7 @@ export function MessageInspectorModal({
     <ModalShell open onClose={onClose} ariaLabel="消息详情">
       <div className="flex items-center justify-between mb-4">
         <div className="flex items-center gap-2.5">
-          {kind === "mood" && <PeterAvatar src={peterAvatarUrl} name={peterName} className="w-8 h-8 rounded-full" />}
+          {kind === "mood" && <CharacterAvatar src={peterAvatarUrl} name={peterName} className="w-8 h-8 rounded-full" />}
           <div>
             <h3 className="font-editorial text-[21px] leading-tight font-medium">{meta[0]}</h3>
             {meta[1] && <p className={kind === "edit" ? "text-xs text-danger" : "text-[11px] mt-0.5 text-ink-muted"}>{meta[1]}</p>}

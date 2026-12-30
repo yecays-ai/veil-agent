@@ -8,6 +8,7 @@ from veil.core.agent_types import ChatOutput, _ToolExecution, now
 from veil.core.facts import autonomy_tool_refs, decode_tool_arguments, stable_hash
 from veil.tools.host_turn import current_execution_task
 from veil.tools.tool_access import (
+    READ_ONLY_TOOLS,
     SIDE_EFFECT_TOOLS,
     WINDOWS_WRITES,
     replay_has_side_effect,
@@ -138,7 +139,7 @@ class ToolAttempt:
         self.offered_name = self.name if self.name in offered else None
         try:
             parsed = decode_tool_arguments(call.function.arguments)
-            self.args = {} if parsed is None else parsed
+            self.args = {} if parsed is None and self.name in READ_ONLY_TOOLS else parsed
         except (ValueError, TypeError):
             self.args = None
 
@@ -170,7 +171,8 @@ class ToolAttempt:
         self.side_effect = self.effect if self.effect is not None else name in SIDE_EFFECT_TOOLS
         self.replay_effect = replay_has_side_effect(name, self.effect)
         self.job = isinstance(self.args, dict) and (
-            name == 'minime' or (name == 'quest_check' and ('job_id' in self.args or self.args.get('action') == 'list'))
+            name == 'minime' or (name == 'quest_check' and (
+                'job_id' in self.args or 'task_id' in self.args or self.args.get('action') in ('list', 'history')))
         )
         self.omit_detail = self.phone_lookup or name in ('dig_back', 'decorate_chat')
         self.private = self.journal.turn.dream or self.job or self.omit_detail or name == 'thought' or self.mcp_detail is not None

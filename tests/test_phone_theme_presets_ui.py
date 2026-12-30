@@ -35,7 +35,7 @@ class PhoneThemePresets(unittest.TestCase):
         fixture.hub.ready = True
         token = "fictional_phone_key_12345"
         (fixture.store.root / "web_service.json").write_text(json.dumps({
-            "port": fixture.port, "token": web.TOKEN, "gateway_token": fixture.server.gateway_token,
+            "port": fixture.port, "token": web.TOKEN, "gateway_token": fixture.server.gateway_token, "role_id": "test",
         }), encoding="utf8")
         legacy_image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9FYAAAAASUVORK5CYII="
         old = {"profile": {

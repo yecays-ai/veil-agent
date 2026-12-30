@@ -1,38 +1,60 @@
 """Role-local life records shared with Lan through the local desktop service."""
+from datetime import date as calendar_date, datetime, timedelta
 import json
 import logging
 import os
-import re, unicodedata
-import secrets
-from datetime import date as calendar_date, datetime, timedelta
 from pathlib import Path
+import re
+import secrets
 from types import SimpleNamespace
-from veil.core.agent_types import identity_fields, identity_text, preserve_identity_rows, semantic_role, UserError, now
+import unicodedata
+
+from veil.core.agent_types import UserError, identity_fields, identity_text, now, preserve_identity_rows, semantic_role
 from veil.paths import atomic_write_bytes
 
-LIFE_TOOL = SimpleNamespace(name='life_record', description=(
-    'Life: event (time for reminders), note (daily/weekly), plan, deadline (date due, no reminder). '
-    'List by kind: deadline shows days left; event supports date range. Mood: empty clears. '
-    'List sticky; reply with id/content, or delete_reply with id/reply_id to withdraw your own reply. Followup: weekly note by id, due today or yesterday (reminded/snoozed/completed/cancelled/active); snoozed_until must include timezone. Period is read-only, null end unrecorded. Delete only events, notes, plans, and deadlines you wrote.'), inputSchema={
-        'type':'object','additionalProperties':False,
-        'properties':{'action':{'type':'string','enum':['list','create','update','delete','mood','reply','delete_reply','followup']},
-            'id':{'type':'string'},'reply_id':{'type':'string'},'kind':{'type':'string','enum':['event','note','plan','sticky','period','deadline']},
-            'repeat':{'type':'string','enum':['none','daily','weekly']},
-            'title':{'type':'string'},'content':{'type':'string'},'time':{'type':'string'},
-            'date':{'type':'string'},'date_from':{'type':'string'},'date_to':{'type':'string'},
-            'emoji':{'type':'string'},
-            'state':{'type':'string','enum':['active','completed','paused','cancelled']},
-            'followup_status':{'type':'string','enum':['reminded','snoozed','completed','cancelled','active']},
-            'snoozed_until':{'type':'string'},
-            'remind':{'type':'boolean'},'remind_before':{'type':'integer','enum':[0,15,30]}},
-        'required':['action']})
+LIFE_TOOL = SimpleNamespace(
+    name='life_record',
+    description=(
+        'Life: event (time for reminders), note (daily/weekly), plan, deadline (date due, no reminder). '
+        'List by kind: deadline shows days left; events: date or date_from/date_to, state, id for details. '
+        'Active can be past. Empty time means no time set. Mood: empty clears. '
+        'List sticky; reply with id/content, or delete_reply with id/reply_id to withdraw your own reply. '
+        'Followup: weekly note by id, due today or yesterday (reminded/snoozed/completed/cancelled/active); '
+        'snoozed_until must include timezone. Period is read-only, null end unrecorded. '
+        'Delete only events, notes, plans, and deadlines you wrote.'
+    ),
+    inputSchema={
+        'type': 'object',
+        'additionalProperties': False,
+        'properties': {
+            'action': {'type': 'string', 'enum': ['list', 'create', 'update', 'delete', 'mood', 'reply', 'delete_reply', 'followup']},
+            'id': {'type': 'string'},
+            'reply_id': {'type': 'string'},
+            'kind': {'type': 'string', 'enum': ['event', 'note', 'plan', 'sticky', 'period', 'deadline']},
+            'repeat': {'type': 'string', 'enum': ['none', 'daily', 'weekly']},
+            'title': {'type': 'string'},
+            'content': {'type': 'string'},
+            'time': {'type': 'string'},
+            'date': {'type': 'string'},
+            'date_from': {'type': 'string'},
+            'date_to': {'type': 'string'},
+            'emoji': {'type': 'string'},
+            'state': {'type': 'string', 'enum': ['active', 'completed', 'paused', 'cancelled']},
+            'followup_status': {'type': 'string', 'enum': ['reminded', 'snoozed', 'completed', 'cancelled', 'active']},
+            'snoozed_until': {'type': 'string'},
+            'remind': {'type': 'boolean'},
+            'remind_before': {'type': 'integer', 'enum': [0, 15, 30]},
+        },
+        'required': ['action'],
+    },
+)
+
 
 def _local_day(value):
     text = str(value or '').strip()
     if not text:
         return ''
     try:
-        from datetime import datetime
         parsed = datetime.fromisoformat(text.replace('Z', '+00:00'))
         if parsed.tzinfo is not None:
             return parsed.astimezone().date().isoformat()
@@ -81,61 +103,105 @@ def effective(row, today=None):
     """Repeating to-dos show as unchecked once their completion day has passed."""
     if isinstance(row, dict) and row.get('kind') == 'sticky':
         return {**row, 'replies': LifeRecords.visible_sticky_replies(row)}
-    today=today or now()[:10]
-    if (isinstance(row,dict) and row.get('repeat') in ('daily','weekly') and row.get('state')=='completed'
-            and _local_day(row.get('completed_at'))!=today):
-        return {**row,'state':'active','completed_at':None,'last_completed_at':row.get('completed_at')}
+    today = today or now()[:10]
+    if (isinstance(row, dict) and row.get('repeat') in ('daily', 'weekly')
+            and row.get('state') == 'completed' and _local_day(row.get('completed_at')) != today):
+        return {**row, 'state': 'active', 'completed_at': None, 'last_completed_at': row.get('completed_at')}
     return row
 
-FOLD_AFTER=30
+
+FOLD_AFTER = 30
+
 
 def fold_completed(rows):
     """Keep the newest completed one-off notes visible; return (visible rows, folded count)."""
-    done=sorted((r for r in rows if r.get('kind')=='note' and r.get('repeat') not in ('daily','weekly') and r.get('state')=='completed'),
-                key=lambda r: str(r.get('completed_at') or ''),reverse=True)
-    hidden={r['id'] for r in done[FOLD_AFTER:]}
-    return [r for r in rows if r.get('id') not in hidden],len(hidden)
+    done = sorted(
+        (r for r in rows if r.get('kind') == 'note' and r.get('repeat') not in ('daily', 'weekly') and r.get('state') == 'completed'),
+        key=lambda r: str(r.get('completed_at') or ''),
+        reverse=True,
+    )
+    hidden = {r['id'] for r in done[FOLD_AFTER:]}
+    return [r for r in rows if r.get('id') not in hidden], len(hidden)
 
-TIME_RE=re.compile(r'([01]\d|2[0-3]):[0-5]\d')
-MOOD_PEOPLE=('user','character')
-MAX_MOOD_CHARS=16
 
-
-EMOJI_PUNCTUATION='\u303d\u2139\u203c\u2049\u3030'   # emoji whose base character is a letter or punctuation
+TIME_RE = re.compile(r'([01]\d|2[0-3]):[0-5]\d')
+MOOD_PEOPLE = ('user', 'character')
+MAX_MOOD_CHARS = 16
+EMOJI_PUNCTUATION = '\u303d\u2139\u203c\u2049\u3030'  # emoji whose base character is a letter or punctuation
 
 
 def _emoji_category(ch):
     # Python's own Unicode tables lag behind (3.11 knows Unicode 14): a newer emoji such as 🫨 reads as unassigned.
     # The pictograph planes hold nothing but symbols, so an unassigned code point there counts as one.
-    kind=unicodedata.category(ch)
-    return 'So' if kind=='Cn' and 0x1F000<=ord(ch)<=0x1FAFF else kind
+    kind = unicodedata.category(ch)
+    return 'So' if kind == 'Cn' and 0x1F000 <= ord(ch) <= 0x1FAFF else kind
 
 
 def valid_emoji(value):
     """Accept emoji sequences, including skin tones, ZWJ families, flags and keycaps."""
-    if not isinstance(value,str) or not value or len(value)>MAX_MOOD_CHARS:
+    if not isinstance(value, str) or not value or len(value) > MAX_MOOD_CHARS:
         return False
-    keycap='\u20e3' in value
+    keycap = '\u20e3' in value
     for ch in value:
-        kind=_emoji_category(ch)
-        if (kind[0] in 'SPM' and not ch.isascii()) or ch=='\u200d' or ch in EMOJI_PUNCTUATION or 0xE0020<=ord(ch)<=0xE007F:
+        kind = _emoji_category(ch)
+        if (kind[0] in 'SPM' and not ch.isascii()) or ch == '\u200d' or ch in EMOJI_PUNCTUATION or 0xE0020 <= ord(ch) <= 0xE007F:
             continue
         if keycap and ch in '0123456789#*':
             continue
         return False
-    return any(_emoji_category(ch) in ('So','Sm') or ch in EMOJI_PUNCTUATION for ch in value) or keycap
+    return any(_emoji_category(ch) in ('So', 'Sm') or ch in EMOJI_PUNCTUATION for ch in value) or keycap
 
 
 def _check_state(state):
-    return 'completed' if state=='completed' else 'unchecked'
+    return 'completed' if state == 'completed' else 'unchecked'
 
 
 def _ok_date(value):
-    if not isinstance(value,str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}',value):
+    if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
         return False
-    try: calendar_date.fromisoformat(value)
-    except ValueError: return False
+    try:
+        calendar_date.fromisoformat(value)
+    except ValueError:
+        return False
     return True
+
+
+def _iter_jsonl(path):
+    """Yield valid dict entries from a JSONL file, skipping truncated or malformed lines."""
+    if not path.exists():
+        return
+    for line in path.read_bytes().splitlines():
+        try:
+            entry = json.loads(line.decode('utf-8'))
+        except (ValueError, UnicodeError):
+            continue
+        if isinstance(entry, dict):
+            yield entry
+
+
+def _append_jsonl(path, row, *, close_torn_line=False):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    broken = False
+    if close_torn_line and path.exists() and path.stat().st_size:
+        with path.open('rb') as handle:
+            handle.seek(-1, os.SEEK_END)
+            broken = handle.read(1) != b'\n'
+    with path.open('a', encoding='utf-8') as handle:
+        if broken:
+            handle.write('\n')
+        handle.write(json.dumps(row, ensure_ascii=False) + '\n')
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _event_summary(row, *, details=False):
+    fields = ('id', 'kind', 'date', 'time', 'title', 'state', 'created_by', 'remind', 'remind_before')
+    summary = {k: row[k] for k in fields if k in row}
+    if details:
+        summary['content'] = row.get('content', '')
+    elif row.get('content'):
+        summary['has_content'] = True
+    return summary
 
 
 class LifeRecords:
@@ -144,14 +210,14 @@ class LifeRecords:
     def __init__(self, store, character_id, cfg=None):
         self.store, self.cfg = store, cfg
         self.revision = 0
-        self.path=Path(store.root)/character_id/'life-records.json'
-        self.checks_path=self.path.with_name('life-daily-checks.jsonl')
-        self.reminders_path=self.path.with_name('calendar-reminders.jsonl')
+        self.path = Path(store.root) / character_id / 'life-records.json'
+        self.checks_path = self.path.with_name('life-daily-checks.jsonl')
+        self.reminders_path = self.path.with_name('calendar-reminders.jsonl')
         self.daily_reminder_path = self.path.with_name('calendar-daily-reminders.jsonl')
         self.daily_hint_path = self.path.with_name('calendar-daily-hints.jsonl')
-        self.calendar_settings_path=self.path.with_name('calendar-settings.json')
-        self.moods_path=self.path.with_name('life-moods.json')
-        self.on_lan_record_changed=None   # set by Chat: (before, after) -> None
+        self.calendar_settings_path = self.path.with_name('calendar-settings.json')
+        self.moods_path = self.path.with_name('life-moods.json')
+        self.on_lan_record_changed = None  # set by Chat: (before, after) -> None
     def _document(self):
         if not self.path.exists():
             return {'records': []}
@@ -197,16 +263,18 @@ class LifeRecords:
             return periods
 
     def auto_record_enabled(self):
-        if not self.calendar_settings_path.exists(): return True
-        value=json.loads(self.calendar_settings_path.read_text(encoding='utf-8'))
-        if not isinstance(value,dict) or type(value.get('auto_record')) is not bool:
+        if not self.calendar_settings_path.exists():
+            return True
+        value = json.loads(self.calendar_settings_path.read_text(encoding='utf-8'))
+        if not isinstance(value, dict) or type(value.get('auto_record')) is not bool:
             raise ValueError('calendar settings are damaged')
         return value['auto_record']
+
     def set_auto_record_enabled(self, enabled):
-        if type(enabled) is not bool: raise ValueError('invalid calendar setting')
+        if type(enabled) is not bool:
+            raise ValueError('invalid calendar setting')
         with self.store.mutex:
-            atomic_write_bytes(self.calendar_settings_path,
-                               (json.dumps({'auto_record':enabled})+'\n').encode('utf-8'))
+            atomic_write_bytes(self.calendar_settings_path, (json.dumps({'auto_record': enabled}) + '\n').encode('utf-8'))
             self.revision += 1
 
     def _save(self, rows, document=None):
@@ -216,7 +284,7 @@ class LifeRecords:
         self._save_document(document)
 
     def _save_document(self, document):
-        atomic_write_bytes(self.path, (json.dumps(document,ensure_ascii=False,indent=2)+'\n').encode('utf-8'))
+        atomic_write_bytes(self.path, (json.dumps(document, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
         self.revision += 1
 
     def write(self, body, actor, *, auto=False, expected_revision=None, undo_id=None):
@@ -394,6 +462,13 @@ class LifeRecords:
         stamp = now()
         schedule_fields = {'date': date, 'time': time, 'remind': remind, 'remind_before': remind_before}
         schedule_changed = not prior or any(prior.get(k) != v for k, v in schedule_fields.items())
+        if schedule_changed and remind and state == 'active':
+            created = datetime.fromisoformat(stamp)
+            starts = datetime.fromisoformat(date + 'T' + time).replace(tzinfo=created.tzinfo)
+            if starts - timedelta(minutes=remind_before) < created:
+                if starts > created:
+                    raise ValueError('提前提醒的时间已过，请改为准时提醒或调整提前量。')
+                raise ValueError('提醒时间已过，请调整时间或关闭提醒。')
         history = []
         if original:
             history = original.get('history', []) + [{
@@ -478,222 +553,268 @@ class LifeRecords:
                 logging.getLogger(__name__).warning('Life record saved but its notice failed (%s)', type(exc).__name__)
 
     def delete(self, key, actor='user', *, expected_revision=None):
-        actor=semantic_role(actor)
+        actor = semantic_role(actor)
         with self.store.mutex:
-            document=self._document()
-            rows=[identity_fields(row) for row in document['records']]
-            row=next((r for r in rows if r.get('id')==key),None)
-            if not row: raise ValueError('record not found')
+            document = self._document()
+            rows = [identity_fields(row) for row in document['records']]
+            row = next((r for r in rows if r.get('id') == key), None)
+            if not row:
+                raise ValueError('record not found')
             _check_revision(row, expected_revision)
-            if actor=='character' and row.get('created_by')!='character':
-                raise ValueError(identity_text('{user_name} wrote this record, so you cannot delete it. You may edit it, or ask her to delete it.', self.cfg))
-            deletable = ('event', 'note', 'sticky')
-            if actor == 'character':
-                deletable += ('plan', 'deadline')
+            if actor == 'character' and row.get('created_by') != 'character':
+                raise ValueError(identity_text(
+                    '{user_name} wrote this record, so you cannot delete it. You may edit it, or ask her to delete it.',
+                    self.cfg,
+                ))
+            deletable = ('event', 'note', 'sticky', 'plan', 'deadline') if actor == 'character' else ('event', 'note', 'sticky')
             if row.get('kind') not in deletable:
                 raise ValueError('record cannot be deleted')
-            self.path.parent.mkdir(parents=True,exist_ok=True)
-            with self.path.with_name('life-records-deleted.jsonl').open('a',encoding='utf-8') as handle:
-                handle.write(json.dumps({'deleted_at':now(),'deleted_by':actor,'record':row},ensure_ascii=False)+'\n')
-                handle.flush(); os.fsync(handle.fileno())
+            _append_jsonl(
+                self.path.with_name('life-records-deleted.jsonl'),
+                {'deleted_at': now(), 'deleted_by': actor, 'record': row},
+            )
             rows.remove(row)
             self._save(rows, document)
 
     def claim_due_reminder(self, at=None):
         """Claim one due event once, including reminders missed while VEIL was closed."""
-        current=at or datetime.fromisoformat(now())
+        current = at or datetime.fromisoformat(now())
         with self.store.mutex:
-            seen=set()
-            if self.reminders_path.exists():
-                for line in self.reminders_path.read_bytes().splitlines():
-                    try: entry=json.loads(line)
-                    except (ValueError,UnicodeError): continue
-                    if isinstance(entry,dict) and entry.get('status')=='processed' and entry.get('id') and entry.get('schedule_revision'):
-                        seen.add((entry['id'],entry['schedule_revision']))
+            seen = {
+                (entry['id'], entry['schedule_revision'])
+                for entry in _iter_jsonl(self.reminders_path)
+                if entry.get('status') == 'processed' and entry.get('id') and entry.get('schedule_revision')
+            }
             for row in self.read():
-                if row.get('kind')!='event' or row.get('state')!='active' or not row.get('remind') or not row.get('time'):
+                if row.get('kind') != 'event' or row.get('state') != 'active' or not row.get('remind') or not row.get('time'):
                     continue
-                revision=row.get('updated_at')
-                schedule_revision=row.get('reminder_revision',revision)
-                if (row['id'],schedule_revision) in seen: continue
+                revision = row.get('updated_at')
+                schedule_revision = row.get('reminder_revision', revision)
+                if (row['id'], schedule_revision) in seen:
+                    continue
                 try:
-                    due=datetime.fromisoformat(row['date']+'T'+row['time']).replace(tzinfo=current.tzinfo)-timedelta(minutes=row.get('remind_before',0))
-                    changed=datetime.fromisoformat(schedule_revision)
-                except (ValueError,TypeError,OverflowError): continue
-                if due>current or changed>due: continue
-                late=(current-due).total_seconds()
-                event={k:row.get(k) for k in ('id','title','date','time','created_by','remind_before')}
-                event.update({'revision':revision,'schedule_revision':schedule_revision,'status':'claimed',
-                              'due':due.isoformat(),'at':current.isoformat(),
-                              'outcome':'missed' if late>3600 else 'due','late_minutes':int(late//60)})
-                self.reminders_path.parent.mkdir(parents=True,exist_ok=True)
-                with self.reminders_path.open('a',encoding='utf-8') as handle:
-                    handle.write(json.dumps(event,ensure_ascii=False)+'\n')
-                    handle.flush(); os.fsync(handle.fileno())
+                    starts = datetime.fromisoformat(f"{row['date']}T{row['time']}").replace(tzinfo=current.tzinfo)
+                    due = starts - timedelta(minutes=row.get('remind_before', 0))
+                    changed = datetime.fromisoformat(schedule_revision)
+                except (ValueError, TypeError, OverflowError):
+                    continue
+                if due > current or changed > due:
+                    continue
+                late = (current - due).total_seconds()
+                event = {
+                    **{k: row.get(k) for k in ('id', 'title', 'date', 'time', 'created_by', 'remind_before')},
+                    'revision': revision,
+                    'schedule_revision': schedule_revision,
+                    'status': 'claimed',
+                    'due': due.isoformat(),
+                    'at': current.isoformat(),
+                    'outcome': 'missed' if late > 3600 else 'due',
+                    'late_minutes': int(late // 60),
+                }
+                _append_jsonl(self.reminders_path, event)
                 return event
         return None
 
     def missed_reminders(self):
-        missed={}
-        if not self.reminders_path.exists(): return missed
-        for line in self.reminders_path.read_bytes().splitlines():
-            try: entry=json.loads(line)
-            except (ValueError,UnicodeError): continue
-            if isinstance(entry,dict) and entry.get('status')=='processed' and entry.get('outcome')=='missed':
-                missed[(entry.get('id'),entry.get('revision'))]=entry.get('time')
-        return missed
+        return {
+            (entry.get('id'), entry.get('revision')): entry.get('time')
+            for entry in _iter_jsonl(self.reminders_path)
+            if entry.get('status') == 'processed' and entry.get('outcome') == 'missed'
+        }
 
     def current_due_reminder(self, event):
-        if not isinstance(event,dict): return None
-        row=next((r for r in self.read() if r.get('id')==event.get('id')),None)
-        if (not row or row.get('state')!='active'
-                or row.get('reminder_revision',row.get('updated_at'))!=event.get('schedule_revision')):
+        if not isinstance(event, dict):
             return None
-        return {**event,**{k:row.get(k) for k in ('title','date','time','created_by','remind_before')},
-                'revision':row.get('updated_at')}
+        row = next((r for r in self.read() if r.get('id') == event.get('id')), None)
+        if (not row or row.get('kind') != 'event' or row.get('state') != 'active' or not row.get('remind')
+                or row.get('reminder_revision', row.get('updated_at')) != event.get('schedule_revision')
+                or any(row.get(k) != event.get(k) for k in ('date', 'time', 'remind_before'))):
+            return None
+        return {
+            **event,
+            **{k: row.get(k) for k in ('title', 'date', 'time', 'created_by', 'remind_before')},
+            'revision': row.get('updated_at'),
+        }
 
     def complete_due_reminder(self, event):
-        if not isinstance(event,dict): return
-        self.reminders_path.parent.mkdir(parents=True,exist_ok=True)
-        completed={**event,'status':'processed'}
-        with self.reminders_path.open('a',encoding='utf-8') as handle:
-            handle.write(json.dumps(completed,ensure_ascii=False)+'\n')
-            handle.flush(); os.fsync(handle.fileno())
+        if not isinstance(event, dict):
+            return
+        _append_jsonl(self.reminders_path, {**event, 'status': 'processed'})
 
     def claim_daily_reminder(self, at=None):
         return self._claim_daily(self.daily_reminder_path, at or datetime.fromisoformat(now()), 30)
+
+    def fail_daily_reminder(self, day):
+        with self.store.mutex:
+            _append_jsonl(self.daily_reminder_path, {'day': day, 'failed': True, 'at': now()})
 
     def claim_daily_hint(self):
         event = self._claim_daily(self.daily_hint_path, datetime.fromisoformat(now()), 50)
         if event:
             from veil import prompts
-            return f"{event['day']} 的每日待办还有 "+', '.join(event['pending'])+'。'+prompts.text('life.daily_hint.delivery')
+            return f"{event['day']} 的每日待办还有 " + ', '.join(event['pending']) + '。' + prompts.text('life.daily_hint.delivery')
+
+    def pending_daily(self, day, ids=None):
+        rows = self.read()
+        checks = self.daily_checks(rows)['days'].get(day, {})
+        return [
+            r for r in rows
+            if r.get('kind') == 'note' and r.get('repeat') == 'daily'
+            and (ids is None or r['id'] in ids) and r.get('state') != 'paused'
+            and r.get('created_at', '')[:10] <= day and checks.get(r['id'], {}).get('state') != 'completed'
+        ]
 
     def _claim_daily(self, path, current, start_minute):
-        if not (current.hour<6 or current.hour==23 and current.minute>=start_minute): return None
-        day=(current.date()-timedelta(days=current.hour<6)).isoformat()
+        if not (current.hour < 6 or (current.hour == 23 and current.minute >= start_minute)):
+            return None
+        day = (current.date() - timedelta(days=current.hour < 6)).isoformat()
         with self.store.mutex:
-            if any(self._daily_claims(self.daily_reminder_path, day)): return None
-            if path!=self.daily_reminder_path and any(self._daily_claims(path,day)): return None
-            rows=self.read()
-            checks=self.daily_checks(rows)['days'].get(day,{})
-            pending=[r for r in rows if r.get('kind')=='note' and r.get('repeat')=='daily'
-                     and r.get('created_at','')[:10]<=day and checks.get(r['id'],{}).get('state')!='completed']
-            if not pending: return None
-            event={'day':day,'pending':[r['title'] for r in pending],
-                   'ids':[r['id'] for r in pending],'at':current.isoformat()}
-            path.parent.mkdir(parents=True,exist_ok=True)
-            with path.open('a',encoding='utf-8') as handle:
-                row=event if path==self.daily_reminder_path else {k:event[k] for k in ('day','ids','at')}
-                handle.write(json.dumps(row,ensure_ascii=False)+'\n')
-                handle.flush(); os.fsync(handle.fileno())
+            # Never run a second paid wake. A failed wake can still leave one hint in ordinary chat.
+            if any(self._daily_claims(path, day)):
+                return None
+            if path == self.daily_hint_path:
+                attempts = list(self._daily_claims(self.daily_reminder_path, day))
+                if attempts and not attempts[-1].get('failed'):
+                    return None
+            pending = self.pending_daily(day)
+            if not pending:
+                return None
+            event = {
+                'day': day,
+                'pending': [r['title'] for r in pending],
+                'ids': [r['id'] for r in pending],
+                'at': current.isoformat(),
+            }
+            row = event if path == self.daily_reminder_path else {k: event[k] for k in ('day', 'ids', 'at')}
+            _append_jsonl(path, row)
             return event
 
     @staticmethod
     def _daily_claims(path, day):
-        if not path.exists(): return
-        for line in path.read_bytes().splitlines():
-            try: row=json.loads(line)
-            except (ValueError,UnicodeError): continue
-            if isinstance(row,dict) and row.get('day')==day: yield row
+        for row in _iter_jsonl(path):
+            if row.get('day') == day:
+                yield row
 
     def undo_auto(self, undo_id):
-        if not isinstance(undo_id,str) or not re.fullmatch(r'[0-9a-f]{24}',undo_id):
+        if not isinstance(undo_id, str) or not re.fullmatch(r'[0-9a-f]{24}', undo_id):
             raise ValueError('invalid undo request')
-        path=self.path.with_name('calendar-agreements.jsonl')
+        path = self.path.with_name('calendar-agreements.jsonl')
         with self.store.mutex:
-            if not path.exists(): raise ValueError('undo expired')
-            entries=[]
-            for line in path.read_bytes().splitlines():
-                try: entries.append(json.loads(line))
-                except (ValueError,UnicodeError): continue
-            if any(e.get('undone')==undo_id for e in entries if isinstance(e,dict)):
-                raise ValueError('already undone')
-            entry=next((e for e in reversed(entries) if isinstance(e,dict) and e.get('undo_id')==undo_id),None)
-            if not entry or datetime.fromisoformat(now())-datetime.fromisoformat(entry['at'])>timedelta(hours=24):
+            if not path.exists():
                 raise ValueError('undo expired')
-            after=entry['after']; before=entry['before']; rows=self.read()
-            current=next((r for r in rows if r.get('id')==after.get('id')),None)
+            entries = list(_iter_jsonl(path))
+            if any(e.get('undone') == undo_id for e in entries):
+                raise ValueError('already undone')
+            entry = next((e for e in reversed(entries) if e.get('undo_id') == undo_id), None)
+            if not entry or datetime.fromisoformat(now()) - datetime.fromisoformat(entry['at']) > timedelta(hours=24):
+                raise ValueError('undo expired')
+            after, before, rows = entry['after'], entry['before'], self.read()
+            current = next((r for r in rows if r.get('id') == after.get('id')), None)
             if current != identity_fields(after):
                 raise ValueError('record changed since automatic update')
-            if before: rows[rows.index(current)]=before
-            else: rows.remove(current)
+            if before:
+                rows[rows.index(current)] = before
+            else:
+                rows.remove(current)
             self._save(rows)
-            with path.open('a',encoding='utf-8') as handle:
-                handle.write(json.dumps({'undone':undo_id,'at':now()},ensure_ascii=False)+'\n')
-                handle.flush(); os.fsync(handle.fileno())
+            _append_jsonl(path, {'undone': undo_id, 'at': now()})
             return before
 
     # Keep each change so past days can be reconstructed.
     def _log_check(self, row, state, actor, stamp, day=None, *, followup=None, snoozed_until=None):
-        self.checks_path.parent.mkdir(parents=True,exist_ok=True)
         # A line cut short by an earlier failed write (disk full, say) is closed off first, so this line stays
         # whole and readable; the broken piece is skipped when read.
-        broken=False
-        if self.checks_path.exists() and self.checks_path.stat().st_size:
-            with self.checks_path.open('rb') as handle:
-                handle.seek(-1,os.SEEK_END); broken=handle.read(1)!=b'\n'
-        with self.checks_path.open('a',encoding='utf-8') as handle:
-            if broken: handle.write('\n')
-            handle.write(json.dumps({'day':day or stamp[:10],'id':row['id'],'title':row['title'],
-                                     'state':_check_state(state),'at':stamp,'by':actor,
-                                     **({'followup': followup} if followup else {}),
-                                     **({'snoozed_until': snoozed_until} if snoozed_until else {})},ensure_ascii=False)+'\n')
-            handle.flush(); os.fsync(handle.fileno())
+        entry = {
+            'day': day or stamp[:10],
+            'id': row['id'],
+            'title': row['title'],
+            'state': _check_state(state),
+            'at': stamp,
+            'by': actor,
+            **({'followup': followup} if followup else {}),
+            **({'snoozed_until': snoozed_until} if snoozed_until else {}),
+        }
+        _append_jsonl(self.checks_path, entry, close_torn_line=True)
         self.revision += 1
 
     def _catch_up_last_day(self, original, today, checks):
         """The record as last saved is how that day ended. If that day is already over and its log line was
         lost (the save went through but the log could not be written), write it in for that day, with the
         time it really happened, so a tick from yesterday is not missing from yesterday nor moved to today."""
-        day=str(original.get('updated_at') or '')[:10]
-        started=checks['started']
-        if not day or day>=today or not started or day<started: return
-        done=original.get('state')=='completed' and str(original.get('completed_at') or '')[:10]==day
-        if checks['days'].get(day, {}).get(original['id'], {}).get('state', 'unchecked') != _check_state('completed' if done else 'active'):
-            self._log_check(original,'completed' if done else 'active',original.get('updated_by'),
-                            original['completed_at'] if done else original['updated_at'])
+        day = str(original.get('updated_at') or '')[:10]
+        started = checks['started']
+        if not day or day >= today or not started or day < started:
+            return
+        done = original.get('state') == 'completed' and str(original.get('completed_at') or '')[:10] == day
+        expected = _check_state('completed' if done else 'active')
+        if checks['days'].get(day, {}).get(original['id'], {}).get('state', 'unchecked') != expected:
+            self._log_check(
+                original, 'completed' if done else 'active', original.get('updated_by'),
+                original['completed_at'] if done else original['updated_at'],
+            )
+
     def ensure_checks_started(self, today=None):
         """The day the log starts: before it a past day can only be partly reconstructed. Daily to-dos already
         ticked that day are written in as the log's first lines, so the start day keeps them too."""
         with self.store.mutex:
-            if self.checks_path.exists(): return
-            day=today or now()[:10]
-            ticked=[r for r in (effective(r) for r in self.read()) if r.get('kind')=='note' and r.get('repeat') in ('daily','weekly')
-                    and r.get('state')=='completed' and str(r.get('completed_at') or '')[:10]==day]
-            lines = [{'started':day}, *({'day':day,'id':row['id'],'title':row.get('title'),
-                                          'state':'completed','at':row['completed_at'],'by':row.get('updated_by')}
-                                         for row in ticked)]
-            atomic_write_bytes(self.checks_path,
-                               ''.join(json.dumps(row,ensure_ascii=False)+'\n' for row in lines).encode('utf-8'))
+            if self.checks_path.exists():
+                return
+            day = today or now()[:10]
+            ticked = [
+                r for r in (effective(r) for r in self.read())
+                if r.get('kind') == 'note' and r.get('repeat') in ('daily', 'weekly')
+                and r.get('state') == 'completed' and str(r.get('completed_at') or '')[:10] == day
+            ]
+            lines = [
+                {'started': day},
+                *({
+                    'day': day, 'id': row['id'], 'title': row.get('title'),
+                    'state': 'completed', 'at': row['completed_at'], 'by': row.get('updated_by'),
+                } for row in ticked),
+            ]
+            atomic_write_bytes(
+                self.checks_path,
+                ''.join(json.dumps(row, ensure_ascii=False) + '\n' for row in lines).encode('utf-8'),
+            )
+
     def daily_checks(self, rows=None, *, record_id=None):
         """{'started': day or None, 'days': {day: {id: {'state','at','by','title'}}}} — last entry per day wins.
         Before the log started, completions found in the records' own history are added as evidence."""
         with self.store.mutex:
-            lines=self.checks_path.read_bytes().splitlines() if self.checks_path.exists() else []
-            rows=self.read() if rows is None else rows
-        started=None; days={}
-        for line in lines:
-            try: item=json.loads(line.decode('utf-8'))
-            except (ValueError,UnicodeError): continue
-            if not isinstance(item,dict): continue
+            entries = list(_iter_jsonl(self.checks_path))
+            rows = self.read() if rows is None else rows
+        started, days = None, {}
+        for item in entries:
             if 'started' in item:
-                started=started or item['started']; continue
-            if (record_id is None or item.get('id') == record_id) and item.get('state') in ('unchecked', 'completed') and _ok_date(item.get('day')) and isinstance(item.get('id'),str):
-                days.setdefault(item['day'],{})[item['id']]=identity_fields({k: item.get(k) for k in ('state', 'at', 'by', 'title')} |
-                    {k: item[k] for k in ('followup', 'snoozed_until') if k in item})
+                started = started or item['started']
+                continue
+            if ((record_id is None or item.get('id') == record_id)
+                    and item.get('state') in ('unchecked', 'completed')
+                    and _ok_date(item.get('day')) and isinstance(item.get('id'), str)):
+                days.setdefault(item['day'], {})[item['id']] = identity_fields(
+                    {k: item.get(k) for k in ('state', 'at', 'by', 'title')}
+                    | {k: item[k] for k in ('followup', 'snoozed_until') if k in item}
+                )
         for row in rows:
-            if row.get('kind')!='note' or row.get('repeat') not in ('daily','weekly'): continue
+            if row.get('kind') != 'note' or row.get('repeat') not in ('daily', 'weekly'):
+                continue
             # history keeps each version with the time it was saved: a saved "completed" was a tick that day
-            versions=[*row.get('history',[]),{'at':row.get('updated_at'),'by':row.get('updated_by'),'state':row.get('state')}]
-            stamps=[(v.get('at'),v.get('by')) for v in versions if v.get('state')=='completed']
-            if row.get('completed_at'): stamps.append((row['completed_at'],row.get('updated_by')))
-            for at,by in stamps:
-                day=str(at or '')[:10]
-                if not _ok_date(day) or started and day>=started: continue
-                days.setdefault(day,{}).setdefault(row['id'],{'state':'completed','at':at,'by':by,
-                                                              'title':row.get('title'),'reconstructed':True})
-        return {'started':started,'days':days}
+            versions = [
+                *row.get('history', []),
+                {'at': row.get('updated_at'), 'by': row.get('updated_by'), 'state': row.get('state')},
+            ]
+            stamps = [(v.get('at'), v.get('by')) for v in versions if v.get('state') == 'completed']
+            if row.get('completed_at'):
+                stamps.append((row['completed_at'], row.get('updated_by')))
+            for at, by in stamps:
+                day = str(at or '')[:10]
+                if not _ok_date(day) or (started and day >= started):
+                    continue
+                days.setdefault(day, {}).setdefault(
+                    row['id'],
+                    {'state': 'completed', 'at': at, 'by': by, 'title': row.get('title'), 'reconstructed': True},
+                )
+        return {'started': started, 'days': days}
 
     def _mood_days(self):
         if not self.moods_path.exists():
@@ -705,14 +826,19 @@ class LifeRecords:
 
     def moods(self):
         with self.store.mutex:
-            return {day: {semantic_role(person): slot for person, slot in people.items()}
-                    for day, people in self._mood_days().items()}
+            return {
+                day: {semantic_role(person): slot for person, slot in people.items()}
+                for day, people in self._mood_days().items()
+            }
 
     def set_mood(self, day, person, emoji):
-        person=semantic_role(person)
-        if person not in MOOD_PEOPLE or not _ok_date(day): raise ValueError('invalid mood')
-        if day>now()[:10]: raise ValueError('a mood cannot be set for a future day')
-        if emoji and not valid_emoji(emoji): raise ValueError('mood must be one emoji')
+        person = semantic_role(person)
+        if person not in MOOD_PEOPLE or not _ok_date(day):
+            raise ValueError('invalid mood')
+        if day > now()[:10]:
+            raise ValueError('a mood cannot be set for a future day')
+        if emoji and not valid_emoji(emoji):
+            raise ValueError('mood must be one emoji')
         with self.store.mutex:
             days = self._mood_days()
             slot = {key: value for key, value in days.get(day, {}).items() if semantic_role(key) != person}
@@ -722,8 +848,10 @@ class LifeRecords:
                 days[day] = slot
             else:
                 days.pop(day, None)
-            atomic_write_bytes(self.moods_path,
-                               (json.dumps({'days': days}, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
+            atomic_write_bytes(
+                self.moods_path,
+                (json.dumps({'days': days}, ensure_ascii=False, indent=2) + '\n').encode('utf-8'),
+            )
             self.revision += 1
             return {semantic_role(key): value for key, value in slot.items()}
 
@@ -806,6 +934,18 @@ class LifeRecords:
 
     def _list_records(self, args):
         kind = args.get('kind')
+        start, end = args.get('date_from'), args.get('date_to')
+        if 'date' in args:
+            if start is not None or end is not None:
+                raise ValueError('Use date or a date range, not both.')
+            if not _ok_date(args['date']):
+                raise ValueError('Use date YYYY-MM-DD.')
+            start = end = args['date']
+        ranged = start is not None or end is not None
+        if ranged and kind not in (None, 'event'):
+            raise ValueError('Date filters apply to events only.')
+        if any(day is not None and not _ok_date(day) for day in (start, end)) or (start and end and start > end):
+            raise ValueError('Use an ordered YYYY-MM-DD date range.')
         if kind == 'period':
             return self.periods(), 'period records'
 
@@ -821,25 +961,30 @@ class LifeRecords:
         today = current.date().isoformat()
         rows = [effective(row, today) for row in saved
                 if row.get('kind') not in ('diary', 'sticky') and (not kind or row.get('kind') == kind)]
+        state = args.get('state', 'active' if kind == 'deadline' else None)
+        if state is not None:
+            rows = [r for r in rows if r.get('state') == state]
+        if 'id' in args:
+            rows = [r for r in rows if r['id'] == args['id']]
         if kind == 'deadline':
-            active = sorted((row for row in rows if row.get('state') == 'active'), key=lambda row: row['date'])
             return [
-                {**{key: row[key] for key in ('id', 'title', 'content', 'date')},
+                {**{key: row[key] for key in ('id', 'title', 'content', 'date', 'state')},
                  'days_left': (calendar_date.fromisoformat(row['date']) - current.date()).days}
-                for row in active
+                for row in sorted(rows, key=lambda r: r['date'])
             ], 'deadlines'
 
-        start, end = args.get('date_from'), args.get('date_to')
-        if start is not None or end is not None:
-            if kind not in (None, 'event'):
-                raise ValueError('date_from and date_to only apply to events')
-            if any(day is not None and not _ok_date(day) for day in (start, end)):
-                raise ValueError('date_from and date_to must be YYYY-MM-DD')
-            events = [row for row in rows if row.get('kind') == 'event'
-                      and (start is None or row.get('date', '') >= start)
-                      and (end is None or row.get('date', '') <= end)]
-            events.sort(key=lambda row: (row.get('date', ''), row.get('time') or '99:99'))
-            return events[:200], 'life records'
+        if ranged or kind == 'event':
+            events = [r for r in rows if r['kind'] == 'event'
+                      and (start is None or r['date'] >= start)
+                      and (end is None or r['date'] <= end)]
+            events.sort(key=lambda r: (r['date'], r.get('time') or '99:99'))
+            if not ranged:
+                # Keep today's entries ahead of the archive even if the tool result is clipped.
+                events = ([r for r in events if r['date'] >= today]
+                          + [r for r in reversed(events) if r['date'] < today])
+            if 'id' not in args:
+                events = [_event_summary(r, details=ranged) for r in events[:200]]
+            return events, 'life records'
 
         weekly = [row for row in rows if row.get('repeat') == 'weekly']
         if weekly:
@@ -849,6 +994,12 @@ class LifeRecords:
                 if day and (entry := checks.get(day, {}).get(row['id'])):
                     row['occurrence'] = {'day': day, **current_weekly_check(entry, current)}
         visible, _ = fold_completed(rows)
+        if not kind and 'id' not in args:
+            # Don't let the event archive evict standing tasks or reverse their order.
+            current = [_event_summary(r) for r in visible if r['kind'] == 'event' and r['date'] == today]
+            other = [r for r in visible if r['kind'] != 'event']
+            events = [_event_summary(r) for r in reversed(visible) if r['kind'] == 'event' and r['date'] != today]
+            return (current + other + events)[:100], 'life records'
         return visible[-100:], 'life records'
 
     def invoke(self, args):
@@ -857,10 +1008,10 @@ class LifeRecords:
                 raise ValueError('invalid arguments')
             action = args.get('action')
             key = args.get('id')
-            if args.get('kind')=='care':
+            if args.get('kind') == 'care':
                 from veil.life.life_care import manage
-                result=manage(self.path.parent,args,datetime.fromisoformat(now()))
-                return json.dumps(result,ensure_ascii=False),'成功','睡眠约定'
+                result = manage(self.path.parent, args, datetime.fromisoformat(now()))
+                return json.dumps(result, ensure_ascii=False), '成功', '睡眠约定'
             if action == 'list':
                 result, summary = self._list_records(args)
             elif action == 'followup':
@@ -921,6 +1072,7 @@ def desktop_records(chat):
             continue
         status = old.get('status', 'completed')
         row = _desktop_active_task(old, read_only=True)
+        row['archived'] = True
         if status == 'completed':
             row['completed_at'] = row['updated_at']
         rows.append(row)
@@ -930,12 +1082,15 @@ def desktop_records(chat):
 
 
 def _desktop_active_task(task, *, read_only):
+    progress = task.get('progress', [])
+    if task.get('status') == 'completed' and (evidence := task.get('completion_evidence')):
+        progress = [*progress, {'time': task.get('updated_at', ''), 'text': evidence}]
     return {'id': 'long-task:' + task['task_id'], 'kind': 'plan',
             'title': task.get('title', ''), 'content': task.get('goal', ''), 'owner': 'character',
             'date': task.get('created_at', '')[:10], 'state': task.get('status', 'completed'), 'created_by': 'character',
             'created_at': task.get('created_at', ''), 'updated_by': semantic_role(task.get('updated_by', 'character')),
             'updated_at': task.get('updated_at', ''), 'source': 'long_task_update',
-            'revision': task.get('edit_revision', 0), 'progress': task.get('progress', []), 'read_only': read_only}
+            'revision': task.get('edit_revision', 0), 'progress': progress, 'read_only': read_only}
 
 
 def edit_desktop_record(chat, body):
@@ -956,6 +1111,9 @@ def edit_desktop_record(chat, body):
         if len(body) != 1 or not isinstance(key, str) or not key:
             return 400, {'error': 'invalid lookup'}
         try:
+            if key.startswith('long-task:'):
+                task = chat.long_tasks.desktop_detail(key.removeprefix('long-task:'))
+                return 200, {'found': bool(task), 'record': _desktop_active_task(task, read_only=True) if task else None}
             row = next((r for r in chat.life_records.read() if isinstance(r, dict)
                         and r.get('id') == key and r.get('kind') != 'diary'), None)
         except (OSError, ValueError):

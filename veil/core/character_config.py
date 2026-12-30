@@ -307,13 +307,16 @@ def load_character(root, character_id):
         threads = autonomy.get('threads', True)
         if type(threads) is not bool:
             raise ValueError('autonomy.threads must be boolean')
+        garden_wake = autonomy.get('garden_wake_enabled', False)
+        if type(garden_wake) is not bool:
+            raise ValueError('autonomy.garden_wake_enabled must be boolean')
         autonomy_input = autonomy.get('max_input_tokens')
         max_tool_steps = autonomy.get('max_tool_steps')
         autonomy = {'interval_minutes': interval, 'daily_max_runs': daily_runs,
                     'daily_budget_cny': autonomy_daily,
                     'min_alarm_gap_minutes': min_alarm_gap,
                     'quiet_hours': quiet_hours, 'quiet_hours_enabled': quiet_enabled,
-                    'threads': threads}
+                    'threads': threads, 'garden_wake_enabled': garden_wake}
         if autonomy_input is not None:
             autonomy['max_input_tokens'] = positive_int(autonomy_input)
         if max_tool_steps is not None:

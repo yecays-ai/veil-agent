@@ -75,7 +75,7 @@ class PeterPageTests(unittest.TestCase):
         with phone_test.serve(create_local_server(self.hub, phone_test.LOCAL_KEY, 0)) as desktop:
             data = self.root / 'data'
             (data / 'web_service.json').write_text(
-                json.dumps({'port': desktop, 'token': phone_test.LOCAL_KEY}), encoding='utf8')
+                json.dumps({'port': desktop, 'token': phone_test.LOCAL_KEY, 'role_id': 'test'}), encoding='utf8')
             server = create_server('127.0.0.1', 0, '127.0.0.0/24', data, phone_test.KEY, 'test')
             with phone_test.serve(server) as phone:
                 path = '/api/peter-page'
@@ -228,7 +228,7 @@ class PeterPageTests(unittest.TestCase):
         with phone_test.serve(create_local_server(self.hub, phone_test.LOCAL_KEY, 0)) as desktop:
             data = self.root / 'data'
             (data / 'web_service.json').write_text(
-                json.dumps({'port': desktop, 'token': phone_test.LOCAL_KEY}), encoding='utf8')
+                json.dumps({'port': desktop, 'token': phone_test.LOCAL_KEY, 'role_id': 'test'}), encoding='utf8')
             server = create_server('127.0.0.1', 0, '127.0.0.0/24', data, phone_test.KEY, 'test')
             with phone_test.serve(server) as phone:
                 buffer = BytesIO()

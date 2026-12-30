@@ -98,7 +98,7 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(by_tool['hold']['name'], 'hold')
         self.assertIsNone(by_tool['hold']['group'])
         self.assertEqual(by_tool['trace_mem']['group'], 'memory_admin')
-        self.assertEqual(report['always_on_bytes'], by_tool['hold']['bytes'])
+        self.assertEqual(report['always_on_bytes'], by_tool['hold']['bytes'] + by_tool['expand_capability']['bytes'])
         self.assertEqual([(item['kind'], item['group']) for item in report['over']], [('group', 'mcp_weather')])
 
 
@@ -124,6 +124,14 @@ tool_groups = [{groups}]
             schema('mcp__galatea_garden__get_thread'), schema('mcp__galatea_garden__nostos_status'),
             schema('mcp__nowhere__walk'), schema('mcp__weather__today')]
         self.chat.mcp_services.has_stateful_services.return_value = False
+
+    def test_manifest_reads_do_not_block_retry_and_checkup_only_writes_on_append(self):
+        from veil.tools.tool_facts import requires_replay_guard
+
+        for name in ('profile_sheet', 'patch_notes'):
+            self.assertFalse(requires_replay_guard(name, {}, None))
+        for action in ('read', 'list', 'append'):
+            self.assertEqual(requires_replay_guard('memory_checkup', dict(action=action), None), action == 'append')
 
     def test_checkup_tool_reads_and_appends_to_local_issue(self):
         from veil.brain.checkups import archive
@@ -206,6 +214,135 @@ tool_groups = [{groups}]
         self.assertNotIn('check_phone', self.names())
         self.assertNotIn('peek_phone_screen', self.names())
         self.assertEqual(call('check_phone').state, '被拒绝')
+
+    def test_live_heart_chat_uses_a_clean_ble_thread(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from importlib.util import find_spec
+
+        from veil.chat.tool_dispatch import _execute_tool_call
+        from veil.life import watch_pulse
+        from veil.phone_activity import activity
+
+        # Stub only the radio. On Windows the actual Bleak apartment check still runs.
+        try:
+            from bleak.backends.winrt.util import assert_mta
+            from bleak.exc import (
+                BleakBluetoothNotAvailableError,
+                BleakBluetoothNotAvailableReason,
+                BleakError,
+            )
+            adapter_error = BleakBluetoothNotAvailableError('synthetic-private-id', BleakBluetoothNotAvailableReason.POWERED_OFF)
+            has_sta = find_spec('pythoncom') is not None
+        except ImportError:
+            has_sta, assert_mta = False, None
+            BleakError = ConnectionError
+            adapter_error = BleakError('synthetic-private-id')
+            adapter_error.reason = SimpleNamespace(name='POWERED_OFF')
+        root = self.chat.store.root / self.cfg.id
+        activity(root, 'pair', device='fixture')
+        caller = None
+        scans = []
+        closed = []
+        scan_started, resume_scan = threading.Event(), threading.Event()
+        stall_scan = False
+        scan_error = None
+
+        async def discover(**_):
+            scans.append(threading.get_ident())
+            if assert_mta:
+                await assert_mta()
+            if scan_error:
+                raise scan_error
+            if stall_scan:
+                scan_started.set()
+                self.assertTrue(resume_scan.wait(5))
+            device = SimpleNamespace(address='synthetic-band', name='HUAWEI Band')
+            return {'fixture': (device, SimpleNamespace(local_name=None))}
+
+        class Client:
+            def __init__(self, device, **_):
+                self.device = device
+
+            async def __aenter__(self):
+                return self
+
+            async def start_notify(self, _, received):
+                received(None, bytes([6, 79]))
+
+            async def __aexit__(self, *_):
+                closed.append(self.device.address)
+
+        fake_ble = SimpleNamespace(BleakScanner=SimpleNamespace(discover=discover), BleakClient=Client)
+        modules = {'bleak': fake_ble, 'bleak.exc': SimpleNamespace(BleakError=BleakError)}
+        with patch.dict('sys.modules', modules), ThreadPoolExecutor(max_workers=1) as pool:
+            # Establish the pairing through the normal activity entry in an ordinary worker.
+            found = pool.submit(activity, root, 'pulse_scan', device='fixture').result()
+            activity(root, 'pulse_on', device='fixture', body=found)
+            for sta in (False, True) if has_sta else (False,):
+                with self.subTest(sta=sta):
+                    received = []
+                    self.chat.model.reset_mock()
+
+                    def model(messages, **kwargs):
+                        if self.chat.model.call_count == 1:
+                            reply = tool_response([_call('check_phone', {'view': 'live'}, 'pulse')])
+                        else:
+                            received.extend(m['content'] for m in messages if m.get('tool_call_id') == 'pulse')
+                            reply = _text_message('Read it.')
+                        return reply, 10, 2, 0
+
+                    self.chat.model.side_effect = model
+
+                    def send():
+                        nonlocal caller
+                        caller = threading.get_ident()
+                        if sta:
+                            import pythoncom
+
+                            pythoncom.CoInitialize()
+                        try:
+                            self.chat.send('Check my current heart rate.')
+                        finally:
+                            if sta:
+                                pythoncom.CoUninitialize()
+
+                    pool.submit(send).result()
+                    self.assertEqual(self.chat.model.call_count, 2)
+                    self.assertIn('"bpm": 79', str(received))
+                    self.assertNotEqual(scans[-1], caller)
+            self.assertEqual(closed, ['synthetic-band'] * (2 if has_sta else 1))
+            stall_scan = True
+            call = SimpleNamespace(id='pulse-stop', function=SimpleNamespace(name='check_phone', arguments='{"view":"live"}'))
+            task = pool.submit(_execute_tool_call, self.chat, call, 'stop-probe', call.id, False,
+                               offered=chat_tools.tool_schemas(self.chat))
+            try:
+                self.assertTrue(scan_started.wait(5))
+                with self.assertRaisesRegex(ValueError, '正在读取'):
+                    watch_pulse.read()
+                self.chat.user_stop.set()
+            finally:
+                resume_scan.set()
+            result = task.result(timeout=5)
+            self.chat.user_stop.clear()
+            self.assertIn('已停止', result.result)
+            self.assertEqual(closed, ['synthetic-band'] * (2 if has_sta else 1))
+            self.assertFalse(watch_pulse._radio.locked())
+            stall_scan = False
+            for scan_error, expected in (
+                (TimeoutError(), '超时'),
+                (ImportError('synthetic-private-id'), '组件无法加载'),
+                (BleakError('Thread is configured for Windows GUI'), 'COM STA'),
+                (BleakError('synthetic-private-id'), '蓝牙服务读取失败'),
+                (adapter_error, 'POWERED_OFF'),
+                (OSError(5, 'synthetic-private-id'), '错误码 5'),
+            ):
+                with self.subTest(error=type(scan_error).__name__):
+                    result = pool.submit(_execute_tool_call, self.chat, call, 'error-probe', call.id, False,
+                                         offered=chat_tools.tool_schemas(self.chat)).result()
+                    self.assertIn(expected, result.result)
+                    self.assertNotIn('synthetic-private-id', result.result)
+                    self.assertFalse(watch_pulse._radio.locked())
 
     def test_my_log_daily_tool_rankings(self):
         from datetime import datetime, timedelta
@@ -476,6 +613,9 @@ tool_groups = [{groups}]
         self.assertEqual(row['bytes'], len(json.dumps(definition, ensure_ascii=False).encode('utf-8')))
         editor = next(x for x in editor_rows if x['id'] == 'tool.shell')
         self.assertEqual(editor['text'], description)
+        self.chat.tool_groups = ()
+        self.assertIn('每轮都带', next(x for x in _tool_rows(self.chat) if x['id'] == 'tool.shell')['site'])
+        self.assertFalse(self.chat.mcp_services.schemas.call_args.kwargs['start'])
 
 
 if __name__ == '__main__':

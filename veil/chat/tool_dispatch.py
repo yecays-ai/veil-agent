@@ -48,9 +48,11 @@ def local_mcp_tool(chat, arguments, autonomy):
         folder = chat.files.workspace.resolve() / 'mcp-local'
         if not args:
             with services.lock:
-                return f'python={sys.executable}\nrevision={services.revision}\nscript folder={folder}', '成功', 'mcp_local'
+                from veil.paths import PROJECT_ROOT
+                guide = PROJECT_ROOT / 'docs/examples/README.md'
+                return (f'python={sys.executable}\nrevision={services.revision}\nscript folder={folder}\ndeveloper guide={guide}',
+                        '成功', 'mcp_local')
         result = change_local(services, args, chat.user_stop, folder=folder)
-        chat.refresh_tool_inventory()
         return result, '成功', 'mcp_local'
     except ValueError as exc:
         return str(exc), '被拒绝', 'mcp_local'
@@ -256,8 +258,9 @@ def _dispatch_builtin(chat, name, args, request_id, tool_call_id, autonomy, offe
         'card_action': lambda: virtual_cards.card_action(chat, args),
         'nudge': lambda: execute_message_interact(chat, args),
         'expand_capability': lambda: chat_tools.expand_capability(chat, args),
-        'mcp_status': lambda: chat.mcp_services.status_tool(args, can_request=not autonomy and any(
-            s['function']['name'] == 'beg_lan' for s in offered)),
+        'mcp_status': lambda: chat.mcp_services.status_tool(
+            args, host_task=chat.host_turn.host_access(), should_stop=_stop_check(chat, autonomy),
+            can_request=not autonomy and any(s['function']['name'] == 'beg_lan' for s in offered)),
         'mcp_local': lambda: local_mcp_tool(chat, args, autonomy),
         'swap_brain': lambda: chat.model_router.invoke_tool(
             chat.cfg, chat.budget, chat.model, args,
@@ -306,9 +309,7 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
                     activity_detail = result.detail
             elif chat.long_tasks.handles(name):
                 result, state, summary = chat.long_tasks.invoke(
-                    name, args, jobs=chat.user_notices, wake_id=chat.bg.run_id if autonomy and chat.bg else None,
-                    owner=not autonomy and chat.host_turn.owner_job_controls(),
-                    task_control=not autonomy and chat.host_turn.host_access(), should_stop=_stop_check(chat, autonomy),
+                    name, args, **chat_tools.task_access(chat, autonomy), should_stop=_stop_check(chat, autonomy),
                 )
             elif chat.tools:
                 if name == 'mem_shelf':

@@ -30,12 +30,11 @@ def _row(entry):
 
 def _tool_rows(chat):
     """One row per tool this role offers. Keyed by the canonical tool name, titled as he sees it."""
+    from veil.chat.tool_schemas import tool_schemas
+    from veil.tools.tool_groups import effective_group
+
     rows = []
-    try:
-        from veil.chat.tool_schemas import tool_schemas
-        schemas = tool_schemas(chat, full=True)
-    except Exception:
-        return rows
+    schemas = tool_schemas(chat, full=True)
     overrides = prompts.tool_overrides()
     for schema in schemas:
         function = schema.get('function') if isinstance(schema, dict) else None
@@ -54,7 +53,7 @@ def _tool_rows(chat):
             'title': label,
             'kind': 'text',
             'kind_label': '工具说明',
-            'site': '工具定义里；' + ('每轮都带' if label in _always_on() else '打开对应组时带'),
+            'site': '工具定义里；' + ('打开对应组时带' if effective_group(label, chat.tool_groups, services=chat.mcp_services) else '每轮都带'),
             'editable': True,
             'overridden': overridden,
             'default_changed': False,
@@ -66,14 +65,6 @@ def _tool_rows(chat):
         })
     rows.sort(key=lambda row: row['title'].lower())
     return rows
-
-
-def _always_on():
-    try:
-        from veil.tools.tool_groups import ALWAYS_ON
-        return ALWAYS_ON
-    except Exception:
-        return frozenset()
 
 
 def page(chat=None):

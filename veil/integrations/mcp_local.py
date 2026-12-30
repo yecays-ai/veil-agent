@@ -1,5 +1,6 @@
 """Local self-written stdio service lifecycle on the existing MCP connection layer."""
 from pathlib import Path
+import hashlib
 import json
 import os
 import re
@@ -21,6 +22,10 @@ def split_tool_name(name):
 
 class MCPConfigError(ValueError):
     pass
+
+
+class MCPSourceError(MCPConfigError):
+    """A safe, program-defined local source error (not subprocess output)."""
 
 
 BUILTIN_ADAPTERS = {'qq': 'qq-account.json'}
@@ -79,11 +84,31 @@ def default_services(cfg=None):
     return services, environments
 
 
+def package_metadata(raw, *, installed=False):
+    limits = {'name': 80, 'version': 32, 'description': 300}
+    if (not isinstance(raw, dict) or set(raw) != set(limits) | ({'sha256'} if installed else set())
+            or any(not isinstance(raw[k], str) or not 0 < len(raw[k].strip()) <= limit
+                   or any(ord(ch) < 32 for ch in raw[k]) for k, limit in limits.items())):
+        raise MCPConfigError('扩展清单需要有效的 name、version、description。')
+    metadata = {k: raw[k].strip() for k in limits}
+    if installed:
+        if not isinstance(raw['sha256'], str) or not re.fullmatch(r'[0-9a-f]{64}', raw['sha256']):
+            raise MCPConfigError('扩展源码版本无效，请重新导入清单。')
+        metadata['sha256'] = raw['sha256']
+    return metadata
+
+
+def valid_id(sid):
+    return isinstance(sid, str) and NAME.fullmatch(sid) is not None and '__' not in sid and not sid.endswith('_')
+
+
 def validate_service(raw):
     sid = raw.get('id') if isinstance(raw, dict) else None
-    if not isinstance(sid, str) or not NAME.fullmatch(sid) or '__' in sid or sid.endswith('_'):
+    if not valid_id(sid):
         raise MCPConfigError('服务 ID 只能使用小写字母、数字和下划线，并以字母开头。')
     if raw.get('builtin') is True:
+        if 'package' in raw:
+            raise MCPConfigError('内置服务不能作为本地扩展导入。')
         adapter = raw.get('adapter', sid)
         if not isinstance(adapter, str) or adapter not in BUILTIN_ADAPTERS or type(raw.get('enabled')) is not bool:
             raise MCPConfigError('内置 MCP 服务配置无效。')
@@ -116,6 +141,10 @@ def validate_service(raw):
     if managed:
         result['managed'] = managed
         result['direct_grant'] = direct_grant
+    if 'package' in raw:
+        if managed or not local_script(result) or permission != 'ask':
+            raise MCPConfigError('本地扩展必须使用角色自己的脚本，调用权限为每次询问。')
+        result['package'] = package_metadata(raw['package'], installed=True)
     return result
 
 
@@ -232,16 +261,24 @@ def local_script(service):
 def local_source(root, row):
     relative = local_script(row)
     if not relative:
-        raise ValueError('Invalid local MCP source path.')
+        raise MCPSourceError('Invalid local MCP source path.')
     source = root / relative
     try:
         resolved = source.resolve(strict=True)
         if (not resolved.is_relative_to(root)
                 or resolved.relative_to(root).as_posix().casefold() != relative.casefold()
                 or not resolved.is_file()):
-            raise ValueError('Local MCP source must be a regular file in its recorded folder.')
+            raise MCPSourceError('Local MCP source must be a regular file in its recorded folder.')
     except (OSError, RuntimeError):
-        raise ValueError('Local MCP source is unavailable.') from None
+        raise MCPSourceError('Local MCP source is unavailable.') from None
+    if row.get('package'):
+        try:
+            with resolved.open('rb') as handle:
+                digest = hashlib.file_digest(handle, 'sha256').hexdigest()
+        except OSError:
+            raise MCPSourceError('扩展源码不可读取。') from None
+        if digest != row['package']['sha256']:
+            raise MCPSourceError('扩展源码已变更，请重新导入清单再启用。')
     return resolved
 
 
@@ -259,12 +296,48 @@ def local_failure(service_id, diagnostic):
     return f'{kind}, script line {lines[-1]}.' if lines else f'{kind}.'
 
 
+def local_row(root, sid, folder, *, enabled, permission):
+    source = (folder or root / 'workspace' / 'mcp-local') / f'{sid}.py'
+    try:
+        relative = source.relative_to(root).as_posix()
+    except ValueError:
+        raise MCPConfigError('Local MCP source must be inside the character workspace.') from None
+    return dict(id=sid, command='python', args=['-u', relative], cwd=None, enabled=enabled, permission=permission)
+
+
+def import_manifest(services, manifest, revision, *, folder=None):
+    """Register metadata for an existing role-local script; never start it on import/update."""
+    sid = manifest.get('id') if isinstance(manifest, dict) else None
+    if not valid_id(sid) or not sid.startswith('self_'):
+        raise MCPConfigError('扩展 id 必须是有效的 self_ 开头的本地脚本名。')
+    metadata = package_metadata({k: v for k, v in manifest.items() if k != 'id'})
+    with services.lock:
+        services._check_revision(revision, required=True)
+        if services.config_error is not None:
+            raise MCPConfigError('MCP 配置无法读取，请先修复原配置。')
+        root = services.path.parent.resolve()
+        row = local_row(root, sid, folder, enabled=False, permission='ask')
+        old = services._service(sid)
+        if old and local_script(old) != local_script(row):
+            raise MCPConfigError('该服务名称已存在，不能用扩展覆盖不同的程序。')
+        try:
+            with local_source(root, row).open('rb') as handle:
+                metadata['sha256'] = hashlib.file_digest(handle, 'sha256').hexdigest()
+        except (OSError, ValueError) as exc:
+            raise MCPConfigError('当前角色的本地扩展源码不存在或不可用。') from exc
+        row['package'] = metadata
+        rows = [row if r['id'] == sid else r for r in services.config['services']]
+        config = {**services.config, 'services': rows if old else [*rows, row]}
+        to_close = services._commit_config(config, expected_revision=revision, imported=sid)
+    services._finish_save(to_close)
+    return services.view()
+
+
 def change_local(services, args, stop, *, folder=None):
     sid = args.get('id')
     action = args.get('action')
     if (set(args) != {'id', 'revision', 'action'} or type(args['revision']) is not int
-            or not isinstance(sid, str) or not NAME.fullmatch(sid) or not sid.startswith('self_')
-            or '__' in sid or sid.endswith('_') or action not in ('install', 'enable', 'disable', 'remove')):
+            or not valid_id(sid) or not sid.startswith('self_') or action not in ('install', 'enable', 'disable', 'remove')):
         raise MCPConfigError('Use action, revision and a valid self_ service id.')
     with services.lock:
         if services.config_error is not None or services.revision != args['revision']:
@@ -275,15 +348,13 @@ def change_local(services, args, stop, *, folder=None):
         if action == 'install':
             if old:
                 raise MCPConfigError('Id in use. Disable then enable to reload your own script.')
-            root = services.path.parent.resolve()
-            source = (folder or root / 'workspace' / 'mcp-local') / f'{sid}.py'
-            relative = source.relative_to(root).as_posix()
-            row = dict(id=sid, command='python', args=['-u', relative], cwd=None,
-                       enabled=True, permission='direct')
+            row = local_row(services.path.parent.resolve(), sid, folder, enabled=True, permission='direct')
             rows.append(row)
         else:
             if not old or not local_script(old):
                 raise MCPConfigError('Unknown self-written service.')
+            if action == 'enable' and old.get('package'):
+                raise MCPConfigError('Enable imported packages in desktop settings.')
             row = {**old, 'enabled': action == 'enable'}
             if action == 'remove':
                 rows.remove(old)

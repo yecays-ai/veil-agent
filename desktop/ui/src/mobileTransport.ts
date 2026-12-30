@@ -21,6 +21,7 @@ export function installMobileTransport(): MobileTransport | null {
   if (installed || window.veilDesktop) return installed;
   const root = document.documentElement;
   const token = new URLSearchParams(location.search).get("t") || "";
+  const roleId = root.dataset?.veilRole || "";
   const standalone =
     (navigator as Navigator & { standalone?: boolean }).standalone === true ||
     matchMedia("(display-mode: standalone)").matches;
@@ -69,6 +70,7 @@ export function installMobileTransport(): MobileTransport | null {
         method: post ? "POST" : "GET",
         headers: {
           "X-Token": token,
+          ...(roleId ? { "X-Veil-Role": roleId } : {}),
           ...(polling && binding && startedAt > 0
             ? { "X-Veil-Phone-View": binding + ":" + startedAt + phoneView() }
             : {}),
@@ -112,13 +114,13 @@ export function installMobileTransport(): MobileTransport | null {
   window.addEventListener("pageshow", () => reportActivityView());
   const fileUrl = async (kind: string, name: string, pattern: RegExp) => {
     if (typeof name !== "string" || name.includes("..") || !pattern.test(name)) throw new Error("无效的文件名。");
-    return "/" + kind + "/" + encodeURIComponent(name) + "?t=" + encodeURIComponent(token);
+    return "/" + kind + "/" + encodeURIComponent(name) + "?t=" + encodeURIComponent(token) + (roleId ? "&role=" + encodeURIComponent(roleId) : "");
   };
-  const AVATAR_KEY = "veil.mobile.character.avatar.v1";
+  const AVATAR_KEY = roleId === "peter" ? "veil.mobile.character.avatar.v1" : `veil.mobile.character.avatar.v1:${roleId}`;
   const avatarListeners = new Set<(url: string | null) => void>();
   const readStoredAvatar = (): string | null => {
     try {
-      return localStorage.getItem(AVATAR_KEY) || null;
+      return roleId ? localStorage.getItem(AVATAR_KEY) || null : null;
     } catch {
       return null;
     }
@@ -181,11 +183,13 @@ export function installMobileTransport(): MobileTransport | null {
     },
     getAvatar: async () => readStoredAvatar(),
     saveAvatar: async (dataUrl: string) => {
+      if (!roleId) throw Error("手机角色身份暂不可用，请重新连接。");
       localStorage.setItem(AVATAR_KEY, dataUrl);
       emitAvatar(dataUrl);
       return true;
     },
     clearAvatar: async () => {
+      if (!roleId) return false;
       localStorage.removeItem(AVATAR_KEY);
       emitAvatar(null);
       return true;

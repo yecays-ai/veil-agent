@@ -715,6 +715,7 @@ class Hub:
                     'message_action_busy': self.message_action_busy, 'supports_reply_to': True,
                     'transcribing_voice': self.input_coordinator.transcribing_voice, 'stopping': self.stopping and not self.stopped,
                     'stopped': self.stopped, 'started_at': self.started_at, 'pending': self.pending, 'ready': self.ready,
+                    'role_id': getattr(getattr(self.chat, 'cfg', None), 'id', None),
                     'active_background_jobs': jobs.active_count() if jobs else 0, 'active_subagents': agents.active_count() if agents else 0}
         data['events'] = project_timeline_quotes(self.chat, data['events'])
         if compact:
@@ -803,8 +804,6 @@ def serve_chat(chat, hub, acceptance=False):
         from veil.tools.tools_agent import attach_game_tool
         hub.game_manager = LabGames(files.workspace, hub.game_port, files.lab.name)
         attach_game_tool(chat.tools, hub.game_manager)
-    if hasattr(chat, 'refresh_tool_inventory'):
-        chat.refresh_tool_inventory()
     settings_notices.connect_approval_timeline(hub, chat, hub.publish_removed)
     settings_notices.start_maintenance(hub)
     _restore_chat(chat, hub)
@@ -888,7 +887,7 @@ def main(argv=None):
                 server = start_server(hub, token, args.port)
             except OSError:
                 raise UserError('网页服务未能启动；请稍后重试。') from None
-            save_endpoint(endpoint_path, server.server_address[1], token, server.gateway_token)
+            save_endpoint(endpoint_path, server.server_address[1], token, server.gateway_token, role_id=cfg.id)
             failed = False
             try:
                 with connect(approval=hub.approval, output=hub.output, runtime_monitor=runtime_monitor) as chat:

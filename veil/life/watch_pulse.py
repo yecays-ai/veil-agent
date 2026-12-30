@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 from veil.core.facts import stable_hash
@@ -71,8 +72,20 @@ def read(target=None, check=None):
     if not _radio.acquire(blocking=False):
         raise ValueError('电脑正在读取手环，本次没有新读数。')
     try:
-        return asyncio.run(_read(target, check))
-    except (BleakError, OSError, ImportError) as exc:
-        raise ValueError('本次没有收到实时心率。可能是蓝牙连接中断、广播关闭或手环没有贴合。') from exc
+        # Windows UI tools can leave the caller in an STA without a message loop.
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            return worker.submit(lambda: asyncio.run(_read(target, check))).result()
+    except TimeoutError as exc:
+        raise ValueError('等待手环实时心率超时，本次没有收到可用读数。') from exc
+    except ImportError as exc:
+        raise ValueError('电脑蓝牙心率组件无法加载，本次没有实时读数。') from exc
+    except BleakError as exc:
+        if 'Thread is configured for Windows GUI' in str(exc):
+            raise ValueError('电脑蓝牙回调线程异常（COM STA），本次没有实时读数。') from exc
+        reason = getattr(getattr(exc, 'reason', None), 'name', type(exc).__name__)
+        raise ValueError(f'电脑蓝牙服务读取失败（{reason}），本次没有实时读数。') from exc
+    except OSError as exc:
+        code = getattr(exc, 'winerror', None) or exc.errno or '未知'
+        raise ValueError(f'电脑系统蓝牙操作失败（{type(exc).__name__}，错误码 {code}），本次没有实时读数。') from exc
     finally:
         _radio.release()
