@@ -5,7 +5,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -44,7 +44,7 @@ def _brain_memory(root: Path, role='fake'):
                 'brain': {'write_authority': True, 'shadow': False},
                 'retrieval': {'backend': 'brain'}}
     cfg = Character(role, 'Example', 'persona', 20, 1024, provider, 'fake', settings)
-    memory = Memory(cfg, store, Budget(store), Mock())
+    memory = Memory(cfg, store, Budget(store))
     memory._embedder = FakeEmbedder()
     return memory
 

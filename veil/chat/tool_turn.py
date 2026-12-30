@@ -108,7 +108,7 @@ class ToolTurn:
         )
         self.offered = self.pending_steer = None
         self.final = ''
-        self.snapshot_step_no, self.autonomy_tool_steps = int(self.tools_enabled), self.journal.resumed_steps
+        self.snapshot_step_no, self.autonomy_tool_steps = 0, self.journal.resumed_steps
         self.seen_results, self.repeats = set(), 0
         if not self.turn.dream:
             self.turn.next_reservation = self.turn.request_id
@@ -197,7 +197,7 @@ class ToolTurn:
                   getattr(self.context, 'experience_entries', ()))
         self.snapshot_step_no += 1
         steered_ids = self.pending_steer[2] if self.pending_steer else self.turn.steered_message_ids
-        self.snapshots.tool_step(self.snapshot_step_no, model_messages, self.offered, cfg, message_ids=steered_ids or None)
+        self.snapshots.step(self.snapshot_step_no, model_messages, self.offered, cfg=cfg, message_ids=steered_ids or None)
         processing.mark_input_read(self.chat)
         return request_byte_size(model_messages, self.offered)
 
@@ -206,6 +206,9 @@ class ToolTurn:
         if chat.turn is not self.turn:
             return
         self.accept_read_receipts(model_messages)
+        if (not self.turn.autonomy and self.context.work_checkpoint and chat.investigation.pending_work_injection
+                and any(m.get('role') == 'system' and m.get('content') == self.context.work_checkpoint for m in model_messages)):
+            chat.investigation.confirm_work_injection()
         if not self.turn.autonomy or (self.background and self.background.run_id and not self.background.is_glance):
             if self.turn.autonomy and (offer := getattr(self.background, 'sleep_offer', None)):
                 from veil.life.life_care import confirm_sleep_update
@@ -268,8 +271,6 @@ class ToolTurn:
 
     def run(self):
         try:
-            if self.tools_enabled:
-                self.snapshots.step(1, self.context.messages, self.context.tool_schema, sent=False)
             with execution_task(self.turn.execution_task_id):
                 for step in self.steps():
                     if (response := self._request_step(step)) is None or not self._handle_response(step, *response):
@@ -283,8 +284,8 @@ class ToolTurn:
                 self.chat.trim_noted = True
             if self.turn.next_reservation:
                 self.chat.budget.release_not_sent(self.turn.next_reservation)
-            if self.tools_enabled:
-                self.snapshots.save_relationship()
+            if self.tools_enabled and not self.snapshot_step_no:
+                self.snapshots.step(1, self.context.messages, self.context.tool_schema, sent=False)
             processing.finish_steer(self.chat, failed=sys.exc_info()[0] is not None or self.turn.autonomy_interrupted)
 
     def _request_step(self, step):
@@ -299,7 +300,6 @@ class ToolTurn:
                     self.chat, self.context.cfg, self.messages, self.offered)):
             self.turn.autonomy_limit = 'cost'
             return None
-        self.chat._active_capability_schemas = self.offered or []
         try:
             hold, self.turn.next_reservation = self.turn.next_reservation, None
             response, step_cfg, sent_bytes, latency, model_messages, switched = self.chat.model_router.dispatch_step(

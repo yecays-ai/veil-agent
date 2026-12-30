@@ -210,8 +210,6 @@ class CognitiveConsolidator:
         proc_auto = state.get('processed_autonomy') or {}
         pending_mem = [m for m in memories if proc_mem.get(m['id']) != m['fingerprint'] and not m['sensitive']]
         pending_auto = [a for a in wakes if proc_auto.get(a['started_at']) != a['fingerprint'] and not contains_secret(a)]
-        pending_mem.sort(key=lambda m: (m.get('created') or '', m['id']))
-        pending_auto.sort(key=lambda a: (a.get('started_at') or '', a['id']))
         dates = ([m['created'] for m in pending_mem if m.get('created')]
                  + [a['started_at'] for a in pending_auto if a.get('started_at')]
                  + [c['time'].isoformat() for c in pending_chat if c.get('time')])
@@ -219,6 +217,8 @@ class CognitiveConsolidator:
                   'pending_chat': len(pending_chat), 'oldest': min(dates, default='')}
         if counts_only:
             return counts
+        pending_mem.sort(key=lambda m: (m.get('created') or '', m['id']))
+        pending_auto.sort(key=lambda a: (a.get('started_at') or '', a['id']))
         return {
             'counts': counts,
             'last_success_at': state['last_success_at'],
@@ -531,7 +531,14 @@ class CognitiveConsolidator:
             logging.getLogger(__name__).warning('Dream budget category totals query failed (%s)', type(exc).__name__)
             return dict(day=self._now()[:10], unavailable=True, spent_cny=None, remaining_cny=None, pending_cny=None)
 
-    def status(self, *, runs_limit=12, experience_page=1, experience_limit=100):
+    def history(self):
+        saved = self._load_state().get('experience_candidates') or []
+        fields = ('id', 'trigger_condition', 'experience_type', 'guidance', 'reason', 'evidence_refs')
+        return {'available': True, 'recent_runs': self.recent_runs(12),
+                'experience_candidates': [{k: row[k] for k in fields if k in row}
+                                          for row in reversed(saved) if isinstance(row, dict)]}
+
+    def status(self, *, runs_limit=12):
         with self.mutex:
             persisted, revision = settings_snapshot(self.store, self.cfg.id)
             values, state = {**DEFAULTS, **persisted}, self._load_state()
@@ -565,9 +572,6 @@ class CognitiveConsolidator:
             eff_code, eff_text = 'budget_exhausted', '上次共享预算不足，下轮重新核算'
         else:
             eff_code, eff_text = 'active', '已启用'
-        exps = [dict(r) for r in reversed(state.get('experience_candidates') or []) if isinstance(r, dict)]
-        page, limit = max(1, int(experience_page or 1)), max(1, min(500, int(experience_limit or 100)))
-        start = (page - 1) * limit
         return {
             'available': True,
             'settings': values, 'settings_revision': revision, 'defaults': dict(DEFAULTS),
@@ -581,7 +585,5 @@ class CognitiveConsolidator:
                 'last_status': state.get('last_status') or 'never', 'last_reason': state.get('last_reason') or '',
             },
             'budget': budget_info,
-            'experience_candidates': exps[start:start + limit],
-            'experience_paging': {'page': page, 'limit': limit, 'total': len(exps), 'pages': max(1, (len(exps) + limit - 1) // limit)},
             'recent_runs': self.recent_runs(limit=max(1, min(16, int(runs_limit or 12)))),
         }

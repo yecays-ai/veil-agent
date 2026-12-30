@@ -694,8 +694,6 @@ def attach_authority(cfg, store):
 def prepare_write_receipts(memory):
     authority = memory.brain_authority
     source = Path(memory.store.root) / memory.cfg.id / 'memory/_agent/write-reconciliation.jsonl'
-    monitor = memory.runtime_monitor
-    fault_id = (getattr(monitor, 'current', {}) or {}).get('operation_id') if monitor else None
     with write_lock(memory.store, memory.cfg.id), closing(brain_writer.connect_write(authority.db_path)) as db:
         with db:
             if (key := db.execute("SELECT value FROM meta WHERE key='write_fingerprint_key'").fetchone()) is None:
@@ -733,12 +731,4 @@ def prepare_write_receipts(memory):
                                    (fp, prefix + old[2] + notice, old[0]))
         if source.is_file():
             source.rename(source.with_name(f'{source.name}.{time.time_ns()}.pre-sqlite'))
-        if fault_id:
-            verified = db.execute(
-                "SELECT 1 FROM write_journal WHERE operation!='legacy_claim' "
-                "AND json_extract(detail_json,'$.operation_id')=? LIMIT 1",
-                (fault_id,),
-            ).fetchone()
-            if verified:
-                monitor.observe_memory({'code': 'memory_operation_verified', 'operation_id': fault_id})
     return secret

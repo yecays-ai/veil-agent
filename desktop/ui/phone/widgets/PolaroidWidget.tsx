@@ -13,7 +13,7 @@ export function PolaroidWidget({ name }: { name: string }) {
 
   return (
     <div
-      className="widget-card-inner w-polaroid-wrap"
+      className="widget-card-inner w-polaroid-wrap flex items-center justify-center p-1"
       onClick={(e) => {
         e.stopPropagation();
         if (e.target instanceof Element && e.target.closest("dialog,input")) return;
@@ -33,10 +33,10 @@ export function PolaroidWidget({ name }: { name: string }) {
           if (file) void crop.choose(file, { ...POLAROID_CROP, onSave: setPolaroidPhoto });
         }}
       />
-      <div className="wf-polaroid-frame">
-        <div className="wf-washi-tape" />
+      <div className="wf-polaroid-frame relative flex flex-col">
+        <div className="wf-washi-tape absolute top-[-7px] w-11.5 h-3.5 z-3" />
         <div
-          className={`wf-polaroid-film scene-${sceneIdx}`}
+          className={`wf-polaroid-film flex-1 relative overflow-hidden flex items-end justify-between py-[7px] px-2 scene-${sceneIdx}`}
           style={polaroidPhoto ? { backgroundImage: `url(${polaroidPhoto})`, backgroundSize: "cover", backgroundPosition: "center" } : undefined}
         >
           {!polaroidPhoto && (
@@ -54,7 +54,7 @@ export function PolaroidWidget({ name }: { name: string }) {
             <Camera size={11} />
           </button>
         </div>
-        <div className="w-polaroid-caption">
+        <div className="w-polaroid-caption mt-[5px] text-[10px] text-right italic">
           {polaroidPhoto ? `${name} · instant` : CAPTIONS[sceneIdx]}
         </div>
       </div>

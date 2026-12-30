@@ -31,7 +31,7 @@ class LegacyHiddenContextTests(unittest.TestCase):
         self.memory.refresh_opening()
 
     def open(self):
-        memory = Memory(self.cfg, self.store, Budget(self.store), Mock())
+        memory = Memory(self.cfg, self.store, Budget(self.store))
         memory.embedder = lambda: None
         self.addCleanup(memory.__exit__, None, None, None)
         return memory

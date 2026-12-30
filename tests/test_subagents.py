@@ -107,7 +107,7 @@ class ParallelSubagentTests(unittest.TestCase):
         from veil.tools.tools_agent import open_tool_services
         files = FilesystemTools(self.root, cfg, store)
         budget = Budget(store)
-        native = NativeMemoryTools(SimpleNamespace(cfg=cfg, store=store, budget=budget, sidecar=None, event_memory=lambda _: None))
+        native = NativeMemoryTools(SimpleNamespace(cfg=cfg, store=store, budget=budget, sidecar=None, event_memory=lambda: None))
         no_approval = Mock(side_effect=AssertionError('host subagent work must not ask for approval'))
         owner_calls = [
             [_call('expand_capability', {'groups': ['lab']}, 'open-lab')],

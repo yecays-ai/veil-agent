@@ -1,4 +1,4 @@
-import {BottomSheet,sheetPanelClass,SheetClose} from './BottomSheet';
+import {BottomSheet,sheetPanelClass,SheetHeader} from './BottomSheet';
 import React, { useState } from 'react';
 import { formatCurrency } from '../ledger/ledger';
 import { WalletProfile } from '../types/ledger';
@@ -48,19 +48,9 @@ export const BudgetEditSheet: React.FC<BudgetEditSheetProps> = ({
         noValidate
         className={sheetPanelClass}
       >
-        <div className="w-9 h-1 rounded-full bg-ledger-border mx-auto mb-3.5" />
-
-        <div className="flex items-center justify-between mb-3.5">
-          <div>
-            <h3 className="text-[15px] font-semibold text-ledger-ink">
-              调整 {wallet.displayName} 本月预算
-            </h3>
-            <p className="text-[11.5px] text-ledger-ink-muted mt-0.5 tabular-nums">
-              本月已支出 ¥{formatCurrency(wallet.monthlyExpense)}
-            </p>
-          </div>
-          <SheetClose onClose={onClose} />
-        </div>
+        <SheetHeader title={`调整 ${wallet.displayName} 本月预算`} onClose={onClose}>
+          本月已支出 ¥{formatCurrency(wallet.monthlyExpense)}
+        </SheetHeader>
 
         <div className="flex items-center rounded-[14px] bg-ledger-surface-muted px-3.5 h-12 border border-[#E7DDD0] focus-within:ring-2 focus-within:ring-[#C8645E]/25">
           <span className="text-[16px] font-medium text-ledger-ink-muted mr-1.5">¥</span>

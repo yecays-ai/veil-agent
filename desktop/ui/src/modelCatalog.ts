@@ -10,18 +10,11 @@ export function modelIcon(model: string): VeilModel["iconKey"] {
   return "gpt";
 }
 
-export function planBillingNotice(background?: { model: string; label?: string; endpoint_name?: string; billing?: string }) {
-  if (!background) return;
-  const name = [background.label || background.model, background.endpoint_name].filter(Boolean).join(" · ");
-  return `聊天用订阅时，已开启的日历自动记事（需读取最近对话和相关日程）由记忆后台（${name}）处理，${background.billing === "subscription" ? "消耗后台订阅额度" : "按后台模型单独计费"}。`;
-}
-
 export function deriveModelCatalog(view: Snapshot["models"]) {
-  const background = view?.models?.find((m) => m.id === view.use?.background);
   const models: VeilModel[] = (view?.models || []).map((m) => ({
     id: m.id,
     shortName: m.label || m.model,
-    billingNotice: m.billing === "subscription" ? planBillingNotice(background) : undefined,
+    subscription: m.billing === "subscription",
     variant: m.model,
     provider: m.builtin ? "内置" : m.endpoint_name || "未命名中转站",
     providerId: m.builtin ? "builtin" : m.endpoint || m.endpoint_name || "unregistered",

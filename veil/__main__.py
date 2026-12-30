@@ -31,7 +31,7 @@ def main():
                 return 0
             connect, use_memory = prepare_chat(ROOT, cfg, store, budget)
             if (cfg.memory and cfg.memory.get('enabled')) and not use_memory:
-                print('记忆后台需要先选择 API 模型；请打开设置选择后重启。')
+                print('尚未选择聊天模型，长期记忆暂未启动。请在设置里选择模型后重启。')
             with connect() as chat:
                 run_chat(chat)
         return 0

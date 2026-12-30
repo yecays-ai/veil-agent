@@ -139,14 +139,15 @@ class WebTests(unittest.TestCase):
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 8})
         chat = Chat(cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self._attach_chat(chat)
-        chat.life_records.set_auto_record_enabled(False)
+
         self.model.return_value = (_text_message('Hi.'), 100, 20, 0, 'stop')
-        for limit, decorated in ((6000, False), (32000, True)):
-            cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': limit}}})
-            self.assertEqual(chat.send('Hi'), 'Hi.')
-            names = {s['function']['name'] for s in self.model.call_args.kwargs['tools']}
-            self.assertIn('nudge', names)
-            self.assertEqual('decorate_chat' in names, decorated)
+        for limit, decorated in ((5750, False), (32000, True)):
+            with self.subTest(limit=limit):
+                cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': limit}}})
+                self.assertEqual(chat.send('Hi'), 'Hi.')
+                names = {s['function']['name'] for s in self.model.call_args.kwargs['tools']}
+                self.assertIn('nudge', names)
+                self.assertEqual('decorate_chat' in names, decorated)
 
     def test_expanding_self_keeps_other_tools_when_decoration_does_not_fit(self):
         from tests.chat_fixture import _text_message, _tool_message
@@ -155,7 +156,7 @@ class WebTests(unittest.TestCase):
         cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 6000}}})
         chat = Chat(cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self._attach_chat(chat)
-        chat.life_records.set_auto_record_enabled(False)
+
         self.model.side_effect = [
             (_tool_message(('open', 'expand_capability', {'groups': ['self']})), 4500, 20, 0),
             (_text_message('Done.'), 100, 20, 0, 'stop'),
@@ -671,7 +672,7 @@ class WebTests(unittest.TestCase):
             record = bundle['steps'][0]
             self.assertTrue(record['sent'])
             self.assertEqual(record['blocks'][-1]['text'], str(index))
-            self.assertEqual(record['comparison']['changes'], ['未变', '变化'] if index else ['无上一轮'] * 2)
+            self.assertEqual(record['comparison']['request_id'], f'r{index-1}' if index else None)
         preflight = request_snapshots.build([], [], request_id='unsent', kind='chat', model='fake', sent=False)
         request_snapshots.save(self.store.root, 'test', preflight)
         self.assertFalse(self.call('/api/request-snapshot?id=unsent')[1]['steps'][0]['sent'])
@@ -697,10 +698,6 @@ class WebTests(unittest.TestCase):
         self.assertEqual(body['moods'][today]['user']['emoji'], '🥰')
         self.assertEqual(body['daily_checks']['started'], today)
         self.assertEqual(body['records'][0]['time'], '09:30')
-        self.assertTrue(body['auto_record_enabled'])
-        self.assertEqual(self.call('/api/life', {'auto_record': False})[1]['auto_record_enabled'], False)
-        self.assertFalse(self.call('/api/life')[1]['auto_record_enabled'])
-        self.assertEqual(self.call('/api/life', {'auto_record': 'no'})[0], 400)
         chat.life_records.invoke({'action': 'update', 'id': hers['id'], 'time': '10:00'})
         notices = [e for e in self.hub.events if e['kind'] == 'notice' and e.get('life_id') == hers['id']]
         self.assertEqual(len(notices), 1)
@@ -899,16 +896,11 @@ class WebTests(unittest.TestCase):
         models = SimpleNamespace(lock=threading.RLock(), env_lock=threading.RLock())
         cfg = SimpleNamespace(id='test', models=models)
         tool_schemas = Mock(side_effect=AssertionError('the polling thread must not build the tool list'))
-        def capabilities():
-            with models.lock:
-                return 'fresh capabilities'
-        self.hub.chat = SimpleNamespace(cfg=cfg, store=self.store, short_term_notes=None,
+        self.hub.chat = SimpleNamespace(cfg=cfg, store=self.store,
                                         tool_schemas=tool_schemas,
                                         tool_inventory_snapshot={'rows': [{'name': 'listed', 'tool': 'listed'}]})
         self.hub.busy = False
         self.hub.ready = True
-        self.hub._current_capabilities_cache = 'cached capabilities'
-        self.hub.current_capabilities = capabilities
         refresh = Mock()
         self.hub.refresh_models = refresh
         held, release = threading.Event(), threading.Event()
@@ -927,14 +919,13 @@ class WebTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual([row['name'] for row in body['live_context']['tool_inventory']['rows']], ['listed'])
             tool_schemas.assert_not_called()
-            self.assertEqual(body['current_capabilities'], 'cached capabilities')
+            self.assertNotIn('current_capabilities', body)
             refresh.assert_not_called()
         finally:
             release.set()
             request.join(5)
         status, body = self.call('/api/events?after=1')
         self.assertEqual(status, 200)
-        self.assertEqual(body['current_capabilities'], 'fresh capabilities')
         refresh.assert_called_once_with(reload=True)
 
     def test_lab_attachment_survives_restart_and_is_served_as_safe_content(self):
@@ -977,7 +968,7 @@ class WebTests(unittest.TestCase):
 
     def _run_one_chat_input(self, chat):
         steps = iter((self.hub._chat_batch(self.hub.input_coordinator.take()), '/quit'))
-        chat.life_records.set_auto_record_enabled(False)  # This fixture scripts only the conversation model.
+
         run_chat(chat, input_fn=lambda _: next(steps), output=self.hub.output,
                  start_notes=False, drop=lambda: 0)
         self.hub.busy = False  # serve_chat's loop normally owns this flag
@@ -2268,7 +2259,7 @@ class WebTests(unittest.TestCase):
         self.assertLess(estimated, 5000)
         self.assertGreaterEqual(estimate_request_tokens(messages, calibration=0.24), 4096)
 
-    def test_panel_shows_current_capabilities_without_adding_them_to_chat(self):
+    def test_poll_does_not_duplicate_the_inventory_or_insert_it_into_chat(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
         def fake_loop(actual_chat, **_kwargs):
             actual_chat.send('fictional capability question')
@@ -2276,7 +2267,10 @@ class WebTests(unittest.TestCase):
             serve_chat(chat, self.hub)
         model_messages = self.model.call_args.args[0]
         self.assertFalse(any(item['content'].startswith('CURRENT CAPABILITIES') for item in model_messages))
-        self.assertEqual(self.hub.snapshot(0)['current_capabilities'], chat_tools.current_capability_snapshot(chat))
+        with patch.object(chat_tools, 'current_capability_snapshot', side_effect=AssertionError):
+            snapshot = self.hub.snapshot(0)
+        self.assertTrue({'runtime_status', 'capability_record', 'current_capabilities'}.isdisjoint(snapshot))
+        self.assertIn('tool_inventory', snapshot['live_context'])
 
     def test_chat_append_failure_releases_photo_output_buffer_and_stops_service(self):
         hub = self.hub
@@ -2307,7 +2301,7 @@ class WebTests(unittest.TestCase):
         for wake in ('first', 'second'):
             with chat.background_turn(wake):
                 task = chat.paused_tasks.save_paused_task(
-                    chat, role='autonomy', autonomy=True, request_id=wake, goal=wake,
+                    chat, request_id=wake, goal=wake,
                     input_text=wake, failure_reason='offline')
                 ids.append(task['id'])
         self.assertTrue(self.call('/api/events')[1]['has_paused_tasks'])
@@ -2430,7 +2424,7 @@ class WebTests(unittest.TestCase):
 
         thread = threading.Thread(target=client)
         thread.start()
-        chat.life_records.set_auto_record_enabled(False)  # This fixture scripts only the conversation model.
+
         serve_chat(chat, self.hub)   # main thread: the chat loop uses signal handlers
         self.hub.stop()              # the loop and its chat writes have completed
         thread.join()
@@ -3168,12 +3162,10 @@ class WebTests(unittest.TestCase):
                 self.assertIn('activity_enabled', chat)
                 self.assertIn('active_background_jobs', chat)
                 self.assertIn('tool_activity', chat)
-                phone_settings = self.call('/api/events?after=0&context=voice')[1]
-                self.assertEqual(phone_settings['voice_style']['text'], 'Fixture voice style')
-                self.assertNotIn('live_context', phone_settings)
             self.assertEqual(recall_reads(), 0)
             for _ in range(2):
                 full = self.call('/api/events?after=0')[1]
+                self.assertEqual(full['live_context']['voice_style']['text'], 'Fixture voice style')
                 self.assertEqual(full['live_context']['turns'][0]['recall']['injected'], ['old'])
             self.assertEqual(recall_reads(), 1)
             self.store.append(recall_path, {'request_id': 'turn-a', 'injected': ['changed']})
@@ -3181,13 +3173,13 @@ class WebTests(unittest.TestCase):
             self.assertEqual(full['live_context']['turns'][0]['recall']['injected'], ['changed'])
             self.assertEqual(recall_reads(), 2)
 
-    def test_diagnostics_trace_uses_snapshot_reader_for_legacy_and_numbered_steps(self):
+    def test_diagnostics_trace_uses_only_requested_numbered_steps(self):
         from veil.system import request_snapshots
         self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self.hub.data_root = self.store.root
         folder = request_snapshots.folder(self.store.root, self.cfg.id)
         folder.mkdir(parents=True, exist_ok=True)
-        for name, row in [('request.v1.json', {'step': 1, 'blocks': []}),
+        for name, row in [('request.v1.01.json', {'step': 1, 'blocks': []}),
                           ('request.v1.0002.json', {'step': 2, 'sent': False, 'blocks': [{}]}),
                           ('request.v1.other.03.json', {'step': 3, 'blocks': []})]:
             (folder / name).write_text(json.dumps({**row, 'raw': 'not part of the summary'}), encoding='utf-8')
@@ -3786,7 +3778,7 @@ class StartupErrorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             with patch.object(web_agent, 'ROOT', root):
-                self.assertEqual(web_agent.main(['--character', 'missing', '--no-browser']), 1)
+                self.assertEqual(web_agent.main(['--character', 'missing']), 1)
             error = root / 'data' / 'web_service_error.txt'
             self.assertTrue(error.read_text(encoding='utf-8').strip())
             with patch.object(web_launcher, 'STARTUP_ERROR', error):

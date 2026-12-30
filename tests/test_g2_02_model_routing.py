@@ -496,7 +496,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         controller = AutonomyController(hub.chat, hub)
         controller.run()
         self.assertFalse(calls)
-        self.assertEqual(controller.status()['last_activity']['model'], '')
+        self.assertEqual(controller.status()['activity_history'][-1]['model'], '')
 
     def test_changing_only_a_response_field_does_not_retry_a_paid_request(self):
         hub, ids, calls = self._priced_chat(lambda _: httpx.Response(400, json={'error': {'message': 'bad input'}}), alias=True)
@@ -521,7 +521,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         hub.activity.set_budget_limits({'autonomy': '12', 'daily_max_runs': 3})
         controller.run()
         self.assertEqual([r['model'] for r in calls], ['standard', 'large'])
-        last = controller.status()['last_activity']
+        last = controller.status()['activity_history'][-1]
         self.assertEqual((last['model'], Decimal(last['cost_cny'])), ('large', 3))
         self.assertIn('已尝试 2 条线路', last['result_reason'])
         self.assertIn('按预留上限结算', last['result_reason'])
@@ -859,7 +859,7 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         harness = FakeProviderHarness({'fake-primary': respond})
         _, store, _, chat, _ = self._make_chat(harness)
-        chat.life_records.set_auto_record_enabled(False)
+
         incoming, output = iter(['first', '/cost', 'zero usage', 'again', '/quit']), []
         run_chat(chat, input_fn=lambda _: next(incoming), output=output.append, drop=lambda: False, start_notes=False)
         self.assertEqual(len(harness.calls), 3)
@@ -944,11 +944,11 @@ class G202ModelRoutingTests(unittest.TestCase):
         from veil.core.model_settings import request_config
         harness = FakeProviderHarness({})
         cfg, store, budget, chat, _ = self._make_chat(harness)
-        snapshot = request_config(cfg, 'background', 512)
+        snapshot = request_config(cfg, 'dream', 512)
         cfg.models.save({'limits': {'daily_cny': '9', 'monthly_cny': '300'}})
         with self.assertRaises(RequestNotSent):
             budget.request_model(snapshot, chat.model, [{'role': 'user', 'content': 'Synthetic background task'}],
-                                 category='fixture', accounting='fixture', role='background')
+                                 category='fixture', accounting='fixture', role='dream')
         self.assertEqual(harness.calls, [])
         self.assertEqual(budget.totals(), (Decimal(0), Decimal(0), Decimal(0)))
         self.assertEqual(store.read('costs.jsonl')[-1]['accounting'], 'request-not-sent')
@@ -1322,7 +1322,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertNotIn('unverified', result)
         self.assertEqual((chat.files.workspace / 'draft.txt').read_text(), 'A')
         self.assertEqual(log.read_text(), 'entry')
-        self.assertEqual(runner.status()['last_activity']['result'], '已结束')
+        self.assertEqual(runner.status()['activity_history'][-1]['result'], '已结束')
         rows = [r for r in store.read('test/tools.jsonl') if r['state'] != '进行中']
         self.assertEqual([r['state'] for r in rows], ['成功', '成功', '成功', '已存在', '成功', '成功', '已存在'])
         self.assertEqual((rows[2]['fact_status'], rows[2]['result_state']), ('succeeded', '已截断'))
@@ -1380,7 +1380,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         _, store, _, chat, _ = self._make_chat(harness, real_files=True)
         runner = self._activity_runner(chat)
         runner.run()
-        self.assertEqual(runner.status()['last_activity']['result'], '已结束')
+        self.assertEqual(runner.status()['activity_history'][-1]['result'], '已结束')
         self.assertEqual(harness.calls[-1]['model'], 'fake-backup')
         states = [r['state'] for r in store.read('test/tools.jsonl') if r['state'] != '进行中']
         self.assertEqual(states, ['被拒绝', '被拒绝', '成功', '成功', '已存在'])
@@ -1478,14 +1478,14 @@ class G202ModelRoutingTests(unittest.TestCase):
         runner = self._activity_runner(chat)
         runner.hub.input_coordinator.set_composing(True)
         runner.run()
-        self.assertEqual(runner.status()['last_activity']['result'], '搁置')
+        self.assertEqual(runner.status()['activity_history'][-1]['result'], '搁置')
         runner.hub.input_coordinator.set_composing(False)
         self.assertEqual(harness.calls[-1]['model'], 'fake-backup')
         self.assertFalse(any(r.get('role') == 'assistant' for r in store.read(chat.path)))
         chat.outbox.flush()
         sent = [r['content'] for r in store.read(chat.path) if r.get('role') == 'assistant']
         self.assertEqual(sent, ['First', 'Second'])
-        self.assertEqual(runner.status()['last_activity']['result'], '已结束')
+        self.assertEqual(runner.status()['activity_history'][-1]['result'], '已结束')
 
         self._assert_ended_after_restart()
 
@@ -1603,7 +1603,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         resume_claimed(restarted, task, runner.hub.output, runner=runner)
         self.assertEqual(len(harness.calls), 4)
         self.assertEqual(restarted.paused_tasks.paused_task(task['id'])['status'], 'cancelled')
-        self.assertEqual(runner.status()['last_activity']['result'], '被打断')
+        self.assertEqual(runner.status()['activity_history'][-1]['result'], '被打断')
         wake, = store.read('test/autonomy.jsonl')
         self.assertEqual(wake['result'], '被打断')
         self.assertNotIn('503', wake['result_reason'])
@@ -1774,6 +1774,8 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(task['status'], 'completed', str(restarted.turn.tool_summaries) or task.get('failure_reason'))
         self.assertEqual(Decimal(task['cost_cny']), restarted.budget.wake_cost('test', task['autonomy_run_id']))
         self.assertEqual(task['pending_cny'], '0')
+        saved = json.loads(restarted.paused_tasks.path.read_text(encoding='utf-8'))
+        self.assertTrue(all({'cost_cny', 'pending_cny'}.isdisjoint(r) for r in saved['paused_tasks']))
         found = [row for row in store.read('test/chat.jsonl') if row.get('content') == 'A real resumed bubble.']
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]['autonomy_run_id'], waiting['autonomy_run_id'])
@@ -1785,7 +1787,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(queued, [r['message_id'] for r in sent])
         self.assertEqual([r['content'] for r in sent], ['A real resumed bubble.', 'Second line.'])
         self.assertEqual(tool_activity_snapshot(reopened_hub)[0][-1]['state'], '成功')
-        activity_row = reopened.status()['last_activity']
+        activity_row = reopened.status()['activity_history'][-1]
         self.assertEqual(activity_row['result'], '已结束')
         self.assertEqual([(t['tool'], t['state']) for t in activity_row['tools']], [('bubble_up', '成功')])
         self.assertTrue(any(event.get('kind') == 'assistant' and event.get('text') == 'A real resumed bubble.' for event in reopened_hub.events))
@@ -1836,7 +1838,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                              path=f'note-{index}' + '文' * 150, state='成功', result_state='已截断', autonomy_run_id=wake_id))
             with budget.granted(grant):
                 chat.paused_tasks.save_paused_task(
-                    chat, role='autonomy', autonomy=True, request_id='original-request',
+                    chat, request_id='original-request',
                     goal='Finish the note', input_text='Finish the note',
                     failure_reason='retry after cooldown',
                 )
@@ -1890,7 +1892,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         goal = chat.long_tasks.read()
         with chat.background_turn('fixture-wake'):
             task = chat.paused_tasks.save_paused_task(
-                chat, role='autonomy', autonomy=True, request_id='original', goal=goal['goal'],
+                chat, request_id='original', goal=goal['goal'],
                 task_id=goal['task_id'], input_text=goal['goal'],
                 failure_reason='provider unavailable', failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
         chat.long_tasks.edit_from_desktop(goal['task_id'], {'state': 'paused'})
@@ -1940,10 +1942,15 @@ class G202ModelRoutingTests(unittest.TestCase):
         chat.history_events = store.read(chat.path)
 
         task = chat.paused_tasks.save_paused_task(
-            chat, role='peter', autonomy=False, request_id='original',
+            chat, request_id='original',
             goal='Please reply', input_text='Please reply',
             failure_reason='provider unavailable',
             failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
+        path = chat.paused_tasks.path
+        old = json.loads(path.read_text(encoding='utf-8'))
+        old['paused_tasks'][0].update(autonomy=False, role='peter')
+        path.write_text(json.dumps(old), encoding='utf-8')
+        task = old['paused_tasks'][0]
         self._advance(3600)
         claimed = chat.paused_tasks.claim_due_paused_task(chat)
         self.assertIsNone(claimed)
@@ -2418,16 +2425,6 @@ class G202ModelRoutingTests(unittest.TestCase):
         with patch('veil.core.model_client.call_model', return_value=late):
             settle_model_call(budget, chat.model, [], chat.cfg, 'peter', reserved)
         late.set_exception(ProviderHTTPError(422, bad['error']['message']))
-        from veil.life.calendar_agreements import CalendarAgreements
-        chat.life_records.set_auto_record_enabled(True)
-        calendar = CalendarAgreements(chat, lambda *_: None)
-        calendar.consider('Fictional plan', 'Fictional response')
-        with calendar.lock:
-            worker = calendar.worker
-        if worker is not None:
-            worker.join(timeout=5)
-            self.assertFalse(worker.is_alive())
-        self.assertEqual(len(harness.calls), 2)
         self.assertEqual(budget.totals(), (0, 0, 0))
         self.assertEqual(Budget(Store(store.root)).totals(), (0, 0, 0))
         self.assertEqual(store.read('costs.jsonl')[-1]['accounting'], 'provider-rejected-payload')

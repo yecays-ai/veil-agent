@@ -2,19 +2,21 @@ import { useEffect, useState } from "react";
 import { Check } from "lucide-react";
 import type { Relationship } from "../types/veil";
 import { api, type Snapshot } from "../liveChat";
-import type { DesktopAppearance } from "./VeilWallpaperLayer";
-import type { MobilePushState } from "../mobileTransport";
-import { DrawerShell, ModalShell } from "./OverlayShells";
+import type { ChatWorkspaceProps } from "./ChatWorkspace";
+import { ConfirmDialog, DrawerShell } from "./OverlayShells";
 import { AppearanceControls } from "./AppearanceControls";
-import { errorMessage, HairlineSwitch, useAsyncTask, VEIL_PANEL_STYLE } from "./uiPrimitives";
+import { errorMessage, HairlineSwitch, useAsyncTask } from "./uiPrimitives";
 
 type Directive = { text: string; max_chars: number };
 const loadDirective = () => api<Directive>("/api/peter-page", { action: "load_response_directive" });
 
-interface ChatSettingsDrawerProps {
+interface ChatSettingsDrawerProps extends Pick<ChatWorkspaceProps,
+  "mobile" | "appearance" | "onChangeAppearance" | "chatWallpaperUrl" | "onChangeChatWallpaper" |
+  "characterStyle" | "onCharacterStyle" | "phonePush" | "onPhonePush"> {
   open: boolean;
-  mobile: boolean;
   onClose: () => void;
+  showTranslation: boolean;
+  onToggleTranslation: () => void;
   showInteraction: boolean;
   onToggleInteraction: (enabled: boolean) => void;
   showPet?: boolean;
@@ -24,44 +26,11 @@ interface ChatSettingsDrawerProps {
   peterName: string;
   relationship: Relationship | null;
   onRelationshipChange: (next: Relationship) => void;
-  appearance: DesktopAppearance;
-  onChangeAppearance: (next: DesktopAppearance) => void;
-  chatWallpaperUrl: string | null;
-  onChangeChatWallpaper: (dataUrl: string | null) => void;
-  showTranslation: boolean;
-  onToggleTranslation: () => void;
-  characterStyle: boolean;
   temporaryCss: Snapshot["chat_appearance"];
-  onCharacterStyle: (enabled: boolean) => void;
-  phonePush?: MobilePushState | null;
-  onPhonePush?: (enabled: boolean) => void;
 }
 
-export function ChatSettingsDrawer({
-  open,
-  mobile,
-  onClose,
-  showInteraction,
-  onToggleInteraction,
-  showPet,
-  onTogglePet,
-  onNewConversation,
-  newConversationDisabled,
-  peterName,
-  relationship,
-  onRelationshipChange,
-  appearance,
-  onChangeAppearance,
-  chatWallpaperUrl,
-  onChangeChatWallpaper,
-  showTranslation,
-  onToggleTranslation,
-  characterStyle,
-  temporaryCss,
-  onCharacterStyle,
-  phonePush,
-  onPhonePush,
-}: ChatSettingsDrawerProps) {
+export function ChatSettingsDrawer(props: ChatSettingsDrawerProps) {
+  const {open, onClose, relationship, peterName, phonePush, temporaryCss} = props;
   const [edits, setEdits] = useState<Partial<Record<"remark" | "signature" | "pat_text", string>>>({});
   const fieldValue = (field: keyof typeof edits) => edits[field] ?? relationship?.user[field] ?? "";
   const [directive, setDirective] = useState<(Directive & { draft?: string; conflict?: boolean }) | null>(null);
@@ -106,7 +75,7 @@ export function ChatSettingsDrawer({
       setNotice("");
       const res = await api<{ relationship?: Relationship }>("/api/message/action", payload);
       if (res.relationship) {
-        onRelationshipChange(res.relationship);
+        props.onRelationshipChange(res.relationship);
         const field = payload.action;
         if (field !== "block") setEdits((old) => old[field]?.trim() === payload.value ? { ...old, [field]: undefined } : old);
       }
@@ -125,8 +94,7 @@ export function ChatSettingsDrawer({
             value={value}
             onChange={(e) => setEdits({ ...edits, [field]: e.target.value })}
             placeholder={placeholder}
-            className="flex-1 min-w-0 rounded-[14px] px-3 py-2 text-[13px] outline-none"
-            style={{ ...VEIL_PANEL_STYLE, color: "var(--veil-ink)" }}
+            className="flex-1 min-w-0 rounded-[14px] px-3 py-2 text-[13px] outline-none veil-card-strong text-ink"
           />
           <button
             type="button"
@@ -141,11 +109,20 @@ export function ChatSettingsDrawer({
     );
   }
 
+  function toggle(label: string, checked: boolean, onChange: () => void, disabled = false) {
+    return (
+      <div className="flex items-center justify-between gap-3 not-first:pt-3">
+        <span className="text-[13px] font-medium">{label}</span>
+        <HairlineSwitch checked={checked} ariaLabel={label} onChange={onChange} disabled={disabled} />
+      </div>
+    );
+  }
+
   return (
     <>
     <DrawerShell
       open={open}
-      mobileFullPage={mobile}
+      mobileFullPage={props.mobile}
       onClose={() => { if (!confirmBlock) onClose(); }}
       title="聊天设置"
     >
@@ -158,32 +135,12 @@ export function ChatSettingsDrawer({
           </p>
         )}
 
-        <section className="rounded-[20px] p-4 space-y-3 veil-card">
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-[13px] font-medium">双语译文</span>
-            <HairlineSwitch checked={showTranslation} ariaLabel="双语译文" onChange={onToggleTranslation} />
-          </div>
-          {phonePush && (
-            <div className="flex items-center justify-between gap-3 pt-3 border-t border-hairline">
-              <span className="text-[13px] font-medium">手机消息通知</span>
-              <HairlineSwitch
-                checked={phonePush.enabled}
-                disabled={phonePush.busy || !phonePush.available}
-                ariaLabel="手机消息通知"
-                onChange={() => onPhonePush?.(!phonePush.enabled)}
-              />
-            </div>
-          )}
-          <div className="flex items-center justify-between gap-3 pt-3 border-t border-hairline">
-            <span className="text-[13px] font-medium">互动通知</span>
-            <HairlineSwitch ariaLabel="互动通知" checked={showInteraction} onChange={() => onToggleInteraction(!showInteraction)} />
-          </div>
-          {showPet !== undefined && (
-            <div className="flex items-center justify-between gap-3 pt-3 border-t border-hairline">
-              <span className="text-[13px] font-medium">聊天桌宠</span>
-              <HairlineSwitch ariaLabel="聊天桌宠" checked={showPet} onChange={onTogglePet} />
-            </div>
-          )}
+        <section className="rounded-[20px] p-4 space-y-3 veil-card divide-y divide-hairline">
+          {toggle("双语译文", props.showTranslation, props.onToggleTranslation)}
+          {phonePush && toggle("手机消息通知", phonePush.enabled, () => props.onPhonePush?.(!phonePush.enabled),
+                              phonePush.busy || !phonePush.available)}
+          {toggle("互动通知", props.showInteraction, () => props.onToggleInteraction(!props.showInteraction))}
+          {props.showPet !== undefined && toggle("聊天桌宠", props.showPet, props.onTogglePet)}
         </section>
 
         <section className="rounded-[20px] p-4 space-y-3 veil-card">
@@ -202,8 +159,7 @@ export function ChatSettingsDrawer({
             disabled={!directive || busy}
             rows={4}
             placeholder="留空关闭"
-            className="w-full rounded-[14px] px-3 py-2 text-[13px] leading-relaxed resize-y"
-            style={{ ...VEIL_PANEL_STYLE, color: "var(--veil-ink)" }}
+            className="w-full rounded-[14px] px-3 py-2 text-[13px] leading-relaxed resize-y veil-card-strong text-ink"
           />
           {directive?.conflict && <div role="alert" className="text-[12px] text-ink-secondary space-y-1">
             <p>另一端已更新。上方保留了你的草稿，当前生效的内容如下。</p>
@@ -224,7 +180,7 @@ export function ChatSettingsDrawer({
         <section className="rounded-[20px] p-4 space-y-3 veil-card">
           <div className="flex items-center justify-between gap-3">
             <span className="text-[13px] font-medium">{peterName} 的临时 CSS</span>
-            <HairlineSwitch ariaLabel="临时聊天装饰" checked={characterStyle} onChange={() => onCharacterStyle(!characterStyle)} />
+            <HairlineSwitch ariaLabel="临时聊天装饰" checked={props.characterStyle} onChange={() => props.onCharacterStyle(!props.characterStyle)} />
           </div>
           {temporaryCss && <div className="pt-3 border-t border-hairline space-y-2">
             <div className="flex items-center justify-between gap-2">
@@ -244,17 +200,17 @@ export function ChatSettingsDrawer({
         </section>
         <AppearanceControls
           chat
-          appearance={appearance}
-          onChangeAppearance={onChangeAppearance}
-          wallpaperUrl={chatWallpaperUrl}
-          onChangeWallpaper={onChangeChatWallpaper}
+          appearance={props.appearance}
+          onChangeAppearance={props.onChangeAppearance}
+          wallpaperUrl={props.chatWallpaperUrl}
+          onChangeWallpaper={props.onChangeChatWallpaper}
         />
 
         <div className="space-y-2.5 pt-1">
           <button
             type="button"
-            disabled={newConversationDisabled}
-            onClick={onNewConversation}
+            disabled={props.newConversationDisabled}
+            onClick={props.onNewConversation}
             className="w-full py-3 rounded-[20px] veil-card text-[13.5px] font-medium text-center cursor-pointer transition-colors hover:brightness-[0.98] disabled:opacity-40 text-accent"
           >
             新对话
@@ -272,33 +228,15 @@ export function ChatSettingsDrawer({
         </div>
       </div>
     </DrawerShell>
-    <ModalShell
-      open={confirmBlock}
-      onClose={() => !busy && setConfirmBlock(false)}
-      ariaLabel={blocked ? `解除拉黑 ${peterName}` : `拉黑 ${peterName}`}
-      maxWidth="max-w-[320px]"
-      zIndex="z-[90]"
-      role="alertdialog"
-    >
-      <h2 className="text-base font-medium">{blocked ? `解除拉黑 ${peterName}？` : `拉黑 ${peterName}？`}</h2>
-      {!blocked && <p className="mt-2 text-sm text-ink-muted">拉黑后将不再接收对方消息。</p>}
-      <div className="flex justify-end gap-2 mt-5">
-        <button type="button" disabled={busy} onClick={() => setConfirmBlock(false)} className="px-4 py-2 rounded-full text-sm cursor-pointer">
-          取消
-        </button>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => {
-            setConfirmBlock(false);
-            updateRelation({ action: "block", blocked: !blocked }, !blocked ? "已拉黑对方" : "已解除拉黑");
-          }}
-          className={`px-4 py-2 rounded-full text-sm cursor-pointer disabled:opacity-40 ${blocked ? "bg-accent-soft text-accent" : "text-danger bg-surface-muted"}`}
-        >
-          {blocked ? "解除拉黑" : "确认拉黑"}
-        </button>
-      </div>
-    </ModalShell>
+    <ConfirmDialog open={confirmBlock} onClose={() => setConfirmBlock(false)} busy={busy} danger={!blocked}
+      label={(blocked ? "解除拉黑 " : "拉黑 ") + peterName} title={(blocked ? "解除拉黑 " : "拉黑 ") + peterName + "？"}
+      confirm={blocked ? "解除拉黑" : "确认拉黑"}
+      onConfirm={() => {
+        setConfirmBlock(false);
+        updateRelation({ action: "block", blocked: !blocked }, !blocked ? "已拉黑对方" : "已解除拉黑");
+      }}>
+      {!blocked && "拉黑后将不再接收对方消息。"}
+    </ConfirmDialog>
     </>
   );
 }

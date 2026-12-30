@@ -16,10 +16,10 @@
 
 | 文档 | 内容 |
 | --- | --- |
-| [architecture/repo-layout.md](architecture/repo-layout.md) | 仓库目录结构、模块归属对照、兼容入口与离线回滚流程 |
+| [architecture/repo-layout.md](architecture/repo-layout.md) | 现行模块入口、Python 命令与历史迁移索引 |
 | [PRODUCT_PREMISE.md](PRODUCT_PREMISE.md) | 产品纲领：核心理念、五条长期方向、体验验收与技术取舍 |
 | [../AGENTS.md](../AGENTS.md) | 开发 Agent 施工规则 |
-| [RELIABILITY.md](RELIABILITY.md) | 长期可靠性计划的阶段、契约与退出条件 |
+| [RELIABILITY.md](RELIABILITY.md) | 历史可靠性阶段、长期行为契约与验收边界 |
 
 ## 状态、交接与验收
 

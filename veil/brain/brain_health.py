@@ -154,7 +154,7 @@ def load_latest_report(root, role_id, from_date='', to_date=''):
 
 
 def health_report_state(settings, report, scheduler, now):
-    """Classify the same persisted report for Diagnostics and maintenance notices."""
+    """Classify the persisted report for Diagnostics."""
     scanned_at = _parse_time((report or {}).get('scanned_at'))
     scheduler = scheduler or {}
     failed_at = _parse_time(scheduler.get('time')) if scheduler.get('status') == 'error' else None
@@ -409,7 +409,7 @@ def _scan_historical_snapshots(root, role_id, rdir, period, dt_from, dt_to, time
     snapshot_rows, snap_failed = read_observations(
         health_reports_dir(root, role_id) / 'health-snapshots.jsonl',
         predicate=lambda row: _in_range(row.get('scanned_at') or row.get('day'), dt_from, dt_to))
-    learned_count, learned_failed = None, False
+    learned_count, learned_failed = 0, False
     try:
         learned_db = rdir / 'learned-context.sqlite3'
         if learned_db.stat().st_size > 0:
@@ -420,10 +420,6 @@ def _scan_historical_snapshots(root, role_id, rdir, period, dt_from, dt_to, time
         pass
     except (sqlite3.Error, ValueError, TypeError, OSError):
         learned_count, learned_failed = 0, True
-    if learned_count is None:
-        learned_rows, learned_failed = read_observations(
-            rdir / 'learned-context.versions.jsonl', predicate=lambda row: _in_range(row.get('time'), dt_from, dt_to))
-        learned_count = len(learned_rows)
     period['growth']['learned_context_changes'] = learned_count
     if snap_failed or learned_failed:
         period['coverage'].update(history_read_failed=True, note='历史快照或认知版本文件读不完整，期间覆盖不能当成完整。')
@@ -772,16 +768,14 @@ def _run_health_scheduler_tick(hub, last_run_at=0.0):
     return time.time(), status['status'] == 'ok'
 
 
-def start_health_scheduler(hub, *, interval_seconds=600, after_tick=None):
-    """Run the existing health and maintenance cadence without a model wake."""
+def start_health_scheduler(hub, *, interval_seconds=600):
+    """Run local health checks without a model wake."""
     def _loop():
         last_run_at = 0.0
         while not getattr(hub, 'stopped', False):
             time.sleep(interval_seconds)
             if not getattr(hub, 'stopped', False):
                 last_run_at, _ = _run_health_scheduler_tick(hub, last_run_at)
-                if after_tick:
-                    after_tick(hub)
     thread = threading.Thread(target=_loop, name='veil-p5-health', daemon=True)
     thread.start()
     return thread

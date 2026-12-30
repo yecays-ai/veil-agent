@@ -1,4 +1,4 @@
-"""The phone uses the desktop page, plus phone-only wallpaper storage."""
+"""Serve the phone UI, its notification icon and push preferences."""
 import base64
 import re
 import threading
@@ -66,56 +66,43 @@ class MobileAssets:
     def _mobile_icon_path(self):
         return self.server.data_dir / self.server.character / 'mobile-notification-icon.jpg'
 
-    def _mobile_background_path(self):
-        return self.server.data_dir / self.server.character / 'mobile-chat-background.jpg'
-
+    # Read-only upgrade bridge. Retire after deployed phones have migrated this old file.
     def _get_mobile_background(self):
-        path = self._mobile_background_path()
+        path = self.server.data_dir / self.server.character / 'mobile-chat-background.jpg'
         try:
-            with mobile_image_lock:
-                raw = path.read_bytes() if path.exists() else None
-            if raw is not None and len(raw) > MAX_MOBILE_IMAGE_BYTES:
-                raise ValueError('background too large')
+            with path.open('rb') as source:
+                raw = source.read(MAX_MOBILE_IMAGE_BYTES + 1)
+            if len(raw) > MAX_MOBILE_IMAGE_BYTES or (raw and not raw.startswith(b'\xff\xd8\xff')):
+                raise ValueError('invalid legacy background')
+        except FileNotFoundError:
+            raw = None
         except (OSError, ValueError):
             return http_response(500, {'error': 'background unavailable'})
         return http_response(200, {'dataUrl': 'data:image/jpeg;base64,' + base64.b64encode(raw).decode() if raw else None})
 
-    def _post_mobile_background(self, body):
-        return self._post_mobile_image(self._mobile_background_path(), 'background', body, allow_clear=True)
-
     def _post_mobile_icon(self, body):
-        return self._post_mobile_image(self._mobile_icon_path(), 'notification icon', body, allow_clear=False)
-
-    def _post_mobile_image(self, path, kind, body, *, allow_clear):
+        from PIL import Image
         try:
-            if allow_clear and body == {'clear': True}:
-                with mobile_image_lock:
-                    path.unlink(missing_ok=True)
-            else:
-                encoded = body.get('data')
-                if set(body) != {'data'} or not isinstance(encoded, str):
-                    raise ValueError
-                raw = base64.b64decode(encoded, validate=True)
-                if not 0 < len(raw) <= MAX_MOBILE_IMAGE_BYTES or not raw.startswith(b'\xff\xd8\xff'):
-                    raise ValueError
-                if not allow_clear:
-                    from PIL import Image
-                    try:
-                        with Image.open(BytesIO(raw), formats=['JPEG']) as image:
-                            if max(image.size) > 2048:
-                                raise ValueError
-                            image.load()
-                    except (OSError, Image.DecompressionBombError) as exc:
-                        raise ValueError from exc
-                with mobile_image_lock:
-                    atomic_write_bytes(path, raw)
+            encoded = body.get('data')
+            if set(body) != {'data'} or not isinstance(encoded, str):
+                raise ValueError
+            raw = base64.b64decode(encoded, validate=True)
+            if not 0 < len(raw) <= MAX_MOBILE_IMAGE_BYTES or not raw.startswith(b'\xff\xd8\xff'):
+                raise ValueError
+            try:
+                with Image.open(BytesIO(raw), formats=['JPEG']) as image:
+                    if max(image.size) > 2048:
+                        raise ValueError
+                    image.load()
+            except (OSError, Image.DecompressionBombError) as exc:
+                raise ValueError from exc
+            with mobile_image_lock:
+                atomic_write_bytes(self._mobile_icon_path(), raw)
         except (ValueError, base64.binascii.Error):
-            return http_response(400, {'error': f'invalid {kind}'})
+            return http_response(400, {'error': 'invalid notification icon'})
         except OSError:
-            return http_response(500, {'error': f'{kind} storage failed'})
-        else:
-            return http_response(200, {'ok': True})
-
+            return http_response(500, {'error': 'notification icon storage failed'})
+        return http_response(200, {'ok': True})
 
     def _mobile_push(self, body=None):
         from veil.autonomy.phone_push import web_push_settings

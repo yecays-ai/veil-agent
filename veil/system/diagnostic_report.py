@@ -72,10 +72,6 @@ def _module_line(module):
         parts.append('正常 ' + module['last_ok_at'].replace('T', ' ')[:19])
     if module.get('last_fail_at'):
         parts.append('失败 ' + module['last_fail_at'].replace('T', ' ')[:19])
-    if module.get('upstream_issues'):
-        parts.append('上游异常：' + '、'.join(module['upstream_issues']))
-    elif module.get('depends_on_labels'):
-        parts.append('依赖：' + '、'.join(module['depends_on_labels']))
     if module.get('reason'):
         parts.append(_text(module['reason'])[:120])
     parts.append('依据：' + _text(module.get('evidence'))[:80])
@@ -104,16 +100,14 @@ def format_report(data, now, *, online, hours, issue_id):
         return redact_text('问题详情\n' + _issue_line(issue)) if issue else ''
 
     blocks = [_report_header(data['service'], now, online=online)]
-    if not online and data.get('snapshot_at'):
-        blocks.append(f"（版本与配置来自最后一次在线快照：{data['snapshot_at']}；模块与问题按本地记录重算）")
-
     for title, rows in (
         ('模块状态', [_module_line(item) for item in data.get('modules') or []]),
-        ('配置检查', [' · '.join(str(item[key]) for key in ('title', 'detail', 'evidence', 'hint') if item.get(key))
+        ('配置检查', [' · '.join(str(item[key]) for key in ('title', 'detail') if item.get(key))
                      for item in data.get('config') or []]),
         (f'最近 {hours} 小时的异常与拒绝', [_issue_line(item) for item in issues]),
     ):
-        blocks.extend(['', f'【{title}】', *(rows or ['无记录'])])
+        if rows or title.endswith('异常与拒绝'):
+            blocks.extend(['', f'【{title}】', *(rows or ['无记录'])])
     return redact_text('\n'.join(blocks))
 
 
@@ -203,7 +197,6 @@ PROVIDER_LOG = 'provider-errors.jsonl'
 AUTONOMY_LOG = 'autonomy.jsonl'
 MEMORY_DIAGNOSTICS = 'memory/_agent/diagnostics.jsonl'
 CHECKPOINT = 'investigation-checkpoint.json'
-RUNTIME_STATUS = 'runtime-status.json'
 CONSOLIDATION_STATE = 'cognitive-consolidation-state.json'
 
 
@@ -215,11 +208,7 @@ def service_error_path(root):
     return Path(root) / 'web_service_error.txt'
 
 
-def _state_files(root, role, tool_rows, *, include_unconfirmed=True):
-    base = _role_dir(root, role)
-    runtime = _json(base / RUNTIME_STATUS, {}) or {}
-    if not include_unconfirmed:
-        return runtime, []
+def _unconfirmed_actions(base, tool_rows):
     checkpoint = _json(base / CHECKPOINT, {})
     evidence = checkpoint.get('evidence') if isinstance(checkpoint, dict) else None
     unconfirmed = [item for item in evidence or []
@@ -235,7 +224,7 @@ def _state_files(root, role, tool_rows, *, include_unconfirmed=True):
                        if (fact := terminal.get((item.get('request_id'), item.get('call_id')))) is None
                        or not fact[0] or fact[0] != recorded_tool_name(item) or fact[1] not in (
                            '成功', '被拒绝', '已核实执行', '已核实未执行')]
-    return runtime, unconfirmed
+    return unconfirmed
 
 
 def trace(root, role, request_id='', run_id='', call_id=''):
@@ -389,17 +378,18 @@ def _dir_size(root, limit=4000):
     return result
 
 
-def service_info(root, role, hub=None):
+def service_info(root, role, hub=None, *, details=True):
     from veil.paths import PROJECT_ROOT
     head, branch, remote = _git_info(PROJECT_ROOT)
-    data_bytes, data_complete = _dir_size(root)
     news = {'commit': head, 'branch': branch, 'remote_commit': remote,
             'python': platform.python_version(),
             'platform': f'{platform.system()} {platform.release()} {platform.machine()}',
             'cpu_count': os.cpu_count() or 0, 'memory': _memory_bytes(),
-            'data_bytes': data_bytes, 'data_bytes_complete': data_complete, 'character': role,
-            'error_file': redact_text(_guard(lambda: service_error_path(root).read_text(encoding='utf-8').strip()[:400]) or ''),
-            'traceback': redact_text(_guard(lambda: (Path(root) / 'web_service_traceback.txt').read_text(encoding='utf-8').strip()[-600:]) or '')}
+            'character': role}
+    if details:
+        news['data_bytes'], news['data_bytes_complete'] = _dir_size(root)
+        news['error_file'] = redact_text(_guard(lambda: service_error_path(root).read_text(encoding='utf-8').strip()[:400]) or '')
+        news['traceback'] = redact_text(_guard(lambda: (Path(root) / 'web_service_traceback.txt').read_text(encoding='utf-8').strip()[-600:]) or '')
     if hub is not None:
         started = getattr(hub, 'started_at', None)
         news['started_at'] = _time_text(started)

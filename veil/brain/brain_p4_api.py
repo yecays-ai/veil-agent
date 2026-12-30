@@ -11,13 +11,10 @@ from pathlib import Path
 from veil.brain.brain_growth import (
     compute_line_diff,
     growth_report_data,
-    growth_window,
     memory_changes,
     overview_data,
 )
 from veil.brain.brain_health import health_period_lines, load_latest_report
-from veil.brain.profile_maintenance import cognition_budget_for
-from veil.brain.recall.recall_rotation import settings as load_rot_settings
 from veil.brain.recent_experiences import experience_health
 from veil.brain.storage.brain_read import memory_revision, query_library
 from veil.brain.storage.primitives import json_load as _json_load
@@ -29,16 +26,12 @@ _OP_LABELS = {
     'archive': '移入归档', 'unarchive': '恢复活跃', 'restore': '恢复活跃',
     'merge': '合并记忆', 'dream': '夜间整理', 'experience': '经历提炼',
 }
-_STATUS_LABELS = {
-    'ok': '已完成', 'success': '已完成', 'done': '已完成',
-    'pending': '处理中', 'failed': '未完成', 'error': '异常',
-}
 _EVENT_KIND_LABELS = {'event-op': '事件整理', 'event-update': '事件更新', 'event-dream-report': '经历梳理'}
 _DREAM_OUTCOMES = {
-    'succeeded': ('已完成', '本轮经历梳理已完成。'),
-    'pending': ('待处理', '仍有待处理的经历。'),
-    'partial': ('部分完成', '已处理部分经历，仍有事项待处理。'),
-    'failed': ('失败', '本轮经历梳理未完成。'),
+    'succeeded': '本轮经历梳理已完成。',
+    'pending': '仍有待处理的经历。',
+    'partial': '已处理部分经历，仍有事项待处理。',
+    'failed': '本轮经历梳理未完成。',
 }
 _LEARNED_TOOL_LABELS = {
     'save_facts': '更新习得认知', 'save_growth': '更新成长记录',
@@ -78,9 +71,12 @@ def _with_consolidator(hub, fn, *, reading=False):
     return {'available': False, 'error': error} if reading else {'ok': False, 'error': error, 'status_code': status}
 
 
-def consolidation_status(hub, *, runs_limit=12, experience_page=1, experience_limit=100):
-    return _with_consolidator(hub, lambda c: c.status(runs_limit=runs_limit, experience_page=experience_page,
-                                                     experience_limit=experience_limit), reading=True)
+def consolidation_status(hub, *, runs_limit=12):
+    return _with_consolidator(hub, lambda c: c.status(runs_limit=runs_limit), reading=True)
+
+
+def consolidation_history(hub):
+    return _with_consolidator(hub, lambda c: c.history(), reading=True)
 
 
 def set_consolidation_settings(hub, values, *, expected_revision=None):
@@ -133,65 +129,43 @@ def library(hub, query_params):
                          recalled_counts=_recalled_counts_for(hub), **filters)
 
 
-def _format_activities(journal, mem_bodies, ver_history, event_ledger):
-    activities, offsets = [], Counter()
-    for jr in journal:
-        op = (jr['operation'] or '').strip().lower()
-        if op in ('noop', 'heartbeat', 'index_sync'):
-            continue
-        detail, mid = _json_load(jr['detail_json'], {}), jr['memory_id'] or ''
-        info = mem_bodies.get(mid, {})
-        op_label = _OP_LABELS.get(op, '记忆变更')
-        status_label = _STATUS_LABELS.get(str(jr['status'] or '').lower(), '已完成')
-        source = detail.get('source') or ('经历整理' if 'experience' in op else ('档案编辑' if 'panel' in op else '日常对话'))
-        versions = ver_history.get(mid, ())
-        offset = offsets[mid]
-        snapshot = versions[offset - 1] if offset else info
-        curr = detail.get('content') or (snapshot.get('body') or '').strip()
-        prev = versions[offset]['body'].strip() if offset < len(versions) else ''
-        if op == 'update' and offset < len(versions):
-            offsets[mid] += 1
-        elif op in ('create', 'add', 'insert'):
-            prev = ''
-        elif curr == prev and offset + 1 < len(versions):
-            prev = versions[offset + 1]['body'].strip()
-        diff = (compute_line_diff(prev, curr) if prev and curr and prev != curr
-                else ([f'+ {ln}' for ln in curr.splitlines()[:8]] if op in ('add', 'create', 'insert') and curr else []))
+def _format_activities(journal, events):
+    activities = []
+    for row in journal:
+        detail = _json_load(row['detail_json'], {})
+        label = _OP_LABELS.get((row['operation'] or '').strip().lower(), '记忆变更')
+        title = detail.get('title') or row['title'] or row['memory_id'] or '记忆变更'
+        status = row['status']
+        if status not in ('saved', 'ready', 'pending'):
+            label, fallback = '写入未确认', '没有已保存的记忆回执'
+        else:
+            fallback = '已写入记忆库，向量索引待更新' if status == 'pending' else f'{label}已同步写入记忆库'
+        if status == 'pending':
+            title += ' (索引待更新)'
         activities.append({
-            'time': jr['time'] or '', 'kind': op or 'write', 'kind_label': op_label,
-            'title': f"{op_label} · {detail.get('title') or snapshot.get('title') or info.get('title') or mid or '记忆变更'}",
-            'meta': f"{source} · {status_label} · {jr['time'] or ''}", 'memory_id': mid, 'source': source,
-            'detail': detail.get('reason') or (info.get('why_remembered') or '').strip() or f'{op_label}已同步写入记忆库',
-            'content': curr, 'diff': diff,
+            'time': row['time'] or '', 'title': f'{label} · {title}',
+            'detail': fallback if status not in ('saved', 'ready', 'pending') else (
+                detail.get('reason') or (row['why_remembered'] or '').strip() or fallback),
         })
-    for lr in event_ledger:
-        payload = _json_load(lr['payload_json'], {})
-        k_label = _EVENT_KIND_LABELS.get(lr['kind'], '事件记录')
-        status, fallback = '已完成', '事件时间线已更新'
-        if lr['kind'] == 'event-dream-report':
+    for row in events:
+        payload = _json_load(row['payload_json'], {})
+        label = _EVENT_KIND_LABELS[row['kind']]
+        fallback = '事件时间线已更新'
+        if row['kind'] == 'event-dream-report':
             outcome = payload.get('outcome') or ('failed' if payload.get('error') else ('succeeded' if payload.get('fixed') is not None else ''))
-            status, fallback = _DREAM_OUTCOMES.get(outcome, ('结果未记录', '旧记录没有保存梳理结果。'))
-        summary = payload.get('summary') or payload.get('note') or payload.get('action') or fallback
+            fallback = _DREAM_OUTCOMES.get(outcome, '旧记录没有保存梳理结果。')
         activities.append({
-            'time': lr['at'] or '', 'kind': 'event', 'kind_label': k_label,
-            'title': f"{k_label} · {payload.get('title') or lr['event_id'] or '共同经历'}",
-            'meta': f"共同经历 · {status} · {lr['at'] or ''}", 'status_label': status,
-            'event_id': lr['event_id'] or '', 'source': '共同经历整理',
-            'detail': summary, 'content': payload.get('story') or summary, 'diff': [],
+            'time': row['at'] or '', 'title': f"{label} · {payload.get('title') or row['event_id'] or '共同经历'}",
+            'detail': payload.get('summary') or payload.get('note') or payload.get('action') or fallback,
         })
-    activities.sort(key=lambda x: x.get('time', ''), reverse=True)
-    return activities[:15]
+    return sorted(activities, key=lambda x: x['time'], reverse=True)[:6]
 
 
 def overview(hub):
     """Aggregate read-only P4 overview: counts, initial growth, memory-layer status, activities, and health summary."""
     chat, cfg, _, data_root = _hub_ctx(hub)
     db = _brain_db_path(hub)
-    totals, activity, growth = overview_data(db)
-    week = growth_window(growth, 7)
-    trend_7d = [{'label': d['label'], 'date': d['date'], 'added': d['added'], 'updated': d['updated']}
-                for d in week['days']]
-    last28 = growth['days'][-28:]
+    totals, activity, week = overview_data(db)
     summary = week['summary']
     counts = dict(
         active=totals['active'], pinned=totals['pinned'], archived=totals['archived'],
@@ -201,25 +175,28 @@ def overview(hub):
         week_added=summary['actual_added'], week_updated=summary['actual_updated'],
         by_bucket=summary['by_bucket'], by_type=summary['by_type'],
     )
-    trend_30d = [{'label': f'第{w + 1}周', 'added': sum(d['added'] for d in last28[w * 7:(w + 1) * 7]),
-                  'updated': sum(d['updated'] for d in last28[w * 7:(w + 1) * 7])} for w in range(4)]
-
     mem = getattr(chat, 'memory', None)
-    exp_s = chat.experience.status() if getattr(chat, 'experience', None) is not None else {'enabled': False, 'available': False}
-    learned_s = chat.profile.status(with_text=False) if chat and hasattr(getattr(chat, 'profile', None), 'status') else {}
-    cog_budget = cognition_budget_for(learned_s)
-    def layer(key, name, ready, detail, *, enabled=True, reason='', warning='暂不可用', **extra):
+    cs = consolidation_status(hub, runs_limit=3)
+    exp = getattr(chat, 'experience', None)
+    pending_chat = cs.get('effective', {}).get('pending_chat')
+    exp_s = exp.status(pending_count=pending_chat) if exp else {}
+    try:
+        cog_budget = chat.profile.section_budget_status() if getattr(chat, 'profile', None) else {}
+    except UserError:
+        cog_budget = {}
+
+    def layer(key, name, ready, detail, *, enabled=True, reason='', warning='暂不可用'):
         running = bool(enabled and ready)
         return {'id': key, 'name': name, 'enabled': enabled, 'ready': bool(ready), 'running': running,
                 'protected': bool(reason), **({'protected_reason': reason} if reason else {'toggle_key': key}),
                 'tone': ('good' if running else 'warn') if enabled else '',
                 'status_text': ('已启用 · 就绪' if running else warning) if enabled else '已关闭',
-                'detail': detail, **extra}
+                'detail': detail}
 
     present = bool(db and db.is_file())
     pending = counts['pending_vector']
-    profile = learned_s.get('available', False)
-    degraded = learned_s.get('capacity_degraded')
+    profile = bool(cog_budget)
+    degraded = cog_budget.get('capacity_degraded')
     pending_chat = exp_s.get('pending_chat')
     exp_state = experience_health(exp_s)
     exp_detail = (
@@ -237,37 +214,22 @@ def overview(hub):
               enabled=bool(exp_s.get('enabled')), warning='暂不可用'),
         layer('cognition', '关系底座与习得认知', profile and not degraded,
               f"四区独立预算 {cog_budget['used_bytes']} / {cog_budget['max_bytes']} B" if profile else '认知笔记不可读',
-              reason='每轮人格与关系上下文底座，受保护不可关闭', warning='容量超限，已降级' if profile else '暂不可用',
-              budget_used=cog_budget['used_bytes'], budget_max=cog_budget['max_bytes']),
+              reason='每轮人格与关系上下文底座，受保护不可关闭', warning='容量超限，已降级' if profile else '暂不可用'),
     ]
     if hasattr(mem, 'association_status'):
         assoc = mem.association_status()
-    else:
-        mem_cfg = getattr(cfg, 'memory', None) or {}
-        assoc = {'available': False, 'recall_enabled': bool(mem_cfg.get('enabled', True)),
-                 'enabled': load_rot_settings(mem_cfg)['association_enabled'], 'effective_mode': 'disabled'}
-    control = layer('association', '联想候选', assoc['effective_mode'] == 'main_model', '只扩展候选，是否想起及如何使用由模型判断',
-                    enabled=assoc['enabled'], warning='已启用 · 等待召回就绪', effective_mode=assoc['effective_mode'])
-    assoc = {**assoc, 'status_text': control['status_text'], 'controls': [control]}
+        layers.append(layer('association', '联想候选', assoc['effective_mode'] == 'main_model',
+                            '聊天时可额外联想一条随机记忆。关闭后仍可按话题召回。',
+                            enabled=assoc['enabled'], warning='已启用 · 等待召回就绪'))
     latest_health = load_latest_report(data_root, cfg.id) if (data_root is not None and cfg is not None) else None
-    recall_config = None
-    if cfg is not None:
-        try:
-            from veil.core.config_registry import recall_runtime_overview
-            recall_config = recall_runtime_overview(cfg, mem)
-        except Exception:
-            recall_config = None
-    cs = consolidation_status(hub, runs_limit=3, experience_limit=1)
     cons_summary = {k: cs[k] for k in ('available', 'error', 'settings', 'settings_revision',
                                        'effective', 'budget', 'recent_runs') if k in cs}
     return {
         'schema_version': 1, 'source': 'brain.db', 'counts': counts,
-        'trends': {'7d': trend_7d, '30d': trend_30d}, 'growth': week, 'layers': layers,
+        'growth': week, 'layers': layers,
         'activities': _format_activities(*activity),
-        'experience': exp_s, 'recall_association': assoc,
-        'recall_config': recall_config, 'consolidation': cons_summary,
+        'consolidation': cons_summary,
         'health_summary': latest_health.get('summary') if latest_health else None,
-        'health_scanned_at': latest_health.get('scanned_at') if latest_health else None,
     }
 
 
@@ -306,10 +268,11 @@ def learned_versions(hub):
             row['reason'] = _LEARNED_TOOL_LABELS.get(tool) or tool or '自动更新'
         if not row.get('diff') and ('before' in row or 'after' in row):
             before_txt, after_txt = _format_learned_snapshot(row.get('before')), _format_learned_snapshot(row.get('after'))
-            row.update(before_text=before_txt, after_text=after_txt)
             if before_txt != after_txt:
                 row['diff'] = compute_line_diff(before_txt, after_txt)
-        enriched.append(row)
+            else:
+                row['after_text'] = after_txt
+        enriched.append({key: row[key] for key in ('time', 'reason', 'diff', 'after_text', 'before_text') if key in row})
     return enriched
 
 
@@ -337,7 +300,7 @@ def toggle_layer(hub, layer_id, enabled):
             return {'ok': True, 'layer_id': layer_id, 'enabled': bool(res['enabled']),
                     'effective_mode': res['effective_mode'], 'recall_association': res,
                     'persisted': True, 'persistence_path': res.get('persistence_path', '')}
-        return {'ok': True, 'layer_id': layer_id, 'enabled': bool(obj.status().get('enabled')), 'persisted': True}
+        return {'ok': True, 'layer_id': layer_id, 'enabled': res, 'persisted': True}
     except Exception as exc:
         return {'ok': False, 'error': f'切换失败: {exc}', 'status_code': 500}
 

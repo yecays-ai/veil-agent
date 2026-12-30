@@ -354,7 +354,7 @@ max_steps = 2
         chat = Chat(cfg, self.store, budget, model, output=[].append)
         if seed:
             seed_brain_rows(self.store.root / 'peter' / 'brain.db', self.rows)
-        memory = Memory(cfg, self.store, budget, model)
+        memory = Memory(cfg, self.store, budget)
         memory.embedder = lambda: FakeEmbedder()
         chat.memory = memory
         self.addCleanup(memory.__exit__, None, None, None)

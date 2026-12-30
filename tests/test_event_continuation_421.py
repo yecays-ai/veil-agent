@@ -5,7 +5,7 @@ import unittest
 from datetime import datetime
 from decimal import Decimal
 
-from test_event_memory import EventFixture, StubModel
+from test_event_memory import EventFixture
 from test_memory import seed_brain_memory
 from test_native_memory import fixture_event_append
 
@@ -24,7 +24,6 @@ class Fixture(EventFixture):
              'events': {'enabled': True}},
             {'enabled': False, 'folder': 'data/fake/workspace', 'max_steps': 4, 'max_result_bytes': 8192},
         )
-        self.model = StubModel()
         self.open_memory(self.budget)
 
     def chat_row(self, when, text, message_id):

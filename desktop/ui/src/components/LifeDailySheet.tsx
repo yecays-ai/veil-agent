@@ -1,8 +1,9 @@
 import React, { useState } from "react";
-import { ArrowUp, Check, Plus, Repeat, Trash2 } from "lucide-react";
+import { ArrowUp, Plus, Repeat, Trash2 } from "lucide-react";
 import { formatChineseDate, getWeekdayLabel, MONTH_CN, parseDateKey } from "./CalendarMonth";
-import { editAllowed, followupLabel, recordTarget, recurring, todoToggleBody, type Kind, type Life, type OwnerFilter, type Row } from "./lifeRecordsModel";
-import { VEIL_ACCENT_STYLE } from "./uiPrimitives";
+import { editAllowed, followupLabel, recordTarget, recurring, todoToggleBody, type Kind, type Row } from "./lifeRecordsModel";
+import { Segments, SelectionButton } from "./uiPrimitives";
+import type { LifeView } from "./LifeRecordsView";
 
 const CHIPS: readonly (readonly [Kind, string])[] = [
   ["note", "待办"],
@@ -13,52 +14,9 @@ const CHIPS: readonly (readonly [Kind, string])[] = [
 ];
 
 export function LifeDailySheet({
-  isMobile,
-  selected,
-  todayKey,
-  owner,
-  userName,
-  peterName,
-  dayMood,
-  chatCount,
-  onJumpToChatDate,
-  onOpenMood,
-  daySchedules,
-  dayTodos,
-  writer,
-  busy,
-  action,
-  onOpenDetail,
-  filter,
-  toggleHistory,
-  todoDone,
-  todoToggleable,
-  data,
-  onOpenMore,
-}: {
-  isMobile: boolean;
-  selected: string;
-  todayKey: string;
-  owner: OwnerFilter;
-  userName: string;
-  peterName: string;
-  dayMood?: Record<string, { emoji: string; at: string }>;
-  chatCount: number;
-  onJumpToChatDate?: (day: string) => void;
-  onOpenMood: (day: string) => void;
-  daySchedules: Row[];
-  dayTodos: Row[];
-  writer: (actor?: string) => string;
-  busy: boolean;
-  action: (body: Record<string, unknown>) => Promise<boolean>;
-  onOpenDetail: (row: Row) => void;
-  filter: string;
-  toggleHistory: () => void;
-  todoDone: (row: Row) => boolean;
-  todoToggleable: (row: Row) => boolean;
-  data: Life | null;
-  onOpenMore: () => void;
-}) {
+  isMobile, selected, todayKey, owner, userName, peterName, dayMood, chatCount, onJumpToChatDate, openMood,
+  daySchedules, dayTodos, writer, busy, action, onOpenDetail, filter, toggleHistory, todoDone, todoToggleable, data, openForm,
+}: LifeView["sheet"]) {
   const [captureKind, setCaptureKind] = useState<Kind>("note");
   const [captureText, setCaptureText] = useState("");
   const [captureTime, setCaptureTime] = useState("");
@@ -95,6 +53,14 @@ export function LifeDailySheet({
     sticky: "钉一句悄悄话到绒布板…",
   }[captureKind];
   const trashClass = `${isMobile ? "opacity-70 active:opacity-100 p-1.5" : "opacity-0 group-hover:opacity-100 focus:opacity-100 p-1"} disabled:invisible rounded-full cursor-pointer shrink-0 transition-opacity`;
+  const removeButton = (row: Row, label: string) => (
+    <button type="button" disabled={!editAllowed(row) || busy} aria-label={"删除" + label}
+      onClick={() => { if (window.confirm("删除这条" + label + "？")) void action({ ...recordTarget(row), delete: true }); }}
+      className={trashClass + " text-ink-faint"}>
+      <Trash2 className="size-3.5" />
+    </button>
+  );
+
   const strongBg = { backgroundColor: "var(--veil-surface-strong)" };
   const miniInputClass = "h-6 px-2 rounded-lg text-[11.5px] font-mono-num focus:outline-none";
 
@@ -141,7 +107,7 @@ export function LifeDailySheet({
               key={name}
               type="button"
               disabled={!interactive}
-              onClick={interactive ? () => onOpenMood(selected) : undefined}
+              onClick={interactive ? () => openMood(selected) : undefined}
               className="flex flex-col items-center gap-1 cursor-pointer group"
               title={title}
             >
@@ -184,16 +150,7 @@ export function LifeDailySheet({
                       {writer(sch.created_by || sch.owner)}{sch.auto_recorded ? " · 聊天约定" : ""}
                     </div>
                   </button>
-                  <button
-                    type="button"
-                    disabled={!editAllowed(sch) || busy}
-                    onClick={() => { if (window.confirm("删除这条日程？")) void action({ ...recordTarget(sch), delete: true }); }}
-                    className={trashClass}
-                    style={{ color: "var(--veil-ink-faint)" }}
-                    aria-label="删除日程"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {removeButton(sch, "日程")}
                 </div>
               ))}
             </div>
@@ -216,41 +173,15 @@ export function LifeDailySheet({
               const followup = followupLabel(data?.daily_checks?.days[selected]?.[todo.id]);
               return (
                 <div key={todo.id} className="group flex items-center justify-between gap-2 py-1.5 px-1.5 -mx-1.5 rounded-[12px] hover:bg-black/[0.02]">
-                  <button
-                    type="button"
-                    onClick={() => void action(todoToggleBody(todo, selected, done))}
-                    disabled={!todoToggleable(todo)}
-                    aria-label={done ? "撤回完成" : "标记完成"}
-                    aria-pressed={done}
-                    className="flex items-center shrink-0 text-left cursor-pointer disabled:cursor-default"
-                  >
-                    <span
-                      className="w-[18px] h-[18px] rounded-full flex items-center justify-center shrink-0 transition-all"
-                      style={{
-                        backgroundColor: done ? "var(--veil-accent)" : "transparent",
-                        border: done ? "1.5px solid var(--veil-accent)" : "1.5px solid var(--veil-border-strong)",
-                        color: "var(--veil-accent-ink)",
-                      }}
-                    >
-                      {done && <Check className="w-2.5 h-2.5 stroke-[2.8]" />}
-                    </span>
-                  </button>
+                  <SelectionButton label={done ? "撤回完成" : "标记完成"} checked={done} className="size-[18px]"
+                    onClick={() => void action(todoToggleBody(todo, selected, done))} disabled={!todoToggleable(todo)} />
                   <button type="button" onClick={() => onOpenDetail(todo)} className="flex-1 min-w-0 text-left cursor-pointer">
                     <span className={`text-[13px] truncate ${done ? "line-through opacity-50" : ""}`}>{todo.title}</span>
                     {followup && <span className="ml-2 text-[11px] text-ink-muted">{followup}</span>}
                   </button>
                   <div className="flex items-center gap-1.5 shrink-0">
                     {recurring(todo) && <Repeat className="w-3 h-3 opacity-50 text-ink-faint" />}
-                    <button
-                      type="button"
-                      disabled={!editAllowed(todo) || busy}
-                      onClick={() => { if (window.confirm("删除这条待办？")) void action({ ...recordTarget(todo), delete: true }); }}
-                      className={trashClass}
-                      style={{ color: "var(--veil-ink-faint)" }}
-                      aria-label="删除待办"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
+                    {removeButton(todo, "待办")}
                   </div>
                 </div>
               );
@@ -259,31 +190,15 @@ export function LifeDailySheet({
           {!!data?.folded && <p className="text-xs text-ink-muted">另有 {data.folded} 条已完成便签已折叠</p>}
         </div>
 
-        <button type="button" onClick={onOpenMore} className="text-[11.5px] cursor-pointer text-accent">
+        <button type="button" onClick={() => openForm()} className="text-[11.5px] cursor-pointer text-accent">
           更多记录选项
         </button>
       </div>
 
       <form onSubmit={submitCapture} className="rounded-[20px] p-2.5 space-y-2 bg-surface-muted border border-hairline">
         <div className="flex items-center gap-1 overflow-x-auto veil-no-scrollbar">
-          {CHIPS.map(([id, label]) => {
-            const active = captureKind === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setCaptureKind(id)}
-                className="px-2.5 h-6 rounded-full text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0"
-                style={{
-                  backgroundColor: active ? "var(--veil-surface-strong)" : "transparent",
-                  color: active ? "var(--veil-ink)" : "var(--veil-ink-muted)",
-                  boxShadow: active ? "var(--veil-shadow-bubble)" : "none",
-                }}
-              >
-                {label}
-              </button>
-            );
-          })}
+          <Segments buttons items={CHIPS} value={captureKind} onChange={setCaptureKind}
+            className="px-2.5 h-6 rounded-full text-[11px] whitespace-nowrap shrink-0" />
         </div>
 
         {captureKind === "event" && (
@@ -318,8 +233,7 @@ export function LifeDailySheet({
           <button
             type="submit"
             disabled={busy || !data || !captureText.trim()}
-            className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-transform active:scale-90 disabled:opacity-40"
-            style={VEIL_ACCENT_STYLE}
+            className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-transform active:scale-90 disabled:opacity-40 bg-accent text-accent-ink"
             aria-label="添加记录"
           >
             <ArrowUp className="w-4 h-4" />

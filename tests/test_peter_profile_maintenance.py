@@ -34,7 +34,6 @@ output_cny_per_million = "8"
 [profile]
 file = "learned-context.json"
 learned = true
-legacy_file = "about-lan.md"
 max_bytes = 7200
 '''
 
@@ -58,7 +57,6 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         (self.root / 'persona' / 'test.md').write_text('Fictional persona', encoding='utf-8')
         (self.root / 'characters' / 'test' / 'character.toml').write_text(CONFIG, encoding='utf-8')
         (self.root / 'data' / 'test').mkdir(parents=True)
-        (self.root / 'data' / 'test' / 'about-lan.md').write_text('', encoding='utf-8')
         self.cfg = load_character(self.root, 'test')
         self.store = Store(self.root / 'data')
 
@@ -73,8 +71,10 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         }
         if lan_text:
             data['facts']['lan_text'] = list(lan_text)
-        (self.root / 'data' / 'test' / 'learned-context.json').write_text(
-            json.dumps(data, ensure_ascii=False), encoding='utf-8')
+        from veil.brain.learned_context import LearnedContext
+        profile = LearnedContext(self.store.root, 'test', self.cfg.profile)
+        with profile._storage(writing=True) as db:
+            db.execute('INSERT INTO revisions(body) VALUES(?)', (json.dumps(data, ensure_ascii=False),))
 
     def chat(self, approve=None):
         self.requests = []
@@ -170,7 +170,8 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.assertEqual('被拒绝', add_note(chat.profile, 'growth', newer)[1])
 
         page = persona_versions.save_peter_page(chat, {'action': 'restore_relationship', 'id': second['id']})
-        self.assertEqual([old], [r['text'] for r in page['learned']['relationship']['vetoed']])
+        self.assertEqual(page, {'ok': True})
+        self.assertEqual([old], [r['text'] for r in chat.profile.read()['relationship']['vetoed']])
         self.assertEqual([newer], [r['text'] for r in self.manifest(chat, 'relationship')['relationship']['entries']])
         self.assertEqual('被拒绝', add_note(chat.profile, 'facts', old)[1])
 

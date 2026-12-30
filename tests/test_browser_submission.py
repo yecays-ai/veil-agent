@@ -3,6 +3,7 @@ import base64
 import importlib.util
 import io
 import json
+import os
 import tempfile
 import unittest
 import wave
@@ -18,9 +19,10 @@ class BrowserSubmissionTest(unittest.TestCase):
     def test_preview_and_recheck_the_same_draft_before_click(self):
         from playwright.sync_api import sync_playwright
         with sync_playwright() as pw, tempfile.TemporaryDirectory() as directory:
-            if not Path(pw.chromium.executable_path).is_file():
+            browser_path = os.environ.get("VEIL_CHROMIUM_PATH") or pw.chromium.executable_path
+            if not Path(browser_path).is_file():
                 self.skipTest('fixture Chromium is not installed')
-            browser = pw.chromium.launch(executable_path=pw.chromium.executable_path)
+            browser = pw.chromium.launch(executable_path=browser_path)
             page = browser.new_page()
             page.route('https://fixture.invalid/**', lambda route: route.fulfill(body='fixture'))
             page.goto('https://fixture.invalid/')

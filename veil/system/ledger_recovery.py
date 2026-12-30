@@ -130,7 +130,7 @@ class Store:
             lines.append(f'你原来的数据保存在：{original}。请不要删除它。')
         if backup:
             lines.append('重新完成恢复：先完全关闭 VEIL，再在项目目录运行 '
-                         f'.venv\\Scripts\\python.exe backup_restore.py restore --backup {_ps_literal(backup)} '
+                         f'.venv\\Scripts\\python.exe -m veil.system.backup_restore restore --backup {_ps_literal(backup)} '
                          f'--target {_ps_literal(marker.parent)} --replace')
         lines.append('详见 docs/backup-and-restore.md。')
         return '\n'.join(lines)

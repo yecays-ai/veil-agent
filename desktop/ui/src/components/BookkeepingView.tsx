@@ -27,8 +27,6 @@ function allowedRequest(path: unknown, body: unknown): path is string {
       return onlyKeys(body, ["limits", "previous_limits"]) &&
         onlyKeys(body.limits, keys) && onlyKeys(body.previous_limits, keys);
     }
-    case "/api/experience-memory":
-      return onlyKeys(body, ["daily_budget_cny", "previous_daily_budget_cny"]);
     default:
       return false;
   }

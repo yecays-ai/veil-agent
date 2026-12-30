@@ -25,7 +25,6 @@ type RequestStep = {
   model?: string;
   estimated_tokens?: number;
   sent?: boolean;
-  cache_prefix?: number;
   blocks?: Block[];
   tools?: { name?: string; source?: string; description?: string; parameters?: unknown; instruction_id?: string }[];
 };
@@ -43,7 +42,7 @@ export function RequestStepDetails({ bundle, current, onOpenInstruction }: { bun
       <div className="mt-2 space-y-1 text-xs text-ink-muted">
         {bundle.request_id && <p>请求 {bundle.request_id}</p>}
         <p>{current.sent === false ? "未发送：仅组装预检，不能当作模型已收到" : current.sent === true ? "已发起模型请求（不代表模型成功回复）" : "旧快照：发送状态未记录"}</p>
-        {bundle.failure && <p role="alert" style={{ color: "var(--veil-danger)" }}>本轮模型失败记录：{bundle.failure}</p>}
+        {bundle.failure && <p role="alert" className="text-danger">本轮模型失败记录：{bundle.failure}</p>}
         {current.trim_note && <p>{current.trim_note}</p>}
         {current.complete !== undefined && <p>记录范围：{current.complete ? "正文与工具定义都记录了" : "有内容被截断或省略"}{current.truncated_blocks ? `（${current.truncated_blocks} 段）` : ""}</p>}
         {current.redacted !== undefined && <p>{current.redacted ? `敏感串打码 ${current.redacted} 处（打码处不可还原）` : "没有发现需要打码的敏感串"}</p>}

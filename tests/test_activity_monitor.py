@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,6 +20,16 @@ class ActivityMonitorTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_only_visible_calls_render_details_but_inventory_counts_whole_tail(self):
+        for i in range(4):
+            self.store.append('test/tools.jsonl', {'call_id': str(i), 'tool': 'read_notes',
+                              'state': '成功', 'detail': str(i)})
+        with patch('veil.server.activity_view.safe_tool_activity_detail', wraps=safe_tool_activity_detail) as render:
+            rows, counts = tool_activity_snapshot(self.hub, limit=2)
+        self.assertEqual([r['detail'] for r in rows], ['2', '3'])
+        self.assertEqual(render.call_count, 2)
+        self.assertEqual(counts['read_notes'], 4)
 
     def test_started_and_finished_rows_become_one_live_record(self):
         path = 'test/tools.jsonl'

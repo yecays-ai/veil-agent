@@ -7,11 +7,10 @@ import unittest
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_event_memory import StubModel
 from veil.brain.storage import brain_writer
 from veil.brain.learned_context import LearnedContext
 from veil.brain.memory_agent import Memory
@@ -42,10 +41,10 @@ class Phase4M2MemoryTests(unittest.TestCase):
             cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake',
                             {'mode': 'native', 'events': {'enabled': True}}, {'enabled': True})
             budget = Budget(store)
-            memory = Memory(cfg, store, budget, Mock())
+            memory = Memory(cfg, store, budget)
             memory.embedder = lambda: None
             self.addCleanup(memory.__exit__, None, None, None)
-            native = NativeMemoryTools(memory, 8192, model=StubModel())
+            native = NativeMemoryTools(memory, 8192)
             result, status, _ = native.invoke('hold', {
                 'title': 'Listening before offering help',
                 'content': 'Tonight Lan explained that she wanted to finish her story before we solved anything.',
@@ -86,7 +85,7 @@ class Phase4M2MemoryTests(unittest.TestCase):
             cons.update_settings({'enabled': True})
             out = cons.run_once(trigger='scheduled')
             self.assertTrue(out['ok'], out)
-            growth = profile.status(with_text=True)['sections']['growth']['text']
+            growth = profile.status()['sections']['growth']['text']
             self.assertIn(lan_text, growth)
             self.assertIn('I can listen without fixing everything.', growth)
             self.assertNotIn(authored, growth)
@@ -95,7 +94,7 @@ class Phase4M2MemoryTests(unittest.TestCase):
             before = json.loads(version['before'])['growth']['text']
             self.assertIn(authored, before)
             profile.save_section('growth', before)
-            self.assertEqual(profile.status(with_text=True)['sections']['growth']['text'], before)
+            self.assertEqual(profile.status()['sections']['growth']['text'], before)
 
     def test_event_rewrite_merge_and_recall_loop(self):
         from dataclasses import replace
@@ -106,7 +105,7 @@ class Phase4M2MemoryTests(unittest.TestCase):
         cfg = replace(memory.cfg, memory={**memory.cfg.memory, 'events': {'enabled': True}},
                       tools={'enabled': False, 'max_steps': 4, 'max_result_bytes': 200})
         memory.cfg = cfg
-        native = NativeMemoryTools(memory, 8192, model=StubModel())
+        native = NativeMemoryTools(memory, 8192)
         for title, body in [('The charcoal note', 'I thought Lan was upset about the charcoal note step 7.'),
                             ('Oslo call duplicate', 'The Oslo conference and the charcoal note step 7.')]:
             text, state, _ = native.invoke('hold', {'title': title, 'content': body, 'why_remembered': title})

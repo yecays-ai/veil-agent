@@ -869,7 +869,7 @@ enabled = true
 host_execution = true
 max_steps = 10
 max_result_bytes = 8192
-tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "self", "other"]
+tool_groups = ["github", "desktop_control", "memory_admin", "lab", "self", "other"]
 [desktop_file_read]
 enabled = true
 ''')
@@ -1145,7 +1145,7 @@ enabled = true
         approval = Mock(side_effect=AssertionError('no approval for new gifts'))
         budget = Budget(self.store)
         native = NativeMemoryTools(SimpleNamespace(
-            cfg=self.cfg, store=self.store, budget=budget, sidecar=None, event_memory=lambda _model: None))
+            cfg=self.cfg, store=self.store, budget=budget, sidecar=None, event_memory=lambda: None))
         chat = Chat(self.cfg, self.store, budget, model, **file_tool_options(self.tools, memory_tools=native),
                     approval=approval, output=lambda *_: None)
         with patch('veil.tools.windows_file_scope.known_user_folder', side_effect=folders.__getitem__) as folder:
@@ -1342,7 +1342,7 @@ enabled = true
         no_approval = Mock(side_effect=AssertionError('must not ask approval for host project repair'))
         budget = Budget(self.store)
         native = NativeMemoryTools(SimpleNamespace(
-            cfg=self.cfg, store=self.store, budget=budget, sidecar=None, event_memory=lambda _model: None))
+            cfg=self.cfg, store=self.store, budget=budget, sidecar=None, event_memory=lambda: None))
         chat = Chat(self.cfg, self.store, budget, model, **file_tool_options(self.tools, memory_tools=native),
                     approval=no_approval, output=lambda *_: None)
         reply = chat.send(f'Fix the failing test in {project}')
@@ -1473,7 +1473,7 @@ enabled = true
 
         budget = Budget(self.store)
         native = NativeMemoryTools(SimpleNamespace(
-            cfg=self.cfg, store=self.store, budget=budget, sidecar=None, event_memory=lambda _model: None))
+            cfg=self.cfg, store=self.store, budget=budget, sidecar=None, event_memory=lambda: None))
         no_approval = Mock(side_effect=AssertionError('no approval in this owner task'))
         chat = Chat(self.cfg, self.store, budget, model, **file_tool_options(self.tools, memory_tools=native),
                     approval=no_approval, output=lambda *_: None)
@@ -1626,7 +1626,7 @@ output_cny_per_million = "8"
 enabled = true
 host_execution = true
 max_steps = 6
-tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "self", "other"]
+tool_groups = ["github", "desktop_control", "memory_admin", "lab", "self", "other"]
 ''', encoding='utf-8')
         self.cfg = load_character(self.root, 'test')
         self.store = Store(self.root / 'data')
@@ -1783,135 +1783,6 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
                     break
                 self.assertEqual(int(match[1]), len(received))
             self.assertEqual(received, full_text)
-
-    def test_restore_legacy_tidy_script_recovers_moved_trashed_wal_and_respects_conflicts(self):
-        from scripts import restore_legacy_tidy as recovery
-
-        folder = self.root / 'legacy-desktop'
-        data = self.root / 'data' / 'peter'
-        runs = data / 'desktop_tidy_runs.jsonl'
-        tidy_id = 'tidy-20261214-120000-abcdef'
-        trash = data / 'desktop_tidy_trash' / tidy_id
-        cases = [
-            ('report.txt', 'Docs/report.txt', 'report content'),
-            ('old.txt', 'trash/old.txt', 'old trash content'),
-            ('pic.txt', 'Images/pic.txt', 'wal moved content'),
-            ('conflict.txt', 'Docs/conflict.txt', 'original moved away'),
-        ]
-        planned = []
-        for source, destination, text in cases:
-            is_trash = destination.startswith('trash/')
-            target = trash / source if is_trash else folder / destination
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(text, encoding='utf-8')
-            planned.append(dict(source=source, destination=destination,
-                                action='trash' if is_trash else 'move', trash_path=str(target) if is_trash else '',
-                                fingerprint=recovery._fingerprint(target)))
-        conflict = folder / 'conflict.txt'
-        conflict.write_text('new file at original path', encoding='utf-8')
-        runs.write_text(json.dumps({
-            'tidy_id': tidy_id, 'status': 'doing', 'time': '2026-12-14T12:00:00+08:00',
-            'folder': 'desktop', 'folder_root': str(folder), 'trash_base': str(trash),
-            'summary': 'legacy desktop tidy', 'icon_snapshot_id': 'before-tidy-layout',
-            'planned_moves': planned, 'skipped': [], 'revert': None,
-            'moved': [{**entry, 'restored': False} for entry in planned if entry['source'] != 'pic.txt'],
-        }) + '\n', encoding='utf-8')
-
-        dry = recovery.restore_run(runs, tidy_id=tidy_id, apply=False)
-        self.assertTrue(dry['partial'])
-        self.assertEqual(len(dry['restored']), 3, dry)
-        self.assertEqual(len(dry['conflicts']), 1)
-        self.assertFalse((folder / 'report.txt').exists())
-
-        applied = recovery.restore_run(runs, tidy_id=tidy_id, apply=True)
-        self.assertTrue(applied['partial'])
-        for source, _, text in cases[:3]:
-            self.assertEqual((folder / source).read_text(encoding='utf-8'), text)
-        self.assertEqual(conflict.read_text(encoding='utf-8'), 'new file at original path')
-        self.assertEqual((folder / 'Docs/conflict.txt').read_text(encoding='utf-8'), 'original moved away')
-        self.assertEqual(recovery.load_runs(runs)[0]['status'], 'reverted_partial')
-        self.assertNotIn('desktop_icon_snapshot_to_restore', applied)
-
-        conflict.unlink()
-        completed = recovery.restore_run(runs, tidy_id=tidy_id, apply=True)
-        self.assertTrue(completed['ok'], completed)
-        self.assertEqual(completed['desktop_icon_snapshot_to_restore'], 'before-tidy-layout')
-
-    def test_legacy_restore_leaves_a_target_with_a_changed_parent_alone(self):
-        from scripts import restore_legacy_tidy as recovery
-        import subprocess
-
-        original = self.root / 'original'
-        original.mkdir()
-        alternate = self.root / 'alternate'
-        alternate.mkdir()
-        file = alternate / 'note.txt'
-        file.write_text('leave in place', encoding='utf-8')
-        junction = original / 'moved'
-        if os.name == 'nt':
-            subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(junction), str(alternate)],
-                           check=True, capture_output=True)
-        else:
-            junction.symlink_to(alternate, target_is_directory=True)
-        runs = self.root / 'desktop_tidy_runs.jsonl'
-        record = {'tidy_id': 'tidy-test', 'folder_root': str(original), 'status': 'complete',
-                  'moved': [{'source': 'note.txt', 'destination': 'moved/note.txt',
-                             'fingerprint': recovery._fingerprint(file)}]}
-        runs.write_text(json.dumps(record) + '\n', encoding='utf-8')
-
-        result = recovery.restore_run(runs, tidy_id='tidy-test', apply=True)
-        self.assertFalse(result['ok'])
-        self.assertIn('junction', result['conflicts'][0]['reason'])
-        self.assertEqual(file.read_text(encoding='utf-8'), 'leave in place')
-        self.assertFalse((original / 'note.txt').exists())
-
-
-    def test_legacy_tidy_restore_reverse_chain_and_posix_retry(self):
-        import os
-        from scripts import restore_legacy_tidy as recovery
-
-        chain = self.root / 'chain'
-        chain.mkdir()
-        a, b, c = (chain / name for name in ('A.txt', 'B.txt', 'C.txt'))
-        a.write_text('First', encoding='utf-8')
-        b.write_text('Second', encoding='utf-8')
-        first = {'source': b.name, 'destination': c.name, 'fingerprint': recovery._fingerprint(b)}
-        b.rename(c)
-        second = {'source': a.name, 'destination': b.name, 'fingerprint': recovery._fingerprint(a)}
-        a.rename(b)
-        runs = self.root / 'chain_runs.jsonl'
-        recovery.save_runs(runs, [{'tidy_id': 'tidy-chain', 'folder_root': str(chain),
-                                   'status': 'complete', 'moved': [first, second]}])
-        log_before = runs.read_bytes()
-        preview = recovery.restore_run(runs)
-        self.assertTrue(preview['ok'], preview)
-        self.assertFalse(a.exists())
-        self.assertEqual(runs.read_bytes(), log_before)
-        applied = recovery.restore_run(runs, apply=True)
-        self.assertTrue(applied['ok'], applied)
-        self.assertEqual((a.read_text(encoding='utf-8'), b.read_text(encoding='utf-8')), ('First', 'Second'))
-        self.assertFalse(c.exists())
-
-        retry_dir = self.root / 'retry'
-        retry_dir.mkdir()
-        orig, moved = retry_dir / 'original.txt', retry_dir / 'moved.txt'
-        orig.write_text('Keep this', encoding='utf-8')
-        entry = {'source': orig.name, 'destination': moved.name, 'fingerprint': recovery._fingerprint(orig)}
-        orig.rename(moved)
-        retry_runs = self.root / 'retry_runs.jsonl'
-        recovery.save_runs(retry_runs, [{'tidy_id': 'tidy-retry', 'folder_root': str(retry_dir),
-                                         'status': 'complete', 'moved': [entry]}])
-        posix = Mock(wraps=os, name='posix_module')
-        posix.name = 'posix'
-        with patch.object(recovery, 'os', posix):
-            with patch.object(Path, 'unlink', side_effect=PermissionError('source is not writable')):
-                self.assertFalse(recovery.restore_run(retry_runs, apply=True)['ok'])
-            self.assertTrue(orig.samefile(moved))
-            self.assertTrue(recovery.restore_run(retry_runs)['ok'])
-            self.assertTrue(recovery.restore_run(retry_runs, apply=True)['ok'])
-        self.assertEqual(orig.read_text(encoding='utf-8'), 'Keep this')
-        self.assertFalse(moved.exists())
-
 
 if __name__ == '__main__':
     unittest.main()

@@ -40,25 +40,20 @@ export function PhonePresetButtons({ preset, onSelect, suffix = "" }: { preset: 
   );
 }
 
-export function PhoneWallpaperBackdrop({
-  wallpaperUrl,
-  wallpaperBlur,
-  wallpaperScrim,
-  wallpaperFit = "cover",
-  inset = "-24px",
-}: PhoneWallpaper & { inset?: string }) {
-  if (!wallpaperUrl) return null;
+export function PhoneWallpaperBackdrop(props: PhoneWallpaper & { inset?: string }) {
+  const { wallpaperFit = "cover", inset = "-24px" } = props;
+  if (!props.wallpaperUrl) return null;
   return (
     <>
       <div
         aria-hidden="true"
         className="absolute z-0 bg-cover bg-center pointer-events-none"
-        style={{ inset, backgroundSize: wallpaperFit, backgroundRepeat: "no-repeat", backgroundImage: `url("${wallpaperUrl}")`, filter: `blur(${wallpaperBlur}px)`, transform: "scale(1.04)" }}
+        style={{ inset, backgroundSize: wallpaperFit, backgroundRepeat: "no-repeat", backgroundImage: `url("${props.wallpaperUrl}")`, filter: `blur(${props.wallpaperBlur}px)`, transform: "scale(1.04)" }}
       />
       <div
         aria-hidden="true"
         className="absolute inset-0 z-0 pointer-events-none"
-        style={{ background: "var(--veil-canvas-bg)", opacity: Math.max(0, Math.min(0.88, wallpaperScrim / 100)) }}
+        style={{ background: "var(--veil-canvas-bg)", opacity: Math.max(0, Math.min(0.88, props.wallpaperScrim / 100)) }}
       />
     </>
   );

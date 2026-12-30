@@ -34,10 +34,10 @@ GET = STRICT_QUERIES | {
     '/api/life', '/api/wallet', '/api/bookkeeping', '/api/pending-approvals', '/api/peter-page',
     '/api/memory/library', '/api/memory/events', '/api/memory/event',
     '/api/brain/overview', '/api/brain/growth', '/api/brain/day-changes', '/api/brain/growth-report',
-    '/api/brain/recall-turns', '/api/brain/recall-report', '/api/brain/consolidation',
+    '/api/brain/recall-turns', '/api/brain/recall-report',
     '/api/brain/health/archive', '/api/brain/health', '/api/brain/health/export',
     '/api/instructions', '/api/budget/summary', '/api/mcp', '/api/mobile/nowhere',
-    '/api/diagnostics/overview', '/api/diagnostics/issues',
+    '/api/diagnostics/overview',
     '/api/diagnostics/trace', '/api/diagnostics/report',
 }
 PAGE_WRITES = {
@@ -47,7 +47,7 @@ PAGE_WRITES = {
     '/api/memory/event/split', '/api/memory/event/move',
     '/api/brain/health/archive', '/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle',
     '/api/brain/consolidation/settings', '/api/brain/consolidation/run',
-    '/api/budget/category', '/api/models', '/api/models/fetch', '/api/experience-memory', '/api/work-checkpoint',
+    '/api/budget/category', '/api/models', '/api/models/fetch', '/api/work-checkpoint',
     '/api/activity', '/api/glance', '/api/quiet-hours', '/api/mcp',
 }
 POST = PAGE_WRITES | {
@@ -219,16 +219,10 @@ class MobileGateway(MobileAssets, HTTPTransport):
                         return http_response(400, {'error': '网页通知订阅格式不正确。'})
                 return await anyio.to_thread.run_sync(handler._mobile_push, body)
 
-            if raw_path == '/api/mobile/background':
+            if not post and raw_path == '/api/mobile/background':
                 if denied := handler._denial(handler.headers.get('X-Token')):
                     return denied
-                if not post:
-                    return await anyio.to_thread.run_sync(handler._get_mobile_background)
-                try:
-                    body = await handler._read_json_body_async(7 * 1024 * 1024)
-                except ValueError:
-                    return http_response(400, {'error': 'invalid background'})
-                return await anyio.to_thread.run_sync(handler._post_mobile_background, body)
+                return await anyio.to_thread.run_sync(handler._get_mobile_background)
 
             if post and raw_path == '/api/mobile/notification-icon':
                 if denied := handler._denial(handler.headers.get('X-Token')):

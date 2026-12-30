@@ -1,13 +1,11 @@
 """Coalesce saved setting facts and deliver system-originated turns."""
 from veil.tools.user_notices import scoped_budget_receipt
 import logging
-from datetime import datetime, timedelta
 from decimal import Decimal
 
 
 from veil.autonomy import phone_push
 from veil.core.agent_types import identity_text, user_name, UserError, format_cny
-from veil.core.model_settings import activity_paused
 from veil.tools.pending_approvals import is_screen_share
 
 
@@ -184,145 +182,6 @@ def publish_approval_request(hub, row=None, *, live_id=None):
 
 def _push_receipt(hub, row):
     return hub.push('system', row['content'], time=row['time'], message_id=row['message_id'])
-
-
-def chat_status(hub):
-    tasks = getattr(hub.chat, 'paused_tasks', None)
-    return {'runtime_status': hub.runtime_status(),
-            'has_paused_tasks': bool(tasks and tasks.has_paused_tasks()),
-            'started_at': getattr(hub, 'started_at', 0)}
-
-
-def start_maintenance(hub):
-    from veil.brain.brain_health import start_health_scheduler
-
-    return start_health_scheduler(hub, after_tick=publish_maintenance)
-
-
-def publish_maintenance(hub):
-    """Project existing maintenance facts after the scheduled tick; never request a wake."""
-    from veil.brain.brain_health import health_report_state, load_health_settings, load_latest_report, load_scheduler_status
-    from veil.system.ledger_recovery import is_unverified
-    from veil.system.runtime_monitor import RuntimeMonitor
-
-    chat = hub.chat
-    root, role = chat.store.root, chat.cfg.id
-    now = datetime.now().astimezone()
-    changes = []
-
-    def emit(source, state, text):
-        changes.append((source, state, '维护：' + text))
-
-    def health():
-        emit('recall_health', '', '')  # H-8 is history, not a pending repair.
-        settings = load_health_settings(root, role)
-        if not settings.get('enabled') or settings.get('schedule') == 'manual_only':
-            message = '自动巡检已关闭或改为仅手动。此前巡检结果仍可在诊断查看。'
-            emit('health', '', message)
-            return
-        report = load_latest_report(root, role)
-        state, scanned_at, _, stale = health_report_state(settings, report, load_scheduler_status(root, role), now)
-        checks = (report or {}).get('checks') or []
-        if state == 'scheduler_error':
-            emit('health', 'error', '定时巡检失败。请在诊断查看失败原因。')
-        elif state == 'incomplete':
-            emit('health', 'incomplete', '最近的巡检不完整，部分项目尚未验证。')
-        elif state == 'findings':
-            emit('health', 'findings', '巡检发现异常。请打开 Brain 健康页核查。')
-        elif state == 'warning' and int(report['summary']['warn_count']) > sum(
-                check.get('severity') == 'warn' and check.get('id') in ('H-8', 'H-9') for check in checks):
-            emit('health', 'warning', '巡检发现需要关注的项目。请打开 Brain 健康页查看。')
-        elif scanned_at is not None:
-            if stale:
-                emit('health', 'stale', '最近的巡检报告已过期。请在诊断查看。')
-            else:
-                emit('health', '', '已有新的完整巡检，未发现完整性错误。')
-        elif getattr(hub, 'started_at', now.timestamp()) < (now - timedelta(hours=25)).timestamp():
-            emit('health', 'missing', '自动巡检持续未生成报告。请在诊断查看。')
-
-    def experience():
-        # Clear any retired daytime background-consolidation maintenance notices.
-        emit('experience', '', '')
-        emit('experience_review', '', '')
-
-    def mcp():
-        services = getattr(chat, 'mcp_services', None)
-        if services is None:
-            return
-        view = services.view()
-        configured = view.get('services') or []
-        current_keys = {f"mcp:{service['id']}" for service in configured}
-        for notice in chat.user_notices.maintenance_items():
-            key = notice['source']
-            if key.startswith('mcp:') and key not in current_keys:
-                emit(key, '', f'MCP 服务 {key[4:]} 已移除配置。')
-        for service in configured:
-            name = service['id']
-            key = 'mcp:' + name
-            if not view.get('enabled') or not service.get('enabled'):
-                emit(key, '', f'MCP 服务 {name} 已关闭。')
-            elif service.get('status') == 'error':
-                emit(key, 'error', f'MCP 服务 {name} 仍未连接。请在诊断查看。')
-            elif service.get('status') == 'connected':
-                emit(key, '', f'MCP 服务 {name} 当前已连接。')
-
-    def runtime():
-        if is_unverified(chat.budget.store.root):
-            emit('budget', 'unverified', '费用账本待人工核实，付费请求已暂停。请查看诊断。')
-        else:
-            emit('budget', '', '费用账本的待核实标记已解除。')
-        # Retire the old manual queue without changing receipts or replay protection.
-        emit('unverified_actions', '', '')
-        monitor = getattr(chat, 'runtime_monitor', None)
-        if isinstance(monitor, RuntimeMonitor):
-            state = monitor.snapshot()
-            if state.get('classification') == 'unknown' and not state.get('receipt_managed'):
-                emit('runtime', state.get('code'), '操作效果尚未核实，禁止重发。请查看诊断和工具记录。')
-            elif state.get('state') == 'recovered' or state.get('receipt_managed'):
-                emit('runtime', '', '诊断已记录可核实的恢复。')
-
-    def autonomy():
-        controller = getattr(hub, 'autonomy', None)
-        if controller is None:
-            return
-        if not hub.activity.enabled():
-            emit('autonomy', '', '自主活动已关闭。此前的活动结果仍可回查。')
-            return
-        if activity_paused(chat.cfg, 'autonomy'):
-            emit('autonomy', '', '自主活动没有可用模型，已暂停。')
-            return
-        next_at, _ = controller._next_wake_details()
-        last = controller.rows[-1] if controller.rows else {}
-        if (next_at and now > next_at + timedelta(minutes=10)
-                and not hub.busy and not controller.active and not hub.is_user_composing()):
-            emit('autonomy', 'overdue', '已排定的自主活动没有按时启动。请查看诊断和活动记录。')
-        elif last.get('result') == '失败':
-            emit('autonomy', 'failed', '最近一次自主活动失败，详情见活动记录。')
-        elif last.get('result') in ('完成', '已结束'):
-            emit('autonomy', '', '已有新的自主活动记录。此前未核实的动作仍需核实。')
-
-    def service():
-        from veil.system.diagnostics import service_error_path
-
-        crash = service_error_path(root)
-        if crash.is_file():
-            marker = crash.stat()
-            if 0 < marker.st_mtime < getattr(hub, 'started_at', 0):
-                emit('service_exit', '', '服务已恢复，旧的退出记录保留在诊断页。')
-            else:
-                emit('service_exit', marker.st_mtime_ns, '服务先前异常退出。当前进程已启动，原因和接续状态见诊断。')
-        else:
-            emit('service_exit', '', '服务已恢复，旧的退出记录保留在诊断页。')
-
-    for publish in (health, experience, mcp, runtime, autonomy, service):
-        try:
-            publish()
-        except Exception:
-            logging.getLogger(__name__).exception('Maintenance observation failed: %s', publish.__name__)
-    try:
-        chat.user_notices.maintenance_transition(changes)
-    except Exception:
-        logging.getLogger(__name__).exception('Cannot publish maintenance observations')
 
 
 def approval_decided(hub, item, action):

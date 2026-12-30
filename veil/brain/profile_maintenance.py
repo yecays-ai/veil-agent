@@ -592,17 +592,3 @@ class ProfileMaintenance:
         remaining = max(0, self.section_budgets['ongoing'] - self._section_bytes(data, 'ongoing'))
         message = re.sub(r' ongoing(?: is now \d+ of \d+ bytes;|: \d+ of \d+ bytes used\.)', '', result[0])
         return f'{message} {remaining} UTF-8 bytes remain in ongoing.', result[1], 'ongoing'
-
-
-def cognition_budget_for(learned_status):
-    """Project the admission budget into the Brain/diagnostics response."""
-    sections = (learned_status.get('budgets') or {}).get('sections')
-    if not sections:
-        return {'used_bytes': 0, 'max_bytes': int(learned_status.get('max_bytes') or 4000),
-                'by_section': dict.fromkeys(ALL_SECTIONS, 0)}
-    return {
-        'used_bytes': sum(r['used_bytes'] for r in sections.values()),
-        'max_bytes': sum(r['max_bytes'] for r in sections.values()),
-        'by_section': {k: r['used_bytes'] for k, r in sections.items()},
-        'sections': sections,
-    }

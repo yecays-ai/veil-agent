@@ -18,7 +18,6 @@
 3. 对照供应商后台账单，确认账本里保留的金额合理。
 4. `.venv\Scripts\python.exe -m veil.system.data_repair ledger-verify`，输入 `VERIFIED` 确认。标记文件会改名保留为 `costs-unverified.verified-<时间>.json`，证据文件也都还在。
 
-> 根目录 `data_repair.py` 是兼容入口，旧命令同样可用；新命令统一使用 `-m veil.system.data_repair`。
 
 ## 二、聊天或账本文件损坏（例如断电时最后一行写到一半）
 

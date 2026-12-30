@@ -133,7 +133,7 @@ def start_service(character, port):
     flags = getattr(subprocess, 'DETACHED_PROCESS', 0) | hidden_subprocess_kwargs(
         module=subprocess).get('creationflags', 0)
     return subprocess.Popen([executable, '-m', 'veil.server.web_agent', '--character', character,
-                      '--port', str(port), '--no-browser'],
+                      '--port', str(port)],
                      cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, close_fds=True, creationflags=flags,
                      env=_service_environment())
@@ -144,7 +144,6 @@ def main():
         parser = argparse.ArgumentParser(description='VEIL 聊天服务启动器（桌面版后端）')
         parser.add_argument('--character')
         parser.add_argument('--port', type=int, default=0)
-        parser.add_argument('--no-browser', action='store_true', help=argparse.SUPPRESS)  # kept for older desktop builds
         args = parser.parse_args()
         with StartupMutex():
             url = read_endpoint(require_ready=True, character=args.character)

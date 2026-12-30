@@ -147,10 +147,6 @@ class ToolArgumentTests(unittest.TestCase):
 
 class ChatTests(unittest.TestCase):
     def setUp(self):
-        # These tests isolate chat/tool dispatch; calendar workers have their own tests.
-        calendar = patch('veil.life.life_records.LifeRecords.auto_record_enabled', return_value=False)
-        calendar.start()
-        self.addCleanup(calendar.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
@@ -468,8 +464,8 @@ class ChatTests(unittest.TestCase):
                 self.assertIn(note, str(sent[-1]['messages']))
 
     def test_old_feeling_and_kept_interest_reach_chat_and_wake_independently(self):
-        from veil.brain.recent_experiences import record_experience
-        record_experience(self.store, self.cfg, {'kind': 'heart', 'id': 'heart', 'time': '2025-01-01T01:00:00+08:00',
+        from veil.brain.recent_experiences import record_heart
+        record_heart(self.store, self.cfg, {'time': '2025-01-01T01:00:00+08:00',
                                                 'heart_note': 'Still hurt.'})
         self.chat.thoughts.invoke({'action': 'create', 'text': 'Try origami.', 'keep': True})
         self.model.return_value = ('Nice colors.', 100, 20, 0)
@@ -722,10 +718,10 @@ class ChatTests(unittest.TestCase):
         self.assertTrue(rows)
         bundle = request_snapshots.for_request(self.store.root, 'test', rows[0]['request_id'])
         self.assertGreaterEqual(len(bundle['steps']), 2)
-        self.assertEqual(bundle['steps'][0]['step'], 2)
+        self.assertEqual(bundle['steps'][0]['step'], 1)
         full = request_snapshots.for_request(self.store.root, 'test', rows[0]['request_id'], include_unsent=True)
-        self.assertEqual(full['steps'][0]['step'], 1)
-        self.assertFalse(full['steps'][0]['sent'])
+        self.assertEqual(len(full['steps']), len(seen))
+        self.assertEqual(full, bundle)
         last = bundle['steps'][-1]
         self.assertTrue(any(block['label'] == 'tool_result' for block in last['blocks']))
         self.assertTrue(last['tools'])
@@ -1192,7 +1188,7 @@ class ChatTests(unittest.TestCase):
         self.assertNotIn('future_private_tool', snapshot)
         self.assertNotIn('move_file', {item['function']['name'] for item in offered})
 
-    def test_final_tool_loop_request_and_live_panel_do_not_claim_tools_not_offered(self):
+    def test_final_tool_loop_request_does_not_claim_tools_not_offered(self):
         tools, first, final = _lab_digest_turn()
         chat = Chat(replace(self.cfg, tools={'enabled': True, 'max_steps': 2}),
                     self.store, self.budget, Mock(), tools=tools, output=lambda _: None)
@@ -1201,16 +1197,14 @@ class ChatTests(unittest.TestCase):
         def fake_model(messages, **kwargs):
             self.assertNotIn('CURRENT CAPABILITIES', str(messages))
             sent_messages.append([dict(item) for item in messages])
-            calls.append((chat_tools.current_capability_snapshot(chat), kwargs.get('tools')))
+            calls.append(kwargs.get('tools'))
             return (first if len(calls) == 1 else final), 100, 20, 0
         chat.model.side_effect = fake_model
 
         chat.send('Please calculate the fictional Lab file digest.')
 
-        self.assertIn('callable tools', calls[0][0])
-        self.assertIn('Direct use: case_the_lab', calls[0][0])
-        self.assertIn('No callable tools', calls[1][0])
-        self.assertIsNone(calls[1][1])
+        self.assertIn('case_the_lab', {s['function']['name'] for s in calls[0]})
+        self.assertIsNone(calls[1])
         stable_facts = [next(item['content'] for item in messages
                              if str(item.get('content')).startswith('SYSTEM FACTS'))
                         for messages in sent_messages]
@@ -1538,6 +1532,22 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(self.store.read(self.chat.path), rows)
         self.model.assert_not_called()
 
+    def test_trimmed_checkpoint_waits_for_a_request_that_carries_it(self):
+        checkpoint = self.chat.investigation
+        checkpoint.record('Finish the notebook', 'earlier', 'scribble', {'path': 'note'}, '成功', 'note', 'ok', side_effect=True)
+        checkpoint.complete('earlier')
+        def estimate(messages, *args, **kwargs):
+            return 2 if 'Work checkpoint:' in str(messages) else 1
+
+        with patch.dict(self.cfg.provider, max_input_tokens=1), patch(
+                'veil.chat.request_context.estimate_request_tokens', side_effect=estimate):
+            self.chat.send('continue')
+        self.assertNotIn('Work checkpoint:', str(self.model.call_args.args[0]))
+        self.chat.send('next')
+        self.assertIn('Finish the notebook', str(self.model.call_args.args[0]))
+        self.chat.send('later')
+        self.assertNotIn('Work checkpoint:', str(self.model.call_args.args[0]))
+
     def test_resume_checkpoint_survives_optional_context_pruning(self):
         self.chat.investigation.record('Investigate A.', 'request-1', 'read_notes',
                                        {'path': 'a.txt'}, '成功', 'a.txt', 'confirmed fact')
@@ -1636,7 +1646,7 @@ class ChatTests(unittest.TestCase):
 
     def test_real_sdk_serialization_usage_and_no_retry_without_network(self):
         self.cfg.provider['thinking'] = 'disabled'
-        client, model, requests = _make_local_sdk_model(self.root, self.cfg, [('模拟回复', {})] * 4 + [500])
+        client, model, requests = _make_local_sdk_model(self.root, self.cfg, [('模拟回复', {})] * 3 + [500])
         with client:
             chat = Chat(self.cfg, self.store, self.budget, model)
             self.assertEqual(chat.send('中文输入'), '模拟回复')
@@ -1648,23 +1658,21 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(requests[0]['max_tokens'], 50)
             self.assertFalse(requests[0]['stream'])
             self.assertEqual(requests[0]['thinking'], {'type': 'disabled'})
-            model([{'role': 'user', 'content': 'Return JSON'}], json_output=True)
-            self.assertEqual(requests[1]['response_format'], {'type': 'json_object'})
             self.cfg.provider['thinking'] = 'enabled'
-            answer = model([{'role': 'user', 'content': 'Return JSON'}], json_output=True,
+            answer = model([{'role': 'user', 'content': 'Reply briefly'}],
                            max_tokens=777, thinking='disabled', detail=True)
-            self.assertEqual(requests[2]['max_tokens'], 777)
-            self.assertEqual(requests[2]['thinking'], {'type': 'disabled'})
+            self.assertEqual(requests[1]['max_tokens'], 777)
+            self.assertEqual(requests[1]['thinking'], {'type': 'disabled'})
             self.assertEqual((len(answer), answer[4]), (5, 'stop'))
             final = model([{'role': 'user', 'content': 'Finish without tools'}],
                           message_output=True, request_timeout=12)
             self.assertEqual(final[0].content, '模拟回复')
-            self.assertNotIn('tools', requests[3])
+            self.assertNotIn('tools', requests[2])
             with self.assertRaises(UserError) as result:
                 chat.send('not retried')
             self.assertNotIn('secret', str(result.exception))
         # Without a configured backup, a failed route is tried once.
-        self.assertEqual(len(requests), 5)
+        self.assertEqual(len(requests), 4)
 
     def test_real_sdk_accounts_cache_read_input_tokens_from_proxy(self):
         replies = [

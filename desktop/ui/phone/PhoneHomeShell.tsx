@@ -12,7 +12,7 @@ import {
   saveDesktopState,
 } from "./model/layoutStore";
 import { createPreset, type ThemeSnapshot } from "./model/presets";
-import { migrateIconImages, savePhotos, usePhonePhoto } from "./lib/image-upload";
+import { savePhotos, usePhonePhoto } from "./lib/image-upload";
 import { PhoneViewportShell } from "./shell/PhoneViewportShell";
 import { DesktopWorkspace } from "./shell/DesktopWorkspace";
 import { FolderModal } from "./shell/FolderModal";
@@ -32,17 +32,8 @@ interface PhoneHomeShellProps {
   onCloseAppearance: () => void;
 }
 
-export function PhoneHomeShell({
-  theme,
-  summary,
-  avatarUrl,
-  phonePush,
-  onPhonePush,
-  onSelectTheme,
-  onOpenView,
-  initialAppearance = false,
-  onCloseAppearance,
-}: PhoneHomeShellProps) {
+export function PhoneHomeShell(props: PhoneHomeShellProps) {
+  const { theme, initialAppearance = false } = props;
   const [state, setState] = useState<DesktopState>(() => loadDesktopState(theme));
   const [localWallpaper, setLocalWallpaper] = usePhonePhoto("wallpaper");
   const [layoutError, setLayoutError] = useState("");
@@ -59,18 +50,6 @@ export function PhoneHomeShell({
   }, [theme]);
 
   useEffect(() => {
-    if (!state.iconImages) return;
-    let active = true;
-    void migrateIconImages(state.iconImages).then(() => {
-      if (active) setState(prev => ({ ...prev, iconImages: undefined }));
-    }).catch(() => {
-      if (active) setLayoutError("旧图标未迁移，原图仍保留，请检查存储空间。");
-    });
-    return () => { active = false; };
-  }, [state.iconImages]);
-
-  useEffect(() => {
-    if (state.iconImages) return;
     try {
       saveDesktopState(state);
       setLayoutError("");
@@ -82,7 +61,6 @@ export function PhoneHomeShell({
   const handleSelectPreset = (preset: LayoutPresetId) => {
     setState((prev) => ({
       ...createPreset(preset, theme),
-      iconImages: prev.iconImages,
       wallpaperFit: prev.wallpaperFit,
       legacyDecoration: prev.legacyDecoration,
       wallpaperBlur: prev.wallpaperBlur ?? 6,
@@ -99,7 +77,7 @@ export function PhoneHomeShell({
       saveDesktopState(state);
       throw error;
     }
-    onSelectTheme(layout.theme);
+    props.onSelectTheme(layout.theme);
     setState(layout);
     setCurrentPage(0);
     setOpenFolderId(null);
@@ -108,11 +86,11 @@ export function PhoneHomeShell({
   const handleOpenApp = (appId: BuiltinAppId) => {
     setEditMode(false);
     if (appId === "messages" || appId === "appearance") setOverlay(appId);
-    else onOpenView(APP_REGISTRY[appId].view);
+    else props.onOpenView(APP_REGISTRY[appId].view);
   };
 
   const wallpaper = {
-    wallpaperUrl: localWallpaper || summary.wallpaperUrl,
+    wallpaperUrl: localWallpaper || props.summary.wallpaperUrl,
     wallpaperBlur: state.wallpaperBlur ?? 6,
     wallpaperScrim: state.wallpaperScrim ?? 38,
     wallpaperFit: state.wallpaperFit,
@@ -124,7 +102,7 @@ export function PhoneHomeShell({
       {layoutError && <p role="alert">{layoutError}</p>}
       <DesktopWorkspace
         state={state}
-        summary={summary}
+        summary={props.summary}
         currentPage={currentPage}
         editMode={editMode}
         onChangePage={setCurrentPage}
@@ -138,7 +116,6 @@ export function PhoneHomeShell({
       {openFolder && (
         <FolderModal
           folder={openFolder}
-          iconImages={state.iconImages}
           editMode={editMode}
           onClose={() => setOpenFolderId(null)}
           onRename={(name) =>
@@ -168,7 +145,7 @@ export function PhoneHomeShell({
           theme={theme}
           preset={state.preset}
           onClose={() => setShowWidgetPicker(false)}
-          onSelectTheme={onSelectTheme}
+          onSelectTheme={props.onSelectTheme}
           onSelectPreset={handleSelectPreset}
           missingApps={(Object.keys(APP_REGISTRY) as BuiltinAppId[]).filter(id =>
             !state.dock.includes(id) && !state.icons.some(icon => icon.id === id) &&
@@ -186,10 +163,10 @@ export function PhoneHomeShell({
 
       {overlay === "messages" && (
         <MessagesSheet
-          summary={summary}
-          avatarUrl={avatarUrl}
+          summary={props.summary}
+          avatarUrl={props.avatarUrl}
           onClose={() => setOverlay(null)}
-          onOpenView={onOpenView}
+          onOpenView={props.onOpenView}
         />
       )}
 
@@ -200,16 +177,16 @@ export function PhoneHomeShell({
           onApplyTheme={handleApplyTheme}
           wallpaper={wallpaper}
           hasLocalWallpaper={Boolean(localWallpaper)}
-          phonePush={phonePush}
-          onPhonePush={onPhonePush}
-          onClose={() => { setOverlay(null); onCloseAppearance(); }}
-          onSelectTheme={onSelectTheme}
+          phonePush={props.phonePush}
+          onPhonePush={props.onPhonePush}
+          onClose={() => { setOverlay(null); props.onCloseAppearance(); }}
+          onSelectTheme={props.onSelectTheme}
           onSelectPreset={handleSelectPreset}
           onChangeLocalWallpaper={setLocalWallpaper}
           onChangeWallpaperBlur={(blur) => setState((prev) => ({ ...prev, wallpaperBlur: blur }))}
           onChangeWallpaperScrim={(scrim) => setState((prev) => ({ ...prev, wallpaperScrim: scrim }))}
           onOpenWidgetPicker={() => setShowWidgetPicker(true)}
-          onOpenView={onOpenView}
+          onOpenView={props.onOpenView}
         />
       )}
     </PhoneViewportShell>

@@ -8,6 +8,7 @@ from tests.chat_fixture import write_character
 from veil.core.agent_types import UserError
 from veil.core.veil_agent import Budget, Chat, Store
 from veil import prompts
+from veil.system.request_snapshots import for_request
 from veil.persona.voice_style import MAX_CHARS, VoiceStyle, clean, sample_count, voice_path
 
 SAMPLE = '# Rules\n\n- Short answers.\n\n# Samples\n\n> hello\nPeter: hi\nPeter： what now?\n\n\n\n> Lan: bye\nokay\n'
@@ -75,34 +76,35 @@ class ChatTests(unittest.TestCase):
         self.assertNotIn('Test:', second['content'])
         self.assertNotIn('Mira:', second['content'])
         row = self.chat.store.read('test/context-log.jsonl')[-1]
-        self.assertEqual(row['voice_style_chars'], len(second['content']))
+        self.assertNotIn('voice_style_chars', row)
         self.assertNotIn('what now?', str(row))
         self.chat.voice_style.set_enabled(False)
         self.chat.send('and again')
         self.assertFalse(any(m['content'].startswith(prompts.text('voice.frame')) for m in self.seen[-1] if m['role'] == 'system'))
 
 
-    def test_context_log_sizes_follow_surviving_labels_not_position_or_prose(self):
+    def test_snapshot_sizes_follow_surviving_labels_not_position_or_prose(self):
         from types import SimpleNamespace
         user = {'role':'system','content':'Personal note for this run.'}
         voice = {'role':'system','content':'Edited voice heading.\nAn actual example.'}
         experiences = {'role':'system','content':'Edited experience heading.\nFictional note.'}
-        self.chat.user_persona=SimpleNamespace(context=lambda:user)
+        self.chat.user_persona=SimpleNamespace(context=lambda:user, path=self.root / 'persona/test.user.md')
         self.chat.voice_style.context=lambda:voice
         self.chat.experience=SimpleNamespace(context=lambda **kwargs:experiences)
         self.chat.send('hello')
         sent=self.seen[-1]
         row=self.chat.store.read('test/context-log.jsonl')[-1]
         self.assertEqual([msg for msg in sent if msg in (user,voice,experiences)],[user,voice,experiences])
-        self.assertEqual(row['user_persona_chars'],len(user['content']))
-        self.assertEqual(row['voice_style_chars'],len(voice['content']))
-        self.assertEqual(row['experience_chars'],len(experiences['content']))
+        sizes = for_request(self.chat.store.root, 'test', row['request_id'])['steps'][0]['module_chars']
+        for label, message in (('identity.user', user), ('voice.frame', voice), ('memory.experience', experiences)):
+            self.assertEqual(sizes[label], len(message['content']))
         self.chat.user_persona.context=lambda:None
         self.chat.voice_style.context=lambda:None
         self.chat.experience.context=lambda **kwargs:None
         self.chat.send('again')
         row=self.chat.store.read('test/context-log.jsonl')[-1]
-        self.assertEqual([row[k] for k in ('user_persona_chars','voice_style_chars','experience_chars')],[0,0,0])
+        sizes = for_request(self.chat.store.root, 'test', row['request_id'])['steps'][0]['module_chars']
+        self.assertTrue({'identity.user', 'voice.frame', 'memory.experience'}.isdisjoint(sizes))
 
 
     def test_phone_save_updates_the_desktop_context_and_next_chat(self):

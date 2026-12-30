@@ -13,16 +13,12 @@ interface MonthlyCategorySectionProps {
   onDrillDownCategory: (category: TransactionCategory, type: 'expense' | 'income') => void;
 }
 
-export const MonthlyCategorySection: React.FC<MonthlyCategorySectionProps> = ({
-  categories,
-  transactions,
-  onDrillDownCategory,
-}) => {
+export const MonthlyCategorySection: React.FC<MonthlyCategorySectionProps> = (props) => {
   const month = currentMonthKey();
   const groups = useMemo(() => (['expense', 'income'] as const).map(type => {
-    const rows = transactions.filter(tx => tx.monthKey === month && tx.type === type);
-    return {type, ...categoryTotals(categories, rows)};
-  }), [categories, transactions, month]);
+    const rows = props.transactions.filter(tx => tx.monthKey === month && tx.type === type);
+    return {type, ...categoryTotals(props.categories, rows)};
+  }), [props.categories, props.transactions, month]);
   return (
     <div className="space-y-3.5">
       {groups.map(({type, slices, totalAmount, txCount}) => {
@@ -41,7 +37,7 @@ export const MonthlyCategorySection: React.FC<MonthlyCategorySectionProps> = ({
             </div>
             <div className="divide-y divide-ledger-surface-muted">
               {slices.map((row, index) => (
-                <button key={row.id} type="button" onClick={() => onDrillDownCategory(row.id, type)}
+                <button key={row.id} type="button" onClick={() => props.onDrillDownCategory(row.id, type)}
                   className="w-full py-3 flex items-center gap-3 text-left hover:bg-ledger-shell-solid active:bg-ledger-surface-muted
                     -mx-2 px-2 rounded-xl transition-colors">
                   {expense && <span className="w-3.5 text-[11px] text-ledger-ink-faint tabular-nums shrink-0">{index + 1}</span>}

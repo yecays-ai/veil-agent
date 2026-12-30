@@ -1,6 +1,7 @@
 import React from "react";
 import { X } from "lucide-react";
-import { dayDifference, input, labels, recordTarget, surface, type Kind, type Life, type PeriodDraft, type RecordDraft, type Row } from "./lifeRecordsModel";
+import { dayDifference, input, labels, recordTarget, type Kind, type PeriodDraft, type RecordDraft, type Row } from "./lifeRecordsModel";
+import type { LifeView } from "./LifeRecordsView";
 import { formatChineseDate } from "./CalendarMonth";
 import { ModalShell } from "./OverlayShells";
 
@@ -16,42 +17,9 @@ export type LifeOverlay =
   | null;
 
 export function LifeRecordOverlays({
-  overlay,
-  detailRow,
-  setOverlay,
-  data,
-  selected,
-  mood,
-  setMood,
-  userName,
-  sinceDraft,
-  setSinceDraft,
-  saveSince,
-  saveForm,
-  renderDetail,
-  busy,
-  error,
-  action,
-  todayKey,
-}: {
-  overlay: LifeOverlay;
-  detailRow?: Row;
-  setOverlay: (next: LifeOverlay) => void;
-  data: Life | null;
-  selected: string;
-  mood: string;
-  setMood: (v: string) => void;
-  userName: string;
-  sinceDraft: string;
-  setSinceDraft: (v: string) => void;
-  saveSince: () => Promise<void>;
-  saveForm: (e: React.FormEvent, form: RecordDraft) => Promise<void>;
-  renderDetail: (row: Row) => React.ReactNode;
-  busy: boolean;
-  error: string;
-  action: (payload: Record<string, unknown>) => Promise<boolean>;
-  todayKey: string;
-}) {
+  overlay, detailRow, setOverlay, data, selected, mood, setMood, userName, sinceDraft,
+  setSinceDraft, saveSince, saveForm, renderDetail, busy, error, action, todayKey,
+}: LifeView["overlayProps"] & {renderDetail: (row: Row) => React.ReactNode}) {
   if (!overlay) return null;
   const close = () => { if (!busy) setOverlay(null); };
   const latestPeriod = data?.periods.at(-1);
@@ -117,7 +85,7 @@ export function LifeRecordOverlays({
         >
           <h2 className="font-editorial text-lg">{formatChineseDate(selected)} · {userName} 的心情</h2>
           <div className="flex items-center gap-2">
-            <input className={input} style={surface} value={mood} placeholder="一个表情" onChange={(e) => setMood(e.target.value)} />
+            <input className={input + " veil-card-strong text-ink"} value={mood} placeholder="一个表情" onChange={(e) => setMood(e.target.value)} />
             <button
               type="button"
               aria-label="选择心情表情"
@@ -144,7 +112,7 @@ export function LifeRecordOverlays({
     return (
       <ModalShell open onClose={close} ariaLabel="纪念日" maxWidth="max-w-sm" panelClassName="rounded-[24px] p-5 space-y-4">
         <h2 className="font-editorial text-lg">纪念日</h2>
-        <input type="date" max={todayKey} value={sinceDraft} onChange={(e) => setSinceDraft(e.target.value)} className={input} style={surface} />
+        <input type="date" max={todayKey} value={sinceDraft} onChange={(e) => setSinceDraft(e.target.value)} className={input + " veil-card-strong text-ink"} />
         {errorNode}
         {cancelSave(busy, () => void saveSince())}
       </ModalShell>
@@ -165,11 +133,11 @@ export function LifeRecordOverlays({
           <h2 className="text-lg">经期记录</h2>
           <label className="block text-sm">
             开始日期
-            <input type="date" required max={todayKey} className={input} style={surface} value={period.start} onChange={(e) => setPeriod({ ...period, start: e.target.value })} />
+            <input type="date" required max={todayKey} className={input + " veil-card-strong text-ink"} value={period.start} onChange={(e) => setPeriod({ ...period, start: e.target.value })} />
           </label>
           <label className="block text-sm">
             结束日期（可留空）
-            <input type="date" max={todayKey} min={period.start} className={input} style={surface} value={period.end} onChange={(e) => setPeriod({ ...period, end: e.target.value })} />
+            <input type="date" max={todayKey} min={period.start} className={input + " veil-card-strong text-ink"} value={period.end} onChange={(e) => setPeriod({ ...period, end: e.target.value })} />
           </label>
           {errorNode}
           <div className="flex justify-between">
@@ -177,7 +145,7 @@ export function LifeRecordOverlays({
               {period.previous && (
                 <button
                   type="button"
-                  style={{ color: "var(--veil-danger)" }}
+                  className="text-danger"
                   onClick={() => {
                     if (window.confirm("删除这条经期记录？"))
                       void action({ period: { previous: period.previous, delete: true } }).then((ok) => { if (ok) setOverlay(null); });
@@ -203,15 +171,14 @@ export function LifeRecordOverlays({
           <h2 className="text-lg">{form.editing ? "编辑记录" : "添加记录"}</h2>
           <button type="button" onClick={close} aria-label="关闭"><X size={18} /></button>
         </div>
-        <select className={input} style={surface} disabled={!!form.editing} value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value as Kind })}>
+        <select className={input + " veil-card-strong text-ink"} disabled={!!form.editing} value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value as Kind })}>
           {Object.entries(labels).map(([v, t]) => <option key={v} value={v}>{t}</option>)}
         </select>
         {form.kind !== "sticky" && (
-          <input required className={input} style={surface} placeholder="标题" value={form.title} maxLength={240} onChange={(e) => setForm({ ...form, title: e.target.value })} />
+          <input required className={input + " veil-card-strong text-ink"} placeholder="标题" value={form.title} maxLength={240} onChange={(e) => setForm({ ...form, title: e.target.value })} />
         )}
         <textarea
-          className={input}
-          style={surface}
+          className={input + " veil-card-strong text-ink"}
           placeholder={form.kind === "sticky" ? "写下便签" : "内容"}
           required={form.kind === "sticky"}
           value={form.content}
@@ -220,11 +187,11 @@ export function LifeRecordOverlays({
           maxLength={12000}
         />
         {form.kind !== "sticky" && form.editing?.source !== "long_task_update" && (
-          <input className={input} style={surface} type="date" required value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} />
+          <input className={input + " veil-card-strong text-ink"} type="date" required value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} />
         )}
         {form.kind === "event" && (
           <>
-            <input className={input} style={surface} type="time" value={form.time} onChange={(e) => setForm({ ...form, time: e.target.value })} />
+            <input className={input + " veil-card-strong text-ink"} type="time" value={form.time} onChange={(e) => setForm({ ...form, time: e.target.value })} />
             {form.time && (
               <label className="text-sm flex items-center gap-2">
                 <input type="checkbox" checked={form.remind} onChange={(e) => setForm({ ...form, remind: e.target.checked })} />
@@ -232,7 +199,7 @@ export function LifeRecordOverlays({
               </label>
             )}
             {form.time && form.remind && (
-              <select className={input} style={surface} value={form.before} onChange={(e) => setForm({ ...form, before: Number(e.target.value) })}>
+              <select className={input + " veil-card-strong text-ink"} value={form.before} onChange={(e) => setForm({ ...form, before: Number(e.target.value) })}>
                 <option value={0}>准时</option>
                 <option value={15}>提前 15 分钟</option>
                 <option value={30}>提前 30 分钟</option>
@@ -241,7 +208,7 @@ export function LifeRecordOverlays({
           </>
         )}
         {form.kind === "note" && (
-          <select className={input} style={surface} value={form.repeat} onChange={(e) => setForm({ ...form, repeat: e.target.value })}>
+          <select className={input + " veil-card-strong text-ink"} value={form.repeat} onChange={(e) => setForm({ ...form, repeat: e.target.value })}>
             <option value="none">不重复</option>
             <option value="daily">每天</option>
             <option value="weekly">每周</option>
@@ -252,7 +219,7 @@ export function LifeRecordOverlays({
             <button
               type="button"
               disabled={busy}
-              style={{ color: "var(--veil-danger)" }}
+              className="text-danger"
               onClick={() => {
                 if (window.confirm("删除这条记录？"))
                   void action({ ...recordTarget(form.editing!), delete: true }).then((ok) => { if (ok) setOverlay(null); });

@@ -72,8 +72,6 @@ if errorlevel 1 goto failed
 if errorlevel 1 goto failed
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%CD%\scripts\install-nowhere.ps1" -RepositoryPath "%CD%" -BootstrapPythonPath "%CD%\.venv\Scripts\python.exe"
 if errorlevel 1 echo Warning: Nowhere is unavailable; Peter can still use VEIL. Rerun setup.bat after resolving the Nowhere installation error.
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%CD%\scripts\update-desktop-shortcut.ps1" -RepositoryPath "%CD%"
-if errorlevel 1 echo Warning: the old Start Desktop shortcut could not be updated; use start-desktop.vbs directly.
 
 echo [3/4] Checking desktop components...
 where npm >nul 2>&1

@@ -805,12 +805,10 @@ class GardenCaptureTests(unittest.TestCase):
             self.assertIn(row['error'], manager.status_tool({})[0])
             self.assertEqual(manager.schemas(), [])
 
-    def test_migrating_old_web_integration_replaces_builtin_and_preserves_global_off(self):
+    def test_current_managed_registration_preserves_global_off(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'mcp-services.json'
-            path.write_text(json.dumps({'enabled': False, 'services': [
-                {'id': 'github', 'adapter': 'github', 'builtin': True, 'enabled': True,
-                 'permission': 'direct', 'command': '', 'args': [], 'cwd': None}]}), encoding='utf-8')
+            path.write_text(json.dumps({'enabled': False, 'services': []}), encoding='utf-8')
             manager = MCPServices(path, initial_services=[{
                 'id': 'github', 'managed': 'github', 'command': sys.executable, 'args': ['-c', 'pass'],
                 'enabled': False, 'permission': 'ask'}], cfg=SimpleNamespace(id='peter'))
@@ -1194,15 +1192,13 @@ class NativeMCPPolicyTests(unittest.TestCase):
                 manager._start_worker({'id': 'chrome_bridge', 'permission': 'ask'})
                 self.assertIsNone(worker.call_args.kwargs['environment'])
 
-    def test_legacy_github_off_survives_and_managed_services_do_not_use_local_quota(self):
+    def test_disabled_managed_services_do_not_use_local_quota(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'mcp-services.json'
             local = [{'id': f'local_{i}', 'command': sys.executable, 'args': [str(FIXTURE)],
                       'permission': 'ask', 'enabled': False} for i in range(20)]
-            path.write_text(json.dumps({'enabled': True, 'services': [
-                *local, {'id': 'github', 'builtin': True, 'enabled': False},
-                {'id': 'xiaohongshu', 'builtin': True, 'adapter': 'xiaohongshu', 'enabled': True},
-                {'id': 'playwright', 'managed': 'playwright', 'enabled': False}]}), encoding='utf-8')
+            path.write_text(json.dumps({'enabled': True, 'services': [*local,
+                self.managed(enabled=False), self.managed('chrome_bridge', enabled=False)]}), encoding='utf-8')
             manager = MCPServices(path, initial_services=[self.managed(), self.managed('chrome_bridge')],
                                   host_execution_allowed=lambda: True)
             self.addCleanup(manager.close)
@@ -1212,33 +1208,26 @@ class NativeMCPPolicyTests(unittest.TestCase):
             self.assertEqual([row['id'] for row in rows if not row.get('managed')], [row['id'] for row in local])
             self.assertFalse(next(row for row in rows if row['id'] == 'github')['enabled'])
             self.assertFalse(next(row for row in rows if row['id'] == 'chrome_bridge')['enabled'])
-            self.assertFalse({'playwright', 'xiaohongshu'} & {row['id'] for row in rows})
 
-    def test_retired_rows_are_removed_from_disk_once_even_without_replacements(self):
+    def test_retired_services_are_rejected_without_overwriting_registry(self):
         from veil.server.http_routes import ApiRoutes
 
         retired = [{'id': 'github', 'builtin': True, 'enabled': False},
                    {'id': 'github_read', 'builtin': True, 'enabled': True},
                    {'id': 'xiaohongshu', 'builtin': True, 'enabled': True},
                    {'id': 'chrome_bridge', 'managed': 'playwright', 'enabled': False}]
-        qq = {'id': 'qq', 'builtin': True, 'adapter': 'qq', 'enabled': False}
-        custom = {'id': 'self_xiaohongshu', 'command': 'python', 'args': [], 'enabled': False}
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'mcp-services.json'
-            for keep in ([], [qq, custom]):
-                path.write_text(json.dumps({'enabled': False, 'services': [*retired, *keep]}), encoding='utf-8')
-                MCPServices(path).close()
-                disk = json.loads(path.read_text(encoding='utf-8'))
-                self.assertFalse(disk['enabled'])
-                self.assertEqual([r['id'] for r in disk['services']], [r['id'] for r in keep])
-                with patch.object(MCPServices, '_write_config') as write:
-                    MCPServices(path).close()
-                    write.assert_not_called()
-
+            for row in retired:
+                path.write_text(json.dumps({'enabled': True, 'services': [row]}), encoding='utf-8')
+                original = path.read_bytes()
+                manager = MCPServices(path)
+                self.assertIsNotNone(manager.config_error)
+                manager.close()
+                self.assertEqual(path.read_bytes(), original)
+            path.write_text(json.dumps({'enabled': False, 'services': []}), encoding='utf-8')
             manager = MCPServices(path, initial_services=[self.managed(), self.managed('chrome_bridge')])
             self.addCleanup(manager.close)
-            self.assertFalse(manager.config['enabled'])
-            self.assertTrue(all(row['enabled'] for row in manager.config['services'] if row.get('managed')))
             routes = ApiRoutes()
             routes.hub = SimpleNamespace(chat=SimpleNamespace(mcp_services=manager), stopping=False, stopped=False)
             saved = path.read_bytes()

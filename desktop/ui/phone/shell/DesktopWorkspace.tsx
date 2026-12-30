@@ -48,18 +48,8 @@ interface ActiveDrag {
   overDock: boolean;
 }
 
-export function DesktopWorkspace({
-  state,
-  summary,
-  currentPage,
-  editMode,
-  onChangePage,
-  onChangeEditMode,
-  onUpdateState,
-  onOpenApp,
-  onOpenFolder,
-  onOpenWidgetPicker,
-}: DesktopWorkspaceProps) {
+export function DesktopWorkspace(props: DesktopWorkspaceProps) {
+  const { state, currentPage, editMode, onChangePage, onUpdateState } = props;
   const viewportRef = useRef<HTMLDivElement>(null);
   const pageRefs = useRef<(HTMLElement | null)[]>([]);
   const dockRef = useRef<HTMLDivElement>(null);
@@ -272,7 +262,7 @@ export function DesktopWorkspace({
         d.longPressTimer = null;
         d.started = true;
         suppressClickRef.current = true;
-        onChangeEditMode(true);
+        props.onChangeEditMode(true);
         if (navigator.vibrate) navigator.vibrate(14);
         setActiveDrag({
           item: d.item,
@@ -342,9 +332,9 @@ export function DesktopWorkspace({
       return (
         <>
           <div className="app-icon-box">
-            <div className="folder-mini-grid">
+            <div className="folder-mini-grid grid gap-1">
               {preview.map((appId) => (
-                <AppIconGraphic key={appId} id={appId} mini source={state.iconImages?.[appId]} />
+                <AppIconGraphic key={appId} id={appId} mini />
               ))}
             </div>
           </div>
@@ -355,7 +345,7 @@ export function DesktopWorkspace({
 
     return (
       <>
-        <AppIconGraphic id={tileId} source={state.iconImages?.[tileId]} />
+        <AppIconGraphic id={tileId} />
         {!inDock && <span className="app-icon-label">{APP_REGISTRY[tileId].name}</span>}
       </>
     );
@@ -396,8 +386,8 @@ export function DesktopWorkspace({
         onPointerDown={(e) => startItemPointerDown(e, { kind: "icon", id, fromDock })}
         onClick={() => {
           if (suppressClickRef.current) return;
-          if (folder) onOpenFolder(id);
-          else if (!editMode) onOpenApp(id);
+          if (folder) props.onOpenFolder(id);
+          else if (!editMode) props.onOpenApp(id);
         }}
       >
         {editMode && !folder && renderRemoveBtn(
@@ -414,27 +404,27 @@ export function DesktopWorkspace({
   return (
     <>
       {editMode && (
-        <div className="edit-topbar">
-          <button type="button" className="edit-pill-btn" onClick={onOpenWidgetPicker}>
+        <div className="edit-topbar absolute left-4 right-4 z-45 flex items-center justify-between pointer-events-none">
+          <button type="button" className="edit-pill-btn" onClick={props.onOpenWidgetPicker}>
             <Plus size={14} /><span>小组件与风格</span>
           </button>
-          <button type="button" className="edit-pill-btn" onClick={() => onChangeEditMode(false)}>
+          <button type="button" className="edit-pill-btn" onClick={() => props.onChangeEditMode(false)}>
             <Check size={14} /><span>完成</span>
           </button>
         </div>
       )}
 
-      <main className={`desktop-workspace ${editMode ? "is-edit" : ""}`} style={{ touchAction: "none" }}>
+      <main className={`desktop-workspace relative z-1 flex-auto min-h-0 flex flex-col overflow-hidden ${editMode ? "is-edit" : ""}`} style={{ touchAction: "none" }}>
         <div
           ref={viewportRef}
-          className="desktop-pages-viewport"
+          className="flex-auto min-h-0 w-full overflow-hidden relative"
           onPointerDown={handlePagerPointerDown}
           onPointerMove={handlePagerPointerMove}
           onPointerUp={handlePagerPointerUp}
           onPointerCancel={handlePagerPointerUp}
         >
           <div
-            className="desktop-pages-track"
+            className="flex h-full w-full will-change-transform"
             style={{
               transform: `translate3d(calc(${-currentPage * 100}% + ${swipeOffset}px), 0, 0)`,
               transition: swipeOffset !== 0 ? "none" : "transform 0.34s cubic-bezier(0.22, 1, 0.36, 1)",
@@ -444,7 +434,7 @@ export function DesktopWorkspace({
               <section
                 key={pageIndex}
                 ref={(el) => { pageRefs.current[pageIndex] = el; }}
-                className="desktop-page"
+                className="desktop-page size-full grid grid-cols-4 grid-rows-6 gap-x-3.5 gap-y-2.5 items-center justify-items-center relative"
                 aria-label={`桌面第 ${pageIndex + 1} 页`}
                 inert={pageIndex !== currentPage}
               >
@@ -460,19 +450,19 @@ export function DesktopWorkspace({
                       tabIndex={!editMode && opens ? 0 : undefined}
                       aria-label={opens ? entry?.title : undefined}
                       onKeyDown={opens ? activateOnKey : undefined}
-                      className={`widget-tile ${isSource ? "is-dragging-source" : ""}`}
+                      className={`widget-tile relative size-full flex items-stretch justify-stretch cursor-pointer ${isSource ? "is-dragging-source" : ""}`}
                       style={{ gridRow: `${widget.row} / span ${rSpan}`, gridColumn: `${widget.col} / span ${cSpan}` }}
                       onPointerDown={(e) => startItemPointerDown(e, { kind: "widget", id: widget.id, widget })}
                       onClick={() => {
                         if (suppressClickRef.current || editMode) return;
-                        if (opens) onOpenApp(opens);
+                        if (opens) props.onOpenApp(opens);
                       }}
                     >
                       {editMode && renderRemoveBtn("移除小组件", () => onUpdateState(prev => ({
                         ...prev,
                         widgets: prev.widgets.filter(item => item.id !== widget.id),
                       })))}
-                      <WidgetCard kind={widget.kind} summary={summary} />
+                      <WidgetCard kind={widget.kind} summary={props.summary} />
                     </div>
                   );
                 })}
@@ -484,11 +474,11 @@ export function DesktopWorkspace({
           </div>
         </div>
 
-        <div className="page-dots">
+        <div className="page-dots inline-flex items-center justify-center gap-[7px] py-[5px] px-[11px] z-5">
           {pages.map((p) => (
             <button
               key={p} type="button"
-              className={`page-dot ${p === currentPage ? "active" : ""}`}
+              className={`page-dot appearance-none border-0 p-0 size-1.5 bg-ink-faint cursor-pointer ${p === currentPage ? "active" : ""}`}
               onClick={() => onChangePage(p)}
               aria-label={`切换到第 ${p + 1} 页`}
             />
@@ -496,15 +486,15 @@ export function DesktopWorkspace({
         </div>
       </main>
 
-      <footer className={`dock-wrap ${editMode ? "is-edit" : ""}`}>
-        <div ref={dockRef} className={`dock-bar ${activeDrag?.overDock ? "is-drop-active" : ""}`}>
+      <footer className={`dock-wrap relative z-15 shrink-0 flex justify-center ${editMode ? "is-edit" : ""}`}>
+        <div ref={dockRef} className={`dock-bar grid gap-4 items-center justify-center min-h-20.5 py-3 px-4.5 border border-border ${activeDrag?.overDock ? "is-drop-active" : ""}`}>
           {state.dock.map((appId) => renderAppTile(appId, true))}
         </div>
       </footer>
 
       {activeDrag && (
         <div
-          className="drag-ghost"
+          className="drag-ghost fixed z-9999 pointer-events-none"
           style={{
             left: activeDrag.x,
             top: activeDrag.y,
@@ -515,7 +505,7 @@ export function DesktopWorkspace({
           {activeDrag.item.kind === "icon" ? (
             <div className="app-tile">{renderTileVisual(activeDrag.item.id)}</div>
           ) : (
-            <WidgetCard kind={activeDrag.item.widget.kind} summary={summary} />
+            <WidgetCard kind={activeDrag.item.widget.kind} summary={props.summary} />
           )}
         </div>
       )}

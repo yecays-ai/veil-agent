@@ -453,14 +453,14 @@ daily_budget_cny = "2"
         else:
             controller.run()
             self.assertFalse(self.store.read(chat.path))
-            self.assertEqual(controller.status()['last_activity']['result'], '搁置')
+            self.assertEqual(controller.status()['activity_history'][-1]['result'], '搁置')
             self.hub.input_coordinator.set_composing(False)
             self.hub._flush_autonomy_messages()
         self.hub._flush_autonomy_messages()
         store = Store(self.store.root)
         self.assertEqual(len(store.read(chat.path)), 1)
         restarted = AutonomyController(Chat(cfg, store, self.budget, self.model), self.hub)
-        last = restarted.status()['last_activity']
+        last = restarted.status()['activity_history'][-1]
         self.assertEqual(last['tools'][0]['state'], '成功')
         self.assertEqual(last['result'], '被打断' if interrupted else '已结束')
         self.assertNotIn('awaiting_delivery', last)
@@ -492,7 +492,7 @@ daily_budget_cny = "2"
         chat.attachment_discarder = self.hub._remove_unreferenced_media
         chat.turn.autonomy = chat.turn.heart_enabled = True
         args = {'file': 'note.md', 'text': 'Read this.<heart>private</heart>'}
-        with chat.background_turn('wake'), patch('veil.chat.reply_text.record_experience', side_effect=OSError('full')):
+        with chat.background_turn('wake'), patch('veil.chat.reply_text.record_heart', side_effect=OSError('full')):
             with self.assertRaisesRegex(OSError, 'full'):
                 bubbles.send_message(chat, args, 'r', 'one')
         self.assertFalse(self.store.read(chat.path))
@@ -661,7 +661,7 @@ daily_budget_cny = "2"
     def test_heart_storage_failure_is_not_reported_as_successful_quiet(self):
         self.activity.set(True)
         self.model.return_value = ('<heart>I keep wanting to sketch a ring of keys.</heart>', 100, 20, 0)
-        with patch('veil.chat.reply_text.record_experience', side_effect=OSError('disk is full')):
+        with patch('veil.chat.reply_text.record_heart', side_effect=OSError('disk is full')):
             self.controller.run()
         self.model.assert_called_once()
         self.assertEqual(self.controller.rows[-1]['result'], '失败')
@@ -917,7 +917,7 @@ daily_budget_cny = "2"
         with self.chat.background_turn(run_id):
             request, amount = self.budget.reserve(self.cfg)
             self.budget.mark_dispatched(request)
-        pending = self.controller.status()['last_activity']
+        pending = self.controller.status()['activity_history'][-1]
         self.assertEqual(Decimal(pending['pending_cny']), amount)
         self.assertEqual(pending['cost_cny'], original['cost_cny'])
         self.assertIn('待结', activity_command(self.chat, self.controller))
@@ -1264,19 +1264,6 @@ daily_budget_cny = "2"
         with self.assertRaises(UserError):
             AutonomyController(self.chat, self.hub)
 
-    def test_old_single_alarm_survives_restart_and_only_writes_the_current_format(self):
-        self.activity.set(True)
-        at = (datetime.now().astimezone() + timedelta(hours=1)).isoformat()
-        path = 'test/autonomy-alarm.json'
-        self.store.replace(path, {'alarm_id': 'legacy', 'at': at, 'state': 'pending', 'reason': 'Old alarm'})
-        reopened = AutonomyController(self.chat, self.hub)
-        self.assertEqual(reopened.status()['scheduled_wakes'][0]['note'], 'Old alarm')
-        self.assertEqual(reopened.set_my_alarm({'at': '', 'cancel': 'legacy'})[1], '成功')
-        saved = json.loads((self.store.root / path).read_text(encoding='utf-8'))
-        self.assertEqual([(item['alarm_id'], item['state']) for item in saved['alarms']],
-                         [('legacy', 'cancelled')])
-        self.assertEqual(AutonomyController(self.chat, self.hub).status()['scheduled_wakes'], [])
-
     def test_several_alarms_are_kept_persisted_and_the_earliest_is_shown(self):
         self.activity.set(True)
         self.controller.interval = timedelta(hours=3)
@@ -1297,19 +1284,18 @@ daily_budget_cny = "2"
         far = datetime.now().astimezone() + timedelta(days=2)
         restarted._periodic_next_wake = lambda state: far
         status = restarted.status()
-        self.assertEqual(status['next_wake_reason'], 'Continue the spider silk research.')
-        self.assertEqual([item['note'] for item in status['scheduled_wakes']],
-                         ['Continue the spider silk research.', 'Check the new measurements.'])
-        self.assertIn('Check the new measurements.', restarted.wake_count_text())
-
-        first_id = status['scheduled_wakes'][0]['id']
+        self.assertEqual(datetime.fromisoformat(status['next_wake_at']), datetime.fromisoformat(first_at))
+        brief = restarted.wake_count_text()
+        self.assertLess(brief.index('Continue the spider silk research.'), brief.index('Check the new measurements.'))
+        first_id = saved['alarms'][0]['alarm_id']
         _, state, _ = restarted.set_my_alarm({'at': '', 'reason': '', 'cancel': first_id})
         self.assertEqual(state, '成功')
-        self.assertEqual(restarted.status()['next_wake_reason'], 'Check the new measurements.')
+        self.assertNotIn(first_id, restarted.wake_count_text())
+        self.assertIn('Check the new measurements.', restarted.wake_count_text())
         self.assertIn('give its ID', restarted.set_my_alarm({'at': ''})[0])
-        self.assertEqual(len(restarted.status()['scheduled_wakes']), 1)
+        self.assertEqual(len(restarted._pending_alarms()), 1)
         restarted.set_my_alarm({'at': '', 'cancel': 'all'})
-        self.assertEqual(restarted.status()['scheduled_wakes'], [])
+        self.assertEqual(restarted._pending_alarms(), [])
 
     def test_peter_manages_own_life_records_and_old_alarms_through_model_requests(self):
         from veil.tools.tool_access import tool_policy
@@ -1349,7 +1335,7 @@ daily_budget_cny = "2"
         chat, controller = wake(
             ('life_record', {'action': 'create', 'kind': 'plan', 'title': 'Own plan'}),
             ('set_my_alarm', {'at': at, 'reason': 'Audit test reminder'}))
-        alarm_id = controller.status()['scheduled_wakes'][0]['id']
+        alarm_id = controller._pending_alarms()[0]['alarm_id']
         self.assertIn(alarm_id, receipt())
         self.assertIn('is scheduled for', receipt())
         chat.life_records.write({'kind': 'note', 'title': 'User note'}, 'user')
@@ -1364,7 +1350,7 @@ daily_budget_cny = "2"
             ('set_my_alarm', {'at': ''}),
             ('set_my_alarm', {'at': '', 'cancel': alarm_id}))
         self.assertIn('Cancelled 1', receipt())
-        self.assertFalse(controller.status()['scheduled_wakes'])
+        self.assertFalse(controller._pending_alarms())
         self.assertEqual([r['title'] for r in chat.life_records.read()], ['User note'])
         from veil.tools.tool_facts import side_effect_receipts
         receipts = list(side_effect_receipts(r for r in self.store.read('peter/tools.jsonl') if r.get('autonomy_run_id')))
@@ -1438,7 +1424,6 @@ daily_budget_cny = "2"
         status = self.controller.status()
         self.assertLess(datetime.fromisoformat(status['next_wake_at']),
                         datetime.fromisoformat(self.controller._read_alarms()[-1]['at']))
-        self.assertIsNone(status['next_wake_reason'])
 
     def test_live_message_can_be_answered_now_without_stopping_wake(self):
         self._check_live_message_choice('bubble_up', {'text': 'Answer now.', 'done': True})
@@ -1612,7 +1597,7 @@ daily_budget_cny = "2"
             'mode': 'silent', 'minutes': 30, 'reason': 'Let the work rest.'})
         self.assertEqual(state, '成功')
         self.hub.chat, self.hub.autonomy = self.chat, self.controller
-        self.assertIn('no natural wakes', self.hub.snapshot(0)['rhythm'])
+        self.assertNotIn('Let the work rest.', str(self.hub.snapshot(0)))
         self.assertIn('no natural wakes', self.controller.wake_count_text())
 
     def test_stopping_during_voice_wait_does_not_forward_transcript(self):
@@ -1689,13 +1674,11 @@ daily_budget_cny = "2"
     def test_interrupted_write_is_blocked_in_next_actual_wake(self):
         from test_tools import ToolLoopTests
 
-        from veil.system.runtime_monitor import RuntimeMonitor
 
         helper = ToolLoopTests()
         controller, model, tools = self.progress_chat(RuntimeError('fictional provider interruption'))
         chat = controller.chat
         chat.cfg.provider['max_input_tokens'] = 12_000
-        chat.runtime_monitor = RuntimeMonitor(self.store, self.cfg.id, self.activity.enabled)
         tools.preview_summary.side_effect = lambda name, args: args['path']
         lab = self.root / 'lab'
         lab.mkdir()
@@ -1711,7 +1694,6 @@ daily_budget_cny = "2"
         tools.invoke.side_effect = apply_write
         controller.run()
         self.assertTrue(self.activity.enabled())
-        self.assertEqual(chat.runtime_monitor.snapshot()['code'], 'side_effect_result_unknown')
         self.assertTrue(any(row['state'] == '结果未知' for row in self.store.read('test/tools.jsonl')))
         same = helper.tool_call('scribble',
             '{"operation":"append","path":"lab/progress.md","content":"fixture"}', 'new-id')
@@ -1754,10 +1736,10 @@ daily_budget_cny = "2"
             {'tool': 'pulse', 'path': 'pulse', 'state': '出错'}],
             lab_files_changed=['lab/progress.md', 'lab/progress.md'])
         original = self.store.read('test/autonomy.jsonl')
-        shown = self.controller.status()['last_activity']
+        shown = self.controller.status()['activity_history'][-1]
         self.assertEqual(shown['result'], '完成')
         self.assertTrue(any(t['state'] == '出错' for t in shown['tools']))
-        self.assertNotIn('本次决定结束', self.controller.status()['last_result'])
+        self.assertNotIn('本次决定结束', shown['result_reason'])
         self.assertEqual(shown['lab_files_changed'], ['lab/progress.md'])
         self.assertEqual(self.store.read('test/autonomy.jsonl'), original)
 
@@ -1842,7 +1824,7 @@ daily_budget_cny = "2"
         controller, _, tools = self.progress_chat((final, 100, 20, 0))
         tools.invoke.return_value = ('Approval timed out.', '已暂缓', 'lab/progress.md')
         controller.run()
-        row = controller.status()['last_activity']
+        row = controller.status()['activity_history'][-1]
         self.assertEqual(row['result'], '已结束')
         self.assertEqual(row['tools'][0]['state'], '已暂缓')
 
@@ -1997,7 +1979,7 @@ daily_budget_cny = "2"
         store = Store(self.store.root)
         restarted = Chat(cfg, store, Budget(store), model, tools=_directory(tools), output=lambda _: None)
         recovered = AutonomyController(restarted, self.hub)
-        self.assertEqual(recovered.status()['last_activity']['result'], '被打断')
+        self.assertEqual(recovered.status()['activity_history'][-1]['result'], '被打断')
         self.assertIn('lab/progress.md', recovered._context())
         self.assertEqual(recovered.rows[-1]['lab_files_changed'], ['lab/progress.md'])
         receipt = recovered.rows[-1]['tools'][-1]

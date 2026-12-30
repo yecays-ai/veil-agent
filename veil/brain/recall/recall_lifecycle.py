@@ -475,7 +475,6 @@ class RecallLifecycle:
         state = {'association_enabled': bool(enabled)}
         with self.mutex:
             self.store.replace(self.association_path, state)
-            self.recall_settings.update(state)
         return self.association_status()
 
     def save_recall_debug(self, request_id):

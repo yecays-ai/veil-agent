@@ -74,15 +74,10 @@ class DenialTests(Base):
 
 
 class ConfigTests(Base):
-    def inventory(self, over, rows, always_on=1000, limit=36000):
-        return {'rows': rows, 'always_on_bytes': always_on,
-                'budget': {'always_on': limit, 'tool': 1500, 'group': 12000}, 'over': over}
-
     def test_a_group_over_budget_becomes_a_finding_with_its_tools(self):
-        inventory = self.inventory(
-            [{'kind': 'group', 'group': 'garden_more', 'bytes': 15911, 'limit': 12000}],
-            [{'tool': 'mcp__galatea_garden__drift_bottle', 'group': 'garden_more'},
-             {'tool': 'hold', 'group': None}])
+        inventory = {'over': [{'kind': 'group', 'group': 'garden_more', 'bytes': 15911, 'limit': 12000}],
+                     'rows': [{'name': 'mcp__galatea_garden__drift_bottle', 'group': 'garden_more'},
+                              {'name': 'hold', 'group': None}]}
         findings = config_findings(inventory)
         finding = next(item for item in findings if item['id'] == 'budget-group-garden_more')
         self.assertIn('花园其他', finding['title'])
@@ -95,16 +90,14 @@ class ConfigTests(Base):
         self.assertEqual(findings[0]['id'], 'budget-unknown')
         self.assertEqual(findings[0]['level'], 'unknown')
 
-    def test_a_missing_model_key_is_reported_without_reading_it(self):
-        cfg = SimpleNamespace(root=str(self.root), provider={'model': 'fake', 'base_url': 'https://example.invalid',
-                                        'api_key_env': 'VEIL_TEST_KEY_THAT_IS_NOT_SET'})
-        chat = SimpleNamespace(cfg=cfg)
-        findings = config_findings(self.inventory([], []), chat=chat)
-        self.assertIn('model-key-missing', [item['id'] for item in findings])
-        (self.root / '.env').write_text('VEIL_TEST_KEY_THAT_IS_NOT_SET=fictional-key\n', encoding='utf-8')
-        findings = config_findings(self.inventory([], []), chat=chat)
-        self.assertNotIn('model-key-missing', [item['id'] for item in findings])
-        self.assertNotIn('fictional-key', str(findings))
+    def test_readiness_uses_the_active_provider_including_subscription_routes(self):
+        provider = {'model': 'fixture', 'protocol': 'chatgpt_plan', 'base_url': 'https://example.invalid'}
+        available = Mock(return_value=True)
+        chat = SimpleNamespace(cfg=SimpleNamespace(provider=provider, models=SimpleNamespace(_key_available=available)))
+        self.assertEqual(config_findings({}, chat), [])
+        available.assert_called_once_with(provider)
+        available.return_value = False
+        self.assertEqual(config_findings({}, chat)[0]['id'], 'model-key-missing')
 
 
 class IssueTests(Base):
@@ -206,7 +199,7 @@ class ReportTests(Base):
         with redirect_stdout(buffer):
             self.assertEqual(diagnostics.main(['--data-root', str(self.root), '--role', self.role]), 0)
         text = buffer.getvalue()
-        for marker in ('VEIL 诊断报告', '【模块状态】', '【配置检查】', '异常与拒绝',
+        for marker in ('VEIL 诊断报告', '【模块状态】', '异常与拒绝',
                        'HTTP 503', '自主活动失败', 'arguments are not a valid JSON object'):
             self.assertIn(marker, text)
         self.assertNotIn('PRIVATE-CHAT-TEXT', text)
@@ -226,45 +219,18 @@ class ReportTests(Base):
         for source in ('tools.jsonl', 'provider-errors.jsonl', 'context-log.jsonl',
                        'autonomy.jsonl', 'memory/_agent/diagnostics.jsonl'):
             self.assertEqual(paths.count(self.root / self.role / source), 1, source)
-        mcp.view.assert_called_once()
-        self.assertNotIn(self.root / self.role / 'experience-memory.jsonl', paths)
-        experience.status.assert_called_once()
-        self.assertEqual({row['id']: row['state'] for row in data['modules']}['mcp'], 'error')
+        mcp.view.assert_not_called()
+        experience.status.assert_not_called()
         self.assertTrue(any(row['kind'] == 'mcp_error' for row in data['issues']))
         self.assertTrue(any(row['request_id'] == 'fixture-request' for row in data['issues']))
 
-    def test_offline_cli_keeps_version_and_config_but_refreshes_observable_facts(self):
-        write_json((self.role_root / diagnostics.SNAPSHOT_NAME), {
-            'generated_at': 'old-live-snapshot',
-            'service': {'commit': 'fixture-version', 'role': self.role, 'ready': True, 'uptime_seconds': 123},
-            'config': [{'id': 'prior-config', 'level': 'info', 'title': 'old configuration'}],
-            'modules': [{'id': 'desktop', 'state': 'connected'}],
-        })
+    def test_offline_report_reads_current_evidence_without_caching_a_live_status(self):
         write_rows(diagnostics.provider_path(self.root, self.role), [
-            {'time': iso(1), 'request_id': 'request-since-snapshot', 'status': 503, 'type': 'relay-down'}])
-        args = ['--data-root', str(self.root), '--role', self.role]
-        with patch.object(diagnostics, '_live_module_facts', wraps=diagnostics._live_module_facts) as live:
-            out = io.StringIO()
-            with redirect_stdout(out):
-                self.assertEqual(diagnostics.main([*args, '--json']), 0)
-            data = json.loads(out.getvalue())
-            self.assertEqual(data['snapshot_at'], 'old-live-snapshot')
-            self.assertEqual(data['service']['commit'], 'fixture-version')
-            self.assertNotIn('ready', data['service'])
-            self.assertEqual(data['config'][0]['id'], 'prior-config')
-            states = {row['id']: row['state'] for row in data['modules']}
-            self.assertEqual(states['desktop'], 'unknown')
-            self.assertEqual(states['model'], 'error')
-            self.assertTrue(any(row['request_id'] == 'request-since-snapshot' for row in data['issues']))
-            text = io.StringIO()
-            with redirect_stdout(text):
-                self.assertEqual(diagnostics.main(args), 0)
-            self.assertIn('离线读取，实时状态未知', text.getvalue())
-            self.assertIn('request-since-snapshot', text.getvalue())
-            self.assertNotIn('已运行', text.getvalue())
-            self.assertTrue(all(call.args == (None,) for call in live.call_args_list))
-
-
+            {'time': iso(1), 'request_id': 'latest-error', 'status': 503, 'type': 'relay-down'}])
+        text = report_text(self.root, self.role)
+        self.assertIn('离线读取，实时状态未知', text)
+        self.assertIn('latest-error', text)
+        self.assertNotIn('已运行', text)
 
 
 class ModuleTests(Base):
@@ -280,7 +246,6 @@ class ModuleTests(Base):
 
     def test_overview_never_raises_on_garbage(self):
         (self.root / self.role).mkdir(parents=True, exist_ok=True)
-        (self.root / self.role / 'runtime-status.json').write_text('[]', encoding='utf-8')
         (self.root / self.role / 'tools.jsonl').write_text('not json\n', encoding='utf-8')
         self.assertEqual(recent_issues(self.root, self.role), [])
         data = overview(self.root, self.role)
@@ -295,8 +260,12 @@ class ReviewFixTests(Base):
             {'time': iso(4), 'status': 503, 'request_id': 'fixture-failure'}])
         hub = SimpleNamespace(chat=SimpleNamespace(experience=SimpleNamespace(
             status=Mock(side_effect=AssertionError('report-only computation')))))
-        result = overview(self.root, self.role, hub=hub, failures_only=True)
-        self.assertEqual({'desktop', 'mcp'}, {module['id'] for module in result['modules']})
+        write_rows(self.role_root / 'autonomy.jsonl', [{
+            'started_at': iso(4), 'result': '搁置', 'awaiting_delivery': True,
+            'tools': [{'tool': 'bubble_up', 'queued_ids': ['pending']}] }])
+        with patch.object(diagnostics, 'read_observations', side_effect=AssertionError('full ledger scan')):
+            result = overview(self.root, self.role, hub=hub, failures_only=True)
+        self.assertTrue({'config', 'modules'}.isdisjoint(result))
         self.assertIn('fixture-failure', {row['request_id'] for row in result['issues']})
         self.assertNotIn('recovery', result)
         hub.chat.experience.status.assert_not_called()
@@ -421,15 +390,6 @@ class ReviewFixTests(Base):
         text = diagnostics.report_text(folder, self.role, hours=24)
         self.assertIn('至少', text)
 
-    def test_an_old_snapshot_with_only_role_still_shows_the_character(self):
-        write_json((self.role_root / diagnostics.SNAPSHOT_NAME), {
-            'generated_at': iso(5),
-            'service': {'role': 'peter', 'commit': 'abc'},
-            'modules': [], 'config': [], 'issues': []})
-        text = diagnostics.report_text(self.root, self.role, hours=24)
-        self.assertIn('角色：peter', text)
-
-
     def test_mcp_rows_do_not_pretend_the_refresh_time_is_the_event_time(self):
         rows = diagnostics.recent_issues(self.root, self.role,
                                          mcp_errors={'galatea': 'start timeout'})
@@ -464,7 +424,7 @@ class ReviewFixTests(Base):
 
 
 class S2MaintenanceClosureTests(Base):
-    def test_historical_success_is_observed_not_running_and_live_mcp_desktop_checked(self):
+    def test_historical_success_is_not_live_status(self):
         write_rows((self.role_root / 'context-log.jsonl'), [
             {'time': iso(20), 'request_id': 'req-1', 'sent': True, 'usage_status': 'reported'}])
         write_rows((self.role_root / 'tools.jsonl'), [
@@ -482,42 +442,11 @@ class S2MaintenanceClosureTests(Base):
         self.assertEqual(offline['memory']['state'], 'observed')
         self.assertEqual(offline['tools']['state'], 'observed')
         self.assertEqual(offline['autonomy']['state'], 'error')
-        self.assertEqual(offline['mcp']['state'], 'unknown')
-        self.assertEqual(offline['desktop']['state'], 'unknown')
-        self.assertIn('model', offline['autonomy']['depends_on'])
-        self.assertEqual(offline['autonomy']['upstream_issues'], [])
-
-        # Upstream error in model propagates into autonomy's upstream_issues.
         write_rows(diagnostics.provider_path(self.root, self.role), [
             {'time': iso(5), 'model': 'm', 'status': 503, 'type': 'X', 'detail': 'down'}])
         with_err = {m['id']: m for m in overview(self.root, self.role)['modules']}
         self.assertEqual(with_err['model']['state'], 'error')
-        self.assertTrue(with_err['autonomy']['upstream_issues'])
-
-        fake_mcp = SimpleNamespace(
-            errors={}, error_times={}, recovered={'garden': {'attempts': 2, 'wall_at': iso(1)}},
-            view=lambda: {'enabled': True, 'services': [{'id': 'garden', 'enabled': True, 'status': 'connected'}]},
-        )
-        fake_hub = SimpleNamespace(
-            ready=True, stopped=False, started_at=0, last_client_seen=__import__('time').time(),
-            activity=SimpleNamespace(enabled=lambda: True),
-            autonomy=SimpleNamespace(status=lambda: {}),
-            glance=SimpleNamespace(status=lambda: {'glance_enabled': True}),
-            chat=SimpleNamespace(
-                cfg=SimpleNamespace(id=self.role, autonomy={}, provider=None),
-                mcp_services=fake_mcp,
-                memory=object(),
-                experience=None,
-                budget=SimpleNamespace(
-                    store=SimpleNamespace(root=self.root),
-                    category_totals=lambda _role: (0, 0),
-                ),
-            ),
-        )
-        online = {m['id']: m for m in overview(self.root, self.role, hub=fake_hub)['modules']}
-        self.assertEqual(online['mcp']['state'], 'connected')
-        self.assertEqual(online['desktop']['state'], 'connected')
-        self.assertEqual(online['chat']['state'], 'running')
+        self.assertEqual(with_err['autonomy'], offline['autonomy'])
 
     def test_audit_fault_gaps_recovery_and_secret_redaction(self):
         write_json((self.role_root / 'health-reports/scheduler-status.json'), {

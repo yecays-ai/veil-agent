@@ -7,7 +7,6 @@ import threading
 
 from veil.brain import brain_health
 from veil.brain import brain_p4_api as brain
-from veil.brain.profile_maintenance import cognition_budget_for
 from veil.brain.recall import recall_reports
 from veil.core.agent_types import UserError, identity_text, user_name
 from veil.persona import persona_versions
@@ -164,22 +163,6 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
             return http_response(409, {'error': message})
         return http_response(200, {'ok': True, 'message': message})
 
-    def _post_experience_memory(self, body):
-        enabled = body.get('enabled')
-        experience = getattr(self.hub.chat, 'experience', None)
-        if experience is None:
-            return http_response(409, {'error': 'unavailable'})
-        try:
-            if isinstance(enabled, bool):
-                experience.set_enabled(enabled)
-            else:
-                return http_response(400, {'error': 'enabled required'})
-            return http_response(200, {'ok': True, 'experience': experience.status()})
-        except ValueError as exc:
-            return http_response(400, {'error': str(exc)})
-        except (OSError, UserError) as exc:
-            return http_response(500, {'error': str(exc)})
-
     def _get_brain(self, query):
         url = self.request.url
         path = url.path
@@ -214,14 +197,6 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
                     purpose=params.get('purpose', ''), model=params.get('model', ''), status=params.get('status', ''))
             elif path == '/api/brain/recall-report':
                 result = recall_reports.recall_turn_report(self.hub, params.get('request_id', ''))
-            elif path == '/api/brain/consolidation':
-                try:
-                    runs = max(1, min(50, int(params.get('limit', 12))))
-                    page = max(1, int(params.get('experience_page', 1)))
-                    limit = max(1, min(500, int(params.get('experience_limit', 100))))
-                except ValueError:
-                    return http_response(400, {'error': 'limit / experience_page / experience_limit 必须为整数。'})
-                result = brain.consolidation_status(self.hub, runs_limit=runs, experience_page=page, experience_limit=limit)
             else:
                 return http_response(404, {'error': 'not found'})
         except sqlite3.Error:
@@ -312,7 +287,7 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
         try:
             if query == {'view': ['cognition']}:
                 profile = getattr(self.hub.chat, 'profile', None)
-                learned = profile.status(with_text=True) if profile else None
+                learned = profile.status() if profile else None
                 try:
                     versions = brain.learned_versions(self.hub)
                 except (UserError, OSError, AttributeError, TypeError, ValueError) as exc:
@@ -320,12 +295,9 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
                     versions = []
                 return http_response(200, {
                     'learned': learned, 'versions': versions,
-                    'consolidation': brain.consolidation_status(self.hub),
+                    'consolidation': brain.consolidation_history(self.hub),
                 })
-            data = persona_versions.peter_page(self.hub.chat)
-            if isinstance(data, dict) and isinstance(data.get('learned'), dict):
-                data['learned']['budget'] = cognition_budget_for(data['learned'])
-            return http_response(200, data)
+            return http_response(200, persona_versions.peter_page(self.hub.chat))
         except UserError as exc:
             return http_response(400, {'error': str(exc)})
         except OSError as exc:
@@ -419,39 +391,29 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
                 if snapshots:
                     chain.update(confirmed=True, note='')
                 data = {'chain': chain, 'snapshots': snapshots}
-            elif action == 'issues':
-                raw = params.get('limit', '')
-                limit = max(1, min(200, int(raw))) if raw.isdecimal() else 120
-                rows = diagnostics.recent_issues(root, role, hours=hours, hub=self.hub, failures_only=failures_only)
-                if params.get('module'):
-                    rows = [row for row in rows if row['module'] == params['module']]
-                data = {'items': rows[:limit], 'total': len(rows)}
+            elif action == 'report':
+                issue_id = params.get('id', '')
+                if issue_id and not diagnostics.valid_id(issue_id):
+                    return http_response(400, {'error': '参数不对。'})
+                failure = '报告暂时生成不了。'
+                single = params.get('scope') == 'issue'
+                text = diagnostics.report_text(root, role, hub=self.hub,
+                                               hours=hours,
+                                               issue_id=issue_id if single else '',
+                                               failures_only=failures_only)
+                if single and not text:
+                    return http_response(404, {'error': '找不到这条异常记录（可能已超出当前时间窗）。'})
+                data = {'text': text, 'characters': len(text)}
             else:
-                if action == 'report':
-                    issue_id = params.get('id', '')
-                    if issue_id and not diagnostics.valid_id(issue_id):
-                        return http_response(400, {'error': '参数不对。'})
-                    failure = '报告暂时生成不了。'
-                    single = params.get('scope') == 'issue'
-                    text = diagnostics.report_text(root, role, hub=self.hub,
-                                                   hours=hours,
-                                                   issue_id=issue_id if single else '',
-                                                   failures_only=failures_only)
-                    if single and not text:
-                        return http_response(404, {'error': '找不到这条异常记录（可能已超出当前时间窗）。'})
-                    data = {'text': text, 'characters': len(text)}
-                else:
-                    data = diagnostics.overview(root, role, hub=self.hub, failures_only=failures_only)
-                    if not failures_only and getattr(chat, 'user_notices', None):
-                        data['maintenance'] = chat.user_notices.maintenance_items()
-                        data['unverified_actions'] = list(unresolved_autonomous_actions(
-                            chat.store, role, bg.run_id if (bg := getattr(chat, 'bg', None)) else None,
-                            recent_limit=20, long_tasks=getattr(chat, 'long_tasks', None)))
-                        if not self.hub.chat_occupied:
-                            subagents = getattr(chat.user_notices, 'subagents', None)
-                            data['unverified_actions'].extend(unresolved_foreground_actions(
-                                chat.store, role, active_subagents=getattr(subagents, 'active', ())))
-                    diagnostics.snapshot_if_stale(self.hub.data_root, role, data)
+                data = diagnostics.overview(root, role, hub=self.hub, hours=hours, issue_limit=120, failures_only=failures_only)
+                if not failures_only and getattr(chat, 'user_notices', None):
+                    data['unverified_actions'] = list(unresolved_autonomous_actions(
+                        chat.store, role, bg.run_id if (bg := getattr(chat, 'bg', None)) else None,
+                        recent_limit=20))
+                    if not self.hub.chat_occupied:
+                        subagents = getattr(chat.user_notices, 'subagents', None)
+                        data['unverified_actions'].extend(unresolved_foreground_actions(
+                            chat.store, role, active_subagents=getattr(subagents, 'active', ())))
         except Exception:
             logger.exception('diagnostics %s failed', action)
             return http_response(503, {'error': failure})

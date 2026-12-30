@@ -65,12 +65,6 @@ def snapshot(persona_path, now=None):
     return None
 
 
-def _estimate_tokens(text):
-    if not isinstance(text, str) or not text:
-        return 0
-    ascii_chars = sum(1 for char in text if ord(char) < 128)
-    return int((ascii_chars + 3) // 4 + (len(text) - ascii_chars))
-
 def _page_versions(path):
     try:
         return [{'name': item.name,
@@ -221,28 +215,12 @@ def peter_page(chat):
     except OSError as exc:
         _page_error(chat, 'read_background', background_path, exc)
         background_text = ''
-    user = chat.user_persona.status() if getattr(chat, 'user_persona', None) else None
-    learned = chat.profile.status(with_text=True) if getattr(chat, 'profile', None) and hasattr(chat.profile, 'status') else None
-    if learned is not None:
-        learned['versions'] = (chat.profile.read_version_history()
-                               if hasattr(chat.profile, 'read_version_history') else [])
+    user = getattr(chat, 'user_persona', None)
     return {
-        'persona': {'text': persona_text, 'chars': len(persona_text),
-                    'bytes': len(persona_text.encode('utf-8')),
-                    'tokens': _estimate_tokens(persona_text),
-                    'mtime': persona_path.stat().st_mtime if persona_path and persona_path.exists() else 0,
-                    'path': str(persona_path) if persona_path else '',
-                    'versions': _page_versions(persona_path) if persona_path else []},
-        'background': {'text': background_text, 'chars': len(background_text),
-                       'bytes': len(background_text.encode('utf-8')),
-                       'tokens': _estimate_tokens(background_text),
-                       'mtime': background_path.stat().st_mtime if background_path and background_path.exists() else 0,
-                       'path': str(background_path) if background_path else '',
-                       'versions': _page_versions(background_path) if background_path else []},
-        'user_persona': user,
-        'learned': learned,
+        'persona': {'text': persona_text, 'versions': _page_versions(persona_path) if persona_path else []},
+        'background': {'text': background_text, 'versions': _page_versions(background_path) if background_path else []},
+        'user_persona': {'text': user.read(), 'versions': _page_versions(user.path)} if user else None,
         'identity_reference': read_identity_reference(chat.store.root, chat.cfg.id, with_data_uri=True),
-        'error_log': str(chat.store.root / chat.cfg.id / 'peter-page-errors.jsonl'),
     }
 
 def save_peter_page(chat, body):
@@ -285,45 +263,26 @@ def save_peter_page(chat, body):
             raise UserError(identity_text('这个角色没有配置关于你（{user_name} 的人设）。', getattr(getattr(chat, 'chat', None), 'cfg', None)))
         chat.user_persona.save(body.get('text'))
         return peter_page(chat)
-    if action == 'save_learned':
-        if not getattr(chat, 'profile', None) or not hasattr(chat.profile, 'save_section'):
+    if action in ('save_learned', 'save_ongoing', 'save_relationship', 'lock_relationship',
+                  'restore_relationship', 'reverify_relationship'):
+        profile = getattr(chat, 'profile', None)
+        if not profile:
             raise UserError('这个角色没有启用已学习的上下文。')
-        section = body.get('section')
-        chat.profile.save_section(section, body.get('text'),
-                                  expected_updated_at=body.get('expected_updated_at'),
-                                  force=body.get('force') is True)
-        return peter_page(chat)
-    if action == 'save_ongoing':
-        if not getattr(chat, 'profile', None) or not hasattr(chat.profile, 'save_ongoing'):
-            raise UserError('这个角色没有启用已学习的上下文。')
-        chat.profile.save_ongoing(body.get('items'),
-                                  expected_updated_at=body.get('expected_updated_at'),
-                                  force=body.get('force') is True)
-        return peter_page(chat)
-    if action == 'save_relationship':
-        if not getattr(chat, 'profile', None) or not hasattr(chat.profile, 'save_relationship'):
-            raise UserError('这个角色没有启用已学习的上下文。')
-        chat.profile.save_relationship(body.get('items'),
-                                       expected_updated_at=body.get('expected_updated_at'),
-                                       force=body.get('force') is True)
-        return peter_page(chat)
-    if action == 'lock_relationship':
-        if not getattr(chat, 'profile', None) or not hasattr(chat.profile, 'set_relationship_lock'):
-            raise UserError('这个角色没有启用关系锁定。')
-        chat.profile.set_relationship_lock(body.get('id'), bool(body.get('locked')),
-                                           expected_updated_at=body.get('expected_updated_at'))
-        return peter_page(chat)
-    if action == 'restore_relationship':
-        if not getattr(chat, 'profile', None) or not hasattr(chat.profile, 'restore_relationship_item'):
-            raise UserError('这个角色没有启用关系恢复。')
-        chat.profile.restore_relationship_item(body.get('id'),
-                                               expected_updated_at=body.get('expected_updated_at'))
-        return peter_page(chat)
-    if action == 'reverify_relationship':
-        if not getattr(chat, 'profile', None) or not hasattr(chat.profile, 'reverify_relationship_evidence'):
-            raise UserError('这个角色没有启用证据核验。')
-        chat.profile.reverify_relationship_evidence()
-        return peter_page(chat)
+        expected = body.get('expected_updated_at')
+        force = body.get('force') is True
+        if action == 'save_learned':
+            profile.save_section(body.get('section'), body.get('text'), expected, force)
+        elif action == 'save_ongoing':
+            profile.save_ongoing(body.get('items'), expected, force)
+        elif action == 'save_relationship':
+            profile.save_relationship(body.get('items'), expected, force)
+        elif action == 'lock_relationship':
+            profile.set_relationship_lock(body.get('id'), bool(body.get('locked')), expected)
+        elif action == 'restore_relationship':
+            profile.restore_relationship_item(body.get('id'), expected)
+        else:
+            profile.reverify_relationship_evidence()
+        return {'ok': True}
     if action == 'save_identity_reference':
         save_identity_reference(
             chat.store.root, chat.cfg.id,
@@ -337,13 +296,19 @@ def save_peter_page(chat, body):
         version = body.get('version')
         if section not in ('persona', 'background', 'user_persona') or not isinstance(version, str):
             raise UserError('只能恢复人设、背景或关于你的人设。')
+        if section == 'user_persona' and not chat.user_persona:
+            raise UserError('这个角色没有配置用户人设。')
         target = Path(chat.cfg.persona_path) if section == 'persona' else (
             Path(chat.cfg.background) if section == 'background' else chat.user_persona.path)
         folder = versions_dir(target)
         source = folder / Path(version).name
-        if not source.is_file() or not source.resolve().is_relative_to(folder.resolve()):
+        if source not in list_versions(target) or not source.resolve().is_relative_to(folder.resolve()):
             raise UserError('这个历史版本不存在。')
-        write_page_file(target, source.read_text(encoding='utf-8-sig'))
+        text = source.read_text(encoding='utf-8-sig')
+        if section == 'user_persona':
+            chat.user_persona.save(text)
+        else:
+            write_page_file(target, text)
         if section == 'persona':
             chat.reload_persona()
         return peter_page(chat)

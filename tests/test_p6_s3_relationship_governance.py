@@ -56,16 +56,10 @@ class ProfileFixture(unittest.TestCase):
         self.role.mkdir()
         self.lc = LearnedContext(self.root, 'peter', self.settings)
 
-    settings = {'file': 'learned-context.json', 'legacy_file': 'about-lan.md'}
+    settings = {'file': 'learned-context.json'}
 
 
-class BudgetAndMigrationTests(ProfileFixture):
-    settings = {**ProfileFixture.settings, 'max_bytes': 3000}  # Legacy cap must not restrict independent budgets.
-
-    def setUp(self):
-        super().setUp()
-        (self.role / 'about-lan.md').write_text('Lan likes tea.', encoding='utf-8')
-
+class ProfileBudgetTests(ProfileFixture):
     def test_four_independent_budgets_and_utf8_bytes(self):
         self.assertEqual(self.lc.section_budgets, SECTION_BUDGETS)
         self.assertEqual(self.lc.max_bytes, 8400)
@@ -115,7 +109,7 @@ class BudgetAndMigrationTests(ProfileFixture):
             db.execute('UPDATE revisions SET body=? WHERE seq=(SELECT MAX(seq) FROM revisions)',
                        (json.dumps(raw, ensure_ascii=False),))
         original = self.lc.path.read_bytes()
-        self.lc = LearnedContext(self.root, 'peter', {'file': 'learned-context.json', 'legacy_file': 'about-lan.md'})
+        self.lc = LearnedContext(self.root, 'peter', {'file': 'learned-context.json'})
         self.assertIn('Lan drinks oolong.', self.lc.build_prompt()['stable'])
         self.assertEqual(self.lc.path.read_bytes(), original)
         self.lc.save_relationship([{'id': 'old', 'text': 'An old relationship note', 'status': 'confirmed'}])
@@ -267,7 +261,7 @@ class StrictEvidenceChainTests(ProfileFixture):
         self.assertEqual(live2[0]['evidence_state'], 'invalid')
         self.assertEqual(live2[0]['status'], 'uncertain')
         # A claim whose original evidence vanished remains an explicitly uncertain model input.
-        base = build_relationship_base(self.lc)
+        base = build_relationship_base(self.lc.build_prompt())
         self.assertIn('(not confirmed yet)', base['text'])
         self.assertIn('我更喜欢直接沟通', base['text'])
         self.assertEqual(base['items'][0]['status'], 'uncertain')
@@ -340,7 +334,7 @@ class ProductionPipelineAndCompressionTests(unittest.TestCase):
             {'id': 'locked1', 'text': long_rule, 'status': 'confirmed', 'locked': True},
             {'id': 'unc1', 'text': '她可能喜欢早睡', 'status': 'uncertain'},
         ])
-        chosen = select_relationship_base(lc.relationship_items(), max_chars=120)
+        chosen = select_relationship_base(lc.read()['relationship']['items'], max_chars=120)
         self.assertIn({'id': 'locked1', 'reason': 'space'}, chosen['dropped'])
         self.assertTrue(chosen['degraded'])
         self.assertNotIn('locked1', [item['id'] for item in chosen['items']])

@@ -29,7 +29,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   let voiceStyle={available:true,enabled:false,text:'Fictional speaking style',characters:25,limit:400,samples:1};
   let checkpoint={id:'fixture-checkpoint',status:'open',goal:'Fictional current task',next_step:'Fictional next step',confirmed:[{tool:'fixture-tool',state:'done'}]};
   const liveContext=()=>({turns:[{kind:'chat',history_rounds:12,actual_input_tokens:1234,tools:[{tool:'fixture-tool'}]}],tool_inventory:{rows:[{name:'fixture-tool',bytes:100}],always_on_bytes:100,recent_call_total:1},voice_style:voiceStyle,work_checkpoint:checkpoint});
-  let modelView={use:{peter:'fixture',autonomy:'follow-chat',delegate:'',background:'fixture',glance:'follow-chat',image_gen:''},endpoints:[{id:'relay',name:'Fixture Relay',base_url:'https://relay.invalid/v1',key_set:true}],models:[{id:'fixture',model:'fixture-model',label:'Fixture',endpoint:'relay',endpoint_name:'Fixture Relay',key_set:true},{id:'fixture-alt',model:'fixture-alt-model',label:'Fixture Alt',endpoint:'relay',endpoint_name:'Fixture Relay',key_set:true},{id:'builtin-fixture',model:'builtin-fixture-model',label:'Builtin Fixture',builtin:true,endpoint_name:'Builtin',key_set:true}],authorized_models:[],request_options:{peter:{reasoning_effort:'high'}},presets:{}};
+  let modelView={use:{peter:'fixture',autonomy:'follow-chat',delegate:'',glance:'follow-chat',image_gen:''},endpoints:[{id:'relay',name:'Fixture Relay',base_url:'https://relay.invalid/v1',key_set:true}],models:[{id:'fixture',model:'fixture-model',label:'Fixture',endpoint:'relay',endpoint_name:'Fixture Relay',key_set:true},{id:'fixture-alt',model:'fixture-alt-model',label:'Fixture Alt',endpoint:'relay',endpoint_name:'Fixture Relay',key_set:true},{id:'builtin-fixture',model:'builtin-fixture-model',label:'Builtin Fixture',builtin:true,endpoint_name:'Builtin',key_set:true}],authorized_models:[],request_options:{peter:{reasoning_effort:'high'}},presets:{}};
   let mcpView={enabled:true,revision:8,services:[{id:'sample',enabled:true,permission:'ask',status:'connected',tools:['fixture-first-tool']},{id:'galatea_garden',builtin:true,enabled:true,status:'connected',tools:['fixture-garden-tool']} ]};
   let appAllowed=false; const appWrites=[];
   const modelWrites=[],external=[],relationshipWrites=[];
@@ -136,8 +136,11 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     }
     else if(u.pathname==='/api/request-snapshots') data={items:[{request_id:'fixture-request',kind:'chat',model:'fictional-snapshot-model',steps:2}]};
     else if(u.pathname==='/api/request-snapshot') data={request_id:'fixture-request',steps:[{model:'snap-step-1',created_at:'2026-12-26T10:00:00Z',sent:true,estimated_tokens:100},{model:'snap-step-2',created_at:'2026-12-26T10:01:00Z',sent:true,estimated_tokens:200}]};
-    else if(u.pathname==='/api/diagnostics/overview') data={generated_at:'2026-12-26T10:02:00Z',service:{ready:true,model:'fixture-model'}};
-    else if(u.pathname==='/api/diagnostics/issues') {const h=u.searchParams.get('hours')||'72';data={items:[{id:'iss-'+h,title:'异常-'+h+'h',module_label:'chat',request_id:'tr-'+h}]};}
+    else if(u.pathname==='/api/diagnostics/overview') {
+      const hours = u.searchParams.get('hours') || '72';
+      data = {generated_at:'2026-12-26T10:02:00Z',service:{ready:true,model:'fixture-model'},
+              issues:[{id:'iss-'+hours,title:'异常-'+hours+'h',module_label:'chat',request_id:'tr-'+hours}]};
+    }
     else if(u.pathname==='/api/diagnostics/trace') data={chain:{request_id:u.searchParams.get('request_id'),note:'trace-'+u.searchParams.get('request_id')}};
     else if(u.pathname==='/api/diagnostics/memory-review') data={items:[{ref:'r1',source_key:'k1',title:'核查草稿1',draft:'草稿正文',status:'pending',reason:'测试',message_count:2,time:'2026-12-26T10:00:00Z'}]};
     else if(u.pathname==='/api/brain/health/archive'){
@@ -153,7 +156,6 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     else if(u.pathname==='/api/memory/library') data={items:[{memory_id:'mem_fixture',title:'Fictional memory title',body:'Fictional memory detail'}],filtered:1};
     else if(u.pathname==='/api/memory/events') data={items:[{event_id:'evt_fixture',title:'Fictional event'}],count:1};
     else if(u.pathname==='/api/brain/overview') data={counts:{active:1,archived:0},layers:[]};
-    else if(u.pathname==='/api/brain/consolidation') data={available:true};
     else if(u.pathname==='/api/brain/health') data={report:{summary:{status_label:'Fictional health status'},checks:[]},markdown:'Fictional health report',settings:{enabled:true,schedule:'manual_only'}};
     else if(u.pathname==='/api/brain/recall-turns') data={items:[{request_id:'fixture-recall',summary:'Fictional recall turn',model:'fictional-recall-model'}],total:1};
     else if(u.pathname==='/api/life'){
@@ -178,7 +180,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
       data={records:[{id:'fixture-lan-event',kind:'event',title:'Fictional user event',content:'',date:fixtureDay,state:'active',created_by:'user'},
         longTask,{...longTask,id:'ordinary-plan',source:'manual',title:'Ordinary plan'},
         {id:'fixture-character-event',kind:'event',title:'Fictional character event',content:'',date:fixtureDay,state:'active',created_by:'character'},...weeklyRecords],
-        daily_checks:{started:fixtureYesterday,days:lifeChecks},moods:{},periods:[],auto_record_enabled:false};
+        daily_checks:{started:fixtureYesterday,days:lifeChecks},moods:{},periods:[]};
     }
     else if(u.pathname==='/api/screen-pop/next') data={commands:[]};
     else if(u.pathname==='/api/bookkeeping') data={ledger_revision:0,periods:{current:new Date().toISOString().slice(0,7)},accounts:[],transactions:[],categories:[],prefs:{bookName:"Fixture ledger",homeHeadline:"Fixture day",monthStartDay:1,walletPrefs:{}},wallet:{revision:1,pocket_cents:0,savings_cents:0,transactions:[]}};

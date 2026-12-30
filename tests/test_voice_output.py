@@ -144,10 +144,8 @@ class VoiceOutputTests(unittest.TestCase):
         schema = next(s for s in chat_tools.tool_schemas(enabled) if s['function']['name'] == 'bubble_up')
         self.assertEqual(schema['function']['parameters']['properties']['voice']['description'],
                          'Send audio and keep the text.')
-        capabilities = SimpleNamespace(description='Messaging is available.')
-        self.assertIn('bubble_up voice: true', self_facts(
-            self.cfg, self.budget, capabilities=capabilities, voice=True)[0])
-        self.assertIn('You have no voice.', self_facts(self.cfg, self.budget, voice=True)[0])
+        self.assertIn('bubble_up voice: true', self_facts(self.cfg, self.budget, capabilities=[schema])[0])
+        self.assertIn('You have no voice.', self_facts(self.cfg, self.budget, capabilities=[disabled_schema])[0])
 
         media = {'id': 'a' * 32, 'filename': 'a' * 32 + '.mp3',
                  'path': 'media/' + 'a' * 32 + '.mp3', 'mime': 'audio/mpeg', 'name': 'voice message'}

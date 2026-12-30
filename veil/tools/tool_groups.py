@@ -52,10 +52,8 @@ BROWSER_ADVANCED = frozenset(('browser_hover', 'browser_upload', 'browser_evalua
                               'browser_console', 'browser_cdp', 'browser_handle_dialog', 'browser_close_tab'))
 TOOL_GROUPS = (
     'web', 'web_advanced', 'github', 'github_write', 'desktop_control', 'memory_admin',
-    'garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'other', 'lab', 'self', 'social',
+    'garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'other', 'lab', 'self',
 )
-# A role may still choose the combined social group instead of its parts.
-SOCIAL_PARTS = ('garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere')
 EXPAND_TOOL_NAME = 'expand_capability'
 SERVICE_GROUP_PREFIX = 'mcp_'
 # Definition bytes as sent: per-tool is advisory; always-on and group budgets retain their existing limits.
@@ -109,8 +107,6 @@ def effective_group(name, configured, *, autonomy=False, services=None):
         return None
     if _configured_group(group, configured):
         return group
-    if group in SOCIAL_PARTS and 'social' in configured:
-        return 'social'
     return None
 
 
@@ -172,10 +168,6 @@ def open_groups(args, groups, directories, expanded):
         return 'expand_capability needs a list of group names.', '被拒绝'
 
     missing = set(requested) - groups.keys()
-    if 'social' in missing:
-        requested = [*requested, *SOCIAL_PARTS]
-        if groups.keys() & SOCIAL_PARTS:
-            missing.remove('social')
     if not (opened := [g for g in dict.fromkeys(requested) if g and g in groups]):
         return 'No tools in those groups are currently available. Choose a group from the offered directory.', '被拒绝'
     catalog_groups = directories.intersection(opened)
@@ -227,7 +219,7 @@ def inventory(schemas, configured, *, services=None, selected=()):
     for group, entries in groups.items():
         for name, schema in entries.items():
             size = schema_bytes(schema)
-            rows.append({'name': name, 'tool': name, 'bytes': size, 'group': group})
+            rows.append({'name': name, 'bytes': size, 'group': group})
             if group is None:
                 always_on += size
             elif group not in directories or name in selected:
@@ -238,5 +230,5 @@ def inventory(schemas, configured, *, services=None, selected=()):
     over.extend({'kind': 'group', 'group': group, 'bytes': size, 'limit': BUDGET['group']}
                 for group, size in sorted(group_bytes.items()) if size > BUDGET['group'])
     rows.sort(key=lambda row: (row['group'] is not None, row['group'] or '', -row['bytes']))
-    return {'rows': rows, 'always_on_bytes': always_on, 'group_bytes': group_bytes, 'budget': dict(BUDGET),
+    return {'rows': rows, 'always_on_bytes': always_on, 'budget': dict(BUDGET),
             'over': over}

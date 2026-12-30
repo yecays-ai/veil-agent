@@ -147,9 +147,9 @@ def _load_recall_indexes(data_root, role_id, *, request_id=''):
 def recall_turns(hub, page=1, limit=20, date='', purpose='', model='', status=''):
     data_root, cfg = _hub_root_cfg(hub)
     if data_root is None or cfg is None:
-        return {'items': [], 'total': 0, 'page': 1, 'limit': limit, 'trends': [], 'coverage_note': '无可用数据目录'}
+        return {'items': [], 'total': 0, 'page': 1, 'limit': limit, 'coverage_note': '无可用数据目录'}
     ordered_snaps, ctx_by_rid, recall_by_rid, costs_by_rid = _load_recall_indexes(data_root, cfg.id)
-    turns, trend_days = [], {}
+    turns = []
     for row in ordered_snaps:
         ts, mdl, purp = str(row.get('time') or row.get('created_at') or ''), str(row.get('model') or ''), str(row.get('purpose') or row.get('kind') or 'chat')
         if (date and not ts.startswith(date)) or (purpose and purpose != purp) or (model and model.lower() not in mdl.lower()):
@@ -158,17 +158,10 @@ def recall_turns(hub, page=1, limit=20, date='', purpose='', model='', status=''
         if (status == 'hit' and not turn['has_actual_hit']) or (status == 'miss' and turn['has_actual_hit']):
             continue
         turns.append(turn)
-        if dk := (turn['time'] or '')[:10]:
-            td = trend_days.setdefault(dk, {'date': dk, 'turns': 0, 'base_hits': 0, 'mem_tokens_sum': 0})
-            td['turns'] += 1
-            td['base_hits'] += int(turn['recall_chain'][0]['state'] == 'hit')
-            if isinstance(mt := turn['tokens'].get('memory_tokens'), (int, float)):
-                td['mem_tokens_sum'] += mt
     turns.sort(key=lambda x: x.get('time', ''), reverse=True)
     p, lim = max(1, int(page)), max(1, min(100, int(limit)))
     return {'items': turns[(p - 1) * lim:p * lim], 'total': len(turns), 'page': p, 'limit': lim,
-            'coverage_note': f'已索引最近 {len(ordered_snaps)} 条去重请求记录（支持全量分页）',
-            'trends': sorted(trend_days.values(), key=lambda x: x['date'])}
+            'coverage_note': f'已索引最近 {len(ordered_snaps)} 条去重请求记录（支持全量分页）'}
 
 
 def recall_turn_report(hub, request_id):

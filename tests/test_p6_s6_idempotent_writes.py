@@ -77,7 +77,7 @@ class IdempotentWriteTests(unittest.TestCase):
         self.assertFalse(errors)
         self.assertEqual(1, len({row for row in results}))
         self.assertEqual(1, len(self.profile.read()['ongoing']['items']))
-        self.assertEqual(2, self.versions_count())  # migration + one add
+        self.assertEqual(1, self.versions_count())
 
     def _ongoing_id(self):
         return self.profile.read()['ongoing']['items'][-1]['id']

@@ -35,7 +35,6 @@ SCREEN_POP_TOOL = local_tool(
                      'description': 'Danmaku seconds; default 12.'},
     }, ['text', 'style'],
 )
-SCREEN_POP_TOOL_NAMES = frozenset({SCREEN_POP_TOOL.name})
 
 
 def normalize_screen_pop_args(args):

@@ -65,8 +65,6 @@ class ScheduledAutonomyCloseoutTests(unittest.TestCase):
             controller = AutonomyController(chat, hub)
             hub.autonomy = controller
             hub.activity_transition = lambda enabled: chat_tools.set_activity_enabled(chat, activity, enabled)
-            hub.current_capabilities = lambda: chat_tools.current_capability_snapshot(chat)
-            hub.capability_record = lambda: chat_tools.capability_history_record(chat)
             chat.activity_enabled = activity.enabled
 
             past = datetime.now().astimezone() - timedelta(minutes=3)
@@ -77,8 +75,7 @@ class ScheduledAutonomyCloseoutTests(unittest.TestCase):
             self.assertTrue(activity.enabled())
             live = hub.snapshot(0)
             self.assertTrue(live["activity_enabled"])
-            self.assertIn("Autonomous activity: enabled.", live["current_capabilities"])
-            capabilities = live["current_capabilities"]
+            capabilities = chat_tools.current_capability_snapshot(chat, chat_tools.current_request_tool_schemas(chat))
             self.assertIn("- Available:", capabilities)
             for name in ("quest_check", "quest_update", "patch_notes",
                          "my_log", "dig_back", "thought"):
@@ -111,14 +108,11 @@ class ScheduledAutonomyCloseoutTests(unittest.TestCase):
             hub.autonomy = restarted
             live = hub.snapshot(0)
             self.assertTrue(live["activity_enabled"])
-            self.assertIn("Autonomous activity: enabled.", live["current_capabilities"])
 
             self.assertTrue(hub.set_activity(False))
             self.assertFalse(ActivityState(activity.path).enabled())
             paused = hub.snapshot(0)
             self.assertFalse(paused["activity_enabled"])
-            self.assertIn("Autonomous activity: paused or unavailable.",
-                          paused["current_capabilities"])
             self.assertIsNone(AutonomyController(chat, hub).next_wake())
             self.assertEqual(len(store.read("fixture/autonomy.jsonl")), 1)
             model.assert_called_once()
@@ -144,8 +138,6 @@ class WebAgentElectronCloseoutTests(unittest.TestCase):
             def offline_model(messages, **_kwargs):
                 text = next(message["content"] for message in reversed(messages) if message["role"] == "user")
                 text = text.rsplit("[from desktop] ", 1)[-1]
-                if text.startswith("Decide whether ") and "future appointment" in text:
-                    return '{"action":"none"}', 40, 8, 0
                 calls.append(text)
                 if text == "temporary provider failure":
                     raise ConnectionError("fictional loopback provider failure")

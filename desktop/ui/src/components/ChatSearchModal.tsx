@@ -6,7 +6,7 @@ import { useStickerCatalog } from "../stickerCatalog";
 import type { ChatMessage } from "../types/veil";
 import { ArchiveMedia } from "./ChatRichCards";
 import { CalendarMonth, dateKey } from "./CalendarMonth";
-import { errorMessage, useDismiss, VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
+import { errorMessage, useDismiss, VEIL_ACCENT_STYLE } from "./uiPrimitives";
 
 const TABS = [
   ["all", "全部", Search],
@@ -29,17 +29,7 @@ function cardSummary(msg: ChatMessage) {
   return previewChatText(msg.content);
 }
 
-export function ChatSearchModal({
-  open,
-  revision,
-  mode,
-  initialDateKey,
-  onClose,
-  onJumpToMessage,
-  userName = "用户",
-  peterName = "角色",
-  activity = {},
-}: {
+export function ChatSearchModal(props: {
   open: boolean;
   revision: number;
   mode: "desktop" | "mobile";
@@ -50,6 +40,7 @@ export function ChatSearchModal({
   peterName?: string;
   activity?: Record<string, number>;
 }) {
+  const { open, onClose, userName = "用户", peterName = "角色", activity = {} } = props;
   const [tab, setTab] = useState<Tab>("all");
   const [sender, setSender] = useState<"all" | "user" | "assistant">("all");
   const [query, setQuery] = useState("");
@@ -106,24 +97,24 @@ export function ChatSearchModal({
       clearTimeout(timer);
       request.current++;
     };
-  }, [open, key, revision]);
+  }, [open, key, props.revision]);
 
   useEffect(() => {
     if (!open) return;
-    if (initialDateKey) {
+    if (props.initialDateKey) {
       setTab("date");
-      setDay(initialDateKey);
+      setDay(props.initialDateKey);
     } else input.current?.focus();
-  }, [open, initialDateKey]);
+  }, [open, props.initialDateKey]);
 
   const catalog = useStickerCatalog();
   useDismiss(open, () => (preview ? setPreview(null) : onClose()));
   if (!open) return null;
 
-  const mobile = mode === "mobile";
+  const mobile = props.mode === "mobile";
   const stickers = catalog.packs.flatMap((p) => p.stickers);
   const displayRows = rows.map((m) => decorateChatMessage(m, stickers, catalog.history));
-  const locate = (id: string) => { onJumpToMessage(id); onClose(); };
+  const locate = (id: string) => { props.onJumpToMessage(id); onClose(); };
   const meta = (msg: ChatMessage) => (
     <span className="text-[11px] text-ink-muted">
       {msg.sender === "user" ? userName : peterName} · {msg.dateKey?.slice(5)} {msg.timestamp}
@@ -153,7 +144,7 @@ export function ChatSearchModal({
         >
           <div className="flex items-center gap-2.5">
             <div className="veil-card-strong flex-1 h-10 px-3.5 rounded-full flex items-center gap-2">
-              <Search size={16} style={VEIL_MUTED} />
+              <Search size={16} className="text-ink-muted" />
               <input
                 ref={input}
                 value={query}
@@ -162,7 +153,7 @@ export function ChatSearchModal({
                 className="flex-1 min-w-0 bg-transparent text-[13px] outline-none"
               />
               {query && (
-                <button type="button" aria-label="清空关键词" onClick={() => setQuery("")} className="p-1 rounded-full cursor-pointer hover:bg-black/[0.05]" style={VEIL_MUTED}>
+                <button type="button" aria-label="清空关键词" onClick={() => setQuery("")} className="p-1 rounded-full cursor-pointer hover:bg-black/[0.05] text-ink-muted">
                   <X size={14} />
                 </button>
               )}
@@ -170,8 +161,7 @@ export function ChatSearchModal({
             <button
               type="button"
               onClick={onClose}
-              className="w-9 h-9 grid place-items-center rounded-full cursor-pointer transition-colors hover:bg-black/[0.05]"
-              style={{ color: "var(--veil-ink-secondary)" }}
+              className="w-9 h-9 grid place-items-center rounded-full cursor-pointer transition-colors hover:bg-black/[0.05] text-ink-secondary"
               aria-label="关闭查找"
             >
               <X size={16} />

@@ -45,17 +45,20 @@ def tool_activity_snapshot(hub, limit=240):
     def legacy_id(row):
         return 'legacy:' + ':'.join(str(row.get(key, '')) for key in ('request_id', 'time', 'tool', 'path'))
 
-    for (request_id, call_id), call in tool_call_groups(rows, legacy_id):
+    calls = tool_call_groups(rows, legacy_id)
+    for index, ((request_id, call_id), call) in enumerate(calls):
         row, orphaned = tool_call_outcome(call)
         if not row:
             row = call[-1]
-        item = {'call_id': call_id, 'request_id': request_id, 'started_at': call[0].get('time')}
+        tool = recorded_tool_name(row)
+        if not orphaned:
+            counts[tool] += 1
+        if limit > 0 and index < len(calls) - limit:
+            continue
+        item = {'tool': tool, 'call_id': call_id, 'request_id': request_id, 'started_at': call[0].get('time')}
         projected.append(item)
         item.update({key: row[key] for key in ('result_state', 'queued_ids') if key in row})
         item['state'] = tool_display_state(row)
-        item['tool'] = recorded_tool_name(row)
-        if not orphaned:
-            counts[item['tool']] += 1
         item['path'] = recorded_target(row, row.get('path') or '')
         for field, text_limit in (('detail', 2000), ('tool_input', 1000)):
             if field in row and (field == 'detail' or isinstance(row[field], str)):
@@ -80,22 +83,19 @@ def tool_activity_snapshot(hub, limit=240):
         events = [event for event in call if event.get('screen_pop_event') in ('shown', 'dismissed', 'finished')]
         if not events:
             continue
-        item['screen_pop_style'] = events[-1].get('screen_pop_style')
-        item['screen_pop_total'] = events[-1].get('screen_pop_total', 1)
-        item['screen_pop_events'] = [{'event': event['screen_pop_event'], 'time': event.get('time'),
-                                      'item': event.get('screen_pop_item')} for event in events]
-        total = item.get('screen_pop_total', 1)
-        event_name = 'dismissed' if item.get('screen_pop_style') == 'popup' else 'finished'
-        completed = {entry.get('item') for entry in item['screen_pop_events']
-                     if entry.get('event') == event_name and isinstance(entry.get('item'), int)}
-        item['screen_pop_state'] = ('还开着' if item.get('screen_pop_style') == 'popup' else '弹幕播放中')
-        if len(completed) >= total:
-            item['screen_pop_state'] = ('已关闭' if item.get('screen_pop_style') == 'popup' else '弹幕结束')
+        popup = events[-1].get('screen_pop_style') == 'popup'
+        done = 'dismissed' if popup else 'finished'
+        completed = {e['screen_pop_item'] for e in events
+                     if e['screen_pop_event'] == done and isinstance(e.get('screen_pop_item'), int)}
+        if len(completed) >= events[-1].get('screen_pop_total', 1):
+            item['screen_pop_state'] = '已关闭' if popup else '弹幕结束'
+        else:
+            item['screen_pop_state'] = '还开着' if popup else '弹幕播放中'
         item['detail'] = '\n'.join(
-            f"{event['event']} at {event['time']}" +
-            (f" (item {event['item']})" if isinstance(event.get('item'), int) else '')
-            for event in item['screen_pop_events'] if event.get('time'))
-    result = projected[-limit:], counts
+            f"{event['screen_pop_event']} at {event['time']}" +
+            (f" (item {event['screen_pop_item']})" if isinstance(event.get('screen_pop_item'), int) else '')
+            for event in events if event.get('time'))
+    result = projected, counts
     hub._tool_activity_cache = (key, result)
     return _current_deliveries(chat, result)
 
@@ -145,8 +145,9 @@ def live_context(hub, tool_snapshot, limit=10):
             'recall': diagnostics.get(row.get('request_id')),
         })
     checkpoint = getattr(chat, 'investigation', None)
+    voice = getattr(chat, 'voice_style', None)
     return {'turns': turns, 'tool_inventory': _tool_inventory(chat, counts),
-            'voice_style': voice_style_view(chat),
+            'voice_style': voice.status(with_text=True) if voice is not None else None,
             'work_checkpoint': checkpoint.work_view() if checkpoint else None}
 
 
@@ -158,11 +159,6 @@ def _tool_inventory(chat, counts):
     rows = [dict(row, recent_calls=counts.get(row['name'], 0))
             for row in listed.get('rows', [])]
     return {**listed, 'rows': rows, 'recent_call_total': counts.total()}
-
-
-def voice_style_view(chat):
-    voice_style = getattr(chat, 'voice_style', None)
-    return voice_style.status(with_text=True) if voice_style is not None else None
 
 
 def _recall_details(hub):

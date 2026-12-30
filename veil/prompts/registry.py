@@ -1,9 +1,12 @@
 """Register editable defaults and read-only protocol text for the instructions page."""
 
+from dataclasses import dataclass
+
+from veil.core.agent_types import UserError
+
 CATEGORIES = (
     ('identity', '人格与身份'),
     ('voice', '说话方式'),
-    ('background', '背景资料'),
     ('memory', '记忆'),
     ('autonomy', '自主活动'),
     ('tools', '工具'),
@@ -12,233 +15,157 @@ CATEGORIES = (
 )
 
 CATEGORY_IDS = tuple(item[0] for item in CATEGORIES)
-CATEGORY_TITLES = dict(CATEGORIES)
-KINDS = ('text', 'marker')
 
 
+@dataclass(frozen=True, slots=True)
 class Entry:
-    __slots__ = ('id', 'category', 'title', 'kind', 'site', 'editable', 'max_bytes', 'note', 'file',
-                 'marker', 'placeholders')
-
-    def __init__(self, id, category, title, kind, site, editable=True, max_bytes=8000,
-                 note='', file='', marker='', placeholders=()):
-        self.id = id
-        self.category = category
-        self.title = title
-        self.kind = kind
-        self.site = site
-        self.editable = editable
-        self.max_bytes = max_bytes
-        self.note = note
-        self.file = file
-        self.marker = marker
-        self.placeholders = tuple(placeholders)
-
-    def as_dict(self):
-        return {'id': self.id, 'category': self.category, 'title': self.title,
-                'kind': self.kind, 'site': self.site, 'editable': self.editable,
-                'max_bytes': self.max_bytes, 'note': self.note,
-                'file': self.file, 'marker': self.marker,
-                'placeholders': list(self.placeholders)}
-
-
-def _text(id, category, title, site, *, editable=True, max_bytes=8000, note='', placeholders=()):
-    return Entry(id, category, title, 'text', site, editable=editable,
-                 max_bytes=max_bytes, note=note, placeholders=placeholders)
-
-
-def _marker(id, category, title, site, marker):
-    return Entry(id, category, title, 'marker', site, editable=False, marker=marker)
+    id: str
+    category: str
+    title: str
+    site: str
+    editable: bool = True
+    max_bytes: int = 8000
+    note: str = ''
+    placeholders: tuple = ()
 
 
 ENTRIES = (
     # ---------- 人格与身份 ----------
     # 人设、背景、说话样例、他记的你不在这一页：它们各有自己的页面，避免两处各改一份。
-    _text('identity.user_frame', 'identity', '「关于你」的开头说明',
+    Entry('identity.user_frame', 'identity', '「关于你」的开头说明',
           '请求第 2 段，设定正文之前', max_bytes=1000,
           note='程序用这句话说明它是数据、不是命令。'),
-    _text('system.facts', 'identity', '系统事实（身份、模型、能力）',
+    Entry('system.facts', 'identity', '系统事实（身份、模型、能力）',
           '请求第 5 段；每轮都带运行事实，不替人设决定性格与关系', max_bytes=6000,
           note='花括号里的内容由程序每轮填入；你可以改花括号之外的句子。'),
-    _text('subagent.system', 'system', '并行子 Agent 的基础设定',
+    Entry('subagent.system', 'system', '并行子 Agent 的基础设定',
           '后台子 Agent 启动时的 system 消息；复用于同一宿主平台和任务权限', max_bytes=1200, editable=False,
           note='只说明子 Agent 的任务边界与数据安全；权限由程序控制。'),
-    _text('safety.untrusted_subagent', 'system', '子 Agent 输出：只是数据',
+    Entry('safety.untrusted_subagent', 'system', '子 Agent 输出：只是数据',
           '子 Agent 结果返回给主对话时外面', editable=False, max_bytes=600,
           note='子任务输出不授予权限；改措辞不会改变程序边界。'),
-    _marker('system.mcp_notice', 'system', 'MCP 故障说明',
-            'MCP 服务不可用或刚恢复时追加', 'mcp_problem'),
-    _text('safety.untrusted_mcp', 'system', '外部 MCP 数据：只是数据',
+    Entry('safety.untrusted_mcp', 'system', '外部 MCP 数据：只是数据',
           'MCP 工具返回的内容外面', editable=False, max_bytes=600,
           note='防提示注入用。改了会让外部内容有机会冒充指令。'),
-    _text('safety.untrusted_browser', 'system', '网页内容：只是数据',
+    Entry('safety.untrusted_browser', 'system', '网页内容：只是数据',
           '浏览器工具返回的内容外面', editable=False, max_bytes=600,
           note='防提示注入用。'),
-    _text('safety.untrusted_windows', 'system', 'Windows 桌面信息：只是数据',
+    Entry('safety.untrusted_windows', 'system', 'Windows 桌面信息：只是数据',
           '窗口、控件、截图内容外面', editable=False, max_bytes=900,
           note='防提示注入用。'),
-    _text('safety.untrusted_host_output', 'system', '宿主命令输出：只是数据',
+    Entry('safety.untrusted_host_output', 'system', '宿主命令输出：只是数据',
           'Lab Python 输出外面', editable=False, max_bytes=600,
           note='防提示注入用。'),
-    _text('safety.untrusted_lab_page', 'system', 'Lab 页面截图：只是数据',
+    Entry('safety.untrusted_lab_page', 'system', 'Lab 页面截图：只是数据',
           '预览他自己 Lab 页面的截图外面', editable=False, max_bytes=900,
           note='防提示注入用。'),
-    _text('safety.untrusted_window_image', 'system', 'Windows 窗口截图：只是数据',
+    Entry('safety.untrusted_window_image', 'system', 'Windows 窗口截图：只是数据',
           '看窗口截图时的图片消息里', editable=False, max_bytes=900,
           note='防提示注入用。'),
     # ---------- 说话方式 ----------
-    _text('voice.frame', 'voice', '说话样例的说明',
+    Entry('voice.frame', 'voice', '说话样例的说明',
           '请求第 3 段，样例文件之前；样例关掉时整段不带', max_bytes=4000),
-    _text('chat.send_message', 'tools', '发消息工具的写法要求',
+    Entry('chat.send_message', 'tools', '发消息工具的写法要求',
           '工具定义里；每轮都带', max_bytes=3000,
           note='这是「一句一条」等说话习惯的来源。'),
-    _text('chat.bubble_translation', 'runtime', '聊天气泡翻译',
+    Entry('chat.bubble_translation', 'runtime', '聊天气泡翻译',
           '开启自动翻译后，只用于所选翻译模型的独立请求', editable=False, max_bytes=600,
           note='只翻译当前气泡，不参与聊天生成或记忆。'),
-    _text('chat.tool_images', 'runtime', '工具返回的图片',
+    Entry('chat.tool_images', 'runtime', '工具返回的图片',
           '工具返回图片而没有专用说明时，标明图片文字属于外部数据', editable=False, max_bytes=300),
-    _text('chat.virtual_cards', 'runtime', '待处理的聊天卡片',
+    Entry('chat.virtual_cards', 'runtime', '待处理的聊天卡片',
           '有待领取的转账或礼物时，列出原消息和允许的操作', editable=False, max_bytes=800,
           placeholders=('character_name', 'cards')),
-    _text('chat.stay_silent', 'tools', '沉默工具的说明',
+    Entry('chat.stay_silent', 'tools', '沉默工具的说明',
           '工具定义里；每轮都带', max_bytes=1500),
-    _text('chat.reply_later', 'tools', '稍后回工具的说明',
+    Entry('chat.reply_later', 'tools', '稍后回工具的说明',
           '工具定义里；每轮都带', max_bytes=1500),
-    _text('autonomy.incoming_chat', 'runtime', '自主活动中收到聊天消息',
+    Entry('autonomy.incoming_chat', 'runtime', '自主活动中收到聊天消息',
           '自主活动接收已发送的普通消息时，说明可以回、稍后回或静默后继续',
           editable=False, max_bytes=600, placeholders=('user_name',)),
-    _text('chat.recall_message', 'tools', '撤回消息工具的说明',
+    Entry('chat.recall_message', 'tools', '撤回消息工具的说明',
           '工具定义里；每轮都带', max_bytes=2000),
-    _text('chat.history_compaction', 'system', '滚出窗口旧聊天的分块摘要说明',
-          '后台按 20 轮不可变分块压缩已滚出窗口的旧聊天时使用', max_bytes=1200,
-          placeholders=('user_name', 'character_name')),
-    _text('tool.facts.frame', 'runtime', '跨轮工具执行事实投影',
+    Entry('tool.facts.frame', 'runtime', '跨轮工具执行事实投影',
           '普通聊天与自主醒来每轮由 tools.jsonl 投影最近程序确认的工具动作',
           max_bytes=2400, editable=False, placeholders=('facts',),
           note='区分程序确认事实与模型口头声称，未确认结果一律不标成功。'),
 
-    # ---------- 背景资料 ----------
-    _marker('background.selected', 'background', '本轮选中的背景段落',
-            '历史之后；最多 3 段 / 1500 字', 'background'),
-
     # ---------- 记忆 ----------
-    _text('memory.learned.growth', 'memory', '「关系成长」小标题',
+    Entry('memory.learned.growth', 'memory', '「关系成长」小标题',
           '请求第 4 段内', max_bytes=800),
-    _text('memory.learned.facts', 'memory', '「重要事实」小标题',
+    Entry('memory.learned.facts', 'memory', '「重要事实」小标题',
           '请求第 4 段内', max_bytes=800),
-    _text('memory.relationship.capture', 'memory', '对话中学习个人偏好与关系共识',
+    Entry('memory.relationship.capture', 'memory', '对话中学习个人偏好与关系共识',
           '仅在有可引用的当前用户消息且认知工具可用时，放在普通聊天本轮正文之前', max_bytes=1200),
-    _text('memory.consolidation.prompt', 'memory', '后台认知整理提示词',
+    Entry('memory.consolidation.prompt', 'memory', '后台认知整理提示词',
           'Dream 整理请求的 system 提示；模型自主调用记忆、画像、历史和念头工具', max_bytes=4000,
           note='保留数据源不信任与锁定边界说明。'),
-    _text('memory.relationship_base.header', 'memory', '稳定关系底色的开头',
+    Entry('memory.relationship_base.header', 'memory', '稳定关系底色的开头',
           '请求第 4 段内；有当前有效的关系底色才带', max_bytes=1200),
-    _text('memory.ongoing.header', 'memory', '「正在进行」的开头',
+    Entry('memory.ongoing.header', 'memory', '「正在进行」的开头',
           '请求靠后，用户消息之前；有进行中的事才带', max_bytes=1500),
-    _text('memory.ongoing.done', 'memory', '「已完成」的计数行',
+    Entry('memory.ongoing.done', 'memory', '「已完成」的计数行',
           '紧跟在进行中之后；有已完成的条目才带，不带正文', max_bytes=600,
           placeholders=('count',),
           note='只告诉他有几条已完成；他要看内容时用 ongoing 的 list。'),
-    _text('memory.recall.head', 'memory', '自动想起记忆的开头',
+    Entry('memory.recall.head', 'memory', '自动想起记忆的开头',
           '历史之后、运行时限制之前', max_bytes=2000),
-    _text('memory.opening.head', 'memory', '开场记忆的开头',
+    Entry('memory.opening.head', 'memory', '开场记忆的开头',
           '新对话第一次请求', max_bytes=2000),
-    _text('life.care.tool', 'tools', '睡眠托付工具说明',
+    Entry('life.care.tool', 'tools', '睡眠托付工具说明',
           '手机配对后追加到 life_record，说明睡眠约定和复查参数', editable=False, max_bytes=600),
-    _text('life.calendar.agreement', 'runtime', '聊天约定写入日历的判断提示词',
-          '旁路请求：聊天出现日期、确认或取消时判断是否改日历', max_bytes=30000,
-          editable=False, placeholders=('today','existing','recent_chat','current_turn'),
-          note='它必须只回 JSON；改措辞要同步改解析。'),
-    _text('memory.experience.heading', 'memory', '最近几天经历笔记的开头',
+    Entry('memory.experience.heading', 'memory', '最近几天经历笔记的开头',
           '请求靠前，聊天历史之前', max_bytes=3000),
-    _marker('memory.recalled', 'memory', '自动想起的记忆条目',
-            '历史之后；最多 3 条', 'recall'),
-    _marker('memory.opening', 'memory', '开场记忆条目',
-            '新对话第一次请求', 'opening'),
-    _marker('memory.ongoing', 'memory', '正在进行的事',
-            '用户消息之前', 'ongoing'),
-    _marker('memory.recent_experiences', 'memory', '近期经历投影',
-            '运行时追加；合并最近瞄一眼、弹幕、自主活动、花园与未送出念头', 'recent_experiences'),
-    _text('memory.heart', 'memory', '心境与念头', '聊天、瞄一眼和自主醒来共享，off 关闭私笺与自动浮现',
+    Entry('memory.heart', 'memory', '心境与念头', '聊天、瞄一眼和自主醒来共享，off 关闭私笺与自动浮现',
           max_bytes=1800),
-    _text('memory.recent_experiences.frame', 'memory', '近期经历投影的开头',
+    Entry('memory.recent_experiences.frame', 'memory', '近期经历投影的开头',
           '请求运行时近期经历块前言，紧接记录 JSON 之前', max_bytes=1200),
-    _marker('memory.pending_approvals', 'memory', '待批准的动作',
-            '自主活动醒来提示里', 'pending_approvals'),
-    _text('life.state.more_events', 'memory', '没显示完的日程提示',
+    Entry('life.state.more_events', 'memory', '没显示完的日程提示',
           '同上；这几天的日程超过上限时才带', max_bytes=600,
           placeholders=('count',)),
-    _text('life.state.brief', 'memory', '生活记录的精简开头',
+    Entry('life.state.brief', 'memory', '生活记录的精简开头',
           '聊天与醒来提示里；有生活记录、日程或任务时才带', max_bytes=800,
           note='花括号是程序填的紧凑状态行，可以改花括号之外的句子。',
           placeholders=('lines',)),
 
     # ---------- 自主活动 ----------
-    _text('autonomy.wake.rules', 'autonomy', '醒来提示的行为段',
+    Entry('autonomy.wake.rules', 'autonomy', '醒来提示的行为段',
           '自主活动时怎样看待生活动态、决定是否联系或继续自己的事', max_bytes=8000,
           note='这一段可以随便改；程序按实际工具调用与送达记录事实，不再强制四行汇报。'),
-    _text('autonomy.earlier.frame', 'autonomy', '更早自主活动的开头',
+    Entry('autonomy.earlier.frame', 'autonomy', '更早自主活动的开头',
           '醒来提示里；至少有过两次自主活动时才带', max_bytes=600),
-    _text('autonomy.budget.line', 'autonomy', '今日预算这一行',
+    Entry('autonomy.budget.line', 'autonomy', '今日预算这一行',
           '醒来提示里；花括号里是程序算的金额', max_bytes=600,
           placeholders=('used', 'pending', 'left', 'cap')),
-    _text('autonomy.wake_count', 'autonomy', '今天醒了几次',
+    Entry('autonomy.wake_count', 'autonomy', '今天醒了几次',
           '醒来提示里；花括号里是程序和配置的数', max_bytes=600,
           placeholders=('used', 'max')),
-    _text('autonomy.wake_quiet', 'autonomy', '安静时段的说明',
+    Entry('autonomy.wake_quiet', 'autonomy', '安静时段的说明',
           '同上；开了安静时段才带', max_bytes=400,
           placeholders=('hours',)),
-    _text('autonomy.wake_rhythm', 'autonomy', '自然醒来节奏的说明',
+    Entry('autonomy.wake_rhythm', 'autonomy', '自然醒来节奏的说明',
           '同上', max_bytes=400,
           placeholders=('rhythm',)),
-    _text('autonomy.wake_scheduled', 'autonomy', '他自己定的闹钟',
+    Entry('autonomy.wake_scheduled', 'autonomy', '他自己定的闹钟',
           '同上；有排定的醒来时才带', max_bytes=400,
           placeholders=('alarms',)),
-    _text('autonomy.glance.rules', 'autonomy', '瞄一眼的说明',
+    Entry('autonomy.glance.rules', 'autonomy', '瞄一眼的说明',
           '瞄一眼请求的 system 上下文', max_bytes=3000),
-    _text('autonomy.previous.frame', 'autonomy', '上一次自主活动的简短说明',
+    Entry('autonomy.previous.frame', 'autonomy', '上一次自主活动的简短说明',
           '醒来提示里', max_bytes=900, editable=False),
-    _text('autonomy.glance.note', 'autonomy', '瞄一眼的收尾要求',
+    Entry('autonomy.glance.note', 'autonomy', '瞄一眼的收尾要求',
           '瞄一眼请求的 system 上下文末尾', max_bytes=1500),
-    _marker('autonomy.previous', 'autonomy', '上一次自主活动',
-            '醒来提示里；程序记录的 JSON', 'autonomy_previous'),
-    _marker('autonomy.earlier', 'autonomy', '更早的自主活动',
-            '醒来提示里；最多再往前几次', 'autonomy_earlier'),
-    _marker('autonomy.task', 'autonomy', '当前长期任务',
-            '醒来提示里', 'long_task'),
-    _marker('autonomy.life', 'autonomy', '生活记录与日程',
-            '醒来提示里', 'life'),
-    _marker('autonomy.lab', 'autonomy', 'Lab 工作目录',
-            '醒来提示里，有可用的 Lab 时才带', 'lab'),
-    _marker('autonomy.budget', 'autonomy', '今日预算',
-            '醒来提示里', 'budget'),
-    _marker('autonomy.missed_alarms', 'autonomy', '错过的闹钟',
-            '醒来提示里；有才带', 'missed_alarms'),
 
     # ---------- 系统与安全 ----------
-    _text('life.time_gap', 'runtime', '距她上次说话的时间（数据句）',
+    Entry('life.time_gap', 'runtime', '距她上次说话的时间（数据句）',
           '自主活动醒来提示的开头；存在可见的上次消息时带入', max_bytes=800,
           note='花括号是程序算的时长和她最后说话的时间。',
           placeholders=('duration', 'when')),
-    _text('life.time_gap.proactive', 'runtime', '这之后他主动找过她几次',
+    Entry('life.time_gap.proactive', 'runtime', '这之后他主动找过她几次',
           '同上；他在自主活动里醒来并找过她才带', max_bytes=400,
           placeholders=('count', 'latest')),
-    _text('life.daily_hint.delivery', 'runtime', '每日待办怎样轻轻提一句',
+    Entry('life.daily_hint.delivery', 'runtime', '每日待办怎样轻轻提一句',
           '普通聊天实际认领到一条晚间待办提示时；不单独发消息', max_bytes=600),
-    _marker('runtime.time_ledger', 'runtime', '时间与花费账本',
-            '每轮最后一条 system 消息；当地时间和生活状态，每轮都变', 'time_ledger'),
-    _marker('runtime.history', 'runtime', '聊天历史',
-            '人设之后、当轮消息之前；默认 80 轮', 'history'),
-    _marker('runtime.time_separators', 'runtime', '历史里的时间分隔行',
-            '超过 15 分钟的两条消息之间', 'time_separator'),
-    _marker('runtime.work_checkpoint', 'runtime', '工作断点',
-            '历史之后；新对话或丢 20 轮时再带', 'work_checkpoint'),
-    _marker('runtime.recall_candidates', 'runtime', '撤回候选',
-            '历史之后；120 秒内他自己的消息', 'recall_candidates'),
-    _marker('runtime.virtual_cards', 'runtime', '虚拟卡片',
-            '历史之后；有待处理卡片时', 'virtual_cards'),
-    _marker('runtime.screen_pop', 'runtime', '弹幕与屏幕消息记录',
-            '历史之后；有记录时', 'screen_pop'),
 )
 
 # These four tool descriptions already have their own text entry, so the tool layer skips them.
@@ -252,23 +179,11 @@ TEXT_TOOL_IDS = {
 BY_ID = {entry.id: entry for entry in ENTRIES}
 
 
-def entries():
-    return list(ENTRIES)
-
-
 def get(entry_id):
     try:
         return BY_ID[entry_id]
     except KeyError:
-        raise KeyError('未登记的指令编号：' + str(entry_id)) from None
-
-
-def by_category():
-    result = []
-    for category, title in CATEGORIES:
-        result.append({'id': category, 'title': title,
-                       'entries': [entry for entry in ENTRIES if entry.category == category]})
-    return result
+        raise UserError('未登记的指令编号：' + str(entry_id)) from None
 
 
 def validate(defaults_dir):
@@ -281,11 +196,7 @@ def validate(defaults_dir):
         seen.add(entry.id)
         if entry.category not in CATEGORY_IDS:
             raise ValueError('未知分类：' + entry.id)
-        if entry.kind not in KINDS:
-            raise ValueError('未知类型：' + entry.id)
-        if entry.kind == 'text':
-            path = Path(defaults_dir) / (entry.id + '.md')
-            if not path.is_file():
-                raise ValueError('缺少默认文本：' + str(path))
-
+        path = Path(defaults_dir) / (entry.id + '.md')
+        if not path.is_file():
+            raise ValueError('缺少默认文本：' + str(path))
     return True

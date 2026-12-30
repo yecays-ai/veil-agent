@@ -32,43 +32,27 @@ interface SettingsPageProps {
   onImportData: () => void;
 }
 
-export const SettingsPage: React.FC<SettingsPageProps> = ({
-  bookName,
-  homeHeadline,
-  monthStartDay,
-  categories,
-  wallets: { lan: lanWallet, peter: peterWallet },
-  apiLink,
-  accountCount,
-  onChangeBookName,
-  onChangeHomeHeadline,
-  onChangeMonthStartDay,
-  onOpenCategoryManager,
-  onOpenBgPicker,
-  onOpenBudgetEditor,
-  onOpenWallet,
-  onExportData,
-  onImportData,
-}) => {
+export const SettingsPage: React.FC<SettingsPageProps> = (props) => {
+  const { bookName, wallets: { lan: lanWallet, peter: peterWallet } } = props;
   const [editingField, setEditingField] = useState<'book' | 'headline' | null>(null);
   const [draftValue, setDraftValue] = useState('');
 
-  const expenseCount = categories.filter((c) => c.type === 'expense').length;
-  const incomeCount = categories.filter((c) => c.type === 'income').length;
+  const expenseCount = props.categories.filter((c) => c.type === 'expense').length;
+  const incomeCount = props.categories.filter((c) => c.type === 'income').length;
 
   const startEditing = (field: 'book' | 'headline') => {
     if(saving.current)return;
     setEditingField(field);
-    setDraftValue(field === 'book' ? bookName : homeHeadline);
+    setDraftValue(field === 'book' ? bookName : props.homeHeadline);
   };
 
   const saving=useRef(false),[pending,setPending]=useState(false);
   const commitEdit = async () => {
     if(saving.current||!editingField)return;
     const trimmed=draftValue.trim();
-    if(!trimmed||trimmed===(editingField==='book'?bookName:homeHeadline)){setEditingField(null);return}
+    if(!trimmed||trimmed===(editingField==='book'?bookName:props.homeHeadline)){setEditingField(null);return}
     saving.current=true;setPending(true);
-    try{if(await (editingField==='book'?onChangeBookName(trimmed):onChangeHomeHeadline(trimmed)))setEditingField(null)}
+    try{if(await (editingField==='book'?props.onChangeBookName(trimmed):props.onChangeHomeHeadline(trimmed)))setEditingField(null)}
     finally{saving.current=false;setPending(false)}
   };
 
@@ -80,8 +64,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </div>
         <div className="warm-card rounded-[20px] overflow-hidden divide-y divide-ledger-surface-muted">
           {[
-            {icon:Tag,label:'分类管理',detail:'支出 '+expenseCount+' · 收入 '+incomeCount,theme:'bg-[#FAEEEE] text-[#C8645E]',action:onOpenCategoryManager},
-            {icon:Wallet,label:'真实账户',detail:accountCount+' 个账户',theme:'bg-[#EEF3F7] text-[#537391]',action:()=>onOpenWallet('lan')}
+            {icon:Tag,label:'分类管理',detail:'支出 '+expenseCount+' · 收入 '+incomeCount,theme:'bg-[#FAEEEE] text-[#C8645E]',action:props.onOpenCategoryManager},
+            {icon:Wallet,label:'真实账户',detail:props.accountCount+' 个账户',theme:'bg-[#EEF3F7] text-[#537391]',action:()=>props.onOpenWallet('lan')}
           ].map(({icon:Icon,label,detail,theme,action})=>(
             <button key={label} type="button" onClick={action} className="w-full min-h-[54px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-ledger-shell-solid active:bg-ledger-surface-muted transition-colors">
               <div className="flex items-center gap-3">
@@ -104,7 +88,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
-                {[{Icon:ImageIcon,label:'卡面',action:onOpenBgPicker},{Icon:SlidersHorizontal,label:'预算',action:onOpenBudgetEditor}].map(({Icon,label,action})=>(
+                {[{Icon:ImageIcon,label:'卡面',action:props.onOpenBgPicker},{Icon:SlidersHorizontal,label:'预算',action:props.onOpenBudgetEditor}].map(({Icon,label,action})=>(
                   <button key={label} type="button" onClick={()=>action(wallet.id)} className="h-8 px-2.5 rounded-[9px] bg-ledger-surface-muted text-ledger-ink-secondary text-[11.5px] font-medium inline-flex items-center gap-1 hover:bg-ledger-border transition-colors">
                     <Icon className="w-3 h-3 stroke-[1.8]"/><span>{label}</span>
                   </button>
@@ -114,7 +98,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           ))}
           <div className="px-4 py-3 flex items-center justify-between gap-2">
             <span className="text-[13.5px] font-medium text-ledger-ink">月度起始日</span>
-            <select aria-label="月度起始日" value={monthStartDay} onChange={e=>onChangeMonthStartDay(Number(e.target.value))} className="bg-ledger-surface-muted px-3 py-1 rounded-[9px] text-[12px] text-ledger-ink">
+            <select aria-label="月度起始日" value={props.monthStartDay} onChange={e=>props.onChangeMonthStartDay(Number(e.target.value))} className="bg-ledger-surface-muted px-3 py-1 rounded-[9px] text-[12px] text-ledger-ink">
               {Array.from({length:28},(_,i)=>i+1).map(day=><option key={day} value={day}>每月{day}日</option>)}
             </select>
           </div>
@@ -125,7 +109,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         <div className="px-1.5 mb-1.5 text-[11px] font-medium text-ledger-ink-muted">
           Agent 实时用量
         </div>
-        {apiLink}
+        {props.apiLink}
       </section>
 
       <section aria-label="外观设置">
@@ -133,7 +117,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         <div className="warm-card rounded-[20px] overflow-hidden divide-y divide-ledger-surface-muted">
           {([
             {id:'book',label:'账本名称',value:bookName,length:12,width:'w-36'},
-            {id:'headline',label:'首页标语',value:homeHeadline,length:24,width:'w-44'}
+            {id:'headline',label:'首页标语',value:props.homeHeadline,length:24,width:'w-44'}
           ] as const).map(({id,label,value,length,width})=>(
             <div key={id} className="min-h-[52px] px-4 py-3 flex items-center justify-between gap-3">
               <span className="text-[13.5px] font-medium text-ledger-ink shrink-0">{label}</span>
@@ -157,8 +141,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         <div className="px-1.5 mb-1.5 text-[11px] font-medium text-ledger-ink-muted">数据</div>
         <div className="warm-card rounded-[20px] overflow-hidden divide-y divide-ledger-surface-muted">
           {[
-            {icon:Download,label:'导出账本备份',action:onExportData,detail:'零钱小票由 '+peterWallet.displayName+' 钱包保存'},
-            {icon:Upload,label:'导入账本备份',action:onImportData}
+            {icon:Download,label:'导出账本备份',action:props.onExportData,detail:'零钱小票由 '+peterWallet.displayName+' 钱包保存'},
+            {icon:Upload,label:'导入账本备份',action:props.onImportData}
           ].map(({icon:Icon,label,action,detail})=>(
             <button key={label} type="button" onClick={action} className="w-full min-h-[50px] px-4 py-3 flex items-center justify-between text-left hover:bg-ledger-shell-solid active:bg-ledger-surface-muted transition-colors">
               <div className="flex items-center gap-2.5"><Icon className="w-4 h-4 stroke-[1.8] text-ledger-ink-muted"/><span className="text-[13.5px] font-medium text-ledger-ink">{label}</span>{detail&&<span className="text-[10px] text-ledger-ink-muted">{detail}</span>}</div>

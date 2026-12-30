@@ -1,5 +1,5 @@
 import {Segmented} from './Segmented';
-import {BottomSheet,SheetClose} from './BottomSheet';
+import {BottomSheet,SheetHeader} from './BottomSheet';
 import React, { useState, useRef } from 'react';
 import { Check, Pencil, Plus, Trash2 } from 'lucide-react';
 import {newId, CATEGORY_COLOR_SWATCHES } from '../ledger/ledger';
@@ -14,18 +14,13 @@ interface CategoryManagerSheetProps {
   onDeleteCategory: (cat: CategoryMeta) => Promise<boolean>;
 }
 
-export const CategoryManagerSheet: React.FC<CategoryManagerSheetProps> = ({
-  initialType = 'expense',
-  categories,
-  onClose,
-  onSaveCategory,
-  onDeleteCategory,
-}) => {
+export const CategoryManagerSheet: React.FC<CategoryManagerSheetProps> = (props) => {
+  const { initialType = 'expense' } = props;
   const [activeType, setActiveType] = useState<'expense' | 'income'>(initialType);
   const saving = useRef(false);
   const [draft, setDraft] = useState<CategoryMeta | null>(null);
   const [original, setOriginal] = useState<CategoryMeta | null>(null);
-  const list = categories.filter(c => c.type === activeType);
+  const list = props.categories.filter(c => c.type === activeType);
 
   const openForm = (cat: CategoryMeta | null) => {
     setOriginal(cat);
@@ -42,24 +37,17 @@ export const CategoryManagerSheet: React.FC<CategoryManagerSheetProps> = ({
     if (!draft?.label.trim() || saving.current) return;
     saving.current = true;
     try {
-      if (await onSaveCategory({...draft, label: draft.label.trim()}, original)) setDraft(null);
+      if (await props.onSaveCategory({...draft, label: draft.label.trim()}, original)) setDraft(null);
     } finally {
       saving.current = false;
     }
   };
 
   return (
-    <BottomSheet label="分类管理" onClose={onClose}>
+    <BottomSheet label="分类管理" onClose={props.onClose}>
 
       <div className="relative z-10 w-full max-w-[460px] max-h-[86%] flex flex-col bg-ledger-surface-strong rounded-t-[28px] px-5 pt-2.5 pb-6 shadow-2xl border-t border-[#EAE1D5] animate-sheet-up">
-        <div className="w-9 h-1 rounded-full bg-ledger-border mx-auto mb-3 shrink-0" />
-
-        <div className="flex items-center justify-between mb-3.5 shrink-0">
-          <h3 className="text-[15.5px] font-semibold text-ledger-ink">
-            {!draft ? '分类管理' : original ? '编辑分类' : `新增${activeType === 'expense' ? '支出' : '收入'}分类`}
-          </h3>
-          <SheetClose onClose={draft ? () => setDraft(null) : onClose} />
-        </div>
+        <SheetHeader title={!draft ? '分类管理' : original ? '编辑分类' : `新增${activeType === 'expense' ? '支出' : '收入'}分类`} onClose={draft ? () => setDraft(null) : props.onClose} />
 
         {draft ? (
           <form onSubmit={handleSubmit} className="overflow-y-auto no-scrollbar space-y-4 pb-1">
@@ -202,7 +190,7 @@ export const CategoryManagerSheet: React.FC<CategoryManagerSheetProps> = ({
                     <button
                       type="button"
                       disabled={list.length <= 1}
-                      onClick={() => onDeleteCategory(cat)}
+                      onClick={() => props.onDeleteCategory(cat)}
                       aria-label={`删除 ${cat.label}`}
                       className="w-8 h-8 rounded-full flex items-center justify-center text-[#A89E94] hover:bg-[#FAEEEE] hover:text-[#C8645E] disabled:opacity-25 transition-colors"
                     >

@@ -28,7 +28,7 @@ class DreamLibraryReviewTest(TestCase):
         self.tools = NativeMemoryTools(self.memory)
 
     def open_memory(self):
-        memory = Memory(self.cfg, self.store, Budget(self.store), None)
+        memory = Memory(self.cfg, self.store, Budget(self.store))
         memory.embedder = lambda: None
         return memory
 

@@ -57,7 +57,7 @@ export function ModelChoices({picker, mobile, onPicked}: ChoiceProps) {
           picker.onSelectModel(model.id);
           onPicked?.();
         }}
-        title={[model.shortName, variant, model.billingNotice].filter(Boolean).join(" · ")}
+        title={[model.shortName, variant].filter(Boolean).join(" · ")}
         className={mobile
           ? "w-full px-3.5 py-2.5 rounded-[14px] flex items-center justify-between gap-2 text-left cursor-pointer " +
             "bg-surface-strong border border-border text-ink aria-pressed:bg-accent-soft aria-pressed:text-accent"
@@ -66,8 +66,7 @@ export function ModelChoices({picker, mobile, onPicked}: ChoiceProps) {
         {mobile ? (
           <div className="min-w-0">
             <div className="text-[13px] font-semibold truncate">{model.shortName}</div>
-            <div className="text-[11px] truncate text-ink-muted">{variant || model.provider}</div>
-            {model.billingNotice && <p className="text-[11px] leading-relaxed text-ink-muted">{model.billingNotice}</p>}
+            <div className="text-[11px] truncate text-ink-muted">{model.subscription ? "订阅额度" : variant || model.provider}</div>
           </div>
         ) : <>
           <span className="flex items-center justify-center gap-1.5 max-w-full min-w-0 text-[12.5px] font-semibold">
@@ -75,7 +74,7 @@ export function ModelChoices({picker, mobile, onPicked}: ChoiceProps) {
             <span className="truncate">{model.shortName}</span>
           </span>
           <span className="max-w-full truncate text-[11px] mt-0.5 leading-none text-ink-faint group-aria-pressed:text-ink-secondary">
-            {model.billingNotice ? "订阅额度" : variant}
+            {model.subscription ? "订阅额度" : variant}
           </span>
         </>}
         {mobile && active && <Check className="size-4 shrink-0" />}

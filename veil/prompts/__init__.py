@@ -33,21 +33,9 @@ def tool_overrides():
     return tools().all()
 
 
-def save_tool(name, text):
-    return tools().save(name, text)
-
-
 def text(entry_id):
     """The text for one registered entry: Lan's edit if she saved one, otherwise the default."""
     return store().text(entry_id)
-
-
-def entries():
-    return registry.entries()
-
-
-def entry(entry_id):
-    return registry.get(entry_id)
 
 
 PLACEHOLDER = re.compile(r'\{([a-z_]+)\}')

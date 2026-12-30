@@ -49,9 +49,6 @@ class ToolText:
             self._stamp = stamp
             return dict(found)
 
-    def text(self, name, default):
-        return self.all().get(name) or default
-
     def save(self, name, text):
         if not isinstance(name, str) or not NAME.fullmatch(name) or name in LEGACY_NAMES:
             raise UserError('工具名无效。')
@@ -71,7 +68,6 @@ class ToolText:
             except OSError as exc:
                 raise UserError('写工具说明失败：' + str(exc) + '。') from exc
             self._stamp = None  # the directory changed; the next all() re-reads every file
-        return {'name': name, 'text': self.text(name, ''), 'bytes': size}
 
     def reset(self, name):
         if not isinstance(name, str) or not NAME.fullmatch(name) or name in LEGACY_NAMES:

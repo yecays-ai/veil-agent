@@ -17,14 +17,7 @@ type RequestSummary = {
   truncated_blocks?: number;
 };
 
-export function WorkbenchSnapshotsPane({
-  active,
-  isMobile,
-  refreshTick,
-  readContext,
-  readOnlyContext,
-  onStatus,
-}: {
+export function WorkbenchSnapshotsPane(props: {
   active: boolean;
   isMobile: boolean;
   refreshTick: number;
@@ -32,6 +25,7 @@ export function WorkbenchSnapshotsPane({
   readOnlyContext: boolean;
   onStatus: (status: WorkbenchPaneStatus) => void;
 }) {
+  const { active, isMobile } = props;
   const [snapshots, setSnapshots] = useState<RequestSummary[]>([]);
   const [selectedRequest, setSelectedRequest] = useState("");
   const [request, setRequest] = useState<RequestDetail | null>(null);
@@ -51,11 +45,11 @@ export function WorkbenchSnapshotsPane({
     return () => {
       ++loadVersion.current;
     };
-  }, [active, refreshTick]);
+  }, [active, props.refreshTick]);
 
   useEffect(() => {
-    onStatus({ count: snapshots.length || undefined, updatedAt: snapshots[0]?.created_at, busy: task.busy });
-  }, [onStatus, snapshots, task.busy]);
+    props.onStatus({ count: snapshots.length || undefined, updatedAt: snapshots[0]?.created_at, busy: task.busy });
+  }, [props.onStatus, snapshots, task.busy]);
 
   const selectRequest = (id: string) => {
     setSelectedRequest(id);
@@ -74,7 +68,7 @@ export function WorkbenchSnapshotsPane({
     <div hidden={!active} className={active ? "flex-1 flex flex-col min-h-0 overflow-hidden veil-stage-enter" : "hidden"}>
       {task.error && <p role="alert" className="text-sm px-5 py-2 text-danger">{task.error}</p>}
       {task.busy && !snapshots.length && <p className="text-sm px-5 py-2">读取中…</p>}
-      {readContext && <ContextOverview read={readContext} readOnly={readOnlyContext} />}
+      {props.readContext && <ContextOverview read={props.readContext} readOnly={props.readOnlyContext} />}
       <div className={workbenchSplitClass(isMobile)}>
         <section
           className={isMobile ? "flex gap-2 overflow-x-auto pb-1" : "w-[300px] lg:w-[324px] shrink-0 overflow-y-auto veil-scroll px-3 py-2 space-y-1"}

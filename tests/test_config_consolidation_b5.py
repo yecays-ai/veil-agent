@@ -15,11 +15,11 @@ from openai import OpenAI
 from veil.autonomy.autonomy import AutonomyController
 from veil.autonomy.glance import GlanceController
 from veil.brain.brain_p4_api import consolidation_status, set_consolidation_settings
-from veil.brain.cognitive_consolidation import CognitiveConsolidator, load_persisted
+from veil.brain.cognitive_consolidation import CognitiveConsolidator
 from veil.core.agent_types import BudgetExceeded, UserError
 from veil.core.budget import ActivityState, Budget
 from veil.core.character_config import load_character
-from veil.core.config_registry import consolidation_config_overview
+from veil.core.config_registry import config_overview
 from veil.core.model_settings import SettingsError
 from veil.core.veil_agent import Chat, Store, make_model
 from veil.server.web_agent import Hub
@@ -241,8 +241,8 @@ class ConfigConsolidationB5Tests(unittest.TestCase):
                     amount = Decimal('1.25')
                     reservation = budget.reserve_amount('alpha', 'alpha-model', amount, accounting='fixture')
                     with budget.granted(Decimal(3)):
-                        self.assertEqual((budget.daily_limit(), budget.monthly_limit()), (58, 903))
-                    self.assertEqual((budget.daily_limit(), budget.monthly_limit()), (55, 900))
+                        self.assertEqual(budget._effective_limits(), (58, 903))
+                    self.assertEqual(budget._effective_limits(), (55, 900))
                     hub.save_models({'limits': {'daily_cny': '0.0001', 'monthly_cny': '600'}})
                     with self.assertRaises(BudgetExceeded):
                         budget.reserve_amount('alpha', 'alpha-model', Decimal(1), accounting='fixture')
@@ -252,7 +252,7 @@ class ConfigConsolidationB5Tests(unittest.TestCase):
 
                 _, budget, _, clients, _, _ = _boot(root)
                 with clients:
-                    self.assertEqual((budget.daily_limit(), budget.monthly), (30, 600))
+                    self.assertEqual((budget.daily, budget.monthly), (30, 600))
                     self.assertEqual(budget.totals(), (day, month, 0))
 
     def test_acceptance_limits_clamp_bound_model_settings(self):
@@ -350,11 +350,7 @@ class ConfigConsolidationB5Tests(unittest.TestCase):
                     self.assertEqual(cs['settings']['enabled'], True)
                     self.assertNotIn('daily_budget_cny', cs['settings'])
                     self.assertNotIn('daily_cap_cny', cs['budget'])
-                    ov = consolidation_config_overview(
-                        role_id=cfg.id,
-                        persisted=load_persisted(store, cfg.id),
-                        runtime=chat.consolidation.settings(),
-                    )
+                    ov = config_overview(chat)
                     ov_map = {e['key']: (e['configured']['value'], e['effective']['value']) for e in ov['entries']}
                     self.assertEqual(ov_map['memory.consolidation.enabled'], (True, True))
                     self.assertNotIn('memory.consolidation.daily_budget_cny', ov_map)

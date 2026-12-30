@@ -6,8 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from tests.chat_fixture import _text_message
-from veil.core.veil_agent import Budget, BudgetExceeded, Character, Chat, RequestNotSent, Store
-from veil.life.calendar_agreements import CalendarAgreements
+from veil.core.veil_agent import Budget, BudgetExceeded, Character, Chat, Store
 
 
 def _make_cfg(root: Path, *, max_input_tokens: int = 128_000, max_output_tokens: int = 1024):
@@ -73,25 +72,6 @@ class Phase4M1BudgetTests(unittest.TestCase):
         # Small message reserve is dominated by max_output_tokens (0.008192) + tiny input (< 0.001)
         self.assertLess(amt_small, Decimal('0.01'))
         # Not-sent reservations release to zero
-        day, _, pending = self.budget.totals()
-        self.assertEqual((day, pending), (Decimal('0'), Decimal('0')))
-
-    def test_calendar_agreements_releases_not_sent(self):
-        class FakeChat:
-            def __init__(self, cfg, store, budget):
-                self.cfg = cfg
-                self.store = store
-                self.budget = budget
-                self.path = 'peter/chat.jsonl'
-                self.life_records = type('LR', (), {'read': lambda _s: [], 'auto_record_enabled': lambda _s: True})()
-
-            def model(self, *_a, **_kw):
-                raise RequestNotSent('no key')
-
-        chat = FakeChat(self.cfg, self.store, self.budget)
-        cal = CalendarAgreements(chat, lambda *_a: None)
-        cal._process('hi', 'hello', [])
-        self.assertEqual(self.store.read('peter/calendar-agreements.jsonl')[-1]['error'], 'RequestNotSent')
         day, _, pending = self.budget.totals()
         self.assertEqual((day, pending), (Decimal('0'), Decimal('0')))
 

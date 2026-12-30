@@ -1,10 +1,9 @@
-"""Read live diagnostics and save a small offline snapshot without modifying role records."""
+"""Read diagnostic facts from the current service and original records."""
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
-import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from veil.core.facts import activity_actions, project_activity_rows
@@ -12,47 +11,28 @@ from veil.tools.recorded_tools import recorded_tool_name
 from veil.tools.tool_facts import tool_fact_rows, tool_fact_status
 from veil.autonomy import phone_push
 from veil.brain.content_safety import redact_text
-from veil.paths import atomic_write_bytes
 from veil.system.diagnostic_report import (
     AUTONOMY_LOG, CONSOLIDATION_STATE, CONTEXT_LOG,
     MEMORY_DIAGNOSTICS, PROVIDER_LOG, TOOLS_LOG,
-    _guard, _json, _now, _parse_time, _state_files,
+    _guard, _json, _now, _parse_time, _unconfirmed_actions,
     _dir_size as _dir_size, _git_info as _git_info, read_observations,
     _role_dir, _rows, _text, _time_text, format_report, provider_path as provider_path,
     service_error_path, service_info, trace as trace, valid_id as valid_id,
 )
 
-SNAPSHOT_NAME = 'diagnostics-snapshot.json'
-SNAPSHOT_MAX_AGE = 300
 ISSUE_LIMIT = 200
 STATE_LABELS = {
-    'running': '运行中', 'connected': '已连接', 'connecting': '连接中',
+    'running': '运行中',
     'observed': '最近有成功记录', 'idle': '空闲/就绪',
     'paused': '已暂停', 'error': '出错',
     'attention': '需要关注', 'unknown': '未知',
 }
 MODULE_LABELS = {
     'chat': '聊天服务', 'model': '模型接口', 'memory': '记忆',
-    'memory_tidy': '近期经历与漏记补录', 'consolidation': '认知巩固', 'brain_health': 'Brain 健康巡检',
+    'consolidation': '认知巩固', 'brain_health': 'Brain 健康巡检',
     'autonomy': '自主活动', 'glance': '瞄一眼',
     'tools': '工具执行', 'mcp': 'MCP 服务',
-    'long_task': '长期任务', 'budget': '后台预算', 'desktop': '桌面连接',
-    'runtime': '运行安全摘要',
-}
-MODULE_DEPENDENCIES = {
-    'chat': [],
-    'budget': [],
-    'model': ['budget'],
-    'memory': ['model', 'budget'],
-    'memory_tidy': ['memory'],
-    'consolidation': ['memory', 'model', 'budget'],
-    'brain_health': ['memory'],
-    'mcp': ['chat'],
-    'tools': ['chat', 'mcp'],
-    'autonomy': ['chat', 'model', 'budget', 'memory', 'tools'],
-    'glance': ['model', 'budget', 'tools'],
-    'long_task': ['tools', 'memory'],
-    'desktop': ['chat'],
+    'long_task': '长期任务', 'budget': '后台预算',
 }
 GROUP_LABELS = {
     'web': '上网', 'github': 'GitHub', 'desktop_control': '操控桌面',
@@ -72,103 +52,38 @@ def _clamp_hours(hours):
         return 72
 
 
-def _kb(value):
-    try:
-        number = float(value or 0)
-    except (TypeError, ValueError):
-        return '0'
-    return f'{number / 1024:.1f} KB' if number >= 1024 else f'{int(number)} B'
-
-
-def _finding(fid, level, title, detail, evidence, hint, **extra):
-    return {'id': fid, 'level': level, 'title': title, 'detail': detail,
-            'evidence': evidence, 'hint': hint, **extra}
-
-
-def config_findings(inventory, chat=None, mcp_errors=None):
-    """Configuration checks that never make a model call."""
+def config_findings(inventory, chat=None):
+    """Report measured overruns and the same readiness check used by model selection."""
     findings = []
-    if isinstance(inventory, dict):
-        rows = inventory.get('rows') if isinstance(inventory.get('rows'), list) else []
-        by_tool = {row.get('tool'): row for row in rows if isinstance(row, dict)}
-        budget = inventory.get('budget') if isinstance(inventory.get('budget'), dict) else {}
-        over = inventory.get('over') if isinstance(inventory.get('over'), list) else []
-        always_over = False
-        for item in over:
-            if not isinstance(item, dict):
-                continue
-            if item.get('kind') == 'always_on':
-                always_over = True
-                findings.append(_finding(
-                    'budget-always-on', 'warning', '一直带着的工具超出总预算',
-                    f"{_kb(item.get('bytes'))} / 上限 {_kb(item.get('limit'))}",
-                    'Hub 工具清单的 over 列表（每轮真实请求的组装结果）',
-                    '把不常用的工具移进组；预算数字只有你同意才能改。'))
-                continue
-            group = _text(item.get('group'))
-            members = [name for name, row in by_tool.items()
-                       if isinstance(row, dict) and row.get('group') == group]
-            size, limit = int(item.get('bytes') or 0), int(item.get('limit') or 0)
-            findings.append(_finding(
-                'budget-group-' + group, 'warning',
-                f"「{GROUP_LABELS.get(group, group)}」这一组工具说明超出预算",
-                f"{_kb(size)} / 上限 {_kb(limit)}" + (f"，超出 {_kb(size - limit)}" if size > limit else ''),
-                'Hub 工具清单的 over 列表（每轮真实请求的组装结果）',
-                f"这一组里有 {len(members)} 个工具；可以拆组或缩短说明（预算数字只有你同意才能改）。",
-                group=group, group_label=GROUP_LABELS.get(group, group),
-                tools=sorted(members)[:20], bytes=size, limit=limit))
-        always_on, limit = inventory.get('always_on_bytes'), budget.get('always_on')
-        if isinstance(always_on, int) and isinstance(limit, int) and limit > 0 and not always_over:
-            ratio = always_on / limit
-            if ratio >= 0.9:
-                findings.append(_finding(
-                    'budget-always-on-near', 'notice', '一直带着的工具已经接近总预算',
-                    f'{_kb(always_on)} / 上限 {_kb(limit)}（{ratio * 100:.1f}%）',
-                    'Hub 工具清单的 always_on_bytes 与 budget',
-                    '再加常驻工具就会超；先考虑放进组。'))
+    if not isinstance(inventory, dict):
+        findings.append({'id': 'budget-unknown', 'level': 'unknown', 'title': '工具清单暂不可用'})
     else:
-        findings.append(_finding(
-            'budget-unknown', 'unknown', '工具预算还没算过',
-            '本次启动后还没有发生过一次真实请求，工具清单尚未生成。',
-            'Chat.tool_inventory_snapshot 为空', '发一句话（或让自主活动跑一次）后再看。'))
+        for item in inventory.get('over', []):
+            group = item.get('group')
+            label = GROUP_LABELS.get(group, group) if group else '常驻工具'
+            findings.append({
+                'id': 'budget-group-' + group if group else 'budget-always-on',
+                'level': 'warning', 'title': f'{label}说明超出预算',
+                'detail': f"超出预算，实际 {item.get('bytes', '?')} B，上限 {item.get('limit', '?')} B",
+                'tools': sorted(row['name'] for row in inventory.get('rows', ()) if row.get('group') == group),
+            })
 
-    cfg = getattr(chat, 'cfg', None) if chat is not None else None
-    provider = getattr(cfg, 'provider', None) if cfg is not None else None
+    cfg = getattr(chat, 'cfg', None)
+    provider = getattr(cfg, 'provider', None)
+    models = getattr(cfg, 'models', None)
     if isinstance(provider, dict):
-        env_name = provider.get('api_key_env')
-        from dotenv import dotenv_values
-        from veil.core.runtime_env import env_file
-        values = _guard(lambda: dotenv_values(env_file(cfg), interpolate=False, encoding='utf-8-sig')) or {}
-        if isinstance(env_name, str) and env_name and not (values.get(env_name) or '').strip():
-            findings.append(_finding(
-                'model-key-missing', 'error', '模型接口的钥匙没有配好',
-                f".env 中 {env_name} 未配置（模型 {provider.get('model')}）",
-                '当前实例 .env（仅检查是否配置，不显示钥匙内容）', '在 .env 里补上后重启服务。'))
         if not provider.get('model') or not provider.get('base_url'):
-            findings.append(_finding(
-                'model-config-invalid', 'error', '模型配置不完整', '缺少 model 或 base_url。',
-                'character.toml 的 [providers.*]', '在设置页重新选择模型。'))
-
-    if isinstance(mcp_errors, dict):
-        for service_id, message in sorted(mcp_errors.items()):
-            findings.append(_finding(
-                'mcp-' + _text(service_id), 'error', f'MCP 服务 {service_id} 出错',
-                _text(message)[:300], 'MCP 运行期错误表（只存在于本次运行，重启后丢失）',
-                '到 MCP 页点停用再启用重试。'))
+            findings.append({'id': 'model-config-invalid', 'level': 'error', 'title': '模型配置缺少 model 或 base_url'})
+        elif models and _guard(lambda: models._key_available(provider)) is False:
+            findings.append({'id': 'model-key-missing', 'level': 'error', 'title': '请检查模型密钥或订阅授权'})
     return findings
 
 
-
-# --------------------------------------------------------------- modules
-
-def _module(module_id, state, evidence, reason='', last_ok=None, last_fail=None, extra=None):
-    row = {'id': module_id, 'name': MODULE_LABELS.get(module_id, module_id),
-           'state': state, 'state_label': STATE_LABELS.get(state, state),
-           'last_ok_at': _time_text(last_ok), 'last_fail_at': _time_text(last_fail),
-           'evidence': evidence, 'reason': reason}
-    if extra:
-        row.update(extra)
-    return row
+def _module(module_id, state, evidence, reason='', last_ok=None, last_fail=None):
+    return {'id': module_id, 'name': MODULE_LABELS.get(module_id, module_id),
+            'state': state, 'state_label': STATE_LABELS.get(state, state),
+            'last_ok_at': _time_text(last_ok), 'last_fail_at': _time_text(last_fail),
+            'evidence': evidence, 'reason': reason}
 
 
 def _latest(rows, predicate, key='time'):
@@ -182,21 +97,6 @@ def _latest(rows, predicate, key='time'):
     return found
 
 
-def _attach_dependencies(modules):
-    by_id = {m['id']: m for m in modules}
-    for m in modules:
-        deps = MODULE_DEPENDENCIES.get(m['id'], [])
-        m['depends_on'] = deps
-        m['depends_on_labels'] = [MODULE_LABELS.get(d, d) for d in deps]
-        upstream = []
-        for d in deps:
-            target = by_id.get(d)
-            if target and target.get('state') in ('error', 'paused', 'attention'):
-                upstream.append(f"{target.get('name', d)}({target.get('state_label', target.get('state'))})")
-        m['upstream_issues'] = upstream
-    return modules
-
-
 def _brain_health_snapshot(root, role):
     """Strictly read-only reader for latest Brain P5 report, settings and scheduler status."""
     from veil.brain import brain_health
@@ -204,31 +104,6 @@ def _brain_health_snapshot(root, role):
     latest = _guard(lambda: brain_health.load_latest_report(root, role))
     scheduler = _guard(lambda: brain_health.load_scheduler_status(root, role))
     return settings, latest, scheduler
-
-
-def _consolidation_snapshot(root, role, hub=None):
-    if hub is not None:
-        from veil.brain.brain_p4_api import consolidation_status
-        res = _guard(lambda: consolidation_status(hub, runs_limit=1))
-        if isinstance(res, dict) and res.get('available'):
-            return res
-    from veil.brain import consolidation_state
-    base = _role_dir(root, role)
-    settings_path, state_path = base / 'cognitive-consolidation.json', base / CONSOLIDATION_STATE
-    raw_settings = _json(settings_path, None)
-    if not isinstance(raw_settings, dict) and not isinstance(_json(state_path, None), dict):
-        return None
-    settings = consolidation_state.settings_from(raw_settings if isinstance(raw_settings, dict) else {})
-    state = consolidation_state.load_state(state_path)
-    enabled = bool(settings.get('enabled', False))
-    state['code'] = 'active' if enabled else 'disabled'
-    state['status_text'] = '已启用（离线状态）' if enabled else '已关闭（默认关闭）'
-    return {'available': True, 'offline': True, 'effective': state}
-
-
-def _consolidation_failure(cons):
-    eff = (cons or {}).get('effective') or {}
-    return eff, eff.get('last_status') in ('error', 'failed')
 
 
 def _brain_health_module(snapshot, now):
@@ -255,42 +130,11 @@ def _brain_health_module(snapshot, now):
                    last_fail=scanned_at if error else None)
 
 
-def _live_module_facts(hub, *, connections_only=False):
-    if hub is None:
-        return {}
-    chat = getattr(hub, 'chat', None)
-    autonomy, glance, activity = (getattr(hub, name, None) for name in ('autonomy', 'glance', 'activity'))
-    exp = getattr(chat, 'experience', None)
-    mcp = getattr(chat, 'mcp_services', None)
-    budget = getattr(chat, 'budget', None)
-    from veil.system.ledger_recovery import is_unverified
-    live = {
-        'ready': getattr(hub, 'ready', False), 'stopped': getattr(hub, 'stopped', False),
-        'started_at': getattr(hub, 'started_at', None), 'seen': getattr(hub, 'last_client_seen', None),
-        'mcp': _guard(lambda: mcp.view()) if mcp is not None else None,
-        'mcp_errors': _guard(lambda: dict(getattr(mcp, 'errors', {}) or {})) or {},
-        'mcp_error_times': _guard(lambda: dict(getattr(mcp, 'error_times', {}) or {})) or {},
-    }
-    if connections_only:
-        return live
-    return {**live,
-        'memory': getattr(chat, 'memory', None), 'experience': _guard(lambda: exp.status()) if exp is not None else None,
-        'autonomy': (_guard(lambda: autonomy.status()) or {}) if autonomy is not None else {},
-        'glance': (_guard(lambda: glance.status()) or {}) if glance is not None else {},
-        'enabled': _guard(lambda: activity.enabled()) if activity else None,
-        'daily': getattr(budget, 'autonomy_daily', None),
-        'budget': _guard(lambda: budget.category_totals(chat.cfg.id)) if budget else None,
-        'budget_unverified': bool(_guard(lambda: is_unverified(budget.store.root))) if budget else False,
-    }
-
-
 def _diagnostic_history(root, role, *, overview=False):
     base = _role_dir(root, role)
-    activities = project_activity_rows(_rows(base / AUTONOMY_LOG, 200),
-                                       lambda name: read_observations(base / name)[0])
     return {TOOLS_LOG: _rows(base / TOOLS_LOG), PROVIDER_LOG: _rows(base / PROVIDER_LOG, 400),
             CONTEXT_LOG: _rows(base / CONTEXT_LOG, 400 if overview else 200),
-            AUTONOMY_LOG: list(activities),
+            AUTONOMY_LOG: _rows(base / AUTONOMY_LOG, 200),
             MEMORY_DIAGNOSTICS: _rows(base / MEMORY_DIAGNOSTICS, 300)}
 
 
@@ -305,183 +149,52 @@ def _budget_state(budget_row, daily, unverified):
     return _module('budget', 'unknown', '命令行模式：没有预算合计')
 
 
-def _chat_state(live):
-    if not live:
-        return _module('chat', 'unknown', '命令行模式：没有运行中的服务可读')
-    if live['stopped']:
-        return _module('chat', 'paused', 'Hub.stopped 为真')
-    extra = {'started_at': _time_text(live['started_at'])}
-    if live['ready']:
-        return _module('chat', 'running', 'Hub.ready 为真', extra=extra)
-    return _module('chat', 'attention', 'Hub 已启动但还没进入等待输入状态', extra=extra)
+def _observations(module, rows, good, failed, key='time'):
+    """Record the last two facts without treating an unrelated success as recovery."""
+    ok, error = _latest(rows, good, key), _latest(rows, failed, key)
+    latest_error = error and (not ok or error[0] > ok[0])
+    state = 'error' if latest_error else 'observed' if ok else 'unknown'
+    reason = ''
+    if latest_error:
+        row = error[1]
+        reason = recorded_tool_name(row) if row.get('tool') else _text(row.get('type') or row.get('result'))
+    return _module(module, state, '近期记录' if ok or error else '无近期记录', reason=reason,
+                   last_ok=ok and ok[0], last_fail=error and error[0])
 
 
-def _model_module(contexts, providers):
-    last_ok = _latest(contexts, lambda row: bool(row.get('sent')) and
-                      row.get('usage_status') not in ('preflight', 'untrusted'))
-    last_fail = _latest(providers, lambda row: True)
-    if last_fail and (last_ok is None or last_fail[0] > last_ok[0]):
-        return _module('model', 'error', 'provider-errors.jsonl 的最新一条晚于最近一次成功',
-                               reason=(_text(last_fail[1].get('status')) or
-                                       _text(last_fail[1].get('type')))[:80],
-                               last_ok=last_ok[0] if last_ok else None, last_fail=last_fail[0])
-    elif last_ok:
-        return _module('model', 'observed', 'context-log.jsonl 最近有已发送并计量的请求（历史证据，不代表远端此刻在线）',
-                               last_ok=last_ok[0])
-    return _module('model', 'unknown', '没有可用的请求记录')
+def _report_modules(root, role, hub, history, health, now):
+    from veil.system.ledger_recovery import is_unverified
 
+    base = _role_dir(root, role)
+    chat = getattr(hub, 'chat', None)
+    budget = getattr(chat, 'budget', None)
+    tools = history[TOOLS_LOG]
+    def success(row):
+        return row.get('state') == '成功'
 
-def _memory_module(tools, memory_diag, memory_live):
-    memory_ok = _latest(tools, lambda row: recorded_tool_name(row) in MEMORY_TOOLS and row.get('state') == '成功')
-    memory_fail = _latest(memory_diag, lambda row: _text(row.get('code')).startswith('retrieval') or
-                          row.get('code') in ('memory_tool_failed', 'provider_input_context_limit'))
-    if memory_fail and (memory_ok is None or memory_fail[0] > memory_ok[0]):
-        return _module('memory', 'error',
-                               'memory/_agent/diagnostics.jsonl 的最新失败晚于最近一次成功',
-                               reason=(f"{memory_fail[1].get('code')} · "
-                                       f"{_text(memory_fail[1].get('stage'))} · "
-                                       f"{_text(memory_fail[1].get('error_type'))}")[:120],
-                               last_ok=memory_ok[0] if memory_ok else None, last_fail=memory_fail[0])
-    elif memory_ok:
-        return _module('memory', 'observed', 'tools.jsonl 最近有成功的记忆工具调用（历史证据）',
-                               last_ok=memory_ok[0])
-    elif memory_live is not None:
-        return _module('memory', 'idle', '记忆模块已挂载，尚无记忆工具调用记录')
-    return _module('memory', 'unknown', '没有记忆调用记录')
+    def failure(row):
+        return row.get('state') in ('出错', '失败', '超时')
 
-
-def _experience_module(status):
-    from veil.brain.recent_experiences import experience_health
-
-    state = experience_health(status or {})
-    evidence = {'paused': '近期经历与漏记补录已关闭', 'unknown': '近期经历状态不可用',
-                'idle': '近期经历已开启，聊天可供 Dream 回顾'}
-    return _module('memory_tidy', state, evidence[state])
-
-
-def _consolidation_module(cons):
-    if not isinstance(cons, dict) or not cons.get('available'):
-        return _module('consolidation', 'unknown', '没有认知巩固配置或运行记录')
-    eff, failed = _consolidation_failure(cons)
-    code, last_ok = eff.get('code'), eff.get('last_success_at')
-    if failed:
-        evidence = '认知巩固最近一次运行失败' if eff.get('last_status') == 'error' else '认知巩固存在连续失败'
-        return _module('consolidation', 'error', evidence, reason=redact_text(eff.get('last_reason') or '')[:120],
-                       last_ok=last_ok, last_fail=eff.get('last_run_at'))
-    if code in ('disabled', 'skipped_night', 'budget_exhausted'):
-        state, evidence = 'paused', '来自认知巩固设置/预算状态'
-    elif code == 'budget_unavailable':
-        state, evidence = 'attention', '今日费用账本暂不可读，无法核对认知巩固当日已用额度'
-    elif code == 'running':
-        state, evidence = 'running', '认知巩固后台正在运行'
-    elif last_ok:
-        state, evidence = 'observed', '认知巩固已启用且有成功运行记录'
-    else:
-        state, evidence = 'idle', '认知巩固已启用，尚无运行记录'
-    return _module('consolidation', state, evidence, reason=_text(eff.get('status_text'))[:120], last_ok=last_ok)
-
-
-def _autonomy_module(autonomy, enabled, autonomy_status, now):
-    last = autonomy[-1] if autonomy else {}
-    last_ok = next((row.get('finished_at') for row in reversed(autonomy) if row.get('result') != '失败'), None)
-    if enabled is False:
-        return _module('autonomy', 'paused', '自主活动开关是关的', last_ok=last_ok)
-    next_at = _parse_time(autonomy_status.get('next_wake_at'))
-    if next_at and now > next_at + timedelta(minutes=10):
-        return _module('autonomy', 'attention', '下次唤醒时间已经过了，但没有新的活动记录（推断，未经确认）',
-                       reason=f"下次唤醒 {next_at.isoformat(timespec='minutes')}，没有新记录", last_ok=last_ok)
-    extra = {'next_wake_at': _time_text(next_at)}
-    reason = redact_text(last.get('result_reason'))
-    if last.get('result') == '失败':
-        return _module('autonomy', 'error', 'autonomy.jsonl 最近一次活动结果为失败', reason=reason[:100],
-                       last_ok=last_ok, last_fail=last.get('finished_at') or last.get('started_at'), extra=extra)
-    detail = f"上次 {last.get('result')}：{reason[:80]}" if last else '等待下一次唤醒'
-    if enabled is True:
-        return _module('autonomy', 'running', '自主活动调度已启用', reason=detail, last_ok=last_ok, extra=extra)
-    if last:
-        return _module('autonomy', 'observed', 'autonomy.jsonl 有历史活动记录（服务状态未确认）',
-                       reason=detail, last_ok=last_ok)
-    return _module('autonomy', 'unknown', '没有活动记录', extra=extra)
-
-
-def _glance_module(tools, glance_status):
-    last = next((row for row in reversed(tools) if _text(row.get('autonomy_run_id')).startswith('glance:')), None)
-    enabled = glance_status.get('glance_enabled')
-    if enabled is True:
-        state, evidence = 'running', '瞄一眼已在运行控制器中启用'
-    elif enabled is False:
-        state, evidence = 'paused', '瞄一眼开关是关的'
-    elif last:
-        state, evidence = 'observed', 'tools.jsonl 有历史瞄一眼调用（服务状态未确认）'
-    else:
-        return _module('glance', 'unknown', '没有瞄一眼记录')
-    return _module('glance', state, evidence, last_ok=last and last.get('time'))
-
-
-def _tools_module(tools):
-    tool_fail = _latest(tools, lambda row: row.get('state') in ('出错', '失败'))
-    tool_ok = _latest(tools, lambda row: row.get('state') == '成功')
-    if tool_fail and (tool_ok is None or tool_fail[0] > tool_ok[0]):
-        return _module('tools', 'error', 'tools.jsonl 的最新失败晚于最近一次成功',
-                               reason=f"{recorded_tool_name(tool_fail[1])}："
-                                      f"{redact_text(tool_fail[1].get('detail'))[:80]}",
-                               last_ok=tool_ok[0] if tool_ok else None, last_fail=tool_fail[0])
-    elif tool_ok:
-        return _module('tools', 'observed', 'tools.jsonl 最近有成功的调用（历史证据）', last_ok=tool_ok[0])
-    return _module('tools', 'unknown', '没有工具调用记录')
-
-
-def _mcp_module(mcp_config, mcp_view, mcp_errors, mcp_error_times):
-    if not isinstance(mcp_view, dict):
-        services = mcp_config.get('services') if isinstance(mcp_config, dict) else None
-        configured = [item for item in services if isinstance(item, dict) and item.get('enabled')] if isinstance(services, list) else []
-        if configured:
-            return _module('mcp', 'unknown', f'配置了 {len(configured)} 个启用服务，无法确认此刻实时连接状态',
-                           extra={'services': [item.get('id') for item in configured][:10]})
-        return (_module('mcp', 'paused', 'MCP 配置里没有启用的服务') if mcp_config
-                else _module('mcp', 'unknown', '没有 MCP 配置'))
-    enabled = [row for row in mcp_view.get('services') or [] if row.get('enabled')]
-    if not mcp_view.get('enabled') or not enabled:
-        return _module('mcp', 'paused', 'MCP 总开关已关或没有启用的服务')
-    extra = {'services': [row.get('id') for row in enabled[:10]]}
-    errors = [row for row in enabled if row.get('status') == 'error']
-    if mcp_errors or errors:
-        timestamps = (row.get('error_at') or mcp_error_times.get(row.get('id')) for row in errors)
-        latest = max((t for raw in timestamps if (t := _parse_time(raw)) is not None), default=None)
-        reason = '；'.join(f"{row.get('id')}: {redact_text(row.get('error') or mcp_errors.get(row.get('id')))[:60]}"
-                          for row in errors[:3]) or '；'.join(
-            f'{key}: {redact_text(value)[:60]}' for key, value in list(mcp_errors.items())[:3])
-        return _module('mcp', 'error', 'MCP 运行期连接或错误表异常', reason=reason, last_fail=latest, extra=extra)
-    connected = sum(row.get('status') == 'connected' for row in enabled)
-    connecting = sum(row.get('status') == 'connecting' for row in enabled)
-    if connected == len(enabled):
-        return _module('mcp', 'connected', f'已启用 {len(enabled)} 个服务均处于已连接状态（来自 MCPServices.view）', extra=extra)
-    if connecting:
-        return _module('mcp', 'connecting', f'{connected}/{len(enabled)} 已连接，{connecting} 个连接中', extra=extra)
-    return _module('mcp', 'attention', f'配置启用 {len(enabled)} 个服务，当前仅 {connected} 个已连接', extra=extra)
-
-
-def _long_task_module(task):
-    if isinstance(task, dict) and task.get('status') and task.get('status') != 'completed':
-        return _module('long_task', 'attention', 'long-task.json 里还有未完成的任务',
-                               reason=f"{task.get('status')}：{_text(task.get('title'))[:80]}")
-    elif isinstance(task, dict):
-        return _module('long_task', 'idle', '长期任务已完成或空闲',
-                               last_ok=task.get('updated_at'))
-    return _module('long_task', 'unknown', '没有长期任务记录')
-
-
-def _desktop_module(live, now):
-    if not live:
-        return _module('desktop', 'unknown', '命令行模式：服务端未运行，无法确认桌面连接')
-    seen = live['seen']
-    if not isinstance(seen, (int, float)) or seen <= 0:
-        return _module('desktop', 'idle', '服务端已启动，尚未收到桌面端事件轮询')
-    seen_dt = datetime.fromtimestamp(seen).astimezone()
-    age = max(0.0, (now - seen_dt).total_seconds())
-    if age <= 60:
-        return _module('desktop', 'connected', '桌面端近期有 /api/events 事件轮询心跳', last_ok=seen_dt)
-    return _module('desktop', 'attention', f'已超过 {int(age)} 秒未收到桌面端事件轮询', last_ok=seen_dt)
+    settings = _json(base / 'cognitive-consolidation.json', None)
+    enabled = settings.get('enabled') if isinstance(settings, dict) else None
+    modules = [
+        _observations('model', [*history[CONTEXT_LOG], *history[PROVIDER_LOG]],
+                      lambda r: r.get('sent') and r.get('usage_status') == 'reported', lambda r: bool(r.get('type') or r.get('status'))),
+        _observations('tools', tools, success, failure),
+        _observations('memory', [r for r in tools if recorded_tool_name(r) in MEMORY_TOOLS], success, failure),
+        _observations('autonomy', history[AUTONOMY_LOG], lambda r: r.get('result') == '完成',
+                      lambda r: r.get('result') == '失败', 'finished_at'),
+        _observations('glance', [r for r in tools if str(r.get('autonomy_run_id')).startswith('glance:')], success, failure),
+        _brain_health_module(health, now),
+        _budget_state(_guard(lambda: budget.category_totals(role)) if budget else None,
+                      getattr(budget, 'autonomy_daily', None), is_unverified(root)),
+        _module('consolidation', 'paused' if enabled is False else 'unknown',
+                '自动整理已关闭' if enabled is False else '自动整理已启用' if enabled is True else '未读取到有效开关'),
+    ]
+    if isinstance(task := _json(base / 'long-task.json', None), dict) and task.get('status'):
+        modules.append(_module('long_task', 'idle' if task['status'] == 'completed' else 'attention',
+                               _text(task['status']), reason=_text(task.get('title'))[:80]))
+    return modules
 
 
 def _issue(time_value, module, kind, severity, title, detail='', request_id='', run_id='',
@@ -511,7 +224,7 @@ def _recent(rows, cutoff, *keys):
             yield when, row
 
 
-def _request_issues(base, history, cutoff):
+def _request_issues(base, history, cutoff, failures_only):
     for when, row in _recent(_rows(base / phone_push.FAILURE_LOG, 200), cutoff):
         reason, kind = row.get('reason'), row.get('kind')
         if isinstance(reason, str) and reason in phone_push.FAILURES:
@@ -533,6 +246,8 @@ def _request_issues(base, history, cutoff):
         if not when or when < cutoff:
             continue
         status = tool_fact_status(row, orphaned=orphaned)
+        if failures_only and status != 'failed':
+            continue
         detail = row.get('detail')
         if status in ('unconfirmed', 'in_progress'):
             kind, severity, title = 'unknown_side_effect', 'attention', '执行结果未确认'
@@ -547,9 +262,12 @@ def _request_issues(base, history, cutoff):
             continue
         yield _issue(when, 'tools', kind, severity, f'{recorded_tool_name(row)} {title}', detail=detail,
                      request_id=row.get('request_id'), run_id=row.get('autonomy_run_id'), call_id=row.get('call_id'))
-    for when, row in _recent(history[AUTONOMY_LOG], cutoff, 'finished_at', 'started_at'):
+    activities = (row for _, row in _recent(history[AUTONOMY_LOG], cutoff, 'finished_at', 'started_at')
+                  if row.get('result') == '失败' or (not failures_only and row.get('result') in ('部分完成', '搁置', '被打断')))
+    projected = project_activity_rows(activities, lambda name: read_observations(base / name)[0])
+    for when, row in _recent(projected, cutoff, 'finished_at', 'started_at'):
         result = row.get('result')
-        if result not in ('失败', '部分完成', '搁置', '被打断'):
+        if result == '已结束':
             continue
         severity = 'error' if result == '失败' else ('notice' if result == '部分完成' else 'info')
         yield _issue(when, 'autonomy', 'autonomy_' + _text(result), severity, f'自主活动{result}',
@@ -557,20 +275,38 @@ def _request_issues(base, history, cutoff):
                       extra={'tools': activity_actions(row)})
 
 
-def _memory_issues(base, history, cutoff, consolidation, health):
-    for when, row in _recent(history[MEMORY_DIAGNOSTICS], cutoff):
+def _confirmed_writes(base, operations):
+    from contextlib import closing
+
+    from veil.brain.storage.brain_read import connect_readonly
+    with closing(connect_readonly(base / 'brain.db', timeout=0.2)) as db:
+        rows = db.execute("SELECT json_extract(detail_json,'$.operation_id') AS op FROM write_journal "
+                          "WHERE operation!='legacy_claim' AND op IN (SELECT value FROM json_each(?))",
+                          (json.dumps(list(operations)),))
+        return {row[0] for row in rows}
+
+
+def _memory_issues(base, history, cutoff, health):
+    recent = list(_recent(history[MEMORY_DIAGNOSTICS], cutoff))
+    operations = {r['operation_id'] for _, r in recent if isinstance(r.get('operation_id'), str)}
+    confirmed = (_guard(lambda: _confirmed_writes(base, operations)) or set()) if operations else set()
+    for when, row in recent:
         code = _text(row.get('code'))
         if code == 'retrieval_failed':
             yield _issue(when, 'memory', 'memory_retrieval', 'error',
                           f"记忆检索在 {row.get('stage')} 阶段失败", detail=row.get('error_type'))
         elif code == 'memory_tool_failed':
-            yield _issue(when, 'memory', 'memory_tool', 'error', f"记忆工具 {recorded_tool_name(row)} 失败",
-                          detail=row.get('error_type'))
+            tool, detail = recorded_tool_name(row), _text(row.get('error_type'))
+            recovered = isinstance(row.get('operation_id'), str) and row['operation_id'] in confirmed
+            if tool in ('hold', 'trace_mem'):
+                detail += ' · ' + ('写入已核实' if recovered else '未写入' if row.get('not_sent') is True else '写入结果未确认，请先核对')
+            yield _issue(when, 'memory', 'memory_tool', 'error', f"记忆工具 {tool} 失败", detail=detail,
+                         extra={'recovery': 'confirmed' if recovered else 'unknown'})
         elif code == 'provider_input_context_limit':
             yield _issue(when, 'memory', 'memory_limit', 'notice',
                           '模型输入超过上限（记忆侧记录）', detail=row.get('model'))
-    cons_eff, cons_failed = _consolidation_failure(consolidation)
-    if cons_failed:
+    cons_eff = _json(base / CONSOLIDATION_STATE, {})
+    if isinstance(cons_eff, dict) and cons_eff.get('last_status') in ('error', 'failed'):
         when = _parse_time(cons_eff.get('last_run_at'))
         if when and when >= cutoff:
             yield _issue(when, 'consolidation', 'consolidation_error', 'error', '后台认知巩固运行失败',
@@ -583,16 +319,7 @@ def _memory_issues(base, history, cutoff, consolidation, health):
                           detail=f"{sched.get('error_type') or 'Error'}: {_text(sched.get('detail'))}")
 
 
-def _runtime_issues(root, state, cutoff):
-    runtime_status, unconfirmed = state
-    if isinstance(runtime_status, dict) and runtime_status.get('state') in ('attention', 'paused'):
-        when = _parse_time(runtime_status.get('time'))
-        if when and when >= cutoff:
-            yield _issue(when, 'runtime', 'runtime_attention',
-                          'error' if runtime_status.get('state') == 'paused' else 'notice',
-                          f"运行安全摘要：{runtime_status.get('module')} {runtime_status.get('code')}",
-                          detail=runtime_status.get('action'),
-                          extra={'classification': runtime_status.get('classification')})
+def _runtime_issues(root, unconfirmed, cutoff):
     for when, item in _recent(unconfirmed, cutoff):
         yield _issue(when, 'tools', 'unknown_side_effect', 'attention', f"{recorded_tool_name(item)} 的结果没有确认",
                       detail='副作用可能已经发生；程序已阻止自动重试。',
@@ -651,22 +378,19 @@ def _mark_recovered(rows, contexts):
 
 
 def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, limit=ISSUE_LIMIT,
-                  *, history=None, health=None, now=None, state=None, consolidation=None, hub=None, failures_only=False):
+                  *, history=None, health=None, now=None, hub=None, failures_only=False):
     now = now or _now()
     history = _diagnostic_history(root, role) if history is None else history
-    state = state or _state_files(root, role, history[TOOLS_LOG], include_unconfirmed=not failures_only)
     if hub is not None:
         mcp = getattr(getattr(hub, 'chat', None), 'mcp_services', None)
         mcp_errors = dict(getattr(mcp, 'errors', {}) or {})
         mcp_error_times = dict(getattr(mcp, 'error_times', {}) or {})
-    if consolidation is None:
-        consolidation = _consolidation_snapshot(root, role, hub=hub)
     cutoff = now - timedelta(hours=_clamp_hours(hours))
     base = _role_dir(root, role)
     issues = [
-        *_request_issues(base, history, cutoff),
-        *_memory_issues(base, history, cutoff, consolidation, health),
-        *_runtime_issues(root, state, cutoff),
+        *_request_issues(base, history, cutoff, failures_only),
+        *_memory_issues(base, history, cutoff, health),
+        *_runtime_issues(root, [] if failures_only else _unconfirmed_actions(base, history[TOOLS_LOG]), cutoff),
         *_connection_issues(mcp_errors, mcp_error_times, cutoff, now),
     ]
     if failures_only:
@@ -681,65 +405,17 @@ def overview(root, role, hub=None, hours=72, *, issue_limit=60, failures_only=Fa
     now = _now()
     hours = _clamp_hours(hours)
     history = _diagnostic_history(root, role, overview=not failures_only)
-    live = _live_module_facts(hub, connections_only=failures_only)
     health = None if failures_only else _brain_health_snapshot(root, role)
-    state = _state_files(root, role, history[TOOLS_LOG], include_unconfirmed=not failures_only)
-    consolidation = _consolidation_snapshot(root, role, hub=hub) or {'available': False}
-    chat = getattr(hub, 'chat', None)
-    config = config_findings(getattr(chat, 'tool_inventory_snapshot', None), chat=chat,
-                             mcp_errors=live.get('mcp_errors')) if hub is not None else []
-    issues = recent_issues(root, role, hours=hours, mcp_errors=live.get('mcp_errors'),
-                           mcp_error_times=live.get('mcp_error_times'), history=history, health=health,
-                           now=now, state=state, consolidation=consolidation, failures_only=failures_only)
-    mcp = _mcp_module(_json(_role_dir(root, role) / 'mcp-services.json', {}) or {}, live.get('mcp'),
-                    live.get('mcp_errors', {}), live.get('mcp_error_times', {}))
-    desktop = _desktop_module(live, now)
-    if failures_only:
-        modules = [desktop, mcp]
-    else:
-        tools = history[TOOLS_LOG][-1200:]
-        modules = _attach_dependencies([
-            _chat_state(live), _model_module(history[CONTEXT_LOG], history[PROVIDER_LOG]),
-            _memory_module(tools, history[MEMORY_DIAGNOSTICS][-200:], live.get('memory')),
-            _experience_module(live.get('experience')),
-            _consolidation_module(consolidation),
-            _brain_health_module(health, now),
-            _autonomy_module(history[AUTONOMY_LOG][-100:], live.get('enabled'), live.get('autonomy', {}), now),
-            _glance_module(tools, live.get('glance', {})), _tools_module(tools),
-            mcp,
-            _long_task_module(_json(_role_dir(root, role) / 'long-task.json', None)),
-            _budget_state(live.get('budget'), live.get('daily'), live.get('budget_unverified')),
-            desktop,
-        ])
-    return {'generated_at': now.isoformat(timespec='seconds'), 'character': role,
-            'service': service_info(root, role, hub),
-            'modules': modules,
-            'config': config, 'issues': issues[:issue_limit],
-            'counts': {'issues': len(issues)},
-            'hours': hours}
-
-
-# --------------------------------------------------------------- report
-
-def _offline_report_data(root, role, hours, *, failures_only=False):
-    # Fresh local facts cannot establish a current live connection. Only version and
-    # configuration details, never a running/connected status, come from an old snapshot.
-    data = overview(root, role, hours=hours, issue_limit=ISSUE_LIMIT, failures_only=failures_only)
-    snapshot = _json(_role_dir(root, role) / SNAPSHOT_NAME, {})
-    if isinstance(snapshot, dict):
-        data['snapshot_at'] = snapshot.get('generated_at')
-        data['config'] = snapshot.get('config') or []
-        previous = snapshot.get('service')
-        if isinstance(previous, dict):
-            for field in ('commit', 'branch', 'remote_commit', 'model'):
-                if previous.get(field):
-                    data['service'][field] = previous[field]
-            data['service']['character'] = previous.get('character') or previous.get('role') or role
-    if not data['config']:
-        data['config'] = [{'id': 'config-unknown', 'level': 'unknown',
-                           'title': '配置校验需要服务运行', 'detail': '命令行模式下读不到工具清单和模型配置。',
-                           'evidence': '没有运行中的服务', 'hint': '服务起来后打开诊断页，或在服务内生成报告。'}]
-    return data
+    issues = recent_issues(root, role, hours=hours, history=history, health=health, hub=hub,
+                           now=now, failures_only=failures_only)
+    result = {'generated_at': now.isoformat(timespec='seconds'), 'character': role, 'hours': hours,
+              'service': service_info(root, role, hub, details=not failures_only),
+              'issues': issues[:issue_limit], 'counts': {'issues': len(issues)}}
+    if not failures_only:
+        chat = getattr(hub, 'chat', None)
+        result['modules'] = _report_modules(root, role, hub, history, health, now)
+        result['config'] = config_findings(getattr(chat, 'tool_inventory_snapshot', None), chat=chat) if chat else []
+    return result
 
 
 def report_text(root, role, hub=None, hours=72, issue_id='', *, failures_only=False):
@@ -748,34 +424,9 @@ def report_text(root, role, hub=None, hours=72, issue_id='', *, failures_only=Fa
     if issue_id:
         data = {'issues': recent_issues(root, role, hours=hours, now=now, hub=hub,
                                         failures_only=failures_only)}
-    elif hub is None:
-        data = _offline_report_data(root, role, hours, failures_only=failures_only)
     else:
-        data = overview(root, role, hub=hub, hours=hours, failures_only=failures_only)
+        data = overview(root, role, hub=hub, hours=hours, issue_limit=ISSUE_LIMIT, failures_only=failures_only)
     return format_report(data, now, online=hub is not None, hours=hours, issue_id=issue_id)
-
-
-def write_snapshot(root, role, data):
-    try:
-        service = data['service']
-        identity = {field: service[field] for field in ('commit', 'branch', 'remote_commit', 'model', 'character')
-                    if service.get(field)}
-        payload = {'generated_at': data['generated_at'], 'config': data['config'], 'service': identity}
-        atomic_write_bytes(_role_dir(root, role) / SNAPSHOT_NAME,
-                           json.dumps(payload, ensure_ascii=False).encode('utf-8'), sync_parent=False)
-    except OSError:
-        return False
-    return True
-
-
-def snapshot_if_stale(root, role, data):
-    try:
-        path = _role_dir(root, role) / SNAPSHOT_NAME
-        if path.is_file() and time.time() - path.stat().st_mtime < SNAPSHOT_MAX_AGE:
-            return False
-    except OSError:
-        pass
-    return write_snapshot(root, role, data)
 
 
 def main(argv=None):
@@ -787,7 +438,7 @@ def main(argv=None):
     parser.add_argument('--json', action='store_true', help='输出 JSON 而不是文本')
     args = parser.parse_args(argv)
     if args.json:
-        data = _offline_report_data(args.data_root, args.role, args.hours)
+        data = overview(args.data_root, args.role, hours=args.hours, issue_limit=ISSUE_LIMIT)
         print(json.dumps(data, ensure_ascii=False, indent=1))
         return 0
     print(report_text(args.data_root, args.role, hours=args.hours, issue_id=args.issue))

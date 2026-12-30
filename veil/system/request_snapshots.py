@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 from veil.paths import atomic_write_bytes
-from veil.chat.request_context import estimate_message_tokens, estimate_request_tokens, is_private_heart
+from veil.chat.request_context import estimate_request_tokens, is_private_heart
 from veil.core.agent_types import identity_text, UserError, now
 from veil.system.diagnostics import redact_text
 from veil.tools.tool_activity import PRIVATE_BROWSER_RESULT, private_browser_tool
@@ -57,11 +57,8 @@ TITLES = {
 def title_of(label, cfg=None):
     if label in TITLES:
         return identity_text(TITLES[label], cfg)
-    try:
-        from veil import prompts
-        return prompts.entry(label).title
-    except Exception:
-        return label or '未标注'
+    from veil.prompts.registry import BY_ID
+    return BY_ID[label].title if label in BY_ID else label or '未标注'
 
 
 def _text(content):
@@ -97,7 +94,7 @@ def _redact(text):
 
 
 def _tools(schemas):
-    """The tool definitions as sent, with a size ceiling. Returns (tools, complete, bytes)."""
+    """The tool definitions as sent, with a size ceiling. Returns (tools, complete)."""
     from veil import prompts
     tools = []
     overrides = prompts.tool_overrides()
@@ -112,15 +109,13 @@ def _tools(schemas):
             'instruction_id': 'tool.' + str(name), 'overridden': name in overrides}
         tools.append({'name': name, 'description': function.get('description'),
                       'parameters': function.get('parameters'), **source})
-    size = len(json.dumps(tools, ensure_ascii=False))
-    if size <= TOOLS_CHARS:
-        return tools, True, size
+    if len(json.dumps(tools, ensure_ascii=False)) <= TOOLS_CHARS:
+        return tools, True
     for item in tools:
         item['parameters'] = {'note': '参数结构过大，已省略'}
-    size = len(json.dumps(tools, ensure_ascii=False))
-    if size <= TOOLS_CHARS:
-        return tools, False, size
-    return tools[:40], False, len(json.dumps(tools[:40], ensure_ascii=False))
+    if len(json.dumps(tools, ensure_ascii=False)) <= TOOLS_CHARS:
+        return tools, False
+    return tools[:40], False
 
 
 def _source(label):
@@ -137,14 +132,11 @@ def _source(label):
     }
     if label in data_sources:
         return {'source': data_sources[label], 'instruction_id': None}
-    entry = next((item for item in prompts.entries()
-                  if item.id == label or (item.kind == 'marker' and item.marker == label)), None)
-    if entry and entry.kind == 'text':
+    if entry := prompts.registry.BY_ID.get(label):
         overridden = prompts.store().overridden(entry.id)
         return {'source': ('persona/instructions/' if overridden else 'veil/prompts/defaults/') + entry.id + '.md',
                 'overridden': overridden, 'instruction_id': entry.id if entry.editable else None}
-    return {'source': ('程序生成 · ' + entry.site) if entry else '请求组装 · ' + (label or '未标注'),
-            'instruction_id': None}
+    return {'source': '程序生成 · ' + title_of(label), 'instruction_id': None}
 
 
 def turn_labels(messages, labels, system_labels):
@@ -215,8 +207,6 @@ def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), 
         elif message.get('role') == 'tool':
             text = private_results.get(message.get('tool_call_id'), text)
         original_chars, original_bytes = len(text), len(text.encode('utf-8'))
-        fingerprint = hashlib.sha256(json.dumps(message, ensure_ascii=False, sort_keys=True,
-                                               default=str).encode('utf-8')).hexdigest()
         module_chars[label or 'unlabelled'] = module_chars.get(label or 'unlabelled', 0) + len(text)
         text, hidden = ('[Private feeling omitted]', 0) if private_heart else _redact(text)
         redacted += hidden
@@ -233,14 +223,15 @@ def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), 
         blocks.append({'role': _safe(message.get('role')), 'label': _safe(label),
                        'title': title_of(label, cfg), 'chars': len(text), 'text': text,
                        'original_chars': original_chars, 'bytes': original_bytes,
-                       'sha256': fingerprint, 'sent': bool(sent),
                        **_source(label), **((sources or {}).get(label) or {}),
                        'truncated': was_cut})
-    tool_list, tools_complete, _ = _tools(tools)
+    tool_list, tools_complete = _tools(tools)
     prefix_count = max(0, min(len(messages), int(cache_prefix or 0)))
-    prefix_data = json.dumps(messages[:prefix_count], ensure_ascii=False, separators=(',', ':'), default=str)
-    message_data = json.dumps(messages, ensure_ascii=False, separators=(',', ':'), default=str)
-    tool_data = json.dumps(tools or [], ensure_ascii=False, separators=(',', ':'), default=str)
+    def serialized(value):
+        return json.dumps(value, ensure_ascii=False, separators=(',', ':'), default=str).encode('utf-8')
+
+    prefix_data = serialized(messages[:prefix_count])
+    tool_data = serialized(tools or [])
     record = {
         'version': 5,
         'sent': bool(sent),
@@ -253,18 +244,16 @@ def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), 
         'autonomy_run_id': _safe(autonomy_run_id),
         'estimated_tokens': int(estimated_tokens or 0),
         'cache_prefix': int(cache_prefix or 0),
-        'cache_prefix_chars': sum(len(_text(item.get('content'))) for item in messages[:prefix_count]),
-        'cache_prefix_bytes': len(prefix_data.encode('utf-8')),
-        'cache_prefix_sha256': hashlib.sha256(prefix_data.encode('utf-8')).hexdigest(),
-        'message_bytes': len(message_data.encode('utf-8')),
-        'request_structure_bytes': len(message_data.encode('utf-8')) + len(tool_data.encode('utf-8')),
-        'tool_schema_sha256': hashlib.sha256(tool_data.encode('utf-8')).hexdigest(),
+        'cache_prefix_bytes': len(prefix_data),
+        'cache_prefix_sha256': hashlib.sha256(prefix_data).hexdigest(),
+        'request_structure_bytes': len(serialized(messages)) + len(tool_data),
+        'tool_schema_sha256': hashlib.sha256(tool_data).hexdigest(),
         'module_chars': module_chars,
         'trim_note': _safe(trim_note or ''),
         'memory_ids': [str(item) for item in memory_ids if item],
         'tools': tool_list,
         'tools_complete': bool(tools_complete),
-        'tools_bytes': len(tool_data.encode('utf-8')),
+        'tools_bytes': len(tool_data),
         'truncated_blocks': truncated,
         'redacted': redacted,
         'complete': truncated == 0 and tools_complete,
@@ -294,90 +283,28 @@ def save(root, role, record):
         return ''
 
 
-def record_turn_step(chat, messages, tools, *, labels_for, request_id, step, kind, message_ids,
-                     calibration, image_tokens, cache_prefix, trim_note, sent, cfg=None):
-    """Save diagnostics for this request without changing its outcome."""
-    try:
-        attempt = getattr(getattr(chat, 'memory', None), 'recall_attempt', None)
-        refs = attempt(request_id) if callable(attempt) else None
-        sources = turn_sources(
-            chat.cfg.id, chat.cfg.persona_path, getattr(chat, 'user_persona', None),
-            getattr(chat.cfg, 'voice_style', None))
-
-        def private_browser(name):
-            return isinstance(name, str) and private_browser_tool(getattr(chat, 'mcp_services', None), name)
-
-        save(chat.store.root, chat.cfg.id, build(
-            messages, labels_for(messages), request_id=request_id, step=step,
-            kind=kind, model=(cfg or chat.cfg).provider.get('model'), message_ids=message_ids, sent=sent,
-            autonomy_run_id=chat.bg.run_id if getattr(chat, 'bg', None) else None,
-            estimated_tokens=estimate_request_tokens(messages, tools, calibration,
-                                                     image_tokens=image_tokens),
-            cache_prefix=cache_prefix, trim_note=trim_note or '',
-            memory_ids=refs if isinstance(refs, list) else (chat.turn.memory_refs if hasattr(chat, 'turn') else []), tools=tools,
-            created_at=now(), sources=sources, cfg=chat.cfg,
-            private_browser=private_browser))
-    except Exception:
-        pass
-
-
-def record_relationship_selection(chat, request_id, sent_messages, labels, relationship,
-                                  relationship_preselected_ids, memory_space, calibration, skip_recall):
-    selected = relationship.get('items', [])
-    actual_message = next((msg for msg, label in zip(sent_messages, labels)
-                           if label == 'relationship_base'), None)
-    injected = selected if actual_message is not None else []
-    injected_ids = [item['id'] for item in injected]
-    debug = (getattr(chat.memory, 'last_recall_debug', None)
-             if not skip_recall else None)
-    base_debug = {
-        'chars': relationship.get('chars', 0) if injected else 0,
-        'tokens': estimate_message_tokens([actual_message], calibration) if injected else 0,
-        'stored_count': relationship.get('stored_count', 0),
-        'active_count': relationship.get('active_count', 0),
-        'active_items': list(relationship.get('active_items') or []),
-        'preselected_items': relationship_preselected_ids,
-        'selected_items': [item['id'] for item in selected],
-        'injected_items': injected_ids,
-        'items': injected_ids,
-        'statuses': {item['id']: item['status'] for item in injected},
-        'locked_items': [item['id'] for item in injected if item.get('locked')],
-        'cross_section_conflicts': list(relationship.get('cross_section_conflicts') or []),
-        'dropped': list(relationship.get('dropped') or []),
-        'dropped_total': relationship.get('dropped_total', 0),
-        'dropped_more': relationship.get('dropped_more', 0),
-        'degraded': bool(relationship.get('degraded')),
-        'reason': relationship.get('reason') or '',
-        'space_tokens': memory_space,
-    }
-    try:
-        if isinstance(debug, dict):
-            debug['relationship_base'] = base_debug
-        elif relationship:
-            chat.store.append(f'{chat.cfg.id}/recall-diagnostics.jsonl', {
-                'time': now(), 'request_id': request_id, 'relationship_base': base_debug})
-    except (OSError, UserError):
-        pass
-
-def _request_of(path):
-    return path.name.rsplit('.', 2)[0]
+def _files(directory):
+    """Current snapshots use <request-id>.<step>.json. Leave other files alone."""
+    files = []
+    for path in directory.glob('*.*.json'):
+        request_id, step = path.stem.rsplit('.', 1)
+        if not step.isdecimal():
+            continue
+        try:
+            files.append((path.stat().st_mtime_ns, request_id, path))
+        except OSError:
+            continue  # A concurrent save can prune a file during the scan.
+    return sorted(files, key=lambda row: row[0], reverse=True)
 
 
 def _prune(directory):
-    try:
-        files = sorted(directory.glob('*.json'), key=lambda item: item.stat().st_mtime, reverse=True)
-    except OSError:
-        return
-    keep = set()
-    order = []
-    for path in files:
-        request_id = _request_of(path)
-        if request_id not in order:
-            order.append(request_id)
-        if len(order) <= KEEP_REQUESTS:
-            keep.add(path.name)
-    for path in files:
-        if path.name not in keep:
+    kept = set()
+    for _, request_id, path in _files(directory):
+        if request_id in kept:
+            continue
+        if len(kept) < KEEP_REQUESTS:
+            kept.add(request_id)
+        else:
             try:
                 path.unlink()
             except OSError:
@@ -398,11 +325,9 @@ def _steps(root, role, request_id):
     safe = str(request_id)
     if any(char in safe for char in '/\\*?[]'):
         return []
-    filename = re.compile(re.escape(safe) + r'(?:\.[0-9]+)?\.json')
     rows = []
-    # Match the complete ID: foo.1 must not be read as a step of foo if its record says otherwise.
-    for path in directory.iterdir():
-        if not filename.fullmatch(path.name):
+    for path in directory.glob(safe + '.*.json'):
+        if path.stem.rpartition('.')[0] != safe or not path.stem.rpartition('.')[2].isdecimal():
             continue
         record = _read(path)
         if isinstance(record, dict) and record and str(record.get('request_id') or safe) == safe:
@@ -422,11 +347,9 @@ def for_request(root, role, request_id, *, include_unsent=False):
 
 
 def recent(root, role, limit=12, *, include_unsent=False, raw=False):
-    files = sorted(((mtime, path) for path in folder(root, role).glob('*.json')
-                    if (mtime := _mtime_ns(path)) is not None), key=lambda row: row[0], reverse=True)
+    files = _files(folder(root, role))
     grouped = {}
-    for _, path in (files[:limit] if raw else files):
-        request_id = _request_of(path)
+    for _, request_id, path in (files[:limit] if raw else files):
         if request_id not in grouped:
             if len(grouped) >= max(1, limit):
                 continue
@@ -448,34 +371,15 @@ def recent(root, role, limit=12, *, include_unsent=False, raw=False):
         rows.append({'request_id': request_id, 'kind': latest.get('kind'),
                      'model': latest.get('model'), 'created_at': latest.get('created_at'),
                      'estimated_tokens': max(int(item.get('estimated_tokens') or 0) for item in (sent or records)),
-                     'steps': len(sent), 'unsent': len(records) - len(sent),
-                     'blocks': len(latest.get('blocks') or []),
-                     'truncated_blocks': sum(int(item.get('truncated_blocks') or 0) for item in sent),
-                     'redacted': sum(int(item.get('redacted') or 0) for item in sent),
-                     'complete': all(item.get('complete') for item in (sent or records))})
+                     'steps': len(sent), 'unsent': len(records) - len(sent)})
     return rows
 
 
-def _mtime_ns(path):
-    # A concurrent save may prune a snapshot between glob and stat.
-    try:
-        return path.stat().st_mtime_ns
-    except OSError:
-        return None
-
-
 def previous_request(root, role, record):
-    """Find the preceding request once, including requests created within the same second."""
-    directory = folder(root, role)
-    current_paths = list(directory.glob(str(record['request_id']) + '.*.json'))
-    stamps = {}
-    for path in directory.glob('*.json'):
-        stamp = _mtime_ns(path)
-        if stamp is not None:
-            stamps[path] = stamp
-    cutoff = min((stamps[path] for path in current_paths if path in stamps), default=0)
-    for path in sorted(stamps, key=stamps.get, reverse=True):
-        if _request_of(path) == record.get('request_id') or stamps[path] >= cutoff:
+    files = _files(folder(root, role))
+    cutoff = min((stamp for stamp, key, _ in files if key == record['request_id']), default=0)
+    for stamp, _, path in files:
+        if stamp >= cutoff:
             continue
         previous = _read(path)
         if previous and _sent(previous) and previous.get('kind') == record.get('kind'):
@@ -485,14 +389,9 @@ def previous_request(root, role, record):
 
 def comparison(record, previous):
     before = _block_keys(previous.get('blocks', [])) if previous else {}
-    changes = []
-    for key, block in _block_keys(record.get('blocks', [])).items():
-        old = before.pop(key, None)
-        # Legacy snapshots have no original fingerprint; compare only their recorded range.
-        same = (block['sha256'] == old['sha256'] if old and block.get('sha256') and old.get('sha256')
-                else bool(old) and block.get('text') == old.get('text'))
-        changes.append('无上一轮' if previous is None else '新增' if old is None else '未变' if same else '变化')
-    return {'request_id': previous['request_id'] if previous else None, 'changes': changes,
+    for key in _block_keys(record.get('blocks', [])):
+        before.pop(key, None)
+    return {'request_id': previous['request_id'] if previous else None,
             'removed': [item.get('title') or item.get('label') for item in before.values()],
             'tools_changed': (record.get('tool_schema_sha256') != previous.get('tool_schema_sha256'))
                              if previous else None}
@@ -515,30 +414,44 @@ class TurnSnapshots:
         self.context = context
         self.request_id = request_id
         self.kind = kind
-        self.saved_relationship = False
-
-    def labels_for(self, messages):
-        context = self.context
-        system_labels = [context.labels[id(message)] for message in context.messages
-                         if message.get('role') == 'system' and context.labels.get(id(message))]
-        return turn_labels(messages, context.labels, system_labels)
 
     def step(self, step, messages, tools, sent=True, cfg=None, message_ids=None):
-        context = self.context
-        record_turn_step(
-            self.chat, messages, tools, labels_for=self.labels_for, request_id=self.request_id,
-            step=step, kind=self.kind, message_ids=context.mids if message_ids is None else message_ids, calibration=context.calibration,
-            image_tokens=context.image_tokens, cache_prefix=len(context.head), trim_note=context.trim_note, sent=sent, cfg=cfg or context.cfg)
+        chat, context = self.chat, self.context
+        try:
+            systems = [context.labels[id(m)] for m in context.messages
+                       if m.get('role') == 'system' and context.labels.get(id(m))]
+            labels = turn_labels(messages, context.labels, systems)
+            if step == 1 and context.relationship:
+                self._relationship(sent and 'relationship_base' in labels)
+            attempt = getattr(chat.memory, 'recall_attempt', None)
+            refs = attempt(self.request_id) if callable(attempt) else None
+            record = build(
+                messages, labels, request_id=self.request_id, step=step, kind=self.kind,
+                model=(cfg or context.cfg).provider.get('model'), sent=sent,
+                message_ids=context.mids if message_ids is None else message_ids,
+                autonomy_run_id=chat.bg.run_id if chat.bg else None,
+                estimated_tokens=estimate_request_tokens(messages, tools, context.calibration, image_tokens=context.image_tokens),
+                cache_prefix=len(context.head), trim_note=context.trim_note or '',
+                memory_ids=refs if isinstance(refs, list) else chat.turn.memory_refs, tools=tools,
+                created_at=now(), cfg=chat.cfg,
+                sources=turn_sources(chat.cfg.id, chat.cfg.persona_path, chat.user_persona, getattr(chat.cfg, 'voice_style', None)),
+                private_browser=lambda name: isinstance(name, str) and private_browser_tool(chat.mcp_services, name))
+            save(chat.store.root, chat.cfg.id, record)
+        except Exception:
+            pass  # Diagnostics must never stop a request.
 
-    def save_relationship(self, messages=()):
-        if self.saved_relationship:
-            return
-        self.saved_relationship = True
-        context = self.context
-        record_relationship_selection(
-            self.chat, self.request_id, messages, self.labels_for(messages), context.relationship,
-            context.relationship_preselected_ids, context.memory_space, context.calibration, context.skip_recall)
-
-    def tool_step(self, step, messages, tools, cfg, *, message_ids=None):
-        self.step(step, messages, tools, cfg=cfg, message_ids=message_ids)
-        self.save_relationship(messages)
+    def _relationship(self, sent):
+        chat, base = self.chat, self.context.relationship
+        shown = base['items'] if sent else []
+        evidence = {k: base[k] for k in ('reason', 'dropped', 'cross_section_conflicts') if base.get(k)}
+        evidence['injected_items'] = [item['id'] for item in shown]
+        evidence['statuses'] = {item['id']: item['status'] for item in shown}
+        debug = None if self.context.skip_recall else getattr(chat.memory, 'last_recall_debug', None)
+        if isinstance(debug, dict):
+            debug['relationship_base'] = evidence
+        else:
+            try:
+                chat.store.append(f'{chat.cfg.id}/recall-diagnostics.jsonl', {
+                    'time': now(), 'request_id': self.request_id, 'relationship_base': evidence})
+            except (OSError, UserError):
+                pass

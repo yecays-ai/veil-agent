@@ -1,7 +1,7 @@
 """Ticket 391: the read-only record of where each recall candidate went."""
 import unittest
 from dataclasses import replace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from test_recall_rotation import RecallMemoryFixture, seed_brain_rows
 
@@ -103,7 +103,7 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         store = Store(self.store.root / name)
         cfg = replace(self.memory.cfg, tools={'enabled': True, 'max_steps': 6})
         seed_brain_rows(store.root / 'fake/brain.db', ROWS)
-        memory = Memory(cfg, store, Budget(store), Mock())
+        memory = Memory(cfg, store, Budget(store))
         memory.embedder = lambda: None
         self.addCleanup(memory.__exit__, None, None, None)
         hub = Hub('Example', ActivityState(store.root / 'fake/state.json'))
@@ -244,7 +244,7 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
             return 'Got it.', 100, 20, 0
         chat = self.chat(provider)
         # Leave room for the pin, but not the other record's minimum excerpt.
-        chat.cfg.provider['max_input_tokens'] = 885
+        chat.cfg.provider['max_input_tokens'] = 820  # ~732 fixed + 88 for one short card and header.
         chat.send('garden roses')
         debug = self.memory.last_recall_debug
         self.assertIn('Garden roses are red.', str(sent))
@@ -260,7 +260,7 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
             return 'Got it.', 100, 20, 0
         chat = self.chat(provider)
 
-        chat.cfg.provider['max_input_tokens'] = 835
+        chat.cfg.provider['max_input_tokens'] = 770  # ~732 fixed + 38, below even the shortest preview.
         chat.send('garden roses')
         self.assertNotIn('rose', self.memory.last_context_refs)
         self.assertNotIn('rose', self.memory.last_recall_debug['injected'])

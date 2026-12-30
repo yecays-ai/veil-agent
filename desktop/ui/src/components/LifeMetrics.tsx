@@ -1,7 +1,7 @@
 import { Bell, CalendarClock, ChevronDown, MoonStar } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../liveChat";
-import { HairlineSwitch, useAsyncTask, VEIL_ACCENT_STYLE, VEIL_INPUT, VEIL_INPUT_STYLE, VEIL_PANEL_STYLE } from "./uiPrimitives";
+import { HairlineSwitch, useAsyncTask, VEIL_ACCENT_STYLE, VEIL_INPUT } from "./uiPrimitives";
 
 const labels = { sleep: "睡眠", steps: "步数", heart: "心率", usage: "使用情况" };
 type Metric = keyof typeof labels;
@@ -20,7 +20,7 @@ type Day = Values & { unverified?:boolean; awakenings?:number; night_awake?:numb
 type Report = Info & {sync:{attempted_at?:number;accepted_at?:number;last_complete?:string;error?:string}; current:Summary; previous:Summary; rows:Day[]; next_offset?:number};
 const panel = "veil-card-strong rounded-2xl p-4 space-y-3";
 const button = "rounded-xl min-h-11 px-3 py-2.5 text-[14px] font-medium veil-press disabled:opacity-50";
-const field = { className: VEIL_INPUT + " block max-w-full min-w-0 min-h-11 mt-1.5", style: VEIL_INPUT_STYLE };
+const field = { className: VEIL_INPUT + " block max-w-full min-w-0 min-h-11 mt-1.5" };
 const switchRow = "flex items-center justify-between gap-3 min-h-12";
 const range = (s:Summary) => s.start.slice(0,4)===s.end.slice(0,4) && s.end.startsWith(String(new Date().getFullYear()))
   ? s.start.slice(5).replace("-","/")+" – "+s.end.slice(5).replace("-","/")
@@ -80,7 +80,7 @@ function SleepCare({ rule, settings, change, busy, onConnect }: {
           <label>每晚目标（分钟）<input required type="number" inputMode="numeric" {...field} min="1" max="1440" name="goal" defaultValue={rule.goal_minutes}/></label>
           <label>连续不足（晚）<input required type="number" inputMode="numeric" {...field} min="1" max="31" name="nights" defaultValue={rule.nights}/></label>
           <label>最早提醒时间<input required type="time" {...field} name="time" defaultValue={rule.time || "09:00"}/></label>
-          <button disabled={busy || !rule.enabled} style={VEIL_ACCENT_STYLE} className={button+" w-full"}>保存睡眠约定</button>
+          <button disabled={busy || !rule.enabled} className={button+" w-full" + " bg-accent text-accent-ink"}>保存睡眠约定</button>
         </form>
       </details>
       <details key={rule.review}>
@@ -97,7 +97,7 @@ function SleepCare({ rule, settings, change, busy, onConnect }: {
           change("care",{op:"followup",followup_status:"scheduled",snoozed_until:when.toISOString()},"复查时间已保存");
         }}>
           <label>复查日期和时间<input {...field} required name="at" type="datetime-local"/></label>
-          <button disabled={busy || !rule.enabled} className={button+" w-full"} style={VEIL_ACCENT_STYLE}>约时间</button>
+          <button disabled={busy || !rule.enabled} className={button+" w-full" + " bg-accent text-accent-ink"}>约时间</button>
         </form>
       </details>
     </section>
@@ -109,10 +109,10 @@ function SleepCare({ rule, settings, change, busy, onConnect }: {
       {!!rule.nights && !!rule.streak && <p>连续 {rule.streak} 晚未达标</p>}
       {rule.review && rule.notified && <p>{rule.pending?.reason==="review" ? "新数据已到，待复查" : "已提醒，等待新睡眠记录"}</p>}
       <div className="flex flex-wrap gap-2">
-        {(rule.pending || (rule.last && !rule.acknowledged)) && <button className={button} style={VEIL_PANEL_STYLE} disabled={busy}
+        {(rule.pending || (rule.last && !rule.acknowledged)) && <button className={button + " veil-card-strong"} disabled={busy}
           onClick={()=>change("care",{op:"followup",followup_status:"completed"},"已确认本次提醒")}>知道了</button>}
         {([[rule.paused?"active":"paused",rule.paused?"恢复约定":"暂停约定"],["cancelled","停止提醒"]]).map(([state,title])=>
-          <button key={state} className={button} style={VEIL_PANEL_STYLE} disabled={busy}
+          <button key={state} className={button + " veil-card-strong"} disabled={busy}
             onClick={()=>change("care",{op:"followup",followup_status:state})}>{title}</button>)}
       </div>
     </section>}
@@ -287,7 +287,7 @@ export default function LifeMetrics({ revision, section, onConnect }: Props) {
         <div className="space-y-2 pt-2 break-words">
           <p>{r.day} · {r.sources.join("、")}{r.observed_at && " · 采集于 "+short(r.observed_at)}</p>
           {r.measured_at && <p>最近测量 {short(r.measured_at)}（非全天平均）</p>}
-          {r.choices?.map(c=><button type="button" key={c.start+c.end} className={button+" block text-left"} style={VEIL_PANEL_STYLE}
+          {r.choices?.map(c=><button type="button" key={c.start+c.end} className={button+" block text-left" + " veil-card-strong"}
             disabled={busy} onClick={()=>change("metrics_main",{day:r.day,source:r.sources[0],observed_at:r.observed_at,start:c.start,end:c.end},"已确认主睡眠，统计已更新")}>
             {short(c.start)} – {short(c.end)} · {duration(c.seconds)}　设为主睡眠
           </button>)}
@@ -304,8 +304,7 @@ export default function LifeMetrics({ revision, section, onConnect }: Props) {
           {r.sleep_hr && <p>睡眠心率 {value("heart",r.sleep_hr)} · {r.sleep_hr.count} 次采样</p>}
           {metric==="usage" && <p>VEIL {duration(r.veil_seconds)} · 聊天 {duration(r.chat_seconds)}</p>}
           {r.apps?.map(a=><p key={a.name}>{a.name} · {a.opens} 次 · {duration(a.seconds)}</p>)}
-          {r.available_sources?.map(source=><button className={button} key={source} disabled={busy}
-            style={VEIL_PANEL_STYLE} onClick={()=>change("metrics_settings",{metric,source,day:r.day})}>从这天起采用 {source}</button>)}
+          {r.available_sources?.map(source=><button className={button + " veil-card-strong"} key={source} disabled={busy} onClick={()=>change("metrics_settings",{metric,source,day:r.day})}>从这天起采用 {source}</button>)}
           <button type="button" className="underline" disabled={busy} onClick={()=>remove(r.day)}>删除这一天</button>
         </div>
       </details>)}
@@ -325,9 +324,9 @@ export default function LifeMetrics({ revision, section, onConnect }: Props) {
         change("metrics_restore",{metric,day:new FormData(e.currentTarget).get("day")},"已允许补录这一天");
       }}>
         <label>恢复自动导入的日期<input {...field} required type="date" name="day"/></label>
-        <button disabled={busy} className={button} style={VEIL_PANEL_STYLE}>允许重新导入这天</button>
+        <button disabled={busy} className={button + " veil-card-strong"}>允许重新导入这天</button>
       </form>
-      <button className={button} style={{color:"var(--veil-danger)"}} disabled={busy} onClick={()=>remove()}>删除全部{labels[metric]}数据</button>
+      <button className={button + " text-danger"} disabled={busy} onClick={()=>remove()}>删除全部{labels[metric]}数据</button>
     </details>
   </div>;
 }

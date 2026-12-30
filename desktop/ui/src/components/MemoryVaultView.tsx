@@ -37,7 +37,6 @@ type Memory = {
   edit_revision?: string;
   sha256?: string;
   event?: { event_id: string; title: string };
-  version_count?: number;
   recalled?: number;
   peter_after_lan?: boolean;
 };
@@ -236,8 +235,7 @@ export function MemoryVaultView({
 
   return (
     <div
-      className={"flex-1 h-full min-h-0 flex flex-col w-full mx-auto overflow-hidden " + (mode === "mobile" ? "px-4 pt-3 pb-4" : "px-7 lg:px-11 pt-4 pb-6 max-w-[1340px]")}
-      style={{ color: "var(--veil-ink)" }}
+      className={"flex-1 h-full min-h-0 flex flex-col w-full mx-auto overflow-hidden " + (mode === "mobile" ? "px-4 pt-3 pb-4" : "px-7 lg:px-11 pt-4 pb-6 max-w-[1340px]") + " text-ink"}
     >
       <MemoryViewHeader
         title="记忆库"
@@ -480,7 +478,7 @@ export function MemoryVaultView({
                         </MemoryButton>
                         {selected.peter_after_lan && <MemoryButton disabled={busy} onClick={() => void write("seen")}>知道了</MemoryButton>}
                         <MemoryButton
-                          style={{ ...surface, color: "var(--veil-danger)" }}
+                          className="veil-card-strong text-ink text-danger"
                           disabled={busy || (!!selected.delete_pending && !selected.confirmed_delete)}
                           onClick={() => void write(
                             "delete",

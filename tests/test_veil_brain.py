@@ -115,13 +115,14 @@ class VeilBrainTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db:
             legacy = veil_brain.canonical_digest(db)
             expected = veil_brain.table_fingerprints(db)
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         with patch.object(primitives, '_digest_table', wraps=primitives._digest_table) as stream:
             with closing(brain_writer.connect_write(self.db)) as db:
                 self.assertEqual(veil_brain.canonical_digest(db), legacy)
                 self.assertEqual(json.loads(db.execute(
                     "SELECT value FROM meta WHERE key='digest'").fetchone()[0]), expected)
         scans = [call.args[1] for call in stream.call_args_list]
-        existing = [t for t in expected if t != 'experience_recoveries']
+        existing = [t for t in expected if t in tables]
         self.assertEqual(scans, existing * 2)  # one upgrade pass, one explicit verification
 
     def test_receipt_write_does_not_resave_or_scan_canonical_digest(self):

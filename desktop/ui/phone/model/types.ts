@@ -62,7 +62,6 @@ export interface DesktopState {
   widgets: WidgetInstance[];
   dock: BuiltinAppId[];
   folders: Record<FolderId, DesktopFolder>;
-  iconImages?: Partial<Record<BuiltinAppId, string>>;
   wallpaperFit?: "cover" | "contain";
   legacyDecoration?: Record<string, unknown>;
   wallpaperBlur?: number; // 0..24 px

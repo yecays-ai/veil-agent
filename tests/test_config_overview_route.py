@@ -12,14 +12,13 @@ class ConfigOverviewRouteTests(TestCase):
     def setUp(self):
         self.models = Mock()
         self.models.public.return_value = {
-            'use': {'peter': 'builtin:chat', 'background': 'builtin:next', 'dream': 'follow-chat'},
-            'use_explicit': {'peter': True, 'background': True},
+            'use': {'peter': 'builtin:chat', 'dream': 'follow-chat'},
+            'use_explicit': {'peter': True},
             'endpoints': [{'key_hint': 'fixture-secret-hint'}],
         }
         self.models.chosen.return_value = ('builtin:chat', 'Chat', {'model': 'fixture-chat'})
         hub = SimpleNamespace(chat=SimpleNamespace(cfg=SimpleNamespace(id='fixture', models=self.models,
-                                                                       provider={'model': 'fixture-chat'})),
-                              background_running='builtin:current')
+                                                                       provider={'model': 'fixture-chat'})))
         self.request = LocalRequestHandler.__new__(LocalRequestHandler)
         self.request.server = SimpleNamespace(hub=hub, token='fixture-token', gateway_token=None, server_address=('127.0.0.1', 65000))
         self.request.headers = {'Host': '127.0.0.1:65000', 'X-Token': 'fixture-token'}
@@ -37,6 +36,11 @@ class ConfigOverviewRouteTests(TestCase):
         dream = next(entry for entry in view['entries'] if entry['key'] == 'models.dream')
         self.assertEqual('follow-chat', dream['configured']['value'])
         self.assertEqual('builtin:chat', dream['effective']['value'])
+
+    def test_unknown_role_selection_does_not_echo_unvalidated_text(self):
+        self.models.public.return_value['use']['glance'] = 'fixture-private-value'
+        response = self.request._get_config_overview(urlparse(self.request.path), {})
+        self.assertNotIn(b'fixture-private-value', response.body)
 
     def test_cannot_select_another_role(self):
         self.request.path += '?role=another'

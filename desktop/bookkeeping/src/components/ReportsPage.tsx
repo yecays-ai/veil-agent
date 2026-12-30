@@ -219,12 +219,7 @@ function CategoryBreakdown({slices, reportType, onDrill}: {
   );
 }
 
-export const ReportsPage: React.FC<ReportsPageProps> = ({
-  categories,
-  transactions,
-  onDrillDownCategory,
-  onSelectTransaction,
-}) => {
+export const ReportsPage: React.FC<ReportsPageProps> = (props) => {
   const [selection, setSelection] = useState<ReportPeriod | null>(null);
   const period = selection ?? currentPeriod();
   const names = useMemberNames();
@@ -256,7 +251,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
   const {totalAmount, txCount, lanTotal, peterTotal, sharedTotal, slices, barBuckets, topItems} = useMemo(() => {
     const matchesPeriod = periodFilter(drillKey);
-    const list = transactions.filter(tx => tx.type === reportType && matchesPeriod(tx));
+    const list = props.transactions.filter(tx => tx.type === reportType && matchesPeriod(tx));
     const bucketMap = new Map<string, ChartPoint>();
 
     for (const tx of list) {
@@ -274,11 +269,11 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     }
 
     return {
-      ...categoryTotals(categories, list),
+      ...categoryTotals(props.categories, list),
       barBuckets: Array.from(bucketMap.values()).sort((a, b) => a.id.localeCompare(b.id)),
       topItems: list.sort((a, b) => b.amount - a.amount).slice(0, 3),
     };
-  }, [categories, transactions, periodMode, drillKey, selectedYear, reportType]);
+  }, [props.categories, props.transactions, periodMode, drillKey, selectedYear, reportType]);
 
   const lanPct = totalAmount > 0 ? Math.round((lanTotal / totalAmount) * 100) : 0;
   const peterPct = totalAmount > 0 ? 100 - lanPct : 0;
@@ -384,7 +379,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       )}
 
       <CategoryBreakdown key={chartKey} slices={slices} reportType={reportType}
-        onDrill={id => onDrillDownCategory(drillKey, id, reportType)} />
+        onDrill={id => props.onDrillDownCategory(drillKey, id, reportType)} />
       {barBuckets.length > 0 && (
         <section aria-label={periodMode === 'year' ? '年度各月柱状图' : '当月每日柱状图'} className="warm-card rounded-[22px] p-4">
           <SpendingBars key={chartKey} series={barBuckets} />
@@ -399,12 +394,12 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           </div>
           <div className="divide-y divide-ledger-surface-muted">
             {topItems.map((tx, idx) => {
-              const meta = getCategoryMeta(categories, tx.category);
+              const meta = getCategoryMeta(props.categories, tx.category);
               return (
                 <button
                   key={tx.id}
                   type="button"
-                  onClick={() => onSelectTransaction(tx)}
+                  onClick={() => props.onSelectTransaction(tx)}
                   className="w-full py-2.5 px-2 -mx-2 rounded-[13px] flex items-center justify-between gap-3 text-left hover:bg-ledger-shell-solid active:bg-ledger-surface-muted transition-colors"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">

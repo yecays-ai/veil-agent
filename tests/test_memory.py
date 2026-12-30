@@ -51,11 +51,10 @@ class MemoryTests(unittest.TestCase):
             {'model': 'fake-embedding', 'base_url': 'https://example.invalid/v1',
              'dimensions': 3, 'input_cny_per_million': '0.07'})
         self.budget = Budget(self.store)
-        self.model = Mock()
         self.memory = self.open()
 
     def open(self):
-        memory = Memory(self.cfg, self.store, self.budget, self.model)
+        memory = Memory(self.cfg, self.store, self.budget)
         memory.embedder = lambda: None
         self.addCleanup(memory.__exit__, None, None, None)
         return memory
@@ -298,6 +297,7 @@ class MemoryTests(unittest.TestCase):
         chat.send('hello')
         sent = model.call_args.args[0]
         self.assertIn('Long-term memory:', sent[1]['content'])
+        self.assertNotIn('hold', sent[1]['content'])
         self.assertTrue(any('not newly said' in row['content'] and 'hello world' in row['content'] for row in sent))
         self.assertEqual([r['role'] for r in self.store.read('fake/chat.jsonl')], ['user', 'assistant'])
 

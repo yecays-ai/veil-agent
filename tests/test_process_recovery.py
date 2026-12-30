@@ -146,7 +146,7 @@ class ProcessRecoveryTests(unittest.TestCase):
                          f"long-state child failed; stdout={restarted.stdout!r}; stderr={restarted.stderr!r}")
         from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint
         saved = json.loads(restarted.stdout)
-        self.assertIsNone(saved["pending_action"])
+        self.assertIsNone(saved.get("pending_action"))
         store = Store(state / "data")
         checkpoint = InvestigationCheckpoint(store, "peter")
         guard = checkpoint.tool_replay_guard(autonomy=True, checkpoint_resuming=False,
@@ -175,7 +175,7 @@ class ProcessRecoveryTests(unittest.TestCase):
                 with self.assertRaises(UserError) as caught:
                     Store(target / "data")
                 guidance = str(caught.exception)
-                for part in (str(safety), "backup_restore.py restore --backup", "--replace"):
+                for part in (str(safety), "-m veil.system.backup_restore restore --backup", "--replace"):
                     self.assertIn(part, guidance)
                 messages = []
                 _, second_safety = backup_restore.restore_backup(

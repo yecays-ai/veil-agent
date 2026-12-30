@@ -16,16 +16,11 @@ from veil.brain.storage.primitives import (
 SCHEMA_VERSION = 5
 
 # Ledger paths map to SQLite. Preserve row order and intentional duplicates.
-EVENT_LEDGER_FILES = {
-    'stage-evidence.jsonl': 'stage-evidence',
-    'event-versions.jsonl': 'event-version',
-    'event-review.jsonl': 'event-review',
-    'event-ops.jsonl': 'event-op',
-    'event-projections.jsonl': 'event-projection',
-    'event-revisions.jsonl': 'event-revision',
-    'event-dream-report.jsonl': 'event-dream-report',
-}
-EVENT_STATE_FILE = 'event-dream.json'
+RETIRED_EVENT_FILES = frozenset({
+    'events.jsonl', 'event-stages.jsonl', 'stage-evidence.jsonl', 'event-versions.jsonl',
+    'event-review.jsonl', 'event-ops.jsonl', 'event-projections.jsonl', 'event-revisions.jsonl',
+    'event-dream-report.jsonl', 'event-dream.json',
+})
 EVENT_LEDGER_SCHEMA = """
 CREATE TABLE IF NOT EXISTS event_ledger(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -41,9 +36,6 @@ CREATE INDEX IF NOT EXISTS event_ledger_kind
     ON event_ledger(kind, ledger_seq, id);
 CREATE INDEX IF NOT EXISTS event_ledger_event ON event_ledger(event_id);
 CREATE INDEX IF NOT EXISTS event_ledger_stage ON event_ledger(stage_id) WHERE kind='stage-evidence';
-CREATE TABLE IF NOT EXISTS event_ledger_imports(
-    source_file TEXT PRIMARY KEY, sha256 TEXT NOT NULL,
-    row_count INTEGER NOT NULL, completed_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS event_state(
     key TEXT PRIMARY KEY, payload_json TEXT NOT NULL, updated_at TEXT);
 """
@@ -136,17 +128,14 @@ def _native_row(keys, values, payload, *, required=()):
     return payload
 
 
-def append_ledger(connection, kind, row, *, source_file='__live__', source_seq=None,
-                  ledger_seq=None):
-    """Retain imported rows verbatim; live stage citations store their owner only in columns."""
+def append_ledger(connection, kind, row):
     stage_id = row.get('stage_id')
-    payload = (row if source_seq is not None or kind != 'stage-evidence' or not stage_id
-               else {k: v for k, v in row.items() if k != 'stage_id'})
+    payload = ({k: v for k, v in row.items() if k != 'stage_id'}
+               if kind == 'stage-evidence' and stage_id else row)
     connection.execute(
-        'INSERT INTO event_ledger(ledger_seq,kind,source_file,source_seq,at,event_id,stage_id,memory_id,payload_json) '
-        'VALUES(COALESCE(?,(SELECT COALESCE(MAX(ledger_seq),-1)+1 FROM event_ledger WHERE kind=?)),?,?,?,?,?,?,?,?)',
-        (ledger_seq, kind, kind, source_file, source_seq, row.get('at') or row.get('time'),
-         row.get('event_id'), stage_id, row.get('memory_id'), _as_json(payload)))
+        "INSERT INTO event_ledger(ledger_seq,kind,source_file,at,event_id,stage_id,memory_id,payload_json) "
+        "VALUES((SELECT COALESCE(MAX(ledger_seq),-1)+1 FROM event_ledger WHERE kind=?),?,'__live__',?,?,?,?,?)",
+        (kind, kind, row.get('at') or row.get('time'), row.get('event_id'), stage_id, row.get('memory_id'), _as_json(payload)))
 
 
 def chat_revisions(connection, event_ids, *, cards=(), event_payload=True):

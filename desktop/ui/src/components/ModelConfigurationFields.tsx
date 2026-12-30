@@ -21,7 +21,6 @@ export type Model = {
   input_cny_per_million?: string;
   cached_input_cny_per_million?: string;
   output_cny_per_million?: string;
-  input_modalities?: string[];
   [key: string]: unknown;
 };
 
