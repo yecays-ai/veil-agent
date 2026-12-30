@@ -71,7 +71,7 @@ export function WidgetPickerSheet(props: WidgetPickerSheetProps) {
                   <span className="text-[13px] font-semibold">{item.title}</span>
                   <Plus size={14} />
                 </div>
-                <span className="text-[11px]" style={{ color: "var(--veil-ink-secondary)" }}>{item.desc}</span>
+                <span className="text-[11px]" style={{ color: "var(--veil-ink-secondary)" }}>{item.size.replace("x", "×")}</span>
               </button>
             ))}
           </div>

@@ -54,9 +54,7 @@ export function FolderModal(props: FolderModalProps) {
         })}
       </div>
 
-      <div className="text-xs text-white/80">
-        {editMode ? "点图标左上角箭头可移回桌面" : "轻触空白处收起"}
-      </div>
+      {editMode && <div className="text-xs text-white/80">点箭头移回桌面</div>}
     </div>
   );
 }
