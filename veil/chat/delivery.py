@@ -43,9 +43,9 @@ def _append_local_reply(chat, event):
         if chat.turn.reply_current:
             try:
                 if not chat.turn.reply_current():
-                    raise UserError('提醒内容已经变化，未发送旧回复。')
+                    raise UserError('回复依据已变化，未发送旧回复。')
             except (ValueError, TypeError) as exc:
-                raise UserError('无法核对日历，已停止发送提醒。') from exc
+                raise UserError('无法核对回复依据，已停止发送。') from exc
         if not external_chat_source(event.get('source')) and interactions.relationship_state(chat)['user']['blocked']:
             event['delivery_rejected'] = 'blocked'
         replaced = chat.turn.regeneration_replaced_ids

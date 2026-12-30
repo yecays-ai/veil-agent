@@ -138,9 +138,14 @@ def _ok_date(value):
     return True
 
 
-def _event_summary(row):
+def _event_summary(row, *, details=False):
     fields = ('id', 'kind', 'date', 'time', 'title', 'state', 'created_by', 'remind', 'remind_before')
-    return {k: row[k] for k in fields if k in row}
+    summary = {k: row[k] for k in fields if k in row}
+    if details:
+        summary['content'] = row.get('content', '')
+    elif row.get('content'):
+        summary['has_content'] = True
+    return summary
 
 
 class LifeRecords:
@@ -558,8 +563,9 @@ class LifeRecords:
     def current_due_reminder(self, event):
         if not isinstance(event,dict): return None
         row=next((r for r in self.read() if r.get('id')==event.get('id')),None)
-        if (not row or row.get('state')!='active'
-                or row.get('reminder_revision',row.get('updated_at'))!=event.get('schedule_revision')):
+        if (not row or row.get('kind') != 'event' or row.get('state') != 'active' or not row.get('remind')
+                or row.get('reminder_revision', row.get('updated_at')) != event.get('schedule_revision')
+                or any(row.get(k) != event.get(k) for k in ('date', 'time', 'remind_before'))):
             return None
         return {**event,**{k:row.get(k) for k in ('title','date','time','created_by','remind_before')},
                 'revision':row.get('updated_at')}
@@ -854,16 +860,16 @@ class LifeRecords:
         today = current.date().isoformat()
         rows = [effective(row, today) for row in saved
                 if row.get('kind') not in ('diary', 'sticky') and (not kind or row.get('kind') == kind)]
-        if 'state' in args:
-            rows = [r for r in rows if r.get('state') == args['state']]
+        state = args.get('state', 'active' if kind == 'deadline' else None)
+        if state is not None:
+            rows = [r for r in rows if r.get('state') == state]
         if 'id' in args:
             rows = [r for r in rows if r['id'] == args['id']]
         if kind == 'deadline':
-            active = sorted((row for row in rows if row.get('state') == 'active'), key=lambda row: row['date'])
             return [
-                {**{key: row[key] for key in ('id', 'title', 'content', 'date')},
+                {**{key: row[key] for key in ('id', 'title', 'content', 'date', 'state')},
                  'days_left': (calendar_date.fromisoformat(row['date']) - current.date()).days}
-                for row in active
+                for row in sorted(rows, key=lambda r: r['date'])
             ], 'deadlines'
 
         if ranged or kind == 'event':
@@ -876,7 +882,7 @@ class LifeRecords:
                 events = ([r for r in events if r['date'] >= today]
                           + [r for r in reversed(events) if r['date'] < today])
             if 'id' not in args:
-                events = [_event_summary(r) for r in events[:200]]
+                events = [_event_summary(r, details=ranged) for r in events[:200]]
             return events, 'life records'
 
         weekly = [row for row in rows if row.get('repeat') == 'weekly']
@@ -888,8 +894,11 @@ class LifeRecords:
                     row['occurrence'] = {'day': day, **current_weekly_check(entry, current)}
         visible, _ = fold_completed(rows)
         if not kind and 'id' not in args:
-            visible.sort(key=lambda r: r['kind'] == 'event' and r['date'] == today)
-            return [_event_summary(r) if r['kind'] == 'event' else r for r in reversed(visible[-100:])], 'life records'
+            # Don't let the event archive evict standing tasks or reverse their order.
+            current = [_event_summary(r) for r in visible if r['kind'] == 'event' and r['date'] == today]
+            other = [r for r in visible if r['kind'] != 'event']
+            events = [_event_summary(r) for r in reversed(visible) if r['kind'] == 'event' and r['date'] != today]
+            return (current + other + events)[:100], 'life records'
         return visible[-100:], 'life records'
 
     def invoke(self, args):

@@ -358,7 +358,10 @@ def _open_original(chat, row, index, tool_call_id, reader, limit, *, offset=0, v
         versions = (getattr(chat.turn, 'dream_pending', None) or {}).get('dig_back_versions') or {}
         if ver := versions.get(mid):
             dream_reads = {mid: read_version or ver}
-    if offset or version or (text != full_text and (dream or not row.get('media'))):
+    media = row.get('media') if isinstance(row.get('media'), dict) else {}
+    voice = media.get('kind') == 'voice' and media.get('mime') == 'audio/wav' and isinstance(media.get('id'), str)
+    image = str(media.get('mime', '')).startswith('image/')
+    if offset or version or (text != full_text and (dream or not (voice or image))):
         digest = sha256(full_text.encode()).hexdigest()
         if (type(offset) is not int or not 0 <= offset < len(full_text)
                 or ((offset or version) and version != digest)):
@@ -374,18 +377,14 @@ def _open_original(chat, row, index, tool_call_id, reader, limit, *, offset=0, v
                                  chat_source_versions=source_versions if complete else None), '成功'
     if text != full_text:
         source_versions = None
-    media = row.get('media')
-    if not isinstance(media, dict):
-        return (ChatHistoryResult(text, dream_chat_reads=dream_reads, chat_source_versions=source_versions)
-                if dream_reads or source_versions else text), '成功'
-    if media.get('kind') == 'voice' and media.get('mime') == 'audio/wav' and isinstance(media.get('id'), str):
+    if voice:
         if not transcript:
             text += '\n[Voice transcript is still pending; only a native-audio route can listen to the original recording.]'
         replay = {'id': media['id'], 'message_id': mid, 'mime': 'audio/wav',
                   'filename': media.get('filename') or media['id'] + '.wav', 'name': media.get('name') or 'voice message',
                   'transcript': _clip_result(transcript, limit), 'historical': True, 'tool_call_id': str(tool_call_id or '')}
         return ChatHistoryResult(_clip_result(text, limit), replay, dream_chat_reads=dream_reads), '成功'
-    if not str(media.get('mime', '')).startswith('image/'):
+    if not image:
         return (ChatHistoryResult(text, dream_chat_reads=dream_reads, chat_source_versions=source_versions)
                 if dream_reads or source_versions else text), '成功'
     pictures = [{k: v for k, v in media.items() if k != 'album'}, *(media.get('album') or [])]

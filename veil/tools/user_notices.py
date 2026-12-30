@@ -388,11 +388,9 @@ def deliver(chat, payload, output):
 
 
 def daily_due(chat, due, output):
-    def remaining():
-        return [r['title'] for r in chat.life_records.pending_daily(due['day'], due['ids'])]
-
+    # Completing a task during this wake is expected. Only refresh the list before sending it to the model.
     try:
-        pending = remaining()
+        pending = [r['title'] for r in chat.life_records.pending_daily(due['day'], due['ids'])]
     except (OSError, ValueError, TypeError):
         if notice := calendar_read_error(chat):
             output(notice)
@@ -401,7 +399,6 @@ def daily_due(chat, due, output):
         return
     try:
         reply = chat.send('The calendar daily to-do reminder became due.', persist_user=False,
-                          reply_current=lambda: remaining() == pending,
                           extra_context=(f"The unfinished daily to-dos belong to {due['day']}: "
                                          + '; '.join(pending) + '. '
                                          + f"Diary for that day is diary/{due['day']}.md. "
@@ -467,10 +464,14 @@ def calendar_due(chat, due, output):
     if due['outcome'] == 'missed':
         output(LifeNotice(f"错过的提醒：{due['time']} {due['title']}", due['id']))
     else:
+        def still_current():
+            current = chat.life_records.current_due_reminder(due)
+            return current is not None and current['title'] == due['title']
+
         try:
             reply = chat.send(f"A calendar reminder became due: {due['title']}, {due['date']} {due['time']}.",
                               persist_user=False, force_reply=True,
-                              reply_current=lambda: chat.life_records.current_due_reminder(due) == due,
+                              reply_current=still_current,
                               extra_context=(f"Written by {due['created_by']}; remind {due['remind_before']} minutes "
                                              f"before; late by {due['late_minutes']} minutes."))
         except (TooLong, RequestFailed, UserError):

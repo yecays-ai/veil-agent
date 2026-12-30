@@ -163,6 +163,11 @@ class LearnedContextChatTests(unittest.TestCase):
         end, complete = read(dict(message_id='long', offset=page['next_offset'], version=page['version']))
         self.assertIn(bodies[1][2], page['text'] + json.loads(end)['text'])
         self.assertEqual(full, complete)
+        self.store.append('test/chat.jsonl', dict(role='user', message_id='file', content=bodies[1][2],
+                                                  media={'kind': 'file', 'mime': 'text/plain'},
+                                                  time='2026-12-28T10:30:00+08:00'))
+        file_page, _ = read({'message_id': 'file'})
+        self.assertIsNotNone(json.loads(file_page)['next_offset'])
         chat.cfg.tools['max_result_bytes'] = 80
         text, clipped = read({'message_id': 'long'})
         self.assertIn('(cut;', text)

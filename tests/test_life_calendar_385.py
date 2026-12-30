@@ -58,14 +58,31 @@ class SharedCalendarTests(CalendarFixture):
             rows = json.loads(self.records.invoke(query)[0])
             self.assertEqual(rows[0]['date'], day)
             self.assertNotIn('created_at', rows[0])
+            self.assertTrue(rows[0]['has_content'])
+            self.assertNotIn('content', rows[0])
             today, = json.loads(self.records.invoke(dict(query, date=day, state='active'))[0])
-            self.assertEqual(today['title'], day)
+            self.assertEqual((today['title'], today['content']), (day, 'details'))
             detail, = json.loads(self.records.invoke(dict(query, id=today['id']))[0])
             self.assertEqual(detail['content'], 'details')
             late = dict(kind='event', title='Dinner', time='20:00', remind=True)
             with self.assertRaisesRegex(ValueError, '准时'):
                 self.records.write(dict(late, remind_before=15), 'user')
             self.assertTrue(self.records.write(late, 'user')['remind'])
+
+    def test_mixed_list_keeps_standing_tasks_and_explicit_deadline_state(self):
+        records = self.records
+        records.write(dict(kind='note', repeat='daily', title='Diary'), 'user')
+        records.write(dict(kind='plan', title='Trip'), 'user')
+        records.write(dict(kind='deadline', title='Filed', state='completed'), 'user')
+        old = records.write(dict(kind='event', title='Archive', date='2020-01-01'), 'user')
+        records._save(records.read() + [dict(old, id=str(i)) for i in range(100)])
+        records.write(dict(kind='event', title='Today'), 'user')
+        rows = json.loads(records.invoke(dict(action='list'))[0])
+        self.assertEqual([r['title'] for r in rows[:4]], ['Today', 'Diary', 'Trip', 'Filed'])
+        query = dict(action='list', kind='deadline')
+        self.assertEqual(json.loads(records.invoke(query)[0]), [])
+        done, = json.loads(records.invoke(dict(query, state='completed'))[0])
+        self.assertEqual((done['title'], done['state']), ('Filed', 'completed'))
 
     def test_range_list_returns_every_event_in_order(self):
         for day, time in (('2026-11-21', ''), ('2026-11-20', '18:00'), ('2026-11-20', '09:00'), ('2026-12-01', '')):
