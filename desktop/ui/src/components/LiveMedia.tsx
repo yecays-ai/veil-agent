@@ -384,6 +384,12 @@ function LiveMediaItem({message, compact, showTranscript, transcriptStatus}: Med
   }, [showTranscript, message.id, Boolean(transcript)]);
 
   if (isVoice(media)) {
+    const voiceStatus = message.voiceState;
+    const receipt = voiceStatus && [
+      voiceStatus.play_state === 'complete' ? `已完整听过 ${voiceStatus.play_count} 次` :
+        voiceStatus.play_state === 'partial' ? '已听部分' : '未播放',
+      voiceStatus.transcript_viewed && '已查看转文字',
+    ].filter(Boolean).join(' · ');
     return (
       <div className={`max-w-full min-w-0 flex flex-col gap-1.5 ${message.sender === "user" ? "items-end" : "items-start"}`} data-voice-transcript-available={Boolean(transcript) || undefined}>
         <div
@@ -407,7 +413,7 @@ function LiveMediaItem({message, compact, showTranscript, transcriptStatus}: Med
               <span key={i} className="w-[2px] rounded-full" style={{ height: h, backgroundColor: "var(--veil-accent)", opacity: playing ? 1 : 0.65 }} />
             ))}
           </span>
-          <span data-voice-clock className="text-[11px] tabular-nums whitespace-nowrap text-ink-muted">
+          <span data-voice-clock data-voice-play-state={message.voiceState?.play_state} data-voice-transcript-viewed={message.voiceState?.transcript_viewed} className="text-[11px] tabular-nums whitespace-nowrap text-ink-muted">
             {remaining === 0 ? "0:00" : formatClock(remaining ?? duration)}
           </span>
           <audio
@@ -429,6 +435,7 @@ function LiveMediaItem({message, compact, showTranscript, transcriptStatus}: Med
           {media.delivery_error && <span role="status" className="text-[11px] text-danger">{media.delivery_error}</span>}
           {failed && <span role="status" className="text-[11px] text-danger">录音不可用</span>}
         </div>
+        {receipt && !compact && <span className="text-[11px] text-ink-muted">{receipt}</span>}
         {!compact && showTranscript && (
           <p data-voice-transcript className={`max-w-full rounded-[18px] px-4 py-2.5 chat-bubble-content leading-[1.6] whitespace-pre-wrap break-words ${message.sender === "user" ? "veil-bubble-user" : "veil-bubble-ai"}`}>
             {transcript || transcriptStatus || (media.transcription_pending ? "正在转写…" : media.transcription_error || "暂无转写")}

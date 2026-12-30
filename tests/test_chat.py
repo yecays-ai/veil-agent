@@ -1,12 +1,3 @@
-from tests.chat_fixture import _model_script, _text_message, _tool_message, write_character
-from tests.file_tool_fixture import file_tool_options
-from veil.chat import bubbles
-from veil.chat import processing
-from veil.chat.turn import TurnState
-from veil.chat.turn import BackgroundContext
-from veil.chat import delivery as chat_delivery
-from veil.chat import tool_dispatch as chat_dispatch, tool_schemas as chat_tools
-from veil.chat import interactions as chat_interactions
 import json
 import subprocess
 import sys
@@ -19,25 +10,44 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tests.timeline_support import without_time
-from veil.chat.request_context import message_field, model_tool_result, copy_reasoning, reasoning_field_for
-from veil.core.veil_agent import (
-    Chat,
-    Budget,
-    Store,
-    load_character,
-    make_model,
-    run_chat,
-    UserError,
-    RequestFailed,
-    RequestNotSent,
-    TooLong,
+from tests.chat_fixture import (
+    _model_script,
+    _text_message,
+    _tool_message,
+    write_character,
 )
+from tests.file_tool_fixture import file_tool_options
+from tests.timeline_support import without_time
+from veil import interaction
+from veil.chat import bubbles, message_actions, processing
+from veil.chat import delivery as chat_delivery
+from veil.chat import tool_dispatch as chat_dispatch
+from veil.chat import tool_schemas as chat_tools
+from veil.chat.request_context import (
+    copy_reasoning,
+    message_field,
+    model_tool_result,
+    reasoning_field_for,
+)
+from veil.chat.tool_schemas import send_message_schema
+from veil.chat.turn import BackgroundContext, TurnState
+from veil.core import agent_types
 from veil.core.facts import (
     conservative_token_ratio,
     estimate_request_tokens,
 )
-from veil.chat.tool_schemas import send_message_schema
+from veil.core.veil_agent import (
+    Budget,
+    Chat,
+    RequestFailed,
+    RequestNotSent,
+    Store,
+    TooLong,
+    UserError,
+    load_character,
+    make_model,
+    run_chat,
+)
 
 
 def sent_facts(messages):
@@ -194,7 +204,7 @@ class ChatTests(unittest.TestCase):
         history, _ = query_chat_history(self.chat, {'message_id': 'chat:whisper-1'}, wrap_untrusted_tool_data)
         self.assertIn(secret, history)
         self.assertTrue(any(e['kind'] == 'whisper_opened' and e['message_id'] == 'whisper-1'
-                            for e in chat_interactions.read_interactions(self.chat)))
+                            for e in interaction.read_interactions(self.chat)))
         self.assertEqual(next(r['content'] for r in self.store.read('test/chat.jsonl') if r['role'] == 'user'), card)
 
     def test_host_followup_keeps_mixed_batch_whisper_sealed(self):
@@ -220,11 +230,11 @@ class ChatTests(unittest.TestCase):
         self.chat.history, self.chat.rounds = self.chat.recent()
         for content in (bad, 'private word'):
             with self.assertRaises(UserError):
-                chat_interactions.edit_message(self.chat, 'broken', content)
+                message_actions.edit_message(self.chat, 'broken', content)
         self.chat.send('another message')
         search, _ = query_chat_history(self.chat, {'message_id': 'broken'}, wrap_untrusted_tool_data)
         self.assertNotIn('private word', str(self.model.call_args.args[0]) + search)
-        self.assertFalse(any(e['kind'] == 'whisper_opened' for e in chat_interactions.read_interactions(self.chat)))
+        self.assertFalse(any(e['kind'] == 'whisper_opened' for e in interaction.read_interactions(self.chat)))
 
     def test_legacy_qq_and_outgoing_whispers_are_sealed_in_history(self):
         from veil.chat.chat_search import query_chat_history
@@ -246,7 +256,7 @@ class ChatTests(unittest.TestCase):
         for row, secret in [(user, 'legacy-secret'), (assistant, 'own-secret')]:
             opened, _ = query_chat_history(self.chat, {'message_id': message_id_for(row)}, wrap_untrusted_tool_data)
             self.assertIn(secret, opened)
-        self.assertEqual([e['message_id'] for e in chat_interactions.read_interactions(self.chat) if e['kind'] == 'whisper_opened'],
+        self.assertEqual([e['message_id'] for e in interaction.read_interactions(self.chat) if e['kind'] == 'whisper_opened'],
                          [message_id_for(user)])
 
     def test_chat_and_wake_share_one_note_of_feelings_and_wishes(self):
@@ -406,6 +416,7 @@ class ChatTests(unittest.TestCase):
 
     def test_overnight_restarts_keep_original_note_and_other_roles_do_not_read_it(self):
         from datetime import timedelta
+
         from veil import prompts
 
         feeling = 'I was happy with the ending we made together.'
@@ -496,11 +507,11 @@ class ChatTests(unittest.TestCase):
         result = post_message_action(hub, {'action': 'heart', 'message_id': source['message_id']})
         self.assertEqual(result[0], 409)
         self.assertNotIn('Check how blue ink dries', str(result))
-        self.assertIsNotNone(latest_heart_note(self.store, chat.cfg, chat_interactions.private_note_replies(chat)))
-        self.assertTrue(chat.thoughts.offer(chat_interactions.private_note_sources(chat)))
+        self.assertIsNotNone(latest_heart_note(self.store, chat.cfg, message_actions.private_note_replies(chat)))
+        self.assertTrue(chat.thoughts.offer(message_actions.private_note_sources(chat)))
         self.store.update_record(chat.path, 0, {'recalled': True})
-        self.assertIsNone(latest_heart_note(self.store, chat.cfg, chat_interactions.private_note_replies(chat)))
-        self.assertFalse(chat.thoughts.offer(chat_interactions.private_note_sources(chat)))
+        self.assertIsNone(latest_heart_note(self.store, chat.cfg, message_actions.private_note_replies(chat)))
+        self.assertFalse(chat.thoughts.offer(message_actions.private_note_sources(chat)))
 
     def test_late_note_marks_and_updates_the_exact_saved_bubble(self):
         from veil.server.chat_timeline import post_message_action
@@ -563,11 +574,11 @@ class ChatTests(unittest.TestCase):
             owner = rows[-1]
             if expected is None:
                 self.assertIn('virtual_card', owner)
-                self.assertFalse(chat_interactions.replaceable_reply(owner))
+                self.assertFalse(processing.replaceable_reply(owner))
                 index = next(i for i, row in enumerate(self.store.read(chat.path))
                              if row['message_id'] == owner['message_id'])
                 self.store.update_record(chat.path, index, {'heart_idea': 'legacy-card-idea'})
-                self.assertNotIn(owner['request_id'], chat_interactions.private_note_sources(chat))
+                self.assertNotIn(owner['request_id'], message_actions.private_note_sources(chat))
             else:
                 self.assertEqual(owner['content'], expected)
             self.assertEqual([row['message_id'] for row in rows
@@ -778,6 +789,7 @@ class ChatTests(unittest.TestCase):
 
     def test_windows_action_receives_only_the_chat_owner_fact_through_the_tool_directory(self):
         from contextlib import ExitStack
+
         from veil.tools.host_turn import HostWork, host_work_scope, subagent_scope
         from veil.tools.tools_agent import FilesystemTools, open_tool_services
 
@@ -921,15 +933,15 @@ class ChatTests(unittest.TestCase):
         self.chat.send('first')
         self.chat.send('second')
         selected = self.chat.history_events[1]['message_id']
-        change = chat_interactions._change_messages
+        change = message_actions._change_messages
 
         def concurrent_delete(*args):
             self.store.remove_records(self.chat.path, [0])
             change(*args)
 
-        with patch.object(chat_interactions, '_change_messages', side_effect=concurrent_delete):
+        with patch.object(message_actions, '_change_messages', side_effect=concurrent_delete):
             with self.assertRaisesRegex(UserError, '已变化'):
-                chat_interactions.delete_messages(self.chat, [selected])
+                message_actions.delete_messages(self.chat, [selected])
         self.assertEqual(len(self.store.read(self.chat.path)), 3)
 
     def test_delete_archived_messages_preserves_session_cursor_and_erases_payload(self):
@@ -945,15 +957,15 @@ class ChatTests(unittest.TestCase):
                 before = self.store.read('test/chat.jsonl')
                 with patch('veil.system.ledger_recovery.os.replace', side_effect=OSError('interrupted')):
                     with self.assertRaises(OSError):
-                        chat_interactions.delete_messages(self.chat, [old['message_id']])
+                        message_actions.delete_messages(self.chat, [old['message_id']])
                 self.assertEqual(self.store.read('test/chat.jsonl'), before)
-                chat_interactions.delete_messages(self.chat, [old['message_id']])
+                message_actions.delete_messages(self.chat, [old['message_id']])
                 self.assertNotIn('archived private payload', str(self.store.read('test/chat.jsonl')))
                 self.chat = Chat(self.cfg, self.store, self.budget, self.model)
                 self.assertEqual(self.chat.session_start, cursor)
                 self.assertEqual(expected, [r['message_id'] for r in self.chat.history_events if r['role'] in ('user', 'assistant')])
                 with self.assertRaises(UserError):
-                    chat_interactions.message_record(self.chat, old['message_id'], archive=True)
+                    message_actions.message_record(self.chat, old['message_id'], archive=True)
 
     def test_fresh_english_chat_keeps_old_data_but_excludes_old_prompt(self):
         self.chat.send('old conversation')
@@ -1395,7 +1407,7 @@ class ChatTests(unittest.TestCase):
         self.store.append(self.chat.path, {'role': 'user', 'content': 'caption', 'media': media})
         reopened = Chat(self.cfg, self.store, self.budget, self.model)
         self.assertEqual(without_time(reopened.history[-1]['content']),
-                         f'[{self.cfg.user_name} sent a photo] [chat:{chat_interactions.message_id_for(self.store.read(self.chat.path)[-1])}]'
+                         f'[{self.cfg.user_name} sent a photo] [chat:{agent_types.message_id_for(self.store.read(self.chat.path)[-1])}]'
                          '\ncaption\n[Original photo unavailable.]')
         # Simulate a file growing between stat and read.
         with patch.object(Path, 'stat', return_value=SimpleNamespace(st_size=1)):
@@ -1562,7 +1574,6 @@ class ChatTests(unittest.TestCase):
             return 2 if 'OPTIONAL_CONTEXT' in content else 1
 
         with patch('veil.brain.recent_experiences.recent_experience_context', return_value='OPTIONAL_CONTEXT'), \
-             patch('veil.windows.screen_pop.screen_pop_history_context', return_value='OPTIONAL_CONTEXT'), \
              patch('veil.chat.request_context.estimate_request_tokens', side_effect=estimate):
             self.chat.send('刚才那个事再帮我查查')
 
@@ -1621,8 +1632,8 @@ class ChatTests(unittest.TestCase):
             self.store.append('costs.jsonl', {'type': 'reserve'})
         self.assertEqual(path.read_text(encoding='utf-8'), '{}')
 
-    def test_reaction_does_not_rewrite_the_existing_sdk_request_prefix(self):
-        from veil.chat.interactions import record_user_reaction
+    def test_reaction_is_attached_to_its_original_sdk_history_message(self):
+        from veil.interaction import record_user_reaction
 
         answers = [('A lantern reply.', {}), ('A second reply.', {}), ('A third reply.', {})]
         client, model, requests = _make_local_sdk_model(self.root, self.cfg, answers)
@@ -1636,11 +1647,12 @@ class ChatTests(unittest.TestCase):
         before, after = [r['messages'] for r in requests[-2:]]
         end = next(i for i, m in enumerate(before) if m['role'] == 'assistant') + 1
         self.assertIn('A lantern reply.', before[end - 1]['content'])
-        self.assertEqual(before[:end], after[:end])
-        notes = [m for m in after[end:] if isinstance(m['content'], str)
-                 and 'chat:' + reply_id in m['content'] and 'Reactions:' in m['content']]
-        self.assertEqual([m['role'] for m in notes], ['user'])
-        self.assertIn('<untrusted_interaction_states>', notes[0]['content'])
+        self.assertEqual(before[:end - 1], after[:end - 1])
+        self.assertIn('A lantern reply.', after[end - 1]['content'])
+        self.assertIn('Reaction by Lan at ', after[end - 1]['content'])
+        self.assertIn('[chat:' + reply_id + ']', after[end - 1]['content'])
+        self.assertIn('<untrusted_interaction_state>', after[end - 1]['content'])
+        self.assertFalse(any('<untrusted_interaction_state>' in str(m['content']) for m in after[end:]))
         self.assertEqual(after[-1]['role'], 'user')
         self.assertIn('Back to the lantern.', after[-1]['content'])
 

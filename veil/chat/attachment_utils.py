@@ -1,21 +1,21 @@
 """Validation, capture staging, and durable media storage shared by Lab attachments and chat."""
 import base64
-from collections import OrderedDict
-from dataclasses import dataclass
-from io import BytesIO
 import hmac
 import html
 import json
 import logging
 import math
 import os
-from pathlib import Path
 import re
 import secrets
 import stat
 import threading
 import time
 import wave
+from collections import OrderedDict
+from dataclasses import dataclass
+from io import BytesIO
+from pathlib import Path
 
 from veil import prompts
 from veil.core.agent_types import RequestNotSent, UserError
@@ -657,10 +657,6 @@ class MediaFiles:
         with self.lock:
             self.index[mid] = row
         return dict(row)
-
-    def media_for_request(self, request_id):
-        with self.lock:
-            return next((dict(r) for r in reversed(list(self.index.values())) if r.get('request_id') == request_id), None)
 
     def save_media(self, mime, raw, original_name='image', upload_id=None):
         if self.root is None or mime not in MEDIA_TYPES or not isinstance(original_name, str) or not raw:

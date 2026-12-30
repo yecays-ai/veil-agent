@@ -1,7 +1,5 @@
 """Ticket 357: every tool is registered in one table, rarely used ones are opened on demand, and the text carried
 on every request has a ceiling. Fictional tools and a fake model only."""
-from tests.chat_fixture import _call, _text_message, tool_response, write_character
-from veil.chat import tool_schemas as chat_tools
 import importlib
 import json
 import tempfile
@@ -11,8 +9,16 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from veil.tools.tool_groups import ALWAYS_ON, BUDGET, GROUP_TOOL_NAMES, group_of, inventory
+from tests.chat_fixture import _call, _text_message, tool_response, write_character
+from veil.chat import tool_schemas as chat_tools
 from veil.core.veil_agent import Budget, Chat, Store, load_character
+from veil.tools.tool_groups import (
+    ALWAYS_ON,
+    BUDGET,
+    GROUP_TOOL_NAMES,
+    group_of,
+    inventory,
+)
 
 PETER_GROUPS = ('web', 'github', 'desktop_control', 'memory_admin', 'lab', 'self',
                 'garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'other')
@@ -22,7 +28,7 @@ SCHEMA_MODULES = (
     'veil.autonomy.long_tasks', 'veil.tools.tools_agent', 'veil.tools.host_execution', 'veil.tools.subagents',
     'veil.life.life_records', 'veil.life.wallet', 'veil.phone_activity', 'veil.tools.host_files',
     'veil.windows.windows_interaction', 'veil.windows.windows_observer', 'veil.autonomy.thoughts',
-    'veil.chat.chat_search', 'veil.chat.interactions', 'veil.integrations.mcp_services', 'veil.life.virtual_cards',
+    'veil.chat.chat_search', 'veil.interaction', 'veil.integrations.mcp_services', 'veil.life.virtual_cards',
     'veil.integrations.web_tools', 'veil.windows.screen_pop', 'veil.life.lab_games', 'veil.life.lab_preview',
 )
 

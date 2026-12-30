@@ -44,6 +44,8 @@ $backup = "X:\VEIL-backups\VEIL-Agent-Backup-实际时间戳"
 
 旧版 Dream 使用 `experience-memory.jsonl` 的 checkpoint 游标。停机冷备后，先在同一份隔离聊天副本上用旧版和现版核对待处理消息；仅将旧游标已越过而新扫描重新出现的消息 ID 和**当前版本指纹**一次性写入 `processed_chat`，确认待处理 ID 与版本完全一致后再升级。不要把仍待处理的消息标为完成，也不要修改原聊天账本。
 
+旧聊天收藏若仅留在 `chat.jsonl` 的 `favorite: true`，先在冷备隔离副本比对 `message-processing.jsonl` 的用户收藏/取消收藏事件。只为尚无用户收藏状态的可见消息补写一次 `favorite`（`actor=user`、原消息 ID、转换时间、`announce=false`）；不覆盖新状态或用户取消记录，不伪造旧收藏时刻，不修改聊天原文。确认 ID 集合一致后再恢复；如果已存事件集合一致，无需转换。
+
 ## 恢复被打断了怎么办
 
 症状：启动 Peter 时提示「检测到未完成的备份恢复」。这是保护：数据目录可能是半恢复状态，程序不会使用它。

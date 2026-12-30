@@ -5,7 +5,6 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 
-
 from tests.chat_fixture import write_character
 from veil.core.veil_agent import Budget, Chat, Store
 
@@ -34,7 +33,7 @@ class WorkCheckpointChatTests(unittest.TestCase):
         self.work_id = checkpoint.capture_work()['id']
 
     def test_damaged_checkpoint_does_not_cancel_a_saved_edit_or_relationship_review(self):
-        from veil.chat.interactions import edit_message
+        from veil.chat.message_actions import edit_message
 
         self.store.append(self.chat.path, {'role': 'user', 'content': 'Old', 'message_id': 'u1', 'request_id': 'r1'})
         self.chat.investigation.path.write_text('{"evidence":[]}', encoding='utf8')

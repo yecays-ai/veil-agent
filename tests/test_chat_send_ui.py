@@ -3,21 +3,21 @@ import base64
 import json
 import os
 import re
+import unittest
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import replace
 from io import BytesIO
+from mimetypes import guess_type
 from pathlib import Path
 from threading import Event, Thread
-from urllib.parse import urlsplit
-from mimetypes import guess_type
-import unittest
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 import test_web as web
 from test_mobile_lan import serve
+
 from tests.chat_fixture import _text_message, _tool_message
 from veil.server.mobile_gateway import create_server
-
 
 ROOT = Path(__file__).resolve().parents[1]
 RENDERER = ROOT / "desktop/ui/dist"
@@ -431,7 +431,7 @@ class ChatSendUITests(unittest.TestCase):
                 expect(phone.locator('[data-chat-backdrop]')).to_have_count(0)
                 self.assertIsNone(request('/api/events?after=0&compact=1')['data']['chat_appearance'])
             turn('again', {'css': css})
-            self.assertNotIn('清空了你的临时 CSS', str(fixture.model.call_args.args[0]))
+            self.assertNotIn(f'Lan 清空了 {chat.cfg.name} 的临时 CSS', str(fixture.model.call_args.args[0]))
             self.assertEqual(request('/api/message/action', {
                 'action': 'clear_chat_css', 'expires_at': original['expires_at']})['status'], 409)
             phone.get_by_role('button', name='聊天设置').click()
@@ -441,7 +441,7 @@ class ChatSendUITests(unittest.TestCase):
                 expect(page.get_by_role('button', name='一键恢复', exact=True)).to_have_count(0)
             expect(desktop.get_by_role('textbox', name='聊天专属 CSS')).to_have_value(user_css)
             self.assertIn('(none)', turn('after-clear', {}))
-            self.assertEqual(str(fixture.model.call_args.args[0]).count('Lan 清空了你的临时 CSS'), 1)
+            self.assertEqual(str(fixture.model.call_args.args[0]).count(f'Lan 清空了 {chat.cfg.name} 的临时 CSS'), 1)
             events = request('/api/events?after=0')['data']['events']
             notices = [e['text'] for e in events if e['kind'] == 'interaction_activity' and '临时 CSS' in e['text']]
             self.assertEqual(notices, [f'Lan 清空了 {chat.cfg.name} 的临时 CSS'])
@@ -683,7 +683,7 @@ class ChatSendUITests(unittest.TestCase):
             self.assertEqual([r['title'] for r in request('/api/life')['data']['records']], ['Fictional note'])
 
     def test_wallet_on_phone_and_desktop(self):
-        from veil.life.virtual_cards import create_virtual_card, act_on_virtual_card
+        from veil.life.virtual_cards import act_on_virtual_card, create_virtual_card
 
         fixture, token, request = self.paired_chat(name="Mira", user_name="River")
         fixture._attach_chat(fixture.hub.chat)
@@ -752,7 +752,7 @@ class ChatSendUITests(unittest.TestCase):
             self.assertEqual(account_balance(), 8816)
             fr.get_by_label('金额',exact=True).fill('10.50')
             fr.get_by_label('名称',exact=True).fill('Corrected lunch')
-            with patch('veil.chat.interactions._append_event', side_effect=OSError), self.assertLogs('veil.life.bookkeeping'):
+            with patch('veil.interaction._append_event', side_effect=OSError), self.assertLogs('veil.life.bookkeeping'):
                 fr.get_by_role('button',name='保存',exact=True).click()
                 expect(fr.get_by_role('dialog', name='账单详情')).to_be_hidden()
                 expect(fr.get_by_role('status')).to_contain_text('账本已保存')
@@ -911,6 +911,50 @@ class ChatSendUITests(unittest.TestCase):
                             ['auto','scroll'].includes(getComputedStyle(el).overflowX))"""))
                 self.assertGreater(page.get_by_role('log').bounding_box()['height'], 100)
 
+    def test_interaction_notice_opens_actual_archived_source(self):
+        from datetime import datetime, timezone
+
+        from veil.interaction import execute_message_interact
+        fixture, token, request = self.paired_chat(name="Peter", user_name="Lan")
+        chat = fixture.hub.chat
+        fixture._attach_chat(chat)
+        fixture.hub.busy = False
+        chat.store.append(chat.path, {"role": "user", "message_id": "notice-source",
+                                     "content": "A real archived note, not copied into the notice.",
+                                     "time": datetime.now(timezone.utc).isoformat()})
+        execute_message_interact(chat, json.dumps({"action": "favorite", "message_id": "notice-source", "favorite": True}))
+        chat.store.append(chat.path, {"role": "assistant", "message_id": "voice-receipt", "content": "[voice]",
+                                     "media": {"kind": "voice", "id": "sample", "filename": "sample.wav", "mime": "audio/wav", "duration": 3},
+                                     "time": datetime.now(timezone.utc).isoformat()})
+        self.assertTrue(request('/api/message/action', {'action': 'voice_state', 'message_id': 'voice-receipt',
+                                                        'state': 'played_complete'})['ok'])
+        execute_message_interact(chat, json.dumps({"action": "pat"}))
+        pat = next(event for event in fixture.hub.events if event.get("pat_actor") == "character")
+        with chat_browser(fixture, token) as (browser, port, expect):
+            phone = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+            enable = "localStorage.setItem('veil-show-interaction-activity','true')"
+            phone.add_init_script(enable)
+            phone.goto(f"http://127.0.0.1:{port}/mobile/?t={token}&view=chat")
+            desktop = desktop_page(browser, request)
+            desktop.add_init_script(enable)
+            desktop.reload()
+            for page in (phone, desktop):
+                notice = page.get_by_role("button", name="Peter 收藏了 Lan 的消息")
+                expect(notice).to_be_visible()
+                pat_notice = page.locator(f'[data-push-event="{pat["id"]}"]')
+                expect(pat_notice.get_by_text(pat["text"], exact=True)).to_be_visible()
+                expect(pat_notice.locator("img, svg")).to_have_count(0)
+                expect(page.locator('[data-message-id="notice-source"]')).to_have_count(0)
+                notice.click()
+                expect(page.locator('[data-message-id="notice-source"]')).to_be_visible()
+                expect(page.get_by_text("A real archived note, not copied into the notice.", exact=True)).to_be_visible()
+                expect(page.locator('[data-message-id="voice-receipt"]').get_by_text('已完整听过 1 次')).to_be_visible()
+            self.assertTrue(request('/api/message/action', {'action': 'delete', 'message_id': 'notice-source'})['ok'])
+            for page in (phone, desktop):
+                page.reload()
+                expect(page.get_by_text('Peter 收藏了一条消息（原消息已不可用）', exact=True)).to_be_visible()
+                expect(page.get_by_role('button', name='Peter 收藏了 Lan 的消息')).to_have_count(0)
+
     def test_detached_favorites_and_phone_push_preserve_draft(self):
         fixture, token, request = self.paired_chat()
         with chat_browser(fixture, token) as (browser, port, expect):
@@ -937,11 +981,12 @@ class ChatSendUITests(unittest.TestCase):
             expect(phone.locator('[data-chat-draft]')).to_have_value('phone draft')
 
     def test_gift_receipts_on_phone_and_desktop(self):
-        from veil.life.virtual_cards import create_virtual_card, card_action
+        from veil.life.virtual_cards import card_action, create_virtual_card
         from veil.server.chat_timeline import bubble_fields
 
         fixture, token, request = self.paired_chat()
-        fixture.hub.chat.bind_channel_hooks(virtual_card_changed=fixture.hub.publish_virtual_card)
+        fixture._attach_chat(fixture.hub.chat)
+        fixture.hub.busy = False
 
         def incoming(content):
             row, _ = create_virtual_card(fixture.hub.chat, 'assistant', 'gift', {'content': content})
@@ -1585,7 +1630,8 @@ class ChatSendUITests(unittest.TestCase):
                 expect(page.locator(f'[data-message-id="{first}"]')).to_have_count(1)
                 expect(page.locator(f'[data-message-id="{first}"]').get_by_text(re.compile('^已(送达|读)$'))).to_be_visible()
                 page.evaluate('() => window.releaseSend()')
-                if mobile: composer.blur()
+                if mobile:
+                    composer.blur()
                 expect(composer).to_have_value('')
                 expect(page.get_by_text('storage',exact=True)).to_have_count(0)
 
@@ -1609,7 +1655,8 @@ class ChatSendUITests(unittest.TestCase):
                 expect(composer).to_have_value(sentence + '\n  next draft')
                 composer.fill('  ' + sentence + '  \n  next draft edited  ')
                 page.evaluate("() => {window.testSendMode='ok'; window.releaseReceipts()}")
-                if mobile: composer.blur()
+                if mobile:
+                    composer.blur()
                 expect(composer).to_have_value('  next draft edited  ')
                 expect(page.get_by_role('button', name=re.compile('storage'))).to_have_count(0)
                 _, second = sent
@@ -1628,7 +1675,7 @@ class ChatSendUITests(unittest.TestCase):
                 self.assertTrue(fixture.wait(lambda: any(row.get('content') == 'next draft edited'
                     for row in fixture.store.read('test/chat.jsonl'))))
                 if mobile:
-                    from veil.chat.interactions import execute_message_interact
+                    from veil.interaction import execute_message_interact
                     execute_message_interact(fixture.hub.chat, json.dumps({
                         'action': 'favorite', 'message_id': first, 'favorite': True,
                         'note': 'A fictional favorite reason.',

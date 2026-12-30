@@ -1,11 +1,17 @@
 """Virtual allowance only. A single role-local interaction journal is the receipt and ledger."""
-from decimal import Decimal
 import json
 import logging
 import uuid
+from decimal import Decimal
 
-from veil.chat.interactions import PROCESSING_LOG, interaction_activity, publish_event, read_interactions
 from veil.core.agent_types import ToolRejected, UserError, now
+from veil.interaction import (
+    _append_event,
+    interaction_activity,
+    publish_event,
+    read_interactions,
+)
+from veil.life.life_state import local_time_label
 
 WALLET_TOOL = {'type': 'function', 'function': {
     'name': 'pocket',
@@ -118,7 +124,7 @@ def update(chat, args, *, actor, record_id=None):
             raise ToolRejected('Not enough virtual money in pocket or savings for this change.')
         if max(abs(state['pocket_cents']), state['savings_cents'], abs(state['pocket_cents'] + state['savings_cents'])) > MAX_CENTS:
             raise ToolRejected('Virtual balance is too large.')
-        chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'interaction': event})
+        event = _append_event(chat, event, emit=False)
         mark_ledger_changed(chat)
         if action == 'reward' and actor == 'user' and not transfer_message_id(event):
             try:
@@ -133,7 +139,7 @@ def update(chat, args, *, actor, record_id=None):
 def reward_texts(chat, ids):
     """Resolve queued rewards from the current receipts, including edits and deletions."""
     with chat.store.mutex:
-        return {'wallet-' + r['id']: interaction_activity(chat, r)['text']
+        return {'wallet-' + r['id']: interaction_activity(chat, r)['text'] + f" ({local_time_label(r['at'], include_seconds=True)})"
                 for r in snapshot(chat)['transactions']
                 if r['action'] == 'reward' and 'wallet-' + r['id'] in ids}
 
@@ -143,8 +149,7 @@ def require_transfer_funds(chat, balance, amount):
         return
     event = {'kind': 'wallet_transfer_failed', 'actor': 'character', 'at': now(),
              'amount_cents': amount, 'available_cents': balance}
-    chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'interaction': event})
-    publish_event(chat, event)
+    _append_event(chat, event)
     raise ToolRejected(f'余额不足 (insufficient pocket balance): ¥{Decimal(balance)/100:.2f}; requested ¥{Decimal(amount)/100:.2f}. No money was transferred.')
 
 

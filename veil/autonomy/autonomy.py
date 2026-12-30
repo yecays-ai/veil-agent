@@ -1,27 +1,43 @@
 """Service-local autonomy timer, wake controls, and durable activity log."""
-from contextlib import ExitStack, contextmanager
-from datetime import datetime, timedelta
-from decimal import Decimal
 import json
 import random
 import threading
 import uuid
+from contextlib import ExitStack, contextmanager
+from datetime import datetime, timedelta
+from decimal import Decimal
 
 from veil import prompts
 from veil.autonomy import wake_context, wake_record
 from veil.chat import tool_schemas as chat_tools
-from veil.tools.tool_facts import interrupted_wake_tools, lab_files_changed
 from veil.core.agent_types import (
-    AUTONOMY_WAKE, GLANCE_WAKE, BudgetExceeded, EmptyReplyError, RequestFailed, RequestNotSent, TooLong, UserError,
-    character_chat_text, identity_text, now,
+    AUTONOMY_WAKE,
+    GLANCE_WAKE,
+    BudgetExceeded,
+    EmptyReplyError,
+    RequestFailed,
+    RequestNotSent,
+    TooLong,
+    UserError,
+    character_chat_text,
+    identity_text,
+    now,
 )
 from veil.core.facts import (
-    ACTIVITY_RESULTS, activity_deliveries, activity_note, activity_view, daily_activity_stats,
-    short_activity_text as _short_context_value, tool_state,
+    ACTIVITY_RESULTS,
+    activity_deliveries,
+    activity_note,
+    activity_view,
+    daily_activity_stats,
+    tool_state,
+)
+from veil.core.facts import (
+    short_activity_text as _short_context_value,
 )
 from veil.core.model_settings import activity_paused
 from veil.paths import atomic_write_bytes
 from veil.tools import approvals
+from veil.tools.tool_facts import interrupted_wake_tools, lab_files_changed
 
 MAX_CONTEXT_BYTES = 32 * 1024
 MAX_ALARM_DAYS = 7
@@ -481,7 +497,7 @@ class AutonomyController:
         return bool(self.quiet_enabled() and self._quiet_bounds(stamp or datetime.now().astimezone()))
 
     def can_deliver_care(self, stamp):
-        from veil.chat.interactions import relationship_state
+        from veil.interaction import relationship_state
 
         return (self.activity.enabled() and not self.in_quiet(stamp)
                 and not activity_paused(self.chat.cfg, 'autonomy')

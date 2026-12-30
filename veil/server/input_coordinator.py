@@ -1,12 +1,12 @@
 """Single-lock input queue, multi-client composing state, batching, and steer claiming."""
 
+import threading
+import time
 from collections import deque
 from contextlib import contextmanager
 from typing import NamedTuple
-import threading
-import time
 
-from veil.chat.interactions import receipt_digest
+from veil.chat.processing import receipt_digest
 from veil.chat.session import is_chat_command
 
 TYPING_MAX_WAIT_SECONDS = 90.0

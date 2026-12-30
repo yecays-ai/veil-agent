@@ -1,18 +1,18 @@
 """QQ withdrawal updates the shared timeline only after an owned remote receipt."""
 
-from tests.chat_fixture import _tool_message
-from veil.chat import interactions as chat_interactions
 import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from aiohttp import web
+
+from tests.chat_fixture import _tool_message
 from tests.qq_fixture import QQFixture, eventually
-from veil.chat.interactions import RecallRejected
+from veil.chat import message_actions
+from veil.chat.message_actions import RecallRejected
 from veil.chat.tool_dispatch import invoke_mcp
 from veil.core.agent_types import RequestFailed, now
 from veil.integrations.qq_history import event_key
-
 
 REMOTE = -1234567
 
@@ -70,10 +70,10 @@ class QQWithdrawalTest(QQFixture):
         first_id = row['message_id']
         self.endpoint.responses['delete_msg'] = lambda _: web.json_response({'status': 'async', 'retcode': 1})
         with self.assertRaisesRegex(RecallRejected, '未确认'):
-            chat_interactions.recall_message(self.chat, first_id, role='assistant')
+            message_actions.recall_message(self.chat, first_id, role='assistant')
         self.restart_product()
         with self.assertRaisesRegex(RecallRejected, 'already attempted'):
-            chat_interactions.recall_message(self.chat, first_id, role='assistant')
+            message_actions.recall_message(self.chat, first_id, role='assistant')
         self.assertEqual(self.withdrawals(), [{'message_id': REMOTE}])
         self.assertFalse(any(m.get('recalled') for m in self.store.read(self.chat.path)))
 
@@ -92,14 +92,14 @@ class QQWithdrawalTest(QQFixture):
         )
         self.chat.history, self.chat.rounds = self.chat.recent()
         with self.assertRaisesRegex(RecallRejected, '请在原 QQ 会话'):
-            chat_interactions.recall_message(self.chat, 'incoming-fixture', role='user')
+            message_actions.recall_message(self.chat, 'incoming-fixture', role='user')
         path = self.store.root / 'test/qq-account.json'
         config = json.loads(path.read_text(encoding='utf-8'))
         config['owner'] = '1201'
         path.write_text(json.dumps(config), encoding='utf-8')
         self.restart_product()
         with self.assertRaisesRegex(RecallRejected, 'does not belong'):
-            chat_interactions.recall_message(self.chat, row['message_id'], role='assistant')
+            message_actions.recall_message(self.chat, row['message_id'], role='assistant')
         self.assertFalse(self.withdrawals())
         # Expired or missing recall keeps the row; ledger errors are never masked as RecallRejected.
         from veil.core.agent_types import UserError
@@ -107,22 +107,22 @@ class QQWithdrawalTest(QQFixture):
                                            'request_id': 'r1', 'time': '2026-10-31T10:00:00+08:00'})
         self.chat.history, self.chat.rounds = self.chat.recent()
         with self.assertRaisesRegex(RecallRejected, '两分钟'):
-            chat_interactions.recall_message(self.chat, 'a_old', role='assistant')
+            message_actions.recall_message(self.chat, 'a_old', role='assistant')
         with self.assertRaises(RecallRejected):
-            chat_interactions.recall_message(self.chat, 'missing', role='assistant')
+            message_actions.recall_message(self.chat, 'missing', role='assistant')
         self.assertFalse(self.store.read(self.chat.path)[-1].get('recalled'))
         with patch.object(self.chat.store, 'read_incremental', side_effect=UserError('本机账本损坏')):
             with self.assertRaisesRegex(UserError, '账本损坏') as caught:
-                chat_interactions.check_recallable(self.chat, 'a_old', 'assistant')
+                message_actions.check_recallable(self.chat, 'a_old', 'assistant')
         self.assertNotIsInstance(caught.exception, RecallRejected)
 
     def test_confirmed_remote_withdrawal_is_not_repeated_if_timeline_update_fails(self):
         row = self.new_reply()
         with patch.object(self.store, 'update_record', side_effect=OSError('local disk error')):
             with self.assertRaises(OSError):
-                chat_interactions.recall_message(self.chat, row['message_id'], role='assistant')
+                message_actions.recall_message(self.chat, row['message_id'], role='assistant')
         self.restart_product()
-        chat_interactions.recall_message(self.chat, row['message_id'], role='assistant')
+        message_actions.recall_message(self.chat, row['message_id'], role='assistant')
         self.assertEqual(self.withdrawals(), [{'message_id': REMOTE}])
         self.assertTrue(any(m.get('recalled') for m in self.store.read(self.chat.path)))
 

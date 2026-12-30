@@ -5,15 +5,14 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tests.chat_fixture import ChatTestCase, _model_script, _text_message, _tool_message
-from veil.chat import bubbles
-from veil.chat import processing
-from veil.core.agent_types import SavedBubble
+from veil.chat import bubbles, processing
+from veil.chat import delivery as chat_delivery
+from veil.chat import reply_cadence as chat_cadence
+from veil.core.agent_types import RequestFailed, SavedBubble
 from veil.core.veil_agent import ActivityState, Budget, Chat
-from veil.core.agent_types import RequestFailed
-from veil.chat import delivery as chat_delivery, reply_cadence as chat_cadence
-from veil.tools import user_notices
 from veil.server.chat_timeline import restore_chat_timeline
 from veil.server.web_agent import ChatInput, Hub
+from veil.tools import user_notices
 
 
 class FreeReplyTests(ChatTestCase):
@@ -75,7 +74,7 @@ class FreeReplyTests(ChatTestCase):
             _text_message(''), _text_message(''),
         )
         chat = Chat(self.cfg, self.store, Budget(self.store), model, output=[].append)
-        with patch('veil.chat.interactions._append_event', side_effect=OSError('fixture write failed')):
+        with patch('veil.interaction._append_event', side_effect=OSError('fixture write failed')):
             with self.assertRaises(RequestFailed):
                 chat.send('hello', message_id='input')
         receipts = self.store.read('test/message-processing.jsonl')
@@ -369,7 +368,7 @@ class FreeReplyTests(ChatTestCase):
         self.assertEqual(hub.events, [])
 
     def test_deferred_reply_does_not_follow_a_removed_message(self):
-        from veil.chat.interactions import delete_messages
+        from veil.chat.message_actions import delete_messages
 
         model = Mock(return_value=(_tool_message(('defer', 'reply_later', {'minutes': 1, 'note': 'old note'})), 10, 2, 0))
         chat = Chat(self.cfg, self.store, Budget(self.store), model)
@@ -405,7 +404,7 @@ class FreeReplyTests(ChatTestCase):
         self.assertEqual(processing.prepare_regeneration(reopened, latest['message_id'])['text'], 'question')
 
     def test_regenerated_deferral_is_cancelled_with_its_source(self):
-        from veil.chat.interactions import delete_messages
+        from veil.chat.message_actions import delete_messages
 
         for remove_answer in (True, False):
             source = 'question-' + str(remove_answer)
@@ -635,8 +634,8 @@ class WaitWhileLanTypesTests(ChatTestCase):
         self.assertFalse(hub2.is_user_composing())
 
     def test_manual_reply_still_waits_and_inflight_result_waits_again(self):
-        from concurrent.futures import ThreadPoolExecutor
         import threading
+        from concurrent.futures import ThreadPoolExecutor
 
         hub = self.hub()
         started, finish = threading.Event(), threading.Event()

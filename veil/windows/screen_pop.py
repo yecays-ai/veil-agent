@@ -6,8 +6,6 @@ import threading
 import time
 
 from veil.tools.tool_access import local_tool
-from veil.tools.recorded_tools import recorded_tool_name
-
 
 _COLOR = re.compile(r'^#[0-9a-fA-F]{6}$')
 _ANIMATIONS = frozenset({'scroll', 'fade', 'bounce'})
@@ -212,47 +210,3 @@ class ScreenPop:
                     request['terminal_at'] = time.monotonic()
             self.cond.notify_all()
         return True, row
-
-
-def screen_pop_history_context(rows, limit=10):
-    """Summarize program-recorded screen-pop lifecycle events without their text."""
-    grouped = {}
-    for row in rows:
-        if not isinstance(row, dict) or recorded_tool_name(row) != 'ambush_screen':
-            continue
-        event = row.get('screen_pop_event')
-        call_id = row.get('call_id')
-        style = row.get('screen_pop_style')
-        stamp = row.get('time')
-        if event not in ('shown', 'dismissed', 'finished') or not isinstance(call_id, str):
-            continue
-        if (style not in ('popup', 'danmaku') or not isinstance(stamp, str) or
-                not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})', stamp)):
-            continue
-        item = grouped.setdefault(call_id, {'style': style, 'shown': None, 'events': [], 'total': 1})
-        item['events'].append((event, stamp, row.get('screen_pop_item')))
-        if event == 'shown':
-            item['shown'] = stamp
-            total = row.get('screen_pop_total')
-            if isinstance(total, int) and not isinstance(total, bool) and 1 <= total <= 64:
-                item['total'] = total
-    if not grouped:
-        return None
-    lines = []
-    for item in list(grouped.values())[-limit:]:
-        if not item['shown']:
-            continue
-        complete = {event[2] for event in item['events']
-                    if event[0] in ('dismissed', 'finished') and isinstance(event[2], int)}
-        remaining = max(0, item['total'] - len(complete))
-        kind = 'popups' if item['style'] == 'popup' else 'danmaku'
-        last_at = item['events'][-1][1]
-        if remaining:
-            state = f'{remaining} of {item["total"]} {kind} still open' if item['style'] == 'popup' else 'danmaku still in progress'
-        else:
-            state = f'{kind} dismissed/finished'
-        lines.append(f'{item["style"]} shown at {item["shown"]}; {state}; latest event at {last_at}.')
-    if not lines:
-        return None
-    return ('Screen-pop display history (retained message text is in recent experiences; '
-            'older text may be unavailable): ' + ' '.join(lines))

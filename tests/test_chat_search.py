@@ -108,6 +108,7 @@ if __name__ == '__main__':
 class ArchiveCategoryTests(unittest.TestCase):
     def test_categories_and_media_metadata(self):
         from unittest.mock import patch
+
         from veil.server.chat_timeline import archive_search
         data = [row('user', 'caption', '2026-12-24T02:00:00+00:00', message_id='image', media={'kind':'image','filename':'one.png','path':'private'}),
                 row('assistant', 'voice', '2026-12-24T02:01:00+00:00', message_id='voice', media={'kind':'voice','transcript':'hello','duration':5}),
@@ -115,7 +116,7 @@ class ArchiveCategoryTests(unittest.TestCase):
                 row('assistant', 'https://example.test', '2026-12-24T02:03:00+00:00', message_id='link'),
                 row('assistant', 'gift', '2026-12-24T02:04:00+00:00', message_id='gift', virtual_card={'type':'gift'}),
                 row('assistant', 'recalled', '2026-12-24T02:05:00+00:00', message_id='old', recalled=True)]
-        with patch('veil.server.chat_timeline.chat_interactions.chat_rows', return_value=data), patch('veil.server.chat_timeline.chat_interactions.project_message_states', return_value={'voice':{'character_favorite':True,'character_favorite_note':'saved'}}):
+        with patch('veil.server.chat_timeline.processing.chat_rows', return_value=data), patch('veil.server.chat_timeline.interaction.project_message_states', return_value={'voice':{'character_favorite':True,'character_favorite_note':'saved'}}):
             def search(**params):
                 status, result = archive_search(None, {k:[v] for k,v in params.items()})
                 self.assertEqual(status, 200)

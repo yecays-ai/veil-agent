@@ -1,17 +1,28 @@
 """Bind QQ's inbound listener and social tools to one existing Hub, Chat and MCP switch."""
 
 import contextvars
-from contextlib import contextmanager
-from datetime import datetime
 import json
 import threading
 import time
+from contextlib import contextmanager
+from datetime import datetime
 
 from veil.chat.attachment_utils import CaptureToolResult, inspect_attachment
 from veil.core.agent_types import RequestFailed, UserError
 from veil.integrations.qq_history import QQHistory, event_key
-from veil.integrations.qq_protocol import EventReceiver, ProtocolError, QQProtocol, UnknownDelivery
-from veil.integrations.qq_social import Social, compact_parts, encode_image, external_image, space_request
+from veil.integrations.qq_protocol import (
+    EventReceiver,
+    ProtocolError,
+    QQProtocol,
+    UnknownDelivery,
+)
+from veil.integrations.qq_social import (
+    Social,
+    compact_parts,
+    encode_image,
+    external_image,
+    space_request,
+)
 
 call_identity = contextvars.ContextVar('qq_tool_call', default=None)
 autonomous_message = contextvars.ContextVar('qq_autonomous_message', default=None)
@@ -381,7 +392,7 @@ class QQAdapter(Social):
             if sync_main and peer == self.protocol.owner:
                 chat = self.hub.chat
                 local_id = (row.get('main') or {}).get('message_id', ref)
-                from veil.chat.interactions import (
+                from veil.chat.message_actions import (
                     finish_message_recall,
                     publish_own_recall,
                 )

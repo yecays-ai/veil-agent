@@ -1,6 +1,3 @@
-from tests.chat_fixture import ChatTestCase, _model_script, _text_message, _tool_message
-from veil.chat import processing
-from veil.chat import delivery as chat_delivery, tool_dispatch as chat_dispatch
 import copy
 import json
 import unittest
@@ -8,10 +5,13 @@ from dataclasses import replace
 from threading import Event, Thread
 from unittest.mock import Mock, patch
 
-from veil.chat import request_context
+from tests.chat_fixture import ChatTestCase, _model_script, _text_message, _tool_message
 from tests.timeline_support import timeline_texts, without_time
+from veil.chat import delivery as chat_delivery
+from veil.chat import processing, request_context
+from veil.chat import tool_dispatch as chat_dispatch
 from veil.core.veil_agent import ActivityState, Budget, Chat, RequestFailed, run_chat
-from veil.server.web_agent import ChatInput, ChatAction, Hub
+from veil.server.web_agent import ChatAction, ChatInput, Hub
 
 
 def _fact_edit(text):
@@ -366,7 +366,7 @@ class ConversationConsistencyTests(ChatTestCase):
         self.assertEqual({r['tool'] for r in self.store.read('test/tools.jsonl')}, {'bubble_up'})
 
     def test_regenerate_only_the_group_answered_after_interruption(self):
-        from veil.chat import interactions
+        from veil.chat import message_actions
         from veil.core.agent_types import UserError
 
         model, prompts = _model_script(_tool_message(('a', 'bubble_up', {'text': 'first answer', 'done': False})),
@@ -384,7 +384,7 @@ class ConversationConsistencyTests(ChatTestCase):
         self.assertIn('first answer', str(prompts[-1]))
         self.assertNotIn('second answer', str(prompts[-1]))
         self.assertEqual([r['content'] for r in self.store.read(chat.path)], ['first', 'first answer', 'extra', 'replacement'])
-        interactions.delete_messages(reopened, ['first'])
+        message_actions.delete_messages(reopened, ['first'])
         latest = self.store.read(chat.path)[-1]
         self.assertEqual(processing.prepare_regeneration(reopened, latest['message_id'])['text'], 'extra')
 
@@ -486,7 +486,7 @@ class ConversationConsistencyTests(ChatTestCase):
         self.assertIn('定时回复没有生成消息', processing.unresolved_chat_notice(reopened, batches)[1])
 
     def test_stop_after_earlier_bubble_leaves_only_the_supplement_unanswered(self):
-        from veil.chat import interactions
+        from veil.chat import message_actions
         from veil.core.agent_types import UserError
 
         def model(*args, **kwargs):
@@ -505,7 +505,7 @@ class ConversationConsistencyTests(ChatTestCase):
         self.assertEqual(processing.reply_input_batch(reopened, reply['request_id'])['message_ids'], ['extra'])
         with self.assertRaises(UserError):
             processing.prepare_regeneration(reopened, reply['message_id'])
-        interactions.recall_message(reopened, 'extra')
+        message_actions.recall_message(reopened, 'extra')
         self.assertEqual(processing.prepare_regeneration(reopened, reply['message_id'])['text'], 'first')
 
     def test_stop_while_waiting_for_supplement_does_not_publish_old_draft(self):
@@ -523,7 +523,7 @@ class ConversationConsistencyTests(ChatTestCase):
         self.assertFalse(any(r['role'] == 'assistant' for r in self.store.read('test/chat.jsonl')))
 
     def test_request_reply_after_a_first_bubble_and_another_turn_keeps_the_deferred_tool_receipt(self):
-        from veil.chat.interactions import read_interactions
+        from veil.interaction import read_interactions
 
         owe = {'action': 'owe', 'amount_cents': 150, 'reason': 'tea'}
         model, prompts = _model_script(
