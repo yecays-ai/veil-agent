@@ -67,33 +67,5 @@ class RepoLayoutGuardTests(unittest.TestCase):
     def test_project_root_matches_repository_root(self):
         self.assertEqual(PROJECT_ROOT, ROOT)
 
-    def test_rollback_script_never_fetches_or_pulls(self):
-        ps1 = (ROOT / 'scripts' / 'rollback_version.ps1').read_text(encoding='utf-8')
-        cmd = (ROOT / 'scripts' / 'windows' / 'rollback-version.cmd').read_text(encoding='utf-8')
-        for label, content in (('rollback_version.ps1', ps1), ('rollback-version.cmd', cmd)):
-            lowered = content.lower()
-            for line in lowered.splitlines():
-                stripped = line.strip()
-                if stripped.startswith(('#', 'rem ', 'echo ')):
-                    continue
-                self.assertNotIn('git fetch', stripped, f'{label} must never run git fetch')
-                self.assertNotIn('git pull', stripped, f'{label} must never run git pull')
-
-    def test_rollback_script_guards_local_paths_and_offline_dependencies(self):
-        ps1 = (ROOT / 'scripts' / 'rollback_version.ps1').read_text(encoding='utf-8')
-        for marker in ('--untracked-files=all', '--ignored=matching',
-                       'local untracked/ignored paths conflict',
-                       'AllowOnlineDeps', 'rollback-dist-', 'Move-Item'):
-            with self.subTest(marker=marker):
-                self.assertIn(marker, ps1)
-        # Dependency installation is only reachable after explicit online consent.
-        self.assertIn('if (-not $AllowOnlineDeps)', ps1)
-        self.assertIn('if ($needsPythonSync)', ps1)
-        self.assertNotIn('Write-Warning "Python dependency sync failed', ps1)
-        self.assertIn('if ($switched)', ps1)
-        self.assertIn('previous code restored', ps1)
-
-
-
 if __name__ == '__main__':
     unittest.main()

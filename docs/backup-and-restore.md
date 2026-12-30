@@ -17,9 +17,7 @@ VEIL_BACKUP_DIR=X:\VEIL-backups
 
 手动备份：先退出 Peter，再运行 `.venv\Scripts\python.exe -m veil.system.backup_restore create --destination "X:\VEIL-backups"`。
 
-> 如需在**不拉取最新 `main`** 的情况下将程序代码回退到某个历史提交并重新打包桌面版，请使用独立离线回滚脚本 `scripts\windows\rollback-version.cmd <目标提交>`（详见 `docs/installation.md`）。脚本会先检查未跟踪/被忽略文件与目标提交的路径冲突，默认不联网同步依赖；确需联网时显式加 `--allow-online-deps`。
-
-`data/<角色>/models.json` 保存模型清单、自定义模型的协议/模态能力，以及内置模型的页面覆盖项；内置模型的基础配置仍来自 `characters/<角色>/character.toml`。旧版曾把内置模型的协议补充项保存到 `model-protocol.json`；当前版本不再读写它，旧 schema 1 冷备不会自动导入，恢复前请在隔离副本核对模型设置。不要为了回退代码，用旧备份覆盖更新后新增的聊天或记忆。
+`data/<角色>/models.json` 保存模型清单、自定义模型的协议/模态能力，以及内置模型的页面覆盖项；内置模型的基础配置仍来自 `characters/<角色>/character.toml`。旧版曾把内置模型的协议补充项保存到 `model-protocol.json`；当前版本不再读写它，旧 schema 1 冷备不会自动导入，恢复前请在隔离副本核对模型设置。恢复前保留现有数据，不要用旧备份覆盖更新后新增的聊天或记忆。
 ## 更新前自动备份
 
 双击 `update-main.cmd` 或 `update.bat` 时：
@@ -38,7 +36,7 @@ $backup = "X:\VEIL-backups\VEIL-Agent-Backup-实际时间戳"
 ```
 
 - 桌面版设置只在「桌面版没有运行，并且当前位置还没有这些文件」时写回原位置；否则放进恢复目录所在文件夹里新建的 `restored-desktop-data-*` 文件夹，屏幕会写明；要使用就先完全关闭 VEIL，再手动复制进 `%APPDATA%\VEIL Desktop`。恢复不会覆盖正在使用的桌面配置。
-- 整份恢复会把现有数据移入安全副本，再安装备份。备份后新增的聊天、记忆和事件不会自动合并到恢复后的库；须保留安全副本，用能读对应数据格式的版本离线核对后再取回。回退 Brain 版本时用完整冷备一并恢复数据库和后台整理检查点，不单独替换数据库。费用账本会自动与恢复前的账本对账，补回备份之后的花费（见 docs/data-repair-and-ledger.md）。供应商已收的费用不会撤销，恢复后请用 `/cost` 核对今日与本月花费。
+- 整份恢复会把现有数据移入安全副本，再安装备份。备份后新增的聊天、记忆和事件不会自动合并到恢复后的库；须保留安全副本，用能读对应数据格式的版本离线核对后再取回。恢复 Brain 数据时用完整冷备一并恢复数据库和后台整理检查点，不单独替换数据库。费用账本会自动与恢复前的账本对账，补回备份之后的花费（见 docs/data-repair-and-ledger.md）。供应商已收的费用不会撤销，恢复后请用 `/cost` 核对今日与本月花费。
 
 旧整理工具 `desktop_tidy` 的独立恢复脚本已退役。若历史备份仍有 `desktop_tidy_runs.jsonl` 或旧整理回收目录，先在隔离副本中使用 [历史恢复工具](https://github.com/yecays-ai/veil-agent/blob/322d299cb4833794db0a34f1b7f4d14b020380fa/scripts/restore_legacy_tidy.py) 的 dry-run 核对，再决定恢复；保留原始记录和文件。
 
