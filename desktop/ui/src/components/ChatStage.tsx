@@ -102,8 +102,8 @@ function useAvatarTap({messages, patEnabled, onNudgePeter, onOpenPeterProfile}: 
   return {activePat, nudgedMsgId, handleAvatarTap};
 }
 
-function Notice({msg, activePat, peterName, peterAvatarUrl, onOpenLifeRecord, onUndoCalendar}:
-  Pick<ChatStageProps, "peterName" | "peterAvatarUrl" | "onOpenLifeRecord" | "onUndoCalendar"> &
+function Notice({msg, activePat, peterName, peterAvatarUrl, onOpenLifeRecord, onUndoCalendar, onLocateArchive}:
+  Pick<ChatStageProps, "peterName" | "peterAvatarUrl" | "onOpenLifeRecord" | "onUndoCalendar" | "onLocateArchive"> &
   {msg: ChatMessage; activePat: string | null}) {
   const { life } = msg;
   const undo = life?.undo;
@@ -121,7 +121,10 @@ function Notice({msg, activePat, peterName, peterAvatarUrl, onOpenLifeRecord, on
           </span>
         ) : null}
         <span className="min-w-0 [overflow-wrap:anywhere]">
-          <span>{msg.pat ? `${msg.pat.actor === "user" ? "你" : peterName}${msg.pat.body}` : msg.content}</span>
+          {msg.interactionTarget ? (
+            <button type="button" className="inline cursor-pointer underline decoration-current/40 underline-offset-2 text-left [overflow-wrap:anywhere]"
+              onClick={() => onLocateArchive(msg.interactionTarget!)} title="查看原消息">{msg.content}</button>
+          ) : <span>{msg.pat ? `${msg.pat.actor === "user" ? "你" : peterName}${msg.pat.body}` : msg.content}</span>}
           {life && <button type="button" className="ml-2 underline cursor-pointer" onClick={() => onOpenLifeRecord(life.id)}>查看</button>}
           {undo && <button type="button" className="ml-2 underline cursor-pointer" onClick={() => onUndoCalendar(undo)}>撤销</button>}
           {msg.timestamp && <span className="ml-2 font-mono-num whitespace-nowrap text-[10px]">· {msg.timestamp}</span>}
@@ -345,7 +348,7 @@ export function ChatStage(props: ChatStageProps) {
             }
             if (msg.sender === "system" || msg.kind === "system")
               return <Notice key={msg.id} msg={msg} activePat={activePat} peterName={peterName} peterAvatarUrl={peterAvatarUrl}
-                onOpenLifeRecord={props.onOpenLifeRecord} onUndoCalendar={props.onUndoCalendar} />;
+                onOpenLifeRecord={props.onOpenLifeRecord} onUndoCalendar={props.onUndoCalendar} onLocateArchive={onLocateArchive} />;
 
             const prev = messages[index - 1], next = messages[end];
             const prevIsReasoning = Boolean(prev?.reasoningSteps?.length);

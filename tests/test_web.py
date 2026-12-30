@@ -543,8 +543,9 @@ class WebTests(unittest.TestCase):
         self.assertFalse(any(e['kind'] == 'interaction_notice' for e in events))
         activity = [e for e in events if e['kind'] == 'interaction_activity']
         self.assertEqual(4, len(activity))  # favorite, old and recent reactions, one review
-        self.assertIn('older fictional note', activity[1]['text'])
-        self.assertIn('latest fictional note', activity[2]['text'])
+        self.assertEqual(activity[1]['message_id'], 'older')
+        self.assertEqual(activity[2]['message_id'], 'latest')
+        self.assertNotIn('fictional note', str(activity))
         for call, notice in zip(push.call_args_list, activity[:2]):
             self.assertEqual('interaction', call.args[1])
             self.assertEqual((self.hub, notice['id']), call.kwargs['view'])

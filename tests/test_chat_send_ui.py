@@ -873,6 +873,34 @@ class ChatSendUITests(unittest.TestCase):
                             ['auto','scroll'].includes(getComputedStyle(el).overflowX))"""))
                 self.assertGreater(page.get_by_role('log').bounding_box()['height'], 100)
 
+    def test_interaction_notice_opens_actual_archived_source(self):
+        from datetime import datetime, timezone
+
+        from veil.interaction import execute_message_interact
+        fixture, token, request = self.paired_chat(name="Peter", user_name="Lan")
+        chat = fixture.hub.chat
+        fixture._attach_chat(chat)
+        fixture.hub.busy = False
+        chat.store.append(chat.path, {"role": "user", "message_id": "notice-source",
+                                     "content": "A real archived note, not copied into the notice.",
+                                     "time": datetime.now(timezone.utc).isoformat()})
+        execute_message_interact(chat, json.dumps({"action": "favorite", "message_id": "notice-source", "favorite": True}))
+        with chat_browser(fixture, token) as (browser, port, expect):
+            phone = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+            enable = "localStorage.setItem('veil-show-interaction-activity','true')"
+            phone.add_init_script(enable)
+            phone.goto(f"http://127.0.0.1:{port}/mobile/?t={token}&view=chat")
+            desktop = desktop_page(browser, request)
+            desktop.add_init_script(enable)
+            desktop.reload()
+            for page in (phone, desktop):
+                notice = page.get_by_role("button", name="Peter 收藏了 Lan 的消息")
+                expect(notice).to_be_visible()
+                expect(page.locator('[data-message-id="notice-source"]')).to_have_count(0)
+                notice.click()
+                expect(page.locator('[data-message-id="notice-source"]')).to_be_visible()
+                expect(page.get_by_text("A real archived note, not copied into the notice.", exact=True)).to_be_visible()
+
     def test_detached_favorites_and_phone_push_preserve_draft(self):
         fixture, token, request = self.paired_chat()
         with chat_browser(fixture, token) as (browser, port, expect):

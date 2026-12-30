@@ -443,6 +443,7 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
           sentAt: e.time,
           requestId: e.request_id,
           optionalInteraction: e.optional_interaction,
+          interactionTarget: interaction ? e.message_id : undefined,
           content: e.text || "",
           ...messageStamp(new Date(e.time)),
           kind: system ? "system" : "text",

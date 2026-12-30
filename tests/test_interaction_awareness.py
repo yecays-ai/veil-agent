@@ -306,9 +306,9 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertTrue(all(x.get('time') for x in activity))
         chat.send('wake', autonomy=True, persist_user=False)
         request = '\n'.join(str(m['content']) for m in calls[0]['messages'])
-        self.assertIn('完整听了 Peter 的语音「Goodnight, sleep well.」', request)
-        self.assertIn('又听了一遍 Peter 的语音「Goodnight, sleep well.」', request)
-        self.assertIn('原消息 2026-12-10', request)
+        self.assertIn('完整听了 Peter 的语音 [chat:a_voice]', request)
+        self.assertIn('又听了一遍 Peter 的语音 [chat:a_voice]', request)
+        self.assertNotIn('Goodnight, sleep well.', request)
         self.assertNotIn('开始听', request)
         tool_result = next(m['content'] for m in calls[1]['messages'] if m['role'] == 'tool')
         self.assertIn('[chat:a_voice] Goodnight, sleep well.', tool_result)
@@ -323,13 +323,13 @@ class InteractionAwarenessTests(unittest.TestCase):
         chat.history, chat.rounds = chat.recent()
         # Private notices must never appear in user-visible history_events.
         self.assertFalse(any(row.get('origin') == 'interaction_activity' for row in chat.history_events))
-        # Private notices appear in model_history_events with the old voice excerpt and chat:id.
+        # The old voice stays available via chat:id; the notice does not duplicate it.
         private_rows = [row for row in chat.model_history_events if row.get('origin') == 'interaction_activity']
         self.assertEqual(len(private_rows), 4)  # Three user voice actions and the visible character chat review.
         visible = interaction.recent_interaction_activity(chat, after=chat.history_window['cutoff'])
         self.assertEqual([row['time'] for row in private_rows], [row['time'] for row in visible])
         self.assertIn('又听了一遍 Peter 的语音', '\n'.join(row['content'] for row in private_rows))
-        self.assertIn('Goodnight, sleep well.', '\n'.join(row['content'] for row in private_rows))
+        self.assertNotIn('Goodnight, sleep well.', '\n'.join(row['content'] for row in private_rows))
         self.assertIn('[chat:a_voice]', '\n'.join(row['content'] for row in private_rows))
         # Does not consume the 2-round chat window.
         self.assertEqual(chat.history_window['kept_rounds'], 2)

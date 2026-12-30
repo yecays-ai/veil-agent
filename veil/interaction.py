@@ -15,7 +15,6 @@ from veil.core.agent_types import (
     MESSAGE_ID_RE,
     UserError,
     character_can_read_chat,
-    character_chat_text,
     external_chat_source,
     is_shared_chat_message,
     message_id_for,
@@ -66,11 +65,6 @@ def _clean_emoji(value):
     if not isinstance(value, str) or len(cleaned := value.strip()) > 16 or any(ord(c) < 32 for c in cleaned):
         raise UserError('表情格式无效。')
     return cleaned
-
-
-def _snippet(text, limit=60):
-    compact = ' '.join(str(text or '').split())
-    return compact if len(compact) <= limit else compact[:limit - 1].rstrip() + '…'
 
 
 def read_interactions(chat, records=None, *, message_id=None):
@@ -296,18 +290,10 @@ def project_open_state(chat, history, events, *, include_read_receipts=False, re
                               else content + '\n' + state)
 
 
-def _quoted_activity(text, content, original_time, at):
-    if quote := _snippet(content):
-        text += f'「{quote}」'
-    if original_time and (stamp := local_time_label(original_time)) and stamp != local_time_label(at):
-        text += f'（原消息 {stamp}）'
-    return text
-
-
-def _message_owner(row, character_name):
+def _message_owner(row, other, character=False):
     if not row:
         return '一条'
-    return f' {character_name} 的' if row.get('role') == 'assistant' else '自己的'
+    return f' {other} 的' if row.get('role') == ('user' if character else 'assistant') else '自己的'
 
 
 def _voice_activity(chat, event, row, character):
@@ -322,14 +308,9 @@ def _voice_activity(chat, event, row, character):
     else:
         return ''
     actor = chat.cfg.name if character else user_name(chat.cfg)
-    owner = f' {user_name(chat.cfg)} 的' if character else _message_owner(row, chat.cfg.name)
-    content = row.get('content', '') if row and not row.get('recalled') else ''
-    if character and content:
-        media = row.get('media') or {}
-        info = chat.voice_info(media.get('id')) if getattr(chat, 'voice_info', None) else None
-        content = (info or media).get('transcript', '')
-    text = f'{actor} {action}{owner}语音' + ('转文字' if transcript else '')
-    return _quoted_activity(text, content, event.get('voice_time') or (row or {}).get('time'), event['at'])
+    other = user_name(chat.cfg) if character else chat.cfg.name
+    owner = f' {other} 的' if character else _message_owner(row, other)
+    return f'{actor} {action}{owner}语音' + ('转文字' if transcript else '')
 
 
 def _ledger_activity(cfg, actor, event):
@@ -350,24 +331,17 @@ def _ledger_activity(cfg, actor, event):
 
 def _message_activity(event, row, actor, other):
     kind = event['kind']
-    content = character_chat_text(row.get('content'), row.get('message_id')) if row and not row.get('recalled') else ''
-    if event.get('actor') == 'character':
-        if kind == 'react':
-            text = f'{actor} 给消息贴了 {event["emoji"]}'
-        elif kind == 'favorite' and event.get('announce', True):
-            text = f'{actor} 收藏了消息'
-        elif kind == 'chat_review' and event.get('announce'):
-            text = f'{actor} 正在回顾过去的聊天' + (f'（{event["period"]}）' if event.get('period') else '')
-        else:
-            return None
-        return text + (f' 「{quote}」' if (quote := _snippet(content, 50)) else '')
-    if kind == 'typing_cancelled':
+    character = event.get('actor') == 'character'
+    if kind == 'chat_review' and character and event.get('announce'):
+        return f'{actor} 正在回顾过去的聊天' + (f'（{event["period"]}）' if event.get('period') else '')
+    if kind == 'typing_cancelled' and not character:
         return f'{actor} 输入后清空了草稿，未发送'
-    owner = _message_owner(row, other)
+    if character and (kind not in ('react', 'favorite') or (kind == 'favorite' and not event.get('announce', True))):
+        return None
+    owner = _message_owner(row, other, character)
     action = {'react': f'给{owner}消息贴了 {event.get("emoji", "")}', 'unreact': f'取消了在{owner}消息上的表情',
               'favorite': f'收藏了{owner}消息', 'unfavorite': f'取消收藏了{owner}消息'}.get(kind)
-    if action:
-        return _quoted_activity(f'{actor} {action}', content, (row or {}).get('time'), event['at'])
+    return f'{actor} {action}' if action else None
 
 
 def interaction_activity(chat, event, row=None):
@@ -512,8 +486,7 @@ def record_character_voice_listen(chat, message_id, media_id, request_id, tool_c
     kinds = ('voice_transcript_read',) if transcript else ('voice_listened', 'voice_replayed')
     count = 1 + sum(e['kind'] in kinds for e in events)
     event = {'kind': kind, 'actor': 'character', 'message_id': mid,
-             'request_id': request_id, 'tool_call_id': tool_call_id, field: count,
-             'voice_time': row.get('time', '')}
+             'request_id': request_id, 'tool_call_id': tool_call_id, field: count}
     try:
         _append_event(chat, event)
     except (OSError, UserError):
