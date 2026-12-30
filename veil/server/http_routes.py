@@ -37,6 +37,7 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
     def _get_health(self, _query):
         return http_response(200, {
             'name': self.hub.name, 'character_name': self.hub.name,
+            'role_id': getattr(getattr(self.hub.chat, 'cfg', None), 'id', None),
             'user_name': user_name(getattr(self.hub.chat, 'cfg', None)),
             'ready': self.hub.ready, 'stopped': self.hub.stopped,
         })

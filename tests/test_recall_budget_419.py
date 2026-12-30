@@ -264,7 +264,7 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
         memory.embedder = lambda: FakeEmbedder()
         memory.rng.choice = lambda rows: next(row for row in rows if row[0] == 'old')
         memory.context('哈哈', include_opening=False)
-        self.assertNotIn('old', memory.last_recall_debug['ombre'])
+        self.assertNotIn('old', memory.last_recall_debug['candidate_ids'])
         self.assertEqual(['old'], memory.last_recall_debug['association']['sampled'])
         # The existing switch disables independent associative candidates, not direct retrieval.
         self.assertIn('old', memory.last_context_refs)

@@ -45,7 +45,7 @@ async function readEndpoint(root, { requireReady = true } = {}) {
     if (!response.ok) return null;
     const state = await response.json();
     if (state.stopped !== false || (requireReady && state.ready !== true)) return null;
-    return { url: `${origin}/?t=${encodeURIComponent(value.token)}`, origin, name: state.name, character_name: state.character_name || state.name, user_name: state.user_name };
+    return { url: `${origin}/?t=${encodeURIComponent(value.token)}`, origin, name: state.name, character_name: state.character_name || state.name, user_name: state.user_name, role_id: state.role_id };
   } catch { return null; }
 }
 

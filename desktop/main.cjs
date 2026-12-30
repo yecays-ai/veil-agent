@@ -219,7 +219,14 @@ function adjacentAgentRoot() {
 }
 const screenPop = createScreenPopHost({
   getEndpoint: () => agentEndpoint,
-  onEndpointDiscovered: endpoint => { agentEndpoint = endpoint; publishIdentity(); },
+  onEndpointDiscovered: endpoint => {
+    const changed = agentEndpoint?.role_id !== endpoint.role_id;
+    agentEndpoint = endpoint;
+    publishIdentity();
+    if (changed) void readAvatar().then(avatar => {
+      if (agentEndpoint?.role_id === endpoint.role_id) broadcastChannel('avatar:changed', avatar);
+    });
+  },
   getAgentRoot: () => agentRoot() || adjacentAgentRoot(),
   isQuitting: () => quitting,
   getCharacterName: characterName,
@@ -349,22 +356,29 @@ function broadcastChannel(channel, payload) {
 }
 
 const avatarMime = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
-function avatarFile() {
-  const ext = typeof settings.avatarExt === 'string' ? settings.avatarExt.toLowerCase() : '';
-  return avatarMime[ext] ? { ext, mime: avatarMime[ext], path: path.join(app.getPath('userData'), `avatar${ext}`) } : null;
+function avatarSlot() {
+  const roleId = agentEndpoint?.role_id;
+  if (typeof roleId !== 'string' || !/^[a-z0-9][a-z0-9_-]*$/.test(roleId)) return null;
+  // The old unscoped avatar belonged to the original default role. Keep its bytes in place.
+  const key = roleId === 'peter' ? 'avatarExt' : `avatarExt:${roleId}`;
+  const prefix = roleId === 'peter' ? 'avatar' : `avatar-${roleId}`;
+  const ext = typeof settings[key] === 'string' ? settings[key].toLowerCase() : '';
+  return { roleId, key, ext, file: ext => path.join(app.getPath('userData'), `${prefix}${ext}`) };
 }
 
-ipcMain.handle('chat:get-avatar', async event => {
-  if (!fromChatPage(event)) return null;
-  const stored = avatarFile();
-  if (!stored) return null;
+async function readAvatar() {
+  const stored = avatarSlot();
+  if (!stored || !avatarMime[stored.ext]) return null;
   try {
-    const buf = await fs.readFile(stored.path);
-    return `data:${stored.mime};base64,${buf.toString('base64')}`;
+    const buf = await fs.readFile(stored.file(stored.ext));
+    return `data:${avatarMime[stored.ext]};base64,${buf.toString('base64')}`;
   } catch { return null; }
-});
+}
+ipcMain.handle('chat:get-avatar', event => fromChatPage(event) ? readAvatar() : null);
 ipcMain.handle('chat:save-avatar', async (event, dataUrl) => {
   if (!fromChatPage(event) || typeof dataUrl !== 'string') throw new Error('请求未允许。');
+  const slot = avatarSlot();
+  if (!slot) throw new Error('角色尚未就绪。');
   const match = dataUrl.match(/^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/);
   if (!match) throw new Error('仅支持 PNG/JPG/WebP/GIF 头像图片。');
   const mime = match[1];
@@ -373,28 +387,29 @@ ipcMain.handle('chat:save-avatar', async (event, dataUrl) => {
   const ext = mime === 'image/jpeg' ? '.jpg' : `.${mime.split('/')[1]}`;
   await fs.mkdir(app.getPath('userData'), { recursive: true });
   // Write and switch the reference before deleting the old format: a failed write must not
-  // leave settings.avatarExt pointing at a file that no longer exists.
-  const target = path.join(app.getPath('userData'), `avatar${ext}`);
+  // leave the role's avatar setting pointing at a file that no longer exists.
+  const target = slot.file(ext);
   const staging = `${target}.tmp`;
   await fs.writeFile(staging, buf);
   await fs.rename(staging, target);
-  settings.avatarExt = ext;
+  settings[slot.key] = ext;
   await save();
   for (const oldExt of Object.keys(avatarMime)) {
-    if (oldExt !== ext) await fs.rm(path.join(app.getPath('userData'), `avatar${oldExt}`), { force: true });
+    if (oldExt !== ext) await fs.rm(slot.file(oldExt), { force: true });
   }
   const savedUrl = `data:${mime};base64,${buf.toString('base64')}`;
-  broadcastChannel('avatar:changed', savedUrl);
+  if (agentEndpoint?.role_id === slot.roleId) broadcastChannel('avatar:changed', savedUrl);
   return savedUrl;
 });
 ipcMain.handle('chat:clear-avatar', async event => {
-  if (!fromChatPage(event)) return false;
+  const slot = avatarSlot();
+  if (!fromChatPage(event) || !slot) return false;
   for (const ext of Object.keys(avatarMime)) {
-    await fs.rm(path.join(app.getPath('userData'), `avatar${ext}`), { force: true });
+    await fs.rm(slot.file(ext), { force: true });
   }
-  settings.avatarExt = null;
+  settings[slot.key] = null;
   await save();
-  broadcastChannel('avatar:changed', null);
+  if (agentEndpoint?.role_id === slot.roleId) broadcastChannel('avatar:changed', null);
   return true;
 });
 

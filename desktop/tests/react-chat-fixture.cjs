@@ -8,7 +8,8 @@ for(const [offset,value] of [[0,'RIFF'],[8,'WAVEfmt '],[36,'data']])silence.set(
 for(const [offset,value] of [[4,silence.length-8],[16,16],[24,8000],[28,16000],[40,16000]])header.setUint32(offset,value,true);
 for(const [offset,value] of [[20,1],[22,1],[32,2],[34,16]])header.setUint16(offset,value,true);
 const voiceUrl=URL.createObjectURL(new Blob([silence],{type:'audio/wav'}));
-let petAction;
+let petAction, avatarChanged;
+contextBridge.exposeInMainWorld('fixtureAvatar', enabled=>avatarChanged?.(enabled?png:null));
 contextBridge.exposeInMainWorld('fixturePetAction', action=>{petAction={action,at:Date.now()/1000}});
 const calls=[], events=[], media=new Map();let busy=false, activeModel='fixture', failVoiceSend=false;
 const models=[{id:'fixture',model:'fixture',label:'Fixture',endpoint:'first',endpoint_name:'First relay'},
@@ -83,5 +84,5 @@ contextBridge.exposeInMainWorld('veilDesktop',{
     else if(path==='/api/message/action'&&body?.action==='card_decline')event('message_updated',{message_id:body.message_id,virtual_card:{...transfer,status:'returned'}});
     else if(path==='/api/message/action'&&body?.action==='recall')event('message_recalled',{message_id:body.message_id});
     return {ok:true,status:200,data};
-  },openInstruction:async id=>{calls.push({path:'open-instruction',body:{id}});return true;},mediaUrl:async name=>name.endsWith('.wav')?voiceUrl:png,stickerUrl:async()=>png,getAvatar:async()=>null,windowControl:async()=>false,onWindowMaximized:()=>()=>{},
+  },openInstruction:async id=>{calls.push({path:'open-instruction',body:{id}});return true;},mediaUrl:async name=>name.endsWith('.wav')?voiceUrl:png,stickerUrl:async()=>png,getAvatar:async()=>null,onAvatarChanged:fn=>{avatarChanged=fn;return()=>{avatarChanged=undefined}},windowControl:async()=>false,onWindowMaximized:()=>()=>{},
 });

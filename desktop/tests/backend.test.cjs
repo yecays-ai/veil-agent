@@ -217,7 +217,7 @@ test('reuses a ready authenticated service without launching or writing Agent da
     assert.equal(req.headers['x-token'], token);
     assert.equal(req.url, '/api/health');
     res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify({ name: 'Fictional', ready, stopped }));
+    res.end(JSON.stringify({ name: 'Fictional', role_id: 'other-role', ready, stopped }));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -230,6 +230,7 @@ test('reuses a ready authenticated service without launching or writing Agent da
   const launcher = async actualRoot => { assert.equal(actualRoot, root); launches++; ready = true; stopped = false; };
   const endpoint = await connect(root, launcher);
   assert.equal(launches, 0);
+  assert.equal(endpoint.role_id, 'other-role');
   assert.equal(new URL(endpoint.url).hostname, '127.0.0.1');
   ready = false;
   assert.equal(await readEndpoint(root), null);

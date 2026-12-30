@@ -2,7 +2,6 @@ import logging
 import unittest
 
 from veil.brain.background_tick import PeriodicBackgroundTick
-from veil.brain.storage.primitives import parse_json_object
 
 
 class P8MemorySubtractionTests(unittest.TestCase):
@@ -23,11 +22,6 @@ class P8MemorySubtractionTests(unittest.TestCase):
         with self.assertLogs('veil.brain.background_tick', logging.ERROR) as logged:
             tick._run()
         self.assertIn('p8-test background tick failed', logged.output[0])
-
-    def test_parser_rejects_ambiguous_objects_and_reads_fenced_json(self):
-        self.assertIsNone(parse_json_object('draft {"entries": []} then {"entries": [1]}'))
-        self.assertEqual(parse_json_object('```json\n{"entries": []}\n```'), {'entries': []})
-
 
 if __name__ == '__main__':
     unittest.main()

@@ -719,6 +719,23 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertEqual(report['turn']['tokens']['memory_tokens'], 32)
         self.assertEqual(report['turn']['dropped_candidates'], [{'id': 'one'}])
 
+    def test_recall_report_uses_real_retrieval_not_retired_vector_stage(self):
+        debug = {'request_id': 'current', 'retrieval': {'backend': 'brain', 'count': 2, 'ids': ['one', 'two']},
+                 'lifecycle': {'received': [], 'delivered': True}}
+        path = self.role_dir / 'recall-diagnostics.jsonl'
+        path.write_text(json.dumps(debug), encoding='utf-8')
+        turn = self.get('/api/brain/recall-report?request_id=current')['turn']
+        stages = {stage['key']: stage for stage in turn['recall_chain']}
+        self.assertEqual(stages['retrieval']['count'], 2)
+        self.assertNotIn('vector', stages)
+        self.assertEqual(turn['candidates'], [{'id': 'one'}, {'id': 'two'}])
+        self.assertFalse(turn['has_actual_hit'])
+        debug['retrieval'] = {'backend': 'brain', 'failed': 'OSError'}
+        path.write_text(json.dumps(debug), encoding='utf-8')
+        turn = self.get('/api/brain/recall-report?request_id=current')['turn']
+        self.assertEqual(turn['recall_chain'][-1]['state'], 'failed')
+        self.assertFalse(turn['has_actual_hit'])
+
     def test_corrupt_recall_log_does_not_return_success_or_empty_history(self):
         context = self.data_root / self.hub.chat.cfg.id / 'context-log.jsonl'
         context.write_text('{"request_id":"old"}\nnot-json\n', encoding='utf-8')
