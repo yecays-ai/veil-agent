@@ -44,3 +44,14 @@ test('late interaction receipt is inserted by ledger time without reordering oth
   assert.equal(live.find(r => r.id === 'draft').pending, true);
   assert.equal(live.find(r => r.id === 'event-5').reasoningSteps.length, 1);
 });
+
+// A reply may be on disk before its bubble is emitted to the client.
+test('late saved assistant reply is placed before later interaction notices', () => {
+  const initial = event(1, 'assistant', {message_id:'m', text:'hello'});
+  const reply = event(4, 'assistant', {message_id:'reply', time:'2026-12-24T10:00:01Z', text:'reply'});
+  const favorite = event(2, 'interaction_activity', {message_id:'m', time:'2026-12-24T10:00:02Z', text:'Favorited'});
+  const pat = event(3, 'interaction_activity', {time:'2026-12-24T10:00:03Z', text:'Pat'});
+  const restore = projectEvents([], [initial, reply, favorite, pat]);
+  const live = projectEvents(projectEvents([], [initial, favorite, pat]), [reply]);
+  assert.deepEqual(live.map(r => r.id), restore.map(r => r.id));
+});

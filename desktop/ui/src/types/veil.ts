@@ -106,7 +106,7 @@ export interface ChatMessage {
   timelineId?: number;
   attachments?: ChatAttachment[];
   sender: "peter" | "user" | "system";
-  kind?: "text" | "transfer" | "gift" | "sticker" | "system" | "music" | "whisper" | "decision";
+  kind?: "text" | "transfer" | "gift" | "sticker" | "system" | "interaction" | "music" | "whisper" | "decision";
   content: string;
   timestamp: string;
   dateKey?: string; // e.g. '2026-12-24'

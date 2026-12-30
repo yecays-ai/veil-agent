@@ -350,6 +350,16 @@ function timelineInstant(value?: string): number {
 
 export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]): ChatMessage[] {
   let rows = new Map(previous.map((m) => [m.id, m]));
+  const insertNotice = (notice: ChatMessage) => {
+    const entries = [...rows];
+    const at = timelineInstant(notice.sentAt);
+    const before = entries.findIndex(([, row]) => !row.pending && timelineInstant(row.sentAt) > at);
+    if (before < 0) rows.set(notice.id, notice);
+    else {
+      entries.splice(before, 0, [notice.id, notice]);
+      rows = new Map(entries);
+    }
+  };
   for (const e of events) {
     const interaction = e.kind === "interaction_activity";
     const id = (!interaction && e.message_id) || "event-" + e.id;
@@ -452,7 +462,7 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
           interactionTarget: interaction ? e.message_id : undefined,
           content: e.text || "",
           ...messageStamp(new Date(e.time)),
-          kind: system ? "system" : "text",
+          kind: interaction ? "interaction" : system ? "system" : "text",
           ...(e.life_id && { life: { id: e.life_id, undo: e.calendar_undo_id } }),
           ...(e.pat_actor && { pat: { actor: e.pat_actor, body: e.pat_body || "", history: !!e.history } }),
         };
@@ -501,19 +511,18 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
     if (id.startsWith("phone-screen-") && msg.media?.kind === "image") msg.content = "";
     applyCard(msg, e);
     const projected = e.recalled ? recalledMessage(msg) : msg;
-    if (interaction && !old) {
-      // Receipts can arrive out of commit order. Insert only the notice by its actual time;
-      // leave draft admission, regular bubbles and tool trace order unchanged.
-      const entries = [...rows];
-      const at = timelineInstant(e.time);
-      const before = entries.findIndex(([, row]) => !row.pending && timelineInstant(row.sentAt) > at);
-      if (before >= 0) {
-        entries.splice(before, 0, [id, projected]);
-        rows = new Map(entries);
-        continue;
+    if (interaction && !old) insertNotice(projected);
+    else {
+      rows.set(id, projected);
+      if ((fromUser || e.kind === "assistant") && (!old || old.pending) && !projected.pending) {
+        // A saved reply can be revealed after a later interaction. Reposition only the notices;
+        // preserve the existing order of ordinary bubbles, drafts and trace blocks.
+        const at = timelineInstant(projected.sentAt);
+        const later = [...rows.values()].filter(row => row.kind === "interaction" && timelineInstant(row.sentAt) > at);
+        for (const notice of later) rows.delete(notice.id);
+        for (const notice of later) insertNotice(notice);
       }
     }
-    rows.set(id, projected);
   }
   return [...rows.values()];
 }
