@@ -619,17 +619,18 @@ def _check_task_restore(payload):
     """Only restore checks legacy task compatibility; backup/verify check integrity."""
     for role in (payload / "data").iterdir() if (payload / "data").is_dir() else ():
         try:
+            # Anonymous records cannot safely supersede one another.
             latest = {}
             if (history := role / "long-task-history.jsonl").is_file():
                 with history.open(encoding="utf-8") as stream:
                     for line in stream:
                         if line.strip():
                             row = json.loads(line)
-                            latest[row["task_id"]] = row
+                            latest[row.get("task_id") or object()] = row
             if (current := role / "long-task.json").is_file():
                 row = json.loads(current.read_text(encoding="utf-8"))
-                latest[row["task_id"]] = row
-        except (OSError, ValueError, TypeError, KeyError) as exc:
+                latest[row.get("task_id") or object()] = row
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
             raise BackupError("Long-task backup is unreadable; restore stopped.") from exc
         if any(row.get("pending_action") is not None for row in latest.values()):
             raise BackupError("Legacy pending task actions require recovery with VEIL 322d299c before restore.")
