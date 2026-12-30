@@ -77,6 +77,20 @@ def tokenize(text, *, stopwords_enabled=False):
     ]
 
 
+_FOLLOWUP_NON_ANCHORS = frozenset("""
+any better worse getting got update updates doing going
+结果 情况 进展 后来 如何 怎么样 怎样 那件事 这件事 怎么回事 啥情况
+""".split())
+_GREETING_RE = re.compile(
+    r'^[\s\W_]*(?:早安|早上好|早呀|早啊|早|午安|中午好|下午好|晚上好|晚安|在吗|在不在|你好|嗨|哈喽|hello|hi|hey|good\s+(?:morning|afternoon|evening|night)|morning|night)[呀啊嘛呢啦哦哈吗\s\W_]*$',
+    re.IGNORECASE,
+)
+
+
+def _is_greeting(query):
+    return bool(isinstance(query, str) and _GREETING_RE.fullmatch(query.strip()))
+
+
 def match_terms(query):
     # Treat contractions as their base word, not as fragments such as "didn" or "s".
     query = re.sub(r"(?i)(?:\b(?:ca|wo|sha))?n['’]t\b|['’](?:s|re|ve|ll|d|m)\b", '', query)
@@ -85,11 +99,16 @@ def match_terms(query):
 
 
 def _topic_terms(query, clues):
-    terms = {word for word in clues if word.isascii() and len(word) > 1}
+    terms = {
+        word for word in clues
+        if word.isascii() and len(word) > 1 and word not in _FOLLOWUP_NON_ANCHORS
+    }
     if re.search(r'[\u4e00-\u9fff]', query):
         from jieba.posseg import cut
-        terms.update(word for word, tag in cut(query, HMM=False)
-                     if tag.startswith('n') and word not in CHINESE_STOPWORDS)
+        terms.update(
+            word for word, tag in cut(query, HMM=False)
+            if tag.startswith('n') and word not in CHINESE_STOPWORDS and word not in _FOLLOWUP_NON_ANCHORS
+        )
     return terms
 
 
@@ -332,7 +351,7 @@ class BrainIndex:
             if key in content
         ]
         # Previous dialogue may supply a follow-up anchor without altering current ranking.
-        if previous and bm25:
+        if previous and bm25 and not _is_greeting(query):
             clues = match_terms(query)
             anchors = _topic_terms(query, clues)
             if not (keyword_scores and _matches_topic(anchors, result)):

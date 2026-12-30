@@ -202,7 +202,10 @@ def _scan_dated_changes(conn, tables, checks, period, dt_from, dt_to, deadline, 
     event_total, stage_total, version_total = stats['events_total'], stats['event_stages_total'], stats['versions_total']
     events_sampled = len(event_rows) < event_total
     created_in_range = [r for r in mem_rows if _in_range(r['created'], dt_from, dt_to)]
-    period_mems = [r for r in created_in_range if not r['is_tombstone'] and not r['is_deleted']]
+    period_mems = [
+        r for r in created_in_range
+        if not r['is_tombstone'] and not r['is_deleted'] and (r['bucket'] or '') != 'archive'
+    ]
     period_ids = {r['id'] for r in period_mems}
     ev_time = lambda ev: (ev['created_at'] or ev['first_at']) if 'created_at' in ev.keys() else ev['first_at']
     period_events = [ev for ev in event_rows if _in_range(ev_time(ev), dt_from, dt_to)]

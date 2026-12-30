@@ -68,7 +68,7 @@ WINDOWS_WRITES = frozenset(name for name, policy in LOCAL_TOOL_POLICIES.items() 
 TOOL_ACCESS = {
     **dict.fromkeys(WINDOWS_WRITES, 'w'),
     **dict.fromkeys(('append_file', 'create_directory', 'delete_file', 'edit_file', 'hold',
-                     'trace_mem'), 'w'),
+                     'jot_about_lan', 'trace_mem'), 'w'),
     **dict.fromkeys(('shell', 'scribble'), 'wf'),
     **dict.fromkeys(('directory_tree', 'get_file_info', 'case_the_lab',
                      'list_directory_with_sizes', 'read_multiple_files', 'read_notes', 'search_files',

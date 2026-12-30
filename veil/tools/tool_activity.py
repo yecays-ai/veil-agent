@@ -138,8 +138,15 @@ def tool_activity_facts(canonical_name, args, result, state, *, private=False):
                 metadata.update(tool_target=f'event_id={target_id}',
                                 result_id=f'{stage_count} timeline stages at the time of the read')
             elif canonical_name == 'trace_mem' and edited is True:
-                metadata.update(tool_target=f'memory_id={target_id}',
-                                result_id='memory body edited; previous version kept; no timeline stages merged')
+                reorganized = isinstance(args, dict) and (args.get('move_stage') or args.get('split_stages'))
+                metadata.update(
+                    tool_target=f'memory_id={target_id}',
+                    result_id=(
+                        'timeline stages reorganized; provenance preserved'
+                        if reorganized else
+                        'memory body edited; previous version kept; no timeline stages merged'
+                    ),
+                )
     return state, metadata
 
 

@@ -400,6 +400,14 @@ class NativeMemoryTools:
                 f'in one answer is about {too_long[1]}. Nothing was changed.'
             )
             return None, (msg, '被拒绝', summary)
+        if 'title' in args:
+            new_title = args.get('title')
+            if not isinstance(new_title, str) or not new_title.strip() or len(new_title) > TITLE_LIMIT:
+                return None, (f'title must be non-empty text within {TITLE_LIMIT} characters.', '被拒绝', summary)
+        if 'why_remembered' in args:
+            new_why = args.get('why_remembered')
+            if not isinstance(new_why, str) or len(new_why) > WHY_LIMIT:
+                return None, (f'why_remembered must be text within {WHY_LIMIT} characters.', '被拒绝', summary)
         pin, args = self._normalize_pinned(args)
         if error := self._priority_error(pin, args.get('importance'), edit_reason, memory_id):
             return None, (error, '被拒绝', summary)

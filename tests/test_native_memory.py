@@ -698,6 +698,43 @@ class MemoryToolGuardTests(Fixture):
                     'bucket_id': 'mem001', 'content': 'safe edit', **extra}, approval)[1], '成功')
                 self.assertIs(calls[-1][1]['delete'], False)
 
+    def test_trace_mem_validates_title_and_why_remembered(self):
+        self.assertEqual(self.call('read_memory', {'memory_id': 'mem001'})[1], '成功')
+        for bad_args in (
+            {'bucket_id': 'mem001', 'title': '   '},
+            {'bucket_id': 'mem001', 'title': '长' * 101},
+            {'bucket_id': 'mem001', 'why_remembered': '长' * 501},
+        ):
+            with self.subTest(bad_args=bad_args):
+                reply, state, _ = self.call('trace_mem', bad_args)
+                self.assertEqual(state, '被拒绝', reply)
+
+    def test_trace_mem_stage_reorganization_receipt_is_accurate(self):
+        from veil.brain.memory_tool_protocol import MemoryToolResult
+        from veil.tools.tool_activity import tool_activity_facts
+
+        receipt = MemoryToolResult('Updated memory mem001.', 'mem001', edited=True)
+        _, move_meta = tool_activity_facts(
+            'trace_mem',
+            {'bucket_id': 'mem001', 'move_stage': {'stage_id': 'st1', 'to_event_id': 'ev2'}},
+            receipt,
+            '成功',
+        )
+        self.assertEqual(move_meta['result_id'], 'timeline stages reorganized; provenance preserved')
+
+        _, split_meta = tool_activity_facts(
+            'trace_mem',
+            {'bucket_id': 'mem001', 'split_stages': {'stage_ids': ['st2'], 'title': 'New event'}},
+            receipt,
+            '成功',
+        )
+        self.assertEqual(split_meta['result_id'], 'timeline stages reorganized; provenance preserved')
+
+        _, edit_meta = tool_activity_facts(
+            'trace_mem', {'bucket_id': 'mem001', 'content': 'edited'}, receipt, '成功',
+        )
+        self.assertEqual(edit_meta['result_id'], 'memory body edited; previous version kept; no timeline stages merged')
+
     def test_interrupted_before_commit_can_retry_and_after_commit_reuses_original_reply(self):
         args = {'title': 'Delayed receipt', 'content': 'fictional saved line'}
         count = len(fixture_memory_ids(self.memory))

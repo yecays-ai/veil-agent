@@ -497,6 +497,17 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         ok_status = brain_health.load_scheduler_status(self.root, 'peter')
         self.assertEqual(ok_status['status'], 'ok')
 
+    def test_period_slice_excludes_archived_memories_from_duplicates_and_index_anomalies(self):
+        body = '这段正文足够长，用于验证归档记忆不会污染期间重复和向量异常统计。'
+        self.add_memory('active_1', '2026-11-15T10:00:00+08:00', body, bucket='dynamic', vector_state='ready')
+        self.add_vector('active_1', 768)
+        self.add_memory('arch_dup', '2026-11-15T11:00:00+08:00', body, bucket='archive', vector_state='pending')
+        report = self.run_scan(from_date='2026-11-10', to_date='2026-11-20')
+        self.assertEqual(self.check(report, 'H-2')['severity'], 'good')
+        self.assertEqual(self.check(report, 'H-7')['severity'], 'good')
+        self.assertEqual(report['period']['duplicates']['count'], 0)
+        self.assertEqual(report['period']['index_anomalies']['count'], 0)
+
 
 if __name__ == '__main__':
     unittest.main()
