@@ -251,6 +251,18 @@ class WindowsObserverTests(unittest.TestCase):
                 args['offset'] = page['next_offset']
             self.assertEqual(seen, expected)
 
+    def test_long_control_text_continues_at_small_capacity(self):
+        value = '中' * 1200
+        tools = self.make_tools(FakeBackend(controls=[control(value=value)]), max_result_bytes=1024)
+        args, parts = {'window_id': window('1')['id']}, []
+        for _ in range(20):
+            page = payload(tools.invoke('eye_window', args)[0])
+            parts.extend(row['value'] for row in page['controls'])
+            if page.get('next_offset') is None:
+                break
+            args['offset'] = page['next_offset']
+        self.assertEqual(''.join(parts), value)
+
     def test_results_stay_bounded_valid_json_and_permissions_are_read_only(self):
         backend = FakeBackend(windows=[
             {'id': 'w-' + f'{index:024x}', 'app': 'Editor', 'process': 'editor.exe',
@@ -263,6 +275,9 @@ class WindowsObserverTests(unittest.TestCase):
         payload = str(result).split('\n', 1)[1]
         self.assertLessEqual(len(str(result).encode('utf-8')), 512)
         self.assertTrue(json.loads(payload)['truncated'])
+        from veil.windows.windows_observer import bounded_payload_json
+        compact = bounded_payload_json({'window_id': 'w-1', 'title': '前' * 164}, '当前窗口', 512)
+        self.assertEqual(json.loads(compact.split('\n', 1)[1])['window_id'], 'w-1')
         self.assertEqual(tool_policy('eye_window'), 'desktop_read')
         self.assertEqual(tool_policy('powershell'), 'deny')
 

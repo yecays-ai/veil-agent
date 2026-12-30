@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 import threading
 import time
 
+SUBAGENT_RESULT_BYTES = 12000
+
 _execution_task = ContextVar('execution_task', default='')
 _host_work = ContextVar('host_work', default=None)
 _subagent_id = ContextVar('subagent_id', default='')

@@ -65,7 +65,9 @@ class ToolPolicyTests(unittest.TestCase):
     def test_one_read_tool_accepts_a_batch_and_reads_real_host_paths(self):
         manager = self.manager()
         manager.cfg.tools['max_result_bytes'] = 4096
-        (self.workspace / 'one.txt').write_text('alpha', encoding='utf-8')
+        receipt, state, _ = manager.invoke('scribble', {'path': 'one.txt', 'content': 'alpha'})
+        self.assertEqual(state, '成功', receipt)
+        self.assertIn('Wrote one.txt', receipt)
         outside = self.root / 'outside.txt'
         outside.write_text('beta', encoding='utf-8')
         from veil.tools.host_files import HOST_FILE_TOOLS
@@ -637,6 +639,12 @@ max_result_bytes = 200
         self.assertEqual(chat.send('Compare, write, verify.'), 'Verified.')
         self.assertEqual(tools.invoke.call_count, 13)
 
+    def test_query_only_calls_do_not_reset_progress(self):
+        from veil.tools.tool_facts import call_effect
+        for name, read, write in [('ongoing', 'list', 'add'), ('swap_brain', 'inspect', 'select')]:
+            self.assertIs(call_effect(name, {'action': read}), False)
+            self.assertIs(call_effect(name, {'action': write}), True)
+
     def test_repeated_read_preserves_receipts_without_deciding_the_next_action(self):
         call = self.tool_call('read_notes', '{"path":"one.txt"}', 'one')
         responses = [self.message([call]), self.message([call]), self.message([call]),
@@ -748,6 +756,13 @@ max_result_bytes = 200
         self.assertIn('arguments are not a valid JSON object', model.call_args_list[1].args[0][-1]['content'])
         self.assertIn('The tool received: {bad', model.call_args_list[1].args[0][-1]['content'])
         self.assertTrue(any('arguments are not a valid JSON object' in line for line in output))
+
+    def test_null_cannot_end_the_chat_turn(self):
+        call = self.message([self.tool_call('stay_silent', 'null', 'bad')])
+        model = Mock(side_effect=[(call, 100, 20, 0), (self.message(content='Still here.'), 120, 20, 0)])
+        chat = Chat(self.cfg, self.store, self.budget, model, tools=stub_tools('read_notes'), output=lambda *_: None)
+        self.assertEqual(chat.send('Are you there?'), 'Still here.')
+        self.assertEqual(self.store.read('test/tools.jsonl')[-1]['state'], '被拒绝')
 
     def test_empty_or_null_arguments_call_a_tool_without_parameters(self):
         # some models send '' or 'null' for tools that take no arguments.
@@ -1101,6 +1116,14 @@ max_result_bytes = 200
             chat.send('write it')
         tools.invoke.assert_not_called()
 
+    def test_final_message_stops_later_calls_in_the_batch(self):
+        calls = [self.tool_call('bubble_up', '{"text":"Done.","done":true}', 'done'),
+                 self.tool_call('scribble', '{"path":"late.txt","content":"late"}', 'write'),
+                 self.tool_call('bubble_up', '{"text":"Last line.","done":true}', 'last')]
+        chat, tools = self._tool_loop([self.message(calls)], ('ok', '成功', 'late.txt'), ('scribble',))
+        self.assertEqual(chat.send('finish'), 'Last line.')
+        tools.invoke.assert_not_called()
+
     def test_context_overflow_keeps_a_ready_bubble_without_starting_adjacent_work(self):
         first = self.message([
             self.tool_call('scribble', '{"path":"new.txt","content":"hello"}', 'write'),
@@ -1157,20 +1180,26 @@ max_result_bytes = 200
         self.assertEqual([r.get('result_state') for r in chat.turn.tool_summaries], ['已截断', None, None])
 
     def test_real_result_over_limit_is_truncated_to_fit(self):
+        from veil.tools.host_files import read_text_page
         self.cfg.provider['max_input_tokens'] = 8000
         self.cfg.tools['max_result_bytes'] = 6000
         self.store.append('test/chat.jsonl', {'role': 'user', 'content': 'old ' + 'x' * 2100})
         self.store.append('test/chat.jsonl', {'role': 'assistant', 'content': 'old answer'})
-        first = self.message([self.tool_call('read_notes', '{"path":"large.txt"}', 'read')])
+        first = self.message([self.tool_call('read_notes', '{"path":"large.txt","offset":17}', 'read')])
         final = self.message(content='The result was too long.')
         model = Mock(side_effect=[(first, 100, 20, 0), (final, 120, 20, 0)])
         tools = stub_tools('read_notes')
-        tools.invoke.return_value = ('中文片段 English data ' * 1500, '成功', 'large.txt')
+        path = self.root / 'large.txt'
+        path.write_text('中文片段 English data ' * 3000, encoding='utf-8')
+        page = read_text_page(path, {'offset': 17}, 48000)
+        tools.invoke.return_value = (page, '成功', 'large.txt')
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
         self.assertEqual(chat.send('read it'), 'The result was too long.')
         forwarded = model.call_args_list[1].args[0][-1]['content']
         self.assertIn('中文片段 English data', forwarded)
         self.assertIn('结果已截断', forwarded)
+        prefix = forwarded.split('\n[结果已截断')[0]
+        self.assertIn(f'continue with offset={17 + len(prefix)}]', forwarded)
         self.assertEqual(chat.turn.tool_summaries[0]['result_state'], '已截断')
         activity = self.store.read('test/tools.jsonl')[-1]
         self.assertEqual(activity['result_state'], '已截断')

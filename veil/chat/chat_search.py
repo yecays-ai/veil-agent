@@ -33,9 +33,8 @@ class ChatHistoryResult(str):
 TOOL_NAME = 'dig_back'
 TOOL_SCHEMA = {'type': 'function', 'function': {
     'name': TOOL_NAME,
-    'description': ('Search saved chat and web results by clue words. Returns matches and neighbors. Dates alone give an '
-                    'overview; resolve relative dates first. Saved messages include chat: IDs; open one by ID (including '
-                    'original photos or audio). Use tool for past calls or favorites_only for bookmarks.'),
+    'description': ('Find chat and web matches with neighbors. Local YYYY-MM-DD dates alone give an overview. '
+                    'Open chat:<id> for original messages, photos or audio. Filter past calls by tool.'),
     'parameters': {'type': 'object', 'properties': {
         'offset': {'type': 'integer', 'description': 'With message_id: continue at next_offset, passing version.'},
         'version': {'type': 'string', 'description': 'Version of the long message being continued.'},
@@ -44,8 +43,8 @@ TOOL_SCHEMA = {'type': 'function', 'function': {
         'keywords': {'type': 'array', 'items': {'type': 'string', 'maxLength': 40}, 'maxItems': MAX_KEYWORDS, 'description': 'Clue words or synonyms.'},
         'favorites_only': {'type': 'boolean', 'description': 'Your bookmarks and notes, newest first. Keywords search both.'},
         'tool': {'type': 'string', 'maxLength': 120, 'description': 'Tool name or * for all.'},
-        'since': {'type': 'string', 'maxLength': 32, 'description': 'Local YYYY-MM-DD.'},
-        'until': {'type': 'string', 'maxLength': 32, 'description': 'Local YYYY-MM-DD.'},
+        'since': {'type': 'string', 'maxLength': 32},
+        'until': {'type': 'string', 'maxLength': 32},
     }, 'additionalProperties': False},
 }}
 

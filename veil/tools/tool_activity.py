@@ -25,7 +25,7 @@ def private_browser_tool(services, name):
 
 
 def unverified_autonomous_actions(chat):
-    actions = list(unresolved_autonomous_actions(chat.store, chat.cfg.id, long_tasks=chat.long_tasks))[-2:]
+    actions = list(unresolved_autonomous_actions(chat.store, chat.cfg.id, recent_limit=2, long_tasks=chat.long_tasks))[-2:]
     if not actions:
         return ''
     recent = [{'tool': row['tool'][:80], 'target': row['target'][:120]} for row in actions]

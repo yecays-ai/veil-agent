@@ -19,27 +19,24 @@ from veil.tools.tool_facts import (
 )
 from veil.chat.request_context import assistant_tool_turn, first_exchange_end, model_tool_result, shorten_tool_results
 from veil.core.agent_types import RequestNotSent, SubagentResult, TruncatedToolResult, UserError, identity_names, now
-from veil.core.facts import decode_tool_arguments, request_byte_size, text_page
+from veil.core.facts import decode_tool_arguments, request_byte_size
 from veil.core.model_routing import settle_model_call
 from veil.core.model_settings import SettingsError
-from veil.paths import atomic_write_bytes
 from veil.tools.host_execution import truncate_utf8_middle
-from veil.tools.host_files import HOST_FILE_TOOL_NAMES, resolve_host_path
-from veil.tools.host_jobs import JobRecords
+from veil.tools.host_files import HOST_FILE_TOOL_NAMES, resolve_host_path, windows_path
+from veil.tools.host_jobs import ACTIVE, JobRecords
 from veil.tools.host_turn import (
-    current_execution_task, current_host_work, execution_task, host_work_scope,
+    SUBAGENT_RESULT_BYTES, current_execution_task, current_host_work, execution_task, host_work_scope,
     subagent_scope,
 )
-from veil.tools.job_control import HOST_OUTPUT_PAGE_BYTES, job_status_tool
+from veil.tools.job_control import HOST_OUTPUT_PAGE_BYTES, MAX_LABEL_CHARS, detail_page, job_label, job_status_tool
 from veil.tools.tool_access import tools_with, valid_call_ids
 from veil.tools.tool_groups import EXPAND_TOOL_NAME, grouped_schemas, offer_groups, open_groups
-from veil.tools.windows_file_scope import windows_path
 from veil.windows.windows_observer import observation_image_message
 
-ACTIVE = ('running', 'stopping')
-RESUME_STATES = ('done', 'failed', 'timed_out')
-MAX_TASK_CHARS, MAX_LABEL_CHARS, MAX_CONCURRENT_SUBAGENTS = 4000, 60, 6
-MAX_TOOL_RESULT_BYTES, MAX_RECENT_TOOLS, MODEL_REQUEST_TIMEOUT = 12000, 12, 180
+RESUME_STATES = ('done', 'failed')
+MAX_TASK_CHARS, MAX_CONCURRENT_SUBAGENTS = 4000, 6
+MAX_RECENT_TOOLS, MODEL_REQUEST_TIMEOUT = 12, 180
 LOG = logging.getLogger(__name__)
 
 SUBAGENT_READONLY_NAMES = tools_with('d')
@@ -54,8 +51,8 @@ def subagent_schema():
         'parameters': {'type': 'object', 'required': ['task'], 'additionalProperties': False, 'properties': {
             'task': {'type': 'string', 'minLength': 1, 'maxLength': MAX_TASK_CHARS, 'description': 'Self-contained task and expected evidence.'},
             'label': {'type': 'string', 'maxLength': MAX_LABEL_CHARS},
-            'cwd': {'type': 'string'},
-            'mode': {'type': 'string', 'enum': ['full', 'readonly'], 'description': 'Default full.'},
+            'cwd': {'type': 'string', 'description': 'Optional working directory for relative file and command paths.'},
+            'mode': {'type': 'string', 'enum': ['full', 'readonly'], 'description': 'Full (default) uses granted tools. Readonly excludes shell and file writes.'},
         }},
     }}
 
@@ -64,11 +61,14 @@ def _build_subagent_tools(tools, mcp_services, *, host_access, mode, has_host_jo
     from veil.tools.tool_access import function_schema, permitted_tools
     allow_host = bool(host_access and mode != 'readonly')
     allowed = SUBAGENT_READONLY_NAMES if mode == 'readonly' else SUBAGENT_FULL_TOOL_NAMES
-    schemas = [s for s in permitted_tools(tools.tools if tools else [], host_execution=allow_host) if s['function']['name'] in allowed]
+    local = (tool for tool in tools.tools if tool.name in allowed) if tools else ()
+    schemas = permitted_tools(local, host_execution=allow_host, base='the working directory (default workspace)')
     for s in schemas:
         if (fn := s['function'])['name'] == 'shell':
             params = fn['parameters']
-            fn['parameters'] = {**params, 'properties': {k: v for k, v in params['properties'].items() if k != 'detach'}}
+            props = {k: v for k, v in params['properties'].items() if k != 'detach'}
+            props['cwd'] = {'type': 'string', 'description': 'Absolute or relative to the assigned working directory.'}
+            fn['parameters'] = {**params, 'properties': props}
             break
     if allow_host and has_host_jobs:
         schemas.append(function_schema(job_status_tool(subagent=True)))
@@ -151,25 +151,17 @@ class Subagents(JobRecords):
     resume_states = RESUME_STATES
 
     def __init__(self, notices, *, host_jobs=None):
-        self.notices, self.host_jobs = notices, host_jobs
-        self.role = notices.path.parent.name
-        self.root = notices.path.with_name('subagents')
-        self.lock = threading.RLock()
-        self.active, self.resumable, self.claimed_resumes, self.last_results = {}, {}, {}, {}
-        for path in self.root.glob('*.json') if self.root.is_dir() else ():
-            if (data := self._record(path.stem)) is None:
-                continue
-            if data['status'] in ACTIVE:
-                data.update(status='interrupted', ended_at=now(), error='Process restarted while running.')
-                self._save(data)
-            if not data.get('notified'):
-                self._notify(data)
+        self.host_jobs = host_jobs
+        super().__init__(notices, 'subagents')
+
+    def _interrupt(self, data):
+        data.update(status='interrupted', ended_at=now(), error='Process restarted while running.')
 
     def _save(self, data):
         sub_id = data['subagent_id']
         with self.lock:
             try:
-                atomic_write_bytes(self._path(sub_id), json.dumps(data, ensure_ascii=False).encode('utf-8'), sync_parent=False)
+                super()._save(data)
             except OSError:
                 self.last_results[sub_id] = dict(data)
                 LOG.exception('Could not save subagent %s; keeping result in memory', sub_id)
@@ -193,9 +185,7 @@ class Subagents(JobRecords):
             raise ValueError('Subagents require an active owner chat task.')
         if not isinstance(task, str) or not task.strip() or len(task) > MAX_TASK_CHARS:
             raise ValueError(f'Task must be 1 to {MAX_TASK_CHARS} characters.')
-        label = '' if label is None else label
-        if not isinstance(label, str) or len(label.strip()) > MAX_LABEL_CHARS:
-            raise ValueError(f'label must be a string up to {MAX_LABEL_CHARS} characters.')
+        label = job_label(label)
         if mode not in ('full', 'readonly'):
             raise ValueError('mode must be full or readonly.')
         host_access, cwd_text = bool(deps['host_access'] and mode != 'readonly'), ''
@@ -218,7 +208,7 @@ class Subagents(JobRecords):
         sub_id = 'sub-' + uuid4().hex[:16]
         data = {
             'subagent_id': sub_id, 'job_id': sub_id, 'execution_task_id': task_id,
-            'label': label.strip() or sub_id, 'mode': mode, 'cwd': cwd_text,
+            'label': label or sub_id, 'mode': mode, 'cwd': cwd_text,
             'model': deps['step_cfg'].provider.get('model', ''), 'started_at': now(),
             'status': 'running', 'steps': 0, 'tool_calls': 0, 'recent_tools': [],
             'summary': '', 'result': '', 'error': None}
@@ -263,9 +253,11 @@ class Subagents(JobRecords):
         finally:
             cleanup_ok = self.host_jobs is None or self.host_jobs.stop_for_subagent(sub_id, wait=True)
             with self.lock:
-                if stopped():
+                if cancel.is_set() or (work and work.cancelled.is_set()):
                     data.pop('result_state', None)
                     data.update(status='stopped', result='', summary='Stopped.', error='Stopped.')
+                elif stopped() and data['status'] == 'stopped':
+                    data.update(summary='Owner task expired.', error='Owner task expired.')
                 if not cleanup_ok:
                     data.update(status='unknown', summary='Command exit could not be confirmed.', error='Command exit could not be confirmed.')
                 if work is not None and work.cancelled.is_set():
@@ -274,9 +266,11 @@ class Subagents(JobRecords):
                     self.resumable.pop(sub_id, None)
                 data['ended_at'] = now()
                 self._save(data)
-                try:
-                    self._notify(data)
-                finally:
+            # Chat delivery can wait while the parent queries a different child.
+            try:
+                self._notify(data)
+            finally:
+                with self.lock:
                     self.active.pop(sub_id, None)
                     done.set()
 
@@ -337,7 +331,7 @@ class Subagents(JobRecords):
                 return ('stopped', '', 'Stopped.') if stopped() else ('failed', '', 'Model request not sent: ' + str(exc)[:240])
             except Exception as exc:
                 return ('stopped', '', 'Stopped.') if stopped() else ('failed', '', 'Model request failed: ' + str(exc)[:240])
-            if response is None or stopped():
+            if response is None:
                 return 'stopped', '', 'Stopped.'
             message, finish = response[0], response[4] if len(response) >= 5 else ''
             text = (getattr(message, 'content', None) or '').strip()
@@ -386,7 +380,8 @@ class Subagents(JobRecords):
             return 'Tool not available to this subagent.', '被拒绝', name, [], False
         try:
             args = decode_tool_arguments(call.function.arguments)
-            args = {} if args is None else args
+            if args is None and name in SUBAGENT_READONLY_NAMES:
+                args = {}
             if not isinstance(args, dict):
                 raise ValueError('arguments must be an object')
         except Exception:
@@ -427,9 +422,10 @@ class Subagents(JobRecords):
             state, meta = tool_activity_facts(name, args, result, state, private=private_browser)
             delivered = None
             if state != '进行中':
-                text = model_tool_result(name, str(result), state, private_browser=private_browser)
-                delivered = truncate_utf8_middle(text, MAX_TOOL_RESULT_BYTES)
-                if getattr(result, 'result_state', None) == '已截断':
+                raw = result if getattr(result, 'file_page', None) else str(result)
+                text = model_tool_result(name, raw, state, private_browser=private_browser)
+                delivered = truncate_utf8_middle(text, SUBAGENT_RESULT_BYTES)
+                if delivered is not result and getattr(result, 'result_state', None) == '已截断':
                     delivered = TruncatedToolResult(delivered)
                 if delivery := getattr(delivered, 'result_state', None):
                     meta['result_state'] = delivery
@@ -452,8 +448,13 @@ class Subagents(JobRecords):
             record('进行中', name)
         try:
             if name == 'quest_check':
-                result, state, summary = (('Host jobs are unavailable.', '被拒绝', name) if self.host_jobs is None
-                                          else self.host_jobs.control(args, owner=False, subagent_id=sub_id))
+                def fits(page):
+                    return len(model_tool_result(name, page, '成功').encode()) <= SUBAGENT_RESULT_BYTES
+
+                if self.host_jobs is None:
+                    result, state, summary = 'Host jobs are unavailable.', '被拒绝', name
+                else:
+                    result, state, summary = self.host_jobs.control(args, owner=False, subagent_id=sub_id, output_fits=fits)
             elif name.startswith('mcp__'):
                 result, state, summary = mcp.invoke(
                     name, args, None, should_stop=stopped, host_task=host_access)
@@ -514,7 +515,7 @@ class Subagents(JobRecords):
 
     def control(self, args, *, owner, task_control=False, should_stop=None):
         action, task_id, sub_id = args.get('action'), current_execution_task(), args.get('job_id')
-        allowed_keys = {'action', 'job_id'} | ({'wait_seconds'} if action == 'status' else {'offset'} if action == 'detail' else set())
+        allowed_keys = {'action', 'job_id'} | ({'wait_seconds'} if action == 'status' else {'offset', 'limit'} if action == 'detail' else set())
         if action not in ('status', 'stop', 'detail') or not isinstance(sub_id, str) or not re.fullmatch(r'sub-[0-9a-f]{16}', sub_id) or set(args) - allowed_keys:
             return 'Use a valid job_id with status, detail or stop.', '被拒绝', 'quest_check'
         with self.lock:
@@ -524,12 +525,10 @@ class Subagents(JobRecords):
                 return 'Unknown or unavailable subagent.', '被拒绝', sub_id
             done = self.active[sub_id][1] if sub_id in self.active else None
         if action == 'detail':
-            raw, offset = data.get('result', ''), args.get('offset', 0)
-            if type(offset) is not int or not 0 <= offset <= len(raw):
-                return 'Invalid result offset.', '被拒绝', sub_id
-            page = text_page(sub_id, raw, offset, data.get('ended_at'), HOST_OUTPUT_PAGE_BYTES,
-                             id_field='job_id', metadata={'status': data['status'], 'result_state': data.get('result_state')})
-            return SubagentResult(page), '成功', sub_id
+            page, state, summary = detail_page(
+                args, sub_id, data.get('result', ''), data.get('ended_at'), 'job_id', sub_id,
+                {k: data.get(k) for k in ('status', 'result_state', 'error')})
+            return (SubagentResult(page) if state == '成功' else page), state, summary
         if action == 'stop':
             data = self.stop_one(sub_id)
         else:

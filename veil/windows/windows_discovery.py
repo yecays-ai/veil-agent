@@ -384,14 +384,14 @@ class WindowsAppDiscovery:
     def discover_applications(self, existing_apps: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
         seen_targets: Set[str] = set()
         seen_ids: Set[str] = set(existing_apps or ())
-        configured = {_norm(app['launch_path']) for app in (existing_apps or {}).values()
+        configured = {_norm(app['launch_path']): aid for aid, app in (existing_apps or {}).items()
                       if isinstance(app, dict) and app.get('launch_path')}
         prog_files = _norm(os.environ.get('ProgramFiles', r'C:\Program Files'))
         results: List[Dict[str, Any]] = []
         for cand in self.discover_raw_candidates():
             target = cand.get('target', '').strip()
             norm_target = _norm(target)
-            if norm_target in seen_targets or norm_target in configured:
+            if norm_target in seen_targets:
                 continue
             is_safe, _reason, caps = self.validate_candidate(cand)
             if not is_safe:
@@ -425,7 +425,7 @@ class WindowsAppDiscovery:
                     process_paths.append(vendor)
             process_paths = [_norm(p) for p in process_paths]
             results.append({
-                'app_id': app_id, 'label': clean_name, 'launch_path': target,
+                'app_id': configured.get(norm_target, app_id), 'label': clean_name, 'launch_path': target,
                 # Let the OS start the browser, but keep web actions on the Chrome Bridge.
                 'launch_args': (cand.get('args') or None) if caps['can_interact'] else None,
                 'process_paths': tuple(process_paths), 'actions': ALLOWED_ACTIONS if caps['can_interact'] else frozenset(),

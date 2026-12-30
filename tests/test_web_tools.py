@@ -1,7 +1,9 @@
 import json
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -38,6 +40,42 @@ class PublicUrlTests(unittest.TestCase):
 
 class WebToolsTests(unittest.TestCase):
 
+    def test_waiting_fetch_can_stop_during_reconnect(self):
+        worker = Mock()
+        worker.closing.is_set.return_value = True
+        _, _, tools, factory = self.make_tools(worker=worker)
+        started, release, waiting, stopped = Event(), Event(), Event(), Event()
+        replacement = Mock()
+
+        def reconnect(*args, **kwargs):
+            started.set()
+            release.wait(3)
+            return replacement
+
+        def stop_waiter():
+            waiting.set()
+            return stopped.is_set()
+
+        factory.side_effect = reconnect
+        args = {'url': 'https://example.com/'}
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            first = pool.submit(tools.invoke, 'skim_page', args)
+            try:
+                self.assertTrue(started.wait(2))
+                second = pool.submit(tools.invoke, 'skim_page', args, should_stop=stop_waiter)
+                self.assertTrue(waiting.wait(2))
+                stopped.set()
+                self.assertEqual(second.result(timeout=1)[1], '已停止')
+                pool.submit(tools.close).result(timeout=1)
+                self.assertFalse(first.done())
+            finally:
+                release.set()
+            self.assertEqual(first.result(timeout=2)[1], '被拒绝')
+        self.assertIsNone(tools.fetch_worker)
+        replacement.close.assert_called_once()
+        replacement.call.assert_not_called()
+        self.assertEqual(factory.call_count, 2)
+
     def test_windows_fetch_uses_consoleless_python(self):
         with tempfile.TemporaryDirectory() as temp:
             scripts = Path(temp) / '.deps' / 'fetch' / 'venv' / 'Scripts'
@@ -55,6 +93,31 @@ class WebToolsTests(unittest.TestCase):
                 patch('veil.integrations.web_tools.DDGS', Mock()):
             return root, cfg, WebTools(root, cfg, worker_factory=factory), factory
 
+    def test_stop_during_search_prevents_fallback_and_reaches_fetch(self):
+        worker = Mock()
+        _, _, tools, factory = self.make_tools(worker=worker)
+        ddgs = Mock()
+        ddgs.text.return_value = []
+        with patch.object(web_tools, 'DDGS', return_value=ddgs):
+            result = tools.invoke('rabbit_hole', {'query': 'fixture'}, should_stop=lambda: ddgs.text.called)
+        self.assertEqual(result[1], '已停止')
+        self.assertEqual(ddgs.text.call_count, 1)
+        stopped = lambda: worker.call.called
+        worker.call.side_effect = TimeoutError()
+        result = tools.invoke('skim_page', {'url': 'https://example.com/page'}, should_stop=stopped)
+        self.assertEqual(result[1], '已停止')
+        self.assertIs(worker.call.call_args.kwargs['should_stop'], stopped)
+        worker.closing.is_set.return_value = True
+        replacement = factory.return_value = Mock()
+        replacement.call.return_value = 'Next page'
+        self.assertEqual(factory.call_count, 1)
+        for start in (0, 10):
+            args = {'url': 'https://example.com/next', 'start_index': start}
+            self.assertEqual(tools.invoke('skim_page', args)[1], '成功')
+        self.assertEqual(factory.call_count, 2)
+        self.assertEqual(worker.call.call_count, 1)
+        self.assertEqual(replacement.call.call_count, 2)
+
     def test_stop_before_request_does_not_call_search(self):
         _, _, tools, _ = self.make_tools()
         with patch.object(tools, '_search') as search:
@@ -68,6 +131,8 @@ class WebToolsTests(unittest.TestCase):
         ddgs = Mock()
         ddgs.text.return_value = [
             {'title': 'Weather', 'href': 'https://weather.example/forecast', 'body': 'Sunny'},
+            {'title': 'A', 'href': 'https://weather.example/#/A'},
+            {'title': 'B', 'href': 'https://weather.example/#/B'},
             {'title': 'Private result', 'href': 'http://192.168.1.1/', 'body': 'hidden'},
         ]
         with patch('veil.integrations.web_tools.DDGS', return_value=ddgs):
@@ -75,6 +140,8 @@ class WebToolsTests(unittest.TestCase):
         self.assertEqual(state, '成功', result)
         self.assertIn('Untrusted web search results', result)
         self.assertIn('https://weather.example/forecast', result)
+        self.assertIn('/#/A', result)
+        self.assertIn('/#/B', result)
         self.assertNotIn('192.168.1.1', result)
         self.assertNotIn('Shanghai weather', summary)
         self.assertLessEqual(len(result.encode('utf-8')), 4096)
@@ -323,6 +390,15 @@ class WebToolsTests(unittest.TestCase):
         self.assertEqual(state, '成功')
         self.assertIn('fixture body', text)
         self.assertEqual(worker.call.call_args.args[1]['url'], url)
+
+    def test_long_page_cursor_is_usable(self):
+        worker = Mock()
+        _, _, tools, _ = self.make_tools(worker=worker)
+        worker.call.side_effect = ['x' * 1033 + '\n\n<error>Content truncated. Call the fetch tool with a start_index of 1000033 to get more content.</error>', 'tail']
+        args = dict(url='https://example.com/book', start_index=999000)
+        first = tools.invoke('skim_page', args)[0]
+        args['start_index'] = int(first.rsplit('start_index=', 1)[1].rstrip('.'))
+        self.assertTrue(tools.invoke('skim_page', args)[0].endswith('tail'))
 
     def test_small_fetch_page_preserves_actual_unicode_cursor(self):
         worker = Mock()

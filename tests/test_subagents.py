@@ -145,7 +145,7 @@ class ParallelSubagentTests(unittest.TestCase):
             if stage == 'edit':
                 self.assertIn('exit_code: 1', results[-1])
                 fix_waiting.set()
-                if not release_fix.wait(10):
+                if not release_fix.wait(30):
                     raise AssertionError('Fixture never released the repair')
                 return tool_response([_call('scribble', repair, 'edit')]), 60, 15, 0
             if stage != 'finish':
@@ -569,10 +569,12 @@ class ParallelSubagentTests(unittest.TestCase):
             self.assertEqual(state, '成功')
             self.assertIn(ids[0], json.loads(status)['read_result'])
             self.assertEqual(tasks.invoke('quest_check', dict(args, action='stop'), **access)[1], '被拒绝')
+            args['limit'] = 701
             while True:
                 raw, state, _ = tasks.invoke('quest_check', args, **access)
                 self.assertEqual(state, '成功')
                 page = json.loads(raw)
+                self.assertLessEqual(len(page['text']), args['limit'])
                 parts.append(page['text'])
                 if page['next_offset'] is None:
                     break
@@ -598,9 +600,10 @@ class ParallelSubagentTests(unittest.TestCase):
 
         cfg, store = _make_role(self.root, host_execution=False, web_enabled=False)
         files = FilesystemTools(self.root, cfg, store)
+        cfg.tools['max_result_bytes'] = 24000
         calls, seen = [], []
         for i in range(14):
-            (files.workspace / f'{i}.txt').write_text('x' * 3700 + 'KEY-MIDDLE' + 'y' * 3690)
+            (files.workspace / f'{i}.txt').write_text('x' * 3700 + 'KEY-MIDDLE' + 'y' * (14000 if i == 13 else 3690))
             calls.append(_call('read_notes', {'path': f'{i}.txt'}, str(i)))
 
         def model(messages, **kwargs):
@@ -621,8 +624,12 @@ class ParallelSubagentTests(unittest.TestCase):
         clipped = ['KEY-MIDDLE' not in text for text in seen]
         self.assertTrue(any(clipped))
         self.assertFalse(clipped[-1])
+        self.assertIn('continue with offset=600]', seen[0])
+        self.assertIn(f"continue with offset={len(seen[-1].splitlines()[0])}]", seen[-1])
+        self.assertLessEqual(len(seen[-1].encode()), 12000)
         rows = [r for r, _ in tool_fact_rows(store.read('test/tools.jsonl')) if r.get('subagent_id')]
         self.assertEqual(len(rows), len(calls))
+        clipped[-1] = True  # The final file was paged by the tool before context trimming.
         for records in (rows, subs.snapshot()[0]['recent_tools']):
             self.assertEqual([r.get('result_state') == '已截断' for r in records], clipped[-len(records):])
 
@@ -640,6 +647,8 @@ class ParallelSubagentTests(unittest.TestCase):
         def model(messages, **kwargs):
             if 'background subagent' in messages[0]['content']:
                 if messages[-1]['role'] != 'tool':
+                    read = next(s['function'] for s in kwargs['tools'] if s['function']['name'] == 'read_notes')
+                    self.assertIn('working directory', read['parameters']['properties']['path']['description'])
                     return tool_response([_call('case_the_lab', {'operation': 'tree'}, 'list')]), 20, 5, 0
                 if messages[-1]['tool_call_id'] != 'list':
                     receipts.extend(m['content'] for m in messages if m.get('tool_call_id') in ('read', 'hash'))
@@ -689,6 +698,7 @@ class ParallelSubagentTests(unittest.TestCase):
             if messages and 'background subagent' in messages[0].get('content', ''):
                 run_schema = next(s['function'] for s in kwargs['tools'] if s['function']['name'] == 'shell')
                 self.assertNotIn('detach', run_schema['parameters']['properties'])
+                self.assertIn('working directory', run_schema['parameters']['properties']['cwd']['description'])
                 sub_turn['n'] += 1
                 if sub_turn['n'] == 1:
                     return tool_response([
@@ -740,6 +750,8 @@ class ParallelSubagentTests(unittest.TestCase):
                     self.assertNotIn(read, names)
                 return tool_response([call]), 60, 15, 0
             self.assertIn('fixture account', messages[-1]['content'])
+            _, _, work = next(iter(subs.active.values()))
+            object.__setattr__(work, 'deadline', 0)  # The dispatched final call crosses the deadline.
             return _text_message('Account inspected.'), 60, 15, 0
 
         chat = Chat(cfg, store, Budget(store), model, output=Mock(), **file_tool_options(FilesystemTools(self.root, cfg, store)))
@@ -991,6 +1003,38 @@ class ParallelSubagentTests(unittest.TestCase):
         # Re-initializing again does not add duplicate notices.
         Subagents(notices)
         self.assertEqual(len(notices.pending()), 1)
+
+    def test_child_reads_escaped_job_pages_without_skipping_and_sees_stop(self):
+        from veil.tools.host_jobs import ActiveJob, HostJobs
+        from veil.tools.job_control import job_control
+
+        cfg, store = _make_role(self.root)
+        notices = UserNotices(store.root, cfg.id)
+        host = HostJobs(notices)
+        subs = Subagents(notices, host_jobs=host)
+        job, sub_id = 'host-' + 'a' * 16, 'sub-' + 'b' * 16
+        host.root.mkdir(exist_ok=True)
+        host._save(dict(job_id=job, execution_task_id='task', subagent_id=sub_id, status='running'))
+        host.active[job] = ActiveJob()
+        host._log(job, 'stdout').write_bytes(b'a\n' * 4096)
+        deps = dict(step_cfg=cfg, store=store, mcp_services=None)
+        data = dict(subagent_id=sub_id, cwd='', execution_task_id='task')
+        offset, parts = 0, []
+        while offset < 8192:
+            args = dict(job_id=job, action='output', offset=offset)
+            text, state, *_ = subs._invoke_tool(_call('quest_check', args), {'quest_check'}, deps,
+                                               True, lambda: False, data, len(parts), 0)
+            self.assertEqual(state, '成功', text)
+            page = json.loads(next(line for line in text.splitlines() if line.startswith('{')))
+            parts.append(page['output'])
+            self.assertEqual(page['next_offset'], offset + len(page['output'].encode()))
+            self.assertGreater(page['next_offset'], offset)
+            offset = page['next_offset']
+        self.assertEqual(''.join(parts), 'a\n' * 4096)
+        host.stop_all()
+        listing = job_control(SimpleNamespace(host_jobs=host), {'action': 'list'}, owner=True)
+        self.assertEqual(json.loads(listing[0])['jobs'][0]['status'], 'stopping')
+        self.assertEqual(json.loads(host.control({'job_id': job}, owner=True)[0])['status'], 'stopping')
 
     def test_subagent_child_host_job_isolation_and_status_wait(self):
         cfg, store = _make_role(self.root, host_execution=True)

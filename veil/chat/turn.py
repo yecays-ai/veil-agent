@@ -55,6 +55,10 @@ class TurnState:
     execution_task_id: str = ''
 
     @property
+    def closing_wake(self):
+        return self.autonomy and self.autonomy_limit == 'steps'
+
+    @property
     def turn_done(self):
         return self.ending is not None or (self.reply_later_called and not self.autonomy)
 

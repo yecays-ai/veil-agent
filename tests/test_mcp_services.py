@@ -171,7 +171,12 @@ asyncio.run(run())
                 self.assertIn(recipient, prompts[-1])
                 self.assertIn('hello', prompts[-1])
                 self.assertNotIn('private-value', prompts[-1])
+            worker = self.manager._link('echo').worker
+            with patch.object(worker, 'call', side_effect=TimeoutError('previous call timed out')):
+                self.manager.invoke('mcp__echo__echo', {'text': 'hello'}, lambda _: 'y')
+            self.assertIn('previous call timed out', self.manager.status_tool({})[0])
             result, state, _ = self.manager.invoke('mcp__echo__echo', {'text': 'hello'}, lambda _: 'y')
+            self.assertNotIn('previous call timed out', self.manager.status_tool({})[0])
         self.assertEqual((result, state), ('hello', '成功'))
         self.manager.save(self.config(service_enabled=False))
         self.assertEqual(self.manager.schemas(), [])
@@ -199,6 +204,18 @@ asyncio.run(run())
         self.assertEqual(self.manager.schemas(), [])
         self.assertEqual(self.manager.view()['services'][0]['status'], 'error')
         self.assertTrue(self.manager.view()['services'][0]['error'])
+
+    def test_hyphenated_tool_is_distinct_from_underscore(self):
+        tools = [SimpleNamespace(name=n, description=n, inputSchema={'type': 'object'}) for n in ('read-file', 'read_file')]
+        names = dict(self.manager._schema_entries({'id': 'echo'}, tools))
+        self.assertEqual(set(names), {'mcp__echo__read-file', 'mcp__echo__read_file'})
+
+    def test_invalid_registry_reports_a_problem_without_exposing_contents(self):
+        self.manager.config_error = 'private fixture'
+        self.assertTrue(self.manager.has_stateful_services(include_disabled=True))
+        result, state, _ = self.manager.status_tool({})
+        self.assertEqual(state, '出错')
+        self.assertNotIn('private fixture', result)
 
     def test_save_rejects_unhashable_service_id_as_config_error(self):
         before = self.manager.view()['revision']
@@ -785,6 +802,7 @@ class GardenCaptureTests(unittest.TestCase):
             self.assertEqual(row['status'], 'off')
             self.assertIn('Invalid private QQ account configuration', row['error'])
             self.assertNotIn('secret fixture', row['error'])
+            self.assertIn(row['error'], manager.status_tool({})[0])
             self.assertEqual(manager.schemas(), [])
 
     def test_migrating_old_web_integration_replaces_builtin_and_preserves_global_off(self):
@@ -1387,6 +1405,12 @@ class NativeMCPPolicyTests(unittest.TestCase):
                     'point': {'x': 20, 'y': 30}}
             with patch.object(manager, '_worker_status', return_value='connected'), patch.object(manager, '_catalog', return_value={name}):
                 approval = Mock(return_value='n')
+                worker.call.side_effect = [json.dumps(info)]
+                stopped = lambda: worker.call.called
+                self.assertEqual(manager.invoke(name, {'text': 'Blue'}, approval, should_stop=stopped)[1], '已停止')
+                self.assertEqual(worker.call.call_count, 1)
+                self.assertIs(worker.call.call_args.kwargs['should_stop'], stopped)
+                worker.call.reset_mock()
                 worker.call.side_effect = [json.dumps(info), json.dumps(info), 'clicked']
                 self.assertEqual(manager.invoke(name, {'text': 'Blue'}, approval)[1], '成功')
                 self.assertEqual(worker.call.call_args.args[:2], ('browser_click', {'x': 20, 'y': 30}))
@@ -1463,6 +1487,9 @@ class NativeMCPPolicyTests(unittest.TestCase):
             self.addCleanup(setattr, manager._link('chrome_bridge'), 'worker', None)
             info = {'url': 'https://example.test/post', 'document': 12, 'epoch': 'e', 'tag': 'button', 'label': 'publish', 'commit': True}
             with patch.object(manager, '_worker_status', return_value='connected'), patch.object(manager, '_catalog', return_value={name}):
+                worker.call.side_effect = RuntimeError('connection unavailable')
+                self.assertIn('观察失败', manager.invoke(name, {'ref': 'e-e1'}, lambda _: 'y')[0])
+                worker.call.reset_mock(side_effect=True)
                 for changed, error, state in ((True, False, '被拒绝'), (False, False, '成功'), (False, True, '结果未知'),
                                               (False, 'explicit', '结果未知')):
                     worker.call.reset_mock()

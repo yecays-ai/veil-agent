@@ -124,7 +124,8 @@ class PendingApprovals:
         with self.lock:
             data = approvals.read_items(self.path)
             self._expire(data)
-            today = _now().date().isoformat()
+            now = _now()
+            today = now.date().isoformat()
             last_denial = data.get('autonomy_budget_denial') or {}
             if dedupe_key and last_denial.get('dedupe_key') == dedupe_key:
                 return last_denial
@@ -145,11 +146,10 @@ class PendingApprovals:
                 completed = next((idx for idx, row in enumerate(data['items'])
                                   if (row.get('status') in (approvals.STATUS_EXPIRED, approvals.STATUS_REVOKED)
                                       or row.get('told_at') or (is_screen_share(row) and row.get('status') in _TERMINAL_DECISIONS))
-                                  and not self._extra_wake_today(row, today)), None)
+                                  and not self._extra_wake_today(row, today) and not self._available_budget(row, now)), None)
                 if completed is None:
                     raise UserError('待审批记录已满，请先处理旧请求。')
                 data['items'].pop(completed)
-            now = _now()
             req_scope = approvals.canonical_scope(
                 scope if scope is not None else _derive_scope(kind, target, text), kind=kind, summary=text)
             ttl = min(self.ttl, timedelta(minutes=10)) if (target or {}).get('screen_share') else self.ttl
@@ -200,7 +200,7 @@ class PendingApprovals:
                 apply(item)
                 _sync_item_from_grant(item, grant)
             else:
-                item.update(status=decision, uses_left=int(approved and not is_screen_share(item)))
+                item.update(status=decision, uses_left=int(approved and item['kind'] != 'action' and not is_screen_share(item)))
             if item.get('kind') == 'budget' and (item.get('dedupe_key') or '').startswith('autonomy-budget-'):
                 if approved:
                     data.pop('autonomy_budget_denial', None)
@@ -221,8 +221,9 @@ class PendingApprovals:
             except approvals.ApprovalDenied as exc:
                 self._flush_if(data, expired_changed)
                 raise UserError(str(exc)) from exc
+            if not item.get('revoked'):
+                item.update(decided_at=grant.revoked_at, told_at='')
             _sync_item_from_grant(item, grant)
-            item['decided_at'] = item.get('decided_at') or grant.revoked_at
             approvals.write_items(self.path, data)
             return item
 
@@ -280,14 +281,17 @@ class PendingApprovals:
     def screen_share_request(self):
         return next((row for row in self.list(include_decided=False)['items'] if is_screen_share(row)), None)
 
+    @staticmethod
+    def _available_budget(row, now):
+        return (row.get('kind') == 'budget' and row.get('status') == approvals.STATUS_APPROVED
+                and not row.get('grant_used_at') and not row.get('revoked')
+                and not approvals.is_expired(row.get('expires_at'), now, same_day_of=row.get('decided_at')))
+
     def next_budget_grant(self, activity):
         with self.lock:
             now = _now()
             return next((r for r in approvals.read_items(self.path)['items']
-                         if r.get('kind') == 'budget' and r.get('status') == approvals.STATUS_APPROVED
-                         and not r.get('grant_used_at') and not r.get('revoked')
-                         and (r.get('target') or {}).get('activity') == activity
-                         and not approvals.is_expired(r.get('expires_at'), now, same_day_of=r.get('decided_at'))), None)
+                         if self._available_budget(r, now) and (r.get('target') or {}).get('activity') == activity), None)
 
     def take_next_budget_grant(self, should_stop, *, activity='autonomy', wake_id=None):
         with self.lock:
@@ -371,10 +375,13 @@ class PendingApprovals:
     def timeline_row(self, item, *, decision=False):
         label = ({'approved': '你已同意', 'denied': '你已拒绝', 'revoked': '已撤销'}.get(item.get('status'), '已处理')
                  if decision else identity_text('{character_name} 申请', self.cfg))
+        if decision and item['kind'] == 'action' and item['status'] == 'approved' and not is_screen_share(item):
+            label = '你已表示同意，操作尚未执行'
         if decision and item['kind'] == 'enable' and item['status'] == 'revoked':
             label = '已停止重试，未更改当前开关'
+        suffix = ':revoked' if item.get('revoked') else ':decision'
         return {'role': 'system', 'origin': 'approval_receipt', 'time': item.get('decided_at' if decision else 'created_at'),
-                'message_id': 'approval:' + item['id'] + (':decision' if decision else ':request'),
+                'message_id': 'approval:' + item['id'] + (suffix if decision else ':request'),
                 'content': f"{label}：{item['prompt']}",
                 **({'screen_share': True} if is_screen_share(item) and not decision else {})}
 
@@ -409,8 +416,9 @@ class PendingApprovals:
                 verdict = item['status']
                 if verdict == 'revoked' and item['kind'] == 'enable':
                     verdict = 'cancelled further attempts; current setting unchanged'
+                detail = ' (not executed; live approval still required)' if verdict == 'approved' and item['kind'] == 'action' else ''
                 lines.append(identity_text(
-                    f'- {{user_name}} {verdict}: {json.dumps(item["prompt"][:MAX_PROMPT], ensure_ascii=False)}', self.cfg))
+                    f'- {{user_name}} {verdict}: {json.dumps(item["prompt"][:MAX_PROMPT], ensure_ascii=False)}{detail}', self.cfg))
             return '\n'.join(lines), tuple(i['id'] for i in shown)
 
     def context(self):
@@ -425,16 +433,18 @@ class PendingApprovals:
             if not ids or not any(isinstance(msg.get('content'), str) and block in msg['content'] for msg in messages):
                 return
             try:
-                self.mark_told(ids)
+                if self._offered == self.wake_offer():
+                    self.mark_told(ids)
             except UserError:
                 logging.getLogger(__name__).warning('Could not record deferred approval delivery.')
             else:
                 self._offered = ('', ())
 
-    def mark_told(self, shown_ids):
+    def mark_told(self, shown_ids, *, status=None):
         with self.lock:
             data = approvals.read_items(self.path)
-            unseen = [i for i in data['items'] if i.get('id') in shown_ids and i.get('status') in _TERMINAL_DECISIONS and not i.get('told_at')]
+            unseen = [i for i in data['items'] if i.get('id') in shown_ids and not i.get('told_at')
+                      and i.get('status') in _TERMINAL_DECISIONS and (status is None or i['status'] == status)]
             if not unseen:
                 return
             now = _now().isoformat(timespec='seconds')

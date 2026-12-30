@@ -697,7 +697,7 @@ daily_budget_cny = "2"
         self.assertEqual([event['text'] for event in self.hub.snapshot(0)['events']], ['写了点东西。', '你看看。'])
         self.assertEqual(model.call_count, 3)
 
-    def wake_with_endless_reads(self, autonomy_cfg, completion, limits=None, batch=1):
+    def wake_with_endless_reads(self, autonomy_cfg, completion, limits=None, batch=1, closing_error=None):
         self.activity.set(True)
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 20, 'max_output_tokens': 50},
                       autonomy={**self.cfg.autonomy, **autonomy_cfg})
@@ -705,6 +705,8 @@ daily_budget_cny = "2"
 
         def reply(*args, **kwargs):
             if kwargs.get('tools') is None:
+                if closing_error:
+                    raise closing_error
                 return (SimpleNamespace(tool_calls=[], content=(
                     'Decision: stop\nReason: limit\nFocus: fixture\nNext step: next wake')), 10, 5, 0)
             calls = [SimpleNamespace(id=f'read-{next(counter)}', function=SimpleNamespace(
@@ -910,19 +912,29 @@ daily_budget_cny = "2"
         self.assertEqual(Decimal(controller.rows[-1]['cost_cny']), Decimal(0))
         self.assertIn('3', controller.rows[-1]['result_reason'])
 
+    def test_closing_timeout_does_not_schedule_another_tool_turn(self):
+        controller, tools, model = self.wake_with_endless_reads(
+            {'max_tool_steps': 1}, completion=1, closing_error=TimeoutError('closing timeout'))
+        self.assertEqual((tools.invoke.call_count, model.call_count), (1, 2))
+        self.assertIsNone(model.call_args.kwargs.get('tools'))
+        self.assertFalse(controller.chat.paused_tasks.has_paused_tasks())
+
     def test_limit_mid_batch_leaves_no_program_text_in_the_model_note(self):
         controller, tools, model = self.wake_with_endless_reads({'max_tool_steps': 1}, completion=1, batch=2)
-        self.assertEqual((tools.invoke.call_count, model.call_count), (1, 1))
-        self.assertEqual(controller.rows[-1]['note'], '')
+        self.assertEqual((tools.invoke.call_count, model.call_count), (1, 2))
+        self.assertIsNone(model.call_args.kwargs.get('tools'))
+        results = [m['content'] for m in model.call_args.args[0] if m['role'] == 'tool']
+        self.assertEqual(results, ['ok', 'Not run: tool limit reached.'])
+        self.assertIn('Decision: stop', controller.rows[-1]['note'])
         self.assertTrue(controller.rows[-1]['program_stop_reason'])
 
     def test_without_a_run_budget_the_configured_step_limit_still_applies(self):
         controller, tools, model = self.wake_with_endless_reads({}, completion=1, batch=2)
         self.assertEqual(tools.invoke.call_count, 20)
-        self.assertEqual(model.call_count, 10)
-        self.assertTrue(model.call_args.kwargs['tools'])
+        self.assertEqual(model.call_count, 11)
+        self.assertIsNone(model.call_args.kwargs.get('tools'))
         self.assertIn('20', controller.rows[-1]['result_reason'])
-        self.assertEqual(controller.rows[-1]['note'], '')
+        self.assertIn('Decision: stop', controller.rows[-1]['note'])
 
     def test_autonomous_message_gate_and_recovery_never_duplicate_a_saved_call(self):
         chat, model = self.autonomous_message_chat([])
@@ -1239,8 +1251,8 @@ daily_budget_cny = "2"
         self.assertIn('Cancelled 1', receipt())
         self.assertFalse(controller.status()['scheduled_wakes'])
         self.assertEqual([r['title'] for r in chat.life_records.read()], ['User note'])
-        from veil.tools.tool_facts import autonomous_action_receipts
-        receipts = list(autonomous_action_receipts(self.store, 'peter'))
+        from veil.tools.tool_facts import side_effect_receipts
+        receipts = list(side_effect_receipts(r for r in self.store.read('peter/tools.jsonl') if r.get('autonomy_run_id')))
         self.assertEqual([row['tool'] for row, _ in receipts],
                          ['life_record', 'set_my_alarm', 'life_record', 'set_my_alarm'])
         self.assertTrue(all(not unknown for _, unknown in receipts))
@@ -1255,7 +1267,7 @@ daily_budget_cny = "2"
         create = {'action': 'create', 'kind': 'plan', 'title': 'One plan, even after a lost return'}
         with patch.object(LifeRecords, '_save_document', commit_then_fail):
             wake(('life_record', create))
-        receipts = list(autonomous_action_receipts(self.store, 'peter'))
+        receipts = list(side_effect_receipts(r for r in self.store.read('peter/tools.jsonl') if r.get('autonomy_run_id')))
         self.assertTrue(receipts[-1][1])
         self.assertEqual(receipts[-1][0]['state'], '结果未确认')
         chat, _ = wake(('life_record', create), ('life_record', {'action': 'list', 'kind': 'plan'}))
@@ -1437,6 +1449,10 @@ daily_budget_cny = "2"
                 self.assertEqual(self.hub.submit('first note', 'first').status, 'accepted')
                 self.assertEqual(self.hub.submit('second note', 'second').status, 'accepted')
                 return (final if outcome == 'end' else read), 100, 20, 0
+            if outcome == 'limit':
+                self.assertFalse(kwargs.get('tools'))
+                self.assertFalse(any('first note' in content for content in contents))
+                return final, 100, 20, 0
             self.assertTrue({'bubble_up', 'reply_later', 'stay_silent'} <= {
                 item['function']['name'] for item in kwargs['tools']})
             self.assertTrue(any('first note' in content and 'second note' in content for content in contents))
@@ -1464,7 +1480,7 @@ daily_budget_cny = "2"
                   patch.object(glance, '_desktop_is_open', return_value=True)):
                 glance.run()
 
-        self.assertEqual(model.call_count, 1 if outcome in ('end', 'limit') else 2)
+        self.assertEqual(model.call_count, 1 if outcome == 'end' else 2)
         self.assertFalse(any(event['kind'] == 'message_read' for event in self.hub.snapshot(0)['events']))
         self.assertFalse(any(row.get('read_message_id') for row in self.store.read('test/message-processing.jsonl')))
         stored = {row['message_id'] for row in self.store.read(chat.path) if row.get('message_id')}

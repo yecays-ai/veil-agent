@@ -100,6 +100,8 @@ def is_expired(expires_at, now_dt=None, *, same_day_of=''):
 
 def normalize_answer(answer):
     """Map a raw synchronous approval callback result to (status, reason)."""
+    if answer in ('decision_pending', 'decision_failed'):
+        return STATUS_DENIED, answer
     if answer == NOT_ASKED:
         return STATUS_DENIED, 'not_asked'
     if not isinstance(answer, str):
@@ -257,6 +259,10 @@ def refusal(reason, cfg, denied_text):
         return 'Approval timed out. The action did not run.', '已暂缓'
     if reason in ('cancelled', 'revoked', 'stopped'):
         return 'Approval was cancelled. The action did not run.', '已停止'
+    if reason == 'decision_failed':
+        return 'The approval request could not be saved. Nothing ran.', '出错'
+    if reason == 'decision_pending':
+        return 'A decision was requested. Nothing ran. Execution still requires live approval.', '已暂缓'
     if reason == 'not_asked':
         return NOT_ASKED_TEXT, '被拒绝'
     if reason == 'denied':
@@ -266,10 +272,10 @@ def refusal(reason, cfg, denied_text):
 
 def capture_deferred_action(pending_approvals, prompt, run_id=''):
     try:
-        if pending_approvals is not None:
-            pending_approvals.add(prompt, run_id, kind='action')
-    except UserError:
-        pass
+        if pending_approvals is not None and pending_approvals.add(prompt, run_id, kind='action'):
+            return 'decision_pending'
+    except (UserError, OSError):
+        return 'decision_failed'
     return not_asked(prompt)
 
 
@@ -299,5 +305,5 @@ def request_autonomy_budget_shortfall(controller):
         approvals.add(prompt, bg.run_id if bg else None, kind='budget',
                       amount_cny=amount, target={'activity': 'autonomy'},
                       dedupe_key=f'autonomy-budget-{policy}:{amount}')
-    except (UserError, ArithmeticError, ValueError):
-        pass
+    except (UserError, OSError, ArithmeticError, ValueError):
+        return '追加预算申请未能保存。'

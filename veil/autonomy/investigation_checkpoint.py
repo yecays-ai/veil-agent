@@ -9,7 +9,9 @@ from veil.core.agent_types import UserError, now
 from veil.core.facts import UNCONFIRMED_STATES, tool_arguments_hash
 from veil.paths import atomic_write_bytes
 from veil.tools.recorded_tools import previous_action, recorded_tool_name
-from veil.tools.tool_facts import action_replay_guard, replay_refusal, requires_replay_guard, tool_fact_rows, verified_not_executed
+from veil.tools.tool_facts import (
+    action_replay_guard, replay_refusal, requires_replay_guard, shell_effect_arguments, tool_fact_rows, verified_not_executed,
+)
 
 
 MAX_EVIDENCE = 16
@@ -33,6 +35,8 @@ def _recent_work_evidence(item):
 
 
 def _signature(name, arguments):
+    if recorded_tool_name({'tool': name}) == 'shell':
+        arguments = shell_effect_arguments(arguments)
     encoded = json.dumps(arguments, ensure_ascii=False,
                          sort_keys=True, separators=(',', ':')).encode('utf-8')
     return name + ':' + hashlib.sha256(encoded).hexdigest()[:16]
