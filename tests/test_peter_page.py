@@ -116,7 +116,7 @@ class PeterPageTests(unittest.TestCase):
         base = self.hub.chat
         cfg = replace(base.cfg, tools={'enabled': True, 'max_steps': 6})
         cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 32000, 'requires_user_wake': True}}})
-        base.life_records.set_auto_record_enabled(False)
+
         text = 'Think independently. Choose your own tools.'
         self.assertEqual(persona_versions.save_peter_page(base, {'action': 'load_response_directive'}), {'text': '', 'max_chars': 500})
         persona_versions.save_peter_page(base, {'action': 'save_response_directive', 'text': text, 'previous_text': ''})
@@ -134,7 +134,7 @@ class PeterPageTests(unittest.TestCase):
             _tool_message(('reply', 'bubble_up', {'text': 'A fictional reply', 'done': True})),
         )
         chat = Chat(cfg, base.store, base.budget, responses, output=lambda _: None)
-        chat.life_records.set_auto_record_enabled(False)
+
         chat.send('A fictional user message')
         self.assertEqual(len(captured), 2)
         for payload, _ in captured:
@@ -171,7 +171,7 @@ class PeterPageTests(unittest.TestCase):
 
         persona_versions.save_peter_page(base, {'action': 'save_response_directive', 'text': '', 'previous_text': updated})
         reopened = Chat(cfg, base.store, base.budget, Mock(return_value=(_text_message('after reset'), 100, 20, 0)), output=lambda _: None)
-        reopened.life_records.set_auto_record_enabled(False)
+
         reopened.send('After reset')
         self.assertNotIn(updated, str(reopened.model.call_args.args[0]))
         self.assertNotIn('Response Directive (style and initiative', str(reopened.model.call_args.args[0]))
@@ -199,7 +199,7 @@ class PeterPageTests(unittest.TestCase):
             return _tool_message((f'lookup-{step}', 'patch_notes', {})), 100, 20, 0
 
         chat = Chat(cfg, base.store, base.budget, model, output=lambda _: None)
-        chat.life_records.set_auto_record_enabled(False)
+
         chat.send('One long conversation turn.')
         self.assertEqual([[item.splitlines()[-1] for item in rows] for rows in calls],
                          [[], ['First directive.'], ['New directive.'], []])

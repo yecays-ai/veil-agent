@@ -65,7 +65,7 @@ def _handle_command(chat, text, cmd_out, message_id, activity, autonomy):
         cmd_out(chat.memory.command(text) if chat.memory else '当前没有接入长期记忆。')
 
 
-def _run_text_input(chat, raw_text, text, media, message_id, output, drop, calendar_agreements):
+def _run_text_input(chat, raw_text, text, media, message_id, output, drop):
     done, user_events = False, getattr(raw_text, 'user_events', None)
     def complete(ok):
         nonlocal done
@@ -80,10 +80,10 @@ def _run_text_input(chat, raw_text, text, media, message_id, output, drop, calen
                 raise RequestNotSent('本轮已停止，消息已保留。')
             ctxs = (
                 pending_deletion_context(chat), chat_cadence.pending_reply_later_context(chat),
-                calendar_agreements.take_notice(), chat.life_records.claim_daily_hint(),
+                chat.life_records.claim_daily_hint(),
             )
-            reply = chat.send(text, extra_context='\n\n'.join(filter(None, ctxs)), media=media,
-                              message_id=message_id, user_events=user_events, on_input_committed=complete)
+            chat.send(text, extra_context='\n\n'.join(filter(None, ctxs)), media=media,
+                      message_id=message_id, user_events=user_events, on_input_committed=complete)
         except RequestNotSent as exc:
             if user_events and not chat.turn.persisted and chat.user_stop.is_set():
                 processing.commit_steer(chat, user_events, message_id, complete)
@@ -102,17 +102,15 @@ def _run_text_input(chat, raw_text, text, media, message_id, output, drop, calen
             output('（等回复时打的字没有收到，请重新输入。）')
         return
     chat_delivery.emit_reply_bubbles(chat, output)
-    calendar_agreements.consider(text, str(reply), user_events=user_events)
     if drop():
         output('（等回复时打的字没有收到，请重新输入。）')
 
 
 def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, autonomy=None, start_notes=True):
     from veil.core.budget import ActivityState
-    from veil.life.calendar_agreements import CalendarAgreements
     from veil.tools import user_notices
 
-    drop, calendar_agreements = drop or drop_typeahead, CalendarAgreements(chat, output)
+    drop = drop or drop_typeahead
     activity = activity or ActivityState(chat.store.root / chat.cfg.id / 'resident-state.json')
     activity.bind(chat)
     chat.activity_enabled = activity.enabled
@@ -179,7 +177,7 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                 if text == '/quit':
                     break
             elif text:
-                _run_text_input(chat, raw_text, text, media, message_id, output, drop, calendar_agreements)
+                _run_text_input(chat, raw_text, text, media, message_id, output, drop)
     except (KeyboardInterrupt, EOFError):
         output('\n已退出，已保存的记录仍在；未完成请求的预留额可用 /cost 查看。')
     finally:

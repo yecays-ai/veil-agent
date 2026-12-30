@@ -147,10 +147,6 @@ class ToolArgumentTests(unittest.TestCase):
 
 class ChatTests(unittest.TestCase):
     def setUp(self):
-        # These tests isolate chat/tool dispatch; calendar workers have their own tests.
-        calendar = patch('veil.life.life_records.LifeRecords.auto_record_enabled', return_value=False)
-        calendar.start()
-        self.addCleanup(calendar.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)

@@ -215,7 +215,6 @@ class LifeRecords:
         self.reminders_path = self.path.with_name('calendar-reminders.jsonl')
         self.daily_reminder_path = self.path.with_name('calendar-daily-reminders.jsonl')
         self.daily_hint_path = self.path.with_name('calendar-daily-hints.jsonl')
-        self.calendar_settings_path = self.path.with_name('calendar-settings.json')
         self.moods_path = self.path.with_name('life-moods.json')
         self.on_lan_record_changed = None  # set by Chat: (before, after) -> None
     def _document(self):
@@ -262,21 +261,6 @@ class LifeRecords:
             self._save_document(document)
             return periods
 
-    def auto_record_enabled(self):
-        if not self.calendar_settings_path.exists():
-            return True
-        value = json.loads(self.calendar_settings_path.read_text(encoding='utf-8'))
-        if not isinstance(value, dict) or type(value.get('auto_record')) is not bool:
-            raise ValueError('calendar settings are damaged')
-        return value['auto_record']
-
-    def set_auto_record_enabled(self, enabled):
-        if type(enabled) is not bool:
-            raise ValueError('invalid calendar setting')
-        with self.store.mutex:
-            atomic_write_bytes(self.calendar_settings_path, (json.dumps({'auto_record': enabled}) + '\n').encode('utf-8'))
-            self.revision += 1
-
     def _save(self, rows, document=None):
         if document is None:
             document = self._document()
@@ -287,7 +271,7 @@ class LifeRecords:
         atomic_write_bytes(self.path, (json.dumps(document, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
         self.revision += 1
 
-    def write(self, body, actor, *, auto=False, expected_revision=None, undo_id=None):
+    def write(self, body, actor, *, expected_revision=None):
         actor = semantic_role(actor)
         with self.store.mutex:
             document = self._document()
@@ -328,16 +312,16 @@ class LifeRecords:
                     raise ValueError('This weekly occurrence is no longer editable. Refresh the calendar.')
                 body = {k: v for k, v in body.items() if k != 'occurrence_day'}
             carryover = self._try_write_carryover(
-                rows, document, original, prior, body, actor, auto, current, today, checks
+                rows, document, original, prior, body, actor, current, today, checks
             )
             if carryover is not None:
                 return carryover
-            row = self._build_validated_row(body, prior, original, actor, auto, today)
-            self._persist_record_write(rows, document, original, prior, row, body, actor, undo_id, checks)
-        self._notify_record_change(prior, row, actor, auto)
+            row = self._build_validated_row(body, prior, original, actor, today)
+            self._persist_record_write(rows, document, original, prior, row, body, actor, checks)
+        self._notify_record_change(prior, row, actor)
         return row
 
-    def _try_write_carryover(self, rows, document, original, prior, body, actor, auto, current, today, checks):
+    def _try_write_carryover(self, rows, document, original, prior, body, actor, current, today, checks):
         """Settle cross-day daily completion or yesterday's weekly carryover inside the store lock."""
         yesterday = (current.date() - timedelta(days=1)).isoformat()
         target_day = body.get('date')
@@ -356,7 +340,6 @@ class LifeRecords:
         weekly_carryover = (
             prior and prior.get('repeat') == 'weekly'
             and prior.get('state') in ('active', 'completed')
-            and not auto
             and body.get('state') in ('completed', 'active')
             and set(body) <= {'id', 'state'}
             and not weekly_due(prior.get('date'), today)
@@ -410,11 +393,10 @@ class LifeRecords:
                 {**prior, 'state': before_state, 'date': yesterday},
                 {**result, 'date': yesterday},
                 actor,
-                auto,
             )
         return result
 
-    def _build_validated_row(self, body, prior, original, actor, auto, today):
+    def _build_validated_row(self, body, prior, original, actor, today):
         previous = prior or {'date': today, 'state': 'active'}
         fields = {**previous, **body}
         kind = fields.get('kind')
@@ -496,7 +478,7 @@ class LifeRecords:
             'mood': previous.get('mood', ''),
             'repeat': repeat,
             'reminder_revision': stamp if schedule_changed else prior.get('reminder_revision', prior.get('updated_at')),
-            'auto_recorded': prior.get('auto_recorded', False) if prior else bool(auto),
+            'auto_recorded': prior.get('auto_recorded', False) if prior else False,
             'created_at': previous.get('created_at', stamp),
             'created_by': previous.get('created_by', actor),
             'updated_at': stamp,
@@ -508,8 +490,8 @@ class LifeRecords:
             row['replies'] = previous['replies']
         return row
 
-    def _persist_record_write(self, rows, document, original, prior, row, body, actor, undo_id, checks):
-        """Persist a validated record write, undo receipt, and recurring check log inside the store lock."""
+    def _persist_record_write(self, rows, document, original, prior, row, body, actor, checks):
+        """Persist a validated record write and recurring check log inside the store lock."""
         stamp = row['updated_at']
         repeat = row['repeat']
         state = row['state']
@@ -521,12 +503,6 @@ class LifeRecords:
             rows[rows.index(original)] = row
         else:
             rows.append(row)
-        if undo_id is not None:
-            # A missing receipt must never leave behind a calendar change.
-            self.store.append(
-                f'{self.path.parent.name}/calendar-agreements.jsonl',
-                {'at': stamp, 'undo_id': undo_id, 'before': original, 'after': row},
-            )
         self._save(rows, document)
         # The log is compared with what it already says for today, not only with the record's previous state:
         # a tick saved while the log could not be written is caught up on the next save, and a note that just
@@ -543,8 +519,8 @@ class LifeRecords:
         ):
             self._log_check(row, state, actor, stamp)
 
-    def _notify_record_change(self, prior, row, actor, auto):
-        if (actor == 'character' and not auto and prior and prior.get('created_by') == 'user'
+    def _notify_record_change(self, prior, row, actor):
+        if (actor == 'character' and prior and prior.get('created_by') == 'user'
                 and callable(self.on_lan_record_changed)
                 and any(prior.get(k) != row.get(k) for k in ('title', 'content', 'date', 'time', 'state', 'kind', 'repeat'))):
             try:
@@ -1061,7 +1037,7 @@ def desktop_records(chat):
         stored = [identity_fields(row) for row in document['records'] if isinstance(row, dict)]
         rows = [effective(row) for row in stored if row.get('kind') != 'diary']
         missed, checks, moods = records.missed_reminders(), records.daily_checks(stored), records.moods()
-        auto_record, periods = records.auto_record_enabled(), document.get('periods', [])
+        periods = document.get('periods', [])
     rows = [{**row, 'reminder_missed': missed[(row.get('id'), row.get('updated_at'))]}
             if (row.get('id'), row.get('updated_at')) in missed else row for row in rows]
     task = chat.long_tasks.read()
@@ -1077,7 +1053,7 @@ def desktop_records(chat):
             row['completed_at'] = row['updated_at']
         rows.append(row)
     rows, folded = fold_completed(rows)
-    return {'records': rows, 'folded': folded, 'auto_record_enabled': auto_record,
+    return {'records': rows, 'folded': folded,
             'moods': moods, 'daily_checks': checks, 'periods': periods}
 
 
@@ -1094,17 +1070,13 @@ def _desktop_active_task(task, *, read_only):
 
 
 def edit_desktop_record(chat, body):
-    if 'auto_record' in body or 'undo_auto' in body:
-        setting = 'auto_record' in body
+    if 'undo_auto' in body:
         try:
             if len(body) != 1:
-                raise ValueError('invalid calendar setting' if setting else 'invalid undo request')
-            if setting:
-                chat.life_records.set_auto_record_enabled(body['auto_record'])
-                return 200, {'auto_record_enabled': body['auto_record']}
+                raise ValueError('invalid undo request')
             return 200, {'ok': True, 'record': chat.life_records.undo_auto(body['undo_auto'])}
         except (OSError, ValueError) as exc:
-            return (400 if setting else 409), {'error': str(exc)}
+            return 409, {'error': str(exc)}
 
     if 'find' in body:
         key = body['find']

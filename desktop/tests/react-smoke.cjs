@@ -178,7 +178,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
       data={records:[{id:'fixture-lan-event',kind:'event',title:'Fictional user event',content:'',date:fixtureDay,state:'active',created_by:'user'},
         longTask,{...longTask,id:'ordinary-plan',source:'manual',title:'Ordinary plan'},
         {id:'fixture-character-event',kind:'event',title:'Fictional character event',content:'',date:fixtureDay,state:'active',created_by:'character'},...weeklyRecords],
-        daily_checks:{started:fixtureYesterday,days:lifeChecks},moods:{},periods:[],auto_record_enabled:false};
+        daily_checks:{started:fixtureYesterday,days:lifeChecks},moods:{},periods:[]};
     }
     else if(u.pathname==='/api/screen-pop/next') data={commands:[]};
     else if(u.pathname==='/api/bookkeeping') data={ledger_revision:0,periods:{current:new Date().toISOString().slice(0,7)},accounts:[],transactions:[],categories:[],prefs:{bookName:"Fixture ledger",homeHeadline:"Fixture day",monthStartDay:1,walletPrefs:{}},wallet:{revision:1,pocket_cents:0,savings_cents:0,transactions:[]}};

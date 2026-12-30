@@ -50,7 +50,6 @@ export type Life = {
   records: Row[];
   moods: Record<string, Record<string, { emoji: string; at: string }>>;
   periods: { start: string; end?: string }[];
-  auto_record_enabled: boolean;
   folded?: number;
   daily_checks?: {
     started?: string | null;

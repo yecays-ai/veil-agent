@@ -984,7 +984,10 @@ class ChatSendUITests(unittest.TestCase):
         chat = fixture.hub.chat
         undo = 'd' * 24
         row = chat.life_records.write({'kind': 'event', 'title': 'Fictional outing', 'date': date.today().isoformat()},
-                                      'character', auto=True, undo_id=undo)
+                                      'character')
+        # Fixture for a still-reversible receipt from the retired calendar worker.
+        chat.store.append(f'{chat.cfg.id}/calendar-agreements.jsonl',
+                          {'at': row['updated_at'], 'undo_id': undo, 'before': None, 'after': row})
         fixture.hub.push('notice', 'Calendar fixture', life_id=row['id'], calendar_undo_id=undo)
         with chat_browser(fixture, token) as (browser, port, expect):
             desk = desktop_page(browser, request)
@@ -993,16 +996,10 @@ class ChatSendUITests(unittest.TestCase):
             mobile.goto(f'http://127.0.0.1:{port}/mobile/?t={token}&view=chat')
             mobile.get_by_role('button', name='查看', exact=True).click()
             expect(mobile.get_by_text('Fictional outing', exact=True).first).to_be_visible()
-            toggle = mobile.get_by_role('button', name='自动入历')
-            previous = toggle.get_attribute('aria-pressed')
-            toggle.click()
-            expect(toggle).not_to_have_attribute('aria-pressed', previous)
             desk.get_by_role('button', name='撤销', exact=True).click()
             expect(desk.get_by_text('已撤销自动入历', exact=True)).to_be_visible()
             expect(mobile.get_by_text('Fictional outing', exact=True)).to_have_count(0)
             mobile.reload()
-            expect(toggle).to_be_visible()
-            expect(toggle).not_to_have_attribute('aria-pressed', previous)
             expect(mobile.get_by_text('Fictional outing', exact=True)).to_have_count(0)
         fixture.model.assert_not_called()
 

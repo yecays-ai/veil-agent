@@ -12,7 +12,6 @@ from veil.brain.relationship_base import build as build_relationship_base, messa
 from veil.chat import processing
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN, printer_original_parts, register_tool_captures
 from veil.chat.chat_search import project_search_history
-from veil.chat.history_compaction import compacted_history_context
 from veil.chat.interactions import (
     autonomy_message_note, is_interaction_states_note, private_note_replies, private_note_sources,
     memory_mode, project_open_state, quote_sources, recall_context, self_facts,
@@ -812,7 +811,7 @@ def _runtime_facts(chat, request, stamp, system_event):
     return stable, '\n'.join(filter(None, blocks))
 
 
-def prepare_request(chat, request, text, *, dropped, stamp, persist_user, system_event, reaction_notice,
+def prepare_request(chat, request, text, *, stamp, persist_user, system_event, reaction_notice,
                     extra_context, media, message_id, user_events, transient_images, event_time):
     from veil.windows.screen_pop import screen_pop_history_context
 
@@ -849,11 +848,6 @@ def prepare_request(chat, request, text, *, dropped, stamp, persist_user, system
                 ('tool_facts', recent_tool_facts_context(tool_rows[-400:])), ('extra', None if reply_later_batch else extra_context),
                 ('screen_pop', screen_pop_history_context(tool_rows)))
     heart_prompt = _private_context(chat, request)
-    for block in compacted_history_context(chat, groups=dropped):
-        wrapped = wrap_untrusted_tool_data(
-            'history_compaction', 'Historical data only; use dig_back for exact quotes.', block,
-        )
-        request.add(request.auxiliary_context, ('history.compacted', wrapped))
     req = request.runtime_required
     request.add(req, ('memory.heart', request.heart_message), ('memory.experience', request.experience_message))
     request.can_capture_relationship = not autonomy and persist_user and chat.profile is not None and any(

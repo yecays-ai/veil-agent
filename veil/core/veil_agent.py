@@ -13,7 +13,6 @@ from veil.chat import (
     reply_cadence as chat_cadence, tool_schemas as chat_tools,
 )
 from veil.chat.autonomy_messages import AutonomyOutbox
-from veil.chat.history_compaction import conversation_groups
 from veil.chat.interactions import private_interaction_notices, self_facts as self_facts
 from veil.chat.message_media import MessageMedia, compact_media
 from veil.chat.request_context import (
@@ -202,7 +201,7 @@ class Chat:
         except UserError:
             return False
 
-    def recent(self, *, reaction_notice=None, dropped_groups=None):
+    def recent(self, *, reaction_notice=None):
         try:
             try:
                 state = json.loads(self.session_path.read_text(encoding='utf-8'))
@@ -220,13 +219,11 @@ class Chat:
                 events = ledger['rows'] + extra if ledger else []
                 if start > len(events):
                     raise UserError('新对话状态无法读取，已停止；请保留 data 文件夹。')
-                groups = conversation_groups(events, start, notices=notices, ledger=None if extra else ledger)
+                groups = chat_interactions.conversation_groups(events, start, notices=notices, ledger=None if extra else ledger)
         except (KeyError, ValueError, TypeError) as exc:
             raise UserError('聊天记录无法读取，已停止；请保留 data 文件夹。') from exc
         total, keep = len(groups), history_keep(len(groups), self.cfg.history_rounds)
         dropped, groups = groups[:max(0, total - keep)], groups[-keep:]
-        if dropped_groups is not None:
-            dropped_groups.extend(dropped)
         oldest = next((e.get('time') for g in dropped for e in g if e.get('time')), '')
         cutoff = groups[0][0].get('time', '') if dropped else (state.get('started_at') or (events[start - 1].get('time', '') if start else ''))
         self.history_window = {'session_start': state.get('started_at') or (events[start - 1].get('time') if start else ''),
@@ -482,7 +479,7 @@ class Chat:
               memory_query=None, transient_images=None, on_input_committed=None, retry_of_request_id=None,
               system_event=False, event_time=None, paused_task_id=None, reaction_notice=None,
               reply_route=None, reply_origin=None, retry_batch=None, reply_current=None):
-        dropped = self._begin_send(
+        self._begin_send(
             autonomy, force_reply, reply_later_batch, user_events,
             regeneration_parent_message_id, replaced_replies, reaction_notice=reaction_notice,
         )
@@ -515,7 +512,7 @@ class Chat:
         received, stamp = processing.incoming_times(self, message_id, user_events)
         context.tool_schema = chat_tools.current_request_tool_schemas(self)
         facts = prepare_request(
-            self, context, text, dropped=dropped, stamp=stamp, persist_user=persist_user, system_event=system_event,
+            self, context, text, stamp=stamp, persist_user=persist_user, system_event=system_event,
             reaction_notice=reaction_notice, extra_context=extra_context, media=media, message_id=message_id,
             user_events=user_events, transient_images=transient_images, event_time=event_time,
         )
@@ -571,8 +568,7 @@ class Chat:
             regeneration_replaced_ids=frozenset(r['message_id'] for r in replaced_replies))
         if autonomy and self.bg is not None:
             self.bg.turn = self.turn
-        dropped = []
-        self.history, self.rounds = self.recent(reaction_notice=reaction_notice, dropped_groups=dropped)
+        self.history, self.rounds = self.recent(reaction_notice=reaction_notice)
         omitted = self.turn.regeneration_replaced_ids.union(r['message_id'] for r in user_events or [] if r.get('persisted'))
         if omitted:
             kept = [(r, m) for r, m in zip(self.model_history_events, self.history) if r.get('message_id') not in omitted]
@@ -581,7 +577,6 @@ class Chat:
             self.user_stop.clear()
         if self.tools:
             self.tools.begin_request(autonomy)
-        return dropped
 
 
 def load_chat_profile(root, store, character, *, acceptance_limits=None, **overrides):

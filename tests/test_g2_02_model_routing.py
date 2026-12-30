@@ -859,7 +859,7 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         harness = FakeProviderHarness({'fake-primary': respond})
         _, store, _, chat, _ = self._make_chat(harness)
-        chat.life_records.set_auto_record_enabled(False)
+
         incoming, output = iter(['first', '/cost', 'zero usage', 'again', '/quit']), []
         run_chat(chat, input_fn=lambda _: next(incoming), output=output.append, drop=lambda: False, start_notes=False)
         self.assertEqual(len(harness.calls), 3)
@@ -2423,16 +2423,6 @@ class G202ModelRoutingTests(unittest.TestCase):
         with patch('veil.core.model_client.call_model', return_value=late):
             settle_model_call(budget, chat.model, [], chat.cfg, 'peter', reserved)
         late.set_exception(ProviderHTTPError(422, bad['error']['message']))
-        from veil.life.calendar_agreements import CalendarAgreements
-        chat.life_records.set_auto_record_enabled(True)
-        calendar = CalendarAgreements(chat, lambda *_: None)
-        calendar.consider('Fictional plan', 'Fictional response')
-        with calendar.lock:
-            worker = calendar.worker
-        if worker is not None:
-            worker.join(timeout=5)
-            self.assertFalse(worker.is_alive())
-        self.assertEqual(len(harness.calls), 2)
         self.assertEqual(budget.totals(), (0, 0, 0))
         self.assertEqual(Budget(Store(store.root)).totals(), (0, 0, 0))
         self.assertEqual(store.read('costs.jsonl')[-1]['accounting'], 'provider-rejected-payload')

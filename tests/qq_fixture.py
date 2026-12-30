@@ -211,7 +211,7 @@ class QQFixture(unittest.TestCase):
             'Test', ActivityState(role / 'state.json'), media_root=role / 'media', data_root=self.store.root
         )
         self.chat = self.make_chat(cfg)
-        self.chat.life_records.set_auto_record_enabled(False)
+
         self.chat.mcp_services.save(
             {'enabled': True, 'services': [{'id': 'qq', 'builtin': True, 'enabled': True}]}
         )
@@ -250,7 +250,7 @@ class QQFixture(unittest.TestCase):
             'Test', ActivityState(role / 'state.json'), media_root=role / 'media', data_root=self.store.root
         )
         self.chat = self.make_chat(cfg)
-        self.chat.life_records.set_auto_record_enabled(False)
+
         self.addCleanup(self.chat.mcp_services.close)
         previous = self.endpoint.connection_number
         self.worker = threading.Thread(target=serve_chat, args=(self.chat, self.hub, True), daemon=True)

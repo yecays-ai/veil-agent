@@ -272,10 +272,6 @@ class Budget:
     def glancing(self, character, daily=None, *, wake_id=None):
         return self._activity('glance', character, daily, wake_id)
 
-    def background_activity(self, character):
-        cat, owner, wake = self._activity_context()
-        return self._activity(cat, owner or character, None, wake)
-
     @contextmanager
     def _activity(self, category, character, daily, wake_id):
         if daily is not None:

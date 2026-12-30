@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowUpRight, CalendarHeart, ChevronLeft, MessageSquareHeart, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { ArrowUpRight, CalendarHeart, ChevronLeft, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { api, createRecord } from "../liveChat";
 import { MONTH_EN, parseDateKey } from "./CalendarMonth";
 import { LifeStampCalendar } from "./LifeStampCalendar";
@@ -421,20 +421,6 @@ export function LiveLifeRecordsView(props: Props) {
     boxShadow: active ? "var(--veil-shadow-bubble)" : "none",
   });
 
-  const autoRecord = (
-    <button
-      type="button"
-      disabled={!data || busy}
-      aria-pressed={!!data?.auto_record_enabled}
-      onClick={() => void action({ auto_record: !data?.auto_record_enabled })}
-      className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-full text-[12px] font-medium cursor-pointer transition-colors"
-      style={{ color: data?.auto_record_enabled ? "var(--veil-accent-ink)" : "var(--veil-ink-secondary)", backgroundColor: data?.auto_record_enabled ? "var(--veil-accent)" : "var(--veil-surface-muted)" }}
-    >
-      <MessageSquareHeart className="w-3.5 h-3.5" />
-      自动入历
-    </button>
-  );
-
   if (isMobile)
     return (
       <div className="flex-1 flex flex-col min-h-0 relative">
@@ -445,7 +431,6 @@ export function LiveLifeRecordsView(props: Props) {
             </button>
           )}
           <span className="font-editorial text-[19px] font-semibold">生活记录</span>
-          {autoRecord}
           <button
             type="button"
             onClick={() => setOwner((p) => (p === "all" ? "user" : p === "user" ? "character" : "all"))}
@@ -532,7 +517,6 @@ export function LiveLifeRecordsView(props: Props) {
             </div>
 
             <div className="flex items-center gap-3">
-              {autoRecord}
               <div className="inline-flex items-center p-1 rounded-full" style={lifeCard} role="tablist">
                 {([
                   ["all", "全部"],

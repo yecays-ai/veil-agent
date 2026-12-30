@@ -139,7 +139,7 @@ class WebTests(unittest.TestCase):
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 8})
         chat = Chat(cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self._attach_chat(chat)
-        chat.life_records.set_auto_record_enabled(False)
+
         self.model.return_value = (_text_message('Hi.'), 100, 20, 0, 'stop')
         for limit, decorated in ((5750, False), (32000, True)):
             with self.subTest(limit=limit):
@@ -156,7 +156,7 @@ class WebTests(unittest.TestCase):
         cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 6000}}})
         chat = Chat(cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self._attach_chat(chat)
-        chat.life_records.set_auto_record_enabled(False)
+
         self.model.side_effect = [
             (_tool_message(('open', 'expand_capability', {'groups': ['self']})), 4500, 20, 0),
             (_text_message('Done.'), 100, 20, 0, 'stop'),
@@ -698,10 +698,6 @@ class WebTests(unittest.TestCase):
         self.assertEqual(body['moods'][today]['user']['emoji'], '🥰')
         self.assertEqual(body['daily_checks']['started'], today)
         self.assertEqual(body['records'][0]['time'], '09:30')
-        self.assertTrue(body['auto_record_enabled'])
-        self.assertEqual(self.call('/api/life', {'auto_record': False})[1]['auto_record_enabled'], False)
-        self.assertFalse(self.call('/api/life')[1]['auto_record_enabled'])
-        self.assertEqual(self.call('/api/life', {'auto_record': 'no'})[0], 400)
         chat.life_records.invoke({'action': 'update', 'id': hers['id'], 'time': '10:00'})
         notices = [e for e in self.hub.events if e['kind'] == 'notice' and e.get('life_id') == hers['id']]
         self.assertEqual(len(notices), 1)
@@ -978,7 +974,7 @@ class WebTests(unittest.TestCase):
 
     def _run_one_chat_input(self, chat):
         steps = iter((self.hub._chat_batch(self.hub.input_coordinator.take()), '/quit'))
-        chat.life_records.set_auto_record_enabled(False)  # This fixture scripts only the conversation model.
+
         run_chat(chat, input_fn=lambda _: next(steps), output=self.hub.output,
                  start_notes=False, drop=lambda: 0)
         self.hub.busy = False  # serve_chat's loop normally owns this flag
@@ -2431,7 +2427,7 @@ class WebTests(unittest.TestCase):
 
         thread = threading.Thread(target=client)
         thread.start()
-        chat.life_records.set_auto_record_enabled(False)  # This fixture scripts only the conversation model.
+
         serve_chat(chat, self.hub)   # main thread: the chat loop uses signal handlers
         self.hub.stop()              # the loop and its chat writes have completed
         thread.join()

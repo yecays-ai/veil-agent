@@ -791,7 +791,7 @@ output_cny_per_million = "2"
         route = next(r for r in routes if r['id'] == model_id)
         self.assertEqual(route['pricing']['today_spend_cny'], '0.06')
 
-    def test_switch_and_calendar_send_only_the_actual_route_options(self):
+    def test_switch_sends_only_the_actual_route_options(self):
         cfg, relay = self.add_relay()
         settings = cfg.models
         settings.use('peter', relay)
@@ -803,15 +803,11 @@ output_cny_per_million = "2"
 
         requests = []
         store = Store(self.root / 'data')
-        from veil.life.calendar_agreements import CalendarAgreements
         with _capture_model_requests(requests):
             clients, model = make_model(self.root, cfg)
             with clients:
                 chat = Chat(cfg, store, Budget(store), model)
                 chat.send('fixture A')
-                # Run the real background worker synchronously; no sleeps or paid calls.
-                with patch.object(chat.life_records, 'auto_record_enabled', return_value=True):
-                    CalendarAgreements(chat, lambda _: None)._process('fixture A', 'fixture reply', [])
                 settings.use('peter', 'builtin:fake')
                 chat.send('fixture B')
                 settings.save({'request_parameters': {'role': 'peter', 'values': {
@@ -821,19 +817,18 @@ output_cny_per_million = "2"
                 settings.reload()
                 chat.send('fixture D')
 
-        first, calendar, default, configured, restored = map(_request_payload, requests)
-        for request in (first, calendar, restored):
+        first, default, configured, restored = map(_request_payload, requests)
+        for request in (first, restored):
             self.assertEqual(request['reasoning_effort'], 'high')
             self.assertNotIn('thinking', request)
             self.assertEqual(request['relay_mode'], 'fixture')
             self.assertEqual(request['temperature'], 0.4)
             self.assertEqual(request['top_p'], 0.7)
-        self.assertEqual(calendar['response_format'], {'type': 'json_object'})
         self.assertNotIn('reasoning_effort', default)
         self.assertNotIn('relay_mode', default)
         self.assertNotIn('temperature', default)
         self.assertNotIn('top_p', default)
-        self.assertNotIn('X-Route', requests[2].headers)
+        self.assertNotIn('X-Route', requests[1].headers)
         self.assertEqual(configured['reasoning_effort'], 'medium')
         self.assertEqual(default['max_tokens'], 42)
         self.assertEqual(settings.public()['request_options']['peter'], desktop)
