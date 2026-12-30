@@ -483,12 +483,13 @@ class Chat:
               regeneration_parent_message_id=None, replaced_replies=(), force_reply=False, reply_later_batch=None, user_events=None,
               memory_query=None, transient_images=None, on_input_committed=None, retry_of_request_id=None,
               system_event=False, event_time=None, paused_task_id=None, reaction_notice=None,
-              reply_route=None, reply_origin=None, retry_batch=None):
+              reply_route=None, reply_origin=None, retry_batch=None, reply_current=None):
         dropped = self._begin_send(
             autonomy, force_reply, reply_later_batch, user_events,
             regeneration_parent_message_id, replaced_replies, reaction_notice=reaction_notice,
         )
         self.turn.reply_origin = reply_origin or retry_of_request_id
+        self.turn.reply_current = reply_current
         if retry_batch:
             if retry_batch['state'] != 'replied':
                 self.turn.processing_batch = retry_batch['batch_id']

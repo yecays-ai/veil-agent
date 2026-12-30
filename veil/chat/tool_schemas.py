@@ -263,8 +263,6 @@ def tool_schemas(chat, inventory=False, full=False):
                 props['pending_only'] = _p(
                     'boolean', description='Only items pending when this Dream began. Omit to browse all visible history.')
                 if schema['function']['name'] == 'dig_back':
-                    props['offset'] = _p('integer', description='With message_id: continue at next_offset, passing version.')
-                    props['version'] = _p('string', description='Version of the long message being continued.')
                     props['after'] = _p('string', description='With pending_only=true: resume after the previous page\'s next_after message ID.')
                 schemas[i] = schema
     if chat.tool_groups and not configurable and not chat.turn.dream:

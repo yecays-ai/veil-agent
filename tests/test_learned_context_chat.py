@@ -156,7 +156,14 @@ class LearnedContextChatTests(unittest.TestCase):
         text, private = read({'message_id': 'private'})
         self.assertIn('Private plan', text)
         self.assertFalse(private)
-        chat.cfg.tools = {**(chat.cfg.tools or {}), 'max_result_bytes': 80}
+        chat.cfg.tools = {**(chat.cfg.tools or {}), 'max_result_bytes': 720}
+        first, partial = read({'message_id': 'long'})
+        self.assertFalse(partial)
+        page = json.loads(first)
+        end, complete = read(dict(message_id='long', offset=page['next_offset'], version=page['version']))
+        self.assertIn(bodies[1][2], page['text'] + json.loads(end)['text'])
+        self.assertEqual(full, complete)
+        chat.cfg.tools['max_result_bytes'] = 80
         text, clipped = read({'message_id': 'long'})
         self.assertIn('(cut;', text)
         self.assertFalse(clipped)

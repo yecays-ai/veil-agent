@@ -33,6 +33,9 @@ class CalendarAgreements:
 
         context = [{'role': row['role'], 'content': character_chat_text(row.get('content', ''), row.get('message_id'))}
                    for row in recent if row.get('role') in ('user', 'assistant') and visible(row)]
+        sources = {row['message_id']: row.get('content', '')
+                   for row in (*recent, *(user_events or ()))
+                   if row.get('message_id') and row.get('role') in ('user', 'assistant') and visible(row)}
         if user_events:
             user = '\n'.join(character_chat_text(row.get('content', ''), row.get('message_id'))
                              for row in user_events if visible(row))
@@ -40,7 +43,7 @@ class CalendarAgreements:
             user = character_chat_text(user)
         reply = character_chat_text(reply)
         with self.lock:
-            self.pending.append((user, reply, context))
+            self.pending.append((user, reply, context, sources))
             if self.worker is not None and self.worker.is_alive():
                 return
             self.worker=threading.Thread(target=self._drain,daemon=True)
@@ -52,10 +55,25 @@ class CalendarAgreements:
                 if not self.pending:
                     self.worker=None
                     return
-                user, reply, context = self.pending.popleft()
-            self._process(user, reply, context)
+                job = self.pending.popleft()
+            self._process(*job)
 
-    def _process(self, user, reply, context):
+    def take_notice(self):
+        chat = self.chat
+        with chat.store.mutex:
+            pending = getattr(chat, 'pending_calendar_context', None)
+            if not pending:
+                return None
+            chat.pending_calendar_context = None
+            row, notice = pending
+            try:
+                if row in chat.life_records.read():
+                    return notice
+            except (OSError, ValueError):
+                logging.exception('Could not confirm calendar update')
+        return None
+
+    def _process(self, user, reply, context, sources=None):
         chat=self.chat
         try:
             if not chat.life_records.auto_record_enabled(): return
@@ -74,10 +92,10 @@ class CalendarAgreements:
                 accounting='calendar-agreement', category='calendar_agreements',
                 json_output=True, thinking='prefer_disabled')[0]
             decision=json.loads(output)
-            if not chat.life_records.auto_record_enabled(): return
             action=decision.get('action')
             if action=='none': return
             undo_id=secrets.token_hex(12)
+            before = None
             if action=='create':
                 day=decision.get('date'); title=decision.get('title'); when=decision.get('time','')
                 if (not isinstance(day,str) or not today<=date.fromisoformat(day)<=end or
@@ -87,16 +105,15 @@ class CalendarAgreements:
                 match=next((r for r in existing if r.get('date')==day and r.get('time','')==when
                             and r.get('title','').casefold()==title.casefold()),None)
                 if match is not None and match.get('state')!='cancelled': return
-                if match is not None:
-                    body={'id':match['id'],'state':'active'}
-                    if 'remind' in decision: body['remind']=decision['remind']
-                    row=chat.life_records.write(body,'character',auto=True,
-                                                expected_revision=match.get('revision',0),undo_id=undo_id)
-                    notice='已记到日历：'+day+' '+(when+' ' if when else '')+title
+                before = match
+                if match:
+                    body = {'id': match['id'], 'state': 'active'}
+                    if 'remind' in decision:
+                        body['remind'] = decision['remind']
                 else:
-                    row=chat.life_records.write({'kind':'event','title':title,'date':day,'time':when,
-                                                 'remind':decision.get('remind',False)},'character',auto=True,undo_id=undo_id)
-                    notice='已记到日历：'+day+' '+(when+' ' if when else '')+title
+                    body = {'kind': 'event', 'title': title, 'date': day, 'time': when,
+                            'remind': decision.get('remind', False)}
+                notice = '已记到日历：' + day + ' ' + (when + ' ' if when else '') + title
             elif action in ('update','cancel'):
                 matches=[r for r in existing if r.get('id')==decision.get('id')]
                 if len(matches)!=1: return
@@ -108,11 +125,22 @@ class CalendarAgreements:
                         if key in decision: body[key]=decision[key]
                     if len(body)==1: return
                     if 'date' in body and not today<=date.fromisoformat(body['date'])<=end: return
-                row=chat.life_records.write(body,'character',auto=True,
-                                             expected_revision=before.get('revision',0),undo_id=undo_id)
-                notice=('已标为取消：' if action=='cancel' else '已改日历：')+row['title']
-            else: return
-            chat.pending_calendar_context=notice
+                notice = ('已标为取消：' if action == 'cancel' else '已改日历：') + body.get('title', before['title'])
+            else:
+                return
+            # A later chat turn is fine. An edit, recall or deletion of the input invalidates this decision.
+            with chat.store.mutex:
+                if not chat.life_records.auto_record_enabled():
+                    return
+                if sources:
+                    current = {r['message_id']: r.get('content', '') for r in chat.store.read_incremental(chat.path)
+                               if r.get('message_id') in sources and not r.get('deleted') and not r.get('recalled')
+                               and character_can_read_chat(r)}
+                    if current != sources:
+                        return
+                row = chat.life_records.write(body, 'character', auto=True, undo_id=undo_id,
+                                              expected_revision=before.get('revision', 0) if before else None)
+                chat.pending_calendar_context = (row, notice)
             from veil.core.agent_types import LifeNotice
             line=LifeNotice(notice,row['id'])
             line.calendar_undo_id=undo_id

@@ -1096,17 +1096,17 @@ class ChatTests(unittest.TestCase):
         due = chat.life_records.claim_due_reminder(datetime(2026, 11, 25, 20, 0, tzinfo=timezone.utc))
         self.assertIsNotNone(due)
 
-        def cancel_during_generation(text, **kwargs):
-            self.assertIn('Movie, 2026-11-25 20:00', text)
-            self.assertFalse(kwargs['persist_user'])
+        def cancel_during_generation(messages, **kwargs):
+            self.assertIn('Movie, 2026-11-25 20:00', str(messages))
             chat.life_records.write({'id': event['id'], 'state': 'cancelled'}, 'Lan')
-            return 'fictional calendar reminder'
+            return 'fictional calendar reminder', 20, 5, 0
 
-        chat.send = Mock(side_effect=cancel_during_generation)
+        chat.model = Mock(side_effect=cancel_during_generation)
         run_chat(chat, Mock(side_effect=[
             SimpleNamespace(action='calendar_reminder_due', payload=due), '/quit']),
             outputs.append, drop=lambda: None, start_notes=False)
-        self.assertEqual(chat.send.call_count, 1)
+        chat.model.assert_called_once()
+        self.assertNotIn('fictional calendar reminder', str(store.read(chat.path)))
         self.assertFalse(any('fictional calendar reminder' in str(item) or '日历提醒' in str(item)
                              for item in outputs))
 

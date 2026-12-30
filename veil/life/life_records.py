@@ -12,7 +12,7 @@ from veil.paths import atomic_write_bytes
 
 LIFE_TOOL = SimpleNamespace(name='life_record', description=(
     'Life: event (time for reminders), note (daily/weekly), plan, deadline (date due, no reminder). '
-    'List by kind: deadline shows days left; event supports date range. Mood: empty clears. '
+    'List by kind: deadline shows days left; events: date or date_from/date_to, state, id for details. Active can be past. Empty time means no time set. Mood: empty clears. '
     'List sticky; reply with id/content, or delete_reply with id/reply_id to withdraw your own reply. Followup: weekly note by id, due today or yesterday (reminded/snoozed/completed/cancelled/active); snoozed_until must include timezone. Period is read-only, null end unrecorded. Delete only events, notes, plans, and deadlines you wrote.'), inputSchema={
         'type':'object','additionalProperties':False,
         'properties':{'action':{'type':'string','enum':['list','create','update','delete','mood','reply','delete_reply','followup']},
@@ -136,6 +136,11 @@ def _ok_date(value):
     try: calendar_date.fromisoformat(value)
     except ValueError: return False
     return True
+
+
+def _event_summary(row):
+    fields = ('id', 'kind', 'date', 'time', 'title', 'state', 'created_by', 'remind', 'remind_before')
+    return {k: row[k] for k in fields if k in row}
 
 
 class LifeRecords:
@@ -394,6 +399,13 @@ class LifeRecords:
         stamp = now()
         schedule_fields = {'date': date, 'time': time, 'remind': remind, 'remind_before': remind_before}
         schedule_changed = not prior or any(prior.get(k) != v for k, v in schedule_fields.items())
+        if schedule_changed and remind and state == 'active':
+            created = datetime.fromisoformat(stamp)
+            starts = datetime.fromisoformat(date + 'T' + time).replace(tzinfo=created.tzinfo)
+            if starts - timedelta(minutes=remind_before) < created:
+                if starts > created:
+                    raise ValueError('提前提醒的时间已过，请改为准时提醒或调整提前量。')
+                raise ValueError('提醒时间已过，请调整时间或关闭提醒。')
         history = []
         if original:
             history = original.get('history', []) + [{
@@ -569,16 +581,25 @@ class LifeRecords:
             from veil import prompts
             return f"{event['day']} 的每日待办还有 "+', '.join(event['pending'])+'。'+prompts.text('life.daily_hint.delivery')
 
+    def pending_daily(self, day, ids=None):
+        rows = self.read()
+        checks = self.daily_checks(rows)['days'].get(day, {})
+        return [r for r in rows if r.get('kind') == 'note' and r.get('repeat') == 'daily'
+                and (ids is None or r['id'] in ids) and r.get('state') != 'paused'
+                and r.get('created_at', '')[:10] <= day and checks.get(r['id'], {}).get('state') != 'completed']
+
     def _claim_daily(self, path, current, start_minute):
         if not (current.hour<6 or current.hour==23 and current.minute>=start_minute): return None
         day=(current.date()-timedelta(days=current.hour<6)).isoformat()
         with self.store.mutex:
-            if any(self._daily_claims(self.daily_reminder_path, day)): return None
-            if path!=self.daily_reminder_path and any(self._daily_claims(path,day)): return None
-            rows=self.read()
-            checks=self.daily_checks(rows)['days'].get(day,{})
-            pending=[r for r in rows if r.get('kind')=='note' and r.get('repeat')=='daily'
-                     and r.get('created_at','')[:10]<=day and checks.get(r['id'],{}).get('state')!='completed']
+            # Never run a second paid wake. A failed wake can still leave one hint in ordinary chat.
+            if any(self._daily_claims(path, day)):
+                return None
+            if path == self.daily_hint_path:
+                attempts = list(self._daily_claims(self.daily_reminder_path, day))
+                if attempts and not attempts[-1].get('failed'):
+                    return None
+            pending = self.pending_daily(day)
             if not pending: return None
             event={'day':day,'pending':[r['title'] for r in pending],
                    'ids':[r['id'] for r in pending],'at':current.isoformat()}
@@ -806,6 +827,18 @@ class LifeRecords:
 
     def _list_records(self, args):
         kind = args.get('kind')
+        start, end = args.get('date_from'), args.get('date_to')
+        if 'date' in args:
+            if start is not None or end is not None:
+                raise ValueError('Use date or a date range, not both.')
+            if not _ok_date(args['date']):
+                raise ValueError('Use date YYYY-MM-DD.')
+            start = end = args['date']
+        ranged = start is not None or end is not None
+        if ranged and kind not in (None, 'event'):
+            raise ValueError('Date filters apply to events only.')
+        if any(day is not None and not _ok_date(day) for day in (start, end)) or (start and end and start > end):
+            raise ValueError('Use an ordered YYYY-MM-DD date range.')
         if kind == 'period':
             return self.periods(), 'period records'
 
@@ -821,6 +854,10 @@ class LifeRecords:
         today = current.date().isoformat()
         rows = [effective(row, today) for row in saved
                 if row.get('kind') not in ('diary', 'sticky') and (not kind or row.get('kind') == kind)]
+        if 'state' in args:
+            rows = [r for r in rows if r.get('state') == args['state']]
+        if 'id' in args:
+            rows = [r for r in rows if r['id'] == args['id']]
         if kind == 'deadline':
             active = sorted((row for row in rows if row.get('state') == 'active'), key=lambda row: row['date'])
             return [
@@ -829,17 +866,18 @@ class LifeRecords:
                 for row in active
             ], 'deadlines'
 
-        start, end = args.get('date_from'), args.get('date_to')
-        if start is not None or end is not None:
-            if kind not in (None, 'event'):
-                raise ValueError('date_from and date_to only apply to events')
-            if any(day is not None and not _ok_date(day) for day in (start, end)):
-                raise ValueError('date_from and date_to must be YYYY-MM-DD')
-            events = [row for row in rows if row.get('kind') == 'event'
-                      and (start is None or row.get('date', '') >= start)
-                      and (end is None or row.get('date', '') <= end)]
-            events.sort(key=lambda row: (row.get('date', ''), row.get('time') or '99:99'))
-            return events[:200], 'life records'
+        if ranged or kind == 'event':
+            events = [r for r in rows if r['kind'] == 'event'
+                      and (start is None or r['date'] >= start)
+                      and (end is None or r['date'] <= end)]
+            events.sort(key=lambda r: (r['date'], r.get('time') or '99:99'))
+            if not ranged:
+                # Keep today's entries ahead of the archive even if the tool result is clipped.
+                events = ([r for r in events if r['date'] >= today]
+                          + [r for r in reversed(events) if r['date'] < today])
+            if 'id' not in args:
+                events = [_event_summary(r) for r in events[:200]]
+            return events, 'life records'
 
         weekly = [row for row in rows if row.get('repeat') == 'weekly']
         if weekly:
@@ -849,6 +887,9 @@ class LifeRecords:
                 if day and (entry := checks.get(day, {}).get(row['id'])):
                     row['occurrence'] = {'day': day, **current_weekly_check(entry, current)}
         visible, _ = fold_completed(rows)
+        if not kind and 'id' not in args:
+            visible.sort(key=lambda r: r['kind'] == 'event' and r['date'] == today)
+            return [_event_summary(r) if r['kind'] == 'event' else r for r in reversed(visible[-100:])], 'life records'
         return visible[-100:], 'life records'
 
     def invoke(self, args):
