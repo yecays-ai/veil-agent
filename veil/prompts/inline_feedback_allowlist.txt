@@ -4,8 +4,6 @@
 1fdb5f8687a8 feedback:runtime veil/brain/memory_native.py:140 This tool is not authorized for the current role. Choose an available tool; perm
 819880ff86d9 feedback:runtime veil/brain/memory_native.py:288 This delete operation or argument combination is not available. Use the supporte
 a6282cef9663 feedback:runtime veil/brain/memory_native.py:306 {user_name} locked this memory on the memory page, so you cannot change or delet
-5769618de057 feedback:runtime veil/brain/memory_native.py:629  on the memory page, so you cannot change, merge or archive it. Save what is new
-6b2eac58245e feedback:runtime veil/brain/memory_native.py:683 merge_ids must be a list of distinct IDs of memories you were shown. Search agai
 dd941c0decfb feedback:runtime veil/brain/memory_native.py:472 link_to must be a memory you were shown: an automatic recall, a recall result or
 92403f59f44d feedback:runtime veil/chat/attachment_utils.py:300 The Lab file was rejected or could not be copied safely; nothing was sent. Use a
 bdc7207a9ba9 feedback:runtime veil/tools/user_notices.py:357 Continue only the original owner task below; stop if it is complete. Command ou
