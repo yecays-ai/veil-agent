@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, MoreHorizontal, Search } from "lucide-react";
-import { FavoritesSoftIcon, PeterAvatar, SparkFlameIcon } from "./icons/VeilIcons";
+import { FavoritesSoftIcon, CharacterAvatar, SparkFlameIcon } from "./icons/VeilIcons";
 import { formatCurrency, useDismiss, VEIL_MUTED } from "./uiPrimitives";
 import type { Together } from "./lifeRecordsModel";
 
@@ -75,7 +75,7 @@ export function ChatHeader({
       </div>
       <div className="veil-chat-header-portrait" ref={sparkRef}>
         <button type="button" onClick={onOpenPeterProfile} className="veil-chat-header-avatar" title={`查看 ${peterName} 主页`}>
-          <PeterAvatar src={peterAvatarUrl} name={peterName} className="w-full h-full rounded-full" />
+          <CharacterAvatar src={peterAvatarUrl} name={peterName} className="w-full h-full rounded-full" />
         </button>
         <div className="veil-chat-header-name">
           <button type="button" onClick={onOpenPeterProfile} className="font-semibold cursor-pointer">{peterName}</button>

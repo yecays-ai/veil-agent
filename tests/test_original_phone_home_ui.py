@@ -27,7 +27,7 @@ class OriginalPhoneHome(unittest.TestCase):
             json.dumps({
                 "port": fixture.port,
                 "token": web.TOKEN,
-                "gateway_token": fixture.server.gateway_token,
+                "gateway_token": fixture.server.gateway_token, "role_id": "test",
             }),
             encoding="utf8",
         )

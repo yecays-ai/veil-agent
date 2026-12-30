@@ -303,7 +303,7 @@ export function MemoryCognitionPanel() {
                   </div>
                 </article>
               )}
-              <article className="rounded-[22px] p-5 space-y-3 veil-card-strong text-ink">
+              {!!cognition.consolidation.experience_candidates?.length && <article className="rounded-[22px] p-5 space-y-3 veil-card-strong text-ink">
                 <h2 className="text-[14px] font-semibold">历史情境经验</h2>
                 <div className="space-y-2">
                   {(cognition.consolidation.experience_candidates || []).map((item, i) => (
@@ -314,12 +314,11 @@ export function MemoryCognitionPanel() {
                       {!!item.evidence_refs?.length && <p className="mt-1 text-xs text-ink-muted">依据：{item.evidence_refs.join("、")}</p>}
                     </details>
                   ))}
-                  {!cognition.consolidation.experience_candidates?.length && <p className="text-xs text-ink-muted">暂无历史经验</p>}
                 </div>
                 {(cognition.consolidation.experience_paging?.page || 0) < (cognition.consolidation.experience_paging?.pages || 0) && (
                   <MemoryButton disabled={experienceLoading} onClick={() => void moreExperience()}>加载更多经验</MemoryButton>
                 )}
-              </article>
+              </article>}
             </div>
           )}
         </>

@@ -34,17 +34,6 @@ def load_json_dict(path, default=None):
     return data if isinstance(data, dict) else default
 
 
-def parse_json_object(output):
-    """Read a complete JSON object, never an example embedded in prose."""
-    if not isinstance(output, str):
-        return None
-    text = output.strip()
-    if text.startswith('```') and text.endswith('```'):
-        text = text.partition('\n')[2][:-3]
-    value = json_load(text, None)
-    return value if isinstance(value, dict) else None
-
-
 def sha256_hex(value):
     data = value.encode('utf-8') if isinstance(value, str) else value
     return hashlib.sha256(data).hexdigest()

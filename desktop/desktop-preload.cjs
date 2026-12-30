@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('veilDesktop', {
   saveTheme: theme => ipcRenderer.invoke('chat:save-theme', theme),
   getVisualTheme: () => ipcRenderer.invoke('chat:get-visual-theme'),
   onThemeChanged: callback => subscribe('theme:changed', callback),
+  chooseCharacter: () => ipcRenderer.invoke('chat:choose-character'),
   getAvatar: () => ipcRenderer.invoke('chat:get-avatar'),
   saveAvatar: dataUrl => ipcRenderer.invoke('chat:save-avatar', dataUrl),
   clearAvatar: () => ipcRenderer.invoke('chat:clear-avatar'),

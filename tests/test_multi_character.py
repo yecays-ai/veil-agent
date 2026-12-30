@@ -134,3 +134,60 @@ class MultiCharacterTests(unittest.TestCase):
         profile.save_section('growth', 'A fictional lesson from an offline test.')
         with profile._storage() as db:
             self.assertEqual(json.loads(profile._current(db))['relationship']['items'], old_items)
+
+    def test_two_roles_use_own_chat_tools_and_http_views(self):
+        from types import SimpleNamespace
+
+        from starlette.applications import Starlette
+        from starlette.testclient import TestClient
+
+        from veil.brain.brain_health import health_target
+        from veil.server.web_agent import Hub, LocalRequestHandler
+
+        nova_dir = self.root / 'characters/nova'
+        nova_dir.mkdir()
+        fixture = (self.root / 'characters/ghost/character.toml').read_text(encoding='utf-8')
+        (nova_dir / 'character.toml').write_text(fixture.replace('Ghost', 'Nova').replace('ghost', 'nova').replace('"Lan"', '"Robin"'), encoding='utf-8')
+        (self.root / 'persona/nova.md').write_text('You are Nova, a fictional companion.', encoding='utf-8')
+        cfgs = (replace(self.cfg, name='Echo', user_name='Mira', persona='You are Echo.'), load_character(self.root, 'nova'))
+        hubs = []
+        for cfg in cfgs:
+            with self.subTest(role=cfg.id):
+                provider = Mock(return_value=(f'Reply from {cfg.name}', 100, 10, 0))
+                chat = Chat(cfg, self.store, Budget(self.store), provider, output=lambda _: None)
+                chat.send(f'Greeting for {cfg.name}.')
+                system = '\n'.join(str(row['content']) for row in provider.call_args.args[0] if row['role'] == 'system')
+                self.assertIn(cfg.name, system)
+                self.assertIn(cfg.user_name, system)
+                self.assertNotIn('Peter', system)
+                self.assertNotIn(next(c.name for c in cfgs if c.id != cfg.id), system)
+                self.assertTrue(any(row.get('content') == f'Reply from {cfg.name}' for row in self.store.read(chat.path)))
+                title = f'{cfg.name} own appointment'
+                result, _, _ = chat.life_records.invoke({'action': 'create', 'kind': 'event', 'title': title, 'date': '2026-01-02'})
+                self.assertEqual(json.loads(result)['title'], title)
+                self.store.append(f'{cfg.id}/recall-diagnostics.jsonl', {
+                    'request_id': f'{cfg.id}-recall', 'retrieval': {'backend': 'brain', 'count': 1, 'ids': [cfg.id]},
+                    'lifecycle': {'received': [cfg.id], 'delivered': True},
+                })
+                hub = Hub(cfg.name, ActivityState(self.store.root / cfg.id / 'resident-state.json'), data_root=self.store.root, config_root=self.root)
+                hub.chat = chat
+                hubs.append(hub)
+                self.assertEqual(health_target(hub)[2:], (cfg.id, self.store.root / cfg.id / 'brain.db'))
+        for hub in [*hubs, hubs[0]]:
+            cfg = hub.chat.cfg
+            other = next(c for c in cfgs if c.id != cfg.id)
+            server = SimpleNamespace(hub=hub, token='fixture-token', gateway_token=None, server_address=('127.0.0.1', 65100))
+            app = Starlette(routes=LocalRequestHandler.routes(server))
+            with TestClient(app, base_url='http://127.0.0.1:65100', headers={'X-Token': 'fixture-token'}) as client:
+                self.assertEqual(hub.snapshot(0)['character_name'], cfg.name)
+                self.assertEqual(hub.snapshot(0)['user_name'], cfg.user_name)
+                self.assertEqual(client.get('/api/health').json()['role_id'], cfg.id)
+                response = client.get('/api/life')
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertIn(f'{cfg.name} own appointment', response.text)
+                self.assertNotIn(f'{other.name} own appointment', response.text)
+                response = client.get('/api/brain/recall-turns')
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertIn(f'{cfg.id}-recall', response.text)
+                self.assertNotIn(f'{other.id}-recall', response.text)
+                self.assertIn('retrieval', response.text)

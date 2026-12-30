@@ -215,9 +215,9 @@ class RecallLifecycle:
             self.retrieval_failure('event_ownership', exc)
         visible = self._visible_rows(rows)
         debug = self.last_recall_debug
-        debug['ombre'] = [k for k in normal if not rows.get(k, {}).get('cold')]
+        debug['candidate_ids'] = [k for k in normal if not rows.get(k, {}).get('cold')]
         debug['hidden'] = [{'id': k, 'reason': self._visibility_reason(rows.get(k))}
-                           for k in debug['ombre'] if k not in visible]
+                           for k in debug['candidate_ids'] if k not in visible]
         cards = {k: row for k, row in visible.items() if not row.get('cold')}
         for row in cards.values():
             if row.get('primary') and row.get('story'):
@@ -242,7 +242,7 @@ class RecallLifecycle:
         self._blocks, self._include_opening = [], include_opening
         self.last_recall_debug = {
             'query_chars': len(query or ''), 'query_hash': hashlib.sha256((query or '').encode('utf-8')).hexdigest()[:12],
-            'ombre': [], 'hidden': [],
+            'candidate_ids': [], 'hidden': [],
             'dropped': [], 'injected': [], 'opening': [], 'budget_dropped': [], 'failure': '',
             'items': [], 'relationship_base': {}, 'relevant_recall': [], 'association': {}, 'retrieval': {},
             'degraded': '', 'lifecycle': {},
@@ -276,7 +276,7 @@ class RecallLifecycle:
         except (sqlite3.Error, OSError, ValueError, RuntimeError) as exc:
             self.retrieval_failure('recall_visibility', exc)
             normal, cards = [], {}
-            debug.update(ombre=candidates, hidden=[{'id': k, 'reason': 'unavailable'} for k in candidates])
+            debug.update(candidate_ids=candidates, hidden=[{'id': k, 'reason': 'unavailable'} for k in candidates])
         if prior in sample and prior in cards:
             cards[prior]['matches'] = brain_retrieval.match_terms(previous)
         self._blocks, dropped = select_blocks(

@@ -18,6 +18,7 @@ interface ChatComposerProps extends DrawerProps {
   onToggleTranslation: () => void;
   disabled?: boolean;
   isBusy?: boolean;
+  showPet?: boolean;
 }
 
 const effortLabel = (effort: ReasoningEffort) => effort || "默认";
@@ -445,7 +446,7 @@ export function ChatComposer(props: ChatComposerProps) {
       <div className={compactMobile ? `px-3 pt-1 ${keyboardVisible ? "pb-1" : "pb-2"}` : "max-w-[820px] mx-auto"}>
         {compactMobile && noticesAndPreviews}
         <div className="relative">
-        <ChatPet name={peterName} />
+        {props.showPet && <ChatPet name={peterName} />}
         <div
           className={
             compactMobile

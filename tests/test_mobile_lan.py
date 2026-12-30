@@ -33,7 +33,6 @@ def serve(server):
 
 class FakeDesktop(BaseHTTPRequestHandler):
     model_status = 200
-
     def do_GET(self):
         self.reply()
 
@@ -62,6 +61,8 @@ class FakeDesktop(BaseHTTPRequestHandler):
                         'extra_body': {'seed': 7}, 'extra_headers': {'X-Private': 'local'}}},
                     'presets': {'desktop': {'extra_body': {'seed': 9}}},
                 }}
+            elif self.path == '/api/health':
+                value = {'role_id': 'fixture', 'character_name': 'Fixture', 'ready': True}
             elif self.path == '/api/mcp':
                 value = {'enabled': True, 'revision': 7, 'services': [
                     {'id': 'fixture', 'enabled': True, 'permission': 'ask',
@@ -91,7 +92,7 @@ class MobileLanTest(TestCase):
         desktop.persona = "Existing desktop persona"
         with serve(desktop) as port:
             (Path(folder) / 'web_service.json').write_text(
-                json.dumps({'port': port, 'token': LOCAL_KEY, 'gateway_token': GATEWAY_KEY}), encoding='utf8')
+                json.dumps({'port': port, 'token': LOCAL_KEY, 'gateway_token': GATEWAY_KEY, 'role_id': 'fixture'}), encoding='utf8')
             gateway = create_server('127.0.0.1', 0, '127.0.0.0/24', folder, KEY, 'fixture', **options)
             if https_request:
                 gateway.scheme = 'https'  # Exercise HTTPS-only routing; this fixture uses loopback HTTP.
@@ -110,6 +111,59 @@ class MobileLanTest(TestCase):
                 return response.status, response.headers, response.read()
         finally:
             connection.close()
+
+    def test_current_phone_pairing_does_not_follow_a_different_desktop_character(self):
+        with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
+            endpoint_path = Path(folder) / 'web_service.json'
+            endpoint = json.loads(endpoint_path.read_text(encoding='utf-8'))
+            admin = '/api/mobile/activity'
+            key = json.loads(self.request(port, admin, {'action': 'pair'})[2])['key']
+            self.assertEqual(self.request(port, '/api/mobile/report', {'event': '记录 天气 虚构样本'}, key=key)[0], 200)
+            self.assertIn('虚构样本', query_history(Path(folder) / 'fixture', {'topic': '天气'})[0])
+            self.assertEqual(self.request(port, '/api/health')[0], 200)
+            calls.clear()
+            endpoint_path.write_text(json.dumps({**endpoint, 'role_id': 'other'}), encoding='utf-8')
+            for route in ('/api/health', '/api/life', '/api/events'):
+                status, _, raw = self.request(port, route)
+                self.assertEqual(status, 409)
+                self.assertIn('重启正确角色', json.loads(raw)['error'])
+            self.assertEqual(calls, [])
+            self.assertIn('虚构样本', query_history(Path(folder) / 'fixture', {'topic': '天气'})[0])
+            self.assertEqual(query_history(Path(folder) / 'other', {'topic': '天气'})[1], '被拒绝')
+            # A page bound to the previous role cannot mutate the current role even if the same URL is reused.
+            endpoint_path.write_text(json.dumps(endpoint), encoding='utf-8')
+            conn = HTTPConnection('127.0.0.1', port, timeout=4)
+            try:
+                conn.request('POST', '/api/life', json.dumps({'kind': 'note', 'title': 'stale fixture note'}),
+                             {'X-Token': KEY, 'X-Veil-Role': 'other', 'Content-Type': 'application/json'})
+                with conn.getresponse() as response:
+                    self.assertEqual(response.status, 409)
+                    response.read()
+            finally:
+                conn.close()
+            self.assertEqual(calls, [])
+            self.assertEqual(self.request(port, '/media/fixture.png?t=' + KEY + '&role=other')[0], 409)
+            # A pre-upgrade browser must refresh rather than send unbound requests.
+            for method, route, body in [('GET', '/api/life', None), ('POST', '/api/life', '{}'),
+                                        ('GET', '/media/fixture.png?t=' + KEY, None)]:
+                conn = HTTPConnection('127.0.0.1', port, timeout=4)
+                try:
+                    conn.request(method, route, body, {'X-Token': KEY, 'Sec-Fetch-Mode': 'cors'})
+                    with conn.getresponse() as response:
+                        self.assertEqual(response.status, 409)
+                        response.read()
+                finally:
+                    conn.close()
+            self.assertEqual(calls, [])
+            # Same-role restart keeps the existing paired data and restores forwarding.
+            endpoint_path.write_text(json.dumps(endpoint), encoding='utf-8')
+            self.assertEqual(self.request(port, '/api/life')[0], 200)
+            # An index from an old service has no role and must wait for a restart.
+            endpoint.pop('role_id')
+            endpoint_path.write_text(json.dumps(endpoint), encoding='utf-8')
+            calls.clear()
+            self.assertEqual(self.request(port, '/api/life')[0], 503)
+            self.assertEqual(calls, [])
 
     def test_invalid_health_json_does_not_blame_the_activity_limit_or_echo_values(self):
         with TemporaryDirectory() as folder, self.phone(folder) as (port, _):
@@ -632,7 +686,9 @@ class MobileLanTest(TestCase):
             self.assertIn(("icon: '" + asset + "'").encode(), worker)
             status, headers, default = self.request(port, asset, key=None)
             self.assertEqual((status, headers['Content-Type']), (200, 'image/png'))
-            self.assertEqual(self.request(port, '/mobile/assets/pep.png')[2], default)
+            self.assertNotEqual(self.request(port, '/mobile/assets/pep.png')[2], default)
+            with serve(create_server('127.0.0.1', 0, '127.0.0.0/24', folder, KEY, 'peter')) as legacy:
+                self.assertEqual(self.request(legacy, asset, key=None)[2], self.request(port, '/mobile/assets/pep.png')[2])
             from base64 import b64encode
             from io import BytesIO
             import re
@@ -658,7 +714,7 @@ class MobileLanTest(TestCase):
             garbage = {'data': b64encode(bytes.fromhex('ffd8ffe0ffd9')).decode()}
             self.assertEqual(self.request(port, upload, garbage)[0], 400)
             self.assertEqual(self.request(port, asset, key=None)[2], jpeg.getvalue())
-            self.assertEqual(self.request(port, '/mobile/assets/pep.png')[2], default)
+            self.assertNotEqual(self.request(port, '/mobile/assets/pep.png')[2], default)
 
     def test_phone_accepts_video_sized_media_body(self):
         body = {'mime': 'video/mp4', 'name': 'clip.mp4', 'data': 'A' * (9 * 1024 * 1024)}
@@ -1021,7 +1077,7 @@ class MobileLanTest(TestCase):
         for name in ('One', 'Two', 'Three', 'Four', 'Five', 'Six'):
             library.add_pack(name)
         (fixture.store.root / 'web_service.json').write_text(json.dumps({
-            'port': fixture.port, 'token': web.TOKEN, 'gateway_token': fixture.server.gateway_token,
+            'port': fixture.port, 'token': web.TOKEN, 'gateway_token': fixture.server.gateway_token, 'role_id': 'test',
         }), encoding='utf-8')
 
         def scenario(_):
@@ -1073,7 +1129,7 @@ class MobileLanTest(TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         (fixture.store.root / 'web_service.json').write_text(json.dumps({
-            'port': fixture.port, 'token': web.TOKEN, 'gateway_token': fixture.server.gateway_token,
+            'port': fixture.port, 'token': web.TOKEN, 'gateway_token': fixture.server.gateway_token, 'role_id': 'test',
         }), encoding='utf-8')
 
         def scenario(_):

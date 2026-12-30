@@ -32,7 +32,7 @@ class MobileAssets:
                 icon += f'?v={self._mobile_icon_path().stat().st_mtime_ns}'
             except FileNotFoundError:
                 pass
-            page = path.read_text(encoding='utf-8')
+            page = path.read_text(encoding='utf-8').replace('<html', f'<html data-veil-role="{self.server.character}"', 1)
             page = re.sub(r'<link[^>]*rel="preconnect"[^>]*>', '', page)
             page = re.sub(r'(rel="apple-touch-icon" href=")[^"]+', lambda m: m[1] + icon, page)
             page = page.replace('./assets/', '/mobile/ui/dist/assets/').replace("connect-src 'none'", "connect-src 'self'")
@@ -56,7 +56,8 @@ class MobileAssets:
             icon = self._mobile_icon_path()
             if icon.is_file():
                 return FileResponse(icon, media_type='image/jpeg', headers=SECURITY_HEADERS)
-            return FileResponse(ROOT / 'desktop/assets/pep.png', media_type='image/png', headers=SECURITY_HEADERS)
+            default = 'pep.png' if self.server.character == 'peter' else 'veil.png'
+            return FileResponse(ROOT / 'desktop/assets' / default, media_type='image/png', headers=SECURITY_HEADERS)
         if name not in ('assets/pep.png', 'mobile-push-sw.js'):
             return http_response(404, {'error': 'asset not available'})
         path = ROOT / 'desktop' / name

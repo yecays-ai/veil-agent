@@ -22,8 +22,8 @@ from veil.server.http_transport import (
 )
 
 
-def save_endpoint(path, port, token, gateway_token=None):
-    endpoint = {'port': port, 'token': token}
+def save_endpoint(path, port, token, gateway_token=None, *, role_id):
+    endpoint = {'port': port, 'token': token, 'role_id': role_id}
     if gateway_token:
         endpoint['gateway_token'] = gateway_token
     atomic_write_bytes(path, json.dumps(endpoint).encode('utf-8'), sync_parent=False)

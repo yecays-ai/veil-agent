@@ -4,7 +4,7 @@ import { ChatMessage } from "../types/veil";
 import { LiveAttachments, photoGroup, useVoiceTranscripts } from "./LiveMedia";
 import { copyText, isConversationMessage, previewChatText } from "../liveChat";
 import { MessageBubble } from "./MessageBubble";
-import { PeterAvatar, ProfileSoftIcon } from "./icons/VeilIcons";
+import { CharacterAvatar, ProfileSoftIcon } from "./icons/VeilIcons";
 import { ChatHeader, type ChatHeaderProps } from "./ChatHeader";
 import {
   ArchiveMedia,
@@ -110,7 +110,7 @@ function Notice({msg, activePat, peterName, peterAvatarUrl, onOpenLifeRecord, on
         {msg.pat ? (
           <span className={`w-6 h-6 rounded-full shrink-0 ${activePat === msg.id ? "veil-avatar-wobble" : ""}`}>
             {msg.pat.actor === "user"
-              ? <PeterAvatar src={peterAvatarUrl} name={peterName} className="w-6 h-6 rounded-full" />
+              ? <CharacterAvatar src={peterAvatarUrl} name={peterName} className="w-6 h-6 rounded-full" />
               : <ProfileSoftIcon className="w-6 h-6" />}
           </span>
         ) : (
@@ -405,7 +405,7 @@ export function ChatStage(props: ChatStageProps) {
                           aria-label={`单击查看 ${peterName} 主页，双击拍一拍`}
                           title={patEnabled ? `单击查看 ${peterName} 主页 · 双击拍一拍` : `点击查看 ${peterName} 主页`}
                         >
-                          <PeterAvatar src={peterAvatarUrl} name={peterName} className="w-8 h-8 rounded-full shadow-xs" />
+                          <CharacterAvatar src={peterAvatarUrl} name={peterName} className="w-8 h-8 rounded-full shadow-xs" />
                         </button>
                       ) : (
                         <span className="w-8" aria-hidden="true" />
@@ -492,7 +492,7 @@ export function ChatStage(props: ChatStageProps) {
 
           {isPeterTyping && (
             <div className="mt-4 flex items-center gap-3 veil-bubble-enter-ai">
-              <PeterAvatar src={peterAvatarUrl} name={peterName} className="w-8 h-8 rounded-full shrink-0" />
+              <CharacterAvatar src={peterAvatarUrl} name={peterName} className="w-8 h-8 rounded-full shrink-0" />
               <div
                 className="veil-typing px-3.5 py-2.5 rounded-[20px] rounded-bl-[6px] inline-flex items-center justify-center"
                 style={{ backgroundColor: "var(--veil-bubble-ai)" }}

@@ -118,6 +118,10 @@ class MobileGateway(MobileAssets, HTTPTransport):
     def _denial(self, supplied):
         if not hmac.compare_digest((supplied or '').encode(), self.server.phone_token.encode()):
             return http_response(403, {'error': 'token'})
+        role_id = self.headers.get('X-Veil-Role')
+        browser_api = self.request.url.path.startswith('/api/') and (self.headers.get('Sec-Fetch-Mode') or self.headers.get('Origin'))
+        if (role_id or browser_api) and role_id != self.server.character:
+            return http_response(409, {'error': '手机连接已切换角色，请关闭旧页面并重新打开对应角色的连接。'})
 
     @classmethod
     def _dispatcher(cls, server):
@@ -244,6 +248,10 @@ class MobileGateway(MobileAssets, HTTPTransport):
         query = query_dict(self.request, keep_blank_values=path in STRICT_QUERIES)
         if denied := self._denial((query.get('t') or [''])[0] if file_request else self.headers.get('X-Token')):
             return denied
+        if file_request:
+            role = query.pop('role', None)
+            if (role or self.headers.get('Sec-Fetch-Mode')) and role != [self.server.character]:
+                return http_response(409, {'error': '手机连接已切换角色，请重新打开页面。'})
         try:
             memory_message = self._check_query(path, query)
             body = await self._post_body(path, query) if self.request.method == 'POST' else None
@@ -312,7 +320,13 @@ class MobileGateway(MobileAssets, HTTPTransport):
         conn = None
         try:
             endpoint = json.loads((self.server.data_dir / 'web_service.json').read_text(encoding='utf-8'))
+            role_id = endpoint.get('role_id')
+            if not role_id:
+                return http_response(503, {'error': '桌面角色身份暂不可用，请重启连接。'})
+            if role_id != self.server.character:
+                return http_response(409, {'error': '电脑已切换角色，请重启正确角色的手机连接后再打开页面。'})
             headers = {'X-Token': endpoint['token']}
+            conn = HTTPConnection('127.0.0.1', int(endpoint['port']), timeout=UPSTREAM_TIMEOUT.get(path, 12))
             if path in ('/api/send', '/api/composing', '/api/mobile/screen-share') and endpoint.get('gateway_token'):
                 headers['X-Veil-Gateway'] = endpoint['gateway_token']
             if path == '/api/events' and (view := self.headers.get('X-Veil-Phone-View')) and endpoint.get('gateway_token'):
@@ -323,7 +337,6 @@ class MobileGateway(MobileAssets, HTTPTransport):
             target = path + ('?' + urlencode(query, doseq=True) if query else '')
             if body is not None:
                 headers['Content-Type'] = self.headers.get('Content-Type', 'application/json')
-            conn = HTTPConnection('127.0.0.1', int(endpoint['port']), timeout=UPSTREAM_TIMEOUT.get(path, 12))
             if memory_message is not None:
                 conn.request('POST', '/api/message/action',
                              json.dumps({'action':'memory', 'message_id':memory_message}),
