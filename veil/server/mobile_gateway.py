@@ -37,7 +37,7 @@ GET = STRICT_QUERIES | {
     '/api/brain/recall-turns', '/api/brain/recall-report',
     '/api/brain/health/archive', '/api/brain/health', '/api/brain/health/export',
     '/api/instructions', '/api/budget/summary', '/api/mcp', '/api/mobile/nowhere',
-    '/api/diagnostics/overview', '/api/diagnostics/issues',
+    '/api/diagnostics/overview',
     '/api/diagnostics/trace', '/api/diagnostics/report',
 }
 PAGE_WRITES = {

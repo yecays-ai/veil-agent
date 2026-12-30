@@ -5,27 +5,7 @@ from veil.core.agent_types import UserError
 from veil import prompts
 from veil.prompts import registry
 
-KIND_LABELS = {'text': '文本', 'marker': '每轮生成'}
 TOOL_ID_PREFIX = 'tool.'
-
-
-def _row(entry):
-    item = entry.as_dict()
-    item['kind_label'] = KIND_LABELS.get(entry.kind, entry.kind)
-    item['overridden'] = False
-    item['default_changed'] = False
-    item['bytes'] = 0
-    if entry.kind == 'text':
-        status = prompts.store().status(entry.id)
-        item['text'] = status['text']
-        item['bytes'] = status['bytes']
-        item['overridden'] = status['overridden']
-        item['default_changed'] = status.get('default_changed', False)
-        item['source'] = ('persona/instructions/' if status['overridden'] else 'veil/prompts/defaults/') + entry.id + '.md'
-    else:
-        item['text'] = ''
-        item['source'] = '程序每轮生成，没有固定原文'
-    return item
 
 
 def _tool_rows(chat):
@@ -49,17 +29,13 @@ def _tool_rows(chat):
         overridden = label in overrides
         rows.append({
             'id': TOOL_ID_PREFIX + label,
-            'category': 'tools',
             'title': label,
-            'kind': 'text',
             'kind_label': '工具说明',
             'site': '工具定义里；' + ('打开对应组时带' if effective_group(label, chat.tool_groups, services=chat.mcp_services) else '每轮都带'),
             'editable': True,
             'overridden': overridden,
-            'default_changed': False,
             'note': '保存后，下一次请求里的工具说明就是这一版。',
             'text': description,
-            'bytes': len(description.encode('utf-8')),
             'source': ('persona/instructions/ 中保存的自定义说明' if overridden
                        else '工具定义（代码默认）'),
         })
@@ -68,37 +44,18 @@ def _tool_rows(chat):
 
 
 def page(chat=None):
-    groups = []
-    for group in registry.by_category():
-        rows = [_row(entry) for entry in group['entries']]
-        if group['id'] == 'tools' and chat is not None:
-            rows = rows + _tool_rows(chat)
-        groups.append({'id': group['id'], 'title': group['title'],
-                       'editable': sum(1 for row in rows if row['editable']),
-                       'entries': rows})
-    rows = [row for group in groups for row in group['entries']]
+    store = prompts.store()
+    baseline = store.baseline()
+    groups = {key: {'id': key, 'title': title, 'entries': []} for key, title in registry.CATEGORIES}
+    for entry in registry.ENTRIES:
+        groups[entry.category]['entries'].append({
+            'id': entry.id, 'title': entry.title, 'site': entry.site, 'note': entry.note,
+            'kind_label': '文本', 'editable': entry.editable, **store.status(entry.id, baseline),
+        })
+    if chat is not None:
+        groups['tools']['entries'].extend(_tool_rows(chat))
     return {'generated_at': datetime.now().astimezone().isoformat(timespec='seconds'),
-            'maintenance': {'overridden': sum(1 for row in rows if row.get('overridden')),
-                            'default_changed': sum(1 for row in rows if row.get('default_changed')),
-                            'entries': len(rows)},
-            'categories': groups}
-
-
-def save(entry_id, text):
-    """Replace one entry's text whole. Tool rows go to the per-tool override, everything else to the registry."""
-    if isinstance(entry_id, str) and entry_id.startswith(TOOL_ID_PREFIX):
-        name = entry_id[len(TOOL_ID_PREFIX):]
-        prompts.save_tool(name, text)
-        return None
-    prompts.store().save(entry_id, text)
-    return _row(registry.get(entry_id))
-
-
-def reset(entry_id):
-    if isinstance(entry_id, str) and entry_id.startswith(TOOL_ID_PREFIX):
-        prompts.tools().reset(entry_id[len(TOOL_ID_PREFIX):])
-    else:
-        prompts.store().reset(entry_id)
+            'categories': list(groups.values())}
 
 
 def save_page(chat, body):
@@ -108,10 +65,14 @@ def save_page(chat, body):
     entry_id, text = body.get('id'), body.get('text')
     if not isinstance(entry_id, str) or not entry_id:
         raise UserError('缺少条目编号。')
+    target = prompts.store()
+    if entry_id.startswith(TOOL_ID_PREFIX) and entry_id not in registry.BY_ID:
+        target = prompts.tools()
+        entry_id = entry_id[len(TOOL_ID_PREFIX):]
     if body.get('action') == 'reset':
-        reset(entry_id)
-        return {'page': page(chat)}
-    if not isinstance(text, str):
+        target.reset(entry_id)
+    elif isinstance(text, str):
+        target.save(entry_id, text)
+    else:
         raise UserError('内容必须是文字。')
-    save(entry_id, text)
     return {'page': page(chat)}

@@ -92,7 +92,7 @@ class Memory(RecallLifecycle):
         try:
             migrate_role(store, cfg.id)
         except Exception as exc:
-            raise UserError('事件附账本迁移失败，已停止；原文件仍保留：%s' % exc) from exc
+            raise UserError('Brain 数据检查失败，已停止，原文件仍保留：%s' % exc) from exc
         self.sidecar = Sidecar(store, cfg.id)
         memory_dir(store.root, cfg.id)
         self.delete_asked = None

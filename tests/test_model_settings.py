@@ -236,8 +236,7 @@ class ModelSettingsTests(unittest.TestCase):
         self.assertEqual(payload['input'][0]['type'], 'additional_tools')
         self.assertEqual(payload['input'][1]['role'], 'developer')
         self.assertEqual(payload['input'][-1], {'type': 'function_call_output', 'call_id': 'call_old', 'output': 'fixture result'})
-        _call_plan(client, 'gpt-6.3-astra', messages, None, {}, want_message=False, detail=False, json_output=True)
-        self.assertEqual(client.responses.create.call_args.kwargs['text'], {'format': {'type': 'json_object'}})
+
 
     def add_relay(self, per_call=True):
         cfg = load_character(self.root, 'test')

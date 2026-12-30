@@ -28,7 +28,8 @@ class PlaceholderTests(unittest.TestCase):
             store = PromptStore(prompts.DEFAULTS, tmp)
             key = 'memory.consolidation.prompt'
             edited = 'Local wording.\n' + store.default(key).rstrip('\n')
-            self.assertTrue(store.save(key, edited)['overridden'])
+            store.save(key, edited)
+            self.assertTrue(store.overridden(key))
             self.assertEqual(store.text(key).strip(), edited)
 
     def test_edited_guidance_reaches_the_next_gap_text(self):
@@ -61,15 +62,15 @@ class RegistryTests(unittest.TestCase):
             store.save('chat.send_message', 'A local edit.')
             store.reset('chat.send_message')
             self.assertEqual(store.text('chat.send_message'), original)
-            self.assertFalse(store.status('chat.send_message')['overridden'])
+            self.assertFalse(store.overridden('chat.send_message'))
             self.assertEqual(len(list(Path(tmp).glob('chat.send_message.md.before-reset-*'))), 1)
             with self.assertRaises(Exception):
-                store.reset('memory.recalled')
+                store.reset('safety.untrusted_mcp')
 
     def test_save_refuses_unknown_or_oversize(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = PromptStore(prompts.DEFAULTS, tmp)
-            with self.assertRaises(KeyError):
+            with self.assertRaises(UserError):
                 store.save('no.such.entry', 'x')
             with self.assertRaises(Exception):
                 store.save('chat.stay_silent', 'x' * 100000)
@@ -89,7 +90,7 @@ class RegistryTests(unittest.TestCase):
             try:
                 prompts._store = PromptStore(prompts.DEFAULTS, tmp)
                 with self.assertRaises(Exception):
-                    instructions.save('memory.recalled', 'x')
+                    instructions.save_page(None, {'id': 'tool.facts.frame', 'text': 'x'})
             finally:
                 prompts._store = old
 
@@ -125,46 +126,27 @@ output_cny_per_million = "8"
             finally:
                 prompts._store = old_store
             groups = {group['id']: group for group in data['categories']}
-            self.assertEqual(len(groups), 8)
-            self.assertEqual(data['maintenance']['overridden'], 0)
-            self.assertEqual(data['maintenance']['default_changed'], 0)
-            self.assertEqual(data['maintenance']['entries'], len(prompts.entries()))
             rows = {row['id']: row for group in data['categories'] for row in group['entries']}
-            self.assertEqual(len(rows), len(prompts.entries()))
+            self.assertEqual(set(rows), {p.stem for p in prompts.DEFAULTS.glob('*.md')})
             # Persona, background, samples and notes have their own pages; never listed twice here.
             for absent in ('identity.persona', 'identity.user', 'background.library',
                            'voice.samples', 'memory.notes'):
                 self.assertNotIn(absent, rows)
-            self.assertTrue(all(row['kind'] in ('text', 'marker') for row in rows.values()))
-            for row in rows.values():
-                if row['kind'] == 'text':
-                    self.assertTrue(row['text'].strip(), row['id'])
-                if row['kind'] == 'marker':
-                    self.assertEqual(row['text'], '')
-                    self.assertFalse(row['editable'])
+            self.assertTrue(all(row['text'].strip() for row in rows.values()))
 
 
 class MaintenanceTests(unittest.TestCase):
-    def test_existing_override_gets_a_baseline_without_rewriting_it(self):
+    def test_only_saving_an_edit_records_the_default_version(self):
         with tempfile.TemporaryDirectory() as tmp:
-            defaults = Path(tmp) / 'defaults'
-            overrides = Path(tmp) / 'overrides'
-            defaults.mkdir()
-            overrides.mkdir()
-            (defaults / 'chat.stay_silent.md').write_text('Default A.', encoding='utf-8')
-            original = overrides / 'chat.stay_silent.md'
-            original.write_text('Text Lan saved before fingerprints existed.\n', encoding='utf-8')
-            store = PromptStore(defaults, overrides)
-            status = store.status('chat.stay_silent')
-            self.assertEqual(status['text'], 'Text Lan saved before fingerprints existed.')
-            self.assertFalse(status['default_changed'])
-            self.assertTrue((overrides / '.base.json').exists())
-            self.assertEqual(original.read_text(encoding='utf-8').strip(),
-                             'Text Lan saved before fingerprints existed.')
-            (defaults / 'chat.stay_silent.md').write_text('Default B, shipped later.', encoding='utf-8')
-            later = store.status('chat.stay_silent')
-            self.assertTrue(later['default_changed'])
-            self.assertEqual(later['text'], 'Text Lan saved before fingerprints existed.')
+            root = Path(tmp)
+            default = root / 'chat.stay_silent.md'
+            default.write_text('Default A', encoding='utf-8')
+            store = PromptStore(root, root / 'overrides')
+            store.save('chat.stay_silent', 'Custom')
+            default.write_text('Default B', encoding='utf-8')
+            row = store.status('chat.stay_silent', store.baseline())
+            self.assertTrue(row['default_changed'])
+            self.assertEqual(row['text'], 'Custom')
 
     def test_git_really_ignores_the_override_file(self):
         import subprocess
@@ -207,7 +189,7 @@ class InlineProseTests(unittest.TestCase):
             self.assertTrue(reason.startswith(inline.REASONS), digest + ' has no typed reason: ' + reason)
         present = {row['hash'] for row in inline.collect()}
         stale = [digest for digest in allowed if digest not in present]
-        self.assertEqual(stale, [], 'feedback list has stale entries; run python -m veil.prompts.inline --update')
+        self.assertEqual(stale, [], 'remove stale entries from inline_feedback_allowlist.txt')
 
 
 class ToolRowTests(unittest.TestCase):
@@ -280,7 +262,7 @@ class ToolRowTests(unittest.TestCase):
                     self.assertEqual(prompts.tool_overrides().get('eye_window'), 'Edited tool text.')
                     from veil.prompts import instructions
                     with self.assertRaises(Exception):
-                        instructions.save('tool.', 'x')
+                        instructions.save_page(None, {'id': 'tool.', 'text': 'x'})
                 finally:
                     server.shutdown()
                     server.server_close()

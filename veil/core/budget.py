@@ -305,13 +305,9 @@ class Budget:
         return receipts
 
     @synchronized
-    def wake_cost(self, character, wake_id, *, recover_legacy=False):
+    def wake_cost(self, character, wake_id):
         run = self._read_cost_totals()
         ids = run.wake_requests.get((character, wake_id), ())
-        if not ids and recover_legacy:
-            start = datetime.fromisoformat(wake_id)
-            ids = [k for k, r in run.reserves.items() if r.get('category') == 'autonomy' and r.get('character') == character
-                   and not r.get('wake_id') and datetime.fromisoformat(r['time']) >= start]
         return sum(self._wake_amounts(run, ids))
 
     @synchronized

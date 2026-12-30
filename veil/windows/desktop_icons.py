@@ -339,7 +339,7 @@ class DesktopIconsManager:
         return snapshot
 
     def list_snapshots(self, limit: int = 10) -> List[Dict[str, Any]]:
-        return list(reversed(self.store.read(self.storage_path)[-limit:])) if self.store is not None else []
+        return list(reversed(self.store.read_tail(self.storage_path, limit))) if self.store is not None else []
 
     def _obstructions(self) -> List[str]:
         with suppress(Exception):

@@ -14,7 +14,6 @@ import sqlite3
 from veil.brain.recall import recall_reports
 from veil.brain import brain_health, brain_p4_api
 from veil.brain.storage import brain_read
-from veil.system import diagnostics
 from veil.system import request_snapshots
 from veil.server import web_agent
 
@@ -453,9 +452,7 @@ class P4P5BrainRoutesTest(TestCase):
             overview = http('/api/diagnostics/overview')
             self.assertTrue(any(row['id'] == 'budget-always-on' for row in overview['config']))
             self.assertEqual(calls.count('tools.jsonl'), 1)
-            snapshot = json.loads((self.role_dir / diagnostics.SNAPSHOT_NAME).read_text(encoding='utf-8'))
-            self.assertEqual(set(snapshot), {'config', 'generated_at', 'service'})
-            self.assertNotIn('live', snapshot['service'])
+            self.assertFalse((self.role_dir / 'diagnostics-snapshot.json').exists())
             calls.clear()
             self.assertIn('工具', http('/api/diagnostics/report')['text'])
             self.assertEqual(calls.count('tools.jsonl'), 1)
@@ -596,9 +593,7 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertNotIn(long_body, rep_no_content['markdown'])
 
     def test_recall_turns_over_100_direct_report_and_missing_evidence_and_costs_amount(self):
-        snap_path = (Path(self.data_root) / 'peter' / diagnostics.SNAPSHOT_NAME)
-        snap_path.write_text(json.dumps({'health': {'status': 'ok'}}, indent=2), encoding='utf-8')
-        requests = snap_path.parent / 'request-snapshots'
+        requests = self.role_dir / 'request-snapshots'
         requests.mkdir()
         for i in range(120):
             row = {
@@ -639,7 +634,7 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertIn('未记录未入选原因', rep1['markdown'])
         self.assertNotIn('预算/相关性筛选', rep1['markdown'])
 
-    def test_recall_detail_reads_only_this_requests_sent_steps_and_legacy_snapshot(self):
+    def test_recall_detail_reads_only_this_requests_sent_steps(self):
         snapshots = request_snapshots.folder(self.data_root, 'peter')
         snapshots.mkdir(exist_ok=True)
         step1 = {'step': 1, 'request_id': 'wanted', 'user_preview': 'first sent'}
@@ -650,14 +645,11 @@ class P4P5BrainRoutesTest(TestCase):
             json.dumps({**step1, 'step': 3, 'sent': False, 'user_preview': 'never sent'}), encoding='utf-8')
         (snapshots / 'wanted.04.json').write_text('[1]', encoding='utf-8')
         (snapshots / 'unrelated.01.json').write_text(json.dumps(step1), encoding='utf-8')
-        (snapshots / 'legacy.json').write_text(json.dumps({'user_preview': 'legacy standalone'}), encoding='utf-8')
         with patch.object(request_snapshots, '_read', wraps=request_snapshots._read) as reads:
             report = recall_reports.recall_turn_report(self.hub, 'wanted')
         self.assertTrue(report['ok'])
         self.assertEqual(report['turn']['summary'], 'last sent')
         self.assertTrue(all(call.args[0].name.startswith('wanted.') for call in reads.call_args_list))
-        report = recall_reports.recall_turn_report(self.hub, 'legacy')
-        self.assertEqual(report['turn']['summary'], 'legacy standalone')
         self.assertFalse(recall_reports.recall_turn_report(self.hub, 'w*')['ok'])
 
     def test_layer_toggle_persistence_and_shared_budget_consistency(self):

@@ -3,7 +3,7 @@
 ## 备份了什么
 
 - 项目里的 `data\`（聊天、费用账本、Brain 记忆与事件、授权、长期任务、workspace……）、`characters\`、`persona\`、`.env`。
-- 桌面版自己的设置：`%APPDATA%\VEIL Desktop\desktop.json`（窗口位置等）和你选的聊天背景图 `appearance-background.*`。
+- 桌面版自己的设置：`%APPDATA%\VEIL Desktop\desktop.json`（窗口位置和主题等）。当前聊天壁纸保存在浏览器本地存储里，不在这份备份中。
 - 不备份：`%APPDATA%\VEIL Desktop\attachments`（附件缓存，原件在 `data\<角色>\media`，已被备份）、`session-data`（浏览器缓存）、`.venv`、`.deps`、桌面 exe（都可重新生成）。
 - 不备份的运行残留：`data\web_service.json`、`data\` 与 `data\<角色>\` 下遗留的 `*.tmp`、锁文件和运行日志。已退役的角色反馈日志 `data/<角色>/experience-feedback.jsonl` 和旧小红书侧车的私有运行目录 `data/<角色>/xiaohongshu/` 不再备份或恢复，不改现有原件；工作区内同名用户文件保留。
 

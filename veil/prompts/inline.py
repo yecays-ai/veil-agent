@@ -143,23 +143,6 @@ def feedback():
     return found
 
 
-def update_feedback():
-    lines = ['# Reviewed runtime feedback. Put prompt prose in veil/prompts/defaults.',
-             '# Format: <sha1-12> <reason:...> <file>:<line> <preview>']
-    seen = set()
-    for row in sorted(collect(), key=lambda item: (item['file'], item['line'])):
-        if row['hash'] in seen:
-            continue
-        seen.add(row['hash'])
-        lines.append(row['hash'] + ' feedback:runtime ' + row['file'] + ':' + str(row['line']) + ' ' + row['preview'])
-    FEEDBACK.write_text('\n'.join(lines) + '\n', encoding='utf-8')
-    return len(seen)
-
-
 if __name__ == '__main__':
-    import sys
-    if '--update' in sys.argv[1:]:
-        print('feedback list now has', update_feedback(), 'entries')
-    else:
-        for row in collect():
-            print(row['hash'], row['file'] + ':' + str(row['line']), row['preview'])
+    for row in collect():
+        print(row['hash'], row['file'] + ':' + str(row['line']), row['preview'])

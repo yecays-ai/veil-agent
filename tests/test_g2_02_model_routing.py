@@ -1774,6 +1774,8 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(task['status'], 'completed', str(restarted.turn.tool_summaries) or task.get('failure_reason'))
         self.assertEqual(Decimal(task['cost_cny']), restarted.budget.wake_cost('test', task['autonomy_run_id']))
         self.assertEqual(task['pending_cny'], '0')
+        saved = json.loads(restarted.paused_tasks.path.read_text(encoding='utf-8'))
+        self.assertTrue(all({'cost_cny', 'pending_cny'}.isdisjoint(r) for r in saved['paused_tasks']))
         found = [row for row in store.read('test/chat.jsonl') if row.get('content') == 'A real resumed bubble.']
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]['autonomy_run_id'], waiting['autonomy_run_id'])
