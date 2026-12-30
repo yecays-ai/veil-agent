@@ -4,7 +4,7 @@ import { ChatMessage } from "../types/veil";
 import { LiveAttachments, photoGroup, useVoiceTranscripts } from "./LiveMedia";
 import { copyText, isConversationMessage, previewChatText } from "../liveChat";
 import { MessageBubble } from "./MessageBubble";
-import { CharacterAvatar, ProfileSoftIcon } from "./icons/VeilIcons";
+import { CharacterAvatar } from "./icons/VeilIcons";
 import { SelectionButton } from "./uiPrimitives";
 import { ChatHeader, type ChatHeaderProps } from "./ChatHeader";
 import {
@@ -65,19 +65,15 @@ interface ChatStageProps extends ChatHeaderProps {
 
 function useAvatarTap({messages, patEnabled, onNudgePeter, onOpenPeterProfile}: ChatStageProps) {
   const [nudgedMsgId, setNudgedMsgId] = useState<string | null>(null);
-  const [activePat, setActivePat] = useState<string | null>(null);
   const tappedAvatar = useRef<string | null>(null);
-  const latestPat = findLastMessage(messages, (m) => Boolean(m.pat && !m.pat.history));
+  const latestPat = findLastMessage(messages, (m) => m.pat?.actor === "user" && !m.pat.history);
   const seenPat = useRef(latestPat?.id);
   useEffect(() => {
     if (!latestPat || seenPat.current === latestPat.id) return;
     seenPat.current = latestPat.id;
-    setActivePat(latestPat.id);
-    if (latestPat.pat?.actor === "user") {
-      setNudgedMsgId(tappedAvatar.current || findLastMessage(messages, (m) => m.sender === "peter")?.id || null);
-      tappedAvatar.current = null;
-    }
-    const timer = window.setTimeout(() => { setNudgedMsgId(null); setActivePat(null); }, 520);
+    setNudgedMsgId(tappedAvatar.current || findLastMessage(messages, (m) => m.sender === "peter")?.id || null);
+    tappedAvatar.current = null;
+    const timer = window.setTimeout(() => setNudgedMsgId(null), 520);
     return () => window.clearTimeout(timer);
   }, [latestPat?.id]);
   const lastTap = useRef<{id: string; timer: number} | null>(null);
@@ -99,12 +95,11 @@ function useAvatarTap({messages, patEnabled, onNudgePeter, onOpenPeterProfile}: 
     }, 280);
     lastTap.current = {id, timer};
   }
-  return {activePat, nudgedMsgId, handleAvatarTap};
+  return {nudgedMsgId, handleAvatarTap};
 }
 
-function Notice({msg, activePat, peterName, peterAvatarUrl, onOpenLifeRecord, onUndoCalendar, onLocateArchive}:
-  Pick<ChatStageProps, "peterName" | "peterAvatarUrl" | "onOpenLifeRecord" | "onUndoCalendar" | "onLocateArchive"> &
-  {msg: ChatMessage; activePat: string | null}) {
+function Notice({msg, onOpenLifeRecord, onUndoCalendar, onLocateArchive}:
+  Pick<ChatStageProps, "onOpenLifeRecord" | "onUndoCalendar" | "onLocateArchive"> & {msg: ChatMessage}) {
   const { life } = msg;
   const undo = life?.undo;
   return (
@@ -113,18 +108,11 @@ function Notice({msg, activePat, peterName, peterAvatarUrl, onOpenLifeRecord, on
         className="inline-flex max-w-[min(86%,28rem)] min-w-0 items-center gap-1.5 rounded-[15px] px-3 py-1.5 text-center text-[12px] leading-relaxed"
         style={{ background: "color-mix(in srgb, var(--veil-ink) 9%, transparent)", color: "color-mix(in srgb, var(--veil-ink) 74%, var(--veil-ink-secondary))", backdropFilter: "blur(8px)", WebkitBackdropFilter: "blur(8px)" }}
       >
-        {msg.pat ? (
-          <span className={`w-6 h-6 rounded-full shrink-0 ${activePat === msg.id ? "veil-avatar-wobble" : ""}`}>
-            {msg.pat.actor === "user"
-              ? <CharacterAvatar src={peterAvatarUrl} name={peterName} className="w-6 h-6 rounded-full" />
-              : <ProfileSoftIcon className="w-6 h-6" />}
-          </span>
-        ) : null}
         <span className="min-w-0 [overflow-wrap:anywhere]">
           {msg.interactionTarget ? (
             <button type="button" className="inline cursor-pointer underline decoration-current/40 underline-offset-2 text-left [overflow-wrap:anywhere]"
               onClick={() => onLocateArchive(msg.interactionTarget!)} title="查看原消息">{msg.content}</button>
-          ) : <span>{msg.pat ? `${msg.pat.actor === "user" ? "你" : peterName}${msg.pat.body}` : msg.content}</span>}
+          ) : <span>{msg.content}</span>}
           {life && <button type="button" className="ml-2 underline cursor-pointer" onClick={() => onOpenLifeRecord(life.id)}>查看</button>}
           {undo && <button type="button" className="ml-2 underline cursor-pointer" onClick={() => onUndoCalendar(undo)}>撤销</button>}
           {msg.timestamp && <span className="ml-2 font-mono-num whitespace-nowrap text-[10px]">· {msg.timestamp}</span>}
@@ -143,7 +131,7 @@ export function ChatStage(props: ChatStageProps) {
     onClearJumpToMessage, searchInitialDateKey, compactMobile = false,
     userName = "用户", peterName = "角色", peterAvatarUrl, patEnabled,
   } = props;
-  const {activePat, nudgedMsgId, handleAvatarTap} = useAvatarTap(props);
+  const {nudgedMsgId, handleAvatarTap} = useAvatarTap(props);
   const latestUserId = findLastMessage(messages, (m) => m.sender === "user" && isConversationMessage(m))?.id;
   const [menuMessageId, setMenuMessageId] = useState<string | null>(null);
   const [inspector, setInspector] = useState<{ id: string; kind: MessageInspectorKind } | null>(null);
@@ -347,7 +335,7 @@ export function ChatStage(props: ChatStageProps) {
               );
             }
             if (msg.sender === "system" || msg.kind === "system")
-              return <Notice key={msg.id} msg={msg} activePat={activePat} peterName={peterName} peterAvatarUrl={peterAvatarUrl}
+              return <Notice key={msg.id} msg={msg}
                 onOpenLifeRecord={props.onOpenLifeRecord} onUndoCalendar={props.onUndoCalendar} onLocateArchive={onLocateArchive} />;
 
             const prev = messages[index - 1], next = messages[end];

@@ -610,7 +610,7 @@ class Hub:
             for row in rows:
                 self.push('message_recalled' if recalled else 'message_removed',
                           '[Message recalled]' if recalled else '', message_id=row['message_id'],
-                          **self._refresh_activities(row['message_id'], None))
+                          **self._refresh_activities(row['message_id'], {'role': row.get('role'), 'recalled': True} if recalled else None))
             if any(r.get('role') == 'user' for r in rows) and (mid := latest_read_message_id(self.chat)):
                 if not any(e['kind'] == 'message_read' and e.get('message_id') == mid for e in kept):
                     self.push('message_read', '', message_id=mid)

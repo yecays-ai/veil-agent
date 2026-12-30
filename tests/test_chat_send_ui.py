@@ -885,6 +885,8 @@ class ChatSendUITests(unittest.TestCase):
                                      "content": "A real archived note, not copied into the notice.",
                                      "time": datetime.now(timezone.utc).isoformat()})
         execute_message_interact(chat, json.dumps({"action": "favorite", "message_id": "notice-source", "favorite": True}))
+        execute_message_interact(chat, json.dumps({"action": "pat"}))
+        pat = next(event for event in fixture.hub.events if event.get("pat_actor") == "character")
         with chat_browser(fixture, token) as (browser, port, expect):
             phone = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
             enable = "localStorage.setItem('veil-show-interaction-activity','true')"
@@ -896,6 +898,9 @@ class ChatSendUITests(unittest.TestCase):
             for page in (phone, desktop):
                 notice = page.get_by_role("button", name="Peter 收藏了 Lan 的消息")
                 expect(notice).to_be_visible()
+                pat_notice = page.locator(f'[data-push-event="{pat["id"]}"]')
+                expect(pat_notice.get_by_text(pat["text"], exact=True)).to_be_visible()
+                expect(pat_notice.locator("img, svg")).to_have_count(0)
                 expect(page.locator('[data-message-id="notice-source"]')).to_have_count(0)
                 notice.click()
                 expect(page.locator('[data-message-id="notice-source"]')).to_be_visible()
