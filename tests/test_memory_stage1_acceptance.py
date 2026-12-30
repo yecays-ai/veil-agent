@@ -127,6 +127,47 @@ class FormationFlowTests(unittest.TestCase):
         self.assertTrue(self.memory.is_archived(source))
         self.assertTrue(any(v['body'] == 'A note before the event.' for v in self.native.panel_versions('standalone')))
 
+    def test_merge_archive_and_restore_keep_each_source_reason(self):
+        self.env(None)
+        call = self.native.invoke
+        target = call('hold', {'title': 'Moon', 'content': 'I saw the Moon.', 'why_remembered': 'Moon reason.'})[0].memory_receipt[0]
+        sources = []
+        for title in ('River', 'Lake', 'Sea'):
+            mid = call('hold', {'title': title, 'content': 'A little water.'})[0].memory_receipt[0]
+            self.assertEqual(call('hold', {'link_to': mid, 'content': 'I saw a boat.',
+                                          'why_remembered': 'Boat reason.'})[1], '成功')
+            self.assertIn('Boat reason.', call('read_memory', {'memory_id': mid})[0])
+            sources.append(mid)
+        fallback, cleared, explicit = sources
+        self.assertEqual(self.memory._brain_read(lambda r: r.memory(fallback))['why_remembered'], '')
+        self.assertEqual(call('trace_mem', {'bucket_id': cleared, 'why_remembered': ''})[1], '成功')
+        self.assertEqual(call('trace_mem', {'bucket_id': explicit, 'why_remembered': 'Sea reason.'})[1], '成功')
+        bodies = {mid: self.memory.content_for(mid) for mid in sources}
+        histories = {mid: {v['old_content'] for v in self.memory._brain_read(lambda r: r.versions(mid))}
+                     for mid in sources}
+        stages = {s['stage_id'] for mid in (target, *sources)
+                  for s in self.native.events.stages(self.native.events.event_for_memory(mid))}
+        for mid in (target, *sources):
+            self.assertEqual(call('read_memory', {'memory_id': mid})[1], '成功')
+        result, status, _ = call('trace_mem', {'bucket_id': target, 'merge_ids': sources, 'content': 'A combined memory.'})
+        self.assertEqual(status, '成功', result)
+        self.assertEqual({s['stage_id'] for s in self.native.events.stages(
+            self.native.events.event_for_memory(target))}, stages)
+        for mid, reason in ((fallback, 'Boat reason.'), (cleared, ''), (explicit, 'Sea reason.')):
+            self.assertTrue(self.memory.is_archived(mid))
+            card = self.memory._brain_read(lambda r: r.memory(mid))
+            self.assertEqual(card['why_remembered'] or '', reason)
+            self.assertEqual(card['body'], bodies[mid])
+            versions = {v['old_content'] for v in self.memory._brain_read(lambda r: r.versions(mid))}
+            self.assertTrue(histories[mid] <= versions)
+            self.assertTrue(self.native.panel_unarchive(mid)[0])
+            text = call('read_memory', {'memory_id': mid})[0]
+            if reason:
+                self.assertIn(reason, text)
+            else:
+                self.assertNotIn('Boat reason.', text)
+            self.assertNotIn('Moon reason.', text)
+
     def test_merge_protects_user_edited_source_even_when_both_are_fully_read(self):
         self.env(None)
         call = self.native.invoke

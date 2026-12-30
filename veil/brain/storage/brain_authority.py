@@ -19,7 +19,7 @@ from weakref import WeakValueDictionary
 from veil.brain.storage import brain_events, brain_writer
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import (
-    BrainRead, effective_memory_body, linked_events, memory_edit_guards, memory_story, read_dream_memories,
+    BrainRead, effective_memory_body, linked_events, memory_edit_guards, memory_story, read_dream_memories, stage_reasons,
 )
 from veil.brain.storage.primitives import ACTIVE_MEMORY_SQL, SCHEMA, card_revision, direct_source_key, event_edit_state, is_finished, recall_visible, reopened
 
@@ -537,7 +537,7 @@ class BrainAuthority:
         if sources:
             if event_ref := memory_story(conn, memory_id):
                 event = brain_events.read_rows(conn, 'events', event_ref[0])[0]
-                self._apply_event_merge(conn, event, sources, merge_events)
+                self._apply_event_merge(conn, event, {key: current[key] for key in sources}, merge_events)
                 brain_events.upsert_event(conn, event, commit=False, ensure=False)
             else:
                 for src in sources:
@@ -678,10 +678,14 @@ class BrainAuthority:
     @staticmethod
     def _apply_event_merge(conn, event, sources, events):
         target_id, event_id = event['memory_id'], event['event_id']
-        for src_id in sources:
+        for src_id, card in sources.items():
             if src_id in events:
                 old_id = events[src_id][0]
                 payload = brain_events.read_rows(conn, 'events', old_id)[0]
+                # The archived card keeps its own reason even after its stages move away.
+                if not card['why_remembered'] and (why := stage_reasons(conn, [old_id]).get(old_id)):
+                    brain_writer.apply_update_memory(conn, src_id, {'why_remembered': why},
+                        operation_reason='合并归档保留记忆原因', archive_raw=True, event_id=old_id)
                 moved = brain_events.relocate_stages(conn, old_id, event_id)
                 brain_events.upsert_event(conn, {**payload, 'status': 'merged', 'merged_from': event_id}, commit=False, ensure=False)
                 brain_events.append_ledger(conn, 'event-op', {'at': brain_writer.now(), 'op': 'merge', 'from': old_id, 'into': event_id, 'stages': moved})
