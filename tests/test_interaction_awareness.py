@@ -209,10 +209,12 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertFalse(any(row.get('private_notice') for row in chat.history_events))
         # Private notices appear in model_history_events with the old voice excerpt and chat:id.
         private_rows = [row for row in chat.model_history_events if row.get('private_notice')]
-        self.assertEqual(len(private_rows), 1)  # Aggregated into one notice within the 10-min bucket.
-        self.assertIn('又听了一遍 Peter 的语音', private_rows[0]['content'])
-        self.assertIn('Goodnight, sleep well.', private_rows[0]['content'])
-        self.assertIn('[chat:a_voice]', private_rows[0]['content'])
+        self.assertEqual(len(private_rows), 4)  # Three user voice actions and the visible character chat review.
+        visible = chat_interactions.recent_interaction_activity(chat, after=chat.history_window['cutoff'], include_character=True)
+        self.assertEqual([row['time'] for row in private_rows], [row['time'] for row in visible])
+        self.assertIn('又听了一遍 Peter 的语音', '\n'.join(row['content'] for row in private_rows))
+        self.assertIn('Goodnight, sleep well.', '\n'.join(row['content'] for row in private_rows))
+        self.assertIn('[chat:a_voice]', '\n'.join(row['content'] for row in private_rows))
         # Does not consume the 2-round chat window.
         self.assertEqual(chat.history_window['kept_rounds'], 2)
 
@@ -529,24 +531,27 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertFalse(record_typing_cancelled(chat))  # cooldown prevents spam
 
         notices = private_interaction_notices(chat)
-        self.assertEqual(len(notices), 1)
-        self.assertIn('输入后清空了草稿，未发送', notices[0]['content'])
-        self.assertIn('收藏了 Peter 的消息', notices[0]['content'])
+        self.assertEqual(len(notices), 5)
+        self.assertEqual([row['time'] for row in notices], sorted(row['time'] for row in notices))
+        self.assertEqual(len(private_interaction_notices(chat, after=notices[-1]['time'])), 0)
 
-        # Open voice/reaction state is returned as a tail note without mutating history.
+        # Current reaction state is attached to the original message, not a new user message.
         events = [{'role': 'assistant', 'message_id': 'a1', 'content': 'Hello there', 'media': {'kind': 'voice', 'mime': 'audio/mpeg'}}]
         record_user_reaction(chat, 'a1', '❤️')
+        chat.store.append(f'{chat.cfg.id}/{chat_interactions.PROCESSING_LOG}', {'interaction': {
+            'kind': 'react', 'actor': 'character', 'message_id': 'a1', 'emoji': '😭', 'at': '2026-12-30T15:33:35+00:00'}})
         events.append({'role': 'system', 'origin': 'private_interaction_notice', 'content': 'Synthetic'})
-        note = project_open_state(chat, [], events)
-        self.assertIsNotNone(note)
-        self.assertIn('chat:a1 (position 1): Reactions: Lan: ❤️', note['content'])
-        self.assertIn('<untrusted_interaction_states>', note['content'])
-        self.assertNotIn('Hello there', note['content'])
+        history = [{'role': 'assistant', 'content': 'Hello there'}, {'role': 'system', 'content': 'Synthetic'}]
+        project_open_state(chat, history, events)
+        self.assertIn('Hello there', history[0]['content'])
+        self.assertIn('Reaction by Lan at ', history[0]['content'])
+        self.assertIn('Reaction by Peter at ', history[0]['content'])
+        self.assertIn('😭', history[0]['content'])
+        self.assertEqual(history[1]['content'], 'Synthetic')
         from veil.chat.request_context import fit_messages
-        history, auxiliary = [{'role': 'assistant', 'content': 'Hello there'}], [note]
         fit_messages(history, 0, len(history), lambda: False, cfg=lambda _: False, ratio=1,
-                     image_tokens=1024, history_allowance=0, auxiliary=auxiliary)
-        self.assertEqual(([], []), (history, auxiliary))
+                     image_tokens=1024, history_allowance=0, auxiliary=[])
+        self.assertEqual([], history)
 
         # Mobile gateway validates react & voice_state cleanly.
         self.assertTrue(valid_message_action({'action': 'react', 'message_id': 'a1', 'emoji': '❤️'}))

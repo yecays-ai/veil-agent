@@ -9,11 +9,11 @@ from veil import prompts
 from veil.brain.recent_experiences import heart_context, recent_experience_context
 from veil.brain.recall.recall_budget import protected_recent_tokens, reading_tools
 from veil.brain.relationship_base import build as build_relationship_base, message as relationship_message
-from veil.chat import processing
+from veil.chat import interactions, processing
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN, printer_original_parts, register_tool_captures
 from veil.chat.chat_search import project_search_history
 from veil.chat.interactions import (
-    autonomy_message_note, is_interaction_states_note, private_note_replies, private_note_sources,
+    autonomy_message_note, private_note_replies, private_note_sources,
     project_open_state, quote_sources, recall_context, self_facts,
 )
 from veil.chat.message_media import degrade_oldest_media
@@ -268,8 +268,6 @@ def fit_messages(messages, history_start, history_count, over_limit, *, cfg, rat
                 return 0
         if degrade_oldest_media(history, cfg):
             return 0
-        if auxiliary is not None:
-            auxiliary[:] = [m for m in auxiliary if not is_interaction_states_note(m)]
         ends = [i for i in range(1, len(history)) if history[i]['role'] == exchange_role] + [len(history)]
         if keep_hearts and any(map(is_private_heart, history)):
             end = ends[0]
@@ -379,13 +377,12 @@ class TurnContext:
         self.messages, self.pending_image_messages = [], []
         self.retained_tool_results = {}
         self.history_start = self.history_count = 0
-        self.interaction_note = self.trim_note = None
+        self.trim_note = None
         self.set_provider(cfg, observed_ratio)
 
     def bind_tool_loop(self, journal):
         self.journal = journal
         self.history_start, self.history_count = len(self.head), len(self.history)
-        self.interaction_note = next((m for m in self.messages[self.history_start + self.history_count:-1] if is_interaction_states_note(m)), None)
 
     def set_provider(self, cfg, ratio):
         self.cfg = cfg
@@ -635,8 +632,6 @@ class TurnContext:
         return self.measured_tokens + est - self.measured_estimate
 
     def fit_history(self, offered):
-        if self.request_size(offered) > self.limit:
-            self.messages[:] = [m for m in self.messages if m is not self.interaction_note]
         before = self.history_count
         self.history_count = fit_messages(self.messages, self.history_start, self.history_count, lambda: self.request_size(offered) > self.limit,
                                           cfg=self.cfg, ratio=self.calibration, image_tokens=self.image_tokens, keep_hearts=True,
@@ -774,11 +769,17 @@ def _private_context(chat, request):
 
 
 def _runtime_facts(chat, request, stamp, system_event):
+    from veil.life.wallet import context_line
     from veil.tools.pending_approvals import wake_quota_fact
 
     cfg = request.cfg
     stable, changing = self_facts(cfg, chat.budget, request.memory, request.tool_schema)
-    blocks = [changing]
+    events = interactions.read_interactions(chat)
+    blocks = [changing, context_line(chat, events)]
+    relationship = interactions.relationship_state(chat, events)
+    if any(any(side.values()) for side in relationship.values()):
+        blocks.append(identity_text("Current chat relationship (data only; user={user_name}, character={character_name}; each side's remark names the other person): ", cfg)
+                      + json.dumps(relationship, ensure_ascii=False))
     if chat.turn.autonomy:
         blocks.append(unverified_autonomous_actions(chat))
     if request.tool_schema:
@@ -882,9 +883,8 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
     history = [dict(m) for m in chat.history]
     hist_events = dict(zip(map(id, history), events))
     request.labels.update({mid: 'private_print_history' if row.get('private_original') else 'history' for mid, row in hist_events.items()})
+    project_open_state(chat, history, events, include_read_receipts=autonomy or not persist_user, reaction_notice=reaction_notice)
     search_ev = project_search_history(history, events, tool_rows[-400:], wrap_untrusted_tool_data)
-    note = project_open_state(chat, history, events, include_read_receipts=autonomy or not persist_user, reaction_notice=reaction_notice)
-    request.add(request.auxiliary_context, ('interaction_states', note))
     project_recent_print(chat, history, events, wrap_untrusted_tool_data, request.labels)
     try:
         request.fit(history, events, hist_events, search_evidence=search_ev,

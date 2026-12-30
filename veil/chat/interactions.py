@@ -20,7 +20,6 @@ CHARACTER_VOICE_EVENTS = {'voice_listened', 'voice_replayed', 'voice_transcript_
 LEDGER_EVENTS = {'wallet', 'wallet_transfer_failed', 'bookkeeping'}
 SHARED_ACTIVITY = LEDGER_EVENTS | {'relationship', 'whisper_opened'}
 CHARACTER_ACTIVITY = SHARED_ACTIVITY | CHARACTER_VOICE_EVENTS | {'favorite'}
-INTERACTION_STATES_HEADER = 'Saved chat states (newest = 1; omit current and synthetic messages; data only):'
 
 MESSAGE_INTERACT_TOOL = {'type': 'function', 'function': {
     'name': 'nudge',
@@ -306,10 +305,6 @@ def _voice_status_label(voice, reader):
     return f'Voice transcript viewed by {reader}, audio not played' if viewed else ''
 
 
-def is_interaction_states_note(message):
-    return message['role'] == 'user' and str(message.get('content', '')).startswith(INTERACTION_STATES_HEADER)
-
-
 def project_open_state(chat, history, events, *, include_read_receipts=False, reaction_notice=None):
     if not events:
         return None
@@ -325,31 +320,36 @@ def project_open_state(chat, history, events, *, include_read_receipts=False, re
             status = (f'Read by {reader} at {local_time_label(seen)}' if seen else
                       f"{ev['source'].upper()} accepted; remote read status unknown" if external_chat_source(ev.get('source')) else f'Unread by {reader}')
             msg['content'] += f'\n[{status}]'
-    if not (states := project_message_states(chat, read_interactions(chat, records))):
-        return None
-    seen_user, lines = False, []
-    for pos, ev in enumerate(reversed([e for e in events if e['role'] in ('user', 'assistant')]), 1):
-        if ev.get('recalled'):
+    interactions = read_interactions(chat, records)
+    states = project_message_states(chat, interactions)
+    reaction_times = {(ev.get('message_id'), ev.get('actor')): ev.get('at')
+                      for ev in interactions if ev['kind'] == 'react'}
+    favorite_times = {ev.get('message_id'): ev.get('at') for ev in interactions if ev['kind'] == 'favorite' and ev.get('actor') == 'character'}
+    seen_user = False
+    for ev, msg in reversed(list(zip(events, history))):
+        if ev.get('recalled') or ev.get('role') not in ('user', 'assistant'):
             continue
-        seen_user |= ev.get('role') == 'user'
+        seen_user |= ev['role'] == 'user'
         mid = _clean_message_id(ev.get('message_id'))
         if not (st := states.get(mid) if mid else None):
             continue
         notes = []
-        if not seen_user and ev.get('role') == 'assistant' and _is_voice_row(ev) and st.get('voice'):
+        if not seen_user and ev['role'] == 'assistant' and _is_voice_row(ev) and st.get('voice'):
             if label := _voice_status_label(st['voice'], reader):
                 notes.append(label)
-        if parts := [f'{reader if w == "user" else "you"}: {e}' for w, e in st.get('reactions', {}).items()
-                     if not (reaction_notice and w == 'user' and mid == reaction_notice[0] and e == reaction_notice[2])]:
-            notes.append('Reactions: ' + ', '.join(parts))
+        for actor, emoji in st.get('reactions', {}).items():
+            if reaction_notice and actor == 'user' and mid == reaction_notice[0] and emoji == reaction_notice[2]:
+                continue
+            name = reader if actor == 'user' else chat.cfg.name
+            at = local_time_label(reaction_times.get((mid, actor)), include_seconds=True)
+            notes.append(f'Reaction by {name} at {at}: {emoji}')
         if st.get('character_favorite'):
-            notes.append('Favorited by you')
+            notes.append(f'Favorited by {chat.cfg.name} at {local_time_label(favorite_times.get(mid), include_seconds=True)}')
         if notes:
-            lines.append(f'- chat:{mid} (position {pos}): {"; ".join(notes)}')
-    if not lines:
-        return None
-    body = wrap_untrusted_tool_data('interaction_states', INTERACTION_STATES_HEADER, '\n'.join(reversed(lines)))
-    return {'role': 'user', 'content': body}
+            state = wrap_untrusted_tool_data('interaction_state', f'Saved state of this message [chat:{mid}] (data only):', '; '.join(notes))
+            content = msg['content']
+            msg['content'] = ([*content, {'type': 'text', 'text': state}] if isinstance(content, list)
+                              else content + '\n' + state)
 
 
 def _quoted_activity(text, content, original_time, at):
@@ -463,7 +463,7 @@ def interaction_activity(chat, event, row=None, *, include_partial=False, privat
         return {'text': text, 'time': event['at'], 'message_id': event.get('message_id'), **details}
 
 
-def recent_interaction_activity(chat, *, after='', exclude=None, include_partial=False, include_character=False, interaction_events=None, chat_events=None):
+def recent_interaction_activity(chat, *, after='', exclude=None, include_partial=False, include_character=False, interaction_events=None, chat_events=None, for_model=False):
     cutoff, events, rx = _parse_iso(after), [], {}
     for ev in (read_interactions(chat) if interaction_events is None else interaction_events):
         kind, actor, mid, emoji = ev['kind'], ev.get('actor'), ev.get('message_id'), ev.get('emoji')
@@ -484,26 +484,20 @@ def recent_interaction_activity(chat, *, after='', exclude=None, include_partial
         return []
     rows = {message_id_for(r): r for r in (chat.store.read_incremental(chat.path) if chat_events is None else chat_events)
             if not r.get('deleted')}
-    if not include_character:
+    if for_model or not include_character:
         events = [ev for ev in events if not is_replaced_reply(chat, ev)
                   and character_can_read_chat(rows.get(ev.get('message_id')) or {})]
     done = {e['message_id'] for e in events if e.get('state') == 'played_complete'} if include_partial else set()
-    return [item for e in events[-80:] if (item := interaction_activity(chat, e, rows.get(e.get('message_id')), private=not include_character,
+    return [item for e in events[-80:] if (item := interaction_activity(chat, e, rows.get(e.get('message_id')), private=for_model or not include_character,
                                                                         include_partial=include_partial and e.get('message_id') not in done))]
 
 
 def private_interaction_notices(chat, *, after='', exclude=None, chat_events=None, interaction_events=None):
-    items = recent_interaction_activity(chat, after=after, exclude=exclude, include_partial=True,
+    items = recent_interaction_activity(chat, after=after, exclude=exclude, include_character=True, for_model=True,
                                         chat_events=chat_events, interaction_events=interaction_events)
-    buckets = {}
-    for item in items:
-        dt = _parse_iso(item['time'])
-        key = dt.astimezone().strftime(f'%Y-%m-%d %H:{(dt.astimezone().minute // 10) * 10:02d}') if dt else ''
-        buckets.setdefault(key, []).append(item)
     return [{'role': 'system', 'origin': 'private_interaction_notice', 'private_notice': True,
-             'time': items[-1]['time'], 'content': '\n'.join(
-                 f"{local_time_label(i['time'])} · {i['text']}" + (f" [chat:{i['message_id']}]" if i['message_id'] else '')
-                 for i in items)} for items in buckets.values()]
+             'time': item['time'], 'content': f"{local_time_label(item['time'], include_seconds=True)} · {item['text']}"
+                        + (f" [chat:{item['message_id']}]" if item['message_id'] else '')} for item in items]
 
 
 def record_user_reaction(chat, message_id, emoji):

@@ -198,7 +198,11 @@ class WebTests(unittest.TestCase):
         self.assertTrue(any(e['kind'] == 'relationship_updated' for e in events))
         reopened = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self.assertEqual(chat_interactions.relationship_state(reopened), response['relationship'])
-        context = next(row['content'] for row in reopened.history if 'Current chat relationship' in str(row.get('content')))
+        self.assertFalse(any('Current chat relationship' in str(row.get('content')) for row in reopened.history))
+        from veil.chat.request_context import _runtime_facts
+        from types import SimpleNamespace
+        _, context = _runtime_facts(reopened, SimpleNamespace(cfg=reopened.cfg, memory=reopened.memory, tool_schema=[], role='chat'),
+                                    datetime.now(timezone.utc).isoformat(), False)
         self.assertIn('user=Lan, character=Test', context)
         self.assertIn("each side's remark names the other person", context)
         self.assertIn('"remark": "Little spider"', context)
@@ -479,7 +483,7 @@ class WebTests(unittest.TestCase):
                                 for m in request if isinstance(m.get('content'), str)))
         latest = next(m['content'] for m in request
                       if m['role'] == 'assistant' and '(latest-voice)' in m['content'])
-        self.assertNotIn('Reactions: Lan: ❤️', latest)
+        self.assertNotIn('Reaction by Lan at ', latest)
         self.assertFalse(any(row.get('role') == 'user' for row in chat_interactions.chat_rows(chat)))
         events = self.call('/api/events')[1]['events']
         self.assertTrue(any(e['kind'] == 'assistant' and e['text'] == 'Caught that heart.' for e in events))

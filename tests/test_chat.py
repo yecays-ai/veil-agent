@@ -1621,7 +1621,7 @@ class ChatTests(unittest.TestCase):
             self.store.append('costs.jsonl', {'type': 'reserve'})
         self.assertEqual(path.read_text(encoding='utf-8'), '{}')
 
-    def test_reaction_does_not_rewrite_the_existing_sdk_request_prefix(self):
+    def test_reaction_is_attached_to_its_original_sdk_history_message(self):
         from veil.chat.interactions import record_user_reaction
 
         answers = [('A lantern reply.', {}), ('A second reply.', {}), ('A third reply.', {})]
@@ -1636,11 +1636,12 @@ class ChatTests(unittest.TestCase):
         before, after = [r['messages'] for r in requests[-2:]]
         end = next(i for i, m in enumerate(before) if m['role'] == 'assistant') + 1
         self.assertIn('A lantern reply.', before[end - 1]['content'])
-        self.assertEqual(before[:end], after[:end])
-        notes = [m for m in after[end:] if isinstance(m['content'], str)
-                 and 'chat:' + reply_id in m['content'] and 'Reactions:' in m['content']]
-        self.assertEqual([m['role'] for m in notes], ['user'])
-        self.assertIn('<untrusted_interaction_states>', notes[0]['content'])
+        self.assertEqual(before[:end - 1], after[:end - 1])
+        self.assertIn('A lantern reply.', after[end - 1]['content'])
+        self.assertIn('Reaction by Lan at ', after[end - 1]['content'])
+        self.assertIn('[chat:' + reply_id + ']', after[end - 1]['content'])
+        self.assertIn('<untrusted_interaction_state>', after[end - 1]['content'])
+        self.assertFalse(any('<untrusted_interaction_state>' in str(m['content']) for m in after[end:]))
         self.assertEqual(after[-1]['role'], 'user')
         self.assertIn('Back to the lantern.', after[-1]['content'])
 
