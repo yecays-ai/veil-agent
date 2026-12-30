@@ -203,8 +203,9 @@ class RecallLifecycle:
         debug.update(meta)
         return rows
 
-    def _select_cards(self, reader, query, normal, opening, sample, config):
-        ids = set(normal).union(opening, sample)
+    def _select_cards(self, reader, query, normal, opening, sample, config, *, followups=()):
+        extra = [*followups, *sample]
+        ids = set(normal).union(opening, extra)
         terms = brain_retrieval.match_terms(query)
         reader.connection.execute('BEGIN')
         rows = reader.memories(ids)
@@ -216,14 +217,16 @@ class RecallLifecycle:
         visible = self._visible_rows(rows)
         debug = self.last_recall_debug
         debug['candidate_ids'] = [k for k in normal if not rows.get(k, {}).get('cold')]
-        debug['hidden'] = [{'id': k, 'reason': self._visibility_reason(rows.get(k))}
-                           for k in debug['candidate_ids'] if k not in visible]
+        debug['hidden'] = [
+            {'id': k, 'reason': self._visibility_reason(rows.get(k))}
+            for k in debug['candidate_ids'] if k not in visible
+        ]
         cards = {k: row for k, row in visible.items() if not row.get('cold')}
         for row in cards.values():
             if row.get('primary') and row.get('story'):
                 row['body'] = row['story']
             row['matches'] = terms
-        normal = [k for k in normal + sample if k in cards]
+        normal = [k for k in [*normal, *extra] if k in cards]
         if config['directory'] and normal:
             try:
                 chains = reader.experience_links(normal, chains=True)
@@ -239,9 +242,11 @@ class RecallLifecycle:
     def context(self, query, *, include_opening=True, recent=None, direct_only=False, wake=False, defer=False):
         self._turn_local.seen = set()
         self._shown.clear()
-        self._blocks, self._include_opening = [], include_opening
+        self._blocks = []
+        self._include_opening = include_opening
         self.last_recall_debug = {
-            'query_chars': len(query or ''), 'query_hash': hashlib.sha256((query or '').encode('utf-8')).hexdigest()[:12],
+            'query_chars': len(query or ''),
+            'query_hash': hashlib.sha256((query or '').encode('utf-8')).hexdigest()[:12],
             'candidate_ids': [], 'hidden': [],
             'dropped': [], 'injected': [], 'opening': [], 'budget_dropped': [], 'failure': '',
             'items': [], 'relationship_base': {}, 'relevant_recall': [], 'association': {}, 'retrieval': {},
@@ -252,36 +257,52 @@ class RecallLifecycle:
         chat = not wake and not direct_only and bool(query.strip())
         previous = ''
         if chat:
-            previous = next((row['content'][-600:] for row in reversed(recent or ())
-                             if row.get('role') == 'user' and not row.get('recalled')
-                             and isinstance(row.get('content'), str) and row['content'].strip()), '')
-        candidates = [r['id'] for r in self.search_candidates(
-            query, self.retrieval_settings['candidate_k'], previous=previous)]
+            previous = next((
+                row['content'][-600:]
+                for row in reversed(recent or ())
+                if row.get('role') == 'user' and not row.get('recalled')
+                and isinstance(row.get('content'), str) and row['content'].strip()
+            ), '')
+        candidates = [
+            r['id'] for r in self.search_candidates(
+                query, self.retrieval_settings['candidate_k'], previous=previous,
+            )
+        ]
         debug = self.last_recall_debug
         enabled = chat and recall_cfg['association_enabled'] and self._recall_enabled()
+        followups = []
         sample = []
         prior = debug['retrieval'].get('previous_candidate')
         if prior:
             if prior not in candidates and prior not in opening and prior not in self.replacing_ids:
-                sample = [prior]
+                followups = [prior]
         elif enabled:
             try:
-                sample = self.recall_index.association_candidate(self.rng, set(candidates).union(opening, self.replacing_ids))
+                excluded = set(candidates).union(opening, self.replacing_ids)
+                sample = self.recall_index.association_candidate(self.rng, excluded)
             except (OSError, sqlite3.Error, ValueError, ImportError) as exc:
                 self.retrieval_failure('natural_association', exc)
-        debug['association'].update(mode='main_model' if enabled else 'disabled', sampled=[] if prior else sample)
+        debug['association'].update(mode='main_model' if enabled else 'disabled', sampled=sample)
         try:
             with BrainRead(self.brain_authority.db_path) as reader:
-                normal, cards = self._select_cards(reader, query, candidates, opening, sample, recall_cfg)
+                normal, cards = self._select_cards(
+                    reader, query, candidates, opening, sample, recall_cfg, followups=followups,
+                )
         except (sqlite3.Error, OSError, ValueError, RuntimeError) as exc:
             self.retrieval_failure('recall_visibility', exc)
             normal, cards = [], {}
             debug.update(candidate_ids=candidates, hidden=[{'id': k, 'reason': 'unavailable'} for k in candidates])
-        if prior in sample and prior in cards:
+        if prior in followups and prior in cards:
             cards[prior]['matches'] = brain_retrieval.match_terms(previous)
         self._blocks, dropped = select_blocks(
-            normal, {k: v for k, v in opening.items() if k in cards}, cards, recall_cfg,
-            suggestions=sample, wake=wake)
+            normal,
+            {k: v for k, v in opening.items() if k in cards},
+            cards,
+            recall_cfg,
+            suggestions=sample,
+            followups=followups,
+            wake=wake,
+        )
         debug['dropped'].extend(dropped)
         return [] if defer else self.finish_recall()
 

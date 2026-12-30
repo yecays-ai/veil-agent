@@ -1,15 +1,16 @@
 """Ticket 461: P5 health inspection — orphans vs dangling, dynamic vector identity, date slices."""
 import hashlib
-from contextlib import closing
 import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
 from test_p4_p5_brain_routes import create_legacy_schema
+
 from veil.brain import brain_health
 
 
@@ -416,6 +417,21 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.assertTrue(h8['runtime']['code_version'])
         self.assertEqual('unattributed', next(item['group'] for item in h8['evidences']
                                               if '原因不可考' in item['label']))
+
+    def test_h8_omits_retired_judge_wording_on_clean_logs(self):
+        rows = [
+            {'time': '2026-11-28T09:00:00+08:00', 'budget_dropped': 0},
+            {'time': '2026-11-28T09:05:00+08:00',
+             'degraded': {'stage': 'embedding', 'reason': 'embedding_error', 'detail': 'APITimeoutError'}},
+        ]
+        self.write_rows('recall-diagnostics.jsonl', rows)
+        report = self.run_scan(from_date='2026-11-28', to_date='2026-11-28')
+        h8 = self.check(report, 'H-8')
+        self.assertEqual('warn', h8['severity'])
+        self.assertIn('检索降级 1 次', h8['impact'])
+        self.assertNotIn('判官', h8['impact'])
+        self.assertNotIn('judge', h8['breakdown'])
+        self.assertEqual({'embedding:embedding_error:APITimeoutError': 1}, h8['breakdown']['degraded'])
 
     def test_h8_keeps_previous_process_failures_as_history_not_current_warning(self):
         rows = [

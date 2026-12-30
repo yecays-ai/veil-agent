@@ -1,18 +1,28 @@
 """Read-only memory tool responses: catalog, exact reads, timelines and versions."""
 from __future__ import annotations
 
-from datetime import datetime
 import hashlib
 import json
 import re
+from datetime import datetime
 from sqlite3 import Error as SQLiteError
 
 from veil.brain.memory_tool_protocol import MemoryToolResult, ReadPages
-from veil.core.facts import text_page
 from veil.brain.storage.brain_read import (
-    BrainRead, event_bodies, raw_markdown, resolved_event_body, stage_reasons,
+    BrainRead,
+    event_bodies,
+    raw_markdown,
+    resolved_event_body,
+    stage_reasons,
 )
-from veil.brain.storage.primitives import archived_card, card_revision, public_memory_visible, record_wall_time, split_frontmatter
+from veil.brain.storage.primitives import (
+    archived_card,
+    card_revision,
+    public_memory_visible,
+    record_wall_time,
+    split_frontmatter,
+)
+from veil.core.facts import text_page
 
 
 def date_bound(value, *, upper):

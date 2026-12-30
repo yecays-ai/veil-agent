@@ -1,11 +1,15 @@
 """Recall across tool steps, history trimming and chat restarts."""
 import re
-from types import SimpleNamespace
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock
 
-from test_recall_budget_419 import CAT_STAGES, ChatAssemblyFixture, message_text, native_chat_tools
-
+from test_recall_budget_419 import (
+    CAT_STAGES,
+    ChatAssemblyFixture,
+    message_text,
+    native_chat_tools,
+)
 
 from tests.chat_fixture import _text_message, _tool_message
 from veil.brain.memory_native import NativeMemoryTools
@@ -253,6 +257,7 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
         for left, right in (('s2', 's1'), ('s3', 's2'), ('s4', 's3')):
             sidecar.link(left, right)
         from contextlib import closing
+
         from veil.brain.storage import brain_events, brain_writer
 
         with closing(brain_writer.connect_write(memory.brain_authority.db_path)) as db, db:
@@ -365,3 +370,59 @@ class RealChatRestartSequenceTests(ChatAssemblyFixture, unittest.TestCase):
         chat2.send('还记得 video night 那次吗', message_id='seq-5')
         self.assertTrue(memory2.last_context_refs)
         self.assertIsNotNone(memory2.last_memory_budget)
+
+    def test_english_followup_recalls_prior_clue_as_full_context_not_truncated_association(self):
+        long_tail = 'the final shelf held a tiny brass astrolabe'
+        whale_body = (
+            'The ceramic blue whale sat beside the quiet reading table where we stacked notebooks every evening. '
+            + 'We kept catalog cards tucked behind each wooden rail, numbering every single shelf carefully. ' * 3
+            + f'At the end of the night we noticed {long_tail}.'
+        )
+        self.assertGreater(len(whale_body), 350)
+        self.rows = {
+            'whale': {'title': 'Window Ceramic', 'content': whale_body},
+            'noise': {'title': 'Bridge Walk', 'content': 'We stood by the bridge and then the bell rang.'},
+            'passport': {'title': 'Travel Papers', 'content': 'Passport renewal is due in September at city hall.'},
+        }
+        chat, model, memory = self.build(10000)
+        chat.send('ceramic blue whale')
+        chat.send('and then?')
+        self.assertEqual(memory.last_recall_debug['retrieval'].get('previous_candidate'), 'whale')
+        injected = message_text(model.call_args.args[0])
+        self.assertIn('[bucket_id:whale]', injected)
+        self.assertIn(long_tail, injected)
+        self.assertNotIn('(Possible association)', injected)
+        whale_item = next(it for it in memory.last_recall_debug['items'] if it['id'] == 'whale')
+        self.assertEqual(whale_item['source'], 'followup')
+        self.assertTrue(whale_item['complete'])
+
+        chat.send('ceramic blue whale')
+        chat.send('when does my passport expire?')
+        self.assertNotIn('previous_candidate', memory.last_recall_debug['retrieval'])
+        switched = message_text(model.call_args.args[0])
+        self.assertIn('[bucket_id:passport]', switched)
+        self.assertNotIn('[bucket_id:whale]', switched)
+
+    def test_chinese_followup_keeps_full_prior_memory_without_association_downgrade(self):
+        long_tail = '最后我们把蓝鲸摆在了窗台最左边的木架上'
+        whale_body = (
+            '陶瓷蓝鲸托起了一座小小图书馆，那晚我们把每本旧书的书脊都仔细擦了一遍，又按颜色重新排好。' * 8
+            + long_tail + '。'
+        )
+        self.assertGreater(len(whale_body), 350)
+        self.rows = {
+            'whale': {'title': '窗台陶瓷', 'content': whale_body},
+            'noise': {'title': '晚饭闲聊', 'content': '当时聊完之后后来大家就各自回家了。'},
+        }
+        chat, model, memory = self.build(10000)
+        chat.send('陶瓷蓝鲸')
+        chat.send('后来呢？')
+        self.assertEqual(memory.last_recall_debug['retrieval'].get('previous_candidate'), 'whale')
+        injected = message_text(model.call_args.args[0])
+        self.assertIn('[bucket_id:whale]', injected)
+        self.assertIn(long_tail, injected)
+        self.assertNotIn('(Possible association)', injected)
+        whale_item = next(it for it in memory.last_recall_debug['items'] if it['id'] == 'whale')
+        self.assertEqual(whale_item['source'], 'followup')
+        self.assertTrue(whale_item['complete'])
+

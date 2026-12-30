@@ -18,15 +18,30 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from veil.brain.health_checks import (
-    _ScanTimeout, _check, _check_distribution, _check_duplicates, _check_events,
-    _check_integrity, _check_memory_links, _check_retrieval_index,
-    _deadline_reached, _exact_duplicate_groups, _guard, _memory_vector_issues,
+    _check,
+    _check_distribution,
+    _check_duplicates,
+    _check_events,
+    _check_integrity,
+    _check_memory_links,
+    _check_retrieval_index,
+    _deadline_reached,
+    _exact_duplicate_groups,
+    _guard,
+    _memory_vector_issues,
+    _ScanTimeout,
 )
 from veil.brain.storage.brain_read import (
-    RAW_MARKDOWN_SQL, connect_readonly as _ro_connect,
-    continuation_targets, event_bodies, resolved_event_body,
+    RAW_MARKDOWN_SQL,
+    continuation_targets,
+    event_bodies,
+    resolved_event_body,
 )
-from veil.brain.storage.primitives import load_json_dict as _read_json_dict, record_wall_time as _parse_dt
+from veil.brain.storage.brain_read import (
+    connect_readonly as _ro_connect,
+)
+from veil.brain.storage.primitives import load_json_dict as _read_json_dict
+from veil.brain.storage.primitives import record_wall_time as _parse_dt
 from veil.core.facts import reportable_cache_tokens
 from veil.paths import atomic_write_bytes
 from veil.system.diagnostic_report import _parse_time, read_observations
@@ -320,13 +335,18 @@ def _scan_runtime_logs(checks, rdir, deadline, *, range_requested, from_date, to
     retained_warns = len(warnings)
     runtime_warns = retained_warns if range_requested else sum(
         1 for r in warnings if process_started and (when := _parse_dt(r.get('time'))) and when >= process_started)
-    judge_fail_count, degraded_count = sum(judge_groups.values()), sum(degraded_groups.values())
+    judge_fail_count = sum(judge_groups.values())
+    degraded_count = sum(degraded_groups.values())
     attrib = judge_fail_count - judge_groups.get('unattributed', 0)
+    legacy_judge_note = (
+        f"（其中历史判官失败 {degraded_overlap} 次，已包含在判官失败中），"
+        f"历史判官失败 {judge_fail_count} 次（可归因 {attrib}，原因不可考 {judge_groups.get('unattributed', 0)}），"
+        if judge_fail_count else '，'
+    )
     impact = (
         ('' if range_requested else f"当前进程（{_PROCESS_STARTED_AT} 起）运行降级/异常 {runtime_warns} 次；")
         + f"窗口内检索样本 {len(recall_rows)} 轮：检索降级 {degraded_count} 次"
-        + f"（其中判官失败 {degraded_overlap} 次，已包含在判官失败中），"
-        + f"判官失败 {judge_fail_count} 次（可归因 {attrib}，原因不可考 {judge_groups.get('unattributed', 0)}），"
+        + legacy_judge_note
         + f"预算裁剪 {budget_drop_count} 次；认知页写入错误 {len(page_err_rows)} 次。"
         + f"统计窗口 {window_from or '未知'}..{window_to or '未知'}（检索日志保留 {retention['recall']['rows']}/"
         + f"上限 {retention['recall']['limit']} 行；窗口外不可见，不代表零）。"
@@ -335,23 +355,47 @@ def _scan_runtime_logs(checks, rdir, deadline, *, range_requested, from_date, to
         + f"；后续工具请求省略空记忆提示 {sum(omitted_by_req.values())} 块。"
     )
     evidences = [
-        {'label': f"判官失败 · {'原因不可考（旧 schema）' if g == 'unattributed' else g}",
-         'note': f'{c} 次', 'group': g, 'basis': 'recall-diagnostics.jsonl judge.reason/detail'}
+        {
+            'label': f"历史判官失败 · {'原因不可考（旧 schema）' if g == 'unattributed' else g}",
+            'note': f'{c} 次',
+            'group': g,
+            'basis': 'recall-diagnostics.jsonl judge.reason/detail',
+        }
         for g, c in judge_groups.most_common(5)
     ] + [
-        {'label': f'召回降级 · {g}', 'note': f'{c} 次', 'basis': 'recall-diagnostics.jsonl degraded'}
+        {
+            'label': f'召回降级 · {g}',
+            'note': f'{c} 次',
+            'basis': 'recall-diagnostics.jsonl degraded',
+        }
         for g, c in degraded_groups.most_common(3)
     ]
-    _check(checks, 'H-8', '运行期召回与注入异常统计', 'warn' if runtime_warns else 'good',
-           (f"{runtime_warns} 次运行降级/异常" if runtime_warns else
-            ('运行平稳' if range_requested or not retained_warns else f"当前运行平稳（历史窗口 {retained_warns} 次）")),
-           impact, obj=obj, basis=f"统计窗口 {window_from or '全部'}..{window_to or '最新'}；日志保留窗口，不是完整生命周期",
-           source='role runtime jsonl',
-           confidence='高可信（真实日志计数；旧 schema 无原因的行单独标为不可考）',
-           evidences=evidences, scope='range' if range_requested else 'current+retained-history',
-           runtime=runtime_identity(), retention=retention, period=period,
-           window={'from': window_from, 'to': window_to, 'recall_rows': len(recall_rows)},
-           breakdown={'judge': dict(judge_groups), 'degraded': dict(degraded_groups)})
+    breakdown = {'degraded': dict(degraded_groups)}
+    if judge_groups:
+        breakdown['judge'] = dict(judge_groups)
+    _check(
+        checks,
+        'H-8',
+        '运行期召回与注入异常统计',
+        'warn' if runtime_warns else 'good',
+        (
+            f"{runtime_warns} 次运行降级/异常"
+            if runtime_warns
+            else ('运行平稳' if range_requested or not retained_warns else f"当前运行平稳（历史窗口 {retained_warns} 次）")
+        ),
+        impact,
+        obj=obj,
+        basis=f"统计窗口 {window_from or '全部'}..{window_to or '最新'}；日志保留窗口，不是完整生命周期",
+        source='role runtime jsonl',
+        confidence='高可信（真实日志计数；旧 schema 无原因的行单独标为不可考）',
+        evidences=evidences,
+        scope='range' if range_requested else 'current+retained-history',
+        runtime=runtime_identity(),
+        retention=retention,
+        period=period,
+        window={'from': window_from, 'to': window_to, 'recall_rows': len(recall_rows)},
+        breakdown=breakdown,
+    )
     return False
 
 

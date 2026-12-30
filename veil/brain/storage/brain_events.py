@@ -403,7 +403,13 @@ def upsert_stage(connection, row, index=None, *, commit=True, ensure=True):
     if not stage_id or not event_id:
         return
     link = row.get('related_memory_id') if row.get('state') == 'pending' else None
-    keys = _STAGE_KEYS if link and connection.execute('SELECT 1 FROM memories WHERE id=? AND NOT is_deleted AND NOT is_tombstone', (link,)).fetchone() else (*_STAGE_KEYS, 'related_memory_id')
+    link_live = bool(
+        link and connection.execute(
+            'SELECT 1 FROM memories WHERE id=? AND NOT is_deleted AND NOT is_tombstone',
+            (link,),
+        ).fetchone()
+    )
+    keys = _STAGE_KEYS if link_live else (*_STAGE_KEYS, 'related_memory_id')
     write = connection.execute(
         'INSERT INTO event_stages(stage_id, event_id, at, state, text, facts_json, ord, payload_json) '
         'VALUES(?,?,?,?,?,?,COALESCE(?,(SELECT ord FROM event_stages WHERE stage_id=?), '

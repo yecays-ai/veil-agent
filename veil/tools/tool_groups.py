@@ -4,14 +4,13 @@ import json
 
 from veil.integrations.mcp_local import split_tool_name
 
-
 ALWAYS_ON = frozenset({
     # Everyday conversation and tangible gestures: keep these reachable before expanding.
     'bubble_up', 'unsend', 'nudge', 'stay_silent', 'reply_later', 'stickers', 'ambush_screen',
     'mcp__printer__preview_note', 'mcp__printer__preview_image', 'mcp__printer__submit_print',
     'launch_game', 'test_drive',
     # memory he uses in most conversations
-    'hold', 'recall', 'read_memory', 'dig_back', 'thought', 'life_record',
+    'hold', 'recall', 'read_memory', 'memory_timeline', 'trace_mem', 'dig_back', 'thought', 'life_record',
     'profile_sheet', 'jot_about_lan', 'my_log',
     # Keep ongoing work visible before group expansion.
     'ongoing',
@@ -29,7 +28,7 @@ GROUP_TOOL_NAMES = {
     'web': frozenset({'rabbit_hole', 'skim_page'}),
     'desktop_control': frozenset({'open_app', 'herd_window', 'poke_control',
                                   'poke_canvas'}),
-    'memory_admin': frozenset({'memory_checkup', 'trace_mem', 'memory_history', 'mem_shelf', 'memory_timeline'}),
+    'memory_admin': frozenset({'memory_checkup', 'memory_history', 'mem_shelf'}),
     'lab': frozenset({'minime', 'mcp_local'}),
     'self': frozenset({'adjust_my_clock', 'card_action', 'patch_notes', 'swap_brain', 'generate_image', 'pocket', 'ledger', 'decorate_chat'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (

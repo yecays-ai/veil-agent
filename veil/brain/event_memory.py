@@ -9,20 +9,46 @@ from datetime import datetime, timedelta
 
 from veil.brain.content_safety import redact_event_evidence_text
 from veil.brain.event_changes import (
-    close_event_tx, event_title, recover_stage_owner, regroup_stages,
-    repair_duplicate_events, replace_stage, standalone_event, withdraw_chat_drafts,
+    close_event_tx,
+    event_title,
+    recover_stage_owner,
+    regroup_stages,
+    repair_duplicate_events,
+    replace_stage,
+    standalone_event,
+    withdraw_chat_drafts,
 )
-from veil.brain.experience_memory import chat_source_guard, chat_source_version, stale_chat_drafts, visible_chat
+from veil.brain.experience_memory import (
+    chat_source_guard,
+    chat_source_version,
+    stale_chat_drafts,
+    visible_chat,
+)
 from veil.brain.learned_evidence import LearnedEvidence, current_chat_evidence
 from veil.brain.memory_tool_protocol import MemoryToolResult, is_memory_tool_record
 from veil.brain.storage import brain_events, brain_read
 from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
 from veil.brain.storage.brain_lock import event_write_lock
-from veil.brain.storage.brain_read import BrainRead, effective_memory_body, linked_events
+from veil.brain.storage.brain_read import (
+    BrainRead,
+    effective_memory_body,
+    linked_events,
+)
 from veil.brain.storage.brain_writer import WriteConflict
 from veil.brain.storage.primitives import (
-    card_revision, event_clock_time, event_edit_state, is_finished, is_retired, normalize_paragraphs, public_memory_visible,
-    direct_source_key, json_fingerprint, record_time, render_stage, render_stages, reopened,
+    card_revision,
+    direct_source_key,
+    event_clock_time,
+    event_edit_state,
+    is_finished,
+    is_retired,
+    json_fingerprint,
+    normalize_paragraphs,
+    public_memory_visible,
+    record_time,
+    render_stage,
+    render_stages,
+    reopened,
 )
 from veil.core.agent_types import UserError
 from veil.core.facts import activity_deliveries
@@ -184,8 +210,10 @@ class EventMemory:
                 if row is not None:
                     archived = row['bucket'] == 'archive'
                     body = effective_memory_body(reader.connection, mid, row['body'], archived=archived)
-                    archived_story = (event.get('story') or '') if archived and (event.get('story') or '').strip() and (event.get('story') or '').strip() != (row['body'] or '').strip() else ''
-                    return body, archived_story, card_revision({**row, 'body': body}) if public_memory_visible(row) else None
+                    story = event.get('story') or ''
+                    archived_story = story if archived and story.strip() and story.strip() != (row['body'] or '').strip() else ''
+                    revision = card_revision({**row, 'body': body}) if public_memory_visible(row) else None
+                    return body, archived_story, revision
         return event.get('story') or render_stages(committed), '', None
 
     def detail(self, event_id):
@@ -251,7 +279,9 @@ class EventMemory:
             if isinstance(src := stage.get('source'), dict) and src:
                 span = ' → '.join(str(src[k])[:16] for k in ('from', 'to') if src.get(k))
                 aid = f" [{src['activity_id']}]" if isinstance(src.get('activity_id'), str) and src['activity_id'] else ''
-                lines.append(f"  source: {src.get('kind') or 'unknown'}{aid}" + (f" {span}" if span else '') + (f" ({src['count']} 条)" if src.get('count') else ''))
+                count_note = f" ({src['count']} 条)" if src.get('count') else ''
+                span_note = f' {span}' if span else ''
+                lines.append(f"  source: {src.get('kind') or 'unknown'}{aid}{span_note}{count_note}")
             if stage.get('why'):
                 lines.append(f"  why I remembered: {stage['why']}")
             if stage.get('interpretation'):

@@ -11,18 +11,40 @@ from types import SimpleNamespace
 
 from veil import prompts
 from veil.brain.learned_evidence import (
-    ALL_SECTIONS, EVIDENCE_QUEUE_BUDGET_MS, SECTIONS, SOURCE_REF,
-    LearnedEvidence, _EvidenceBudget, current_chat_evidence,
+    ALL_SECTIONS,
+    EVIDENCE_QUEUE_BUDGET_MS,
+    SECTIONS,
+    SOURCE_REF,
+    LearnedEvidence,
+    _EvidenceBudget,
     _resolve_evidence_budget,
+    current_chat_evidence,
 )
 from veil.brain.profile_maintenance import (
-    ProfileMaintenance, _lift_exact_veto, _owner_vetoes, _paragraphs, _veto_key, _veto_text,
-    preserved_lan_text, set_paragraphs, text_entries,
+    ProfileMaintenance,
+    _lift_exact_veto,
+    _owner_vetoes,
+    _paragraphs,
+    _veto_key,
+    _veto_text,
+    preserved_lan_text,
+    set_paragraphs,
+    text_entries,
 )
 from veil.brain.storage.brain_lock import write_lock
-from veil.brain.storage.brain_migrate import _legacy_profile_snapshot, append_profile_revision, profile_revisions
-from veil.brain.storage.primitives import json_fingerprint, norm_text as _norm_text
-from veil.core.agent_types import UserError, identity_fields, identity_text, preserve_identity_rows
+from veil.brain.storage.brain_migrate import (
+    _legacy_profile_snapshot,
+    append_profile_revision,
+    profile_revisions,
+)
+from veil.brain.storage.primitives import json_fingerprint
+from veil.brain.storage.primitives import norm_text as _norm_text
+from veil.core.agent_types import (
+    UserError,
+    identity_fields,
+    identity_text,
+    preserve_identity_rows,
+)
 
 SECTION_BUDGETS = {'facts': 3000, 'growth': 3000, 'relationship': 1500, 'ongoing': 900}
 RELATIONSHIP_STATUSES = ('confirmed', 'uncertain', 'outdated')

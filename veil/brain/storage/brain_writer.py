@@ -7,17 +7,30 @@ committed). A hard delete keeps only a minimal tombstone, never the body or quot
 from __future__ import annotations
 
 import array
-from contextlib import closing, contextmanager
 import hashlib
 import json
 import sqlite3
 import time
 import uuid
+from contextlib import closing, contextmanager
 
 from veil.brain.storage import brain_events
-from veil.brain.storage.brain_read import effective_memory_body, header_value, raw_markdown
+from veil.brain.storage.brain_read import (
+    effective_memory_body,
+    header_value,
+    raw_markdown,
+)
 from veil.brain.storage.primitives import (
-    ACTIVE_MEMORY_SQL, DIGEST_TABLES, MERGED_MEMORY_LIMIT_BYTES, digest_matches, memory_edit_revision, sha256_hex as _sha, split_frontmatter, table_fingerprints,
+    ACTIVE_MEMORY_SQL,
+    DIGEST_TABLES,
+    MERGED_MEMORY_LIMIT_BYTES,
+    digest_matches,
+    memory_edit_revision,
+    split_frontmatter,
+    table_fingerprints,
+)
+from veil.brain.storage.primitives import (
+    sha256_hex as _sha,
 )
 
 SCHEMA_ADDITIONS = ("ALTER TABLE memories ADD COLUMN vector_state TEXT NOT NULL DEFAULT 'ready'",)
@@ -512,10 +525,16 @@ def _erase_memory(connection, memory_id, tables):
     if 'relations' in tables:
         connection.execute("DELETE FROM relations WHERE type='continuation' AND target_id=?", (memory_id,))
     if 'delete_requests' in tables:
-        for req_id, status, created_at in connection.execute('SELECT request_id,status,created_at FROM delete_requests WHERE memory_id=?', (memory_id,)).fetchall():
-            connection.execute('UPDATE delete_requests SET reason=?,raw_json=? WHERE request_id=?',
-                               ('', json.dumps({'request_id': req_id, 'memory_id': memory_id, 'reason': '', 'status': status, 'created_at': created_at},
-                                               ensure_ascii=False, sort_keys=True), req_id))
+        req_rows = connection.execute(
+            'SELECT request_id,status,created_at FROM delete_requests WHERE memory_id=?',
+            (memory_id,),
+        ).fetchall()
+        for req_id, status, created_at in req_rows:
+            cleaned = json.dumps(
+                {'request_id': req_id, 'memory_id': memory_id, 'reason': '', 'status': status, 'created_at': created_at},
+                ensure_ascii=False, sort_keys=True,
+            )
+            connection.execute('UPDATE delete_requests SET reason=?,raw_json=? WHERE request_id=?', ('', cleaned, req_id))
     owned = (" AND (kind!='stage-evidence' OR NOT EXISTS (SELECT 1 FROM event_stages s WHERE s.stage_id=event_ledger.stage_id))"
              if 'event_stages' in tables else '')
     if 'event_ledger' in tables:
@@ -534,7 +553,11 @@ def _erase_memory(connection, memory_id, tables):
             if 'event_ledger' in tables:
                 connection.execute('DELETE FROM event_ledger WHERE event_id=?' + owned, (eid,))
                 if 'event_stages' in tables:
-                    connection.execute("DELETE FROM event_ledger WHERE kind='stage-evidence' AND stage_id IN (SELECT stage_id FROM event_stages WHERE event_id=?)", (eid,))
+                    connection.execute(
+                        "DELETE FROM event_ledger WHERE kind='stage-evidence' "
+                        "AND stage_id IN (SELECT stage_id FROM event_stages WHERE event_id=?)",
+                        (eid,),
+                    )
             if 'event_stages' in tables:
                 connection.execute('DELETE FROM event_stages WHERE event_id=?', (eid,))
             if 'event_sources' in tables and connection.execute('SELECT 1 FROM event_sources WHERE event_id=?', (eid,)).fetchone():

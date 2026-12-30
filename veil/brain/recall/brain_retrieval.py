@@ -1,16 +1,16 @@
 """Retrieve memory candidates from the local Brain index."""
 from __future__ import annotations
 
-from datetime import date
-from decimal import Decimal
-from functools import lru_cache
 import math
-from operator import mul
-from pathlib import Path
 import re
 import sqlite3
 import threading
 import time
+from datetime import date
+from decimal import Decimal
+from functools import lru_cache
+from operator import mul
+from pathlib import Path
 
 from veil.brain.storage.brain_read import BrainRead
 from veil.brain.storage.primitives import sha256_hex
@@ -23,6 +23,15 @@ CHINESE_STOPWORDS = frozenset("""
 的 了 是 在 这 那 这个 那个 这些 那些 一个 一种 什么 怎么 怎样 为什么
 吗 呢 啊 吧 呀 哦 嗯 哈 嘛 啦 就 都 也 还 又 很 太 更 最 有 会 能 可以 要 想 觉得 知道
 已经 一直 还是 但是 因为 所以 如果 然后 而且 只是 就是 真的 有点 一些 事情 时候 感觉 自己 一样
+""".split())
+ENGLISH_STOPWORDS = frozenset("""
+a an the and or but if as at by for from in into of on to with about after before
+is am are was were be been being do does did have has had can could will would shall should may might
+i me my we us our you your he him his she her it its they them their
+this that these those here there what which who whom whose when where why how
+so then next later else more still also too just very much really well now back again
+not no yes yeah yep nope ok okay oh um uh huh hmm wait
+go went say said tell told think thought know knew mean meant remember happen happened
 """.split())
 
 
@@ -38,9 +47,11 @@ def created_date(value):
 
 
 def load_settings(raw):
-    raw, settings = (raw if isinstance(raw, dict) else {}), dict(DEFAULTS)
+    raw = raw if isinstance(raw, dict) else {}
+    settings = dict(DEFAULTS)
     for key in ('weight_vector', 'weight_keyword'):
-        if type(val := raw.get(key)) in (int, float) and 0 <= float(val) <= 1:
+        val = raw.get(key)
+        if type(val) in (int, float) and 0 <= float(val) <= 1:
             settings[key] = float(val)
     total = settings['weight_vector'] + settings['weight_keyword']
     if total <= 0:
@@ -50,7 +61,8 @@ def load_settings(raw):
         settings['weight_keyword'] /= total
     if type(raw.get('stopwords_enabled')) is bool:
         settings['stopwords_enabled'] = raw['stopwords_enabled']
-    if type(ck := raw.get('candidate_k')) is int and 1 <= ck <= 32:
+    ck = raw.get('candidate_k')
+    if type(ck) is int and 1 <= ck <= 32:
         settings['candidate_k'] = ck
     return settings
 
@@ -59,13 +71,42 @@ def tokenize(text, *, stopwords_enabled=False):
     import jieba
     jieba.setLogLevel(60)
     stopwords = CHINESE_STOPWORDS if stopwords_enabled else ()
-    return [p for raw in jieba.lcut(text or '')
-            if (p := raw.strip().lower()) and WORD.search(p) and p not in stopwords]
+    return [
+        p for raw in jieba.lcut(text or '')
+        if (p := raw.strip().lower()) and WORD.search(p) and p not in stopwords
+    ]
 
 
 def match_terms(query):
-    terms = tokenize(query, stopwords_enabled=True)
+    terms = [
+        token for token in tokenize(query, stopwords_enabled=True)
+        if token not in ENGLISH_STOPWORDS
+    ]
     return sorted(dict.fromkeys(terms), key=len, reverse=True)
+
+
+def _is_topic_anchored(query, keyword_scores, result):
+    """Return True when the current turn names a topic matched in `result`."""
+    if not keyword_scores:
+        return False
+    if query.isascii():
+        anchors = {
+            token for token in tokenize(query)
+            if token not in ENGLISH_STOPWORDS and len(token) > 1
+        }
+    else:
+        from jieba.posseg import cut
+        anchors = {
+            word.casefold()
+            for word, tag in cut(query, HMM=False)
+            if (tag.startswith('n') or tag == 'eng')
+            and word not in CHINESE_STOPWORDS
+            and word.casefold() not in ENGLISH_STOPWORDS
+        }
+    if not anchors:
+        return False
+    texts = [(row['title'] + '\n' + row['body']).casefold() for row in result]
+    return any(word in text for text in texts for word in anchors)
 
 
 class BrainIndex:
@@ -175,46 +216,23 @@ class BrainIndex:
     def can_embed(self, model):
         return bool(self.rows and (not model or not self.embedding_model or str(model).strip() == self.embedding_model))
 
-    def search(self, query, limit=8, embedder=None, *, query_vector=None, model='', date_from='', date_to='',
-               previous='', diagnostics=None, weights=None, offset=0, _retry=True):
-        start_date, end_date = (created_date(date_from) if date_from else ''), (created_date(date_to) if date_to else '')
-        if date_from and not start_date:
-            raise ValueError('invalid date_from')
-        if date_to and not end_date:
-            raise ValueError('invalid date_to')
-        if start_date and end_date and start_date > end_date:
-            raise ValueError('date_from is later than date_to')
-        vw, kw = weights or (self.weight_vector, self.weight_keyword)
-        if vw and query_vector is None and embedder is not None and self.refresh().can_embed(model):
-            query_vector = (getattr(embedder, 'embed', None) or embedder)(query)
-        with self.lock:
-            self.refresh()
-            all_rows, bm25, embedding_model = self.rows, self.bm25, self.embedding_model
-            mismatch = bool(model and embedding_model and str(model).strip() != embedding_model)
-        diag = diagnostics if isinstance(diagnostics, dict) else {}
-        diag.update(model_mismatch=mismatch, skipped_dim=0, skipped_created=0, date_filtered=0,
-                    embedding_model=embedding_model, keyword_only=False)
-        rows = all_rows
-        if start_date or end_date:
-            kept = []
-            for row in rows:
-                if not (when := created_date(row[1])):
-                    diag['skipped_created'] += 1
-                elif (start_date and when < start_date) or (end_date and when > end_date):
-                    diag['date_filtered'] += 1
-                else:
-                    kept.append(row)
-            rows = kept
-        allowed = {r[0] for r in rows} if rows is not all_rows else None
-        tokens = tokenize(query, stopwords_enabled=self.stopwords_enabled)
-        keyword_scores = self._keyword_scores(bm25, all_rows, tokens, allowed)
-        original_vector = query_vector
-        if mismatch or not vw:
-            query_vector = None
-        try:
-            vector_scores = self._vector_scores(query_vector, rows, embedding_model, diag)
-        except (sqlite3.Error, ValueError):
-            vector_scores = {}
+    @staticmethod
+    def _filter_by_date(all_rows, start_date, end_date, diag):
+        if not (start_date or end_date):
+            return all_rows, None
+        kept = []
+        for row in all_rows:
+            when = created_date(row[1])
+            if not when:
+                diag['skipped_created'] += 1
+            elif (start_date and when < start_date) or (end_date and when > end_date):
+                diag['date_filtered'] += 1
+            else:
+                kept.append(row)
+        return kept, {r[0] for r in kept}
+
+    @staticmethod
+    def _rank_rows(rows, vector_scores, keyword_scores, vw, kw):
         vector_top = max(vector_scores.values(), default=0.0) or 1.0
         keyword_top = max(keyword_scores.values(), default=0.0) or 1.0
         if not vector_scores:
@@ -222,36 +240,114 @@ class BrainIndex:
         scored = []
         for row in rows:
             mid = row[0]
-            score = vw * vector_scores.get(mid, 0.0) / vector_top + kw * keyword_scores.get(mid, 0.0) / keyword_top
-            if score <= 0:
-                continue
-            scored.append((score, mid, row))
-        scored.sort(key=lambda it: (-it[0], it[1]))
+            score = (
+                vw * vector_scores.get(mid, 0.0) / vector_top
+                + kw * keyword_scores.get(mid, 0.0) / keyword_top
+            )
+            if score > 0:
+                scored.append((score, mid, row))
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        return scored
+
+    def search(
+        self,
+        query,
+        limit=8,
+        embedder=None,
+        *,
+        query_vector=None,
+        model='',
+        date_from='',
+        date_to='',
+        previous='',
+        diagnostics=None,
+        weights=None,
+        offset=0,
+        _retry=True,
+    ):
+        start_date = created_date(date_from) if date_from else ''
+        end_date = created_date(date_to) if date_to else ''
+        if date_from and not start_date:
+            raise ValueError('invalid date_from')
+        if date_to and not end_date:
+            raise ValueError('invalid date_to')
+        if start_date and end_date and start_date > end_date:
+            raise ValueError('date_from is later than date_to')
+
+        vw, kw = weights or (self.weight_vector, self.weight_keyword)
+        if vw and query_vector is None and embedder is not None and self.refresh().can_embed(model):
+            query_vector = (getattr(embedder, 'embed', None) or embedder)(query)
+
+        with self.lock:
+            self.refresh()
+            all_rows = self.rows
+            bm25 = self.bm25
+            embedding_model = self.embedding_model
+            mismatch = bool(model and embedding_model and str(model).strip() != embedding_model)
+
+        diag = diagnostics if isinstance(diagnostics, dict) else {}
+        diag.update(
+            model_mismatch=mismatch,
+            skipped_dim=0,
+            skipped_created=0,
+            date_filtered=0,
+            embedding_model=embedding_model,
+            keyword_only=False,
+        )
+        rows, allowed = self._filter_by_date(all_rows, start_date, end_date, diag)
+        tokens = tokenize(query, stopwords_enabled=self.stopwords_enabled)
+        keyword_scores = self._keyword_scores(bm25, all_rows, tokens, allowed)
+
+        original_vector = query_vector
+        active_vector = None if (mismatch or not vw) else query_vector
+        try:
+            vector_scores = self._vector_scores(active_vector, rows, embedding_model, diag)
+        except (sqlite3.Error, ValueError):
+            vector_scores = {}
+
+        scored = self._rank_rows(rows, vector_scores, keyword_scores, vw, kw)
         winners = scored[offset:offset + limit]
-        content = self._winner_content([r for _, _, r in winners]) if winners else {}
+        content = self._winner_content([row for _, _, row in winners]) if winners else {}
         if len(content) != len(winners) and _retry:
             self.refresh(force=True)
-            return self.search(query, limit, query_vector=original_vector, model=model, date_from=date_from,
-                               date_to=date_to, previous=previous, diagnostics=diag, weights=weights, offset=offset, _retry=False)
-        result = [{'id': k, 'title': content[k][0], 'body': content[k][1], 'created': cr or '', 'importance': imp, 'score': round(s, 6)}
-                  for s, k, (_, cr, imp, *_) in winners if k in content]
-        # Previous dialogue may suggest a clue, never change today's ranking.
-        if previous and bm25:
-            # Dictionary nouns identify a named topic; pronoun/time/verb matches alone do
-            # not displace a separate prior-turn clue. Ordinary recall ranking is unchanged.
-            anchored = bool(keyword_scores)
-            if anchored and not query.isascii():
-                from jieba.posseg import cut
-                nouns = {w.casefold() for w, tag in cut(query, HMM=False)
-                         if (tag.startswith('n') or tag == 'eng') and w not in CHINESE_STOPWORDS}
-                texts = ((r['title'] + '\n' + r['body']).casefold() for r in result)
-                anchored = any(word in text for text in texts for word in nouns)
-            if not anchored:
-                prior = self._keyword_scores(bm25, all_rows, match_terms(previous), allowed)
-                if prior:
-                    diag['previous_candidate'] = max(prior, key=prior.get)
-        diag.update(count=len(result), keyword_only=not vector_scores,
-                    stopwords_enabled=self.stopwords_enabled, candidate_k=int(limit))
+            return self.search(
+                query,
+                limit,
+                query_vector=original_vector,
+                model=model,
+                date_from=date_from,
+                date_to=date_to,
+                previous=previous,
+                diagnostics=diag,
+                weights=weights,
+                offset=offset,
+                _retry=False,
+            )
+
+        result = [
+            {
+                'id': key,
+                'title': content[key][0],
+                'body': content[key][1],
+                'created': created or '',
+                'importance': importance,
+                'score': round(score, 6),
+            }
+            for score, key, (_, created, importance, *_) in winners
+            if key in content
+        ]
+        # Previous dialogue may supply a follow-up anchor without altering current ranking.
+        if previous and bm25 and not _is_topic_anchored(query, keyword_scores, result):
+            prior = self._keyword_scores(bm25, all_rows, match_terms(previous), allowed)
+            if prior:
+                diag['previous_candidate'] = max(prior, key=prior.get)
+
+        diag.update(
+            count=len(result),
+            keyword_only=not vector_scores,
+            stopwords_enabled=self.stopwords_enabled,
+            candidate_k=int(limit),
+        )
         return result
 
     def association_candidate(self, rng, excluded):
@@ -310,6 +406,7 @@ class QueryEmbedder:
     @staticmethod
     def _key(cfg):
         from dotenv import dotenv_values
+
         from veil.core.runtime_env import env_file
         key = dotenv_values(env_file(cfg), interpolate=False, encoding='utf-8-sig').get('EMBED_API_KEY')
         if not key or not key.strip():
@@ -325,6 +422,7 @@ class QueryEmbedder:
                 self.api_key = key
                 try:
                     from openai import OpenAI
+
                     from veil.core.model_client import connection_pool
                     self._client = OpenAI(api_key=key, base_url=self.base_url, timeout=self.timeout, max_retries=0,
                                           http_client=connection_pool(self.timeout, self.keepalive_seconds))

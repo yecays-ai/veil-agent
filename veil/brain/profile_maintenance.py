@@ -3,16 +3,17 @@
 Peter reads the manifest when he decides to tidy; it is never injected into every request.
 The manifest reports facts, permissions, provenance and capacity, never a "mergeable" score.
 """
-from collections import Counter
-from copy import deepcopy
 import hashlib
 import json
 import re
 import uuid
+from collections import Counter
+from copy import deepcopy
 
 from veil.brain.learned_evidence import ALL_SECTIONS, SECTIONS, SOURCE_RANK
 from veil.brain.memory_tool_protocol import turn_provenance
-from veil.brain.storage.primitives import json_fingerprint, norm_text as _norm_text
+from veil.brain.storage.primitives import json_fingerprint
+from veil.brain.storage.primitives import norm_text as _norm_text
 from veil.core.agent_types import UserError, identity_text, now, user_name
 
 EDIT_SECTIONS = ('facts', 'growth', 'relationship')
@@ -253,8 +254,70 @@ class ProfileMaintenance:
             block['items'] = list(revised.values())
         return data
 
+    def _apply_ongoing_mutation(self, data, block, action, args, sources, stamp, *, approval_preview, approved_base):
+        items = block['items']
+        text, item_id = args.get('text'), args.get('id')
+        if action == 'add':
+            if not isinstance(text, str) or not text.strip():
+                return None, ('text must be a non-empty string.', '被拒绝', 'ongoing')
+            if error := self._automatic_write_error(data, text.strip()):
+                return None, (error, '被拒绝', 'ongoing')
+            item = {
+                'id': uuid.uuid4().hex[:12],
+                'text': text.strip(),
+                'status': 'active',
+                'sources': sources,
+                'created_at': stamp,
+                'updated_at': stamp,
+                'last_verified_at': stamp,
+            }
+            items.append(item)
+            return (item, f'Added ongoing {item["id"]}.'), None
+
+        if action not in ('update', 'complete', 'reopen'):
+            return None, ('action must be add, update, complete, reopen or list.', '被拒绝', 'ongoing')
+        if not isinstance(item_id, str) or not item_id:
+            return None, ('id is required for this action.', '被拒绝', 'ongoing')
+        item = next((row for row in items if row['id'] == item_id), None)
+        if item is None:
+            return None, (f'No ongoing item with id {item_id}.', '被拒绝', 'ongoing')
+
+        status = 'active' if action == 'reopen' else (args.get('status') if action == 'update' else None)
+        if status is not None and status not in ('active', 'uncertain'):
+            return None, ('Use complete to finish an item.', '被拒绝', 'ongoing')
+        if action == 'update' and text is None and not sources and not status:
+            return None, ('Pass text, sources or status.', '被拒绝', 'ongoing')
+        if action == 'update' and text is not None and (not isinstance(text, str) or not text.strip()):
+            return None, ('text must be a non-empty string.', '被拒绝', 'ongoing')
+
+        old = item['text']
+        new = text.strip() if action == 'update' and text else old
+        if (new != old or status) and (error := self._automatic_write_error(data, new)):
+            return None, (error, '被拒绝', 'ongoing')
+        needs_approval = approved_base is None and (
+            (new != old and item.get('lan_text')) or (status and item.get('lan_completed'))
+        )
+        if needs_approval:
+            if not approval_preview:
+                return None, ('User approval required.', '被拒绝', 'ongoing')
+            return None, {
+                'base': json_fingerprint(block),
+                'summary': f'{action} {item_id}',
+                'diff': f"{item['status']}: {old} -> {status or item['status']}: {new}",
+            }
+        item['text'] = new
+        if status:
+            item['status'] = status
+            item.pop('completed_at', None)
+            item.pop('lan_completed', None)
+        elif action == 'complete':
+            item.update(status='completed', completed_at=stamp)
+        item['updated_at'] = stamp
+        return (item, f'Ongoing {item_id} is now {item["status"]}.'), None
+
     def _invoke_ongoing(self, args, operation_id=None, *, approval_preview=False, approved_base=None):
-        action, text, item_id, sources = args.get('action'), args.get('text'), args.get('id'), args.get('sources', [])
+        action = args.get('action')
+        sources = args.get('sources', [])
         if not isinstance(sources, list) or not all(isinstance(s, str) for s in sources):
             return 'sources must be a list of strings.', '被拒绝', 'ongoing'
         if action == 'list':
@@ -262,74 +325,42 @@ class ProfileMaintenance:
         with self.lock:
             data = self.read()
             key, fingerprint = self._operation_identity('ongoing_update', args, operation_id)
-            replayed = self._idempotent_result(data, key, fingerprint)
-            if replayed is not None:
+            if (replayed := self._idempotent_result(data, key, fingerprint)) is not None:
                 return self._ongoing_receipt(data, replayed)
             seen = (turn_provenance.get() or {}).get('profile_versions', {})
             block = data['ongoing']
-            if (('ongoing' in seen and block.get('updated_at', '') != seen['ongoing'])
-                    or (approved_base is not None and approved_base != json_fingerprint(block))):
+            if (
+                ('ongoing' in seen and block.get('updated_at', '') != seen['ongoing'])
+                or (approved_base is not None and approved_base != json_fingerprint(block))
+            ):
                 return 'The section changed after you read it. Nothing was changed; read profile_sheet again.', '被拒绝', 'ongoing'
             try:
                 versions = self._citation_versions(sources, completing=action == 'complete')
             except (UserError, OSError, ValueError) as exc:
                 return str(exc), '被拒绝', 'ongoing'
-            before, before_bytes = deepcopy(data), self._section_bytes(data, 'ongoing')
-            items, stamp = block['items'], now()
-            if action == 'add':
-                if not isinstance(text, str) or not text.strip():
-                    return 'text must be a non-empty string.', '被拒绝', 'ongoing'
-                if error := self._automatic_write_error(data, text.strip()):
-                    return error, '被拒绝', 'ongoing'
-                item = {'id': uuid.uuid4().hex[:12], 'text': text.strip(), 'status': 'active', 'sources': sources,
-                        'created_at': stamp, 'updated_at': stamp, 'last_verified_at': stamp}
-                items.append(item)
-                message = f'Added ongoing {item["id"]}.'
-            elif action in ('update', 'complete', 'reopen'):
-                if not isinstance(item_id, str) or not item_id:
-                    return 'id is required for this action.', '被拒绝', 'ongoing'
-                item = next((row for row in items if row['id'] == item_id), None)
-                if item is None:
-                    return f'No ongoing item with id {item_id}.', '被拒绝', 'ongoing'
-                status = args.get('status') if action == 'update' else None
-                if action == 'reopen':
-                    status = 'active'
-                if status is not None and status not in ('active', 'uncertain'):
-                    return 'Use complete to finish an item.', '被拒绝', 'ongoing'
-                if action == 'update' and text is None and not sources and not status:
-                    return 'Pass text, sources or status.', '被拒绝', 'ongoing'
-                if action == 'update' and text is not None and (not isinstance(text, str) or not text.strip()):
-                    return 'text must be a non-empty string.', '被拒绝', 'ongoing'
-                old = item['text']
-                new = text.strip() if action == 'update' and text else old
-                if (new != old or status) and (error := self._automatic_write_error(data, new)):
-                    return error, '被拒绝', 'ongoing'
-                if approved_base is None and ((new != old and item.get('lan_text')) or (status and item.get('lan_completed'))):
-                    if not approval_preview:
-                        return 'User approval required.', '被拒绝', 'ongoing'
-                    return {'base': json_fingerprint(block), 'summary': f'{action} {item_id}',
-                            'diff': f"{item['status']}: {old} -> {status or item['status']}: {new}"}
-                item['text'] = new
-                if status:
-                    item['status'] = status
-                    item.pop('completed_at', None)
-                    item.pop('lan_completed', None)
-                elif action == 'complete':
-                    item.update(status='completed', completed_at=stamp)
-                item['updated_at'] = stamp
-                message = f'Ongoing {item_id} is now {item["status"]}.'
-            else:
-                return 'action must be add, update, complete, reopen or list.', '被拒绝', 'ongoing'
+            before = deepcopy(data)
+            before_bytes = self._section_bytes(data, 'ongoing')
+            stamp = now()
+            mutated, early = self._apply_ongoing_mutation(
+                data, block, action, args, sources, stamp,
+                approval_preview=approval_preview, approved_base=approved_base,
+            )
+            if early is not None:
+                return early
+            item, message = mutated
             if sources:
                 item.update(sources=list(versions), citations=versions)
-            after_bytes, limit = self._section_bytes(data, 'ongoing'), self.section_budgets['ongoing']
+            after_bytes = self._section_bytes(data, 'ongoing')
+            limit = self.section_budgets['ongoing']
             if after_bytes > limit and after_bytes > before_bytes:
                 return _full_section('ongoing', before_bytes, after_bytes, limit, 'ongoing (complete or shorten an item)'), '被拒绝', 'ongoing'
             data['ongoing']['updated_at'] = stamp
             result = (message, '成功', 'ongoing')
             if key is not None:
-                self._remember_idempotent(data, key, fingerprint, result,
-                                          guard={'kind': 'ongoing_item', 'id': item['id'], 'status': item['status'], 'text': _norm_text(item['text'])})
+                self._remember_idempotent(
+                    data, key, fingerprint, result,
+                    guard={'kind': 'ongoing_item', 'id': item['id'], 'status': item['status'], 'text': _norm_text(item['text'])},
+                )
             self._commit_with_version(f'ongoing_{action}', before, data)
             seen['ongoing'] = stamp
             return self._ongoing_receipt(data, result)

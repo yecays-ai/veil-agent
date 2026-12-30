@@ -109,8 +109,10 @@ def bookends(text, fits):
     return prefix + tail if tail else ''
 
 
-def select_blocks(normal, opening, cards, recall_cfg, *, suggestions, wake):
+def select_blocks(normal, opening, cards, recall_cfg, *, suggestions, wake, followups=()):
     candidates = list(dict.fromkeys(normal))
+    followup_keys = set(followups)
+    suggestion_keys = set(suggestions) - followup_keys
     pinned_keys = {key for key in set(candidates).union(opening) if cards[key]['pinned']}
     dropped, kept, opening_shown = [], [], []
     source_only, owners = set(), {}
@@ -145,19 +147,40 @@ def select_blocks(normal, opening, cards, recall_cfg, *, suggestions, wake):
         for index, key in enumerate(entries):
             text, event_id, related = resolved(key)
             kind = search_kind if group == 'recall' else 'opening'
+            source = kind
             pinned = key in pinned_keys
             limit = recall_cfg['excerpt_chars']
-            if key in suggestions:
+            if key in followup_keys:
+                kind = 'suggestion'
+                source = 'followup'
+            elif key in suggestion_keys:
                 text = '(Possible association) ' + text
                 limit = min(limit or CARD_CHARS, CARD_CHARS)
                 kind = 'suggestion'
+                source = 'suggestion'
             priority = 0 if pinned else (10 if group == 'recall' else 500) + index
-            directory = [(mid, str(row['created'] or ''), str(row['title'] or row['name'] or ''))
-                         for mid in cards[key].get('chain', ()) if (row := cards.get(mid))]
-            blocks.append({'id': key, 'revision': card_revision(cards[key]), 'group': group, 'text': text, 'priority': priority,
-                           'source': kind, 'event_id': event_id, 'limit': limit, 'matches': cards[key].get('matches', ()),
-                           'related': related, 'primary_story': bool(cards[key].get('primary') and cards[key].get('story')),
-                           'directory': directory_line(key, directory, recall_cfg['directory_members'])
-                                        if group == 'recall' else '', 'pinned': pinned,
-                           'kind': kind})
+            directory = [
+                (mid, str(row['created'] or ''), str(row['title'] or row['name'] or ''))
+                for mid in cards[key].get('chain', ())
+                if (row := cards.get(mid))
+            ]
+            blocks.append({
+                'id': key,
+                'revision': card_revision(cards[key]),
+                'group': group,
+                'text': text,
+                'priority': priority,
+                'source': source,
+                'event_id': event_id,
+                'limit': limit,
+                'matches': cards[key].get('matches', ()),
+                'related': related,
+                'primary_story': bool(cards[key].get('primary') and cards[key].get('story')),
+                'directory': (
+                    directory_line(key, directory, recall_cfg['directory_members'])
+                    if group == 'recall' else ''
+                ),
+                'pinned': pinned,
+                'kind': kind,
+            })
     return blocks, dropped
