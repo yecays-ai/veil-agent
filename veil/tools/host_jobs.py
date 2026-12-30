@@ -167,7 +167,7 @@ class HostJobs(JobRecords):
             ids = ', '.join(self._managed())
         return f'Active host jobs: {ids}. Use quest_check; completion will arrive automatically.' if ids else ''
 
-    def start(self, command, cwd, timeout, should_stop, *, detach=False):
+    def start(self, command, cwd, timeout, should_stop, *, detach=False, label=''):
         task = current_execution_task()
         if not task:
             raise ValueError('Background execution needs an active owner chat task.')
@@ -177,6 +177,8 @@ class HostJobs(JobRecords):
         sub_id = current_subagent_id()
         data = dict(job_id=job, execution_task_id=task, cwd=str(cwd), started_at=now(),
                     status='running', exit_code=None)
+        if label:
+            data['label'] = label
         if sub_id:
             data['subagent_id'] = sub_id
         active = ActiveJob()
@@ -206,7 +208,7 @@ class HostJobs(JobRecords):
                 self.resumable.pop(job, None)
                 self._save(dict(data, status='launch_failed', ended_at=now(), notified=True))
                 raise ValueError('The background worker did not start.') from exc
-        return json.dumps({'job_id': job, 'status': 'submitted', 'cwd': str(cwd)})
+        return json.dumps(dict(job_id=job, status='submitted', cwd=str(cwd), label=label), ensure_ascii=False)
 
     def _detach_handoff(self, data, active, release):
         with self.lock:
@@ -243,6 +245,7 @@ class HostJobs(JobRecords):
                     output_chunk=capture, detach=detach, tail_only=True, max_capture_bytes=1024,
                     detach_handoff=(lambda release: self._detach_handoff(data, active, release)) if detach else None,
                 )
+            log_errors.update(result.output_errors)
             data.update(status=result.status, exit_code=result.exit_code, error=result.error,
                         stdout_bytes=result.stdout_bytes, stderr_bytes=result.stderr_bytes,
                         stdout_encoding=result.stdout_encoding, stderr_encoding=result.stderr_encoding,
@@ -273,7 +276,8 @@ class HostJobs(JobRecords):
         job = data['job_id']
         try:
             if not data.get('subagent_id'):
-                self.publish_result(data, f"Host job {job} {data['status']}. Use quest_check with job_id for results.", 'host_job')
+                note = ' Output incomplete.' if data.get('log_errors') else ''
+                self.publish_result(data, f"Host job {job} {data['status']}.{note} Use quest_check with job_id for results.", 'host_job')
             self._save(dict(data, notified=True))
             self.last_results.pop(job, None)
         except (OSError, UserError):

@@ -15,7 +15,7 @@ from veil import prompts
 from veil.tools.tool_activity import PRIVATE_BROWSER_RESULT, private_browser_tool, tool_activity_facts
 from veil.tools.tool_facts import (
     is_file_overwrite, receipt_hashes, record_tool_activity, replay_receipt, replay_refusal, requires_replay_guard,
-    tool_fact_rows, tool_made_progress,
+    indexed_receipts, tool_made_progress,
 )
 from veil.chat.request_context import assistant_tool_turn, first_exchange_end, model_tool_result, shorten_tool_results
 from veil.core.agent_types import RequestNotSent, SubagentResult, TruncatedToolResult, UserError, identity_names, now
@@ -23,21 +23,19 @@ from veil.core.facts import decode_tool_arguments, request_byte_size
 from veil.core.model_routing import settle_model_call
 from veil.core.model_settings import SettingsError
 from veil.tools.host_execution import truncate_utf8_middle
-from veil.tools.host_files import HOST_FILE_TOOL_NAMES, resolve_host_path
-from veil.tools.host_jobs import JobRecords
+from veil.tools.host_files import HOST_FILE_TOOL_NAMES, resolve_host_path, windows_path
+from veil.tools.host_jobs import ACTIVE, JobRecords
 from veil.tools.host_turn import (
     SUBAGENT_RESULT_BYTES, current_execution_task, current_host_work, execution_task, host_work_scope,
     subagent_scope,
 )
-from veil.tools.job_control import HOST_OUTPUT_PAGE_BYTES, detail_page, job_status_tool
+from veil.tools.job_control import HOST_OUTPUT_PAGE_BYTES, MAX_LABEL_CHARS, detail_page, job_label, job_status_tool
 from veil.tools.tool_access import tools_with, valid_call_ids
 from veil.tools.tool_groups import EXPAND_TOOL_NAME, grouped_schemas, offer_groups, open_groups
-from veil.tools.windows_file_scope import windows_path
 from veil.windows.windows_observer import observation_image_message
 
-ACTIVE = ('running', 'stopping')
-RESUME_STATES = ('done', 'failed', 'timed_out')
-MAX_TASK_CHARS, MAX_LABEL_CHARS, MAX_CONCURRENT_SUBAGENTS = 4000, 60, 6
+RESUME_STATES = ('done', 'failed')
+MAX_TASK_CHARS, MAX_CONCURRENT_SUBAGENTS = 4000, 6
 MAX_RECENT_TOOLS, MODEL_REQUEST_TIMEOUT = 12, 180
 LOG = logging.getLogger(__name__)
 
@@ -187,9 +185,7 @@ class Subagents(JobRecords):
             raise ValueError('Subagents require an active owner chat task.')
         if not isinstance(task, str) or not task.strip() or len(task) > MAX_TASK_CHARS:
             raise ValueError(f'Task must be 1 to {MAX_TASK_CHARS} characters.')
-        label = '' if label is None else label
-        if not isinstance(label, str) or len(label.strip()) > MAX_LABEL_CHARS:
-            raise ValueError(f'label must be a string up to {MAX_LABEL_CHARS} characters.')
+        label = job_label(label)
         if mode not in ('full', 'readonly'):
             raise ValueError('mode must be full or readonly.')
         host_access, cwd_text = bool(deps['host_access'] and mode != 'readonly'), ''
@@ -212,7 +208,7 @@ class Subagents(JobRecords):
         sub_id = 'sub-' + uuid4().hex[:16]
         data = {
             'subagent_id': sub_id, 'job_id': sub_id, 'execution_task_id': task_id,
-            'label': label.strip() or sub_id, 'mode': mode, 'cwd': cwd_text,
+            'label': label or sub_id, 'mode': mode, 'cwd': cwd_text,
             'model': deps['step_cfg'].provider.get('model', ''), 'started_at': now(),
             'status': 'running', 'steps': 0, 'tool_calls': 0, 'recent_tools': [],
             'summary': '', 'result': '', 'error': None}
@@ -268,9 +264,11 @@ class Subagents(JobRecords):
                     self.resumable.pop(sub_id, None)
                 data['ended_at'] = now()
                 self._save(data)
-                try:
-                    self._notify(data)
-                finally:
+            # Chat delivery can wait while the parent queries a different child.
+            try:
+                self._notify(data)
+            finally:
+                with self.lock:
                     self.active.pop(sub_id, None)
                     done.set()
 
@@ -380,7 +378,8 @@ class Subagents(JobRecords):
             return 'Tool not available to this subagent.', '被拒绝', name, [], False
         try:
             args = decode_tool_arguments(call.function.arguments)
-            args = {} if args is None else args
+            if args is None and name in SUBAGENT_READONLY_NAMES:
+                args = {}
             if not isinstance(args, dict):
                 raise ValueError('arguments must be an object')
         except Exception:
@@ -436,11 +435,10 @@ class Subagents(JobRecords):
             return delivered, state
 
         if side_effect:
-            rows = (row for row in store.read_incremental(f'{self.role}/tools.jsonl')
-                    if isinstance(row, dict) and row.get('request_id') == sub_id)
+            receipts = indexed_receipts(store, self.role, child=sub_id)
             # Later steps can retest a command or restore a previous version of a file.
             repeatable = name == 'shell' or is_file_overwrite(name, args)
-            if prior := replay_receipt(tool_fact_rows(rows), name, recovering=not repeatable, legacy_args=args, **hashes):
+            if prior := replay_receipt(receipts, name, recovering=not repeatable, legacy_args=args, **hashes):
                 result = replay_refusal(prior)
                 record('被拒绝', name, result)
                 return result, '被拒绝', name, [], False

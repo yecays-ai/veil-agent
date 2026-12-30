@@ -242,14 +242,18 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
 
     def test_empty_mcp_arguments_match_the_effect_on_retry(self):
         name = 'mcp__fixture__publish'
-        replies = [self.message([self.tool_call(name, raw, key)]) for key, raw in (('old', 'null'), ('new', '{}'))]
+        invalid, empty, retry = [self.message([self.tool_call(name, raw, key)])
+                                 for key, raw in (('invalid', 'null'), ('old', ''), ('new', '{}'))]
         done = self.message(content='Done.')
-        model = Mock(side_effect=[(step, 50, 5, 0) for step in (replies[0], done, replies[1], done)])
+        model = Mock(side_effect=[(step, 50, 5, 0) for step in (invalid, done, empty, done, retry, done)])
         chat = Chat(self.cfg, self.store, self.budget, model, output=lambda _: None)
         schema = {'type': 'function', 'function': {'name': name, 'parameters': {'type': 'object'}}}
         with (patch.object(chat.mcp_services, 'schemas', return_value=[schema]),
               patch.object(chat.mcp_services, 'needs_checkpoint', return_value=True),
               patch.object(chat.mcp_services, 'invoke', return_value=('posted', '成功', name)) as invoke):
+            chat.send('Invalid input.')
+            invoke.assert_not_called()
+            self.assertIn('not a valid JSON object', model.call_args.args[0][-1]['content'])
             chat.send('Publish once.')
             chat.send('Review the receipt.', persist_user=False, retry_of_request_id=chat.turn.request_id)
         invoke.assert_called_once()

@@ -33,12 +33,11 @@ CONTEXT_LIMIT_MARKERS = (
 
 MODEL_ROUTING_TOOL = {'type': 'function', 'function': {
     'name': 'swap_brain',
-    'description': ('Inspect current and actual model/channel, authorized candidates, capabilities, recent failures, '
-                    'cooldowns, latency and cost, or temporarily switch to an authorized candidate for this turn without changing the long-term default.'),
+    'description': 'Inspect models, routes, capabilities, failures, cooldowns, latency and cost. Switch only for this turn.',
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['inspect', 'select', 'reset']},
-        'model_id': {'type': 'string', 'maxLength': 80, 'description': 'Required for select: authorized candidate id from inspect.'},
-        'reason': {'type': 'string', 'maxLength': 200, 'description': 'Optional brief reason for switching.'},
+        'model_id': {'type': 'string', 'maxLength': 80, 'description': 'Select an authorized ID from inspect.'},
+        'reason': {'type': 'string', 'maxLength': 200},
     }, 'required': ['action'], 'additionalProperties': False},
 }}
 

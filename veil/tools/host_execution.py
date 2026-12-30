@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from veil.core.agent_types import TruncatedToolResult
 from veil.tools.host_files import DEFAULT_MAX_RESULT_BYTES, HOST_FILE_TOOLS, resolve_host_path
 from veil.tools.host_turn import current_subagent_id
+from veil.tools.job_control import MAX_LABEL_CHARS, job_label
 from veil.windows.windows_process import hidden_subprocess_kwargs
 
 HOST_COMMAND_TOOL_NAME = 'shell'
@@ -37,6 +38,7 @@ HOST_COMMAND_TOOL = SimpleNamespace(
         'properties': {
             'background': {'type': 'boolean', 'description': 'Return a job ID. Without timeout, no timer.'},
             'command': {'type': 'string'},
+            'label': {'type': 'string', 'maxLength': MAX_LABEL_CHARS, 'description': 'Background job name.'},
             'cwd': {'type': 'string', 'description': 'Absolute or workspace-relative; default workspace.'},
             'detach': {'type': 'boolean', 'description': 'Keep app/service after success, outside job stops. Default false; timeout, failure or stop still cleans up.'},
             'timeout': {'type': 'integer', 'minimum': 1, 'description': 'Seconds; foreground defaults to 120, max 600.'},
@@ -71,6 +73,7 @@ class HostCommandResult:
     cleanup_confirmed: bool = True
     stdout_encoding: str = 'utf-8'
     stderr_encoding: str = 'utf-8'
+    output_errors: tuple[str, ...] = ()
 
     @property
     def status(self):
@@ -233,6 +236,7 @@ def _drain_stream(stream, cap_bytes, on_chunk=None, *, read_chunk=None, tail_onl
     head_limit = max(1024, cap_bytes // 2)
     tail_limit = cap_bytes if tail_only else max(1024, cap_bytes - head_limit)
     head, tail, total = bytearray(), bytearray(), 0
+    incomplete = False
     decoders = list(_output_decoders())
 
     def trim_tail():
@@ -260,14 +264,14 @@ def _drain_stream(stream, cap_bytes, on_chunk=None, *, read_chunk=None, tail_onl
                 tail.extend(chunk)
             trim_tail()
     except (OSError, ValueError):
-        pass
+        incomplete = True
     finally:
         with suppress(OSError):
             stream.close()
 
     if not tail:
         text, _, encoding = decode_host_output(head)
-        return text, total, encoding
+        return text, total, encoding, incomplete
     for encoding, decoder in decoders:
         begins_mid_character = bool(decoder.getstate()[0])
         try:
@@ -279,7 +283,7 @@ def _drain_stream(stream, cap_bytes, on_chunk=None, *, read_chunk=None, tail_onl
         if not tail_only:
             start = decode_host_output(head, final=False, encoding=encoding)[0]
             text = f'{start}\n...[output truncated in capture, total {total} bytes]...\n{text}'
-        return text, total, encoding
+        return text, total, encoding, incomplete
 
 
 def truncate_utf8_middle(text, max_bytes, total_bytes=None):
@@ -315,6 +319,10 @@ def format_command_result(result, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES):
         head = f'cwd: {result.cwd}\nstatus: {status} after {result.duration_seconds:.2f}s (process tree terminated)'
     else:
         head = f'cwd: {result.cwd}\nexit_code: {result.exit_code}'
+    if result.output_errors:
+        head += f"\nIncomplete output: {', '.join(result.output_errors)} read failed. Check the result before retrying."
+        if status == 'done':
+            state = '部分完成'
     remaining = max(0, max_result_bytes - len(head.encode('utf-8')) - 18)
     stdout, stderr = result.stdout.rstrip('\r\n'), result.stderr.rstrip('\r\n')
     sections = [head]
@@ -488,7 +496,7 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
         return HostCommandResult(command=command, cwd=str(resolved_cwd), exit_code=None,
                                  error=f'Failed to start host command: {exc}',
                                  started=isinstance(exc, _LaunchUncertain))
-    out_box, err_box = ['', 0, 'utf-8'], ['', 0, 'utf-8']
+    out_box, err_box = ['', 0, 'utf-8', True], ['', 0, 'utf-8', True]
     closing = threading.Event() if detach else None
 
     def pump(stream, box, name):
@@ -556,6 +564,7 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
         stdout=out_box[0], stderr=err_box[0],
         stdout_bytes=out_box[1], stderr_bytes=err_box[1],
         stdout_encoding=out_box[2], stderr_encoding=err_box[2],
+        output_errors=tuple(name for _, box, name in streams if box[3]),
         timed_out=timed_out, stopped=stopped,
         duration_seconds=round(time.monotonic() - started, 3),
     )
@@ -584,7 +593,7 @@ def _rejected_by_powershell_parser(command, result):
 def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES, should_stop=None, jobs=None):
     if not isinstance(args, dict):
         return 'shell expects an object with a command string.', '被拒绝', HOST_COMMAND_TOOL_NAME
-    if unknown := set(args) - {'command', 'cwd', 'timeout', 'background', 'detach'}:
+    if unknown := set(args) - HOST_COMMAND_TOOL.inputSchema['properties'].keys():
         return f'Unknown shell argument(s): {", ".join(sorted(unknown))}.', '被拒绝', HOST_COMMAND_TOOL_NAME
     command = args.get('command')
     if not isinstance(command, str) or not command.strip() or '\x00' in command:
@@ -592,6 +601,8 @@ def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_B
     background = args.get('background', False)
     if type(background) is not bool or (background and jobs is None):
         return 'Background execution is unavailable or background is not boolean.', '被拒绝', HOST_COMMAND_TOOL_NAME
+    if 'label' in args and not background:
+        return 'label is for background jobs only.', '被拒绝', HOST_COMMAND_TOOL_NAME
     timeout = args.get('timeout', None if background else DEFAULT_COMMAND_TIMEOUT)
     if 'timeout' in args and not _validate_timeout(timeout, allow_none=False):
         return 'Use positive integer seconds for timeout, within the clock range.', '被拒绝', HOST_COMMAND_TOOL_NAME
@@ -609,7 +620,8 @@ def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_B
         return 'Only the owner task can leave an app running. Ask the parent task to launch it.', '被拒绝', HOST_COMMAND_TOOL_NAME
     if background:
         try:
-            return jobs.start(command, cwd, timeout, should_stop, detach=detach), '成功', 'host job submitted'
+            label = job_label(args.get('label'))
+            return jobs.start(command, cwd, timeout, should_stop, detach=detach, label=label), '成功', 'host job submitted'
         except (OSError, ValueError) as exc:
             return str(exc), '被拒绝', HOST_COMMAND_TOOL_NAME
     summary = ' '.join(command.split())[:120] or HOST_COMMAND_TOOL_NAME

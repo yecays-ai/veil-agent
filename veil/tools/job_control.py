@@ -3,10 +3,19 @@ import json
 import re
 from types import SimpleNamespace
 
-from veil.core.facts import text_page
+from veil.core.facts import stable_hash, text_page
 
 HOST_OUTPUT_PAGE_BYTES = 8192
-DIRECTORY_KEYS = {'action', 'offset', 'limit'}
+DIRECTORY_KEYS = {'action', 'offset', 'limit', 'version'}
+MAX_LABEL_CHARS = 60
+
+
+def job_label(value):
+    if value is None:
+        return ''
+    if not isinstance(value, str) or len(value.strip()) > MAX_LABEL_CHARS:
+        raise ValueError(f'label must be a string up to {MAX_LABEL_CHARS} characters.')
+    return value.strip()
 
 
 def detail_page(args, key, raw, version, id_field, label, metadata=None):
@@ -22,10 +31,13 @@ def detail_page(args, key, raw, version, id_field, label, metadata=None):
     return page, '成功', label
 
 
-def directory_page(args, kind, ids, lookup, fields):
+def directory_page(args, kind, ids, lookup, fields, *, version=None):
     offset, limit = args.get('offset', 0), args.get('limit', 24)
     if type(offset) is not int or offset < 0 or type(limit) is not int or limit < 1:
         return 'Use a non-negative offset and a positive entry limit.', '被拒绝', kind
+    version = version or stable_hash(ids)
+    if (offset or 'version' in args) and args.get('version') != version:
+        return 'Directory changed or version missing. Restart at the first page.', '被拒绝', kind
     rows, next_offset = [], None
     for index in range(offset, len(ids)):
         if not (row := lookup(ids[index])):
@@ -34,7 +46,7 @@ def directory_page(args, kind, ids, lookup, fields):
             next_offset = index
             break
         rows.append({k: row[k] for k in fields if k in row})
-    return json.dumps({kind: rows, 'next_offset': next_offset}, ensure_ascii=False), '成功', kind
+    return json.dumps({kind: rows, 'next_offset': next_offset, 'version': version}, ensure_ascii=False), '成功', kind
 
 
 def job_status_tool(jobs=None, *, owner=False, subagent=False, task_control=False, wake_id=None):
@@ -48,11 +60,11 @@ def job_status_tool(jobs=None, *, owner=False, subagent=False, task_control=Fals
         description = 'Check, stop or read your own background job.'
         actions.append('stop')
     else:
-        description = 'Task status and receipts. For detail (task or subagent result), continue with next_offset as offset.'
-        props['limit'] = {'type': 'integer', 'minimum': 1, 'description': 'Detail characters per page (directories: up to 24 entries).'}
+        description = 'Task or subagent receipts. Continue with next_offset as offset.'
+        props['limit'] = {'type': 'integer', 'minimum': 1, 'description': 'Detail characters or up to 24 entries.'}
         if owner or wake_id:
             actions.append('history')
-            props['task_id'] = {'type': 'string', 'description': 'Use history for archived task IDs, then detail with task_id.'}
+            props['task_id'] = {'type': 'string', 'description': 'Use history IDs for detail.'}
         if wake_id:
             props['wake'] = {'type': 'boolean', 'description': 'With detail, read current autonomous wake receipts.'}
         if subs:
@@ -61,6 +73,8 @@ def job_status_tool(jobs=None, *, owner=False, subagent=False, task_control=Fals
             actions.extend(('stop', 'list'))
             if not owner:
                 description += ' List and stop only subagents of this task.'
+        if 'history' in actions or 'list' in actions:
+            props['version'] = {'type': 'string', 'description': 'Required for directory continuation.'}
     if host or subs:
         props['job_id'] = {'type': 'string', 'description': 'For a specific job.'}
     if host:

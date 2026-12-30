@@ -8,7 +8,7 @@ import stat
 from veil.core.facts import wrap_untrusted_tool_data
 from veil.paths import atomic_write_bytes, check_unchanged, file_identity, is_reparse_or_link, lab_name_problem
 from veil.tools.host_files import (
-    GIFT_PREFIXES, GIFT_SUFFIXES, HostImageResult, invoke_host_file_tool, keep_previous_version,
+    GIFT_PREFIXES, GIFT_SUFFIXES, READ_FOLDERS, HostImageResult, invoke_host_file_tool, keep_previous_version,
 )
 from veil.windows.desktop_access import known_user_folder
 
@@ -18,7 +18,6 @@ _SENSITIVE = re.compile(r'(?:^|[._ -])(?:pass(?:word|wd)?s?|secrets?|tokens?|cre
                         r'(?:$|[._ -])', re.IGNORECASE)
 _PRIVATE_SUFFIXES = {'.env', '.key', '.pem', '.p12', '.pfx', '.kdbx', '.sqlite', '.db',
                      '.ini', '.conf', '.toml', '.yaml', '.yml'}
-_READ_FOLDERS = {**GIFT_PREFIXES, '@downloads': 'downloads'}
 
 
 def _private(name):
@@ -50,10 +49,6 @@ def _ours(row, info):
     return isinstance(row, list) and row == _snapshot(info)
 
 
-def windows_path(path):
-    return isinstance(path, str) and path.replace('\\', '/').partition('/')[0].casefold() in _READ_FOLDERS
-
-
 class WindowsFileScope:
     def __init__(self, role_root, *, reads, writes, read_lab, max_write_bytes):
         self.role_root = role_root
@@ -65,7 +60,7 @@ class WindowsFileScope:
     def _target(self, raw, *, write=False):
         prefix, _, relative = raw.partition('/')
         prefix = prefix.casefold()
-        folders = GIFT_PREFIXES if write else _READ_FOLDERS
+        folders = GIFT_PREFIXES if write else READ_FOLDERS
         if prefix not in folders:
             raise ValueError('Choose a previously authorized Windows folder.')
         base = known_user_folder(folders[prefix]).resolve(strict=True)

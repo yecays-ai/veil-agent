@@ -59,6 +59,8 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual(result['record']['progress'][0]['text'], 'Done A')
         chat.long_tasks = LongTaskStore(self.store, 'peter')
         self.assertEqual(edit_desktop_record(chat, stale)[0], 400)
+        self.assertEqual(edit_desktop_record(chat, dict(id=stale['id'], expected_revision=0, state='completed'))[0], 400)
+        self.assertEqual(chat.long_tasks.read()['status'], 'active')
         self.assertEqual(chat.long_tasks.read()['title'], 'New plan')
 
     def test_lan_can_complete_from_life_page_without_typing_evidence(self):
@@ -285,6 +287,7 @@ max_result_bytes = 4096
         self.assertEqual(reopened.read(), saved)
         current = json.loads(reopened.invoke('quest_check', {})[0])
         self.assertEqual(current['completion_evidence'], evidence)
+        self.assertEqual(reopened.summary()['progress'], evidence)
         update = dict(action='update', task_id=current['task_id'], status='active')
         self.assertEqual(reopened.invoke('quest_update', update)[1], '被拒绝')
         self.assertEqual(reopened.invoke('quest_update', {

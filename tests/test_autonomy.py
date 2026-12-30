@@ -1251,8 +1251,8 @@ daily_budget_cny = "2"
         self.assertIn('Cancelled 1', receipt())
         self.assertFalse(controller.status()['scheduled_wakes'])
         self.assertEqual([r['title'] for r in chat.life_records.read()], ['User note'])
-        from veil.tools.tool_facts import autonomous_action_receipts
-        receipts = list(autonomous_action_receipts(self.store, 'peter'))
+        from veil.tools.tool_facts import side_effect_receipts
+        receipts = list(side_effect_receipts(r for r in self.store.read('peter/tools.jsonl') if r.get('autonomy_run_id')))
         self.assertEqual([row['tool'] for row, _ in receipts],
                          ['life_record', 'set_my_alarm', 'life_record', 'set_my_alarm'])
         self.assertTrue(all(not unknown for _, unknown in receipts))
@@ -1267,7 +1267,7 @@ daily_budget_cny = "2"
         create = {'action': 'create', 'kind': 'plan', 'title': 'One plan, even after a lost return'}
         with patch.object(LifeRecords, '_save_document', commit_then_fail):
             wake(('life_record', create))
-        receipts = list(autonomous_action_receipts(self.store, 'peter'))
+        receipts = list(side_effect_receipts(r for r in self.store.read('peter/tools.jsonl') if r.get('autonomy_run_id')))
         self.assertTrue(receipts[-1][1])
         self.assertEqual(receipts[-1][0]['state'], '结果未确认')
         chat, _ = wake(('life_record', create), ('life_record', {'action': 'list', 'kind': 'plan'}))

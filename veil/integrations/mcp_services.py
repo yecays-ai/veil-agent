@@ -31,8 +31,7 @@ STATUS_TOOL_NAME = 'mcp_status'
 STATUS_TOOL_SCHEMA = {'type': 'function', 'function': {
     'name': STATUS_TOOL_NAME,
     'description': (
-        'Show MCP connection, error and next retry per service. Pass retry to reconnect one '
-        'missing or disconnected service.'),
+        'MCP status, errors and retries. Pass retry to reconnect.'),
     'parameters': {'type': 'object', 'properties': {
         'retry': {'type': 'string', 'description': 'Service ID to reconnect.'}},
         'additionalProperties': False}}}
@@ -259,7 +258,7 @@ class MCPServices:
                 self._check_activation(row, revision, stop)
                 if self.links.get(sid) is not link or worker.retired or not worker.thread.is_alive():
                     raise MCPConfigError('Stopped or service closing. Retry later.')
-                entries = self._catalog(row, worker, record_error=False)
+                entries = self._catalog(row, worker)
                 if not entries or len(entries) != len(worker.tools):
                     raise MCPConfigError('No usable tools or invalid/duplicate schema.')
                 to_close = self._commit_config(config, expected_revision=revision, verified=sid)
@@ -354,9 +353,9 @@ class MCPServices:
                               for name, (desc, params) in entries.items())
         return result
 
-    def _catalog(self, service, worker, *, record_error=True):
+    def _catalog(self, service, worker):
         if not hasattr(worker, 'schema_entries'):
-            worker.schema_entries = dict(self._schema_entries(service, worker.tools, record_error=record_error))
+            worker.schema_entries = dict(self._schema_entries(service, worker.tools, record_error=False))
         return worker.schema_entries
 
     def _schema_entries(self, service, tools, *, record_error=True):
@@ -597,11 +596,16 @@ class MCPServices:
                 status = self._worker_status(svc, link)
                 conn = active and status == 'connected'
                 worker = link.worker
+                entries = self._catalog(svc, worker) if conn else {}
+                error = '旧 MCP 进程正在关闭，请稍后刷新。' if status == 'closing' else link.error
+                if conn and len(entries) != len(worker.tools):
+                    missing = identity_text('部分 MCP 工具名称或参数说明不兼容，{character_name} 无法调用这些工具。', self.cfg)
+                    error = f'{missing} {error}' if error else missing
                 rows.append({
                     **svc, 'status': 'error' if status == 'closing' else status if active else 'off',
-                    'tools': [n.removeprefix(f'{TOOL_PREFIX}{sid}__') for n in self._catalog(svc, worker)] if conn else [],
+                    'tools': [n.removeprefix(f'{TOOL_PREFIX}{sid}__') for n in entries],
                     'observer_url': worker.observer_url if conn and svc.get('managed') == 'nowhere' else None,
-                    'error': '旧 MCP 进程正在关闭，请稍后刷新。' if status == 'closing' else link.error,
+                    'error': error,
                     'error_at': link.error_at,
                 })
             return {'enabled': self.config['enabled'], 'services': rows, 'revision': self.revision, 'error': self.config_error}

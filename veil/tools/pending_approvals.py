@@ -124,7 +124,8 @@ class PendingApprovals:
         with self.lock:
             data = approvals.read_items(self.path)
             self._expire(data)
-            today = _now().date().isoformat()
+            now = _now()
+            today = now.date().isoformat()
             last_denial = data.get('autonomy_budget_denial') or {}
             if dedupe_key and last_denial.get('dedupe_key') == dedupe_key:
                 return last_denial
@@ -145,11 +146,10 @@ class PendingApprovals:
                 completed = next((idx for idx, row in enumerate(data['items'])
                                   if (row.get('status') in (approvals.STATUS_EXPIRED, approvals.STATUS_REVOKED)
                                       or row.get('told_at') or (is_screen_share(row) and row.get('status') in _TERMINAL_DECISIONS))
-                                  and not self._extra_wake_today(row, today)), None)
+                                  and not self._extra_wake_today(row, today) and not self._available_budget(row, now)), None)
                 if completed is None:
                     raise UserError('待审批记录已满，请先处理旧请求。')
                 data['items'].pop(completed)
-            now = _now()
             req_scope = approvals.canonical_scope(
                 scope if scope is not None else _derive_scope(kind, target, text), kind=kind, summary=text)
             ttl = min(self.ttl, timedelta(minutes=10)) if (target or {}).get('screen_share') else self.ttl
@@ -280,14 +280,17 @@ class PendingApprovals:
     def screen_share_request(self):
         return next((row for row in self.list(include_decided=False)['items'] if is_screen_share(row)), None)
 
+    @staticmethod
+    def _available_budget(row, now):
+        return (row.get('kind') == 'budget' and row.get('status') == approvals.STATUS_APPROVED
+                and not row.get('grant_used_at') and not row.get('revoked')
+                and not approvals.is_expired(row.get('expires_at'), now, same_day_of=row.get('decided_at')))
+
     def next_budget_grant(self, activity):
         with self.lock:
             now = _now()
             return next((r for r in approvals.read_items(self.path)['items']
-                         if r.get('kind') == 'budget' and r.get('status') == approvals.STATUS_APPROVED
-                         and not r.get('grant_used_at') and not r.get('revoked')
-                         and (r.get('target') or {}).get('activity') == activity
-                         and not approvals.is_expired(r.get('expires_at'), now, same_day_of=r.get('decided_at'))), None)
+                         if self._available_budget(r, now) and (r.get('target') or {}).get('activity') == activity), None)
 
     def take_next_budget_grant(self, should_stop, *, activity='autonomy', wake_id=None):
         with self.lock:

@@ -24,14 +24,14 @@ from veil.tools.host_turn import SUBAGENT_RESULT_BYTES, current_subagent_id
 from veil.tools.host_files import (
     GIFT_PREFIXES, HOST_FILE_TOOL_NAMES, WRITE_OPERATIONS, workspace_relative_path,
     file_tool_for_role, host_file_operation, invoke_host_file_tool, keep_previous_version, resolve_host_path,
-    listing_page, write_workspace_bytes,
+    _ScanStopped, listing_page, read_text_page, windows_path, write_workspace_bytes,
 )
 from veil.windows.windows_observer import WindowsObservationTools
 from veil.windows.windows_interaction import (
     WindowsInteractionBackend, WindowsInteractionTools, load_application_allowlist,
 )
 from veil.windows.screen_pop import SCREEN_POP_TOOL, normalize_screen_pop_args, screen_state
-from veil.tools.windows_file_scope import WindowsFileScope, windows_path
+from veil.tools.windows_file_scope import WindowsFileScope
 
 VERSION = 1
 _SCREEN_POP_ERRORS = {
@@ -378,7 +378,7 @@ class FilesystemTools:
             name, args = host_file_operation(name, args)
         except ValueError as exc:
             return str(exc), '被拒绝', name
-        if name in ('read_notes', 'read_multiple_files') and current_subagent_id():
+        if name in ('read_notes', 'read_multiple_files', 'file_versions') and current_subagent_id():
             # Page at the recipient's byte limit so a later middle cut cannot skip text.
             max_bytes = min(max_bytes, SUBAGENT_RESULT_BYTES)
         if name in ('file_versions', 'restore_file'):
@@ -398,14 +398,19 @@ class FilesystemTools:
                             if (path_key(filename) == path_key(rel.name) and re.fullmatch(r'\d{8}T\d{12}', stamp)
                                     and not _redirected(backup) and backup.is_file()):
                                 versions[stamp] = backup
-                    if name == 'file_versions':
+                    if name == 'file_versions' and 'version' not in args:
                         return listing_page(sorted(versions, reverse=True), args.get('offset', 0), max_bytes), '成功', str(rel)
                     version = args.get('version')
                     if not isinstance(version, str) or version not in versions:
                         raise ValueError('Choose a version listed for this workspace file.')
                     if should_stop and should_stop():
-                        return 'Stopped before restore.', '已停止', str(rel)
+                        return 'Stopped before accessing the backup.', '已停止', str(rel)
+                    if name == 'file_versions':
+                        page = read_text_page(versions[version], args, max_bytes, should_stop=should_stop, backup=version)
+                        return page, '成功', str(rel)
                     return write_workspace_bytes(target, str(rel), versions[version].read_bytes(), self._maybe_keep_version)
+            except _ScanStopped as exc:
+                return str(exc), '已停止', name
             except ValueError as exc:
                 return str(exc), '被拒绝', name
             except OSError:
@@ -430,17 +435,10 @@ class FilesystemTools:
                     args = {**args, 'path': self.cfg.tools['persistent_append_file']}
                 return self._invoke_journal_guard(name, args, approval, should_stop=should_stop, direct_append=direct_append)
 
-        def read_item(path, room):
-            if windows_path(path):
-                return self._invoke_windows_file('read_notes', {'path': path}, room, should_stop)
-            return invoke_host_file_tool(self.workspace, 'read_notes', {'path': path},
-                                         max_result_bytes=room, resolve_path=path_for, should_stop=should_stop)
-
-        mixed = name == 'read_multiple_files' and isinstance(args.get('paths'), list) and any(map(windows_path, args['paths']))
         with getattr(self, 'workspace_operation_lock', None) or nullcontext():
             return invoke_host_file_tool(self.workspace, name, args, max_result_bytes=max_bytes,
                                          version_hook=self._maybe_keep_version, resolve_path=path_for,
-                                         should_stop=should_stop, read_item=read_item if mixed else None)
+                                         should_stop=should_stop, read_windows=self._invoke_windows_file)
 
     def _invoke_windows_file(self, name, args, max_bytes, should_stop):
         path = args['path']

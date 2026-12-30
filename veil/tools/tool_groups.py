@@ -218,6 +218,9 @@ def inventory(schemas, configured, *, services=None, selected=()):
     """Every tool definition with its size and where it sits, for the context page and the budget check."""
     rows, always_on, group_bytes = [], 0, {}
     groups, directories = grouped_schemas(schemas, configured, services)
+    offered = offer_groups(schemas, groups, directories, set(selected))
+    if offered is not schemas:
+        groups.setdefault(None, {})[EXPAND_TOOL_NAME] = offered[-1]
     for group, entries in groups.items():
         for name, schema in entries.items():
             size = schema_bytes(schema)

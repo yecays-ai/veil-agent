@@ -484,6 +484,27 @@ class WindowsInteractionTests(unittest.TestCase):
 
         self.assertEqual(control.sent_keys, 0)
 
+    def test_missing_automation_id_uses_the_same_identity_for_observation_and_action(self):
+        class Button:
+            ControlTypeName, Name = 'ButtonControl', 'Save'
+            IsOffscreen, IsEnabled = False, True
+            GetChildren = list
+            GetInvokePattern = Mock()
+
+            @property
+            def AutomationId(self):
+                raise OSError('UIA property unavailable')
+
+        backend = WindowsInteractionBackend()
+        selected = FakeInteractionBackend().windows[0]
+        backend._revalidate = lambda window, stop: window
+        backend._check_default_desktop = Mock()
+        backend._uia_search = lambda *_: contextlib.nullcontext()
+        backend._uia = lambda: SimpleNamespace(ControlFromHandle=lambda _: Button())
+        row, = backend.read_controls(selected, lambda: False)
+        meta = backend.inspect_control(selected, row['control_id'], lambda: False)
+        self.assertEqual((meta['name'], meta['automation_id']), ('Save', ''))
+
     def test_native_invoke_receipt_does_not_compare_unrelated_control_trees(self):
         backend, monitor = WindowsInteractionBackend(), FakeInputMonitor()
         selected = {'id': WINDOW_ID, 'handle': 100}

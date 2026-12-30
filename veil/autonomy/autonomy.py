@@ -696,7 +696,8 @@ class AutonomyController:
             budget_exhausted = True
             record.update(result='搁置', result_reason=str(exc), decision='后台预算不足，本次没有继续调用。')
             if not grant and not self.should_yield() and not self.chat.budget.wake_cost(self.chat.cfg.id, started_at):
-                approvals.request_autonomy_budget_shortfall(self)
+                if problem := approvals.request_autonomy_budget_shortfall(self):
+                    record['result_reason'] += ' ' + problem
         except (EmptyReplyError, RequestFailed, RequestNotSent, TooLong) as exc:
             record.update(result='失败', result_reason=str(exc), decision='本次自主请求未完成。')
         except UserError as exc:

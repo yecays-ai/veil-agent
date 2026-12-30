@@ -64,9 +64,13 @@ class HostCommandExecutionTests(unittest.TestCase):
         jobs = Mock()
         result = invoke_run_command(self.root, {'command': 'build', 'timeout': 7200, 'background': True}, jobs=jobs)
         self.assertEqual(result[1], '成功')
-        jobs.start.assert_called_once_with('build', self.root, 7200, None, detach=False)
+        jobs.start.assert_called_once_with('build', self.root, 7200, None, detach=False, label='')
+        from veil.tools.tool_facts import receipt_hashes
+        args = dict(command='build', background=True)
+        self.assertEqual(receipt_hashes('shell', args)['effect_hash'],
+                         receipt_hashes('shell', dict(args, label='Build A'))['effect_hash'])
         invoke_run_command(self.root, {'command': 'build', 'background': True}, jobs=jobs)
-        jobs.start.assert_called_with('build', self.root, None, None, detach=False)
+        jobs.start.assert_called_with('build', self.root, None, None, detach=False, label='')
         result = invoke_run_command(self.root, {'command': 'build', 'timeout': 1800}, jobs=jobs)
         self.assertEqual(result[1], '被拒绝')
 
@@ -465,9 +469,10 @@ class HostCommandExecutionTests(unittest.TestCase):
             host._save(dict(job_id=job, status='done', cwd=f'project-{i}', execution_task_id='previous' if not i else 'next'))
             os.utime(host._path(job), (1700000000 + i,) * 2)
         first = json.loads(job_control(jobs, {'action': 'list'}, owner=True)[0])
-        last = json.loads(job_control(jobs, {'action': 'list', 'offset': first['next_offset']}, owner=True)[0])
+        more = dict(action='list', offset=first['next_offset'], version=first['version'])
+        last = json.loads(job_control(jobs, more, owner=True)[0])
         small = json.loads(job_control(jobs, {'action': 'list', 'limit': 2}, owner=True)[0])
-        self.assertEqual(small, {'jobs': first['jobs'][:2], 'next_offset': 2})
+        self.assertEqual(small, dict(first, jobs=first['jobs'][:2], next_offset=2))
         self.assertIsNone(last['next_offset'])
         self.assertEqual(len(first['jobs'] + last['jobs']), 30)
         self.assertEqual(last['jobs'][-1]['cwd'], 'project-0')
@@ -482,6 +487,7 @@ class HostCommandExecutionTests(unittest.TestCase):
         subs.active[sub] = Mock()
         top = json.loads(job_control(jobs, {'action': 'list', 'limit': 1}, owner=True)[0])
         self.assertEqual(top['jobs'][0]['label'], 'research')
+        self.assertEqual(job_control(jobs, more, owner=True)[1], '被拒绝')
         subs.active.clear()
         self.assertEqual(json.loads(job_control(jobs, {'action': 'list'}, owner=True)[0])['jobs'], first['jobs'])
         self.assertEqual(json.loads(job_control(jobs, {'action': 'list'}, task_id='previous')[0])['jobs'], [])
@@ -679,6 +685,17 @@ class RealHostFileToolsTests(unittest.TestCase):
                     break
                 args['offset'] = int(match[1])
             self.assertCountEqual(names, [p.name for p in self.workspace.glob('*.txt')])
+
+    def test_recursive_globs_exclude_the_same_root_and_nested_matches(self):
+        (self.workspace / 'src').mkdir()
+        for name in ('top.py', 'src/nested.py'):
+            (self.workspace / name).touch()
+        args = dict(path='.', pattern='**/*.py')
+        results = invoke_host_file_tool(self.workspace, 'search_files', args)[0]
+        self.assertIn('top.py', results)
+        self.assertIn('nested.py', results)
+        args['excludePatterns'] = [args['pattern']]
+        self.assertEqual(invoke_host_file_tool(self.workspace, 'search_files', args)[0], 'No matches found.')
 
     def test_batch_read_does_not_open_undelivered_paths(self):
         first, second = self.workspace / 'first.txt', self.workspace / 'second.txt'
@@ -1239,6 +1256,10 @@ enabled = true
         write('二稿')
         version, state, _ = self.tools.invoke('case_the_lab', dict(operation='versions', path='draft.txt'))
         self.assertEqual(state, '成功')
+        preview = dict(operation='versions', path='draft.txt', version=version)
+        self.assertEqual(self.tools.invoke('case_the_lab', preview)[0], '初稿')
+        self.assertEqual(self.tools.invoke('case_the_lab', dict(preview, offset=1))[0], '稿')
+        self.assertEqual(self.tools.invoke('read_notes', dict(path='draft.txt'))[0], '二稿')
         restore = dict(operation='restore', version=version)
         self.assertEqual(self.tools.invoke('scribble', dict(restore, path='other.txt'))[1], '被拒绝')
         self.assertEqual(self.tools.invoke('scribble', dict(restore, path='draft.txt'))[1], '成功')
@@ -1450,7 +1471,7 @@ enabled = true
         try:
             for name in ('a.py', 'b.py'):
                 planned.append(('shell', {'command': f'& "{sys.executable}" {name}',
-                                                'cwd': str(project), 'background': True, 'timeout': 45}))
+                                                'cwd': str(project), 'background': True, 'label': name, 'timeout': 45}))
             launched = time.monotonic()
             chat.send('Run both project scripts in the background, then write final.txt from the result.')
             self.assertEqual(len(set(jobs)), 2, results)
@@ -1471,7 +1492,9 @@ enabled = true
             HostJobs(reboot_notices)
             self.assertEqual(len(reboot_notices.pending()), 2)
             self.assertIn('first is live', status_turn('output', job_id=jobs[0]))
-            self.assertIn(jobs[1], status_turn('list'))
+            listing = status_turn('list')
+            rows = json.loads(next(line for line in listing.splitlines() if line.startswith('{')))['jobs']
+            self.assertEqual({r['label']: r['job_id'] for r in rows}, dict(zip(('a.py', 'b.py'), jobs)))
             if os.environ.get('VEIL_HOST_JOB_ACCEPTANCE') == '1':
                 time.sleep(max(0, 31 - (time.monotonic() - launched)))
                 self.assertEqual(set(by_id().values()), {'running'})

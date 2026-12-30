@@ -13,13 +13,12 @@ from veil.core.facts import (
     tool_fact_rows, tool_fact_status as tool_fact_status,
 )
 from veil.paths import path_key
-from veil.tools.host_files import host_file_operation, normalized_edits, resolve_host_path, workspace_relative_path
+from veil.tools.host_files import host_file_operation, normalized_edits, resolve_host_path, workspace_relative_path, windows_path
 from veil.tools.job_control import is_live_job_poll
 from veil.tools.recorded_tools import normalized_target, previous_action, recorded_tool_name, recorded_target
 from veil.tools.tool_access import (
     POLLING_TOOLS, SIDE_EFFECT_TOOLS, WINDOWS_WRITES, replay_has_side_effect, sticker_write_requested,
 )
-from veil.tools.windows_file_scope import windows_path
 
 DEFAULT_RESULT_BYTES = 8192
 
@@ -72,26 +71,71 @@ def interrupted_wake_tools(rows, wake_id):
     return tools
 
 
-def autonomous_action_receipts(store, character):
-    """Read the business tool ledger, including outcomes outside the prompt's recent window."""
-    rows = (row for row in store.read_incremental(f'{character}/tools.jsonl')
-            if isinstance(row, dict) and row.get('autonomy_run_id'))
-    yield from side_effect_receipts(rows)
+def indexed_receipts(store, character, *, child=None, digests=(), autonomous=False):
+    # Use the ledger's own lifetime. Keep row references, and regroup only calls with new receipts.
+    with store.mutex:
+        state, extra = store.incremental_state(f'{character}/tools.jsonl')
+        if not state:
+            return []
+        rows = state['rows']
+        if extra:
+            rows, state = rows + extra, {}  # The unfinished last line may change.
+        calls, pending, effects, offset = state.get('receipts', ({}, {}, {}, 0))
+        changed = {}
+        for index in range(offset, len(rows)):
+            row = rows[index]
+            if not isinstance(row, dict) or not row.get('tool'):
+                continue
+            wake, request, call = bool(row.get('autonomy_run_id')), row.get('request_id'), row.get('call_id')
+            if not wake and not row.get('side_effect') and not row.get('subagent_id'):
+                continue
+            call_key = call if isinstance(call, str) and call else index
+            entries = calls.setdefault((wake, request), {}).setdefault(call_key, [])
+            entries.append(index)
+            changed[entries[0]] = entries
+        for key, entries in changed.items():
+            row, orphan = tool_call_outcome([rows[i] for i in entries])
+            if row.get('autonomy_run_id'):
+                unknown = _effect_uncertain(row, orphan)
+                digest = row.get('effect_hash', row.get('arguments_hash'))
+                if unknown is False and isinstance(digest, str):
+                    effects.setdefault(digest, {})[key] = entries
+            else:
+                unknown = row.get('side_effect') and (orphan or (
+                    row.get('foreground_unknown') and row.get('state') in ('出错', '结果未确认', '部分完成')))
+            if unknown:
+                pending[key] = entries
+            else:
+                pending.pop(key, None)
+        state['receipts'] = calls, pending, effects, len(rows)
+        if child:
+            return [tool_call_outcome([rows[i] for i in call]) for call in calls.get((False, child), {}).values()]
+        selected = dict(pending)
+        for digest in digests:
+            selected.update(effects.get(digest, {}))
+        return [tool_call_outcome([rows[i] for i in call]) for start, call in sorted(selected.items())
+                if bool(rows[start].get('autonomy_run_id')) == autonomous]
 
 
 def side_effect_receipts(rows):
     return _side_effects(tool_fact_rows(rows))
 
 
+def _effect_uncertain(row, orphaned):
+    name = recorded_tool_name(row)
+    if name in WINDOWS_WRITES or row.get('side_effect', name in SIDE_EFFECT_TOOLS or name.startswith('mcp__')):
+        status = tool_fact_status(row, orphaned=orphaned)
+        if status in ('succeeded', 'verified_executed', 'confirmation_required'):
+            return False
+        if status == 'unconfirmed' or row.get('state') == '部分完成':
+            return True
+    return None
+
+
 def _side_effects(facts):
     for row, orphaned in facts:
-        name = recorded_tool_name(row)
-        if name in WINDOWS_WRITES or row.get('side_effect', name in SIDE_EFFECT_TOOLS or name.startswith('mcp__')):
-            status = tool_fact_status(row, orphaned=orphaned)
-            if status in ('succeeded', 'verified_executed', 'confirmation_required'):
-                yield row, False
-            elif status == 'unconfirmed' or row.get('state') == '部分完成':
-                yield row, True
+        if (uncertain := _effect_uncertain(row, orphaned)) is not None:
+            yield row, uncertain
 
 
 def _target_hash(target):
@@ -100,13 +144,6 @@ def _target_hash(target):
 
 def autonomous_receipt_metadata(name, target, autonomy):
     return {'target_hash': _target_hash(target)} if autonomy and target != name else {}
-
-
-def _pending_receipts(store, character, active_run):
-    for row, uncertain in autonomous_action_receipts(store, character):
-        if (uncertain and row.get('autonomy_run_id') != active_run
-                and row.get('request_id') and row.get('call_id')):
-            yield row
 
 
 def _verification_view(row):
@@ -119,25 +156,14 @@ def unresolved_autonomous_actions(store, character, active_run=None, *, recent_l
     if long_tasks is not None:
         for row in long_tasks.legacy_unknown_actions():
             yield _verification_view({**row, 'path': row['target']})
-    current = map(_verification_view, _pending_receipts(store, character, active_run))
-    yield from current if recent_limit is None else deque(current, maxlen=recent_limit)
-
-
-def _foreground_receipts(store, character, active_subagents):
-    rows = (row for row in store.read_incremental(f'{character}/tools.jsonl')
-            if isinstance(row, dict) and row.get('side_effect') is True
-            and not row.get('autonomy_run_id'))
-    for row, orphaned in tool_fact_rows(rows):
-        if not row.get('request_id') or not row.get('call_id'):
-            continue
-        if orphaned and row.get('subagent_id') not in active_subagents:
-            yield row
-        elif row.get('foreground_unknown') and row['state'] in ('出错', '结果未确认', '部分完成'):
-            yield row
+    current = (r for r, _ in indexed_receipts(store, character, autonomous=True)
+               if r.get('request_id') and r.get('call_id') and r.get('autonomy_run_id') != active_run)
+    yield from map(_verification_view, current if recent_limit is None else deque(current, maxlen=recent_limit))
 
 
 def unresolved_foreground_actions(store, character, *, active_subagents=()):
-    return map(_verification_view, _foreground_receipts(store, character, active_subagents))
+    return (_verification_view(row) for row, orphan in indexed_receipts(store, character)
+            if row.get('request_id') and row.get('call_id') and (not orphan or row.get('subagent_id') not in active_subagents))
 
 
 def append_tool_receipt(store, character, row):
@@ -158,6 +184,8 @@ def call_effect(name, arguments):
         return True
     if name == 'quest_check':
         return action == 'stop'
+    if name == 'memory_checkup':
+        return action == 'append'
     if name in ('life_record', 'thought', 'pocket', 'ledger'):
         return action not in ('list', 'view', 'list_closed')
     if name == 'scribble' and arguments.get('dryRun') is True:
@@ -206,6 +234,10 @@ def _blocks_replay(row, orphaned, *, recovering):
     return status in ('succeeded', 'confirmation_required') or state == '已停止' or bool(row.get('queued_ids'))
 
 
+def shell_effect_arguments(args):
+    return {key: value for key, value in args.items() if key != 'label'} if isinstance(args, dict) else args
+
+
 def receipt_hashes(name, args, *, workspace=None):
     """Preserve the supplied arguments for verification, match retries by what would run."""
     hashes = {'arguments_hash': stable_hash(args)}
@@ -217,6 +249,8 @@ def receipt_hashes(name, args, *, workspace=None):
             body['prompt'] = body['prompt'].strip()
         if body.get('include_self_reference') is False:
             del body['include_self_reference']
+    elif name == 'shell':
+        body = shell_effect_arguments(args)
     elif workspace and name in ('scribble', 'shove_it'):
         body = args.copy()
         if body.get('operation') == 'move':
@@ -331,10 +365,8 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
     interrupted = (recent.get('started_at') if recent.get('program_stop_reason')
                    or recent.get('result') in ('部分完成', '被打断', '失败') else None)
     previous_finished = timeline_time(recent.get('finished_at'))
-    autonomous_receipts = None
 
     def guard(name, arguments, target, *, hashes=None, current=(), switched_at=0):
-        nonlocal autonomous_receipts
         if long_tasks and target:
             try:
                 legacy_name, _ = host_file_operation(name, arguments)
@@ -359,12 +391,14 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
 
         if not autonomy:
             return None
-        if autonomous_receipts is None:
-            autonomous_receipts = list(autonomous_action_receipts(store, character))
         actions = list(_side_effects(current))
         active_requests = {row.get('request_id') for row, _ in actions}
         previous, payload = previous_action(name, arguments)
-        for row, uncertain in reversed(autonomous_receipts + actions):
+        digests = set(hashes.values())
+        if payload is not arguments:
+            digests.add(stable_hash(payload))
+        prior_actions = indexed_receipts(store, character, autonomous=True, digests=digests)
+        for row, uncertain in reversed([*_side_effects(prior_actions), *actions]):
             if recorded_tool_name(row) not in (name, previous):
                 continue
             same_args = _same_action(row, **hashes) or (payload is not arguments and _same_action(row, stable_hash(payload)))
@@ -393,12 +427,15 @@ def verified_not_executed(store, character, checkpoint_request_id, item, argumen
     request_id = item.get('request_id') or checkpoint_request_id
     call_id = item.get('call_id')
     args_hash = tool_arguments_hash(json.dumps(arguments))
+    name = recorded_tool_name(item)
+    effect_hash = stable_hash(shell_effect_arguments(arguments)) if name == 'shell' else None
     rows = (row for row in store.read_incremental(f'{character}/tools.jsonl')
             if isinstance(row, dict) and row.get('request_id') == request_id and row.get('call_id')
             and (call_id is None or row['call_id'] == call_id))
-    name = recorded_tool_name(item)
     matches = [row for row, orphaned in tool_fact_rows(rows)
-               if not orphaned and name and recorded_tool_name(row) == name and row.get('arguments_hash') == args_hash]
+               if not orphaned and name and recorded_tool_name(row) == name
+               and (row.get('arguments_hash') == args_hash or
+                    (effect_hash is not None and _same_action(row, args_hash, effect_hash)))]
     # A legacy checkpoint has no call ID. Never choose between repeated calls.
     return (len(matches) == 1 and matches[0].get('verified_by') == 'user'
             and matches[0]['state'] == '已核实未执行')

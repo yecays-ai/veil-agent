@@ -749,6 +749,13 @@ max_result_bytes = 200
         self.assertIn('The tool received: {bad', model.call_args_list[1].args[0][-1]['content'])
         self.assertTrue(any('arguments are not a valid JSON object' in line for line in output))
 
+    def test_null_cannot_end_the_chat_turn(self):
+        call = self.message([self.tool_call('stay_silent', 'null', 'bad')])
+        model = Mock(side_effect=[(call, 100, 20, 0), (self.message(content='Still here.'), 120, 20, 0)])
+        chat = Chat(self.cfg, self.store, self.budget, model, tools=stub_tools('read_notes'), output=lambda *_: None)
+        self.assertEqual(chat.send('Are you there?'), 'Still here.')
+        self.assertEqual(self.store.read('test/tools.jsonl')[-1]['state'], '被拒绝')
+
     def test_empty_or_null_arguments_call_a_tool_without_parameters(self):
         # some models send '' or 'null' for tools that take no arguments.
         for raw in ('', 'null'):

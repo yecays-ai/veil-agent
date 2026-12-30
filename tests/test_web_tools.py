@@ -349,6 +349,15 @@ class WebToolsTests(unittest.TestCase):
         self.assertIn('fixture body', text)
         self.assertEqual(worker.call.call_args.args[1]['url'], url)
 
+    def test_long_page_cursor_is_usable(self):
+        worker = Mock()
+        _, _, tools, _ = self.make_tools(worker=worker)
+        worker.call.side_effect = ['x' * 1033 + '\n\n<error>Content truncated. Call the fetch tool with a start_index of 1000033 to get more content.</error>', 'tail']
+        args = dict(url='https://example.com/book', start_index=999000)
+        first = tools.invoke('skim_page', args)[0]
+        args['start_index'] = int(first.rsplit('start_index=', 1)[1].rstrip('.'))
+        self.assertTrue(tools.invoke('skim_page', args)[0].endswith('tail'))
+
     def test_small_fetch_page_preserves_actual_unicode_cursor(self):
         worker = Mock()
         url = 'https://example.com:443/a/../b'

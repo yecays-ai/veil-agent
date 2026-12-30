@@ -11,9 +11,9 @@ from veil.core.agent_types import identity_fields, identity_text, preserve_ident
 from veil.paths import atomic_write_bytes
 
 LIFE_TOOL = SimpleNamespace(name='life_record', description=(
-    'Life: event (time for reminders), note (daily/weekly), plan, deadline (date due, no reminder). '
-    'List by kind: deadline shows days left; event supports date range. Mood: empty clears. '
-    'List sticky; reply with id/content, or delete_reply with id/reply_id to withdraw your own reply. Followup: weekly note by id, due today or yesterday (reminded/snoozed/completed/cancelled/active); snoozed_until must include timezone. Period is read-only, null end unrecorded. Delete only events, notes, plans, and deadlines you wrote.'), inputSchema={
+    'List by kind. Events support date ranges and timed reminders. Deadlines show days left without reminders. '
+    'Empty mood clears. Sticky reply: id/content; withdraw yours: id/reply_id. Weekly note followup by id today or yesterday, '
+    'include timezone when snoozing. Period read-only, null end unrecorded. Delete only your entries.'), inputSchema={
         'type':'object','additionalProperties':False,
         'properties':{'action':{'type':'string','enum':['list','create','update','delete','mood','reply','delete_reply','followup']},
             'id':{'type':'string'},'reply_id':{'type':'string'},'kind':{'type':'string','enum':['event','note','plan','sticky','period','deadline']},

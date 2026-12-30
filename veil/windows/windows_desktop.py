@@ -109,6 +109,10 @@ def _is_protected_window(w):
     return str(w.get('process', '')).casefold() in PROTECTED_PROCESSES or bool(SENSITIVE_WINDOW_TITLE.search(str(w.get('title', ''))))
 
 
+def _control_labels(control):
+    return _text(control.Name, 240), _safe_attr(lambda: _text(control.AutomationId, 160), '')
+
+
 def _control_identity(window_id, control, path, auto_id, kind, name):
     rt_id = _safe_attr(lambda: list(control.GetRuntimeId()), [])
     key = json.dumps([window_id, list(path), rt_id, auto_id, kind, name], ensure_ascii=False, separators=(',', ':')).encode()
@@ -296,8 +300,7 @@ class WindowsDesktopBackend:
                     kind = str(control.ControlTypeName or '')
                     if kind in ('EditControl', 'DocumentControl'):
                         self._check_password(control, 'An input field could not be checked safely.')
-                    name = _text(control.Name, 240)
-                    auto_id = _safe_attr(lambda c=control: _text(c.AutomationId, 160), '')
+                    name, auto_id = _control_labels(control)
                     sensitive = sensitive_control_label(control, name, auto_id)
                     sens_input = sens_parent or (sensitive and kind in ('EditControl', 'DocumentControl'))
                     if not bool(control.IsOffscreen):
@@ -340,11 +343,11 @@ class WindowsDesktopBackend:
         if kind not in ('EditControl', 'DocumentControl', 'TextControl', 'ListItemControl', 'DataItemControl', 'ComboBoxControl'):
             return ''
         if (pat := _safe_attr(lambda: control.GetValuePattern())):
-            if (value := _safe_attr(lambda: str(pat.Value or ''))) is not None:
-                return value
+            if (value := _safe_attr(lambda: pat.Value)) is not None:
+                return str(value)
         if kind in ('EditControl', 'DocumentControl'):
-            return _safe_attr(lambda: str(control.GetTextPattern().DocumentRange.GetText(MAX_CONTROL_TEXT + 1) or ''), '')
-        return ''
+            return _safe_attr(lambda: control.GetTextPattern().DocumentRange.GetText(MAX_CONTROL_TEXT + 1))
+        return None
 
     @staticmethod
     @contextmanager

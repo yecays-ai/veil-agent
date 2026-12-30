@@ -213,7 +213,7 @@ tool_groups = ["web", "github"]
         cfg = replace(self.cfg, tools={**self.cfg.tools, 'tool_groups': ()})
         chat = Chat(cfg, store, Budget(store), Mock(), tools=self.tools, output=lambda *_: None)
         names = {schema['function']['name'] for schema in chat_tools.tool_schemas(chat)}
-        self.assertIn('rabbit_hole', names)
+        self.assertLessEqual({'rabbit_hole', 'beg_lan', 'swap_brain'}, names)
         self.assertNotIn('expand_capability', names)
 
     def test_unknown_group_in_config_is_refused(self):

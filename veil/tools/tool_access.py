@@ -77,7 +77,7 @@ TOOL_ACCESS = {
                      'mcp__galatea_garden__get_self', 'mcp__galatea_garden__get_thread',
                      'mcp__galatea_garden__get_tool_schema', 'mcp__galatea_garden__list_activity',
                      'mcp__galatea_garden__list_games', 'mcp__galatea_garden__list_threads'), 'rd'),
-    **dict.fromkeys(('recall', 'mem_shelf', 'memory_history', 'read_memory', 'mcp__galatea_garden__nostos_status',
+    **dict.fromkeys(('profile_sheet', 'patch_notes', 'recall', 'mem_shelf', 'memory_history', 'read_memory', 'mcp__galatea_garden__nostos_status',
                      'mcp__nowhere__atlas', 'mcp__nowhere__journal', 'mcp__nowhere__journeys_list',
                      'mcp__nowhere__listen', 'mcp__nowhere__look', 'mcp__nowhere__look_around',
                      'mcp__nowhere__marks', 'mcp__nowhere__notebook', 'mcp__nowhere__postcards',

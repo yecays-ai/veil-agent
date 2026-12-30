@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 from datetime import datetime, timezone
 import fnmatch
+from functools import lru_cache
 import hashlib
 from io import BytesIO, TextIOWrapper
 import os
@@ -11,6 +12,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import time
 from types import SimpleNamespace
 from zipfile import BadZipFile, ZipFile
 
@@ -23,6 +25,7 @@ from veil.tools.tool_failures import ArgumentError
 
 DEFAULT_MAX_RESULT_BYTES = 8192
 GIFT_PREFIXES = {'@desktop': 'desktop', '@documents': 'documents', '@pictures': 'pictures'}
+READ_FOLDERS = {**GIFT_PREFIXES, '@downloads': 'downloads'}
 GIFT_SUFFIXES = {'.txt', '.md', '.html', '.htm', '.svg', '.csv', '.json', '.css', '.xml',
                  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.pdf'}
 _DOCUMENT_SUFFIXES = {'.docx', '.pdf'}
@@ -43,7 +46,7 @@ _ALLOWED_FILE_TOOL_KEYS = {
     'read_multiple_files': frozenset({'paths'}),
     'shove_it': frozenset({'path', 'destination'}),
     'file_hash': frozenset({'path'}),
-    'file_versions': frozenset({'path', 'offset'}),
+    'file_versions': frozenset({'path', 'offset', 'version'}),
     'restore_file': frozenset({'path', 'version'}),
     'look_pic': frozenset({'path'}),
     'create_directory': frozenset({'path'}),
@@ -56,10 +59,11 @@ _ALLOWED_FILE_TOOL_KEYS = {
 
 HOST_FILE_TOOLS = (
     local_tool('case_the_lab',
-          'List paths, tree paths or glob matches. hash checks workspace SHA-256. versions lists backup IDs for a workspace file.',
+          'List paths, tree paths or glob matches. hash checks workspace SHA-256. versions: list workspace backup IDs or preview one by version.',
           {'operation': {'type': 'string', 'enum': list(BROWSE_OPERATIONS)},
            'path': {'type': 'string', 'description': 'Defaults to workspace except info/hash.'},
-           'offset': {'type': 'integer', 'minimum': 0, 'description': 'Continue a listing at the returned entry offset.'},
+           'version': {'type': 'string'},
+           'offset': {'type': 'integer', 'minimum': 0, 'description': 'Entries, or characters for a preview.'},
            'sortBy': {'type': 'string', 'enum': ['name', 'size']},
            'pattern': {'type': 'string', 'description': 'Glob for find, e.g. **/*.md.'},
            'excludePatterns': {'type': 'array', 'items': {'type': 'string'}}}),
@@ -81,6 +85,10 @@ HOST_FILE_TOOLS = (
            'dryRun': {'type': 'boolean'}}, required=('path',)),
 )
 HOST_FILE_TOOL_NAMES = frozenset(tool.name for tool in HOST_FILE_TOOLS)
+
+
+def windows_path(path):
+    return isinstance(path, str) and path.replace('\\', '/').partition('/')[0].casefold() in READ_FOLDERS
 
 
 def file_tool_for_role(tool, *, gifts, folder_reads):
@@ -277,31 +285,31 @@ def _open_regular_file(target, label):
     return handle, info
 
 
-_LINE_BREAK = re.compile(r'\r\n|\r|\n')
-
-
 def _line_ends(reader, should_stop):
     pos = last = 0
-    prev_cr = False
+    carry = ''
     while chunk := reader.read(65536):
         _check_scan(should_stop)
-        start = 0
-        if prev_cr:
-            if chunk[0] == '\n':
-                start = 1
-            last = pos + start
-            yield last
-        prev_cr = chunk[-1] == '\r'
-        stop = len(chunk) - 1 if prev_cr else len(chunk)
-        for match in _LINE_BREAK.finditer(chunk, start, stop):
+        chunk = carry + chunk
+        carry = '\r' if chunk.endswith('\r') else ''
+        if carry:
+            chunk = chunk[:-1]
+        for match in re.finditer(r'\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]', chunk):
             last = pos + match.end()
             yield last
         pos += len(chunk)
-    if pos > last:
-        yield pos
+    if carry or pos > last:
+        yield pos + len(carry)
 
 
-def _read_single_text(target, offset, capacity, head=None, tail=None, scoped=False, should_stop=None, expected=None):
+@lru_cache(maxsize=32)
+def _bookmark(path, version):
+    # Only a seek cookie and character offsets survive closing the file.
+    return SimpleNamespace(page=None)
+
+
+def _read_single_text(target, offset, capacity, head=None, tail=None, scoped=False, should_stop=None, expected=None, backup=None):
+    opened_at = time.time_ns()
     try:
         path_info = target.lstat()
     except FileNotFoundError:
@@ -309,7 +317,7 @@ def _read_single_text(target, offset, capacity, head=None, tail=None, scoped=Fal
     handle, info = _open_regular_file(target, 'File')
     with handle:
         identity = file_identity(path_info)
-        version = hashlib.sha256(repr((identity, head, tail)).encode()).hexdigest()[:16]
+        version = backup or hashlib.sha256(repr((identity, head, tail)).encode()).hexdigest()[:16]
         if expected is not None and expected != version:
             raise ValueError('File or text selection changed; restart the read without an offset.')
         suffix = target.suffix.lower()
@@ -330,22 +338,28 @@ def _read_single_text(target, offset, capacity, head=None, tail=None, scoped=Fal
         if scoped and info.st_size > 512 * 1024:
             raise ValueError('Windows text file exceeds the read limit.')
         with TextIOWrapper(handle, encoding='utf-8-sig', newline='') as reader:
+            # Same-size rewrites may share a Windows clock tick.
+            cursor = _bookmark(target, (identity, head, tail)) if info.st_size > capacity and info.st_mtime_ns < opened_at else None
+            previous = cursor.page if cursor else None
             remaining, length = offset, None
-            if tail:
-                skip = sum(1 for _ in _line_ends(reader, should_stop)) - tail
-                reader.seek(0)
-                if skip > 0:
-                    for number, end in enumerate(_line_ends(reader, should_stop), 1):
-                        if number == skip:
-                            remaining += end
-                            break
+            if previous and offset > previous[0]:
+                prior, position, length = previous
+                reader.seek(position)
+                remaining -= prior
+            elif head or tail:
+                # Locate the boundary in constant space, even for a very long final line.
+                line = head
+                if tail:
+                    line = sum(1 for _ in _line_ends(reader, should_stop)) - tail
                     reader.seek(0)
-            elif head:
-                for number, end in enumerate(_line_ends(reader, should_stop), 1):
-                    if number == head:
+                if line > 0:
+                    ends = _line_ends(reader, should_stop)
+                    end = next((n for i, n in enumerate(ends, 1) if i == line), None)
+                    reader.seek(0)
+                    if head:
                         length = end
-                        break
-                reader.seek(0)
+                    else:
+                        remaining += end or 0
             if length is not None and offset > length:
                 raise ValueError(f'offset must be an integer from 0 to {length}.')
             while remaining:
@@ -357,12 +371,15 @@ def _read_single_text(target, offset, capacity, head=None, tail=None, scoped=Fal
                     raise ValueError(f'offset must be an integer from 0 to {offset - remaining}.')
             if offset or head or tail:
                 _check_scan(should_stop)
+            position = reader.tell() if cursor else None
             text = reader.read(capacity + 1 if length is None else min(capacity + 1, length - offset))
             check_unchanged(target, path_info)
+            if cursor:
+                cursor.page = offset, position, length
     return _render_text_page(text, capacity, offset, version, more=len(text) > capacity)
 
 
-def read_text_page(target, args, capacity, *, scoped=False, should_stop=None):
+def read_text_page(target, args, capacity, *, scoped=False, should_stop=None, backup=None):
     offset, head, tail = args.get('offset', 0), args.get('head'), args.get('tail')
     if type(offset) is not int or offset < 0:
         raise ValueError('offset must be a non-negative integer.')
@@ -375,7 +392,7 @@ def read_text_page(target, args, capacity, *, scoped=False, should_stop=None):
     if version is not None and (not isinstance(version, str) or not version):
         raise ValueError('version must be the value returned with the page.')
     try:
-        return _read_single_text(target, offset, capacity, head, tail, scoped, should_stop, version)
+        return _read_single_text(target, offset, capacity, head, tail, scoped, should_stop, version, backup)
     except UnicodeDecodeError as exc:
         raise ValueError('File is not valid UTF-8 text.') from exc
 
@@ -418,7 +435,8 @@ def _walk_entry(path, visible):
 
 
 def _matches_any(rel_posix, name, patterns):
-    return any(isinstance(p, str) and p and (fnmatch.fnmatch(name, p) or fnmatch.fnmatch(rel_posix, p)) for p in patterns or ())
+    return any(isinstance(p, str) and p and (fnmatch.fnmatch(name, p) or fnmatch.fnmatch(rel_posix, p)
+               or (p.startswith('**/') and fnmatch.fnmatch(rel_posix, p[3:]))) for p in patterns or ())
 
 
 class _ScanStopped(Exception):
@@ -495,7 +513,7 @@ def _matching_entries(root, pat, exclude_patterns, visible, scoped, should_stop)
                 kept.append(d)
             elif scoped:
                 continue
-            if fnmatch.fnmatch(d, pat) or fnmatch.fnmatch(rel, pat):
+            if _matches_any(rel, d, (pat,)):
                 yield entry
         dirnames[:] = kept
         for f in sorted(filenames, key=str.casefold):
@@ -504,7 +522,7 @@ def _matching_entries(root, pat, exclude_patterns, visible, scoped, should_stop)
             entry = Path(current) / f
             if _matches_any(rel, f, exclude_patterns) or (scoped and not _walk_entry(entry, visible)):
                 continue
-            if fnmatch.fnmatch(f, pat) or fnmatch.fnmatch(rel, pat) or (pat.startswith('**/') and fnmatch.fnmatch(f, pat[3:])):
+            if _matches_any(rel, f, (pat,)):
                 yield entry
 
 
@@ -616,12 +634,12 @@ def _handle_delete(target, summary, version_hook):
     return f'Deleted {target} ({expected.st_size if regular else 0} bytes).', '成功', summary
 
 
-def _handle_read_multiple(workspace, args, max_result_bytes, resolve_path, should_stop, read_item):
+def _handle_read_multiple(workspace, args, max_result_bytes, resolve_path, should_stop, read_windows):
     paths = args.get('paths')
     if not isinstance(paths, list) or not paths:
         return 'read_multiple_files requires a non-empty paths list.', '被拒绝', 'read_multiple_files'
     blocks, summaries, failures = [], [], []
-    used, next_index, partial, stopped = 0, 0, '', False
+    remaining, partial, stopped = max_result_bytes, '', False
     # Reserve the notice before reading the next file; no hidden reads after the
     # result is full. A partial file keeps its own character offset and version.
     def unread(index):
@@ -637,30 +655,22 @@ def _handle_read_multiple(workspace, args, max_result_bytes, resolve_path, shoul
             stopped = True
             break
         header = ('\n---\n' if blocks else '') + f'{item}:\n'
-        room = max_result_bytes - used - len(header.encode('utf-8')) - len(unread(index + 1).encode('utf-8'))
+        room = remaining - len(header.encode()) - len(unread(index + 1).encode())
         if room <= 0:
             break
-        if read_item:
-            content, state, summary = read_item(item, room)
+        if read_windows and windows_path(item):
+            content, state, summary = read_windows('read_notes', {'path': item}, room, should_stop)
         else:
-            try:
-                target = resolve_path(workspace, item)
-                content = read_text_page(target, {}, room, should_stop=should_stop)
-                summary, state = workspace_relative_path(workspace, target), '成功'
-            except _ScanStopped:
-                stopped = True
-                break
-            except (OSError, ValueError) as exc:
-                content, state = f'Error - {exc}', '出错'
+            content, state, summary = invoke_host_file_tool(
+                workspace, 'read_notes', {'path': item}, max_result_bytes=room,
+                resolve_path=resolve_path, should_stop=should_stop)
         if state == '已停止':
             stopped = True
             break
-        block = header + str(content)
-        if len(block.encode('utf-8')) > max_result_bytes - used - len(unread(index + 1).encode('utf-8')):
+        if len(content.encode()) > room:
             break
-        blocks.append(block)
-        used += len(block.encode('utf-8'))
-        next_index = index + 1
+        blocks.append(header + content)
+        remaining -= len(blocks[-1].encode())
         if state == '成功':
             if getattr(content, 'result_state', None) == '已截断':
                 partial = str(item)
@@ -669,10 +679,9 @@ def _handle_read_multiple(workspace, args, max_result_bytes, resolve_path, shoul
         else:
             failures.append((item, state))
 
-    notice = unread(next_index)
-    if stopped:
-        notice = '\n[Stopped; the remaining files were not read.]'
-    if len(notice.encode('utf-8')) > max_result_bytes - used:
+    next_index = len(blocks)
+    notice = '\n[Stopped; the remaining files were not read.]' if stopped else unread(next_index)
+    if len(notice.encode()) > remaining:
         notice = '\n[已截断; read remaining paths individually.]'
     text = ''.join(blocks) + notice
     if partial or notice:
@@ -693,7 +702,7 @@ def _handle_read_multiple(workspace, args, max_result_bytes, resolve_path, shoul
 
 def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES,
                           version_hook=None, resolve_path=resolve_host_path, scoped=False,
-                          should_stop=None, read_item=None, search_prefix=''):
+                          should_stop=None, read_windows=None, search_prefix=''):
     if not isinstance(args, dict):
         return 'Arguments must be a JSON object.', '被拒绝', name
     if should_stop and should_stop():
@@ -746,7 +755,7 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
             t, s = target()
             return read_text_page(t, args, max_result_bytes, scoped=scoped, should_stop=should_stop), '成功', s
         if name == 'read_multiple_files':
-            return _handle_read_multiple(workspace, args, max_result_bytes, resolve_path, should_stop, read_item)
+            return _handle_read_multiple(workspace, args, max_result_bytes, resolve_path, should_stop, read_windows)
         if name == 'look_pic':
             t, s = target()
             return _read_single_image(t), '成功', s
@@ -776,11 +785,9 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
         return f'Unsupported host file tool: {name}', '被拒绝', name
     except _ScanStopped as exc:
         return str(exc), '已停止', str(args.get('path', name))
-    except FileNotFoundError as exc:
-        return str(exc), '出错', str(args.get('path', name))
     except PermissionError as exc:
         return f'Permission denied: {exc}', '出错', str(args.get('path', name))
-    except (IsADirectoryError, NotADirectoryError) as exc:
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError) as exc:
         return str(exc), '出错', str(args.get('path', name))
     except ValueError as exc:
         return str(exc), '被拒绝', str(args.get('path', name))

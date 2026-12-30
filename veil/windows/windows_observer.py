@@ -80,10 +80,18 @@ def bounded_payload_json(payload, text, max_bytes):
             if not owner or not (rows := owner.get(key)) or not isinstance(rows, list):
                 continue
             owner[key], owner['truncated'] = [], True
-            if key == 'controls':
-                owner['controls_truncated'] = True
             start = owner.get('offset', 0)
             owner['next_offset'] = start + len(rows)
+            if key == 'controls':
+                owner['controls_truncated'] = True
+                # Reserve the cursor even on the last page, where null may be wider than the offset.
+                first_size = len(encode(rows[0]).encode())
+                if len(rows) == 1:
+                    owner['next_offset'] = None
+                for field in ('title', 'application', 'uia_note', 'visual_fallback'):
+                    if len(encode(bounded).encode()) + first_size <= budget:
+                        break
+                    owner.pop(field, None)
             room = budget - len(encode(bounded).encode('utf-8'))
             if key == 'icons' and room < len(encode(rows[0]).encode('utf-8')):
                 # Keep the actionable icon ahead of monitor geometry on small pages.

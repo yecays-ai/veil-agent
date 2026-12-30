@@ -125,6 +125,18 @@ class PendingApprovalsTests(unittest.TestCase):
             self.pending.add('new request')
             self.assertEqual(self.pending.list()['pending'], 2)
 
+    def test_telling_the_role_does_not_spend_an_approved_budget(self):
+        with patch('veil.tools.pending_approvals.MAX_ITEMS', 2):
+            grant = self.pending.add('budget', kind='budget', target={'activity': 'chat'}, amount_cny='1')
+            old = self.pending.add('old')
+            for item in (grant, old):
+                self.pending.decide(item['id'], 'approved')
+                self.pending.mark_told((item['id'],))
+            self.pending.add('new')
+            self.assertEqual(self.pending.next_budget_grant('chat')['id'], grant['id'])
+            self.assertEqual(self.pending.take_next_budget_grant(lambda: False, activity='chat'), 1)
+            self.assertIsNone(self.pending.next_budget_grant('chat'))
+
     def test_expired_request_stays_in_history_without_context_injection(self):
         item = self.pending.add('已过期的申请')
         later = datetime.now().astimezone() + timedelta(days=30)

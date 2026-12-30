@@ -104,7 +104,7 @@ export function LifeRecordDetails({
                 onSubmit={(e) => {
                   e.preventDefault();
                   const progress = String(new FormData(e.currentTarget).get("evidence") ?? "").trim();
-                  void action({ id: row.id, state: "completed", progress_update: progress || undefined });
+                  void action({ id: row.id, state: "completed", expected_revision: row.revision, progress_update: progress || undefined });
                 }}
               >
                 <input name="evidence" maxLength={500} className={input} style={surface} placeholder="完成结果（选填）" />

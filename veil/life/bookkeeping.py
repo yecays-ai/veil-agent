@@ -362,17 +362,17 @@ def execute(chat, body=None, *, actor='user', record_id=None):
 
 
 BOOKKEEPING_TOOL = {'type':'function','function':{
-    'name':'ledger','description':'View the shared real ledger, complete filtered totals, account balances and current billing-cycle budgets, or record a real transaction for the user (memberId lan) or the current character (memberId peter) when the expense or income actually occurred and its amount is known. Never enter virtual allowance or API usage here; those have their own tools/accounting.',
+    'name':'ledger','description':'Shared ledger: filtered totals, balances and current budgets. Record only real transactions with known amounts (lan=user, peter=character). Exclude virtual allowance and API usage.',
     'parameters':{'type':'object','properties':{
         'action':{'type':'string','enum':['view','add_transaction']},
         'memberId':{'type':'string','enum':['lan','peter']},
-        'month':{'type':'string','description':'Filter view by billing cycle YYYY-MM or current. Omit for all history.'},
+        'month':{'type':'string','description':'Cycle YYYY-MM or current; omit for all.'},
         'offset':{'type':'integer','minimum':0},
         'data':{'type':'object','properties':{
             'title':{'type':'string'},'memberId':{'type':'string','enum':['lan','peter']},
             'type':{'type':'string','enum':['expense','income']},'category':{'type':'string'},
             'amount_cents':{'type':'integer'},'dateKey':{'type':'string'},'timeLabel':{'type':'string'},
-            'note':{'type':'string'},'accountId':{'type':'string','description':'Actual payment account ID; defaults to Alipay if omitted.'},
+            'note':{'type':'string'},'accountId':{'type':'string','description':'Payment account ID; default Alipay.'},
             'isShared':{'type':'boolean'},
         },'required':['title','memberId','type','amount_cents','dateKey','timeLabel','category'],
         'additionalProperties':False},
