@@ -234,19 +234,34 @@ def _offer_reaction_reply(hub, payload):
 
 
 def publish_interaction_update(hub, chat, payload):
+    kind, mid = payload['kind'], payload.get('message_id')
     fields = {key: payload[key] for key in ('has_heart', 'voice_state', 'reactions', 'favorite',
                                              'character_favorite', 'character_favorite_note') if key in payload}
-    if fields:
-        hub.push('message_updated', '', message_id=payload['message_id'], **fields)
-    if activity := payload.get('activity'):
-        eid = hub.push('interaction_activity', **activity)
+    activity = payload.get('activity')
+    with hub.cond:
+        if kind in interaction.MESSAGE_STATE_EVENTS:
+            # A committed receipt can be published after a newer receipt or after source removal.
+            row = processing.find_chat_row(chat, mid)
+            if is_shared_chat_message(row):
+                fields = interaction.current_message_update(chat, kind, payload['actor'], mid)
+            else:
+                fields = {}
+        if fields:
+            hub.push('message_updated', '', message_id=mid, **fields)
+        if activity and activity.get('message_id'):
+            row = processing.find_chat_row(chat, mid)
+            if not row or row.get('recalled'):
+                activity = interaction.interaction_activity(chat, payload['receipt'])
+        if activity:
+            eid = hub.push('interaction_activity', **activity)
+        if 'relationship' in payload:
+            hub.push('relationship_updated', '', relationship=interaction.relationship_state(chat))
+    if activity:
         if payload.get('soft_notice'):
             from veil.autonomy import phone_push
             phone_push.notify(chat.cfg, 'interaction', store=chat.store, body=activity['text'], view=(hub, eid))
-        if payload.get('offer_reply'):
+        if payload.get('offer_reply') and activity.get('message_id'):
             _offer_reaction_reply(hub, {**activity, 'emoji': payload['emoji']})
-    if 'relationship' in payload:
-        hub.push('relationship_updated', '', relationship=payload['relationship'])
 
 
 def _heart_ids(chat, rows):

@@ -3,9 +3,12 @@ import json
 import re
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Barrier, BrokenBarrierError, Condition, local
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from tests.chat_fixture import write_character
 from veil import interaction
@@ -80,6 +83,107 @@ class InteractionAwarenessTests(unittest.TestCase):
         model = model_interaction_timeline(chat)
         self.assertEqual([row['time'] for row in visible], [row['time'] for row in model])
 
+    def test_concurrent_message_interactions_commit_each_behavior_once(self):
+        chat, _ = _make_chat(self.root)
+        stamp = datetime.now(timezone.utc).isoformat()
+        for mid, role in (('reaction', 'assistant'), ('voice', 'assistant'), ('heard', 'user')):
+            chat.store.append(chat.path, {'role': role, 'message_id': mid, 'content': 'fixture',
+                                          'media': {'kind': 'voice', 'id': mid}, 'time': stamp})
+        updates = []
+        chat.interaction_updated = updates.append
+        original_read = interaction.read_interactions
+
+        def together(left, right):
+            start, snapshots = Barrier(2), Barrier(2)
+            thread = local()
+
+            def overlapping_read(*args, **kwargs):
+                rows = original_read(*args, **kwargs)
+                if not getattr(thread, 'initial_read', False):
+                    thread.initial_read = True
+                    try:
+                        # The old read/decide/write path lets both workers see the same stale state.
+                        snapshots.wait(timeout=0.5)
+                    except BrokenBarrierError:
+                        pass  # A serialized transaction must finish before the next initial read.
+                return rows
+
+            def run(action):
+                start.wait(timeout=5)
+                return action()
+
+            with patch.object(interaction, 'read_interactions', side_effect=overlapping_read), ThreadPoolExecutor(2) as workers:
+                a, b = workers.submit(run, left), workers.submit(run, right)
+                return a.result(timeout=5), b.result(timeout=5)
+
+        def events(mid):
+            return interaction.read_interactions(chat, message_id=mid)
+
+        def nudge(action, **kwargs):
+            return interaction.execute_message_interact(chat, json.dumps({'action': action, 'message_id': 'reaction', **kwargs}))
+
+        # Desktop and phone can both tap the same emoji. Two toggles cancel; only the first can offer a reply.
+        toggle = lambda: interaction.record_user_reaction(chat, 'reaction', '❤️')
+        together(toggle, toggle)
+        self.assertEqual([row['kind'] for row in events('reaction')], ['react', 'unreact'])
+        self.assertEqual(project_message_states(chat)['reaction'].get('reactions', {}), {})
+        self.assertEqual(sum(bool(item.get('offer_reply')) for item in updates), 1)
+
+        # The user and character can react to the same original at the same time.
+        results = together(toggle, lambda: nudge('react', emoji='🐸'))
+        self.assertEqual(results[1][1], '成功')
+        self.assertEqual(project_message_states(chat)['reaction']['reactions'], {'user': '❤️', 'character': '🐸'})
+
+        # Retrying a model action is a no-op, including the bookmark announcement.
+        react = lambda: nudge('react', emoji='✨')
+        together(react, react)
+        bookmark = lambda: nudge('favorite', favorite=True, note='same note')
+        self.assertEqual([r[1] for r in together(bookmark, bookmark)], ['成功', '成功'])
+        self.assertEqual(sum(row['emoji'] == '✨' for row in events('reaction') if row['kind'] == 'react'), 1)
+        self.assertEqual(sum(row['kind'] == 'favorite' for row in events('reaction')), 1)
+        self.assertEqual(sum(row['kind'] == 'favorite' and bool(row.get('activity')) for row in updates), 1)
+
+        # Opening a transcript twice records one observation; two completed plays are two real listens.
+        transcript = lambda: interaction.record_voice_state(chat, 'voice', 'transcript_viewed')
+        together(transcript, transcript)
+        partial = lambda: interaction.record_voice_state(chat, 'voice', 'played_partial')
+        together(partial, partial)
+        complete = lambda: interaction.record_voice_state(chat, 'voice', 'played_complete')
+        plays = together(complete, complete)
+        self.assertEqual(sorted(r['play_count'] for r in plays), [1, 2])
+        self.assertEqual([row['kind'] for row in events('voice')], ['voice_transcript', 'voice_played', 'voice_played', 'voice_replayed'])
+        self.assertEqual(project_message_states(chat)['voice']['voice'],
+                         {'transcript_viewed': True, 'play_state': 'complete', 'play_count': 2})
+
+        # Repeated model delivery of the same request/call receipt is deduplicated; distinct receipts increment.
+        receipt = lambda: interaction.record_character_voice_listen(chat, 'heard', 'heard', 'req', 'call')
+        self.assertEqual(sorted(together(receipt, receipt)), [False, 1])
+        results = together(lambda: interaction.record_character_voice_listen(chat, 'heard', 'heard', 'req2', 'call'),
+                           lambda: interaction.record_character_voice_listen(chat, 'heard', 'heard', 'req3', 'call'))
+        self.assertEqual(sorted(results), [2, 3])
+        self.assertEqual([row['listen_count'] for row in events('heard')], [1, 2, 3])
+        self.assertEqual(len(updates), len(interaction.read_interactions(chat)))
+
+    def test_failed_interaction_write_does_not_publish_or_claim_success(self):
+        chat, _ = _make_chat(self.root)
+        stamp = datetime.now(timezone.utc).isoformat()
+        for mid, role in (('voice', 'assistant'), ('heard', 'user')):
+            chat.store.append(chat.path, {'role': role, 'message_id': mid, 'content': 'fixture',
+                                          'media': {'kind': 'voice', 'id': mid}, 'time': stamp})
+        observed = []
+        chat.interaction_updated = observed.append
+        with patch.object(chat.store, 'append', side_effect=OSError('fictional disk failure')):
+            with self.assertRaises(OSError):
+                interaction.record_user_reaction(chat, 'voice', '❤️')
+            with self.assertRaises(OSError):
+                interaction.record_voice_state(chat, 'voice', 'played_complete')
+            with self.assertRaises(OSError):
+                interaction.execute_message_interact(chat, '{"action":"react","message_id":"voice","emoji":"❤️"}')
+            self.assertFalse(interaction.record_character_voice_listen(chat, 'heard', 'heard', 'req', 'call'))
+        self.assertEqual(interaction.read_interactions(chat), [])
+        self.assertEqual(observed, [])
+        self.assertEqual(chat.turn.interaction_reply_ids, set())
+
     def test_current_timeline_has_no_interaction_count_cutoff(self):
         chat, _ = _make_chat(self.root)
         base = datetime.now(timezone.utc)
@@ -117,7 +221,6 @@ class InteractionAwarenessTests(unittest.TestCase):
         chat.turn.regeneration_replaced_ids = {'old'}
         result = interaction.execute_message_interact(chat, '{"action":"favorite","message_id":"old","favorite":true}')
         self.assertIn('cannot be interacted with', result[0])
-        from threading import Condition
 
         from veil.server.chat_timeline import post_message_action
         hub = SimpleNamespace(chat=chat, cond=Condition())
@@ -136,7 +239,7 @@ class InteractionAwarenessTests(unittest.TestCase):
                'time': datetime.now(timezone.utc).isoformat(), 'media': {'kind': 'voice', 'id': 'v1'}}
         chat.store.append(chat.path, row)
         published = []
-        hub = SimpleNamespace(push=lambda kind, *args, **kwargs: published.append((kind, kwargs)))
+        hub = SimpleNamespace(cond=Condition(), push=lambda kind, *args, **kwargs: published.append((kind, kwargs)))
         chat.interaction_updated = lambda payload: publish_interaction_update(hub, chat, payload)
         for action in ('played_partial', 'played_partial', 'played_complete', 'transcript_viewed', 'transcript_viewed', 'played_complete'):
             record_voice_state(chat, 'voice', action)
@@ -150,6 +253,70 @@ class InteractionAwarenessTests(unittest.TestCase):
         project_open_state(chat, history, [row])
         self.assertIn('Voice listened to 2 times', history[0]['content'])
         self.assertIn('transcript viewed by Lan', history[0]['content'])
+
+    def test_late_reaction_publication_cannot_overwrite_other_side(self):
+        from veil.server.chat_timeline import publish_interaction_update
+        from veil.server.web_agent import Hub
+        chat, _ = _make_chat(self.root)
+        stamp = datetime.now(timezone.utc).isoformat()
+        chat.store.append(chat.path, {'role': 'user', 'message_id': 'shared', 'content': 'fixture', 'time': stamp})
+        hub = Hub('Test', None)
+        pending = []
+        chat.interaction_updated = pending.append
+        interaction.execute_message_interact(chat, '{"action":"react","message_id":"shared","emoji":"x"}')
+        record_user_reaction(chat, 'shared', 'y')
+        # The newer publication wins the condition lock before the earlier callback.
+        publish_interaction_update(hub, chat, pending[1])
+        publish_interaction_update(hub, chat, pending[0])
+        updates = [e for e in hub.events if e['kind'] == 'message_updated']
+        self.assertEqual(updates[-1]['reactions'], {'character': 'x', 'user': 'y'})
+        chat.store.append(chat.path, {'role': 'assistant', 'message_id': 'voice', 'content': 'fixture',
+                                      'time': stamp, 'media': {'kind': 'voice', 'id': 'v1'}})
+        pending.clear()
+        record_voice_state(chat, 'voice', 'played_complete')
+        record_voice_state(chat, 'voice', 'played_complete')
+        record_user_favorite_event(chat, 'voice', True)
+        record_user_favorite_event(chat, 'voice', False)
+        for payload in reversed(pending):
+            publish_interaction_update(hub, chat, payload)
+        states = [e for e in hub.events if e['kind'] == 'message_updated' and e.get('message_id') == 'voice']
+        self.assertEqual([e['voice_state']['play_count'] for e in states if 'voice_state' in e], [2, 2])
+        self.assertEqual([e['favorite'] for e in states if 'favorite' in e], [False, False])
+
+    def test_incomplete_old_ledger_receipts_do_not_break_timeline(self):
+        chat, _ = _make_chat(self.root)
+        stamp = datetime.now(timezone.utc).isoformat()
+        for payload in (
+            {'kind': 'bookkeeping', 'action': 'obsolete', 'amount_cents': 100},
+            {'kind': 'bookkeeping', 'action': 'add_transaction', 'amount_cents': 100},
+            {'kind': 'wallet', 'action': 'obsolete', 'amount_cents': 100},
+            {'kind': 'wallet_transfer_failed', 'amount_cents': 100},
+            {'kind': 'wallet', 'action': 'expense', 'amount_cents': 100},
+        ):
+            chat.store.append(f'{chat.cfg.id}/{processing.PROCESSING_LOG}', {'interaction': {
+                **payload, 'actor': 'user', 'at': stamp}})
+        activities = interaction.recent_interaction_activity(chat)
+        self.assertEqual(len(activities), 1)
+        self.assertIn('1.00', activities[0]['text'])
+        self.assertNotIn('None', activities[0]['text'])
+        self.assertEqual(len(model_interaction_timeline(chat)), 1)
+
+    def test_rejected_interaction_cannot_become_visible_after_source_removed(self):
+        from veil.core.agent_types import UserError
+        chat, _ = _make_chat(self.root)
+        stamp = datetime.now(timezone.utc).isoformat()
+        row = {'role': 'user', 'message_id': 'rejected', 'content': 'PRIVATE',
+               'time': stamp, 'delivery_rejected': 'blocked'}
+        chat.store.append(chat.path, row)
+        for action in (lambda: record_user_reaction(chat, 'rejected', 'x'),
+                       lambda: record_user_favorite_event(chat, 'rejected', True)):
+            with self.assertRaises(UserError):
+                action()
+        chat.store.append(f'{chat.cfg.id}/{processing.PROCESSING_LOG}', {'interaction': {
+            'actor': 'character', 'kind': 'react', 'message_id': 'rejected', 'emoji': 'x', 'at': stamp}})
+        self.assertEqual(model_interaction_timeline(chat), [])
+        self.assertEqual(model_interaction_timeline(chat, chat_events=[]), [])
+        self.assertEqual(len(interaction.recent_interaction_activity(chat, chat_events=[])), 1)
 
     def test_unreadable_source_and_trimmed_message_do_not_surface_state(self):
         chat, _ = _make_chat(self.root)
@@ -601,7 +768,7 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertEqual([events[0]['listen_count'], events[1]['listen_count'], events[2]['read_count']], [1, 2, 1])
         from veil.server.chat_timeline import publish_interaction_update
         published = []
-        hub = SimpleNamespace(push=lambda kind, *args, **kwargs: published.append(kind))
+        hub = SimpleNamespace(cond=Condition(), push=lambda kind, *args, **kwargs: published.append(kind))
         for update in updates:
             publish_interaction_update(hub, chat, update)
         self.assertEqual(published, ['message_updated', 'interaction_activity'] * 3)
