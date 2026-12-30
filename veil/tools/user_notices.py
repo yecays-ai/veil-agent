@@ -417,8 +417,7 @@ def daily_due(chat, due, output):
         return
     if failure:
         try:
-            path = chat.life_records.daily_reminder_path.relative_to(chat.store.root)
-            chat.store.append(path, {'day': due['day'], 'failed': True})
+            chat.life_records.fail_daily_reminder(due['day'])
         except (OSError, UserError) as exc:
             output(str(exc))
         output(str(failure))

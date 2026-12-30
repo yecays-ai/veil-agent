@@ -162,16 +162,28 @@ def _fit_web_evidence(saved, words, wrap_result, limit):
 
 def _browse(rows, first, last, *, reader, limit, favorite_words=None):
     folded = [w.casefold() for w in favorite_words or ()]
-    picked = [(when, r) for r in rows if _visible(r) and _in_period(when := _local(r.get('time')), first, last)
-              and (favorite_words is not None or when)
-              and (not folded or any(w in r['content'].casefold() or w in r.get('bookmark_note', '').casefold()
-                                     for w in folded))]
+    picked = []
+    for row in rows:
+        if not _visible(row):
+            continue
+        when = _local(row.get('time'))
+        if not _in_period(when, first, last) or (favorite_words is None and not when):
+            continue
+        if folded:
+            content = row['content'].casefold()
+            note = row.get('bookmark_note', '').casefold()
+            if not any(word in content or word in note for word in folded):
+                continue
+        picked.append((when, row))
     scope = f'{first or "the start"} to {last or "now"}'
     if favorite_words is not None:
         if not picked:
             return 'No messages you bookmarked match.', False
         shown = picked[-BROWSE_MESSAGES:][::-1]
-        head = f'Your bookmarked messages: showing up to {len(shown)} of {len(picked)}, newest first. Use message_id to read the exact original.'
+        head = (
+            f'Your bookmarked messages: showing up to {len(shown)} of {len(picked)}, newest first. '
+            'Use message_id to read the exact original.'
+        )
     else:
         if not picked:
             return f'No saved messages from {scope}.', False
@@ -182,7 +194,8 @@ def _browse(rows, first, last, *, reader, limit, favorite_words=None):
         )
     lines = [head]
     for when, row in shown:
-        lines.append(_caption(row, when, reader)[1] + _evidence_prefix(row) + _shorten(row['content'], favorite_words or []))
+        excerpt = _shorten(row['content'], favorite_words or [])
+        lines.append(_caption(row, when, reader)[1] + _evidence_prefix(row) + excerpt)
         if note := row.get('bookmark_note'):
             lines.append(f'[Your bookmark note] {note}')
     return _clip_result('\n'.join(lines), limit), True
