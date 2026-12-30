@@ -240,6 +240,12 @@ function useAppearance() {
     };
     void bridge.getVisualTheme?.().then(applyTheme);
     void bridge.getAvatar().then(setAvatar).catch(() => {});
+    // The current key (including an explicit empty value) also records successful migration.
+    if (phone && localStorage.getItem("veil.desktop.wallpaper") === null)
+      void bridge.request("/api/mobile/background").then(response => {
+        if (response.ok && (response.data.dataUrl === null || typeof response.data.dataUrl === "string") &&
+            localStorage.getItem("veil.desktop.wallpaper") === null) updateWallpaper(response.data.dataUrl);
+      }).catch(() => {});
     const appearanceChanged = (event: StorageEvent) => { if (event.key === APPEARANCE_KEY) setAppearance(loadAppearance()); };
     window.addEventListener("storage", appearanceChanged);
     const offTheme = bridge.onThemeChanged?.(applyTheme);

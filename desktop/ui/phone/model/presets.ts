@@ -268,8 +268,18 @@ export async function migratePhoneAppearance(theme: ThemeId) {
     try { nextLayout = validateLayout(importLegacyLayout(theme, current)); } catch { /* Invalid layouts remain in the original storage. */ }
     if (nextLayout) await upgradeDecoration(nextLayout, profile);
   }
+  const dockSource = record(record(layout.legacyDecoration).dock).image;
+  const dockPhoto = typeof dockSource === "string" && dockSource.startsWith("appearance-asset:") ? await legacyPhoto(dockSource) : null;
   if (Object.keys(values).length) await writeAssets(values, true);
-  if (nextLayout && localStorage.getItem(layoutKey) === null) localStorage.setItem(layoutKey, JSON.stringify(nextLayout));
+  const latestRaw = localStorage.getItem(layoutKey);
+  if (nextLayout && latestRaw === null) localStorage.setItem(layoutKey, JSON.stringify(nextLayout));
+  else if (dockPhoto && latestRaw !== null) {
+    const latest = parse(latestRaw), dock = record(record(latest.legacyDecoration).dock);
+    if (dock.image === dockSource) {
+      dock.image = dockPhoto; // Only convert the same reference; preserve any concurrent edits.
+      localStorage.setItem(layoutKey, JSON.stringify(latest));
+    }
+  }
   localStorage.setItem(migratedKey, "1");
 }
 
