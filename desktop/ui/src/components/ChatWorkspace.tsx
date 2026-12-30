@@ -9,7 +9,7 @@ import type { ModelPickerProps } from "./TopModelIsland";
 import { ChatStage } from "./ChatStage";
 import { ChatComposer } from "./ChatComposer";
 import { ChatSettingsDrawer } from "./ChatSettingsDrawer";
-import { PendingApprovalCards, type usePendingApprovals } from "./PendingApprovals";
+import type { usePendingApprovals } from "./PendingApprovals";
 import { ModalShell } from "./OverlayShells";
 import { useStoredString } from "./uiPrimitives";
 
@@ -270,15 +270,10 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
         arrivalReady={!!snapshot && !archiveContext}
         onOpenLifeRecord={props.onOpenLifeRecord}
         onUndoCalendar={(id) => void api("/api/life", { undo_auto: id }).catch(fail)}
-        renderApprovalCards={archiveContext ? undefined : (messageId) => {
-          const items = approvals.filter((approval) => {
-            const requestId = `approval:${approval.id}:request`;
-            return messageId ? messageId === requestId : !visibleMessages.some((m) => m.id === requestId);
-          });
-          if (messageId && !items.length) return null;
-          return <PendingApprovalCards approvals={items} error={messageId ? undefined : approvalError}
-            onDecide={decideApproval} target={items.some((item) => item.id === approvalTarget) ? approvalTarget : undefined} inline />;
-        }}
+        approvals={archiveContext ? [] : approvals}
+        approvalError={archiveContext ? "" : approvalError}
+        approvalTarget={archiveContext ? null : approvalTarget}
+        onDecideApproval={decideApproval}
         jumpToMessageId={jumpTo}
         onClearJumpToMessage={() => setJumpTo(null)}
         onLocateArchive={locateMessage}
@@ -377,7 +372,6 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
         mobile={mobile}
         onClose={() => setChatSettingsOpen(false)}
         peterName={props.characterName}
-        userName={userName}
         relationship={relationship}
         onRelationshipChange={setRelationship}
         appearance={props.appearance}

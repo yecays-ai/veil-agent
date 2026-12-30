@@ -202,12 +202,6 @@ export async function copyText(text: string) {
 const localDay = new Intl.DateTimeFormat("sv-SE");
 const localTime = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" });
 
-export function patWording(value: string, actor: string, target: string) {
-  const text = value.trim();
-  const prefix = [actor, "你"].find((name) => name && text.startsWith(name));
-  return ((prefix ? text.slice(prefix.length).trimStart() : text) || "拍了拍{name}").replaceAll("{name}", target);
-}
-
 export function messageStamp(date: Date) {
   return Number.isNaN(date.getTime())
     ? { timestamp: "", dateKey: "" }

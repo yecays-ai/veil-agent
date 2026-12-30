@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from "react";
-import { ArrowLeftRight, Check, ChevronDown, ChevronRight, Disc3, Eye, Sparkles, Wrench, X } from "lucide-react";
+import { ArrowLeftRight, Check, ChevronDown, ChevronRight, Disc3, Eye, ShieldCheck, Sparkles, Wrench, X } from "lucide-react";
 import { LiveMedia, LiveAttachments } from "./LiveMedia";
 import { ModalShell } from "./OverlayShells";
 import { api } from "../liveChat";
-import { useAsyncTask, VEIL_ACCENT_STYLE } from "./uiPrimitives";
+import { formatShortTime, useAsyncTask, VEIL_ACCENT_STYLE } from "./uiPrimitives";
+import type { Approval } from "./PendingApprovals";
 import type {
   ChatMessage,
   DecisionPayload,
@@ -66,6 +67,60 @@ function transferStatus(transfer: TransferPayload, peterName: string) {
   return transfer.direction === "to-peter" ? `${peterName} 已收下` : "你已收下";
 }
 
+function TransactionCardShell({
+  settled = false,
+  icon,
+  title,
+  subtitle,
+  footerLeft,
+  footerRight,
+  approvalId,
+  onClick,
+}: {
+  settled?: boolean;
+  icon: React.ReactNode;
+  title: React.ReactNode;
+  subtitle: string;
+  footerLeft: string;
+  footerRight: string;
+  approvalId?: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      data-approval-id={approvalId}
+      data-settled={settled || undefined}
+      className="group/card veil-transaction-card veil-focus-ring text-left max-w-full w-[252px] sm:w-[268px] rounded-[20px] overflow-hidden transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.985] cursor-pointer focus-visible:outline-none focus-visible:ring-2"
+    >
+      <div className="relative px-4 pt-3.5 pb-3 flex items-center gap-3.5">
+        {!settled && (
+          <div
+            className="pointer-events-none absolute -right-5 -top-6 w-24 h-24 rounded-full"
+            style={{ background: "radial-gradient(circle, rgba(255,255,255,0.16), transparent 70%)" }}
+            aria-hidden="true"
+          />
+        )}
+        <div className="veil-transaction-icon w-10 h-10 rounded-full flex items-center justify-center shrink-0">
+          {icon}
+        </div>
+        <div className="min-w-0 flex-1">
+          {title}
+          <div className="text-[12px] truncate mt-0.5 text-ink-secondary">{subtitle}</div>
+        </div>
+      </div>
+      <div className="veil-transaction-footer px-4 py-1.5 flex items-center justify-between text-[11px]">
+        <span>{footerLeft}</span>
+        <span className="flex items-center gap-0.5 opacity-90">
+          <span>{footerRight}</span>
+          <ChevronRight className="w-3 h-3 transition-transform group-hover/card:translate-x-0.5" />
+        </span>
+      </div>
+    </button>
+  );
+}
+
 function TransferCard({ transfer, peterName = "角色", onClick }: { transfer: TransferPayload; peterName?: string; onClick: () => void }) {
   const isReceived = transfer.status === "received";
   const pending = transfer.status === "pending";
@@ -73,41 +128,177 @@ function TransferCard({ transfer, peterName = "角色", onClick }: { transfer: T
   const subtitle = pending ? transfer.note || prompt : transferStatus(transfer, peterName);
 
   return (
-    <button
-      type="button"
+    <TransactionCardShell
+      settled={!pending}
       onClick={onClick}
-      className="group/card veil-transaction-card veil-focus-ring text-left max-w-full w-[252px] sm:w-[268px] rounded-[20px] overflow-hidden transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.985] cursor-pointer focus-visible:outline-none focus-visible:ring-2"
-    >
-      <div className="relative px-4 pt-3.5 pb-3 flex items-center gap-3.5">
-        <div
-          className="pointer-events-none absolute -right-5 -top-6 w-24 h-24 rounded-full"
-          style={{ background: "radial-gradient(circle, rgba(255,255,255,0.16), transparent 70%)" }}
-          aria-hidden="true"
-        />
-        <div
-          className="veil-transaction-icon w-10 h-10 rounded-full flex items-center justify-center shrink-0"
-        >
-          {isReceived ? <Check className="w-[18px] h-[18px] stroke-[2.2]" /> : <ArrowLeftRight className="w-[17px] h-[17px] stroke-[1.9]" />}
+      icon={isReceived ? <Check className="w-[18px] h-[18px] stroke-[2.2]" /> : transfer.status === "declined" || transfer.status === "returned" ? <X className="w-[18px] h-[18px] stroke-[2]" /> : <ArrowLeftRight className="w-[17px] h-[17px] stroke-[1.9]" />}
+      title={<div className="font-mono-num text-[18px] font-semibold leading-tight tracking-tight">¥{transfer.amount.toFixed(2)}</div>}
+      subtitle={subtitle}
+      footerLeft={transfer.receipt ? "转账回执" : "VEIL 转账"}
+      footerRight={pending ? "待确认" : "查看凭证"}
+    />
+  );
+}
+
+export type ApprovalCardData = {
+  key: string;
+  approvalId?: string;
+  receipt?: boolean;
+  status: "pending" | "approved" | "denied" | "revoked" | "ended";
+  title: string;
+  subtitle: string;
+  detail: string;
+  statusText: string;
+  rows: [string, string][];
+  actionNote?: string;
+  approveLabel?: string;
+  denyLabel?: string;
+  onDecide?: (accept: boolean) => Promise<void>;
+};
+
+const stripReq = (t: string) => {
+  const sep = t.indexOf("：");
+  return sep > 0 && sep <= 24 && t.slice(0, sep).includes("申请") ? t.slice(sep + 1) : t;
+};
+
+function parseDecision(msg: ChatMessage) {
+  const sep = msg.content.indexOf("："), head = sep > 0 ? msg.content.slice(0, sep) : "";
+  const body = sep > 0 ? msg.content.slice(sep + 1) : msg.content, text = head || msg.content;
+  if (msg.id.endsWith(":revoked") || /撤销|停止重试/.test(text)) return { status: "revoked" as const, label: head || "已撤销", body };
+  if (/拒绝|denied/i.test(text)) return { status: "denied" as const, label: head || "你已拒绝", body };
+  if (/同意|approved/i.test(text)) return { status: "approved" as const, label: head || "你已同意", body };
+  return { status: "ended" as const, label: head || "已处理", body };
+}
+
+function requestTitle(prompt: string, approval?: Approval) {
+  if (approval?.kind === "budget") return `预算申请 ¥${approval.amount_cny || ""}`;
+  if (approval?.kind === "enable") return approval.decided_at ? "等待开启确认" : "申请开启";
+  if (approval?.kind === "extra_wake" || prompt.startsWith("今天多醒")) return "加醒申请";
+  const budget = /^预算申请：.*?(¥[\d.]+)/.exec(prompt);
+  return budget ? `预算申请 ${budget[1]}` : prompt.startsWith("开启") ? "申请开启" : "授权申请";
+}
+
+export function buildApprovalCards(
+  messages: ChatMessage[],
+  approvals: Approval[],
+  pendingLiveId: number | null | undefined,
+  localDecisions: Record<string, "approved" | "denied">,
+  onDecide: (id: string, accept: boolean) => Promise<void>,
+  onAnswerLive: (id: number, accept: boolean) => Promise<void>,
+) {
+  const pendingById = new Map(approvals.map((a) => [a.id, a]));
+  const decisionById = new Map<string, ChatMessage>(), requestIds = new Set<string>();
+  const stamp = (m?: ChatMessage) => m ? [m.dateKey, m.timestamp].filter(Boolean).join(" ") : "";
+  for (const m of messages) {
+    const match = /^approval:([^:]+):(request|decision|revoked)$/.exec(m.id);
+    if (match) (match[2] === "request" ? requestIds.add(match[1]) : decisionById.set(match[1], m));
+  }
+  const makeRequest = (key: string, approval?: Approval, req?: ChatMessage, dec?: ChatMessage, local?: "approved" | "denied", live?: boolean, decide?: (ok: boolean) => Promise<void>): ApprovalCardData => {
+    const detail = approval?.prompt || (req ? stripReq(req.content) : "");
+    const pending = Boolean(approval || live), parsed = !pending && dec ? parseDecision(dec) : null;
+    const status = pending ? "pending" : parsed?.status || local || "ended";
+    const statusText = pending ? (approval?.decided_at ? "已同意，开启结果待确认" : "待确认")
+      : parsed?.label || (local === "approved" ? "你已同意" : local === "denied" ? "你已拒绝" : "审批已结束");
+    const rows: [string, string][] = [
+      ...(stamp(req) || approval?.created_at ? [["发起时间", stamp(req) || formatShortTime(approval?.created_at)] as [string, string]] : []),
+      ...(dec && stamp(dec) ? [["处理时间", stamp(dec)] as [string, string]] : []),
+      ...(pending && approval?.expires_at ? [["到期时间", formatShortTime(approval.expires_at)] as [string, string]] : []),
+    ];
+    return {
+      key, approvalId: pending ? approval?.id : undefined, status, detail, statusText, rows,
+      title: requestTitle(detail, approval), subtitle: pending ? detail : statusText,
+      actionNote: approval?.kind === "action" ? "这里只记录你的决定，执行前还会请你确认。" : undefined,
+      approveLabel: approval?.decided_at ? "重试开启" : approval?.kind === "enable" ? "同意开启" : approval?.kind === "action" ? "我同意" : approval ? "同意一次" : "同意",
+      denyLabel: approval?.decided_at ? "停止重试" : "拒绝",
+      onDecide: pending ? decide : undefined,
+    };
+  };
+  const cards = new Map<string, ApprovalCardData>();
+  for (const m of messages) {
+    const match = /^approval:([^:]+):(request|decision|revoked)$/.exec(m.id);
+    if (match?.[2] === "request") {
+      const id = match[1];
+      cards.set(m.id, makeRequest(m.id, pendingById.get(id), m, decisionById.get(id), localDecisions[id], false, (ok) => onDecide(id, ok)));
+    } else if (match) {
+      const p = parseDecision(m);
+      const title = p.label.length > 10 ? (p.status === "approved" ? "已表示同意" : p.status === "revoked" ? "已停止重试" : p.label) : p.label;
+      cards.set(m.id, { key: m.id, receipt: true, status: p.status, title, subtitle: p.body, detail: p.body, statusText: p.label, rows: stamp(m) ? [["处理时间", stamp(m)]] : [] });
+    } else if (m.approvalId !== undefined) {
+      const liveId = m.approvalId;
+      cards.set(m.id, makeRequest(m.id, undefined, m, undefined, localDecisions[`live:${liveId}`], liveId === pendingLiveId, (ok) => onAnswerLive(liveId, ok)));
+    }
+  }
+  const orphans = approvals.filter((a) => !requestIds.has(a.id)).map((a) => {
+    const card = makeRequest(`orphan:${a.id}`, a, undefined, undefined, undefined, false, (ok) => onDecide(a.id, ok));
+    cards.set(card.key, card);
+    return card;
+  });
+  return { cards, orphans };
+}
+
+const approvalIcon = (status: ApprovalCardData["status"], size: number) =>
+  status === "approved" ? <Check size={size} strokeWidth={2.2} />
+    : status === "denied" || status === "revoked" ? <X size={size} strokeWidth={2.1} />
+      : <ShieldCheck size={size} strokeWidth={1.9} />;
+
+export function ApprovalCard({ card, onClick }: { card: ApprovalCardData; onClick: () => void }) {
+  const pending = card.status === "pending";
+  return (
+    <TransactionCardShell
+      settled={!pending}
+      approvalId={card.approvalId}
+      onClick={onClick}
+      icon={approvalIcon(card.status, 18)}
+      title={<div className="text-[14.5px] font-semibold leading-tight truncate">{card.title}</div>}
+      subtitle={card.subtitle}
+      footerLeft={card.receipt ? "授权回执" : "VEIL 授权"}
+      footerRight={pending ? "待确认" : "查看详情"}
+    />
+  );
+}
+
+export function ApprovalReceiptModal({ card, onClose }: { card: ApprovalCardData; onClose: () => void }) {
+  const { busy, error, run } = useAsyncTask(true);
+  const statusColor = card.status === "approved" ? "var(--veil-positive)"
+    : card.status === "denied" ? "var(--veil-danger)"
+      : card.status === "pending" ? "var(--veil-accent)" : "var(--veil-ink-muted)";
+  const submit = (accept: boolean) => card.onDecide && void run(async () => { await card.onDecide!(accept); onClose(); });
+
+  return (
+    <ReceiptDialog onClose={() => !busy && onClose()} ariaLabel={card.receipt ? "授权回执" : "授权申请"}>
+      <div className="flex flex-col items-center text-center pt-2">
+        <div className="w-13 h-13 rounded-full flex items-center justify-center mb-3 bg-accent-soft" style={{ color: statusColor }}>
+          {approvalIcon(card.status, 22)}
         </div>
-        <div className="min-w-0 flex-1">
-          <div className="font-mono-num text-[18px] font-semibold leading-tight tracking-tight">
-            ¥{transfer.amount.toFixed(2)}
-          </div>
-          <div className="text-[12px] truncate mt-0.5 text-ink-secondary">
-            {subtitle}
-          </div>
+        <div className="text-[15px] font-semibold">{card.receipt ? "授权回执" : card.title}</div>
+        <div className="mt-1.5 text-[12.5px] font-medium" style={{ color: statusColor }}>{card.statusText}</div>
+        {card.detail && (
+          <p className="veil-card-strong w-full mt-4 p-3.5 rounded-[18px] text-left text-[13.5px] leading-[1.65] whitespace-pre-wrap [overflow-wrap:anywhere] max-h-[36vh] overflow-y-auto veil-scroll">
+            {card.detail}
+          </p>
+        )}
+        {card.actionNote && <p className="mt-2.5 text-[12px] text-ink-muted">{card.actionNote}</p>}
+      </div>
+      {card.rows.length > 0 && (
+        <div className="mt-4 pt-3.5 space-y-2 text-[12.5px]" style={{ borderTop: "1px dashed var(--veil-border-strong)" }}>
+          {card.rows.map(([label, value]) => (
+            <div key={label} className="flex items-center justify-between gap-3">
+              <span className="text-ink-muted">{label}</span>
+              <span className="font-mono-num text-ink-secondary">{value}</span>
+            </div>
+          ))}
         </div>
-      </div>
-      <div
-        className="veil-transaction-footer px-4 py-1.5 flex items-center justify-between text-[11px]"
-      >
-        <span>{transfer.receipt ? "转账回执" : "VEIL 转账"}</span>
-        <span className="flex items-center gap-0.5 opacity-90">
-          <span>{pending ? "待确认" : "查看凭证"}</span>
-          <ChevronRight className="w-3 h-3 transition-transform group-hover/card:translate-x-0.5" />
-        </span>
-      </div>
-    </button>
+      )}
+      {card.status === "pending" && card.onDecide ? (
+        <fieldset disabled={busy} className="mt-5 space-y-2 disabled:opacity-60">
+          {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+          <ReceiptButton onClick={() => submit(true)} primary>{card.approveLabel || "同意"}</ReceiptButton>
+          <ReceiptButton onClick={() => submit(false)}>{card.denyLabel || "拒绝"}</ReceiptButton>
+        </fieldset>
+      ) : (
+        <div className="mt-5"><ReceiptButton onClick={onClose}>知道了</ReceiptButton></div>
+      )}
+    </ReceiptDialog>
   );
 }
 
@@ -124,12 +315,12 @@ function ReceiptButton({ onClick, primary, children }: { onClick: () => void; pr
   );
 }
 
-function ReceiptDialog({ gift = false, onClose, children }: { gift?: boolean; onClose: () => void; children: React.ReactNode }) {
+function ReceiptDialog({ gift = false, ariaLabel, onClose, children }: { gift?: boolean; ariaLabel?: string; onClose: () => void; children: React.ReactNode }) {
   return (
     <ModalShell
       open
       onClose={onClose}
-      ariaLabel={gift ? "礼物详情" : "转账凭证"}
+      ariaLabel={ariaLabel || (gift ? "礼物详情" : "转账凭证")}
       maxWidth={gift ? "max-w-[360px]" : "max-w-[348px]"}
       panelClassName={`rounded-[28px] p-6 ${gift ? "text-center" : ""}`}
     >

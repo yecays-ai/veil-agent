@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ShieldCheck } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../liveChat";
 import { VEIL_ACCENT_STYLE, VEIL_PANEL_STYLE, formatShortTime, useAsyncTask } from "./uiPrimitives";
 
@@ -15,7 +14,7 @@ export type Approval = {
   target?: { screen_share?: boolean };
 };
 
-const when = (s?: string | null) => formatShortTime(s || undefined, true);
+const when = (s?: string | null) => formatShortTime(s || undefined);
 
 export function ApprovalButtons({ label, retry, disabled, onAnswer }: {
   label: string;
@@ -34,42 +33,16 @@ export function ApprovalButtons({ label, retry, disabled, onAnswer }: {
   );
 }
 
-export function ApprovalChatCard({ prompt, caption, children, approvalId, title = "授权申请" }: {
-  prompt: string;
-  caption: string;
-  children?: ReactNode;
-  approvalId?: string;
-  title?: string;
-}) {
-  return (
-    <article data-approval-id={approvalId} className="veil-transaction-card max-w-full w-[252px] sm:w-[268px] rounded-[20px] overflow-hidden">
-      <div className="px-4 pt-3.5 pb-3 flex items-start gap-3">
-        <div className="veil-transaction-icon w-10 h-10 rounded-full flex items-center justify-center shrink-0"><ShieldCheck size={19} /></div>
-        <div className="min-w-0 flex-1">
-          <div className="text-sm font-semibold">{title}</div>
-          <p className="text-xs mt-1 leading-relaxed text-ink-secondary whitespace-pre-wrap [overflow-wrap:anywhere]">{prompt}</p>
-        </div>
-      </div>
-      <div className="veil-transaction-footer flex flex-wrap items-center justify-between gap-1.5 px-4 py-1.5 text-[11px]">
-        <span className="min-w-0 [overflow-wrap:anywhere]">{caption}</span>
-        {children && <div className="flex gap-1.5 ml-auto">{children}</div>}
-      </div>
-    </article>
-  );
-}
-
 export function PendingApprovalCards({
   approvals,
   error,
   onDecide,
   target,
-  inline = false,
 }: {
   approvals: Approval[];
   error?: string;
   onDecide: (id: string, decision: "approved" | "denied") => Promise<void>;
   target?: string | null;
-  inline?: boolean;
 }) {
   const decisionTask = useAsyncTask(true);
 
@@ -86,32 +59,34 @@ export function PendingApprovalCards({
   if (!approvals.length && !error) return null;
 
   return (
-    <div className={inline ? "my-3 pl-11 min-w-0 space-y-2" : "shrink-0 max-h-[35vh] overflow-y-auto veil-scroll space-y-2 px-2"}>
+    <div className="shrink-0 max-h-[35vh] overflow-y-auto veil-scroll space-y-2 px-2">
       {(error || (approvals.length > 0 && decisionTask.error)) && (
         <p className="text-xs text-danger">{(approvals.length > 0 && decisionTask.error) || error}</p>
       )}
-      {approvals.map((approval) => {
-        const label = approval.kind === "budget" ? `预算申请 ¥${approval.amount_cny || ""}`
-          : approval.kind === "enable" ? (approval.decided_at ? "已同意，开启结果待确认" : "申请开启") : "待你决定";
-        const expires = `${when(approval.expires_at)} 到期`;
-        const buttons = <ApprovalButtons
-          retry={!!approval.decided_at}
-          label={approval.kind === "enable" ? "同意开启" : approval.kind === "action" ? "我同意" : "同意一次"}
-          disabled={decisionTask.busy}
-          onAnswer={(accept) => void decisionTask.run(() => onDecide(approval.id, accept ? "approved" : "denied"))}
-        />;
-        if (inline) return <ApprovalChatCard key={approval.id} approvalId={approval.id}
-          title={approval.kind === "budget" || approval.kind === "enable" ? label : undefined}
-          prompt={approval.prompt} caption={approval.kind === "action" ? `执行前仍需确认 · ${expires}` : expires}>{buttons}</ApprovalChatCard>;
-        return (
-          <article key={approval.id} data-approval-id={approval.id} className="p-3 rounded-2xl" style={{ ...VEIL_PANEL_STYLE, backgroundColor: "var(--veil-approval-surface, var(--veil-surface-strong))" }}>
-            <div className="text-xs text-ink-muted">{label} · {expires}</div>
-            <p className="text-sm mt-1 whitespace-pre-wrap">{approval.prompt}</p>
-            {approval.kind === "action" && <p className="mt-1 text-xs text-ink-muted">这里只记录你的决定。执行前还会请你确认。</p>}
-            <div className="flex justify-end gap-2 mt-2">{buttons}</div>
-          </article>
-        );
-      })}
+      {approvals.map((approval) => (
+        <article key={approval.id} data-approval-id={approval.id} className="p-3 rounded-2xl" style={{ ...VEIL_PANEL_STYLE, backgroundColor: "var(--veil-approval-surface, var(--veil-surface-strong))" }}>
+          <div className="text-xs text-ink-muted">
+            {approval.kind === "budget"
+              ? `预算申请 ¥${approval.amount_cny || ""}`
+              : approval.kind === "enable"
+                ? (approval.decided_at ? "已同意，开启结果待确认" : "申请开启")
+                : "待你决定"}{" "}
+            · {when(approval.expires_at)} 到期
+          </div>
+          <p className="text-sm mt-1 whitespace-pre-wrap">{approval.prompt}</p>
+          {approval.kind === "action" && (
+            <p className="mt-1 text-xs text-ink-muted">这里只记录你的决定。执行前还会请你确认。</p>
+          )}
+          <div className="flex justify-end gap-2 mt-2">
+            <ApprovalButtons
+              retry={!!approval.decided_at}
+              label={approval.kind === "enable" ? "同意开启" : approval.kind === "action" ? "我同意" : "同意一次"}
+              disabled={decisionTask.busy}
+              onAnswer={(accept) => void decisionTask.run(() => onDecide(approval.id, accept ? "approved" : "denied"))}
+            />
+          </div>
+        </article>
+      ))}
     </div>
   );
 }

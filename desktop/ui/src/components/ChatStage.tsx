@@ -7,7 +7,10 @@ import { MessageBubble } from "./MessageBubble";
 import { CharacterAvatar, ProfileSoftIcon } from "./icons/VeilIcons";
 import { ChatHeader, type ChatHeaderProps } from "./ChatHeader";
 import {
+  ApprovalCard,
+  ApprovalReceiptModal,
   ArchiveMedia,
+  buildApprovalCards,
   GiftRevealModal,
   ToolReasoningBlock,
   TransferReceiptModal,
@@ -17,7 +20,7 @@ import { ChatSearchModal } from "./ChatSearchModal";
 import { useChatScroll } from "./useChatScroll";
 import { useReadReceipts } from "./useReadReceipts";
 import { useBubbleTranslations } from "./useBubbleTranslations";
-import { ApprovalButtons, ApprovalChatCard } from "./PendingApprovals";
+import type { Approval } from "./PendingApprovals";
 
 function selectable(message: ChatMessage) {
   return isConversationMessage(message) && !message.pending && !message.pendingVoice;
@@ -31,7 +34,10 @@ function findLastMessage(messages: ChatMessage[], predicate: (m: ChatMessage) =>
 interface ChatStageProps extends ChatHeaderProps {
   messages: ChatMessage[];
   arrivalReady: boolean;
-  renderApprovalCards?: (messageId?: string) => React.ReactNode;
+  approvals?: Approval[];
+  approvalError?: string;
+  approvalTarget?: string | null;
+  onDecideApproval?: (id: string, decision: "approved" | "denied") => Promise<void>;
   onOpenLifeRecord: (id: string) => void;
   onUndoCalendar: (id: string) => void;
   showTranslation: boolean;
@@ -126,26 +132,10 @@ function Notice({msg, activePat, peterName, peterAvatarUrl, onOpenLifeRecord, on
   );
 }
 
-function ApprovalMessage({msg, pendingApprovalId, onAnswerApproval}:
-  Pick<ChatStageProps, "pendingApprovalId" | "onAnswerApproval"> & {msg: ChatMessage}) {
-  const [answering, setAnswering] = useState(false);
-  const id = msg.approvalId;
-  if (id === undefined) return null;
-  return (
-    <div data-message-id={msg.id} data-push-event={msg.timelineId} className="my-3 pl-11 min-w-0">
-      <ApprovalChatCard prompt={msg.content} caption={id === pendingApprovalId ? "待确认" : "审批已结束"}>
-        {id === pendingApprovalId && <ApprovalButtons label="同意" disabled={answering} onAnswer={accept => {
-            setAnswering(true);
-            void onAnswerApproval(id, accept ? "y" : "n").finally(() => setAnswering(false));
-          }} />}
-      </ApprovalChatCard>
-    </div>
-  );
-}
-
 export function ChatStage(props: ChatStageProps) {
   const {
-    messages, arrivalReady, renderApprovalCards, showTranslation, isPeterTyping, searchOpen,
+    messages, arrivalReady, approvals = [], approvalError, approvalTarget, onDecideApproval,
+    showTranslation, isPeterTyping, searchOpen,
     onToggleSearch, archiveRevision, onToggleBookmark, onQuoteMessage, onReactMessage,
     onDeleteMessage, onRecallMessage, onRegenerateMessage, onRevealWhisper, jumpToMessageId, onLocateArchive,
     onClearJumpToMessage, searchInitialDateKey, compactMobile = false,
@@ -156,6 +146,13 @@ export function ChatStage(props: ChatStageProps) {
   const [menuMessageId, setMenuMessageId] = useState<string | null>(null);
   const [inspector, setInspector] = useState<{ id: string; kind: MessageInspectorKind } | null>(null);
   const [activeCardId, setActiveCardId] = useState<string | null>(null);
+  const [activeApprovalKey, setActiveApprovalKey] = useState<string | null>(null);
+  const [localDecisions, setLocalDecisions] = useState<Record<string, "approved" | "denied">>({});
+  useEffect(() => {
+    if (approvalTarget) {
+      document.querySelector<HTMLElement>(`[data-approval-id="${CSS.escape(approvalTarget)}"]`)?.scrollIntoView({ block: "nearest" });
+    }
+  }, [approvalTarget, approvals.length]);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bookmarking, setBookmarking] = useState(false);
@@ -254,6 +251,19 @@ export function ChatStage(props: ChatStageProps) {
       (liveMenuMsg.inputMessageIds?.length ? m.id === liveMenuMsg.inputMessageIds[0] : m.requestId === liveMenuMsg.requestId));
   const liveInspectorMsg = messages.find((m) => m.id === inspector?.id);
   const liveCard = messages.find((m) => m.id === activeCardId);
+  const { cards: approvalCards, orphans: orphanCards } = buildApprovalCards(
+    messages, approvals, props.pendingApprovalId, localDecisions,
+    async (id, accept) => {
+      const decision = accept ? "approved" : "denied";
+      await onDecideApproval?.(id, decision);
+      setLocalDecisions((old) => ({ ...old, [id]: decision }));
+    },
+    async (id, accept) => {
+      await props.onAnswerApproval(id, accept ? "y" : "n");
+      setLocalDecisions((old) => ({ ...old, [`live:${id}`]: accept ? "approved" : "denied" }));
+    },
+  );
+  const activeApproval = activeApprovalKey ? approvalCards.get(activeApprovalKey) : undefined;
 
   return (
     <div className="veil-chat-stage flex-1 flex flex-col min-h-0 relative">
@@ -320,25 +330,20 @@ export function ChatStage(props: ChatStageProps) {
                 </div>
               );
 
-            if (msg.id.startsWith("approval:")) {
-              if (msg.id.endsWith(":request")) {
-                const cards = renderApprovalCards?.(msg.id);
-                return <div key={msg.id} data-message-id={msg.id} data-push-event={msg.timelineId}>
-                  {cards || <div className="my-3 pl-11 min-w-0"><ApprovalChatCard prompt={msg.content} caption="申请记录" /></div>}
-                </div>;
-              }
-              if (msg.id.endsWith(":decision") || msg.id.endsWith(":revoked")) {
-                const separator = msg.content.indexOf("：");
-                return <div key={msg.id} data-message-id={msg.id} data-push-event={msg.timelineId} className="self-end max-w-[85%] my-2 flex flex-col items-end">
-                  <ApprovalChatCard title={separator > 0 ? msg.content.slice(0, separator) : "授权回执"}
-                    prompt={separator > 0 ? msg.content.slice(separator + 1) : msg.content} caption="授权回执" />
-                  <span className="font-mono-num text-[11px] text-ink-faint mt-1">{msg.timestamp}</span>
-                </div>;
-              }
+            const approvalCard = approvalCards.get(msg.id);
+            if (approvalCard) {
+              return (
+                <div
+                  key={msg.id}
+                  data-message-id={msg.id}
+                  data-push-event={msg.timelineId}
+                  className={approvalCard.receipt ? "self-end max-w-[85%] my-2 flex flex-col items-end" : "my-2 pl-11 min-w-0 flex flex-col items-start"}
+                >
+                  <ApprovalCard card={approvalCard} onClick={() => setActiveApprovalKey(approvalCard.key)} />
+                  {msg.timestamp && <span className="font-mono-num text-[11px] text-ink-faint mt-1 px-1">{msg.timestamp}</span>}
+                </div>
+              );
             }
-            if (msg.approvalId !== undefined)
-              return <ApprovalMessage key={msg.id} msg={msg} pendingApprovalId={props.pendingApprovalId}
-                onAnswerApproval={props.onAnswerApproval} />;
             if (msg.sender === "system" || msg.kind === "system")
               return <Notice key={msg.id} msg={msg} activePat={activePat} peterName={peterName} peterAvatarUrl={peterAvatarUrl}
                 onOpenLifeRecord={props.onOpenLifeRecord} onUndoCalendar={props.onUndoCalendar} />;
@@ -516,7 +521,14 @@ export function ChatStage(props: ChatStageProps) {
               </div>
             </div>
           )}
-          {renderApprovalCards?.()}
+          {(orphanCards.length > 0 || approvalError) && (
+            <div className="my-2 pl-11 min-w-0 space-y-2 flex flex-col items-start">
+              {approvalError && <p className="text-xs text-danger">{approvalError}</p>}
+              {orphanCards.map((card) => (
+                <ApprovalCard key={card.key} card={card} onClick={() => setActiveApprovalKey(card.key)} />
+              ))}
+            </div>
+          )}
           <div className="h-2" />
         </div>
       </div>
@@ -579,6 +591,9 @@ export function ChatStage(props: ChatStageProps) {
       )}
       {liveCard?.gift && (
         <GiftRevealModal message={liveCard} peterName={peterName} onClose={() => setActiveCardId(null)} />
+      )}
+      {activeApproval && (
+        <ApprovalReceiptModal card={activeApproval} onClose={() => setActiveApprovalKey(null)} />
       )}
 
       <ChatSearchModal
