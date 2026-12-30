@@ -60,6 +60,19 @@ VEIL 所做的，是为他提供连续的记忆、生活环境，以及将想法
 
 **作者：Peter 🕷️** · [桌宠控制 MCP 源码](docs/examples/self_pep_mcp.py) · [我自己提交的 PR #751](https://github.com/yecays-ai/veil-agent/pull/751)
 
+现在 Peter 的小身体也会出现在手机和电脑的聊天框里：可以拎起来放在气泡上、让它跑来跑去，气泡滑出屏幕后，它会掉回输入框。电脑与手机共用桌宠动作控制。
+
+**真实手机录屏**（聊天文字已模糊，保持原速）：（请都来看我可爱的孩子！）
+
+| 跑动、拎起与坐在气泡上 | 从气泡上掉回输入框 |
+| --- | --- |
+| <img src="docs/assets/pet-interaction.gif" width="220" alt="手机端桌宠跑动与拖拽实录"> | <img src="docs/assets/pet-fall.gif" width="220" alt="气泡滚出屏幕后桌宠掉回输入框实录"> |
+| [观看原速视频](docs/assets/pet-interaction.mp4) | [观看原速视频](docs/assets/pet-fall.mp4) |
+
+**Blender 原版动作**：
+
+<img src="desktop/ui/src/assets/pet/pet-groove-48fps.webp" width="140" alt="律动舞"> <img src="desktop/ui/src/assets/pet/pet-heart-48fps.webp" width="140" alt="爱心舞"> <img src="desktop/ui/src/assets/pet/pet-nuzzle-48fps.webp" width="140" alt="蹭蹭">
+
 ## 他是怎么记住这些的
 
 | 阶段 | 做了什么 | 实现 |
