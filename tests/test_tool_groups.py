@@ -55,6 +55,27 @@ tool_groups = ["web", "github"]
     def names(self):
         return {schema['function']['name'] for schema in chat_tools.tool_schemas(self.chat)}
 
+    def test_inventory_tracks_connected_tools_without_starting_workers(self):
+        from collections import Counter
+
+        from veil.server.activity_view import _tool_inventory
+
+        def names():
+            return {row['name'] for row in _tool_inventory(self.chat, Counter())['rows']}
+
+        schemas = self.chat.mcp_services.schemas
+        connected = schemas.return_value
+        self.assertIn('mcp__github__get_me', names())
+        self.assertFalse(schemas.call_args.kwargs['start'])
+        before = names()
+        self.chat.turn.autonomy = self.chat.turn.force_reply = True
+        self.assertEqual(names(), before)
+        self.assertNotIn('stay_silent', self.names())
+        schemas.return_value = []
+        self.assertNotIn('mcp__github__get_me', names())
+        schemas.return_value = connected
+        self.assertIn('mcp__github__get_me', names())
+
     def test_external_mcp_groups_match_their_product_surfaces(self):
         for name, group in {
             'mcp__galatea_garden__get_thread': 'garden_forum',

@@ -151,12 +151,12 @@ def can_manage_mcp(chat, inventory=False):
     )
 
 
-def connection_schemas(chat, inventory):
+def connection_schemas(chat, inventory, *, start=True):
     from veil.integrations.mcp_services import STATUS_TOOL_SCHEMA
     if not (chat.cfg.tools or {}).get('enabled', True):
         return []
     services = chat.mcp_services
-    tools = list(services.schemas(host_task=inventory or chat.host_turn.host_access()))
+    tools = list(services.schemas(host_task=inventory or chat.host_turn.host_access(), start=start))
     if tools or services.has_stateful_services(include_disabled=True) is True:
         tools.append(STATUS_TOOL_SCHEMA)
     if can_manage_mcp(chat, inventory):
@@ -164,7 +164,13 @@ def connection_schemas(chat, inventory):
     return tools
 
 
-def _available_schemas(chat, configurable):
+def task_access(chat, autonomy):
+    return dict(jobs=chat.user_notices, wake_id=chat.bg.run_id if autonomy and chat.bg else None,
+                owner=not autonomy and chat.host_turn.owner_job_controls(),
+                task_control=not autonomy and chat.host_turn.host_access())
+
+
+def _available_schemas(chat, configurable, *, inventory=False):
     from veil.autonomy.thoughts import THOUGHT_TOOL
     from veil.chat.chat_search import TOOL_SCHEMA as CHAT_SEARCH
     from veil.chat.chat_appearance import TOOL as CHAT_APPEARANCE
@@ -178,11 +184,14 @@ def _available_schemas(chat, configurable):
     tcfg = chat.cfg.tools or {}
     tools_on = tcfg.get('enabled', True)
     host_on = tools_on and tcfg.get('host_execution') is True
-    owner = configurable or chat.host_turn.host_access()
-    job_controls = configurable or chat.host_turn.owner_job_controls()
-    schemas = permitted_tools(chat.tools.tools if chat.tools else [], host_execution=host_on and owner)
+    autonomous = not inventory and chat.turn.autonomy
+    access = (dict(jobs=chat.user_notices, owner=True, task_control=True) if configurable
+              else task_access(chat, chat.turn.autonomy))
+    schemas = permitted_tools(chat.tools.tools if chat.tools else [], host_execution=host_on and access['task_control'])
     if chat.task_tools_enabled:
-        schemas.extend(function_schema(t) for t in chat.long_tasks.offered_tools(owner=job_controls, jobs=chat.user_notices, task_control=owner and not chat.turn.autonomy))
+        from veil.autonomy.long_tasks import TASK_UPDATE_TOOL
+        from veil.tools.job_control import job_status_tool
+        schemas.extend((function_schema(job_status_tool(**access)), function_schema(TASK_UPDATE_TOOL)))
     if (chat.cfg.tools and tools_on) or (chat.tools and chat.tools.tools):
         from veil.life.virtual_cards import CARD_ACTION
         schemas.extend([
@@ -192,8 +201,8 @@ def _available_schemas(chat, configurable):
         ])
         if callable(getattr(chat, 'publish_timeline', None)) and (configurable or not chat.turn.omit_chat_decoration):
             schemas.append(CHAT_APPEARANCE)
-        if not chat.turn.force_reply:
-            choices = (STAY_SILENT, REPLY_LATER) if not chat.turn.autonomy or chat.turn.reply_later_batch else (REPLY_LATER,)
+        if inventory or not chat.turn.force_reply:
+            choices = (STAY_SILENT, REPLY_LATER) if not autonomous or chat.turn.reply_later_batch else (REPLY_LATER,)
             schemas.extend(with_text(s, f'chat.{s["function"]["name"]}') for s in choices)
         if chat.sticker_library is not None:
             from veil.chat import stickers
@@ -203,9 +212,9 @@ def _available_schemas(chat, configurable):
         schemas.extend([CAPABILITY_HISTORY, AUTONOMY_HISTORY_WITH_STATUS if chat.autonomy_controller else AUTONOMY_HISTORY, CHAT_SEARCH])
     if chat.autonomy_controller is not None:
         schemas.extend([AUTONOMY_SET_NEXT_WAKE, AUTONOMY_SET_WAKE_RHYTHM])
-    if not chat.turn.autonomy and chat.tool_groups:
+    if not autonomous and chat.tool_groups:
         schemas.append(REQUEST_APPROVAL)
-    elif chat.turn.autonomy and approval_requests.last_wake_slot(chat):
+    elif autonomous and approval_requests.last_wake_slot(chat):
         schemas.append(APPROVAL_EXTRA_WAKE)
     if has_any:
         if chat.profile:
@@ -225,15 +234,15 @@ def _available_schemas(chat, configurable):
             props['kind']['enum'].append('care')
             props['followup_status']['enum'].append('paused')
             props.update(goal_minutes=_p('integer'), nights=_p('integer'))
-            if chat.turn.autonomy:
+            if autonomous:
                 for schema in schemas:
                     if schema['function']['name'] == 'bubble_up':
                         schema['function']['parameters']['properties']['care_ref'] = _p(
                             'string', description='Only for the due sleep reminder shown in this wake.')
-    schemas.extend(connection_schemas(chat, configurable and host_on))
-    if not chat.tool_mode or (chat.bg and chat.bg.is_glance):
+    schemas.extend(connection_schemas(chat, configurable and host_on, start=not inventory))
+    if not chat.tool_mode or (not inventory and chat.bg and chat.bg.is_glance):
         return schemas
-    if tools_on and job_controls and not chat.turn.autonomy and getattr(chat.user_notices, 'subagents', None) is not None:
+    if tools_on and access['owner'] and not autonomous and getattr(chat.user_notices, 'subagents', None) is not None:
         schemas.append(subagent_schema())
     if getattr(chat.cfg, 'models', None) is not None:
         if chat.tool_groups or chat.cfg.models.data.get('authorized_models') or configurable:
@@ -253,8 +262,8 @@ def tool_schemas(chat, inventory=False, full=False):
     from veil.tools.tool_groups import grouped_schemas, offer_groups
 
     configurable = inventory or full
-    schemas = _render_schemas(chat, _available_schemas(chat, configurable))
-    if chat.turn.dream:
+    schemas = _render_schemas(chat, _available_schemas(chat, configurable, inventory=inventory))
+    if not inventory and chat.turn.dream:
         schemas = [s for s in schemas if s['function']['name'] in DREAM_TOOLS]
         for i, schema in enumerate(schemas):
             if schema['function']['name'] in ('mem_shelf', 'my_log', 'dig_back'):

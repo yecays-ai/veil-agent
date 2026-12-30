@@ -70,7 +70,11 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual(state, '被拒绝', result)
         status, response = edit_desktop_record(chat, {'id': 'long-task:' + task_id, 'state': 'completed'})
         self.assertEqual(status, 200, response)
-        self.assertEqual(self.tasks.read()['completion_evidence'], '用户手动标记完成。')
+        current = json.loads(self.tasks.invoke('quest_check', {})[0])
+        self.assertEqual(current['completion_evidence'], '用户手动标记完成。')
+        update = dict(action='update', task_id=current['task_id'], status='active')
+        self.assertEqual(self.tasks.invoke('quest_update', update)[1], '被拒绝')
+        self.assertEqual(json.loads(self.tasks.invoke('quest_check', {})[0]), current)
 
     def test_create_updates_and_refuses_to_replace_unfinished_task(self):
         task_id = self.create()
@@ -114,8 +118,16 @@ class LongTaskTests(unittest.TestCase):
         self.assertTrue(short and len(short) < len(progress))
         self.assertEqual(short[-1], progress[-1])
         page = json.loads(self.tasks.invoke('quest_check', {'action': 'detail'})[0])
+        shorter = {'action': 'detail', 'limit': 120}
+        first = json.loads(self.tasks.invoke('quest_check', shorter)[0])
+        second = json.loads(self.tasks.invoke('quest_check', dict(shorter, offset=first['next_offset']))[0])
+        self.assertEqual(first['text'] + second['text'], page['text'][:240])
+        self.assertEqual(self.tasks.invoke('quest_check', dict(shorter, limit=0))[1], '被拒绝')
         all_steps = json.loads(page['text'])['progress']
         self.assertEqual([r['text'] for r in all_steps], [f'Step {i} done.' for i in range(MAX_PROGRESS_ITEMS + 2)])
+        from veil.tools.job_control import retained_output_hint
+        hint = retained_output_hint(self.tasks.status_text())
+        self.assertIn('quest_check(action=detail)', hint)
         self.assertEqual(len(progress), MAX_PROGRESS_ITEMS)
         self.assertEqual(progress[-1]['text'], f'Step {MAX_PROGRESS_ITEMS + 1} done.')
         archive = self.store.read('peter/long-task-progress-archive.jsonl')
@@ -149,8 +161,10 @@ class LongTaskTests(unittest.TestCase):
         }
         self.tasks.path.write_text(json.dumps(legacy), encoding='utf-8')
         reopened = LongTaskStore(self.store, 'peter')
-        status, update = reopened.offered_tools(owner=True)
-        self.assertEqual(status.inputSchema['properties']['action']['enum'], ['status', 'detail'])
+        from veil.autonomy.long_tasks import TASK_UPDATE_TOOL as update
+        from veil.tools.job_control import job_status_tool
+        status = job_status_tool(owner=True)
+        self.assertEqual(status.inputSchema['properties']['action']['enum'], ['status', 'detail', 'history'])
         self.assertEqual(reopened.invoke('quest_check', {'action': 'status'})[1], '成功')
         update_properties = update.inputSchema['properties']
         self.assertTrue({'resolve_pending', 'pending_operation_id'}.isdisjoint(update_properties))
@@ -269,12 +283,26 @@ max_result_bytes = 4096
                           if row.get('tool') == 'scribble' and row.get('state') == '成功'], writes)
         reopened = LongTaskStore(self.store, 'peter')
         self.assertEqual(reopened.read(), saved)
-        self.assertEqual(json.loads(reopened.status_text())['completion_evidence'], evidence)
+        current = json.loads(reopened.invoke('quest_check', {})[0])
+        self.assertEqual(current['completion_evidence'], evidence)
+        update = dict(action='update', task_id=current['task_id'], status='active')
+        self.assertEqual(reopened.invoke('quest_update', update)[1], '被拒绝')
         self.assertEqual(reopened.invoke('quest_update', {
             **completion, 'progress_update': 'Must not overwrite original evidence'})[1], '被拒绝')
         self.assertEqual(reopened.read(), saved)
         self.assertEqual(reopened.invoke('quest_update', {
             'action': 'create', 'title': 'Next fictional task', 'goal': 'Not blocked by the completed one.'})[1], '成功')
+        archive = LongTaskStore(self.store, 'peter')
+        history = json.loads(archive.invoke('quest_check', {'action': 'history'}, owner=True)[0])
+        ref = history['tasks'][0]
+        args = dict(action='detail', task_id=ref['task_id'])
+        self.assertEqual(archive.invoke('quest_check', args, task_control=True)[1], '被拒绝')
+        page = json.loads(archive.invoke('quest_check', args, owner=True)[0])
+        self.assertEqual(json.loads(page['text'])['completion_evidence'], evidence)
+        from veil.life.life_records import LifeRecords, desktop_records
+        life = desktop_records(SimpleNamespace(long_tasks=archive, life_records=LifeRecords(self.store, 'peter')))
+        old = next(row for row in life['records'] if row['id'] == 'long-task:' + ref['task_id'])
+        self.assertEqual(old['progress'][-1]['text'], evidence)
         self.assertIsNone(reopened.legacy_replay_refusal('append_file', 'lab/new-note.md'))
 
 if __name__ == '__main__':

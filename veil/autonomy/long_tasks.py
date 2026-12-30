@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import uuid
 
 from veil.core.agent_types import identity_text, RequestFailed, TooLong, UserError, now
-from veil.core.facts import activity_actions, text_page
+from veil.core.facts import activity_actions
 from veil.core.model_routing import (
     RATE_LIMIT_COOLDOWN_BASE_SECONDS, _can_auto_resume, _parse_iso, _redact,
     read_routing_state, save_routing_state,
@@ -18,7 +18,7 @@ from veil.core.model_routing import (
 from veil.core.model_settings import activity_paused
 from veil.system import ledger_recovery
 from veil.tools.host_turn import current_execution_task
-from veil.tools.job_control import HOST_OUTPUT_PAGE_BYTES, job_control, job_status_tool, task_jobs
+from veil.tools.job_control import DIRECTORY_KEYS, detail_page, directory_page, job_control, task_jobs
 from veil.tools.tool_activity import recent_tool_facts_context
 from veil.tools.tool_facts import interrupted_wake_tools
 
@@ -59,10 +59,6 @@ class LongTaskStore:
         self.character_id = character_id
         self.path = Path(store.root) / character_id / 'long-task.json'
         self.revision = 0
-
-    @staticmethod
-    def offered_tools(*, owner, jobs=None, task_control=False):
-        return [job_status_tool(jobs, owner=owner, task_control=task_control), TASK_UPDATE_TOOL]
 
     def handles(self, name):
         return name in ('quest_check', 'quest_update')
@@ -184,12 +180,26 @@ class LongTaskStore:
         result['operation_id'] = LongTaskStore._operation_id(task_id, pending)
         return LongTaskStore._model_event(result)
 
+    def _archived_tasks(self, current_id=None):
+        archive = self._latest_tasks(self.store.read_incremental(f'{self.character_id}/long-task-history.jsonl'))
+        return archive, [key for key in reversed(archive) if key != current_id]
+
     def invoke(self, name, args, *, jobs=None, owner=False, task_control=False, should_stop=None, wake_id=None):
         if name == 'quest_check':
             if 'job_id' in args or args.get('action') == 'list':
                 return job_control(jobs, args, owner=owner, task_id=current_execution_task() if task_control else None, should_stop=should_stop)
             task, task_id = self.read(), current_execution_task()
-            if args.get('action') == 'detail' and args.keys() <= {'action', 'wake', 'offset'}:
+            if args.get('action') == 'history' and args.keys() <= DIRECTORY_KEYS and (owner or wake_id):
+                archive, ids = self._archived_tasks(task['task_id'] if task else None)
+                return directory_page(args, 'tasks', ids, archive.get, ('task_id', 'title', 'status', 'updated_at'))
+            if args.get('action') == 'detail' and args.keys() <= {'action', 'wake', 'offset', 'limit', 'task_id'}:
+                if 'task_id' in args:
+                    if not (owner or wake_id) or 'wake' in args:
+                        return 'Use an archived task ID from history without wake.', '被拒绝', name
+                    archive, _ = self._archived_tasks()
+                    task = archive.get(args['task_id']) if isinstance(args['task_id'], str) else None
+                    if not self._valid(task):
+                        return 'Archived task not found or incomplete. Check history.', '被拒绝', name
                 if args.get('wake') is True and wake_id:
                     raw = json.dumps(wake_actions(self.store, self.character_id, wake_id), ensure_ascii=False)
                     key, field, version, label = wake_id, 'wake_id', wake_id, name
@@ -198,10 +208,8 @@ class LongTaskStore:
                     key, field, version, label = task['task_id'], 'task_id', task['updated_at'], task['title']
                 else:
                     return 'No matching task or current wake.', '被拒绝', name
-                offset = args.get('offset', 0)
-                if type(offset) is not int or not 0 <= offset <= len(raw):
-                    return 'Invalid detail offset.', '被拒绝', name
-                return text_page(key, raw, offset, version, HOST_OUTPUT_PAGE_BYTES, id_field=field), '成功', label
+                return detail_page(args, key, raw, version, field, label,
+                                   {'archived': True} if 'task_id' in args else None)
             if args and args != {'action': 'status'}:
                 return 'Use status, detail for an existing task, or job_id for a job.', '被拒绝', name
             if not task_id:
@@ -294,10 +302,10 @@ class LongTaskStore:
                 raise ValueError('The current task does not exist or the task ID does not match.')
             if task['status'] == 'paused' and task.get('updated_by') == 'user':
                 raise ValueError('The user paused this task. Resume it in the task panel before continuing.')
+            if task['status'] == 'completed':
+                raise ValueError('This task is complete. Create a new task for further work.')
         progress, status = args.get('progress_update'), args.get('status')
         if status == 'completed':
-            if task['status'] == 'completed':
-                raise ValueError('The task is already complete; its saved completion evidence cannot be replaced.')
             if not progress:
                 raise ValueError('To mark the task complete, include verifiable final-result evidence in this progress_update.')
             if task['pending_action']:
@@ -346,19 +354,24 @@ class LongTaskStore:
                 if isinstance(row, dict) and row.get('verified_by') == 'user'
                 and str(row.get('request_id') or '').startswith('legacy-long-task:')}
 
+    @staticmethod
+    def _latest_tasks(rows):
+        snapshots = {}
+        for row in rows:
+            if isinstance(row, dict) and isinstance(task_id := row.get('task_id'), str):
+                snapshots.pop(task_id, None)
+                snapshots[task_id] = row
+        return snapshots
+
     def history(self, limit=None):
         """Keep the latest snapshot of each archived task, in archive order."""
         path = f'{self.character_id}/long-task-history.jsonl'
+        if limit is None:
+            return list(self._latest_tasks(self.store.read_incremental(path)).values())
         scan = limit
         while True:
-            rows = self.store.read_incremental(path) if scan is None else self.store.read_tail(path, scan)
-            snapshots = {}
-            for row in rows:
-                if isinstance(row, dict) and isinstance(task_id := row.get('task_id'), str):
-                    snapshots.pop(task_id, None)
-                    snapshots[task_id] = row
-            if scan is None:
-                return list(snapshots.values())
+            rows = self.store.read_tail(path, scan)
+            snapshots = self._latest_tasks(rows)
             if len(snapshots) >= limit or len(rows) < scan:
                 return list(snapshots.values())[-limit:]
             scan *= 2
@@ -562,7 +575,8 @@ class PausedTasks:
                 self._save(state)
                 return task
             failures = getattr(failure, 'failed_candidates', ()) if failure is not None else ()
-            retry = failure is None or bool(failures and _can_auto_resume(failures))
+            retry = failure is None or (getattr(failure, 'all_candidates_unavailable', False)
+                                        and bool(failures) and _can_auto_resume(failures))
             task['status'] = ('completed' if completed else 'exhausted'
                               if not retry or task['resume_attempts'] >= task['max_resume_attempts'] else 'waiting')
             task['updated_at'] = self.router._now().isoformat()
@@ -667,7 +681,7 @@ class PausedTasks:
         try:
             self._resume_wake(chat, task, text, send, output, runner, suspended)
         except (TooLong, RequestFailed, UserError) as exc:
-            terminal = self._finish_claim(task, False, exc, suspended=suspended())
+            terminal = self._finish_claim(task, False, exc, suspended=suspended() and not chat.turn.closing_wake)
             if terminal and (terminal['status'] == 'exhausted' or
                              terminal['status'] == 'cancelled' and terminal.get('cancel_reason') != 'user_stop'
                              and not chat.user_stop.is_set()):
@@ -676,7 +690,7 @@ class PausedTasks:
             self._finish_claim(task, False)
             raise
         else:
-            self._finish_claim(task, True, suspended=suspended())
+            self._finish_claim(task, True, suspended=suspended() and not chat.turn.closing_wake)
 
     @staticmethod
     def _resume_wake(chat, task, text, send, output, runner, suspended=None):

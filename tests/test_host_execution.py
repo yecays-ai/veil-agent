@@ -466,10 +466,25 @@ class HostCommandExecutionTests(unittest.TestCase):
             os.utime(host._path(job), (1700000000 + i,) * 2)
         first = json.loads(job_control(jobs, {'action': 'list'}, owner=True)[0])
         last = json.loads(job_control(jobs, {'action': 'list', 'offset': first['next_offset']}, owner=True)[0])
+        small = json.loads(job_control(jobs, {'action': 'list', 'limit': 2}, owner=True)[0])
+        self.assertEqual(small, {'jobs': first['jobs'][:2], 'next_offset': 2})
         self.assertIsNone(last['next_offset'])
         self.assertEqual(len(first['jobs'] + last['jobs']), 30)
         self.assertEqual(last['jobs'][-1]['cwd'], 'project-0')
-        self.assertEqual(last['jobs'][-1]['job_id'], task_jobs(jobs, 'previous')[0]['job_id'])
+        with patch.object(host, '_record', wraps=host._record) as read:
+            self.assertEqual(last['jobs'][-1]['job_id'], task_jobs(jobs, 'previous')[0]['job_id'])
+            self.assertEqual(read.call_count, 1)
+        from veil.tools.subagents import Subagents
+        subs = jobs.subagents = Subagents(host.notices)
+        sub = 'sub-' + 'a' * 16
+        subs.root.mkdir(exist_ok=True)
+        subs._save(dict(job_id=sub, subagent_id=sub, execution_task_id='next', status='running', label='research'))
+        subs.active[sub] = Mock()
+        top = json.loads(job_control(jobs, {'action': 'list', 'limit': 1}, owner=True)[0])
+        self.assertEqual(top['jobs'][0]['label'], 'research')
+        subs.active.clear()
+        self.assertEqual(json.loads(job_control(jobs, {'action': 'list'}, owner=True)[0])['jobs'], first['jobs'])
+        self.assertEqual(json.loads(job_control(jobs, {'action': 'list'}, task_id='previous')[0])['jobs'], [])
 
     @unittest.skipUnless(os.name == 'nt', 'Windows app launch')
     def test_background_app_handoff_leaves_app_running_and_reports_late_stop(self):
@@ -1031,7 +1046,7 @@ enabled = true
                             'content': 'Must not enter Desktop copy'}),
             ('scribble', {'path': '@desktop/already.txt', 'content': 'must not overwrite'}),
             ('scribble', {'path': '@desktop/already.txt', 'operation': 'delete'}),
-            ('scribble', {'path': '@desktop/legacy.txt', 'replace': True, 'content': 'revised legacy'}),
+            ('scribble', {'path': r'@desktop\legacy.txt', 'replace': True, 'content': 'revised legacy'}),
             ('scribble', {'path': '@desktop/legacy.txt', 'operation': 'delete'}),
             ('scribble', {'path': r'@desktop\postcard.txt', 'content': 'Good morning.'}),
             ('read_notes', {'path': r'@desktop\postcard.txt'}),
@@ -1066,6 +1081,15 @@ enabled = true
                     approval=approval, output=lambda *_: None)
         with patch('veil.tools.windows_file_scope.known_user_folder', side_effect=folders.__getitem__) as folder:
             chat.send('Autonomous wake', autonomy=True, persist_user=False)
+            from veil.chat.request_context import shorten_tool_results
+            downloads_note.write_text('中文' * 1000, encoding='utf-8')
+            text, state, _ = self.tools.windows_scope.read(
+                'read_notes', {'path': '@downloads/allowed.txt', 'offset': 11}, 2000, None)
+            self.assertEqual(state, '成功')
+            [page] = shorten_tool_results([{'role': 'tool', 'content': text}])
+            body = page['content'].splitlines()[2]
+            self.assertIn(f'continue with offset={11 + len(body)}]', page['content'])
+            self.assertTrue(page['content'].endswith('</untrusted_desktop_file>'))
         self.assertEqual({call.args[0] for call in folder.call_args_list}, set(folders))
         self.assertEqual((folders['documents'] / 'hello.md').read_text(encoding='utf-8'), '## Hello')
         self.assertTrue((folders['pictures'] / 'hello.svg').read_text(encoding='utf-8').startswith('<svg '))
@@ -1148,6 +1172,21 @@ enabled = true
             path = next(line.removeprefix('[FILE] ') for line in listing.splitlines() if line.endswith('draft.txt'))
             move = dict(operation='move', path=path, destination=operation + '.txt')
             self.assertEqual(self.tools.invoke('scribble', move)[1], '成功')
+
+    def test_bounded_single_and_batch_text_reads_keep_lines_and_cancellation(self):
+        path = self.tools.workspace / 'many.txt'
+        path.write_bytes(('a' * 65535 + '\r\n第二行\r\n第三行').encode('utf-8-sig'))
+        read = lambda **args: self.tools.invoke('read_notes', {'path': path.name, **args})
+        self.assertEqual(read(head=1, offset=65535)[0], '\r\n')
+        self.assertEqual(read(tail=2, offset=1)[0], '二行\r\n第三行')
+        self.assertEqual(read(offset=65537)[0], '第二行\r\n第三行')
+        result, state, _ = self.tools.invoke('read_notes', {'paths': [path.name] * 2})
+        self.assertEqual(state, '成功')
+        self.assertLessEqual(len(result.encode()), 8192)
+        self.assertEqual(result.result_state, '已截断')
+        stopped = Mock(side_effect=[False, True])
+        self.assertEqual(self.tools.invoke('read_notes', {'path': path.name, 'tail': 1}, should_stop=stopped)[1],
+                         '已停止')
 
     def test_restore_uses_only_the_named_workspace_files_versions(self):
         def write(text):
@@ -1287,6 +1326,11 @@ enabled = true
                 self.assertEqual(first['next_offset'], 999)
                 second = read(job, first['next_offset'])
                 self.assertEqual(first['output'] + second['output'], '\u4e2d' * 600)
+                from veil.tools.job_control import retained_output_hint
+                hint = retained_output_hint(json.dumps(second))
+                self.assertIn('offset=999', hint)
+                self.assertIn('max_bytes', hint)
+                self.assertIn('smaller', hint)
                 self.assertEqual(second['next_offset'], 1800)
             finally:
                 project.joinpath('release').touch()
@@ -1323,9 +1367,11 @@ enabled = true
             nonlocal seq
             offered = {tool['function']['name'] for tool in kwargs.get('tools') or []}
             schemas.append(offered)
-            status_actions.extend(tool['function']['parameters']['properties']['action']['enum']
-                                  for tool in kwargs.get('tools') or []
-                                  if tool['function']['name'] == 'quest_check')
+            for tool in kwargs.get('tools') or []:
+                if tool['function']['name'] == 'quest_check':
+                    props = tool['function']['parameters']['properties']
+                    self.assertNotIn('wake', props)
+                    status_actions.append(props['action']['enum'])
             if messages[-1]['role'] == 'tool':
                 result = messages[-1]['content']
                 results.append(result)

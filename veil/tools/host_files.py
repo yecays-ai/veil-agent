@@ -4,7 +4,7 @@ from __future__ import annotations
 import base64
 from datetime import datetime, timezone
 import fnmatch
-from io import BytesIO
+from io import BytesIO, TextIOWrapper
 import os
 from pathlib import Path
 import re
@@ -117,7 +117,7 @@ def host_file_operation(name, args):
     effect = modes[mode]
     payload = {k: v for k, v in args.items() if k != 'operation'}
     allowed = _ALLOWED_FILE_TOOL_KEYS[effect]
-    if effect == 'scribble' and isinstance(path := payload.get('path'), str) and path.partition('/')[0].casefold() in GIFT_PREFIXES:
+    if effect == 'scribble' and isinstance(path := payload.get('path'), str) and path.replace('\\', '/').partition('/')[0].casefold() in GIFT_PREFIXES:
         allowed = allowed | {'source', 'replace'}
     if unknown := payload.keys() - allowed:
         raise ArgumentError(f'Arguments not supported for {mode}: {", ".join(sorted(unknown))}.')
@@ -196,25 +196,38 @@ def listing_page(rows, offset, capacity):
     return '\n'.join(page) or 'No matches found.'
 
 
+class TextPage(str):
+    """File character offsets exclude the wrapper and the tool's own paging notice."""
+
+
+def _render_text_page(text, capacity, offset, *, more=False):
+    raw = text.encode('utf-8')
+    if not more and len(raw) <= capacity:
+        page = TextPage(text)
+        page.file_page = (0, len(text), offset)
+        return page
+    marker = '已截断' if more else f'已截断，共 {len(raw)} 字节'
+    continuation = f'\n[{marker}; continue with offset='
+    space = capacity - len(f'{continuation}{offset + len(text)}]'.encode('utf-8'))
+    trimmed = raw[:max(0, space)].decode('utf-8', errors='ignore')
+    if not trimmed:
+        raise ValueError('The tool result budget is too small to return a page.')
+    page = TruncatedToolResult(f'{trimmed}{continuation}{offset + len(trimmed)}]')
+    page.file_page = (0, len(trimmed), offset)
+    return page
+
+
 def _truncate_result(text, max_result_bytes, *, offset=None):
     if offset is not None:
         if type(offset) is not int or not 0 <= offset <= len(text):
             raise ValueError(f'offset must be an integer from 0 to {len(text)}.')
-        text = text[offset:]
+        return _render_text_page(text[offset:], max_result_bytes, offset)
     raw = text.encode('utf-8')
     if len(raw) <= max_result_bytes:
         return text
-    marker = f'已截断，共 {len(raw)} 字节'
-    if offset is None:
-        suffix = f'\n[{marker}]'
-        space = max(0, max_result_bytes - len(suffix.encode('utf-8')))
-        return TruncatedToolResult(raw[:space].decode('utf-8', errors='ignore') + suffix)
-    continuation = f'\n[{marker}; continue with offset='
-    space = max_result_bytes - len(f'{continuation}{offset + len(text)}]'.encode('utf-8'))
-    trimmed = raw[:max(0, space)].decode('utf-8', errors='ignore')
-    if not trimmed:
-        raise ValueError('The tool result budget is too small to return a page.')
-    return TruncatedToolResult(f'{trimmed}{continuation}{offset + len(trimmed)}]')
+    suffix = f'\n[已截断，共 {len(raw)} 字节]'
+    space = max(0, max_result_bytes - len(suffix.encode('utf-8')))
+    return TruncatedToolResult(raw[:space].decode('utf-8', errors='ignore') + suffix)
 
 
 def _require_dir(target):
@@ -268,35 +281,92 @@ def _open_regular_file(target, label):
     return handle, info
 
 
-def _read_single_text(target, head=None, tail=None, *, text_limit=None):
-    handle, _ = _open_regular_file(target, 'File')
+_LINE_BREAK = re.compile(r'\r\n|\r|\n')
+
+
+def _line_ends(reader, should_stop):
+    pos = last = 0
+    prev_cr = False
+    while chunk := reader.read(65536):
+        _check_scan(should_stop)
+        start = 0
+        if prev_cr:
+            if chunk[0] == '\n':
+                start = 1
+            last = pos + start
+            yield last
+        prev_cr = chunk[-1] == '\r'
+        stop = len(chunk) - 1 if prev_cr else len(chunk)
+        for match in _LINE_BREAK.finditer(chunk, start, stop):
+            last = pos + match.end()
+            yield last
+        pos += len(chunk)
+    if pos > last:
+        yield pos
+
+
+def _read_single_text(target, offset, capacity, head=None, tail=None, scoped=False, should_stop=None):
+    handle, info = _open_regular_file(target, 'File')
     with handle:
         suffix = target.suffix.lower()
-        is_doc = suffix in _DOCUMENT_SUFFIXES
-        limit = MAX_DOCUMENT_BYTES if is_doc else text_limit
-        raw = handle.read() if limit is None else handle.read(limit + 1)
-    if not is_doc and text_limit is not None and len(raw) > text_limit:
-        raise ValueError('Windows text file exceeds the read limit.')
-    if is_doc:
-        if len(raw) > MAX_DOCUMENT_BYTES:
-            raise ValueError('Document exceeds the 5 MB extraction limit.')
-        text = _extract_document_text(raw, suffix)
-        if len(text) > MAX_DOCUMENT_TEXT:
-            raise ValueError('Document text exceeds the extraction limit.')
-    else:
-        try:
-            text = raw.decode('utf-8-sig')
-        except UnicodeDecodeError as exc:
-            raise ValueError(f'File is not valid UTF-8 text: {target}') from exc
+        if suffix in _DOCUMENT_SUFFIXES:
+            raw = handle.read(MAX_DOCUMENT_BYTES + 1)
+            if len(raw) > MAX_DOCUMENT_BYTES:
+                raise ValueError('Document exceeds the 5 MB extraction limit.')
+            text = _extract_document_text(raw, suffix)
+            if len(text) > MAX_DOCUMENT_TEXT:
+                raise ValueError('Document text exceeds the extraction limit.')
+            if head or tail:
+                lines = text.splitlines(keepends=True)
+                text = ''.join(lines[:head] if head else lines[-tail:])
+            return _truncate_result(text, capacity, offset=offset)
+        if scoped and info.st_size > 512 * 1024:
+            raise ValueError('Windows text file exceeds the read limit.')
+        with TextIOWrapper(handle, encoding='utf-8-sig', newline='') as reader:
+            remaining, length = offset, None
+            if tail:
+                skip = sum(1 for _ in _line_ends(reader, should_stop)) - tail
+                reader.seek(0)
+                if skip > 0:
+                    for number, end in enumerate(_line_ends(reader, should_stop), 1):
+                        if number == skip:
+                            remaining += end
+                            break
+                    reader.seek(0)
+            elif head:
+                for number, end in enumerate(_line_ends(reader, should_stop), 1):
+                    if number == head:
+                        length = end
+                        break
+                reader.seek(0)
+            if length is not None and offset > length:
+                raise ValueError(f'offset must be an integer from 0 to {length}.')
+            while remaining:
+                _check_scan(should_stop)
+                count = min(remaining, 65536)
+                read = len(reader.read(count))
+                remaining -= read
+                if read < count:
+                    raise ValueError(f'offset must be an integer from 0 to {offset - remaining}.')
+            if offset or head or tail:
+                _check_scan(should_stop)
+            text = reader.read(capacity + 1 if length is None else min(capacity + 1, length - offset))
+    return _render_text_page(text, capacity, offset, more=len(text) > capacity)
+
+
+def read_text_page(target, args, capacity, *, scoped=False, should_stop=None):
+    offset, head, tail = args.get('offset', 0), args.get('head'), args.get('tail')
+    if type(offset) is not int or offset < 0:
+        raise ValueError('offset must be a non-negative integer.')
     if head is not None and tail is not None:
         raise ValueError('Use either head or tail, not both.')
-    for label, value, is_head in (('head', head, True), ('tail', tail, False)):
-        if value is not None:
-            if type(value) is not int or value < 1:
-                raise ValueError(f'{label} must be a positive integer.')
-            lines = text.splitlines(keepends=True)
-            return ''.join(lines[:value] if is_head else lines[-value:])
-    return text
+    for label, value in (('head', head), ('tail', tail)):
+        if value is not None and (type(value) is not int or value < 1):
+            raise ValueError(f'{label} must be a positive integer.')
+    try:
+        return _read_single_text(target, offset, capacity, head, tail, scoped, should_stop)
+    except UnicodeDecodeError as exc:
+        raise ValueError('File is not valid UTF-8 text.') from exc
 
 
 def _read_single_image(target):
@@ -540,22 +610,26 @@ def _handle_read_multiple(workspace, args, max_result_bytes, resolve_path, shoul
     if not isinstance(paths, list) or not paths:
         return 'read_multiple_files requires a non-empty paths list.', '被拒绝', 'read_multiple_files'
     blocks, summaries, failures = [], [], []
+    space = max_result_bytes + 1
     for item in paths:
         if should_stop and should_stop():
             blocks.insert(0, 'Stopped; the remaining files were not read.')
             return _truncate_result('\n---\n'.join(blocks), max_result_bytes), '已停止', ', '.join(summaries)
         if read_item:
             content, state, summary = read_item(item)
-            blocks.append(f'{item} ({state}):\n{content}')
+            block = f'{item} ({state}):\n{content}'
         else:
             try:
                 target = resolve_path(workspace, item)
-                content = _read_single_text(target)
+                content = read_text_page(target, {}, max_result_bytes, should_stop=should_stop)
                 summary, state = workspace_relative_path(workspace, target), '成功'
-                blocks.append(f'{target}:\n{content}')
+                block = f'{target}:\n{content}'
             except (OSError, ValueError) as exc:
-                blocks.append(f'{item}: Error - {exc}')
+                block = f'{item}: Error - {exc}'
                 state = '出错'
+        if space > 0:
+            blocks.append(block[:space])
+            space -= len(block)
         if state == '成功':
             summaries.append(summary)
         else:
@@ -624,11 +698,7 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
             return _file_info(t), '成功', s
         if name == 'read_notes':
             t, s = target()
-            offset = args.get('offset', 0)
-            if type(offset) is not int or offset < 0:
-                raise ValueError('offset must be a non-negative integer.')
-            text = _read_single_text(t, head=args.get('head'), tail=args.get('tail'), text_limit=512 * 1024 if scoped else None)
-            return _truncate_result(text, max_result_bytes, offset=offset), '成功', s
+            return read_text_page(t, args, max_result_bytes, scoped=scoped, should_stop=should_stop), '成功', s
         if name == 'read_multiple_files':
             return _handle_read_multiple(workspace, args, max_result_bytes, resolve_path, should_stop, read_item)
         if name == 'look_pic':

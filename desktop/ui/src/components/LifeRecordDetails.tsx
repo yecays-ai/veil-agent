@@ -86,24 +86,32 @@ export function LifeRecordDetails({
         </p>
       ) : (
         row.kind !== "sticky" &&
-        (!row.read_only || row.source === "long_task_update") &&
+        !row.archived && (!row.read_only || row.source === "long_task_update") &&
         !(weekly ? done : row.state === "completed") && !["expired", "cancelled"].includes(row.state) &&
         (!isRec || toggleable) &&
         (row.source === "long_task_update" ? (
-          <details className="mt-3 text-xs">
-            <summary>标记完成</summary>
-            <form
-              className="mt-2 flex items-center gap-2"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const progress = String(new FormData(e.currentTarget).get("evidence") ?? "").trim();
-                void action({ id: row.id, state: "completed", progress_update: progress || undefined });
-              }}
-            >
-              <input name="evidence" maxLength={500} className={input} style={surface} placeholder="完成结果（选填）" />
-              <button type="submit" disabled={busy}>确认</button>
-            </form>
-          </details>
+          <div className="mt-3 flex items-start gap-4 text-xs">
+            {(row.state === "active" || row.state === "paused") && (
+              <button type="button" className="cursor-pointer" disabled={busy}
+                onClick={() => void action({ id: row.id, state: row.state === "paused" ? "active" : "paused", expected_revision: row.revision })}>
+                {row.state === "paused" ? "恢复任务" : "暂停任务"}
+              </button>
+            )}
+            <details className="min-w-0 flex-1">
+              <summary>标记完成</summary>
+              <form
+                className="mt-2 flex items-center gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const progress = String(new FormData(e.currentTarget).get("evidence") ?? "").trim();
+                  void action({ id: row.id, state: "completed", progress_update: progress || undefined });
+                }}
+              >
+                <input name="evidence" maxLength={500} className={input} style={surface} placeholder="完成结果（选填）" />
+                <button type="submit" disabled={busy}>确认</button>
+              </form>
+            </details>
+          </div>
         ) : (
           <button className="mt-3 text-xs cursor-pointer" disabled={busy} onClick={() => void action(todoToggleBody(row, selected, false))}>
             标记完成

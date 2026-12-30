@@ -643,8 +643,12 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         def primary(request):
             self.assertNotEqual(request.get('thinking'), {'type': 'disabled'})
-            self.assertTrue(request['tools'])
             step = len(harness.calls)
+            if step == 3:
+                self.assertFalse(request.get('tools'))
+                self.assertEqual(request['messages'][-1]['role'], 'tool')
+                return httpx.Response(200, json=_completion_json('deepseek-flash', 'Both results received.'))
+            self.assertTrue(request['tools'])
             self.assertEqual(request['max_tokens'], 4096 if step == 1 else 8192)
             cfg.models.data['output_limits']['tools'] = 8192
             return httpx.Response(200, json=_completion_json('deepseek-flash', tool_calls=[
@@ -655,10 +659,10 @@ class G202ModelRoutingTests(unittest.TestCase):
         cfg, _, budget, chat, _ = self._make_chat(harness, authorized=[], tools=tools)
         cfg.models.data['output_limits']['tools'] = 4096
         cfg.autonomy['max_tool_steps'] = 2
-        self.assertEqual(chat.send('Write the note.', autonomy=True), '')
+        self.assertEqual(chat.send('Write the note.', autonomy=True), 'Both results received.')
         self.assertEqual(tools.invocations, [
             ('scribble', {'path': f'note-{step}.txt', 'content': 'done'}) for step in (1, 2)])
-        self.assertEqual(len(harness.calls), 2)
+        self.assertEqual(len(harness.calls), 3)
         self.assertEqual(chat.turn.autonomy_limit, 'steps')
         self.assertEqual(budget.totals()[2], Decimal(0))
 
@@ -1644,6 +1648,33 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(wake['result'], '已结束')
         self.assertEqual(restarted.paused_tasks.paused_task(task['id'])['status'], 'completed')
 
+    def test_resumed_wake_cannot_reopen_tools_after_closing_failure(self):
+        tools = FakeTools()
+
+        def endpoint(request):
+            if len(harness.calls) == 2:
+                return httpx.Response(200, json=_completion_json(request['model'], tool_calls=[
+                    _tool_call('write-once', 'scribble', {'path': 'one.txt', 'content': 'done'}),
+                ]))
+            return httpx.Response(503, json={'error': {'message': 'offline'}})
+
+        harness = FakeProviderHarness({'fake-primary': endpoint})
+        cfg, _, _, chat, _ = self._make_chat(harness, authorized=[], tools=tools)
+        cfg.autonomy['max_tool_steps'] = 1
+        chat.activity_enabled = lambda: True
+        with chat.background_turn('one-wake'), self.assertRaises(RequestFailed):
+            chat.send('Write one file.', autonomy=True)
+        self._advance(3600)
+        task = chat.paused_tasks.claim_due_paused_task(chat)
+        self.assertIsNotNone(task)
+        resume_claimed(chat, task, lambda *_: None)
+        self.assertEqual(len(harness.calls), 3)
+        self.assertEqual(len(tools.invocations), 1)
+        self.assertEqual(chat.paused_tasks.paused_task(task['id'])['status'], 'exhausted')
+        cfg.autonomy['max_tool_steps'] = 2
+        self._advance(3600)
+        self.assertIsNone(chat.paused_tasks.claim_due_paused_task(chat))
+
     def test_failed_autonomy_resume_does_not_create_another_task(self):
         harness, _ = _offline_until_recovered('Never returned while offline.')
         _, _, budget, chat, _ = self._make_chat(harness)
@@ -1775,6 +1806,8 @@ class G202ModelRoutingTests(unittest.TestCase):
         pages = []
 
         def endpoint(req):
+            check = next(t['function'] for t in req['tools'] if t['function']['name'] == 'quest_check')
+            self.assertIn('wake', check['parameters']['properties'])
             if len(harness.calls) > 1:
                 receipt = next(m['content'] for m in reversed(req['messages']) if m.get('role') == 'tool')
                 pages.append(json.loads(next(line for line in receipt.splitlines() if line.startswith('{'))))

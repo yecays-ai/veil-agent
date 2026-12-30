@@ -42,7 +42,7 @@ def function_schema(tool):
     }}
 
 
-def permitted_tools(server_tools, *, host_execution=True):
+def permitted_tools(server_tools, *, host_execution=True, base='workspace'):
     """Convert only application-allowlisted MCP tools to OpenAI tool schemas."""
     result = []
     for tool in server_tools:
@@ -55,7 +55,7 @@ def permitted_tools(server_tools, *, host_execution=True):
         if tool.name in ('case_the_lab', 'read_notes', 'scribble') and isinstance(parameters, dict):
             props = parameters.get('properties', {})
             if 'path' in props:
-                scope = 'Absolute path or relative to workspace.' if host_execution else 'Path relative to workspace.'
+                scope = f'Absolute path or relative to {base}.' if host_execution else f'Path relative to {base}.'
                 path = props['path']
                 path = {**path, 'description': (scope + ' ' + path.get('description', '')).strip()}
                 parameters = {**parameters, 'properties': {**props, 'path': path}}

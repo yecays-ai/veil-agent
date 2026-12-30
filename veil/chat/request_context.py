@@ -20,7 +20,7 @@ from veil.chat.interactions import (
 from veil.chat.message_media import degrade_oldest_media
 from veil.chat.turn import activity_status, turn_output
 from veil.core.agent_types import (
-    MESSAGE_ID_RE, QQ_CHANNEL_TAG, ChatOutput, SubagentResult, TooLong, UserError, character_chat_batch_text,
+    MESSAGE_ID_RE, QQ_CHANNEL_TAG, ChatOutput, SubagentResult, TooLong, TruncatedToolResult, UserError, character_chat_batch_text,
     character_chat_text, identity_names, identity_text, is_shared_chat_message,
 )
 from veil.core.facts import (
@@ -48,6 +48,16 @@ RAW_MESSAGE_BATCH = re.compile(r'\A(?=[\s\S]*\[\s*message\s+1\s*\])(?=[\s\S]*\[\
 
 
 def _clip_tool_text(text, end, notice):
+    if page := getattr(text, 'file_page', None):
+        start, stop, offset = page
+        end = min(end, stop)
+        notice += f' [continue with offset={offset + max(0, end - start)}]'
+        if end < start:
+            return notice
+        closing = text[text.rindex('\n'):] if start else ''
+        clipped = TruncatedToolResult(text[:end] + notice + closing)
+        clipped.file_page = (start, end, offset)
+        return clipped
     if page := getattr(text, 'recall_page', None):
         # Use the tool's own boundaries. Body text can contain arbitrary IDs.
         for start, header_end, offset in page:
@@ -694,7 +704,7 @@ class TurnContext:
         msg = {'role': 'tool', 'tool_call_id': call_id, 'content': content}
         self.messages.append(msg)
         hint = retained_output_hint(execution.result) if name in ('shell', 'quest_check') and isinstance(execution.result, str) else ''
-        if hint or getattr(content, 'recall_page', None):
+        if hint or getattr(content, 'recall_page', None) or getattr(content, 'file_page', None):
             self.retained_tool_results[id(msg)] = (hint, content)
         image = observation_image_message(execution.result, identity_names(self.cfg))
         if image:

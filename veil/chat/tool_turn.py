@@ -251,16 +251,20 @@ class ToolTurn:
                     self._take_steer(prepared)
             if self._stopped_by_user():
                 break
-            if self.tools_enabled and self.turn.autonomy and self.autonomy_tool_steps >= self.autonomy_tool_limit:
-                self.turn.autonomy_limit = 'steps'
-                break
             if self._yielded('Autonomous activity stopped before this tool step.'):
                 break
-            offer_tools = self.tools_enabled and step < self.max_steps - 1
+            if self.turn.autonomy and self.tools_enabled and self.autonomy_tool_steps >= self.autonomy_tool_limit:
+                self.turn.autonomy_limit = 'steps'
+                if not step:
+                    break
+            closing = self.turn.closing_wake
+            offer_tools = self.tools_enabled and not closing and step < self.max_steps - 1
             if offer_tools and self.turn.autonomy and (steered := self._claim_steer(wait=False)) is not None:
                 self._take_steer(steered)
             self.offered = chat_tools.tool_schemas(self.chat) if offer_tools else None
             yield step
+            if closing:
+                break
 
     def run(self):
         try:
@@ -290,9 +294,9 @@ class ToolTurn:
             self.messages.append({'role': 'system', 'content': update})
         self.context.fit_decoration(self.offered)
         estimated = self.context.fit_old_tool_results(self.offered) if self.tools_enabled else self.context.request_size(self.offered)
-        if self.offered and self.context.role == 'autonomy' and not self.chat.model_router.wake_tool_route_fits(
-            self.chat, self.context.cfg, self.messages, self.offered,
-        ):
+        if (self.context.role == 'autonomy' and (self.offered or self.turn.closing_wake)
+                and not self.chat.model_router.wake_tool_route_fits(
+                    self.chat, self.context.cfg, self.messages, self.offered)):
             self.turn.autonomy_limit = 'cost'
             return None
         self.chat._active_capability_schemas = self.offered or []
@@ -414,7 +418,7 @@ class ToolTurn:
                 return True
             if self._stopped_by_user():
                 return False
-        if finish != 'length' and step == self.max_steps - 1 and self.turn.tool_summaries:
+        if not self.turn.autonomy and finish != 'length' and step == self.max_steps - 1 and self.turn.tool_summaries:
             self.journal.interrupt('step_limit')
             self.journal.output(LIMIT_MESSAGE)
         return False
@@ -623,7 +627,8 @@ class ToolTurn:
         first = attempts[0]
         route_change = (len(attempts) == 1 and first.offered_name == 'swap_brain' and isinstance(first.args, dict)
                         and first.args.get('action') in ('select', 'reset'))
-        next_offered = self._next_step_tools(step)
+        closing = self.turn.autonomy and self.autonomy_tool_steps + len(attempts) >= self.autonomy_tool_limit
+        next_offered = None if closing else self._next_step_tools(step)
         try:
             if not self.turn.dream and not text_only and not route_change:
                 self._reserve_next_step(next_offered)
@@ -652,7 +657,9 @@ class ToolTurn:
             blocked = budget_refusal or (overflow if attempt.offered_name != 'bubble_up' else None)
             if self.turn.autonomy and not blocked:
                 if self.autonomy_tool_steps >= self.autonomy_tool_limit:
-                    self.turn.autonomy_limit = 'steps'
+                    if placeholders:
+                        self.messages.extend({**slot, 'content': 'Not run: tool limit reached.'}
+                                             for slot in placeholders[idx:])
                     break
                 self.autonomy_tool_steps += 1
             batch.append(self._run_batch_call(attempt, blocked, overflow, next_offered))
@@ -677,7 +684,7 @@ class ToolTurn:
         return self._finish_tool_batch(step, final_bubbles, batch_start)
 
     def _finish_tool_batch(self, step, final_bubbles, batch_start):
-        if self.turn.autonomy_interrupted or self.turn.autonomy_limit == 'steps':
+        if self.turn.autonomy_interrupted:
             self.context.pending_image_messages.clear()
             return False
         if (not self.turn.autonomy and not self.turn.reply_later_called and step + 1 < self.max_steps

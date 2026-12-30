@@ -73,7 +73,7 @@ def fit_attempt_output(chat, cfg, role, model_messages, tools, *, tool_turn, res
     ceiling, window = request_output_capacity(cfg, role, tool_turn or tools is not None)
     ceiling = ceiling or cfg.max_output_tokens
     notices = getattr(chat, 'user_notices', None)
-    wake_room = remaining_wake_budget(chat) if role == 'autonomy' and tools is not None else None
+    wake_room = remaining_wake_budget(chat) if role == 'autonomy' and (tools is not None or chat.turn.closing_wake) else None
     has_bg = role == 'peter' and any(manager and manager.active_count() for manager in (
         getattr(notices, 'subagents', None), getattr(notices, 'host_jobs', None)))
     tokens, input_tokens = chat.budget.fit_request(

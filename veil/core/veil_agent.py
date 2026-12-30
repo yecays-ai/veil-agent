@@ -144,11 +144,9 @@ class Chat:
         if self.consolidation:
             self.consolidation.stop()
 
-    def refresh_tool_inventory(self):
-        try:
-            self.tool_inventory_snapshot = chat_tools.tool_schemas(self, inventory=True)
-        except Exception:
-            pass
+    @property
+    def tool_inventory_snapshot(self):
+        return chat_tools.tool_schemas(self, inventory=True)
 
     def claim_due_reply_later(self):
         return chat_cadence.claim_due_reply_later(self)
@@ -525,8 +523,6 @@ class Chat:
         turn = None
         try:
             processing.commit_input(self, context, request_id, received, stamp, persist_user, on_input_committed)
-            if not hasattr(self, 'tool_inventory_snapshot'):
-                self.refresh_tool_inventory()
             kind = request_kind(self, autonomy)
             self._log_context(kind, request_id, context)
             self.last_self = facts

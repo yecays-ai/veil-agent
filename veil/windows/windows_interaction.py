@@ -290,12 +290,18 @@ class WindowsInteractionTools:
         self._approve_candidate(cand)
         return True
 
+    def _candidate_window(self, app_id, window_id, stopped):
+        selected = next((w for w in self.backend.list_windows(stopped) if w.get('id') == window_id), None)
+        candidate = self.candidate_for_window(selected) if selected else None
+        if candidate and candidate['app_id'] == app_id:
+            return selected, candidate
+        return None, None
+
     def _ensure_approved(self, app_id, window_id, approval, stopped, summary):
         if self.get_app(app_id) or not self._valid_window_id(window_id):
             return None
-        selected = next((i for i in self.backend.list_windows(stopped) if i.get('id') == window_id), None)
-        cand = self.candidate_for_window(selected) if selected else None
-        if cand is None or cand['app_id'] != app_id:
+        selected, cand = self._candidate_window(app_id, window_id, stopped)
+        if not cand:
             return None
         if approval is None:
             return WindowsToolResult('This app is not on the allowlist and no approval can be asked here.', activity_detail=f'{summary} 软件未获批准。'), '被拒绝'
@@ -427,13 +433,13 @@ class WindowsInteractionTools:
         result.outcome_verified = payload.get('outcome_verified', payload.get('confirmed'))
         return result
 
-    def _run_observed(self, op, summary, should_stop, observe):
+    def _run_observed(self, op, summary, should_stop, observe, *, task_app=False):
         def enrich(receipt, stopped):
             payload, before_title, detail, activity = receipt
             app = self.get_app(payload['app_id'])
             image = None
             if observe != 'never':
-                if self.observer is not None and app and app.get('can_observe', True):
+                if self.observer is not None and (app.get('can_observe', True) if app else task_app):
                     image = self.observer.append_action_state(payload, before_title, observe, stopped)
                 elif observe:
                     payload['observation_note'] = 'Observation is unavailable for this application.'
@@ -663,9 +669,8 @@ class WindowsInteractionTools:
         if task_app:
             if stopped():
                 raise InteractionPaused('The desktop task was stopped.')
-            selected = next((w for w in self.backend.list_windows(stopped) if w.get('id') == window_id), None)
-            candidate = self.candidate_for_window(selected) if selected else None
-            if not candidate or candidate['app_id'] != app_id:
+            selected, candidate = self._candidate_window(app_id, window_id, stopped)
+            if not candidate:
                 raise ObservationError('The current window is not an eligible task application.')
             return selected, {**candidate, 'discovered': True}
         app = self.get_app(app_id)
@@ -686,7 +691,8 @@ class WindowsInteractionTools:
         if not task_app:
             if (refusal := self._ensure_approved(app_id, window_id, approval, should_stop or (lambda: False), summary)) is not None:
                 return refusal
-            if not self.get_app(app_id) or action not in self.get_app(app_id)['actions']:
+            app = self.get_app(app_id)
+            if not app or action not in app['actions']:
                 return WindowsToolResult('This app or window action is not authorized.', activity_detail=f'{summary} 窗口动作未授权。'), '被拒绝'
 
         def op(stop):
@@ -697,7 +703,7 @@ class WindowsInteractionTools:
                        'confirmed': res['confirmed'], 'verification': res['verification']}
             return payload, None, '窗口动作完成并已核对当前状态。', f'{app["label"]} 窗口 {action} 已核验。'
 
-        return self._run_observed(op, summary, should_stop, observe)
+        return self._run_observed(op, summary, should_stop, observe, task_app=task_app)
 
     @staticmethod
     def _control_refusal(app, selected, meta, action):
@@ -761,7 +767,10 @@ class WindowsInteractionTools:
         selected, app, geometry, point, original, direct = prepared
 
         def validate_control(current, current_app, meta):
-            if (classify(current, current_app, meta) != direct
+            # Players may recreate the same button and change timers or bounds on hover.
+            changed = (meta.get('type') != original.get('type') or
+                       (meta.get('name') and original.get('name') and meta['name'] != original['name']))
+            if (classify(current, current_app, meta) != direct or changed
                     or (not direct and (meta, current.get('title')) != (original, selected.get('title')))):
                 raise ObservationError('The target changed. Observe it again; no action was performed.')
 
@@ -799,7 +808,7 @@ class WindowsInteractionTools:
                        'dispatch_confirmed': True, 'outcome_verified': False}
             return payload, before_title, f'已发出一次鼠标{verb}，请核对结果，不要直接重复。', f'{app["label"]} 已发出{verb}，未核验应用结果。'
 
-        return self._run_observed(op, summary, should_stop, observe)
+        return self._run_observed(op, summary, should_stop, observe, task_app=task_app)
 
     def _control_action(self, args, approval, should_stop, summary, *, task_access=False):
         action, observe = args.get('action'), args.get('observe')
@@ -895,4 +904,4 @@ class WindowsInteractionTools:
                 payload.update(text_matches=True, text_characters=len(text_val))
             return payload, before_title, '控件动作已执行并重新读取 UIA 状态确认。', f'{app["label"]} UIA {action} 已核验；未记录控件文字。'
 
-        return self._run_observed(op, summary, should_stop, observe)
+        return self._run_observed(op, summary, should_stop, observe, task_app=task_app)

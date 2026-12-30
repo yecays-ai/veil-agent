@@ -3,6 +3,7 @@ import ipaddress
 import json
 import os
 import re
+import threading
 import time
 import urllib.request
 from decimal import Decimal
@@ -137,7 +138,7 @@ def _fetch_python(root, platform=None):
     return candidate if candidate.is_file() else None
 
 
-def _FetchWorker(python):
+def _FetchWorker(python, *, should_stop=None):
     """Start the pinned mcp-server-fetch process on the shared MCP client."""
     from veil.integrations.mcp_stdio import StdioWorker
     # The fetch subprocess only needs the runtime path, UTF-8, and standard proxy settings.
@@ -153,7 +154,7 @@ def _FetchWorker(python):
                          environment, start_timeout=45, call_timeout=FETCH_CALL_TIMEOUT_SECONDS,
                          survive_timeout=True, result_limit=None)
     try:
-        worker.wait_ready(None)
+        worker.wait_ready(should_stop)
         if not any(tool.name == 'fetch' for tool in worker.tools):
             raise RuntimeError('fetch MCP server has no fetch tool')
     except BaseException:
@@ -192,6 +193,7 @@ class WebTools:
         self._last_engine = None
         self.tools = []
         self.fetch_worker = None
+        self._fetch_lock = threading.Lock()
         self.startup_notice = None
         self.max_result_bytes = (cfg.tools or {}).get('max_result_bytes', 8192)
         settings = getattr(cfg, 'web', None) or {}
@@ -208,6 +210,7 @@ class WebTools:
             self._notice('Webpage reading is unavailable; run setup.bat to install the pinned fetch service.')
         else:
             try:
+                self._start_fetch = lambda stopped: worker_factory(python, should_stop=stopped)
                 self.fetch_worker = worker_factory(python)
                 self.tools.append(SKIM_PAGE)
             except Exception:
@@ -237,9 +240,10 @@ class WebTools:
             return self._bounded_output('This web tool is not available for the current role.'), '被拒绝', name
         if not isinstance(arguments, dict):
             return self._bounded_output('Web tool arguments must be an object.'), '被拒绝', name
-        if name == 'rabbit_hole':
-            return self._search(arguments)
-        return self._fetch(arguments)
+        result = self._search(arguments, should_stop) if name == 'rabbit_hole' else self._fetch(arguments, should_stop)
+        if should_stop and should_stop():
+            return self._bounded_output('Web request stopped.'), '已停止', name
+        return result
 
     @staticmethod
     def _query_problem(arguments):
@@ -281,7 +285,7 @@ class WebTools:
                                    settled_amount=DEEPSEEK_SEARCH_CNY if found else Decimal(0))
         return found
 
-    def _find_results(self, query):
+    def _find_results(self, query, should_stop):
         """Try each engine in turn; return (results, last failure reason or None)."""
         query = query.strip()
         reason, answered, failures = None, False, []
@@ -292,6 +296,8 @@ class WebTools:
             sorted(SEARCH_ENGINES, key=lambda engine: engine != self._last_engine))
         started = time.monotonic()
         for engine in engines:
+            if should_stop and should_stop():
+                break
             remaining = SEARCH_TOTAL_SECONDS - (time.monotonic() - started)
             if remaining < 1:
                 failures.append('time limit reached')
@@ -328,11 +334,11 @@ class WebTools:
         return [], _clip_utf8('; '.join(failures) + (f'. Last error: {reason}' if reason else '') +
                               ('' if proxy else '. No system proxy was found.'), 400)
 
-    def _search(self, arguments):
+    def _search(self, arguments, should_stop):
         problem = self._query_problem(arguments)
         if problem:
             return self._bounded_output(problem), '被拒绝', 'rabbit_hole'
-        results, reason = self._find_results(arguments['query'])
+        results, reason = self._find_results(arguments['query'], should_stop)
         if not results and reason:
             return self._bounded_output(
                 'Web search did not return results; no search result was retrieved. '
@@ -360,7 +366,7 @@ class WebTools:
     def _bounded_output(self, value):
         return _clip_utf8(value, self.max_result_bytes)
 
-    def _fetch(self, arguments):
+    def _fetch(self, arguments, should_stop):
         url = public_http_url(arguments.get('url'))
         if not url:
             return self._bounded_output(
@@ -377,8 +383,15 @@ class WebTools:
             return self._bounded_output('Result capacity is too small for webpage text.'), '出错', summary
         max_length = max(1, available // 4)
         try:
-            content = self.fetch_worker.call('fetch', {
-                'url': url, 'max_length': max_length, 'start_index': start_index})
+            with self._fetch_lock:
+                worker = self.fetch_worker
+                if worker is None:
+                    return self._bounded_output('Webpage reading is closed.'), '被拒绝', summary
+                # Cancelling an in-flight read closes stdio. Only a new request may reconnect.
+                if worker.closing.is_set() is True:
+                    worker = self.fetch_worker = self._start_fetch(should_stop)
+            content = worker.call('fetch', {
+                'url': url, 'max_length': max_length, 'start_index': start_index}, should_stop=should_stop)
         except Exception as exc:
             reason = str(exc).casefold()
             if 'robots.txt' in reason and any(token in reason for token in ('not allowed', 'refusal', 'refused')):
@@ -419,9 +432,10 @@ class WebTools:
         return header + body, '成功', summary
 
     def close(self):
-        if self.fetch_worker is not None:
-            self.fetch_worker.close()
-            self.fetch_worker = None
+        with self._fetch_lock:
+            worker, self.fetch_worker = self.fetch_worker, None
+        if worker is not None:
+            worker.close()
 
     def __enter__(self):
         return self

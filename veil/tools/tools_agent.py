@@ -20,7 +20,7 @@ from veil.core.capability_state import capability_transaction, save_capabilities
 from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, inspect_attachment
 from veil.integrations.web_tools import WEB_TOOL_NAMES
 from veil.tools.host_execution import HOST_COMMAND_TOOL_NAME, HOST_TOOL_SCHEMAS, invoke_run_command
-from veil.tools.host_turn import current_subagent_id
+from veil.tools.host_turn import SUBAGENT_RESULT_BYTES, current_subagent_id
 from veil.tools.host_files import (
     GIFT_PREFIXES, HOST_FILE_TOOL_NAMES, WRITE_OPERATIONS, workspace_relative_path,
     file_tool_for_role, host_file_operation, invoke_host_file_tool, keep_previous_version, resolve_host_path,
@@ -378,6 +378,9 @@ class FilesystemTools:
             name, args = host_file_operation(name, args)
         except ValueError as exc:
             return str(exc), '被拒绝', name
+        if name == 'read_notes' and current_subagent_id():
+            # Page at the recipient's byte limit so a later middle cut cannot skip text.
+            max_bytes = min(max_bytes, SUBAGENT_RESULT_BYTES)
         if name in ('file_versions', 'restore_file'):
             try:
                 with getattr(self, 'workspace_operation_lock', None) or nullcontext():

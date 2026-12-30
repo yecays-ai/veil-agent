@@ -100,6 +100,8 @@ def is_expired(expires_at, now_dt=None, *, same_day_of=''):
 
 def normalize_answer(answer):
     """Map a raw synchronous approval callback result to (status, reason)."""
+    if answer == 'decision_pending':
+        return STATUS_DENIED, 'decision_pending'
     if answer == NOT_ASKED:
         return STATUS_DENIED, 'not_asked'
     if not isinstance(answer, str):
@@ -257,6 +259,8 @@ def refusal(reason, cfg, denied_text):
         return 'Approval timed out. The action did not run.', '已暂缓'
     if reason in ('cancelled', 'revoked', 'stopped'):
         return 'Approval was cancelled. The action did not run.', '已停止'
+    if reason == 'decision_pending':
+        return 'A decision was requested. Nothing ran. Execution still requires live approval.', '已暂缓'
     if reason == 'not_asked':
         return NOT_ASKED_TEXT, '被拒绝'
     if reason == 'denied':
@@ -266,8 +270,8 @@ def refusal(reason, cfg, denied_text):
 
 def capture_deferred_action(pending_approvals, prompt, run_id=''):
     try:
-        if pending_approvals is not None:
-            pending_approvals.add(prompt, run_id, kind='action')
+        if pending_approvals is not None and pending_approvals.add(prompt, run_id, kind='action'):
+            return 'decision_pending'
     except UserError:
         pass
     return not_asked(prompt)

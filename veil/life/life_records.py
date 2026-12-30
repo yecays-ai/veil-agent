@@ -921,6 +921,7 @@ def desktop_records(chat):
             continue
         status = old.get('status', 'completed')
         row = _desktop_active_task(old, read_only=True)
+        row['archived'] = True
         if status == 'completed':
             row['completed_at'] = row['updated_at']
         rows.append(row)
@@ -930,12 +931,15 @@ def desktop_records(chat):
 
 
 def _desktop_active_task(task, *, read_only):
+    progress = task.get('progress', [])
+    if task.get('status') == 'completed' and (evidence := task.get('completion_evidence')):
+        progress = [*progress, {'time': task.get('updated_at', ''), 'text': evidence}]
     return {'id': 'long-task:' + task['task_id'], 'kind': 'plan',
             'title': task.get('title', ''), 'content': task.get('goal', ''), 'owner': 'character',
             'date': task.get('created_at', '')[:10], 'state': task.get('status', 'completed'), 'created_by': 'character',
             'created_at': task.get('created_at', ''), 'updated_by': semantic_role(task.get('updated_by', 'character')),
             'updated_at': task.get('updated_at', ''), 'source': 'long_task_update',
-            'revision': task.get('edit_revision', 0), 'progress': task.get('progress', []), 'read_only': read_only}
+            'revision': task.get('edit_revision', 0), 'progress': progress, 'read_only': read_only}
 
 
 def edit_desktop_record(chat, body):
