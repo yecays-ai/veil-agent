@@ -16,10 +16,10 @@ from veil.brain.learned_evidence import (
     _resolve_evidence_budget,
 )
 from veil.brain.profile_maintenance import (
-    ProfileMaintenance, _lift_exact_veto, _owner_vetoes, _paragraphs, _veto_key, _veto_text,
+    ProfileMaintenance, _lift_exact_veto, _owner_vetoes, _veto_key, _veto_text,
     preserved_lan_text, set_paragraphs, text_entries,
 )
-from veil.brain.relationship_base import note_line
+from veil.brain.relationship_base import note_line, paragraphs as _paragraphs
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_migrate import profile_revisions
 from veil.brain.storage.primitives import json_fingerprint, norm_text as _norm_text
@@ -223,7 +223,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     kept.append(part)
                     continue
                 lines = part.splitlines()
-                visible = [] if _veto_key(part) in vetoes else [
+                visible = [] if (_veto_key(part) in vetoes or _veto_key(note_line(part)) in uncertain) else [
                     line for line in lines if _veto_key(note_line(line)) not in uncertain]
                 if len(visible) != len(lines):
                     projection['cross_section_conflicts'].append(f'{section}:{i}')
@@ -232,7 +232,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             return '\n\n'.join(kept)
 
         growth, facts = notes('growth'), notes('facts')
-        projection['notes'] = facts + '\n' + growth
+        projection['notes'] = facts + '\n\n' + growth
         if growth or facts:
             projection['stable'] = '\n\n'.join(
                 prompts.text('memory.learned.' + key) + '\n' + value

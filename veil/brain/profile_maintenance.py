@@ -12,15 +12,12 @@ import uuid
 
 from veil.brain.learned_evidence import ALL_SECTIONS, SECTIONS, SOURCE_RANK
 from veil.brain.memory_tool_protocol import turn_provenance
+from veil.brain.relationship_base import paragraphs as _paragraphs
 from veil.brain.storage.primitives import json_fingerprint, norm_text as _norm_text
 from veil.core.agent_types import UserError, identity_text, now, user_name
 
 EDIT_SECTIONS = ('facts', 'growth', 'relationship')
 _ITEM_LIVE_STATUSES = {'ongoing': ('active', 'uncertain'), 'relationship': ('confirmed', 'uncertain')}
-
-
-def _paragraphs(text):
-    return [part.strip() for part in re.split(r'\n[ \t]*\n', str(text or '')) if part.strip()]
 
 
 def _veto_key(text):

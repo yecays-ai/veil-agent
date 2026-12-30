@@ -34,13 +34,18 @@ def _normal(text):
     return ' '.join(str(text or '').split())
 
 
+def paragraphs(text):
+    return [part.strip() for part in re.split(r'\n[ \t]*\n', str(text or '')) if part.strip()]
+
+
 def note_line(line):
     """One note line, normalized, without one markdown list marker."""
     return _normal(_NOTE_MARKER.sub('', str(line).strip(), count=1))
 
 
 def select(items, *, notes='', max_chars=DEFAULT_MAX_CHARS):
-    notes_lines = {note_line(line) for line in str(notes or '').splitlines() if line.strip()}
+    notes_lines = {note_line(unit) for part in paragraphs(notes)
+                   for unit in (part, *part.splitlines()) if unit.strip()}
     kept = []
     seen_text = set()
     dropped = []

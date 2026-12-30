@@ -120,6 +120,19 @@ class EventSourceRecallTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual('V1', self.items(memory)['frag'].get('event'))
         self.assertTrue(self.items(memory)['frag'].get('story'))
 
+    def test_source_own_reason_is_visible_in_automatic_recall(self):
+        from veil.brain.memory_native import NativeMemoryTools
+
+        memory = self.memory()
+        native = NativeMemoryTools(memory)
+        self.assertTrue(native.panel_edit('frag', {'why_remembered': 'xylophone'})[0])
+        self.assertIn('Why I remembered: xylophone', native.invoke('recall', {'query': 'xylophone'})[0])
+        refs, text = self.recalled(memory, 'xylophone')
+        self.assertEqual(['frag'], refs)
+        self.assertIn('FRAGMARK', text)
+        self.assertIn('Why I remembered: xylophone', text)
+        self.assertIn('Related reviewed event [V1]', text)
+
     def test_a_unique_source_that_stays_reads_its_own_text_when_the_story_is_not_imported(self):
         memory = self.memory(events=[self.event('V1', 'frag', story_source='composed')])
         refs, text = self.recalled(memory, 'fragment alpha beta')

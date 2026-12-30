@@ -238,8 +238,8 @@ class BrainRead:
                    and row.get('primary', True) and not row.get('why_remembered')]
         reasons = stage_reasons(self.connection, missing)
         for row in cards.values():
-            if row.get('primary', True):
-                row['reason'] = row.get('why_remembered') or reasons.get(row.get('event_id'), '')
+            row['reason'] = row.get('why_remembered') or (
+                reasons.get(row.get('event_id'), '') if row.get('primary', True) else '')
 
     def recall_content(self, ids: list[str]) -> sqlite3.Cursor:
         return model_recall_rows(self.connection, 'm.id,m.body', ' AND m.id IN (SELECT value FROM json_each(?))',

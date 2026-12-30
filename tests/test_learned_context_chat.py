@@ -308,6 +308,30 @@ class LearnedContextChatTests(unittest.TestCase):
         self.assertIn('周末买苹果', system)
         self.assertNotIn('(not confirmed yet) 周末买苹果', system)
 
+    def test_multiline_uncertain_duplicate_is_only_sent_as_uncertain(self):
+        chat = self.chat()
+        agreement = 'We agreed to call every night.\nWe will also use video.'
+        self.assertEqual(add_note(chat.profile, 'relationship', agreement, status='uncertain')[1], '成功')
+        self.assertEqual(add_note(chat.profile, 'facts', agreement)[1], '成功')
+        chat.send('What did we agree on?')
+        system = ' '.join(' '.join(row['content'].split()) for row in self.prompts[-1][0] if row['role'] == 'system')
+        normalized = ' '.join(agreement.split())
+        self.assertIn('(not confirmed yet) ' + normalized, system)
+        self.assertEqual(system.count(normalized), 1)
+
+    def test_multiline_manual_fact_takes_precedence_over_uncertain_duplicate(self):
+        chat = self.chat()
+        agreement = 'We agreed to call every night.\nWe will also use video.'
+        self.assertEqual(add_note(chat.profile, 'relationship', agreement, status='uncertain')[1], '成功')
+        chat.profile.save_section('facts', agreement)
+        self.assertIn(agreement, chat.profile.read()['facts']['lan_text'])
+        chat.send('Check our agreement.')
+        normalized = ' '.join(agreement.split())
+        system = ' '.join(' '.join(row['content'].split()) for row in self.prompts[-1][0] if row['role'] == 'system')
+        self.assertIn(normalized, system)
+        self.assertNotIn('(not confirmed yet) ' + normalized, system)
+        self.assertEqual(system.count(normalized), 1)
+
     def test_reloaded_relationship_context_keeps_settings_and_downgrades_deleted_source(self):
         chat = self.chat()
         agreement = '以后别猜我的心情，直接问。'
