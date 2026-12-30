@@ -506,6 +506,7 @@ type ArchiveItem = {
   time: string;
   text: string;
   favorite?: boolean;
+  voice_state?: ChatMessage['voiceState'];
   character_favorite?: boolean;
   character_favorite_note?: string;
   delivery_rejected?: string;
@@ -530,6 +531,7 @@ function archiveMessages(items: ArchiveItem[]): ChatMessage[] {
       has_heart: r.has_heart,
       reactions: r.reactions,
       favorite: r.favorite,
+      voice_state: r.voice_state,
       character_favorite: r.character_favorite,
       character_favorite_note: r.character_favorite_note,
       delivery_rejected: r.delivery_rejected,
