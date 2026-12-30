@@ -95,7 +95,7 @@ export function UnifiedSettingsView({ roleId, characterName, ...appearance }: Ap
             <div className="flex items-baseline gap-3 flex-wrap">
               <h1 className="font-editorial text-[28px] leading-none font-medium tracking-tight">统一配置</h1>
               <span className="text-xs text-ink-muted">角色：{characterName}{roleId ? ` (${roleId})` : ""}</span>
-              {window.veilDesktop.chooseCharacter ? <button type="button" className={VEIL_BUTTON} style={VEIL_PANEL_STYLE} onClick={() => void window.veilDesktop.chooseCharacter?.()}>切换角色</button> :
+              {window.veilDesktop?.chooseCharacter ? <button type="button" className={VEIL_BUTTON} style={VEIL_PANEL_STYLE} onClick={() => void window.veilDesktop?.chooseCharacter?.()}>切换角色</button> :
                 <span className="text-xs text-ink-muted">手机连接绑定当前角色，切换后请重新打开对应角色的连接。</span>}
               {view && (
                 <span className="font-mono-num text-[12px] text-ink-faint">
