@@ -55,6 +55,12 @@ tool_groups = ["web", "github"]
     def names(self):
         return {schema['function']['name'] for schema in chat_tools.tool_schemas(self.chat)}
 
+    def test_partially_disconnected_groups_report_what_disappeared(self):
+        from veil.tools.tool_groups import open_groups
+        result, _ = open_groups({'groups': ['web', 'github']}, {'web': {'rabbit_hole': {}}}, set(), set())
+        self.assertIn('rabbit_hole', result)
+        self.assertIn('Unavailable: github', result)
+
     def test_inventory_tracks_connected_tools_without_starting_workers(self):
         from collections import Counter
 

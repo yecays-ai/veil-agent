@@ -253,9 +253,11 @@ class Subagents(JobRecords):
         finally:
             cleanup_ok = self.host_jobs is None or self.host_jobs.stop_for_subagent(sub_id, wait=True)
             with self.lock:
-                if stopped():
+                if cancel.is_set() or (work and work.cancelled.is_set()):
                     data.pop('result_state', None)
                     data.update(status='stopped', result='', summary='Stopped.', error='Stopped.')
+                elif stopped() and data['status'] == 'stopped':
+                    data.update(summary='Owner task expired.', error='Owner task expired.')
                 if not cleanup_ok:
                     data.update(status='unknown', summary='Command exit could not be confirmed.', error='Command exit could not be confirmed.')
                 if work is not None and work.cancelled.is_set():
@@ -329,7 +331,7 @@ class Subagents(JobRecords):
                 return ('stopped', '', 'Stopped.') if stopped() else ('failed', '', 'Model request not sent: ' + str(exc)[:240])
             except Exception as exc:
                 return ('stopped', '', 'Stopped.') if stopped() else ('failed', '', 'Model request failed: ' + str(exc)[:240])
-            if response is None or stopped():
+            if response is None:
                 return 'stopped', '', 'Stopped.'
             message, finish = response[0], response[4] if len(response) >= 5 else ''
             text = (getattr(message, 'content', None) or '').strip()

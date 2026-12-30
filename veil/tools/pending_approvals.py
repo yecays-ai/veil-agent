@@ -433,16 +433,18 @@ class PendingApprovals:
             if not ids or not any(isinstance(msg.get('content'), str) and block in msg['content'] for msg in messages):
                 return
             try:
-                self.mark_told(ids)
+                if self._offered == self.wake_offer():
+                    self.mark_told(ids)
             except UserError:
                 logging.getLogger(__name__).warning('Could not record deferred approval delivery.')
             else:
                 self._offered = ('', ())
 
-    def mark_told(self, shown_ids):
+    def mark_told(self, shown_ids, *, status=None):
         with self.lock:
             data = approvals.read_items(self.path)
-            unseen = [i for i in data['items'] if i.get('id') in shown_ids and i.get('status') in _TERMINAL_DECISIONS and not i.get('told_at')]
+            unseen = [i for i in data['items'] if i.get('id') in shown_ids and not i.get('told_at')
+                      and i.get('status') in _TERMINAL_DECISIONS and (status is None or i['status'] == status)]
             if not unseen:
                 return
             now = _now().isoformat(timespec='seconds')

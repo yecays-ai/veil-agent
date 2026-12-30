@@ -83,7 +83,7 @@ def _clip_utf8(value, max_bytes):
     return raw[:max_bytes].decode('utf-8', errors='ignore')
 
 
-def public_http_url(value, *, max_bytes=MAX_URL_BYTES):
+def public_http_url(value, *, max_bytes=MAX_URL_BYTES, keep_fragment=False):
     """Return a normalized public HTTP(S) URL or None for unsafe/malformed URLs."""
     if not isinstance(value, str) or not value or len(value.encode('utf-8')) > max_bytes:
         return None
@@ -125,7 +125,7 @@ def public_http_url(value, *, max_bytes=MAX_URL_BYTES):
     authority = f'[{normalized_host}]' if ':' in normalized_host else normalized_host
     if parts.port is not None:
         authority += f':{parts.port}'
-    return urlunsplit((scheme, authority, parts.path or '/', parts.query, ''))
+    return urlunsplit((scheme, authority, parts.path or '/', parts.query, parts.fragment if keep_fragment else ''))
 
 
 def _fetch_python(root, platform=None):
@@ -321,7 +321,7 @@ class WebTools:
             self._last_engine = engine
             usable, seen = [], set()
             for result in found:
-                href = public_http_url(result.get('href') or result.get('url'), max_bytes=MAX_URL_BYTES)
+                href = public_http_url(result.get('href') or result.get('url'), keep_fragment=True)
                 if href and href not in seen:
                     seen.add(href)
                     usable.append((_clip_utf8(result.get('title') or '(untitled)', 240), href,

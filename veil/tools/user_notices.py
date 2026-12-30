@@ -375,7 +375,7 @@ def deliver(chat, payload, output):
             return
         delivered = True
         if receipt:
-            chat.pending_approvals.mark_told((item_id,))
+            chat.pending_approvals.mark_told((item_id,), status=verdict)
         delivery.emit_reply_bubbles(chat, output)
     finally:
         if ids:

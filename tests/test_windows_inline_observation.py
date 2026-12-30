@@ -74,6 +74,15 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
                                                        'action': 'minimize', 'observe': 'force'})
         self.assertEqual(bad_state, '被拒绝')
 
+    def test_activation_preserves_control_text_and_continuation(self):
+        tools, observer, *_ = self._setup_pair(controls=[{'type': 'EditControl', 'value': '中' * 1200}] * 5)
+        tools.max_result_bytes = observer.max_result_bytes = 4096
+        result, _, _ = tools.invoke('herd_window', {'app_id': 'notepad', 'window_id': WINDOW_ID,
+                                                   'action': 'activate', 'observe': 'auto'})
+        page = json.loads(result.split('\n', 1)[1])['observation']
+        self.assertTrue(page['controls'][0]['value'])
+        self.assertTrue(page['next_offset'])
+
     def test_task_only_window_returns_frame_and_rejects_a_replaced_control(self):
         from veil.tools.host_turn import HostWork, execution_task, host_work_scope
 

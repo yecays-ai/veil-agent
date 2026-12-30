@@ -112,6 +112,11 @@ class LongTaskTests(unittest.TestCase):
         from veil.autonomy.long_tasks import MAX_PROGRESS_ITEMS
         task_id = self.create()
         for index in range(MAX_PROGRESS_ITEMS + 2):
+            if index == MAX_PROGRESS_ITEMS:
+                with patch.object(self.tasks, '_save', side_effect=UserError('write failed')):
+                    with self.assertRaises(UserError):
+                        self.tasks.invoke('quest_update', {'action': 'update', 'task_id': task_id, 'progress_update': 'retry'})
+                self.assertEqual(len(json.loads(self.tasks.status_text(detail=True))['progress']), index)
             _, state, _ = self.tasks.invoke('quest_update', {
                 'action': 'update', 'task_id': task_id, 'progress_update': f'Step {index} done.'})
             self.assertEqual(state, '成功')

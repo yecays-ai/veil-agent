@@ -663,6 +663,10 @@ class ToolTurn:
                     break
                 self.autonomy_tool_steps += 1
             batch.append(self._run_batch_call(attempt, blocked, overflow, next_offered))
+            if not blocked and self.turn.ending == 'bubble':
+                if placeholders:
+                    self.messages.extend({**slot, 'content': 'Not run: final message sent.'} for slot in placeholders[idx + 1:])
+                break
             if self._yielded('Autonomous activity yielded after this step to let chat or a control action proceed.'):
                 break
         if budget_refusal:

@@ -158,6 +158,12 @@ class HostCommandExecutionTests(unittest.TestCase):
         recovered = 'try { Get-Content missing-404.txt } catch { Write-Output recovered }'
         self.assertEqual(invoke_run_command(self.root, {'command': recovered})[1], '成功')
 
+    def test_short_stdout_leaves_room_for_stderr(self):
+        from veil.tools.host_execution import HostCommandResult
+        error = 'a' * 2900 + 'details' + 'b' * 2900
+        result = HostCommandResult('test', '.', 0, 'OK', error, 2, len(error))
+        self.assertIn(error, format_command_result(result, max_result_bytes=8192)[0])
+
     def test_long_output_truncates_within_budget_and_keeps_tail_error(self):
         py = sys.executable
         cmd = (

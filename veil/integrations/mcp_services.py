@@ -361,7 +361,7 @@ class MCPServices:
     def _schema_entries(self, service, tools, *, record_error=True):
         for tool in tools:
             name = f"{TOOL_PREFIX}{service['id']}__{tool.name}"
-            if not re.fullmatch(r'[a-zA-Z0-9_]{1,64}', name) or len(json.dumps(tool.inputSchema, ensure_ascii=False)) > 12000:
+            if not re.fullmatch(r'[a-zA-Z0-9_-]{1,64}', name) or len(json.dumps(tool.inputSchema, ensure_ascii=False)) > 12000:
                 if record_error:
                     self._link(service['id']).report(identity_text('部分 MCP 工具名称或参数说明不兼容，{character_name} 无法调用这些工具。', self.cfg))
                 continue

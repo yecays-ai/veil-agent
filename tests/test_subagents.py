@@ -750,6 +750,8 @@ class ParallelSubagentTests(unittest.TestCase):
                     self.assertNotIn(read, names)
                 return tool_response([call]), 60, 15, 0
             self.assertIn('fixture account', messages[-1]['content'])
+            _, _, work = next(iter(subs.active.values()))
+            object.__setattr__(work, 'deadline', 0)  # The dispatched final call crosses the deadline.
             return _text_message('Account inspected.'), 60, 15, 0
 
         chat = Chat(cfg, store, Budget(store), model, output=Mock(), **file_tool_options(FilesystemTools(self.root, cfg, store)))

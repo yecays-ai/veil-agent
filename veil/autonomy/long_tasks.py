@@ -135,8 +135,9 @@ class LongTaskStore:
 
     @staticmethod
     def _full_progress(task, archived):
+        committed = task.get('archived_steps', 0)
         return [{'time': r['time'], 'text': r['text']} for r in archived
-                if r.get('task_id') == task['task_id']] + task.get('progress', [])
+                if r.get('task_id') == task['task_id'] and r.get('number', 0) <= committed] + task.get('progress', [])
 
     def _summary(self, task, *, archived=None):
         summary = {key: task[key] for key in ('task_id', 'title', 'goal', 'status', 'next_step',
@@ -301,8 +302,13 @@ class LongTaskStore:
                 task['completion_evidence'] = progress.strip()
             else:
                 if len(items) >= MAX_PROGRESS_ITEMS:
-                    self.store.append(f'{self.character_id}/long-task-progress-archive.jsonl',
-                                      {'task_id': task['task_id'], 'title': task['title'], **items.pop(0)})
+                    # The task file commits the count. A failed save can leave one uncommitted archive row.
+                    number = task['archived_steps'] = task.get('archived_steps', 0) + 1
+                    path = f'{self.character_id}/long-task-progress-archive.jsonl'
+                    rows = self.store.read_tail(path, 1)
+                    oldest = items.pop(0)
+                    if not rows or (rows[-1].get('task_id'), rows[-1].get('number')) != (task['task_id'], number):
+                        self.store.append(path, {'task_id': task['task_id'], 'title': task['title'], 'number': number, **oldest})
                 items.append({'time': now(), 'text': progress.strip()})
         if status == 'blocked' and task['pending_action'] and task['status'] != 'blocked':
             pending = task['pending_action']

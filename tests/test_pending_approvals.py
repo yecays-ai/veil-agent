@@ -57,10 +57,11 @@ class PendingApprovalsTests(unittest.TestCase):
     def test_revocation_after_delivery_is_a_new_decision(self):
         key = self.pending.add('Extra budget', kind='budget', amount_cny='2', target={'activity': 'chat'})['id']
         self.pending.decide(key, 'approved')
-        self.pending.mark_told([key])
+        stale = self.pending.context()
         now = datetime.now().astimezone()
         with patch('veil.tools.pending_approvals._now', return_value=now + timedelta(minutes=2)):
             self.pending.revoke(key)
+        self.pending.confirm_delivery([{'content': stale}])
         self.assertIn('revoked', self.pending.wake_offer()[0])
         self.assertIn('撤销', self.pending.timeline(now.isoformat())[0]['content'])
 

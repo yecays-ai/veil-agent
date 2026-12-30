@@ -326,7 +326,8 @@ def format_command_result(result, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES):
     remaining = max(0, max_result_bytes - len(head.encode('utf-8')) - 18)
     stdout, stderr = result.stdout.rstrip('\r\n'), result.stderr.rstrip('\r\n')
     sections = [head]
-    err_budget = min(len(stderr.encode('utf-8')), remaining // 2) if stdout else remaining
+    out_reserve = min(len(stdout.encode()), remaining // 2)
+    err_budget = min(len(stderr.encode()), remaining - out_reserve)
     if stdout:
         sections.extend(('stdout:', truncate_utf8_middle(stdout, remaining - err_budget, result.stdout_bytes)))
     if stderr:

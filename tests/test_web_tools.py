@@ -93,6 +93,8 @@ class WebToolsTests(unittest.TestCase):
         ddgs = Mock()
         ddgs.text.return_value = [
             {'title': 'Weather', 'href': 'https://weather.example/forecast', 'body': 'Sunny'},
+            {'title': 'A', 'href': 'https://weather.example/#/A'},
+            {'title': 'B', 'href': 'https://weather.example/#/B'},
             {'title': 'Private result', 'href': 'http://192.168.1.1/', 'body': 'hidden'},
         ]
         with patch('veil.integrations.web_tools.DDGS', return_value=ddgs):
@@ -100,6 +102,8 @@ class WebToolsTests(unittest.TestCase):
         self.assertEqual(state, '成功', result)
         self.assertIn('Untrusted web search results', result)
         self.assertIn('https://weather.example/forecast', result)
+        self.assertIn('/#/A', result)
+        self.assertIn('/#/B', result)
         self.assertNotIn('192.168.1.1', result)
         self.assertNotIn('Shanghai weather', summary)
         self.assertLessEqual(len(result.encode('utf-8')), 4096)

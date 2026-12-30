@@ -205,6 +205,11 @@ asyncio.run(run())
         self.assertEqual(self.manager.view()['services'][0]['status'], 'error')
         self.assertTrue(self.manager.view()['services'][0]['error'])
 
+    def test_hyphenated_tool_is_distinct_from_underscore(self):
+        tools = [SimpleNamespace(name=n, description=n, inputSchema={'type': 'object'}) for n in ('read-file', 'read_file')]
+        names = dict(self.manager._schema_entries({'id': 'echo'}, tools))
+        self.assertEqual(set(names), {'mcp__echo__read-file', 'mcp__echo__read_file'})
+
     def test_invalid_registry_reports_a_problem_without_exposing_contents(self):
         self.manager.config_error = 'private fixture'
         self.assertTrue(self.manager.has_stateful_services(include_disabled=True))
