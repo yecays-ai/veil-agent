@@ -715,23 +715,25 @@ output_cny_per_million = "2"
             self.assertTrue({'hold', 'recall', 'read_memory'} <= offered)
             self.assertFalse({'scribble', 'shell'} & offered)
 
-    def test_retired_background_is_inert_and_old_options_survive_edits(self):
+    def test_retired_background_selection_disappears_on_normal_save(self):
         from veil.core.veil_agent import memory_available, prepare_chat
         cfg, model_id = self.add_relay()
         cfg.models.use('peter', model_id)
+        cfg.models.save({'request_parameters': {'role': 'peter', 'values': {'reasoning_effort': 'high'}}})
         path = cfg.models.path
         data = json.loads(path.read_bytes())
-        old = {'use': 'missing-old-route', 'request_options': {'temperature': 0.4},
-               'route_request_options': {'legacy-key': {'reasoning_effort': 'medium'}}}
-        for field, value in old.items():
-            data[field]['background'] = value
+        expected = cfg.models.public()
+        expected.pop('revision')
+        data['use']['background'] = True
         path.write_text(json.dumps(data), encoding='utf-8')
         original = path.read_bytes()
         cfg = load_character(self.root, 'test')
         self.assertEqual(path.read_bytes(), original)
         self.assertEqual((cfg.provider_name, cfg.provider['model']), ('relay', '[k]fake-sonnet'))
-        self.assertNotIn('background', cfg.models.public()['use'])
-        self.assertNotIn('background', cfg.models.public()['request_options'])
+        actual = cfg.models.public()
+        actual.pop('revision')
+        self.assertEqual(actual, expected)
+        self.assertNotIn('background', actual['use'])
         cfg.memory['enabled'] = True
         self.assertTrue(memory_available(cfg))
         store = Store(self.root / 'data')
@@ -740,7 +742,9 @@ output_cny_per_million = "2"
         clients.assert_called_once_with(self.root, cfg)
         cfg.models.use('dream', 'builtin:other')
         cfg.models.save({'output_limits': {'chat': 400}})
-        self.assertEqual({k: json.loads(path.read_bytes())[k]['background'] for k in old}, old)
+        saved = json.loads(path.read_bytes())
+        self.assertNotIn('background', saved['use'])
+        self.assertEqual(saved['route_request_options'], data['route_request_options'])
         self.assertEqual(load_character(self.root, 'test').models.primary_id('dream'), 'builtin:other')
         self.assertEqual(cfg.models.limits(), (Decimal('30'), Decimal('600')))
 
@@ -879,13 +883,15 @@ output_cny_per_million = "2"
         route, options = next(iter(raw['route_request_options']['peter'].items()))
         old_key = json.dumps(json.loads(route)[:3], separators=(',', ':'))
         cases = [
-            {**raw, 'route_request_options': {'peter': {old_key: options}}},
-            {**raw, 'request_options': {'peter': {'reasoning_effort': 'low'}}},
+            ({**raw, 'route_request_options': {'peter': {old_key: options}}}, '41d7e65b'),
+            ({**raw, 'request_options': {'peter': {'reasoning_effort': 'low'}}}, '41d7e65b'),
+            ({**raw, 'request_options': {'background': {'temperature': 0.4}}}, '用途无效'),
+            ({**raw, 'route_request_options': {'background': {'legacy-key': options}}}, '专属请求参数格式无效'),
         ]
-        for old in cases:
+        for old, error in cases:
             original = json.dumps(old).encode('utf-8')
             settings.path.write_bytes(original)
-            with self.assertRaisesRegex(SettingsError, '41d7e65b'):
+            with self.assertRaisesRegex(SettingsError, error):
                 settings.reload()
             self.assertEqual(settings.path.read_bytes(), original)
 

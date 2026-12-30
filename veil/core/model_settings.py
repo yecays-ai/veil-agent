@@ -277,12 +277,7 @@ class ModelSettings:
         return self.path.read_bytes() if self.path.exists() else None
 
     def _load(self):
-        raw = self._read()
-        # Keep old selections for rollback without resolving them or exposing them as live routes.
-        retired = {key: raw[key].pop('background') for key in ('use', 'request_options', 'route_request_options')
-                   if isinstance(raw.get(key), dict) and 'background' in raw[key]}
-        self.data = self._clean(raw)
-        self._retired_background = retired
+        self.data = self._clean(self._read())
         self._source_bytes = self._current_bytes()
 
     def configuration_revision(self):
@@ -890,8 +885,6 @@ class ModelSettings:
 
     def _write(self, data):
         saved = {**data, 'model_schema': 2}
-        for key, value in self._retired_background.items():
-            saved[key] = {**saved[key], 'background': value}
         atomic_write_bytes(self.path, (json.dumps(saved, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
 
     def _write_env(self, new_keys, removed):
