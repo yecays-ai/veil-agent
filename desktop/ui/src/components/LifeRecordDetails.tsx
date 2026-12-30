@@ -4,8 +4,8 @@ import type { Row } from "./lifeRecordsModel";
 import type { LifeView } from "./LifeRecordsView";
 import { labels, recurring, dayDifference, editAllowed, stateLabels, input, followupLabel, todoDone, todoCanToggle, todoToggleBody } from "./lifeRecordsModel";
 
-export function LifeRecordDetails({row, selected, dayChecks, data, filter, peterName, busy, writer, openForm, action, todayKey}:
-  LifeView["details"] & {row: Row}) {
+export function LifeRecordDetails({row, ticket, selected, dayChecks, data, filter, peterName, busy, writer, openForm, action, todayKey}:
+  LifeView["details"] & {row: Row; ticket?: boolean}) {
   const [detail, setDetail] = useState<{ id: string; updated_at?: string; progress?: Row["progress"] | null }>();
   const task = row.source === "long_task_update";
   const archive = task && detail?.id === row.id && detail.updated_at === row.updated_at ? detail : undefined;
@@ -26,7 +26,7 @@ export function LifeRecordDetails({row, selected, dayChecks, data, filter, peter
       selectedStatus = selected === todayKey || recorded ? "未完成" : "没有记录";
     }
   }
-  const diff = row.kind === "deadline" && row.state === "active" ? dayDifference(row.date, todayKey) : null;
+  const diff = !ticket && row.kind === "deadline" && row.state === "active" ? dayDifference(row.date, todayKey) : null;
   const metaNotes = [
     row.auto_recorded ? "自动记录" : "",
     row.remind ? (row.remind_before ? `提前 ${row.remind_before} 分钟提醒` : "准时提醒") : "",
@@ -35,17 +35,17 @@ export function LifeRecordDetails({row, selected, dayChecks, data, filter, peter
   ].filter(Boolean);
 
   return (
-    <article className="min-w-0 text-[13px]">
-      <div className="flex justify-between gap-3">
+    <article className="min-w-0 flex-1 wrap-anywhere text-[13px]">
+      <div className="flex items-center justify-between gap-2">
         <span className="text-xs text-accent">
           {labels[row.kind]} · {writer(row.created_by || row.owner)}
         </span>
-        {editAllowed(row) && <button className="text-xs cursor-pointer" onClick={() => openForm(row)}>编辑</button>}
+        {editAllowed(row) && <button className="shrink-0 min-h-8 px-2 -mr-2 text-xs cursor-pointer" onClick={() => openForm(row)}>编辑</button>}
       </div>
       <h3 className="mt-1 text-[13px] font-medium">{row.title}</h3>
       <p className="mt-1 text-xs text-ink-muted">
         {row.date}
-        {row.time ? ` · ${row.time}` : ""} · {selectedStatus}
+        {row.time ? ` · ${row.time}` : ""}{!ticket && ` · ${selectedStatus}`}
         {isRec ? ` · ${row.repeat === "daily" ? "每天" : "每周"}` : ""}
         {diff !== null ? ` · ${diff === 0 ? "今天截止" : diff > 0 ? `还剩 ${diff} 天` : `已过 ${-diff} 天`}` : ""}
         {row.state === "completed" && row.completed_at && (row.kind === "deadline" || row.kind === "plan") ? ` · 完成于 ${row.completed_at.slice(0, 10)}` : ""}
@@ -97,7 +97,7 @@ export function LifeRecordDetails({row, selected, dayChecks, data, filter, peter
             </details>
           </div>
         ) : (
-          <button className={row.kind === "deadline" ? "mt-3 px-3 py-1.5 rounded-full text-xs font-medium cursor-pointer bg-accent-soft text-accent" : "mt-3 text-xs cursor-pointer"} disabled={busy} onClick={() => void action(todoToggleBody(row, selected, false))}>
+          <button className={row.kind === "deadline" ? "mt-3 px-3 py-2 rounded-full text-xs font-medium cursor-pointer bg-accent-soft text-accent" : "mt-3 text-xs cursor-pointer"} disabled={busy} onClick={() => void action(todoToggleBody(row, selected, false))}>
             标记完成
           </button>
         ))

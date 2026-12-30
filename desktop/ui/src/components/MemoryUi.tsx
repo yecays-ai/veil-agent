@@ -137,14 +137,14 @@ export function MemoryViewHeader<T extends string>(props: {
   return (
     <>
       <header className={`flex flex-wrap items-end justify-between gap-4 pb-4 ${mb} shrink-0 border-b border-hairline`}>
-        <div className="flex flex-wrap items-baseline gap-4 sm:gap-8">
+        <div className="contents sm:flex sm:flex-wrap sm:items-baseline sm:gap-8">
           <h1 className={titleClassName}>{props.title}</h1>
           <UnderlineTabs
             tabs={props.tabs}
             active={props.activeTab}
             onSelect={props.onSelectTab}
             disabled={props.tabDisabled}
-            className="flex items-center gap-4 sm:gap-6"
+            className="flex items-center gap-4 sm:gap-6 max-sm:order-last max-sm:w-full"
             paddedHeader
           />
         </div>

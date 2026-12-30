@@ -206,7 +206,7 @@ export function AutonomousActivityView(props: Props) {
 
   const toggleExpand = (key: string) => setExpandedTerminal((s) => ({ ...s, [key]: !s[key] }));
   const runStatus = (enabled?: boolean, next?: string | null) =>
-    enabled ? (next ? `下次 ${when(next)}` : "已开启") : "已关闭";
+    enabled && next ? `下次 ${when(next)}` : null;
 
   const toggleRows = [
     ["自主活动", "/api/activity", snapshot?.activity_enabled, runStatus(snapshot?.activity_enabled, snapshot?.next_wake_at)],
