@@ -575,7 +575,7 @@ class Hub:
                 if event.get('message_id') == mid and (event.get('edited') or event['kind'] in ('user', 'assistant')):
                     event['text'] = text
                     event.pop('activity_texts', None)
-            self.push('message_updated', text, message_id=mid, edited=True, favorite=row.get('favorite', False),
+            self.push('message_updated', text, message_id=mid, edited=True,
                       **self._refresh_activities(mid, row))
 
     def _refresh_activities(self, mid, row):

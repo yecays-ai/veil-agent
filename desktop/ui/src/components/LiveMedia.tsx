@@ -407,7 +407,7 @@ function LiveMediaItem({message, compact, showTranscript, transcriptStatus}: Med
               <span key={i} className="w-[2px] rounded-full" style={{ height: h, backgroundColor: "var(--veil-accent)", opacity: playing ? 1 : 0.65 }} />
             ))}
           </span>
-          <span data-voice-clock className="text-[11px] tabular-nums whitespace-nowrap text-ink-muted">
+          <span data-voice-clock data-voice-play-state={message.voiceState?.play_state} data-voice-transcript-viewed={message.voiceState?.transcript_viewed} className="text-[11px] tabular-nums whitespace-nowrap text-ink-muted">
             {remaining === 0 ? "0:00" : formatClock(remaining ?? duration)}
           </span>
           <audio

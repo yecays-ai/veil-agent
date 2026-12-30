@@ -11,6 +11,7 @@ from veil.interaction import (
     publish_event,
     read_interactions,
 )
+from veil.life.life_state import local_time_label
 
 WALLET_TOOL = {'type': 'function', 'function': {
     'name': 'pocket',
@@ -138,7 +139,7 @@ def update(chat, args, *, actor, record_id=None):
 def reward_texts(chat, ids):
     """Resolve queued rewards from the current receipts, including edits and deletions."""
     with chat.store.mutex:
-        return {'wallet-' + r['id']: interaction_activity(chat, r)['text']
+        return {'wallet-' + r['id']: interaction_activity(chat, r)['text'] + f" ({local_time_label(r['at'], include_seconds=True)})"
                 for r in snapshot(chat)['transactions']
                 if r['action'] == 'reward' and 'wallet-' + r['id'] in ids}
 

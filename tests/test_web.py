@@ -1376,6 +1376,10 @@ class WebTests(unittest.TestCase):
         self.assertEqual(row['content'], 'Edited reply.')
         self.assertNotIn('favorite', row)
         self.assertTrue(interaction.project_message_states(chat)['edit-message']['favorite'])
+        self.assertEqual(self.call('/api/message/action', {'action': 'edit', 'message_id': 'edit-message', 'content': 'Edited again.'})[0], 200)
+        event = [e for e in self.hub.events if e['kind'] == 'message_updated'][-1]
+        self.assertNotIn('favorite', event)
+        self.assertTrue(interaction.project_message_states(chat)['edit-message']['favorite'])
 
     def test_voice_transport_errors_keep_their_real_category(self):
         cases = (

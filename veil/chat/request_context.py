@@ -902,7 +902,10 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
     request.time_ledger_base = changing
     request.time_ledger = {'role': 'system', 'content': changing + ('\n\n' + heart_prompt if heart_prompt else '')}
     request.add(req, ('memory.ongoing', ongoing), ('extra', extra_context if reply_later_batch else None), ('time_ledger', request.time_ledger))
-    events = chat.model_history_events[:len(chat.history)]
+    reward_ids = chat.user_notices.reward_delivery_ids(changing)
+    pairs = [(event, dict(message)) for event, message in zip(chat.model_history_events, chat.history)
+             if event.get('notice_id') not in reward_ids]
+    events = [event for event, _ in pairs]
     rows = request.rows if user_events or character_chat_text(text, message_id) != text else None
     ucontent = user_message_content(chat, text, media, rows)
     if images := [{'type': 'image_url', 'image_url': {'url': u}} for u in (transient_images or ()) if isinstance(u, str) and u.startswith('data:image/')]:
@@ -917,7 +920,7 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
         if requires_user_wake_after_system(cfg.provider):
             req.append(notice)
             request.user = wake
-    history = [dict(m) for m in chat.history]
+    history = [message for _, message in pairs]
     hist_events = dict(zip(map(id, history), events))
     request.labels.update({mid: 'private_print_history' if row.get('private_original') else 'history' for mid, row in hist_events.items()})
     project_open_state(chat, history, events, include_read_receipts=autonomy or not persist_user, reaction_notice=reaction_notice)

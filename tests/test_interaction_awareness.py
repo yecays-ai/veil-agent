@@ -79,6 +79,70 @@ class InteractionAwarenessTests(unittest.TestCase):
         model = model_interaction_timeline(chat)
         self.assertEqual([row['time'] for row in visible], [row['time'] for row in model])
 
+    def test_current_timeline_has_no_interaction_count_cutoff(self):
+        chat, _ = _make_chat(self.root)
+        base = datetime.now(timezone.utc)
+        for i in range(81):
+            interaction._append_event(chat, {'kind': 'relationship', 'actor': 'user',
+                                              'action': 'pat', 'value': str(i),
+                                              'at': (base + timedelta(seconds=i)).isoformat()})
+        visible = interaction.recent_interaction_activity(chat)
+        model = model_interaction_timeline(chat)
+        self.assertEqual(len(visible), 81)
+        self.assertEqual([row['time'] for row in visible], [row['time'] for row in model])
+        self.assertEqual(len(model_interaction_timeline(chat, after=base.isoformat())), 80)
+
+    def test_wallet_wake_and_retry_do_not_duplicate_timeline_notice(self):
+        from veil.life.wallet import update
+        from veil.tools.user_notices import deliver
+        chat, calls = _make_chat(self.root, model_reply=lambda *_: (SimpleNamespace(content='Okay.', tool_calls=[]), 10, 5, 0, 'stop'))
+        update(chat, {'action': 'reward', 'amount_cents': 173, 'reason': 'UniqueRewardWake'}, actor='user', record_id='r1')
+        chat.history, chat.rounds = chat.recent()
+        deliver(chat, chat.user_notices.claim_wake(), lambda *_: None)
+        self.assertEqual(str(calls[0]['messages']).count('UniqueRewardWake'), 1)
+        update(chat, {'action': 'reward', 'amount_cents': 175, 'reason': 'UniqueRewardRetry'}, actor='user', record_id='r2')
+        _, ids = chat.user_notices.claim_wake()
+        chat.user_notices.start_reward_wake(ids)
+        chat.user_notices.finish_wake(ids, delivered=False)
+        chat.history, chat.rounds = chat.recent()
+        chat.send('hello')
+        self.assertEqual(str(calls[-1]['messages']).count('UniqueRewardRetry'), 1)
+
+    def test_replaced_reply_cannot_receive_character_interaction(self):
+        chat, _ = _make_chat(self.root)
+        row = {'role': 'assistant', 'message_id': 'old', 'content': 'old reply', 'time': datetime.now(timezone.utc).isoformat()}
+        chat.store.append(chat.path, row)
+        chat.turn.regeneration_parent_message_id = 'parent'
+        chat.turn.regeneration_replaced_ids = {'old'}
+        result = interaction.execute_message_interact(chat, '{"action":"favorite","message_id":"old","favorite":true}')
+        self.assertIn('cannot be interacted with', result[0])
+        self.assertEqual(interaction.read_interactions(chat), [])
+
+    def test_voice_source_state_preserves_both_listen_and_transcript(self):
+        from veil.server.chat_timeline import (
+            _message_fields,
+            publish_interaction_update,
+        )
+        chat, _ = _make_chat(self.root)
+        row = {'role': 'assistant', 'message_id': 'voice', 'content': 'hello',
+               'time': datetime.now(timezone.utc).isoformat(), 'media': {'kind': 'voice', 'id': 'v1'}}
+        chat.store.append(chat.path, row)
+        published = []
+        hub = SimpleNamespace(push=lambda kind, *args, **kwargs: published.append((kind, kwargs)))
+        chat.interaction_updated = lambda payload: publish_interaction_update(hub, chat, payload)
+        for action in ('played_partial', 'played_partial', 'played_complete', 'transcript_viewed', 'transcript_viewed', 'played_complete'):
+            record_voice_state(chat, 'voice', action)
+        state = project_message_states(chat)['voice']
+        self.assertEqual(len(interaction.read_interactions(chat)), 4)
+        self.assertEqual([kind for kind, _ in published].count('interaction_activity'), 3)
+        self.assertEqual([kind for kind, _ in published].count('message_updated'), 4)
+        self.assertEqual(_message_fields(row, state, ())['voice_state'],
+                         {'play_state': 'complete', 'play_count': 2, 'transcript_viewed': True})
+        history = [{'role': 'assistant', 'content': 'hello'}]
+        project_open_state(chat, history, [row])
+        self.assertIn('Voice listened to 2 times', history[0]['content'])
+        self.assertIn('transcript viewed by Lan', history[0]['content'])
+
     def test_unreadable_source_and_trimmed_message_do_not_surface_state(self):
         chat, _ = _make_chat(self.root)
         stamp = datetime.now(timezone.utc).isoformat()
@@ -233,7 +297,8 @@ class InteractionAwarenessTests(unittest.TestCase):
         activity = []
         chat.interaction_updated = activity.append
         record_voice_state(chat, 'a_voice', 'played_partial')
-        self.assertEqual(activity, [])
+        self.assertEqual([x['kind'] for x in activity], ['voice_state'])
+        activity.clear()
         record_voice_state(chat, 'a_voice', 'played_complete')
         record_voice_state(chat, 'a_voice', 'transcript_viewed')
         record_voice_state(chat, 'a_voice', 'played_complete')
@@ -528,7 +593,8 @@ class InteractionAwarenessTests(unittest.TestCase):
         hub = SimpleNamespace(push=lambda kind, *args, **kwargs: published.append(kind))
         for update in updates:
             publish_interaction_update(hub, chat, update)
-        self.assertEqual(published, ['interaction_activity'] * 3)
+        self.assertEqual(published, ['message_updated', 'interaction_activity'] * 3)
+        self.assertEqual(updates[-1]['voice_state'], {'transcript_viewed': True, 'play_state': 'complete', 'play_count': 2})
         self.assertEqual(len(updates), 3)
         self.assertIn('Peter 完整听了 Lan 的语音', updates[-2]['activity']['text'])
         self.assertIn('Peter 查看了 Lan 的语音转文字', updates[-1]['activity']['text'])

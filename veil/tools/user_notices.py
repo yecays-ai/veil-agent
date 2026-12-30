@@ -276,6 +276,12 @@ class UserNotices:
             self._offered = (block, tuple(item['id'] for item in offered))
         return '\n'.join(filter(None, (active, block)))
 
+    def reward_delivery_ids(self, changing):
+        with self.lock:
+            block, offered = self._offered
+            ids = self._publishing | (set(offered) if block and block in changing else set())
+            return {item_id for item_id in ids if item_id.startswith('wallet-')}
+
     def confirm_delivery(self, messages):
         """Confirm a chat request actually carried the block."""
         with self.lock:

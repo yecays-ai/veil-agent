@@ -32,6 +32,7 @@ export type TimelineEvent = {
   history?: boolean;
   recalled?: boolean;
   favorite?: boolean;
+  voice_state?: ChatMessage['voiceState'];
   character_favorite?: boolean;
   character_favorite_note?: string;
   reactions?: Record<string, string> | string[];
@@ -477,6 +478,7 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
       };
     }
     if (e.favorite !== undefined) msg.bookmarkedByUser = e.favorite;
+    if (e.voice_state) msg.voiceState = e.voice_state;
     if (e.character_favorite !== undefined) msg.bookmarkedByPeter = e.character_favorite;
     if (e.character_favorite_note !== undefined) msg.peterBookmarkNote = e.character_favorite_note;
     if (e.reactions) {

@@ -179,6 +179,8 @@ def _message_fields(row, state, heart_ids):
         fields['has_heart'] = True
     if state.get('reactions'):
         fields['reactions'] = state['reactions']
+    if voice := state.get('voice' if row.get('role') == 'assistant' else 'character_voice'):
+        fields['voice_state'] = voice
     if state.get('character_favorite'):
         fields.update(character_favorite=True, character_favorite_note=state.get('character_favorite_note', ''))
     return fields
@@ -237,6 +239,8 @@ def _offer_reaction_reply(hub, payload):
 
 def publish_interaction_update(hub, chat, payload):
     kind, mid = payload.get('kind'), payload.get('message_id')
+    if mid and 'voice_state' in payload:
+        hub.push('message_updated', '', message_id=mid, voice_state=payload['voice_state'])
     if kind == 'user_activity':
         if 'reactions' in payload:
             hub.push('message_updated', '', message_id=mid, reactions=payload['reactions'])
