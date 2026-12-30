@@ -330,13 +330,6 @@ def retire_chat_sources(db, event, removed, retired, preserved):
     return remaining, stages[0]['stage_id'] if stages else None, changes
 
 
-def imported_row_count(connection, source_file, sha256):
-    row = connection.execute(
-        "SELECT row_count FROM event_ledger_imports WHERE source_file=? AND sha256=? AND completed_at!=''",
-        (source_file, sha256)).fetchone()
-    return row[0] if row else None
-
-
 def read_ledger(connection, kind, limit=None, *, event_id=None, stage_ids=None):
     stage_owner = kind == 'stage-evidence' and (event_id is not None or stage_ids is not None)
     terms, params = ([], []) if stage_owner else (['kind=?'], [kind])

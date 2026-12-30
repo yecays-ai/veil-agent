@@ -9,6 +9,7 @@ from contextlib import closing
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 
 import test_phase4_m3_dream as dream
 from test_memory_363 import memory_character
@@ -315,6 +316,21 @@ class FormationFlowTests(unittest.TestCase):
             self.assertTrue(self.cons.run_once()['ok'])
             self.assertEqual(self.cons.status()['effective']['pending_memories'], pending)
 
+    def test_appending_after_an_excerpt_never_unlocks_an_unread_remainder(self):
+        self.env(None)
+        saved = self.native.invoke('hold', {'title': 'Notebook', 'content': 'thick ' * 60 + 'original tail'})
+        key = saved[0].memory_receipt[0]
+        self.memory.surfaced_versions.clear()
+        self.assertEqual(self.native.invoke('read_memory', {'memory_id': key, 'limit': 15})[1], '成功')
+        self.assertEqual(self.native.invoke('hold', {'link_to': key, 'content': 'new paragraph'})[1], '成功')
+        rewrite = {'target_id': key, 'content': 'revised full article'}
+        self.assertEqual(self.native.invoke('hold', rewrite)[1], '被拒绝')
+        shown = self.native.invoke('read_memory', {'memory_id': key})[0]
+        self.assertIn('original tail', shown)
+        self.assertIn('new paragraph', shown)
+        self.assertEqual(self.native.invoke('hold', rewrite)[1], '成功')
+        self.assertTrue(any('original tail' in v['body'] for v in self.native.panel_versions(key)))
+
     def test_removing_a_stage_keeps_independent_sourced_edits(self):
         self.env(None)
         for tool in ('trace_mem', 'hold'):
@@ -359,8 +375,37 @@ class FormationFlowTests(unittest.TestCase):
         self.assertIn('12-07 08:45', body)
         self.assertIn('elated', body)
         self.assertNotIn('happy', body)
+        rewrite, status, _ = self.native.invoke('hold', {'target_id': key, 'content': 'I was elated that it arrived.'})
+        self.assertEqual(status, '成功', rewrite)
         self.assertIn('elated', self.native.invoke('memory_timeline', {'event_id': eid})[0])
-        self.assertIn('happy', self.native.panel_versions(key)[0]['body'])
+        self.assertTrue(any('happy' in v['body'] for v in self.native.panel_versions(key)))
+
+    def test_replayed_interpretation_does_not_grant_unseen_edits(self):
+        self.env(None)
+        self.store.append(self.chat.path, _msg_row('parcel', 'user', 'Arrived!', datetime.now().astimezone()))
+        args = {'title': 'Order', 'content': 'The parcel arrived.', 'sources': ['chat:parcel'], 'interpretation': 'relieved'}
+        key = self.native.invoke('hold', args)[0].memory_receipt[0]
+        rewrite = {'target_id': key, 'content': 'replacement'}
+        self.memory.surfaced_versions.clear()
+        self.native.invoke('read_memory', {'memory_id': key, 'limit': 5})
+        for feeling in ('relieved', 'surprised'):
+            reply, status, _ = self.native.invoke('hold', dict(args, interpretation=feeling, link_to=key))
+            self.assertEqual(status, '成功', reply)
+            self.assertEqual(self.native.invoke('hold', rewrite)[1], '被拒绝')
+
+        self.native.invoke('read_memory', {'memory_id': key})
+        commit = self.native.events.record
+
+        def edit_before_receipt(*a, **kw):
+            saved = commit(*a, **kw)
+            self.assertTrue(self.native.panel_edit(key, {'title': 'My corrected title'})[0])
+            return saved
+
+        with patch.object(self.native.events, 'record', side_effect=edit_before_receipt):
+            reply, status, _ = self.native.invoke('hold', dict(args, interpretation='curious'))
+        self.assertEqual(status, '成功', reply)
+        self.assertEqual(self.native.invoke('hold', rewrite)[1], '被拒绝')
+        self.assertEqual(self.memory.title_for(key), 'My corrected title')
 
     def test_daytime_source_outside_history_is_available_until_deleted(self):
         self.env(lambda *a, **kw: (dream._text_msg('Thanks!'), 100, 10, 0, 'stop'))
@@ -716,6 +761,7 @@ class FormationFlowTests(unittest.TestCase):
             self.native.invoke('read_memory', {'memory_id': key})
         moved = self.native.invoke('trace_mem', {'bucket_id': source, 'move_stage': stage, 'move_to': target})
         self.assertEqual(moved[1], '成功', moved)
+        self.native.invoke('read_memory', {'memory_id': target})  # Moving stages reassembles the destination's text.
         split = self.native.invoke('trace_mem', {'bucket_id': target, 'split_stages': [stage], 'title': 'Activity'})
         self.assertEqual(split[1], '成功', split)
         eid = re.search(r'event ([\w-]+)', split[0])[1]
@@ -790,9 +836,15 @@ class Stage1AcceptanceTests(unittest.TestCase):
         )
         try:
             # Peter sees the memory ID naturally via recent-experience context (no pre-fed invisible ID!).
-            ctx = fresh_exp.context()
+            entries = []
+            ctx = fresh_exp.context(entries=entries)
             self.assertIsNotNone(ctx)
             self.assertIn(f'[memory_id:{mid}]', ctx['content'])
+
+            fresh_memory.context('', include_opening=False)
+            fresh_memory.bind_recall_request('sticker')
+            fresh_memory.stage_recall_attempt([ctx], 'sticker', ctx, entries)
+            fresh_memory.receive_recall('sticker')
 
             # Turn 2: Sticker arrives. Peter appends directly via hold(link_to=mid) WITHOUT needing title.
             self._append_chat(_msg_row('m-arr-1', 'user', '猫咪贴纸到货啦！质感超好！', self.now))

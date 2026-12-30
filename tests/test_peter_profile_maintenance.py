@@ -123,6 +123,72 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.assertIn(mine, context)
         self.assertNotIn(rejected, context)
 
+    def test_owner_correction_preserves_exceptions_history_and_other_characters(self):
+        self.seed()
+        chat = self.chat()
+        old = '她不喝咖啡。'
+        current = '她喝咖啡了。'
+        exception = old + '只有周日散步时例外。'
+        history = '我五月的笔记写的是：\n' + old + '现在这句话已经过时了。'
+        for section, text in [('facts', old), ('growth', exception)]:
+            self.assertEqual('成功', self.run_tool(chat, 'jot_about_lan', {
+                'section': section, 'ops': [{'op': 'add', 'text': text}]}).state)
+        chat.profile.save_section('facts', current)
+        for text, expected in [(old, '被拒绝'), (history, '成功')]:
+            result = self.run_tool(chat, 'jot_about_lan', {
+                'section': 'growth', 'ops': [{'op': 'add', 'text': text}]})
+            self.assertEqual(expected, result.state, result.result)
+        self.assertCountEqual([exception, history], [r['text'] for r in self.manifest(chat, 'growth')['growth']['entries']])
+        chat.send('嗨。')
+        prompt = '\n'.join(r['content'] for r in self.requests[-1] if r['role'] == 'system')
+        for note in (current, exception, history):
+            self.assertIn(note, prompt)
+        other = type(chat.profile)(self.store.root, 'another-character', self.cfg.profile)
+        self.assertEqual('成功', add_note(other, 'facts', old)[1])
+        self.assertNotIn(current, other.build_prompt()['notes'])
+
+    def test_owner_restores_relationship_without_reviving_the_rejected_replacement(self):
+        self.seed()
+        chat = self.chat()
+        old, newer = 'We meet on Sundays.', 'We meet on Mondays.'
+        exception = 'On holidays the old note said: ' + newer
+        for section, text in [('relationship', old), ('facts', newer), ('growth', exception)]:
+            self.assertEqual('成功', add_note(chat.profile, section, text)[1])
+        first = self.entry(chat, 'relationship', old)
+        result = self.run_tool(chat, 'jot_about_lan', {'section': 'relationship', 'ops': [
+            {'op': 'replace', 'id': first['id'], 'text': newer}]})
+        self.assertEqual('成功', result.state, result.result)
+        second = self.entry(chat, 'relationship', newer)
+
+        persona_versions.save_peter_page(chat, {'action': 'restore_relationship', 'id': first['id']})
+        chat.send('Hello.')
+        prompt = '\n'.join(r['content'] for r in self.requests[-1] if r['role'] == 'system')
+        self.assertIn(old, prompt)
+        self.assertIn(exception, prompt)
+        self.assertNotIn(newer, prompt.replace(exception, ''))
+        self.assertEqual([], self.manifest(chat, 'facts')['facts']['entries'])
+        self.assertEqual('被拒绝', add_note(chat.profile, 'growth', newer)[1])
+
+        page = persona_versions.save_peter_page(chat, {'action': 'restore_relationship', 'id': second['id']})
+        self.assertEqual([old], [r['text'] for r in page['learned']['relationship']['vetoed']])
+        self.assertEqual([newer], [r['text'] for r in self.manifest(chat, 'relationship')['relationship']['entries']])
+        self.assertEqual('被拒绝', add_note(chat.profile, 'facts', old)[1])
+
+    def test_retiring_a_relationship_is_not_a_veto_on_an_independent_note(self):
+        self.seed()
+        chat = self.chat()
+        old = 'We met at the bakery.'
+        for section in ('relationship', 'growth'):
+            self.assertEqual('成功', add_note(chat.profile, section, old)[1])
+        relation = self.entry(chat, 'relationship', old)
+        result = self.run_tool(chat, 'jot_about_lan', {'section': 'relationship', 'ops': [
+            {'op': 'retire', 'id': relation['id']}]})
+        self.assertEqual('成功', result.state)
+        chat.send('Hey.')
+        prompt = '\n'.join(r['content'] for r in self.requests[-1] if r['role'] == 'system')
+        self.assertIn(old, prompt)
+        self.assertEqual([], self.manifest(chat, 'relationship')['relationship']['entries'])
+
     def entry(self, chat, section, contains):
         rows = self.manifest(chat, section)[section]['entries']
         matches = [row for row in rows if contains in row['text']]
@@ -217,6 +283,9 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
                 self.assertEqual(saved, self.entry(chat, 'relationship', saved)['text'])
         self.assertEqual(len(seen), 3)
         self.assertTrue(all(old in prompt for prompt in seen))
+        rows = chat.profile.status()['relationship']['items']
+        chat.profile.save_relationship(rows)
+        self.assertEqual('character', self.entry(chat, 'relationship', new)['author'])
 
     def test_her_desktop_save_no_longer_freezes_peters_own_paragraph(self):
         mine = '兰喜欢在早上喝热茶。'
@@ -379,6 +448,11 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.assertEqual('character', row['author'])
         self.assertEqual('evidence', row['source'])
         self.assertFalse(row['requires_approval'])
+        result = self.run_tool(chat, 'jot_about_lan', {'section': 'relationship', 'ops': [{
+            'op': 'replace', 'id': row['id'], 'text': '也许只是那次聊天她想先看摘要。', 'sources': []}]})
+        self.assertEqual('成功', result.state, result.result)
+        revised = self.entry(chat, 'relationship', '也许')
+        self.assertEqual((revised['source'], revised['status'], revised['sources']), ('character', 'uncertain', []))
 
     def test_lan_written_ongoing_text_requires_approval_with_before_and_after(self):
         old, new = '她写的旧事项。', '她写的新事项。'

@@ -57,6 +57,8 @@ def _clip_tool_text(text, end, notice):
                 return text[:min(end, start)].rstrip() + notice + f'\nnext_offset: {offset}'
         body_end, more = text.recall_tail
         return text[:min(end, body_end)] + notice + more
+    if clip := getattr(text, 'clip_page', None):
+        return clip(end)
     prefix, closing = text[:end], _UNTRUSTED_END.search(text)
     if closing and f'<{closing[1]}>' in prefix and end < closing.end():
         return f'{prefix[:closing.start()]}{notice}\n{closing.group().strip()}'
@@ -669,8 +671,11 @@ class TurnContext:
             return None
         hint, _ = self.retained_tool_results.get(id(message), ('', None))
         marker = '\n[结果已截断。' + (' ' + hint if hint else '') + ']'
-        kind = SubagentResult if isinstance(execution.result, SubagentResult) else str
-        render = lambda lim: model_tool_result(name, kind(_clip_tool_text(raw, lim, marker)), execution.state, private_browser=private_browser)
+        def render(lim):
+            shown = _clip_tool_text(raw, lim, marker)
+            if isinstance(raw, SubagentResult):
+                shown = SubagentResult(shown)
+            return model_tool_result(name, shown, execution.state, private_browser=private_browser)
         low, high = 0, len(raw)
         while low <= high:
             mid = (low + high) // 2

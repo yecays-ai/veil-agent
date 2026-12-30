@@ -83,7 +83,7 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
         chat.opening_pending = False
         chat.cfg.tools['max_steps'] = 4
         _, chat.tools = native_chat_tools(memory)
-        seen = []
+        seen, complete = [], set()
 
         def respond(messages, **kwargs):
             pages = [m['content'] for m in messages if m['role'] == 'tool']
@@ -93,6 +93,7 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
             self.assertTrue(ids)
             self.assertFalse(set(ids).intersection(seen))
             seen.extend(ids)
+            complete.update(k for k in ids if self.rows[k]['content'] in pages[-1])
             if len(pages) == 1:
                 self.assertLess(len(ids), 8)
                 cursor = int(re.search(r'next_offset: (\d+)', pages[-1])[1])
@@ -103,6 +104,8 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
 
         model.side_effect = respond
         chat.send('Check the pantry', message_id='tight')
+        self.assertEqual({k for k, revision in memory.surfaced_versions.items() if revision}, complete)
+        self.assertTrue(set(memory.surfaced_versions) <= set(seen))
 
     def test_another_tool_in_the_same_batch_can_shorten_the_page_again(self):
         self.rows = {f'jar{i}': {'title': f'Jar {i}', 'content': 'Apricot jar. ' * 200} for i in range(10)}
@@ -305,6 +308,25 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
 
 
 class RealChatRestartSequenceTests(ChatAssemblyFixture, unittest.TestCase):
+    def test_followup_keeps_the_prior_clue_alongside_a_literal_word_collision(self):
+        self.rows = {'whale': {'title': '窗台陶瓷', 'content': '陶瓷蓝鲸托起了一座小小图书馆。'},
+                     'sand': {'title': '修理日志', 'content': '我在修收音机，当时调台没反应。沙丘是它的牌子。'},
+                     'passport': {'title': '出差证件清单', 'content': '护照有效期到九月，换发在市政厅。'},
+                     'cat': {'title': '领养当天', 'content': '橘猫喜欢抱着它的毯子。'},
+                     'tool': {'title': '小项目', 'content': '这个 MCP 让桌宠会跳舞。'}}
+        chat, model, memory = self.build(10000)
+        chat.send('陶瓷蓝鲸')
+        chat.send('那我当时是什么反应？')
+        self.assertEqual(memory.last_recall_debug['retrieval'].get('previous_candidate'), 'whale')
+        self.assertIn('[bucket_id:whale]', message_text(model.call_args.args[0]))
+        for question, key in [('换个话题，护照什么时候到期？', 'passport'), ('护照有效期呢？', 'passport'), ('橘猫喜欢吃什么？', 'cat'), ('mcp 更新情况？', 'tool')]:
+            chat.send('陶瓷蓝鲸')
+            chat.send(question)
+            self.assertNotIn('previous_candidate', memory.last_recall_debug['retrieval'])
+            text = message_text(model.call_args.args[0])
+            self.assertIn(f'[bucket_id:{key}]', text)
+            self.assertNotIn('[bucket_id:whale]', text)
+
     def test_topic_switch_history_trim_return_and_new_chat_memory(self):
         self.seed_history(rounds=20)
         chat, model, memory = self.build(9000, cooldown=3)

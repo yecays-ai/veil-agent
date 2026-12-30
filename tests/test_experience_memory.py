@@ -97,7 +97,14 @@ class ExperienceMemoryStage1Tests(unittest.TestCase):
         self.assertEqual(len(entries), 1)
         mid = entries[0]['id']
         self.assertIn(f'[memory_id:{mid}] 订了猫贴纸: 兰兰在网上订了三张小猫防水贴纸。', ctx['content'])
-        self.assertIn(mid, self.memory.surfaced_versions)
+        self.assertNotIn(mid, self.memory.surfaced_versions)
+        self.memory.context('', include_opening=False)
+        self.memory.bind_recall_request('recent')
+        self.memory.stage_recall_attempt([], 'recent', ctx, entries)
+        self.memory.receive_recall('recent')
+        self.assertNotIn(mid, self.memory.surfaced_versions)
+        self.memory.stage_recall_attempt([ctx], 'recent', ctx, entries)
+        self.memory.receive_recall('recent')
         self.assertTrue(self.memory.surfaced_versions[mid])
         self.model.assert_not_called()
 
@@ -118,7 +125,8 @@ class ExperienceMemoryStage1Tests(unittest.TestCase):
         mid = entries[0]['id']
         self.assertIn(f'read_memory with memory_id "{mid}"', ctx['content'])
         # Truncated preview marks visibility (empty string), not full-body revision.
-        self.assertEqual(self.memory.surfaced_versions.get(mid), '')
+        self.assertEqual(entries[0]['revision'], '')
+        self.assertNotIn(mid, self.memory.surfaced_versions)
 
     def test_pending_chat_reuses_chat_jsonl_and_legacy_cursor_with_version_tracking(self):
         rows = [

@@ -133,7 +133,7 @@ def select_blocks(normal, opening, cards, recall_cfg, *, suggestions, wake):
         meta = cards[key]
         event_id, story = meta.get('event_id', ''), meta.get('story')
         title = meta['title'] or meta['name'] or ''
-        text = format_hit({'id': key, 'title': title, 'body': meta['display']})
+        text = format_hit({'id': key, 'title': title, 'body': meta['body'] or ''})
         if story and meta.get('primary'):
             return text, event_id, ''
         related = f'Related reviewed event [{event_id}]:\n{story}' if story and key not in source_only else ''

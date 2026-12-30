@@ -872,7 +872,7 @@ def memory_edit_guards(db, ids):
     cursor = db.cursor()
     cursor.row_factory = sqlite3.Row
     rows = cursor.execute(
-        "SELECT m.id, m.body, m.bucket, m.type, m.is_tombstone, m.is_deleted, s.locked, s.lan_edited, "
+        "SELECT m.id, m.body, m.title, m.why_remembered, m.bucket, m.type, m.is_tombstone, m.is_deleted, s.locked, s.lan_edited, "
         "EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending') AS delete_pending "
         "FROM memories m LEFT JOIN sidecar_state s ON s.memory_id=m.id "
         "WHERE m.id IN (SELECT value FROM json_each(?))", (json.dumps(list(ids)),))

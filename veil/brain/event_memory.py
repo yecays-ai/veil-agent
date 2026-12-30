@@ -21,7 +21,7 @@ from veil.brain.storage.brain_lock import event_write_lock
 from veil.brain.storage.brain_read import BrainRead, effective_memory_body, linked_events
 from veil.brain.storage.brain_writer import WriteConflict
 from veil.brain.storage.primitives import (
-    event_clock_time, event_edit_state, is_finished, is_retired, normalize_paragraphs,
+    card_revision, event_clock_time, event_edit_state, is_finished, is_retired, normalize_paragraphs, public_memory_visible,
     direct_source_key, json_fingerprint, record_time, render_stage, render_stages, reopened,
 )
 from veil.core.agent_types import UserError
@@ -179,13 +179,14 @@ class EventMemory:
         mid = event.get('memory_id')
         if mid:
             with BrainRead(self.db_path) as reader:
-                row = reader.connection.execute('SELECT body, bucket FROM memories WHERE id=?', (mid,)).fetchone()
+                reader.connection.execute('BEGIN')
+                row = reader.memory(mid)
                 if row is not None:
-                    archived = row[1] == 'archive'
-                    body = effective_memory_body(reader.connection, mid, row[0], archived=archived)
-                    archived_story = (event.get('story') or '') if archived and (event.get('story') or '').strip() and (event.get('story') or '').strip() != (row[0] or '').strip() else ''
-                    return body, archived_story
-        return event.get('story') or render_stages(committed), ''
+                    archived = row['bucket'] == 'archive'
+                    body = effective_memory_body(reader.connection, mid, row['body'], archived=archived)
+                    archived_story = (event.get('story') or '') if archived and (event.get('story') or '').strip() and (event.get('story') or '').strip() != (row['body'] or '').strip() else ''
+                    return body, archived_story, card_revision({**row, 'body': body}) if public_memory_visible(row) else None
+        return event.get('story') or render_stages(committed), '', None
 
     def detail(self, event_id):
         event = self.event(event_id)
@@ -194,7 +195,7 @@ class EventMemory:
         stage_rows = self.read_events('event-stages', event_id)
         committed = brain_events.ordered_stages(r for r in stage_rows if r.get('state') == 'committed')
         evidence = self._evidence_by_stage(committed)
-        body, archived_story = self._event_body(event, committed)
+        body, archived_story, _ = self._event_body(event, committed)
         with BrainRead(self.db_path) as reader:
             versions = reader.event_versions(event_id, event.get('memory_id'))
             refs = reader.revision_sources(event_id, event.get("memory_id"))
@@ -224,19 +225,27 @@ class EventMemory:
             offset = 0
         chunk = stages[offset:offset + max(1, int(limit or self.settings['timeline_page']))]
         refs = []
+        revision = None
         if offset == 0:
-            body, _ = self._event_body(event, stages)
+            body, _, revision = self._event_body(event, stages)
             with BrainRead(self.db_path) as reader:
                 refs = reader.revision_sources(event_id, event.get("memory_id"))
         evidence = self._evidence_by_stage(chunk)
+        memory_id = event.get('memory_id')
         lines = [
             f"{event.get('title') or event_id}",
+            *(['memory:' + memory_id] if memory_id else []),
             f"{event.get('status')} · {str(event.get('first_at') or '')[:16]} → {str(event.get('last_at') or '')[:16]}"
             + ('' if event.get('first_at_known', True) and event.get('last_at_known', True) else '（有日期未知的段）'),
-            f"stages {offset + 1}-{offset + len(chunk)} of {len(stages)}" if chunk else f"stages {len(stages)}", '',
-            *([body, *refs, ''] if offset == 0 else []), '— stages —',
+            f"requested stages {offset + 1}-{offset + len(chunk)} of {len(stages)}" if chunk else f"stages {len(stages)}", '',
         ]
-        for stage in chunk:
+        body_start = len('\n'.join(lines)) + 1
+        if offset == 0:
+            lines.extend([body, *refs, ''])
+        lines.append('— stages —')
+        boundaries, start = [], len('\n'.join(lines)) + 1
+        for index, stage in enumerate(chunk, offset):
+            first = len(lines)
             stamp = str(stage.get('at'))[:16] if stage.get('at_known', True) else f"日期未知（记于 {str(stage.get('saved_at') or '')[:16]}）"
             lines.append(f"- [{stage.get('stage_id')}] {stamp} {stage.get('text')}")
             if isinstance(src := stage.get('source'), dict) and src:
@@ -251,12 +260,17 @@ class EventMemory:
             if extra.get('files') or extra.get('numbers'):
                 lines.append(f"  facts: {', '.join((extra.get('files') or []) + (extra.get('numbers') or []))[:300]}")
             lines.extend(format_timeline_evidence(p) for p in evidence.get(stage.get('stage_id'), []))
+            stop = start + len('\n'.join(lines[first:]))
+            boundaries.append((start, stop, index))
+            start = stop + 1
         next_offset = offset + len(chunk) if offset + len(chunk) < len(stages) else None
-        lines.append('' if next_offset is None else f"… 下一段从 offset={next_offset} 继续")
-        if event.get('memory_id'):
-            lines.append('memory:' + event['memory_id'])
-        lines.append(f'next_offset: {next_offset}' if next_offset is not None else f'next_offset: None\ntotal: {len(stages)}')
-        return MemoryToolResult('\n'.join(lines), event_id, stage_count=len(stages)), next_offset, len(stages)
+        tail = f'\nnext_offset: {next_offset}' if next_offset is not None else f'\nnext_offset: None\ntotal: {len(stages)}'
+        text = '\n'.join(lines)
+        result = MemoryToolResult(text + tail, event_id, stage_count=len(stages), complete_read=offset == 0)
+        result.read_revision = (memory_id, revision) if revision else None
+        result.read_bounds = {memory_id: (body_start, body_start + len(body))} if revision else {}
+        result.recall_page, result.recall_tail = boundaries, (len(text), tail)
+        return result, next_offset, len(stages)
 
     # --- provenance & evidence ---
     def _stage_evidence_ledger(self, stage, source, saved_at):
@@ -321,12 +335,12 @@ class EventMemory:
             body = replace_stage(before, existing, render_stage(revised)) if before and not state else None
             if not body:
                 raise ProjectionLocked('Cannot isolate this stage. Read the current memory before revising it.')
-            self.memory.brain_authority.commit_event_bundle(
+            saved = self.memory.brain_authority.commit_event_bundle(
                 event={**event, 'belief_history': None, 'updated_at': datetime.now().astimezone().isoformat()},
                 stages=[revised], body=body, seen_event=event, seen_body=before,
                 operation_reason='修订当时理解', embedder=self._embedder())
         return {'event_id': existing.get('event_id'), 'title': event.get('title') or title, 'memory_id': event.get('memory_id'),
-                'updated': changed, 'changed': changed, 'duplicate': True,
+                'updated': changed, 'changed': changed, 'duplicate': True, '_versions': saved['_versions'] if changed else None,
                 'stage_id': existing['stage_id'], 'source': existing.get('source')}
 
     def _save_stage(self, event, current, before, committed, stage, source, guard, *, seed=(), importance=None, pinned=None):
@@ -413,7 +427,7 @@ class EventMemory:
         return {
             'event_id': event['event_id'], 'title': event.get('title') or title,
             'memory_id': result['memory_id'], 'updated': before is not None,
-            'changed': result['changed'], 'locked': False, 'index_pending': result['index_pending'],
+            'changed': result['changed'], 'locked': False, 'index_pending': result['index_pending'], '_versions': result['_versions'],
             'at': stage.get('at'), 'at_known': stage.get('at_known'), 'saved_at': stage.get('saved_at'),
             'source': stage.get('source'), 'stage_id': stage['stage_id'],
         }

@@ -1,16 +1,15 @@
 """Resolve the chat and Brain evidence behind Learned Context."""
 from contextlib import closing
 import json
-import re
 import sqlite3
 import time
 
 from veil.brain.memory_tool_protocol import turn_provenance
 from veil.brain.storage.brain_events import STAGE_EVIDENCE, chat_revisions
 from veil.brain.storage.brain_read import connect_readonly, user_stage_citations
-from veil.brain.storage.primitives import ACTIVE_MEMORY_SQL, SOURCE_REF, norm_text as _norm_text, sha256_hex
+from veil.brain.storage.primitives import ACTIVE_MEMORY_SQL, SOURCE_REF, sha256_hex
 from veil.core.agent_types import (
-    UserError, character_chat_text, identity_text, is_shared_chat_message, message_id_for, timeline_time, whisper_payload,
+    UserError, character_chat_text, is_shared_chat_message, message_id_for, timeline_time, whisper_payload,
 )
 from veil.core.facts import visible_activity
 
@@ -23,6 +22,7 @@ EVIDENCE_PAGE_ROWS = 200
 EVIDENCE_QUOTE_PAGES = 4
 EVIDENCE_SOURCE_PAGES = 4
 EVIDENCE_STAGE_PAGES = 5
+_NOT_READ = object()
 
 
 def _resolve_evidence_budget(settings, default_ms=EVIDENCE_BUDGET_MS):
@@ -42,34 +42,6 @@ class _EvidenceBudget:
 
     def remaining(self):
         return max(0.0, self.deadline - time.monotonic())
-
-
-def _claim_units(text):
-    return [p.strip() for p in re.split(r'\n+|(?<=[.!?;])\s+|(?<=[。！？；])', text) if p.strip()]
-
-
-def _matches_governed_claim(text, reference):
-    """Normalized exact match of whole text or one claim unit (veto check, not entailment)."""
-    right = _norm_text(reference).rstrip('.!?。！？;；')
-    if not right:
-        return False
-    return any(re.sub(r'^\s*(?:[-*+•]\s+|\d+[.)]\s+)', '', _norm_text(c)).rstrip('.!?。！？;；') == right
-               for c in (text, *_claim_units(text)))
-
-
-def _veto_text(block, text, now, reason, item_id=None):
-    norm = _norm_text(text)
-    if not norm:
-        return
-    rows = block.setdefault('vetoed', [])
-    if not any(isinstance(v, dict) and v.get('norm_text') == norm for v in rows):
-        rows.append({'id': item_id, 'text': text, 'norm_text': norm, 'vetoed_at': now, 'reason': reason})
-
-
-def _lift_exact_veto(block, text):
-    norm = _norm_text(text)
-    if block.get('vetoed'):
-        block['vetoed'] = [r for r in block['vetoed'] if not (isinstance(r, dict) and r.get('norm_text') == norm)]
 
 
 def chat_unchanged_since(row, saved_at):
@@ -239,11 +211,11 @@ class LearnedEvidence:
         if texts and not result['infos']:
             result['unavailable' if truncated or budget.expired() else 'missing_origin'] = True
 
-    def _evaluate_sources(self, sources, claim_text='', data=None, *, chat_index=None, budget=None, cited_at=None, completing=False):
+    def _evaluate_sources(self, sources, *, chat_index=_NOT_READ, budget=None, cited_at=None, completing=False, seen_versions=None):
         """Unified strict evidence verification entry point."""
         budget = _EvidenceBudget(self.evidence_budget_ms) if budget is None else budget
         refs = dict.fromkeys(s for s in sources or () if isinstance(s, str))
-        if chat_index is None:
+        if chat_index is _NOT_READ:
             ids = None if any(r.startswith(('event:', 'memory:')) for r in refs) else {
                 r[5:] for r in refs if r.startswith('chat:')}
             chat_index = self._chat_user_index(budget, ids=ids)
@@ -301,9 +273,12 @@ class LearnedEvidence:
             kept_refs.append(source)
             versions[source] = {mid: message_version('user', chat_index[mid]['text'], chat_index[mid].get('edited_at'))
                                 for mid in origins}
+        for mid, version in (seen_versions or {}).items():
+            proof = versions.get('chat:' + mid)
+            if proof and proof[mid][:16] != version:
+                raise UserError('Message changed since reading. Check dig_back again.')
         count = len({mid for group in versions.values() for mid in group})
-        rebutted = self._is_rebutted_by_lan(claim_text, data)
-        evidence_state = ('rebutted' if rebutted else ('partial_stale' if missing_refs else 'valid') if count
+        evidence_state = (('partial_stale' if missing_refs else 'valid') if count
                           else ('unavailable' if any_unavailable else ('invalid' if missing_refs else 'none')))
         return {
             'kept_refs': kept_refs, 'dropped': dropped, 'missing_refs': missing_refs,
@@ -316,57 +291,15 @@ class LearnedEvidence:
             return {}
         live = turn_provenance.get() or {}
         expected = live.get('chat_versions', {})
-        evidence = self._evaluate_sources(refs, completing=completing)
+        evidence = self._evaluate_sources(refs, completing=completing, seen_versions=expected)
         versions = evidence['versions']
         if evidence['source_unavailable'] or evidence['missing_refs'] or evidence['dropped']:
             raise UserError('Source does not exist, changed or lacks a receipt. Cite a real user message or current record. Nothing was changed.')
         for ref in refs:
             kind, _, key = ref.partition(':')
-            if kind == 'chat' and key in expected and versions[ref][key][:16] != expected[key]:
-                raise UserError('Message changed since reading. Check dig_back again.')
             if kind == 'long_task':
                 path = self.root / 'long-task.json'
                 task = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
                 if task.get('task_id') != key or (completing and task.get('status') != 'completed'):
                     raise UserError('Check the task ID and completion state. Nothing was changed.')
         return versions
-
-    def _is_rebutted_by_lan(self, claim_text, data):
-        if not _norm_text(claim_text) or not isinstance(data, dict):
-            return False
-        if any(isinstance(v, dict) and _matches_governed_claim(claim_text, v.get('text', ''))
-               for k in ALL_SECTIONS for v in (data.get(k) or {}).get('vetoed') or []):
-            return True
-        return any(isinstance(it, dict) and it.get('status') == 'outdated' and it.get('source') == 'user'
-                   and _matches_governed_claim(claim_text, it.get('text', ''))
-                   for it in (data.get('relationship') or {}).get('items') or [])
-
-    def _retire_rebutted_items(self, data, now):
-        vetoed = {r['norm_text'] for sec in ALL_SECTIONS for r in data[sec].get('vetoed', []) if isinstance(r, dict) and r.get('norm_text')}
-        for sec in SECTIONS:
-            block, mine = data[sec], data[sec].get('lan_text') or []
-            parts = re.split(r'\n[ \t]*\n', block['text'].strip())
-            kept = [p for p in parts if p.strip() in mine or _norm_text(p) not in vetoed]
-            if kept != parts:
-                block.update(text='\n\n'.join(kept), updated_at=now)
-        block = data['relationship']
-        for item in block['items']:
-            if (isinstance(item, dict) and item.get('status') in ('confirmed', 'uncertain')
-                    and item.get('source') != 'user' and not item.get('locked')
-                    and self._is_rebutted_by_lan(item.get('text'), data)):
-                item.update(status='outdated', updated_at=now)
-                block['updated_at'] = now
-
-    def _automatic_write_error(self, data, text, *, source='character', previous=None):
-        rank = SOURCE_RANK[source]
-        if previous and (previous.get('locked') or previous.get('source') == 'user' or SOURCE_RANK.get(previous.get('source'), 1) > rank):
-            return 'This cognition is locked or has a higher-priority source; nothing was changed.'
-        if not text:
-            return None
-        if self._is_rebutted_by_lan(text, data):
-            return identity_text('This cognition was already vetoed or corrected by {user_name}; nothing was changed.', getattr(self, 'cfg', None))
-        if any(it is not previous and it['status'] != 'outdated'
-               and (it.get('locked') or SOURCE_RANK.get(it.get('source'), 1) > rank)
-               and _matches_governed_claim(text, it['text']) for it in data['relationship']['items']):
-            return 'This overlaps a locked or higher-priority relationship cognition; nothing was changed.'
-        return None

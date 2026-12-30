@@ -6,6 +6,7 @@ from contextlib import nullcontext, suppress
 from copy import copy
 from functools import partial
 from itertools import count
+from os.path import commonprefix
 
 from veil import prompts
 from veil.brain.content_safety import (
@@ -87,7 +88,7 @@ class ToolTurn:
         context.rows = []
         context.dream_surfaced, context.dream_completed_reads = {}, {}
         context.dream_changes, context.dream_edited_memories, context.dream_base = [], {}, 2
-        context.dream_read_receipts, context.dream_activity_reads, context.dream_chat_reads = {}, {}, {}
+        context.dream_activity_reads, context.dream_chat_reads = {}, {}
         context.dream_offsets = {}
         return cls(chat, context, retry_of_request_id=None, kind='dream')
 
@@ -100,6 +101,7 @@ class ToolTurn:
         self.journal = TurnJournal(chat, context.current_text, retry_of_request_id)
         context.bind_tool_loop(self.journal)
         self.messages = context.messages
+        self.read_receipts, self.profile_versions, self.chat_versions = {}, {}, {}
         _bind_voice_delivery(self.messages, context.rows)
         self.autonomy_tool_limit, self.max_steps = (
             chat_tools._tool_step_limits(chat, self.turn.autonomy) if self.tools_enabled else (0, float('inf'))
@@ -191,7 +193,8 @@ class ToolTurn:
 
     def _prepare_model_step(self, messages, model_messages, cfg):
         if callable(stage := getattr(self.context.memory, 'stage_recall_attempt', None)):
-            stage(messages, self.turn.request_id)
+            stage(messages, self.turn.request_id, getattr(self.context, 'experience_message', None),
+                  getattr(self.context, 'experience_entries', ()))
         self.snapshot_step_no += 1
         steered_ids = self.pending_steer[2] if self.pending_steer else self.turn.steered_message_ids
         self.snapshots.tool_step(self.snapshot_step_no, model_messages, self.offered, cfg, message_ids=steered_ids or None)
@@ -202,6 +205,7 @@ class ToolTurn:
         chat = self.chat
         if chat.turn is not self.turn:
             return
+        self.accept_read_receipts(model_messages)
         if not self.turn.autonomy or (self.background and self.background.run_id and not self.background.is_glance):
             if self.turn.autonomy and (offer := getattr(self.background, 'sleep_offer', None)):
                 from veil.life.life_care import confirm_sleep_update
@@ -447,9 +451,7 @@ class ToolTurn:
 
     def _live_memory_provenance(self):
         if self.turn.dream:
-            return {'kind': 'dream', 'run_id': self.turn.request_id,
-                    'profile_versions': self.turn.dream_pending.setdefault('profile_versions', {}),
-                    'chat_versions': self.turn.dream_pending.get('dig_back_versions', {})}
+            return {'kind': 'dream', 'run_id': self.turn.request_id}
         if self.turn.autonomy:
             from veil.brain.memory_tool_protocol import is_memory_tool_record
             run_id = (self.background.run_id if self.background and self.background.run_id else self.turn.request_id) or ''
@@ -477,14 +479,19 @@ class ToolTurn:
             attempt.refuse(refusal)
             return None
 
-        source_read = self.turn.dream and attempt.name in ('recall', 'read_memory', 'memory_timeline')
-        revisions = {} if source_read else self.context.dream_surfaced if self.turn.dream else {}
+        source_read = attempt.name in ('recall', 'read_memory', 'memory_timeline') and callable(getattr(self.chat.memory, 'isolated_reads', None))
+        sheet = attempt.name == 'profile_sheet'
+        revisions = {} if source_read or sheet else self.context.dream_surfaced if self.turn.dream else {}
         reads = (self.chat.memory.isolated_reads(revisions)
-                 if self.turn.dream and self.chat.memory else nullcontext({}))
+                 if (source_read or self.turn.dream) and self.chat.memory else nullcontext())
         from veil.brain.memory_tool_protocol import turn_provenance
         from veil.brain.storage.brain_authority import dream_writes
         writes = {} if self.turn.dream and attempt.name in ('hold', 'trace_mem') else None
         prov = self._live_memory_provenance() if attempt.name in ('hold', 'trace_mem', 'profile_sheet', 'jot_about_lan', 'ongoing') else None
+        if sheet or attempt.name in ('jot_about_lan', 'ongoing'):
+            prov = {**(prov or {}), 'profile_versions': revisions if sheet else self.profile_versions}
+        if prov is not None:
+            prov['chat_versions'] = self.chat_versions
         token = dream_writes.set(writes)
         prov_token = turn_provenance.set(prov)
         try:
@@ -504,9 +511,12 @@ class ToolTurn:
                 if writes:
                     self.context.dream_edited_memories.update(writes)
                 self._record_dream_change(attempt, execution)
-                if (source_read and revisions or attempt.name in ('my_log', 'dig_back')) and result_state not in ('已截断', '结果过长'):
-                    self.context.dream_read_receipts[attempt.call.id] = (
-                        message['content'], attempt.name, execution.result, revisions if source_read else {})
+            if execution.state == '成功' and (source_read or sheet) and revisions:
+                self.read_receipts[attempt.call.id] = (execution.result, attempt.name, execution.result, revisions)
+            elif execution.state == '成功' and (
+                    self.turn.dream and attempt.name in ('my_log', 'dig_back') or
+                    getattr(execution.result, 'chat_source_versions', None)) and result_state not in ('已截断', '结果过长'):
+                self.read_receipts[attempt.call.id] = (message['content'], attempt.name, execution.result, {})
             if execution.state == '成功' and (replay := getattr(execution.result, 'voice_replay', None)):
                 self._append_voice_replay(replay)
         receipt = attempt.finish(execution, result_state, message)
@@ -517,18 +527,37 @@ class ToolTurn:
                 processing.finish_steer(self.chat)
         return receipt
 
-    def accept_dream_reads(self, outbound):
-        """Only consecutive pages of one version actually sent to the model count as a full read."""
+    def accept_read_receipts(self, outbound):
+        """Credit only what survived the final request fit and reached the model."""
+        if not self.read_receipts:
+            return
         ctx = self.context
         for row in outbound:
-            if row.get('role') != 'tool':
+            if row.get('role') != 'tool' or not (receipt := self.read_receipts.get(row.get('tool_call_id'))):
                 continue
-            receipt = ctx.dream_read_receipts.get(row.get('tool_call_id'))
-            if not receipt or receipt[0] != row.get('content'):
+            expected, name, result, revisions = receipt
+            shown = row.get('content')
+            if name == 'profile_sheet':
+                prefix = commonprefix((expected, shown or ''))
+                self.profile_versions.update({k: v for k, v in revisions.items() if f'"{k}":{{' in prefix})
                 continue
-            _, name, result, revisions = receipt
-            ctx.dream_surfaced.update(revisions)
-            if name in ('read_memory', 'my_log', 'dig_back') and result.startswith('{'):
+            if name == 'read_memory' and (proof := getattr(shown, 'proof', None)):
+                revisions = {shown.page['memory_id']: proof} if shown.page['text'] else {}
+            elif shown != expected:
+                if not isinstance(shown, str) or not (bounds := getattr(result, 'read_bounds', None)):
+                    continue
+                end = len(commonprefix((result, shown)))
+                revisions = {k: revisions[k] if end >= stop else '' for k, (start, stop) in bounds.items() if end > start}
+            if revisions:
+                memory = self.chat.memory
+                with memory.isolated_reads(ctx.dream_surfaced) if self.turn.dream else nullcontext():
+                    memory.mark_surfaced(revisions)
+                    if self.turn.dream:
+                        for k, proof in revisions.items():
+                            rev = getattr(proof, 'revision', proof)
+                            if rev and memory.surfaced_versions.get(k) == rev:
+                                ctx.dream_completed_reads[k] = rev
+            if self.turn.dream and name in ('my_log', 'dig_back') and result.startswith('{'):
                 try:
                     page = json.loads(result)
                 except ValueError:
@@ -543,15 +572,11 @@ class ToolTurn:
                     ctx.dream_offsets.pop(key, None)
                     if name == 'my_log':
                         ctx.dream_activity_reads[page['activity_id'].removeprefix('autonomy:')] = page['version']
-            if name == 'dig_back':
-                ctx.dream_chat_reads.update(getattr(result, 'dream_chat_reads', None) or {})
-            elif revisions:
-                complete = getattr(result, 'completed_ids', None)
-                if complete is not None:
-                    ctx.dream_completed_reads.update((k, v) for k, v in revisions.items() if k in complete)
-                elif getattr(result, 'complete_read', True):
-                    ctx.dream_completed_reads.update(revisions)
-        ctx.dream_read_receipts.clear()
+            if name == 'dig_back' and shown == result:
+                self.chat_versions.update(getattr(result, 'chat_source_versions', None) or {})
+                if self.turn.dream:
+                    ctx.dream_chat_reads.update(getattr(result, 'dream_chat_reads', None) or {})
+        self.read_receipts.clear()
 
     def _record_dream_change(self, attempt, execution):
         name, args = attempt.name, attempt.args if isinstance(attempt.args, dict) else {}

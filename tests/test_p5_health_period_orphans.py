@@ -123,6 +123,39 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.assertEqual('unlinked', next(ev for ev in check['evidences'] if ev.get('eventId') == 'ev_iso')['category'])
         self.assertEqual(before, self.db.read_bytes())  # strictly read-only
 
+    def test_effective_stories_drive_health_not_archived_or_active_projections(self):
+        from veil.brain.storage.brain_read import effective_memory_body
+
+        for mid, projected, story, bucket in (
+            ('one', 'same index', 'First current story', 'dynamic'),
+            ('two', 'same index', 'Different story', 'dynamic'),
+            ('three', 'different index', 'First current story', 'dynamic'),
+            ('four', 'archived original', 'Long superseded event story', 'archive'),
+        ):
+            self.add_memory(mid, '2026-12-29', projected, bucket=bucket)
+            self.sql(("INSERT INTO events(event_id,memory_id,status,payload_json) VALUES(?,?,'open',?)",
+                      ('event-' + mid, mid, json.dumps({'story': story}))))
+        with closing(sqlite3.connect(self.db)) as db:
+            size = sum(len(effective_memory_body(db, mid, body, archived=bucket == 'archive'))
+                       for mid, body, bucket in db.execute('SELECT id,body,bucket FROM memories'))
+        report = self.run_scan(from_date='2026-12-29', to_date='2026-12-29')
+        self.assertIn(f'累计有效正文 {size} 字', self.check(report, 'H-1')['impact'])
+        self.assertEqual(self.check(report, 'H-2')['evidences'][0]['memId'], 'one')
+        self.assertEqual([e['label'] for e in report['period']['duplicates']['evidences']], ['one / three'])
+        self.assertEqual(self.check(report, 'H-6')['severity'], 'good')
+
+    def test_native_source_receipts_and_exact_chat_evidence_total(self):
+        from veil.brain.storage.brain_writer import add_source
+
+        self.add_memory('native', '2026-12-29', 'Standalone card with a chat source.')
+        with closing(sqlite3.connect(self.db)) as db, db:
+            add_source(db, 'native', 'chat', '2026-12-29')
+            db.executemany("INSERT INTO event_ledger(kind,payload_json) VALUES('stage-evidence',?)",
+                           (('{"kind":"chat"}',) for _ in range(20001)))
+        report = self.run_scan()
+        self.assertEqual(self.check(report, 'H-3')['counts']['unlinked_memories'], 0)
+        self.assertIn('共 20001 条（chat 证据 20001 条）', self.check(report, 'H-4')['impact'])
+
     def test_vector_audit_uses_stored_model_and_dimensions_then_detects_mixed_and_damaged_vectors(self):
         self.add_memory('m1', '2026-11-20T10:00:00+08:00', '768 维记忆正文。')
         self.add_vector('m1', 768)

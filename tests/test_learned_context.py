@@ -263,17 +263,6 @@ class LearnedContextTests(unittest.TestCase):
         _, state, _ = self.ctx.invoke('ongoing', {'action': 'add', 'text': '  '})
         self.assertEqual(state, '被拒绝')
 
-    def test_a_governed_claim_is_the_same_wording_only(self):
-        from veil.brain.learned_context import _matches_governed_claim
-        governed = 'Lan likes coffee very much every morning'
-        self.assertTrue(_matches_governed_claim('  Lan likes coffee very much every morning. ', governed))
-        # Most words overlap, but the meaning is the opposite; it must not be treated as the same claim.
-        self.assertFalse(_matches_governed_claim(
-            'Lan does not like coffee very much every morning', governed))
-        # Nor may a longer sentence merely containing the old words be vetoed.
-        self.assertFalse(_matches_governed_claim(
-            'She repeated that Lan likes coffee very much every morning', governed))
-
     def test_unmigrated_history_and_failed_load_leave_no_empty_sqlite_and_preserve_health(self):
         from veil.brain.brain_health import _scan_historical_snapshots
         from veil.core.agent_types import UserError

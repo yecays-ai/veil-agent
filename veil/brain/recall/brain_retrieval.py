@@ -160,8 +160,8 @@ class BrainIndex:
                 scores[key] = max(0.0, cosine(query_vector, vector, query_norm=query_norm))
         return scores
 
-    def _keyword_scores(self, bm25, rows, query, allowed):
-        if bm25 is None or not (tokens := tokenize(query, stopwords_enabled=self.stopwords_enabled)):
+    def _keyword_scores(self, bm25, rows, tokens, allowed):
+        if bm25 is None or not tokens:
             return {}
         # A common term can have negative BM25 weight. It must not erase a semantic hit.
         scores = {row[0]: float(score) for row, score in zip(rows, bm25.get_scores(tokens))
@@ -206,7 +206,8 @@ class BrainIndex:
                     kept.append(row)
             rows = kept
         allowed = {r[0] for r in rows} if rows is not all_rows else None
-        keyword_scores = self._keyword_scores(bm25, all_rows, query, allowed)
+        tokens = tokenize(query, stopwords_enabled=self.stopwords_enabled)
+        keyword_scores = self._keyword_scores(bm25, all_rows, tokens, allowed)
         original_vector = query_vector
         if mismatch or not vw:
             query_vector = None
@@ -235,10 +236,20 @@ class BrainIndex:
         result = [{'id': k, 'title': content[k][0], 'body': content[k][1], 'created': cr or '', 'importance': imp, 'score': round(s, 6)}
                   for s, k, (_, cr, imp, *_) in winners if k in content]
         # Previous dialogue may suggest a clue, never change today's ranking.
-        if previous and not keyword_scores:
-            prior = self._keyword_scores(bm25, all_rows, previous, allowed)
-            if prior:
-                diag['previous_candidate'] = max(prior, key=prior.get)
+        if previous and bm25:
+            # Dictionary nouns identify a named topic; pronoun/time/verb matches alone do
+            # not displace a separate prior-turn clue. Ordinary recall ranking is unchanged.
+            anchored = bool(keyword_scores)
+            if anchored and not query.isascii():
+                from jieba.posseg import cut
+                nouns = {w.casefold() for w, tag in cut(query, HMM=False)
+                         if (tag.startswith('n') or tag == 'eng') and w not in CHINESE_STOPWORDS}
+                texts = ((r['title'] + '\n' + r['body']).casefold() for r in result)
+                anchored = any(word in text for text in texts for word in nouns)
+            if not anchored:
+                prior = self._keyword_scores(bm25, all_rows, match_terms(previous), allowed)
+                if prior:
+                    diag['previous_candidate'] = max(prior, key=prior.get)
         diag.update(count=len(result), keyword_only=not vector_scores,
                     stopwords_enabled=self.stopwords_enabled, candidate_k=int(limit))
         return result

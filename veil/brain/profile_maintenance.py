@@ -10,10 +10,10 @@ import json
 import re
 import uuid
 
-from veil.brain.learned_evidence import ALL_SECTIONS, SECTIONS, SOURCE_RANK, _lift_exact_veto, _norm_text, _veto_text
+from veil.brain.learned_evidence import ALL_SECTIONS, SECTIONS, SOURCE_RANK
 from veil.brain.memory_tool_protocol import turn_provenance
-from veil.brain.storage.primitives import json_fingerprint
-from veil.core.agent_types import UserError, now, user_name
+from veil.brain.storage.primitives import json_fingerprint, norm_text as _norm_text
+from veil.core.agent_types import UserError, identity_text, now, user_name
 
 EDIT_SECTIONS = ('facts', 'growth', 'relationship')
 _ITEM_LIVE_STATUSES = {'ongoing': ('active', 'uncertain'), 'relationship': ('confirmed', 'uncertain')}
@@ -21,6 +21,31 @@ _ITEM_LIVE_STATUSES = {'ongoing': ('active', 'uncertain'), 'relationship': ('con
 
 def _paragraphs(text):
     return [part.strip() for part in re.split(r'\n[ \t]*\n', str(text or '')) if part.strip()]
+
+
+def _veto_key(text):
+    # An owner removed a whole entry, not every later sentence that quotes it.
+    return _norm_text(text).rstrip('.!?。！？;；')
+
+
+def _owner_vetoes(data):
+    return {_veto_key(row['text']) for section in ALL_SECTIONS
+            for row in data[section].get('vetoed', ()) if isinstance(row, dict) and row.get('text')}
+
+
+def _veto_text(block, text, now, reason, item_id=None):
+    norm = _veto_key(text)
+    if not norm:
+        return
+    rows = block.setdefault('vetoed', [])
+    if not any(isinstance(v, dict) and _veto_key(v.get('text')) == norm for v in rows):
+        rows.append({'id': item_id, 'text': text, 'vetoed_at': now, 'reason': reason})
+
+
+def _lift_exact_veto(block, text):
+    key = _veto_key(text)
+    if rows := block.get('vetoed'):
+        block['vetoed'] = [r for r in rows if not (isinstance(r, dict) and _veto_key(r.get('text')) == key)]
 
 
 def _sha(text):
@@ -130,6 +155,18 @@ def format_ongoing_history(items, status, offset=0):
 
 
 class ProfileMaintenance:
+    def _automatic_write_error(self, data, text, *, source='character', previous=None):
+        if previous and (previous.get('locked') or previous.get('source') == 'user'):
+            return 'This cognition is locked or owned by the user; nothing was changed.'
+        key = _veto_key(text)
+        if key in _owner_vetoes(data):
+            return identity_text('This entry was vetoed by {user_name}; nothing was changed.', self.cfg)
+        if any(row is not previous and row['status'] != 'outdated'
+               and (row.get('locked') or SOURCE_RANK[row['source']] > SOURCE_RANK[source])
+               and _veto_key(row['text']) == key for row in data['relationship']['items']):
+            return 'An identical locked or higher-priority relationship entry already exists; nothing was changed.'
+        return None
+
     def _section_bytes(self, data, section):
         if section in SECTIONS:
             return _bytes((data.get(section) or {}).get('text', ''))
@@ -394,7 +431,7 @@ class ProfileMaintenance:
             parts = [] if kind == 'retire' else _paragraphs(op['text'])
             for part in parts:
                 if error := self._automatic_write_error(work, part):
-                    return {'error': error + ' Nothing was changed.', 'code': 'blocked_sovereignty'}
+                    return {'error': error, 'code': 'blocked_sovereignty'}
             inherited = op.get('inherit_from', [])
             if not isinstance(inherited, list) or any(not isinstance(k, str) or k not in originals for k in inherited):
                 return {'error': 'Use current paragraph ids from profile_sheet. Nothing was changed.'}
@@ -486,26 +523,27 @@ class ProfileMaintenance:
         text = op['text'].strip()
         explicit = op.get('sources', [])
         requested = op.get('status')
-        origins = [row['source'] for row in inherited]
+        user_owned = any(row['source'] == 'user' for row in inherited)
         if 'sources' in op or not inherited:
-            proof = self._evaluate_sources(explicit, claim_text=text, data=work)
+            proof = self._evaluate_sources(explicit, seen_versions=(turn_provenance.get() or {}).get('chat_versions'))
             sources, missing = proof['kept_refs'], proof['missing_refs']
             evidence_state = proof['evidence_state']
             supported = evidence_state in ('valid', 'partial_stale')
             confirmed = requested == 'confirmed' and supported
-            origins.append('evidence' if supported else 'character')
             note = 'Some references were unavailable.' if proof['dropped'] or missing or proof['source_unavailable'] else ''
             if not sources and not note:
                 note = 'Unconfirmed personal understanding.'
         else:
             sources = sorted({ref for row in inherited for ref in row.get('sources', ())
                               if ref not in row.get('missing_refs', ())})
-            confirmed = requested == 'confirmed' and bool(sources) and all(r['status'] == 'confirmed' for r in inherited)
+            supported = any(row['source'] == 'evidence' and row.get('evidence_state') not in ('invalid', 'none', 'unavailable')
+                            and set(row.get('sources', ())).difference(row.get('missing_refs', ())) for row in inherited)
+            confirmed = requested == 'confirmed' and supported and all(r['status'] == 'confirmed' for r in inherited)
             missing = sorted({ref for r in inherited for ref in r.get('missing_refs', ())})
-            evidence_state = 'partial_stale' if missing else 'valid' if sources else 'none'
+            evidence_state = ('partial_stale' if missing else 'valid') if supported else ('invalid' if missing else 'none')
             note = f'Carried {len(sources)} source reference(s).'
 
-        source = max(origins, key=lambda value: SOURCE_RANK.get(value, 0))
+        source = 'user' if user_owned else 'evidence' if supported else 'character'
         if source != 'user':
             previous = inherited[0] if inherited else None
             if error := self._automatic_write_error(work, text, source=source, previous=previous):

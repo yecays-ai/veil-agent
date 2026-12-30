@@ -42,6 +42,35 @@ class LearnedContextChatTests(unittest.TestCase):
             return ('ok', 10, 1, 0)
         return Chat(self.cfg, self.store, Budget(self.store), Mock(side_effect=fake_model), output=lambda _: None)
 
+    def test_owner_change_between_manifest_and_completion_refuses_stale_work(self):
+        self.cfg.tools = {**(self.cfg.tools or {}), 'enabled': True, 'max_steps': 4,
+                          'tool_groups': ['memory_admin']}
+        self.cfg.provider['max_input_tokens'] = 32768
+        receipts = []
+
+        def model(messages, **kwargs):
+            results = [r['content'] for r in messages if r['role'] == 'tool']
+            if not results:
+                tool = ('read', 'profile_sheet', {'section': 'ongoing'})
+            elif len(results) == 1:
+                shown, = json.loads(results[-1])['sections']['ongoing']['entries']
+                self.assertEqual(shown['text'], 'Collect the old envelope.')
+                # Owner edits that same item while the model is acting on what it just read.
+                row, = chat.profile.status()['ongoing']['items']
+                chat.profile.save_ongoing([{**row, 'text': 'Buy new envelopes.'}])
+                tool = ('finish', 'ongoing', {'action': 'complete', 'id': shown['id']})
+            else:
+                receipts.append(results[-1])
+                return _text_message('noted'), 10, 1, 0
+            return _tool_message(tool), 10, 1, 0
+
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(side_effect=model), output=lambda _: None)
+        chat.profile.invoke('ongoing', {'action': 'add', 'text': 'Collect the old envelope.'})
+        chat.send('The envelope has been collected.')
+        self.assertIn('changed after you read', receipts[-1])
+        row, = chat.profile.status()['ongoing']['items']
+        self.assertEqual((row['text'], row['status']), ('Buy new envelopes.', 'active'))
+
     def test_about_user_learns_and_replaces_a_routine_via_the_chat_tools(self):
         self.cfg.tools = {**(self.cfg.tools or {}), 'enabled': True, 'max_steps': 4,
                           'tool_groups': ['memory_admin']}
@@ -97,6 +126,143 @@ class LearnedContextChatTests(unittest.TestCase):
             self.assertNotIn('chat:routine-', system)
             self.assertIn('Do not infer their current state', system)
 
+    def test_dig_back_source_versions_match_only_complete_visible_user_text(self):
+        from veil.chat.chat_search import query_chat_history
+        from veil.core.facts import wrap_untrusted_tool_data
+
+        bodies = [
+            ('short', 'user', 'Anchor: We walk on Sundays.'),
+            ('long', 'user', 'Anchor: ' + 'other words ' * 80),
+            ('guess', 'assistant', 'Anchor: I assumed Sunday was right.'),
+            ('private', 'user', '[悄悄话]{"secret":"Private plan","hint":"Anchor"}'),
+        ]
+        for mid, role, content in bodies:
+            self.store.append('test/chat.jsonl', {'role': role, 'message_id': mid, 'content': content,
+                                                 'time': '2026-12-28T10:00:00+08:00'})
+        chat = self.chat()
+
+        def read(args):
+            result, state = query_chat_history(chat, args, wrap_untrusted_tool_data)
+            self.assertEqual(state, '成功')
+            return result, getattr(result, 'chat_source_versions', None) or {}
+
+        text, shown = read({'keywords': ['Anchor']})
+        self.assertNotIn('Private plan', text)
+        self.assertEqual(set(shown), {'short'})
+        text, exact = read({'message_id': 'short'})
+        self.assertEqual(exact, shown)
+        text, full = read({'message_id': 'long'})
+        self.assertEqual(set(full), {'long'})
+        text, private = read({'message_id': 'private'})
+        self.assertIn('Private plan', text)
+        self.assertFalse(private)
+        chat.cfg.tools = {**(chat.cfg.tools or {}), 'max_result_bytes': 80}
+        text, clipped = read({'message_id': 'long'})
+        self.assertIn('(cut;', text)
+        self.assertFalse(clipped)
+        text, clipped = read({'keywords': ['Anchor']})
+        self.assertFalse(clipped)
+        chat.cfg.tools['max_result_bytes'] = 8192
+        chat_interactions.edit_message(chat, 'short', 'Anchor: We walk on Saturdays.')
+        text, fresh = read({'message_id': 'short'})
+        self.assertIn('Saturdays', text)
+        self.assertNotEqual(fresh['short'], exact['short'])
+
+    def _assert_edited_source_from_chat_search_is_refused(self, *, exact, autonomy):
+        self.cfg.tools = {**(self.cfg.tools or {}), 'enabled': True, 'max_steps': 6,
+                          'tool_groups': ['memory_admin']}
+        self.cfg.provider['max_input_tokens'] = 32768
+        original = 'Walk on Sundays.' + (' We talked about the park.' * 12 if exact else '')
+        self.store.append('test/chat.jsonl', {'role': 'user', 'message_id': 'walk',
+                                              'content': original, 'time': '2026-12-28T10:00:00+08:00'})
+        receipts = []
+
+        def model(messages, **kwargs):
+            results = {r['tool_call_id']: r['content'] for r in messages if r['role'] == 'tool'}
+            if 'search' not in results:
+                call = ('search', 'dig_back', {'keywords': ['Sundays']})
+            elif exact and 'read' not in results:
+                self.assertIn('Walk on Sundays.', results['search'])
+                ref = re.search(r'\[(chat:[\w-]+)\]', results['search'])[1]
+                call = ('read', 'dig_back', {'message_id': ref})
+            elif 'note' not in results:
+                visible = results['read'] if exact else results['search']
+                self.assertIn(original, visible)
+                ref = re.search(r'\[(chat:[\w-]+)\]', visible)[1]
+                chat_interactions.edit_message(chat, ref.removeprefix('chat:'), 'I meant Saturdays.')
+                call = ('note', 'jot_about_lan', {'section': 'relationship', 'ops': [{
+                    'op': 'add', 'text': 'Sunday walks together.', 'sources': [ref], 'status': 'confirmed'}]})
+            else:
+                receipts.append(results['note'])
+                return _text_message('Done.'), 10, 1, 0
+            self.assertIn(call[1], {t['function']['name'] for t in kwargs['tools']})
+            return _tool_message(call), 10, 1, 0
+
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(side_effect=model), output=lambda _: None)
+        chat.send('What was our plan?', autonomy=autonomy)
+        self.assertIn('changed since reading', receipts[-1])
+        self.assertEqual([], chat.profile.relationship_items())
+
+    def test_ordinary_chat_cannot_confirm_a_relationship_from_edited_search_result(self):
+        self._assert_edited_source_from_chat_search_is_refused(exact=False, autonomy=False)
+
+    def test_autonomy_cannot_confirm_a_relationship_from_an_edited_opened_message(self):
+        self._assert_edited_source_from_chat_search_is_refused(exact=True, autonomy=True)
+
+    def test_dream_rechecks_an_edited_chat_before_accepting_the_corrected_source(self):
+        from tests import test_phase4_m3_dream as dream
+
+        for filler in ('', 'Further details. ' * 600):
+            with self.subTest(paged=bool(filler)):
+                receipts = {}
+                ref = ''
+
+                def model(messages, **kwargs):
+                    nonlocal ref
+                    last = messages[-1]
+                    cid, body = last.get('tool_call_id'), last['content']
+                    if cid:
+                        receipts[cid] = body
+
+                    def note(cid, day):
+                        return (cid, 'jot_about_lan', {'section': 'relationship', 'ops': [{
+                            'op': 'add', 'text': f'{day} walks together.', 'sources': [ref], 'status': 'confirmed'}]})
+
+                    if not cid:
+                        call = ('browse', 'dig_back', {'pending_only': True})
+                    elif cid == 'browse':
+                        self.assertIn('Walk on Sundays.', body)
+                        ref = re.search(r'\[(chat:[\w-]+)\]', body)[1]
+                        chat_interactions.edit_message(chat, ref.removeprefix('chat:'), filler + 'Actually, Saturdays.')
+                        call = note('stale', 'Sunday')
+                    elif cid == 'stale':
+                        call = ('reread', 'dig_back', {'message_id': ref})
+                    elif cid == 'reread' and filler:
+                        call = note('partial', 'Saturday')
+                    elif cid == 'partial':
+                        page = json.loads(receipts['reread'])
+                        self.assertNotIn('Saturdays', page['text'])
+                        call = ('tail', 'dig_back', {'message_id': ref, 'version': page['version'], 'offset': page['next_offset']})
+                    elif cid in ('reread', 'tail'):
+                        self.assertIn('Actually, Saturdays.', body)
+                        call = note('corrected', 'Saturday')
+                    else:
+                        return dream._text_msg('Done.'), 100, 10, 0, 'stop'
+                    return dream._tool_msg([call]), 100, 10, 0, 'tool_calls'
+
+                _, store, _, _, _, chat = dream.ToolFirstDreamTests._build_env(self, model)
+                store.append(chat.path, {'role': 'user', 'message_id': 'walk', 'content': 'Walk on Sundays.',
+                                         'time': '2026-12-28T10:20:00+08:00'})
+                result = chat.consolidation.run_once(trigger='manual')
+                self.assertTrue(result['ok'], result)
+                self.assertIn('changed since reading', receipts['stale'])
+                if filler:
+                    self.assertIn('changed since reading', receipts['partial'])
+                self.assertIn('Saved', receipts['corrected'])
+                self.assertEqual(chat.consolidation.status()['effective']['pending_chat'], 1)
+                self.assertEqual([(r['text'], r['status']) for r in chat.profile.relationship_items()],
+                                 [('Saturday walks together.', 'confirmed')])
+
     def test_edited_and_recalled_messages_stop_confirming_previous_relationship_notes(self):
         chat = self.chat()
         for mid, text in [('first', '周末发短消息'), ('second', '周末说简短点')]:
@@ -110,8 +276,9 @@ class LearnedContextChatTests(unittest.TestCase):
         self.assertEqual((item['status'], item['missing_refs']), ('confirmed', ['chat:first']))
 
         # A temporarily unreadable evidence index cannot undo an already-observed edit.
-        with patch.object(chat.profile, '_chat_user_index', return_value=None):
+        with patch.object(chat.profile, '_chat_user_index', return_value=None) as scan:
             chat.profile.reverify_relationship_evidence()
+        scan.assert_called_once()
         self.assertEqual(chat.profile.relationship_items()[0]['missing_refs'], ['chat:first'])
 
         # Rewording the note must not give its old citation a fresh start.

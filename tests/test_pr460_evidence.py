@@ -45,7 +45,7 @@ class Pr460EvidenceTests(unittest.TestCase):
         self.db.commit()
 
     def origins(self, claim, *sources):
-        return self.lc._evaluate_sources(sources, claim)['valid_origin_count']
+        return self.lc._evaluate_sources(sources)['valid_origin_count']
 
     def test_event_and_quotes_deduplicate_via_raw_chat_and_reverify_after_deletion(self):
         claim = '周末不要发长消息'

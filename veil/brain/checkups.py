@@ -47,7 +47,12 @@ def archive(root, role, body=None):
             else:
                 if not path.exists():
                     return 404, {'error': '档案不存在，请刷新。'}
-                item = json.loads(path.read_text(encoding='utf-8'))
+                try:
+                    item = json.loads(path.read_text(encoding='utf-8'))
+                    if not isinstance(item['report'], str) or not isinstance(item['notes'], str) or type(item['revision']) is not int:
+                        raise ValueError
+                except (ValueError, KeyError, TypeError):
+                    return 500, {'error': '体检档案内容损坏，原文件未修改。'}
                 if action == 'read':
                     if not item.get('archive_id'):
                         item['archive_id'] = uuid4().hex
@@ -64,7 +69,8 @@ def archive(root, role, body=None):
                         if not text.strip():
                             raise ValueError
                         text = text.strip()
-                        if item['notes'] and not text.startswith('## '):
+                        headings = re.findall(r'^## +(.+)$', item['notes'], re.M)
+                        if headings and headings[-1].strip() != '角色总评' and not text.startswith('## '):
                             text = '## 角色总评\n' + text
                         text = '\n\n'.join(filter(None, (item['notes'], text)))
                     item['notes'] = text

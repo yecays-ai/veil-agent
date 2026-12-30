@@ -20,12 +20,12 @@ from veil.brain.memory_tool_protocol import (
 from veil.brain.recall.brain_retrieval import match_terms
 from veil.brain.recall.recall_budget import excerpt
 from veil.brain.storage.brain_authority import (
-    AmbiguousMemoryPassage, EditedMemoryBody, ProjectionLocked, UnconfirmedWrite,
+    AmbiguousMemoryPassage, EditedMemoryBody, ProjectionLocked, UnconfirmedWrite, trace_changes,
 )
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import BrainRead, effective_memory_body
 from veil.brain.storage.brain_writer import MemoryCapacityError, WriteConflict, connect_write, save_delete_request
-from veil.brain.storage.primitives import archived_card, card_revision, event_clock_time, parse_frontmatter, recall_visible
+from veil.brain.storage.primitives import archived_card, card_revision, event_clock_time, normalize_paragraphs, parse_frontmatter, recall_visible
 from veil.core.agent_types import identity_text
 from veil.core.facts import visible_activity
 from veil.tools import approvals
@@ -170,11 +170,6 @@ class NativeMemoryTools:
             eff = effective_memory_body(reader.connection, memory_id, row['body'], archived=archived_card(row))
             return {**row, 'body': eff}
         return self.memory._brain_read(read)
-
-    def _mark_current(self, memory_id):
-        if card := self._effective_card(memory_id):
-            if recall_visible(card):
-                self.memory.mark_surfaced({memory_id: card_revision(card)})
 
     def panel_versions(self, memory_id, *, compare=False):
         def read(reader):
@@ -333,8 +328,6 @@ class NativeMemoryTools:
                 return 'move_to must be a shown active memory_id or event_id. Read or search it first.', '被拒绝', summary
             if not self.events.move_stage(move_stage.strip(), target, why=why, source_id=event_id):
                 return 'Not moved. Check the source, target, locks and whether the stage is a separate paragraph.', '被拒绝', summary
-            self._mark_current(memory_id)
-            self._mark_current(target_mid)
             return MemoryToolResult(f'Moved stage {move_stage.strip()} to {target} (provenance preserved).', target_mid, edited=True), '成功', f'{summary}（移出阶段）'
         if not isinstance(split_stages, list) or not split_stages or any(not isinstance(s, str) or not s.strip() for s in split_stages):
             return 'split_stages must be a non-empty list of stage IDs from memory_timeline.', '被拒绝', summary
@@ -344,9 +337,8 @@ class NativeMemoryTools:
             return 'Not split. Choose intact paragraphs from one unlocked, unedited memory.', '被拒绝', summary
         new_ev = self.events.event(new_eid) or {}
         new_mid = new_ev.get('memory_id') or ''
-        self._mark_current(memory_id)
         if new_mid:
-            self._mark_current(new_mid)
+            self.memory.mark_surfaced({new_mid: ''})
         return MemoryToolResult(f'Split stages into new memory {new_mid} (event {new_eid}, provenance preserved).', new_mid or memory_id, edited=True), '成功', f'{summary}（拆分经历）'
 
     def _trace(self, args, approval, *, should_stop=None):
@@ -399,20 +391,30 @@ class NativeMemoryTools:
             args = {**args, 'pinned': pin}
         if error := self._priority_error(pin, args.get('importance'), edit_reason, memory_id):
             return error, '被拒绝', summary
-        editing = patch or bool(args.get('content')) or 'title' in args or 'why_remembered' in args
+        merge = args.get('merge_into')
+        if merge and (not isinstance(merge, str) or merge not in self.memory.surfaced_versions):
+            return 'Choose a shown active memory as the merge target.', '被拒绝', summary
+        editing = patch or bool(merge or args.get('content')) or 'title' in args or 'why_remembered' in args
         revision = self.memory.surfaced_versions.get(memory_id) if editing else None
-        if editing and revision != card_revision(card):
+        current_revision = card_revision(card) if editing else None
+        fully_read = editing and revision == current_revision
+        # A unique exact passage can be corrected without replacing the unread remainder.
+        excerpt_patch = patch and not merge and getattr(revision, 'revision', None) == current_revision
+        if editing and not fully_read and not (excerpt_patch and 'title' not in args and 'why_remembered' not in args):
             return 'This memory changed or has not been read. Read it again before editing.', '被拒绝', summary
         provenance = _merge_provenance(self.memory, explicit_sources)
-        trace_args = {**args, **({'expected_sha256': revision} if revision else {})}
+        trace_args = {**args, **({'expected_sha256': current_revision} if editing else {})}
         if editing and provenance:
             trace_args['_source_versions'] = provenance.pop('versions', None)
             trace_args['_revision'] = {'source': provenance}
             if patch or not args.get('content'):
                 trace_args['_revision']['patch'] = True
         result = self._apply_trace(trace_args, summary, by_lan=False)
-        if result[1] == '成功':
-            self._mark_current(memory_id)
+        if result[1] == '成功' and fully_read and not merge:
+            updated = {**card, **trace_changes(args)}
+            if patch:
+                updated['body'] = old.replace(old_str, new_str, 1)
+            self.memory.mark_surfaced({memory_id: card_revision(updated)})
         return result
 
     def _close_event(self, card, memory_id, args, summary, edit_reason):
@@ -585,12 +587,17 @@ class NativeMemoryTools:
         source = _merge_provenance(self.memory, explicit_sources)
         saved = record_memory(self.memory, fields, events=self.events, via='hold', source=source)
         memory_id = saved['memory_id']
-        self._mark_current(memory_id)
         if saved.get('duplicate') and not saved.get('changed'):
             return MemoryToolResult(f'This entry is already saved (memory {memory_id}). Nothing changed.', memory_id), '成功', summary
+        if versions := saved.get('_versions'):
+            before, after = versions
+            if before is None or self.memory.surfaced_versions.get(memory_id) == before:
+                self.memory.mark_surfaced({memory_id: after})
+        elif not saved.get('event_id'):
+            self.memory.mark_surfaced({memory_id: card_revision({**fields, 'body': fields['content']})})
         if event_id := saved.get('event_id'):
             stage_id = saved.get('stage_id') or ''
-            if saved.get('duplicate') and saved.get('changed'):
+            if saved.get('duplicate'):
                 return MemoryToolResult(f'Updated interpretation for stage {stage_id} in memory {memory_id}.',
                                         memory_id, edited=True), '成功', f'修订理解：{summary}'
             if saved.get('separate_linked'):
@@ -627,7 +634,7 @@ class NativeMemoryTools:
                        + ' on the memory page, so you cannot change, merge or archive it. Save what is new as a separate memory with link_to instead.')
             return refusal, '被拒绝', summary
         if any(card_revision(cards[key]) != seen[key] for key in ids):
-            return 'A memory changed after you read it. Read it again before rewriting or merging.', '被拒绝', summary
+            return 'Memory changed or was partly read. Read the full current version before rewriting or merging.', '被拒绝', summary
         sources = {key: cards[key]['body'] for key in source_ids}
         provenance = _merge_provenance(self.memory, explicit_sources)
         try:
@@ -651,7 +658,12 @@ class NativeMemoryTools:
         with self.memory.mutex:
             for key in source_ids:
                 self.memory.surfaced_versions.pop(key, None)
-        self._mark_current(target_id)
+        card = {**cards[target_id], 'body': normalize_paragraphs(content) if event_id else content}
+        if isinstance(title, str) and title.strip():
+            card['title'] = title.strip()[:TITLE_LIMIT]
+        if why.strip():
+            card['why_remembered'] = why.strip()
+        self.memory.mark_surfaced({target_id: card_revision(card)})
         if event_id:
             return MemoryToolResult(
                 f'Memory {target_id} rewritten (event {event_id}).' + (f' Archived duplicates: {", ".join(sources)}.' if sources else ''),
@@ -740,12 +752,15 @@ class NativeMemoryTools:
                 remaining -= len(part.encode())
                 chunks.append(f'{header}\n{part}')
             result = separator.join(chunks) + marker + more
-        self.memory.mark_surfaced({key: card_revision(rows[key]) for key in found})
+        self.memory.mark_surfaced({key: card_revision(rows[key]) if key in completed_ids else '' for key in found})
         wrapped = MemoryToolResult(result, found[0] if found else '', complete_read=len(completed_ids) == len(found), completed_ids=completed_ids)
         # A later request-budget cut must resume at the first ID not shown.
         start = 0
         wrapped.recall_page = []
-        for (pos, _, header, _), chunk in zip(rendered, chunks):
+        wrapped.read_bounds = {}
+        for (pos, key, header, _), chunk in zip(rendered, chunks):
+            if key in found:
+                wrapped.read_bounds[key] = (start + len(header) + 1, start + len(chunk))
             wrapped.recall_page.append((start, start + len(header), offset + pos))
             start += len(chunk) + len(separator)
         wrapped.recall_tail = (start - len(separator), more)
