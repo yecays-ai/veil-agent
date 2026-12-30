@@ -420,10 +420,6 @@ def _scan_historical_snapshots(root, role_id, rdir, period, dt_from, dt_to, time
         pass
     except (sqlite3.Error, ValueError, TypeError, OSError):
         learned_count, learned_failed = 0, True
-    if learned_count is None:
-        learned_rows, learned_failed = read_observations(
-            rdir / 'learned-context.versions.jsonl', predicate=lambda row: _in_range(row.get('time'), dt_from, dt_to))
-        learned_count = len(learned_rows)
     period['growth']['learned_context_changes'] = learned_count
     if snap_failed or learned_failed:
         period['coverage'].update(history_read_failed=True, note='历史快照或认知版本文件读不完整，期间覆盖不能当成完整。')
@@ -475,7 +471,7 @@ def _read_health_memory_rows(conn, deadline):
     if 'sidecar_state' in tables:
         cols = {r[1] for r in conn.execute('PRAGMA table_info(sidecar_state)')}
         sources = ', sources_json' if 'sources_json' in cols else ''
-        links = continuation_targets(conn, has_meta='meta' in tables)
+        links = continuation_targets()
         sidecar_rows = conn.execute(f'SELECT memory_id,{links} AS links_json{sources},merged_into FROM sidecar_state s').fetchall()
     return tables, mem_rows, sidecar_rows
 

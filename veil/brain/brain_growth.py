@@ -78,7 +78,7 @@ def _dated(table, column, fields, bounds, condition=''):
 
 def _events(db, tables, body=False):
     columns = _columns(db, 'events')
-    col = event_columns(db, columns, has_meta='meta' in tables)
+    col = event_columns(columns)
     fields = ','.join(col(k) for k in ('first_at', 'created_at', 'title', 'story')[:4 if body else 2])
     payload_field = 'payload_json' if 'payload_json' in columns else 'NULL'
     for row in db.execute(f'SELECT event_id,{fields},{payload_field} FROM events'):

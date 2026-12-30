@@ -104,8 +104,8 @@ class RecallLifecycle:
             reader.connection.execute('BEGIN')
             rows = reader.memories(ids)
             try:
-                for key, (event_id, story, extra) in event_bodies(reader.connection, rows).items():
-                    eff = resolved_event_body(rows[key]['body'], story, extra, archived=rows[key]['bucket'] == 'archive')
+                for key, (event_id, story) in event_bodies(reader.connection, rows).items():
+                    eff = resolved_event_body(rows[key]['body'], story, archived=rows[key]['bucket'] == 'archive')
                     rows[key].update(body=eff, story=eff, event_id=event_id)
             except (OSError, sqlite3.Error, UserError) as exc:
                 self.retrieval_failure('event_ownership', exc)

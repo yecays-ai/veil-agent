@@ -11,6 +11,12 @@
 - **真实工具名**：#709 已部署，运行时不再转换别名；旧记录仅在读取时兼容。工具调用以当前实际 schema 为准，普通组直接展开，大目录按既有预算与权限选择。小红书自动浏览按 Lan 当前决定暂停。
 - **部署**：正式目录只跟踪 main；授权的运行版本更新前冷备、保留本机打印热修及高完整性启动；更新后核对源码/资源、后端 ready 与手机网关。纯文档只核对文档和正常 CI，不重启 Peter、不主动请求 AI 审查。
 
+## 旧记忆格式退出的部署前置条件
+
+- 从旧版升级/恢复旧备份时，先停实例并冷备。旧事件账本、前置写回执与删除状态、TEXT 卡、旧认知 JSON/JSONL 仅在历史提交 `55d371f5` 里迁移；用该版核对迁移标记及 Brain 完整性。新版本拒绝未完成升级的角色，不重建空库。
+- 尚有 `story_pending` 的旧事件须在旧版独立副本中用 `uncovered_stages_map` 与 `resolved_event_body` 将有效故事保存为 `events.story`，在现有事务内去掉 `story_pending/dirty`；归档卡本身、阶段、来源、历史版本及覆盖证据保持原样。确认有效正文、归档恢复、来源回查和指纹后才启用新版本。此过程不调用模型，不作为日常运行路径。
+- 已迁移的原始备份文件无需再导入；保留 SQLite 内已有回执及历史，完整的新角色直接创建当前库。
+
 ## 原生能力替换联调（现行配置参考）
 
 - **Chrome / Chrome Bridge MCP**：复用 [ShalomObongo/chrome-bridge-mcp](https://github.com/ShalomObongo/chrome-bridge-mcp/tree/4a19963) 固定提交 `4a19963`，不再运行 Playwright MCP。用 Node.js 20+ 在固定安装目录 `%LOCALAPPDATA%\VEIL\chrome-bridge` 执行 `npm ci --ignore-scripts`，再执行 `node ./node_modules/typescript/bin/tsc -p tsconfig.json`；VEIL 只启动该处的 `dist/index.js`，不运行上游会改其他客户端设置的向导。首次在日常 Chrome 的扩展页开启开发者模式，加载同目录下 `extension`，将该安装实际显示的扩展 ID 写入实例 `.env` 的 `CHROME_BRIDGE_EXTENSION_ID`。在扩展面板将端口设为 `18787`，将同一个独立非空 token 填进扩展和实例 `.env` 的 `CHROME_BRIDGE_TOKEN` 后保存重连；不要发聊天或入仓。后续使用现有 Chrome 登录态，无需逐次选签；`web` 常用工具与 `web_advanced` 高级操作分别按需展开（21项完整保留）；若 Chrome 已关闭，Peter 在聊天或自主活动通过现有 `scout_desktop(view=apps)`、`open_app` 启动，再用 `browser_new_tab`；无需 Lan 预开浏览器。可后台新开标签，但点击、输入等交互可能主动聚焦。搜索、普通可观察原生控件点击（不按普通控件文案设白名单）、选规格和加入购物车可直接执行；#692 已支持唯一可见文字直接定位，点击返回新快照，无需为定位使用任意脚本。明确的未付款订单和扫码付款准备无需额外审批，实际扣款、含糊付款方式、发布和发送仍沿用审批；本人可为已验证的商家未付款交接路径授权，在当前实例 `.env` 登记 `VEIL_CHECKOUT_HANDOFFS` 的 HTTPS 页面到 `entry` / `qr_cashier` 映射，默认空，支付服务不在范围；只有实际验证扫码、用户授权且非明确直接扣款选择才设置。此为账号授权数据，不是普通控件白名单。明确注销、删除等动作链接也需审批，普通链接与搜索不增加弹窗；具有关联表单的发布审批展示可核对正文、主题和对象，结账展示可核对金额；无法识别时明示，敏感字段不显示。批准前后的最后一次观察比对页面目标与可见提交值；第三方页面可在随后独立原生点击前改变，不宣称浏览器原生提交具有事务原子性。Stop 不撤销已发出的动作。

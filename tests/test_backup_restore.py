@@ -173,11 +173,10 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
             _seed_memory(db, "control", "pineapple control memory\r\n原文\n")
             with BrainRead(path) as reader:
                 original_markdown = reader.raw("control")
-            db.execute("UPDATE memories SET raw_markdown=? WHERE id='control'", (original_markdown,))
             db.execute("UPDATE memories SET is_hidden=1,dont_surface=1,bucket='archive',type='archived' WHERE id='control'")
-            db.execute("DELETE FROM meta WHERE key='raw_card_prefix_v1'")
+            original_markdown = original_markdown.replace('type: dynamic', 'type: archived')
             refresh_digest(db)
-        backup = self._create()  # Captures the original, full TEXT format.
+        backup = self._create()  # Captures current SQLite data.
         store = Store(self.source / "data")
         migrate_role(store, "fixture")
         with BrainRead(path) as reader:

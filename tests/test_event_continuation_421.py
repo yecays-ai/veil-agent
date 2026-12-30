@@ -151,7 +151,7 @@ class ContinuationTests(Fixture):
         self.events.retire_chat_drafts({'m-keep'})
         self.assertFalse(self.memory.refresh_visibility(e2['memory_id']))
 
-    def test_legacy_uncovered_stages_are_readable_immediately_without_llm(self):
+    def test_normalized_story_is_readable_without_llm(self):
         first = self.events.record('Old covered story.', 'Legacy')
         eid, mid = first['event_id'], first['memory_id']
         fixture_event_append(self.memory, 'event-stages', {
@@ -161,7 +161,7 @@ class ContinuationTests(Fixture):
         })
         row = self.events.event(eid)
         fixture_event_append(self.memory, 'events', {
-            **row, 'story': 'Old covered story.', 'story_pending': True,
+            **row, 'story': 'Old covered story.\n\nUncovered stage from legacy DB.',
             'story_coverage': [first['stage_id']],
         })
         effective = self.memory.content_for(mid)

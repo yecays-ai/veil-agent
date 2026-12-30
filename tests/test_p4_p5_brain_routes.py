@@ -28,6 +28,7 @@ def create_legacy_schema(conn):
         why_remembered TEXT, body TEXT, body_sha256 TEXT, raw_markdown TEXT,
         vector_state TEXT DEFAULT 'ready', is_tombstone INTEGER DEFAULT 0, is_deleted INTEGER DEFAULT 0
     );
+    CREATE TABLE relations(memory_id TEXT, ord INTEGER, target_id TEXT, type TEXT);
     CREATE TABLE sidecar_state(
         memory_id TEXT PRIMARY KEY, locked INTEGER, links_json TEXT,
         sources_json TEXT, merged_into TEXT, lan_edited TEXT, peter_after_lan TEXT
@@ -41,7 +42,7 @@ def create_legacy_schema(conn):
     CREATE TABLE tombstones(memory_id TEXT PRIMARY KEY, deleted_at TEXT, reason_hash TEXT);
     CREATE TABLE delete_requests(request_id TEXT PRIMARY KEY, memory_id TEXT, reason TEXT, status TEXT, created_at TEXT, raw_json TEXT);
     CREATE TABLE write_journal(seq INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT, operation TEXT, memory_id TEXT, detail_json TEXT, status TEXT);
-    CREATE TABLE events(event_id TEXT PRIMARY KEY, title TEXT, status TEXT, first_at TEXT, last_at TEXT, story_source TEXT, memory_id TEXT, payload_json TEXT);
+    CREATE TABLE events(event_id TEXT PRIMARY KEY, story TEXT, title TEXT, status TEXT, first_at TEXT, last_at TEXT, story_source TEXT, memory_id TEXT, payload_json TEXT);
     CREATE TABLE event_stages(stage_id TEXT PRIMARY KEY, event_id TEXT, at TEXT, state TEXT, text TEXT, facts_json TEXT, ord INTEGER, payload_json TEXT);
     CREATE TABLE event_ledger(id INTEGER PRIMARY KEY AUTOINCREMENT, ledger_seq INTEGER, kind TEXT, source_file TEXT, source_seq INTEGER, at TEXT, event_id TEXT, stage_id TEXT, memory_id TEXT, payload_json TEXT);
     """)
@@ -55,16 +56,17 @@ def _build_fixture_db(db_path: Path):
     conn.execute(
         "INSERT INTO memories(id, title, created, type, bucket, importance, pinned, why_remembered, body, body_sha256, raw_markdown, vector_state) "
         "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        ('m1', '雨天旧书店', '2026-11-25T14:00:00+08:00', 'memory', 'dynamic', 8, 1, '共同避雨的下午', b1, s1, f'---\nid: m1\n---\n{b1}', 'pending'),
+        ('m1', '雨天旧书店', '2026-11-25T14:00:00+08:00', 'memory', 'dynamic', 8, 1, '共同避雨的下午', b1, s1, b'---\nid: m1\n---\n', 'pending'),
     )
     conn.execute(
-        "INSERT INTO sidecar_state VALUES('m1', 1, '[\"missing_id\"]', '[{\"kind\":\"chat\",\"time\":\"2026-11-25T14:05:00\"}]', NULL, NULL, NULL)"
+        "INSERT INTO sidecar_state VALUES('m1', 1, '[]', '[{\"kind\":\"chat\",\"time\":\"2026-11-25T14:05:00\"}]', NULL, NULL, NULL)"
     )
+    conn.execute("INSERT INTO relations VALUES('m1',0,'missing_id','continuation')")
     conn.execute(
         "INSERT INTO versions(memory_id, time, operation_reason, old_content, old_sha256) VALUES('m1', '2026-11-25T15:00:00+08:00', 'Lan 编辑', '旧版内容', 'abc')"
     )
     conn.execute(
-        "INSERT INTO events VALUES('ev1', '旧书店避雨', 'active', '2026-11-25', '2026-11-25', 'model', 'm1', '{\"story_pending\": true}')"
+        "INSERT INTO events(event_id,title,status,first_at,last_at,story_source,memory_id,payload_json) VALUES('ev1', '旧书店避雨', 'active', '2026-11-25', '2026-11-25', 'model', 'm1', '{\"story_pending\": true}')"
     )
     conn.execute(
         "INSERT INTO write_journal(time, operation, memory_id, detail_json, status) VALUES('2026-11-25T14:00:00+08:00', 'hold', 'm1', '{\"title\":\"雨天旧书店\"}', 'saved_index_pending')"
@@ -312,7 +314,6 @@ class P4P5BrainRoutesTest(TestCase):
             return self.library(urlencode(dict(q=text,status=status)))['filtered']
 
         with closing(sqlite3.connect(self.db_path)) as conn, conn:
-            conn.execute("ALTER TABLE events ADD COLUMN story TEXT")
             conn.execute("UPDATE events SET story=? WHERE event_id='ev1'", ('长故事里的无词界检索点，文字I+🐦和Straße。',))
             conn.execute("INSERT INTO events(event_id,memory_id,status,story,payload_json) "
                          "VALUES ('obsolete','m1','merged','Retired detail.','{}')")
@@ -521,7 +522,6 @@ class P4P5BrainRoutesTest(TestCase):
 
     def test_library_hydrates_stage_reasons_and_stories_for_page_ids(self):
         with closing(sqlite3.connect(self.db_path)) as conn, conn:
-            conn.execute("ALTER TABLE events ADD COLUMN story TEXT")
             conn.execute("UPDATE memories SET why_remembered='' WHERE id='m1'")
             conn.execute("UPDATE events SET story='Full narrative for the chosen card.' WHERE event_id='ev1'")
             conn.execute("INSERT INTO event_stages(stage_id,event_id,state,ord,payload_json) "

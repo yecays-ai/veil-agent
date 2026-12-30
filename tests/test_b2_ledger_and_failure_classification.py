@@ -147,9 +147,10 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         from veil.brain.memory_native import NativeMemoryTools
         previous = self.memory.created_id(self.memory.call('hold', {'title': 'Previous', 'content': 'fictional first'}))
         args = {'title': 'Shared memory', 'content': 'fictional second'}
-        self.store.append('fake/memory/_agent/write-reconciliation.jsonl', {
-            'operation_id': 'legacy-hold', 'status': 'submitted', 'fingerprint': self.memory.write_fingerprint(args),
-        })
+        from veil.brain.storage import brain_writer
+        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db, db:
+            brain_writer._journal(db, 'legacy_claim', None,
+                {'operation_id': 'legacy-hold', 'pending_fingerprint': self.memory.write_fingerprint(args)}, 'unconfirmed')
         reopened = Memory(self.cfg, self.store, self.budget, Mock(), runtime_monitor=self.monitor)
         reopened.embedder = lambda: None
         self.addCleanup(reopened.__exit__, None, None, None)

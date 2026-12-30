@@ -80,27 +80,8 @@ _BOOL_KEYS = {'approved', 'import_baseline'}
 NATIVE_EVENT_FIELDS_KEY = 'event_native_fields_v1'
 
 
-def legacy_event_value(column, alias=''):
-    field = column.removesuffix('_json')
-    types = ("'object','array'" if field in _ARRAY_KEYS else "'true','false','integer'" if field in _BOOL_KEYS
-             else "'real','integer'" if column == 'confidence' else "'text'")
-    raw = f'{alias}payload_json'
-    return (f"CASE WHEN json_valid({raw}) THEN CASE WHEN json_type({raw},'$.{field}') IN ({types}) "
-            f"THEN json_extract({raw},'$.{field}') END END")
-
-
-def event_columns(connection, cols=None, *, has_meta=True):
-    """The current database reads native columns. Only unmigrated files need fallback SQL."""
-    native = has_meta and connection.execute('SELECT 1 FROM meta WHERE key=?',
-                                             (NATIVE_EVENT_FIELDS_KEY,)).fetchone()
-
-    def field(column, alias=''):
-        value = f'{alias}{column}' if cols is None or column in cols else 'NULL'
-        if native or column in ('event_id', 'memory_id') or (cols is not None and 'payload_json' not in cols):
-            return value
-        return f'COALESCE({value},{legacy_event_value(column, alias)})'
-
-    return field
+def event_columns(cols=None):
+    return lambda column, alias='': f'{alias}{column}' if cols is None or column in cols else 'NULL'
 
 
 def _columns(connection, table):
@@ -452,18 +433,6 @@ def has_unfinished_stages(db, event_ids):
 def _duplicate_memories(status):
     return ("SELECT memory_id FROM events WHERE memory_id IS NOT NULL AND "
             + current_event_sql(status) + " GROUP BY memory_id HAVING COUNT(*) > 1")
-
-
-def uncovered_stages_map(connection, pending):
-    """Read only the requested legacy events still missing a part of their story."""
-    if not pending:
-        return {}
-    grouped = {eid: [] for eid in pending}
-    for row in read_rows(connection, 'event-stages', stage_scope='committed', event_ids=list(pending)):
-        eid = row.get('event_id')
-        if eid in pending and row.get('stage_id') not in pending[eid]:
-            grouped[eid].append(row)
-    return {eid: ordered_stages(rows) for eid, rows in grouped.items() if rows}
 
 
 def read_rows(connection, table, event_id=None, *, record_stage=None, stage_ids=None, memory_id=None,

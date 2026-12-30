@@ -119,7 +119,8 @@ def initialize(path):
         conn.executescript(SCHEMA)
         brain_writer.ensure_schema(conn)
         brain_events.ensure_schema(conn)
-        conn.execute("INSERT INTO meta(key,value) VALUES('raw_card_prefix_v1','1')")
+        from veil.brain.storage.brain_migrate import MIGRATIONS
+        conn.executemany("INSERT INTO meta(key,value) VALUES(?,'1')", ((key,) for key in MIGRATIONS))
         check = conn.execute('PRAGMA quick_check').fetchone()
         if not check or check[0] != 'ok':
             raise BrainDatabaseProblem('新建 brain.db 后完整性检查失败；请从备份恢复。')
@@ -693,46 +694,17 @@ def attach_authority(cfg, store):
 
 def prepare_write_receipts(memory):
     authority = memory.brain_authority
-    source = Path(memory.store.root) / memory.cfg.id / 'memory/_agent/write-reconciliation.jsonl'
     monitor = memory.runtime_monitor
     fault_id = (getattr(monitor, 'current', {}) or {}).get('operation_id') if monitor else None
     with write_lock(memory.store, memory.cfg.id), closing(brain_writer.connect_write(authority.db_path)) as db:
         with db:
             if (key := db.execute("SELECT value FROM meta WHERE key='write_fingerprint_key'").fetchone()) is None:
-                old_key = source.with_suffix('.key')
-                if old_key.exists() or source.exists():
-                    secret = old_key.read_bytes()
-                    if len(secret) != 32:
-                        raise ValueError('invalid legacy write reconciliation key')
-                else:
-                    secret = db.execute('SELECT randomblob(32)').fetchone()[0]
+                secret = db.execute('SELECT randomblob(32)').fetchone()[0]
                 db.execute("INSERT INTO meta(key,value) VALUES('write_fingerprint_key',?)", (secret.hex(),))
             else:
                 secret = bytes.fromhex(key[0])
             db.execute("CREATE INDEX IF NOT EXISTS pending_write_fingerprint ON write_journal("
                        "json_extract(detail_json,'$.pending_fingerprint')) WHERE json_extract(detail_json,'$.pending_fingerprint') IS NOT NULL")
-            if source.is_file():
-                pending = {}
-                for line in source.read_text(encoding='utf-8').splitlines():
-                    if not line.strip():
-                        continue
-                    row = json.loads(line)
-                    if row['status'] == 'submitted':
-                        pending[row['operation_id']] = row['fingerprint']
-                    elif row['status'] in ('confirmed', 'not_submitted'):
-                        pending.pop(row['operation_id'], None)
-                for op_id, fp in pending.items():
-                    old = db.execute("SELECT seq, operation, memory_id, status FROM write_journal WHERE json_extract(detail_json,'$.operation_id')=? "
-                                     "AND operation IN ('create','update','legacy_claim') LIMIT 1", (op_id,)).fetchone()
-                    if not old:
-                        brain_writer._journal(db, 'legacy_claim', None, {'operation_id': op_id, 'pending_fingerprint': fp}, 'unconfirmed')
-                    elif old[1] != 'legacy_claim':
-                        prefix = '新建→' if old[1] == 'create' else '已更新→'
-                        notice = authority._pending_notice('saved_index_pending' if old[3] == 'pending' else 'saved')
-                        db.execute("UPDATE write_journal SET detail_json=json_set(detail_json,'$.pending_fingerprint',?,'$.reply',?) WHERE seq=?",
-                                   (fp, prefix + old[2] + notice, old[0]))
-        if source.is_file():
-            source.rename(source.with_name(f'{source.name}.{time.time_ns()}.pre-sqlite'))
         if fault_id:
             verified = db.execute(
                 "SELECT 1 FROM write_journal WHERE operation!='legacy_claim' "

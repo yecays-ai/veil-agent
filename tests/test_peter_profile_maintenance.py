@@ -73,8 +73,8 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         }
         if lan_text:
             data['facts']['lan_text'] = list(lan_text)
-        (self.root / 'data' / 'test' / 'learned-context.json').write_text(
-            json.dumps(data, ensure_ascii=False), encoding='utf-8')
+        from veil.brain.learned_context import LearnedContext
+        LearnedContext(self.store.root, 'test', self.cfg.profile)._commit_with_version('fixture', None, data)
 
     def chat(self, approve=None):
         self.requests = []

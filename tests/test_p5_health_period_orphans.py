@@ -31,7 +31,6 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         CREATE TABLE event_sources(event_id TEXT, ord INTEGER, memory_id TEXT);
         CREATE TABLE quotes(memory_id TEXT, ord INTEGER, speaker TEXT, text TEXT);
         CREATE TABLE sources(memory_id TEXT, ord INTEGER, kind TEXT, ref TEXT, status TEXT);
-        CREATE TABLE relations(memory_id TEXT, ord INTEGER, target_id TEXT, type TEXT);
         """)
         conn.commit()
         conn.close()
@@ -102,7 +101,8 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         ):
             self.add_memory(memory, '2026-11-20T10:00:00+08:00', body)
         self.sql(
-            ("INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,merged_into) VALUES('m_link', 0, ?, '[]', NULL)", (json.dumps(['gone']),)),
+            "INSERT INTO relations VALUES('m_link',0,'gone','continuation')",
+            "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,merged_into) VALUES('m_link',0,'[]','[]',NULL)",
             "INSERT INTO events(event_id,title,first_at,last_at,memory_id,payload_json) VALUES('ev_link', '带事件的记忆', '2026-11-20', '2026-11-20', 'm_link', '{}')",
             "INSERT INTO event_stages(stage_id,event_id,at) VALUES('st1', 'ev_link', '2026-11-20T11:05:00')",
             "INSERT INTO events(event_id,title,first_at,last_at,memory_id,payload_json) VALUES('ev_iso', '孤立事件', '2026-11-21', '2026-11-21', NULL, '{}')",
@@ -133,8 +133,8 @@ class HealthPeriodOrphanTests(unittest.TestCase):
             ('four', 'archived original', 'Long superseded event story', 'archive'),
         ):
             self.add_memory(mid, '2026-12-29', projected, bucket=bucket)
-            self.sql(("INSERT INTO events(event_id,memory_id,status,payload_json) VALUES(?,?,'open',?)",
-                      ('event-' + mid, mid, json.dumps({'story': story}))))
+            self.sql(("INSERT INTO events(event_id,memory_id,status,story,payload_json) VALUES(?,?,'open',?,'{}')",
+                      ('event-' + mid, mid, story)))
         with closing(sqlite3.connect(self.db)) as db:
             size = sum(len(effective_memory_body(db, mid, body, archived=bucket == 'archive'))
                        for mid, body, bucket in db.execute('SELECT id,body,bucket FROM memories'))
@@ -216,18 +216,18 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.add_memory('gone', '2026-11-12T10:00:00+08:00', '期间创建，后来删除。')
         self.sql("UPDATE memories SET is_deleted=1 WHERE id='gone'")
         self.sql(
-            ("INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,merged_into) VALUES('p_dup1', 0, ?, '[]', NULL)", (json.dumps(['missing_target']),)),
+            "INSERT INTO relations VALUES('p_dup1',0,'missing_target','continuation')",
+            "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,merged_into) VALUES('p_dup1',0,'[]','[]',NULL)",
             "INSERT INTO events(event_id,title,first_at,last_at,memory_id,payload_json) VALUES('ev_bad', '期间事件', '2026-11-13', '2026-11-13', 'deleted_mem', '{}')",
             "INSERT INTO event_stages(stage_id,event_id,at) VALUES('st_bad', 'ev_bad', '2026-11-13T10:00:00')",
             "INSERT INTO versions(memory_id, time, old_content) VALUES('p_dup1', '2026-11-13T10:00:00+08:00', '旧')",
         )
-        self.write_rows('learned-context.versions.jsonl', [
-            {'time': '2026-11-14T10:00:00+08:00', 'tool': 'save_facts'},
-        ])
         from veil.brain.learned_context import LearnedContext
         profile = LearnedContext(self.root, 'peter', {'file': 'learned-context.json'})
         profile.read()
-        # Once migrated, health must use SQLite, not the preserved legacy source.
+        with profile._storage(writing=True) as db:
+            db.execute('INSERT INTO revisions(change) VALUES(?)', (json.dumps({'time': '2026-11-14T10:00:00+08:00', 'tool': 'save_facts'}),))
+        # Health uses SQLite and ignores the old source.
         self.write_rows('learned-context.versions.jsonl', [])
         report = self.run_scan(from_date='2026-11-10', to_date='2026-11-20')
         period = report['period']
@@ -339,10 +339,12 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         path = 'health-reports/health-snapshots.jsonl'
         rows = [snapshot(older, 0, incomplete=True), snapshot(newer, 4)]
         self.write_rows(path, [*rows, *[snapshot(out_of_range, 9)] * 400])
-        self.write_rows('learned-context.versions.jsonl', [
-            {'time': f'{older}T03:00:00+08:00', 'tool': 'save_facts'},
-            *[{'time': f'{out_of_range}T03:00:00+08:00', 'tool': 'save_facts'}] * 20,
-        ])
+        from veil.brain.learned_context import LearnedContext
+        profile = LearnedContext(self.root, 'peter', {'file': 'learned-context.json'})
+        with profile._storage(writing=True) as db:
+            db.executemany('INSERT INTO revisions(change) VALUES(?)',
+                ((json.dumps({'time': f'{stamp}T03:00:00+08:00', 'tool': 'save_facts'}),)
+                 for stamp in [older] + [out_of_range] * 20))
         scan = {'from_date': '2026-01-01', 'to_date': '2026-01-31'}
         report = self.run_scan(**scan)
         hist = report['period']['historical_state']

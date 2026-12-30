@@ -4,7 +4,6 @@ The owning event can supply its current narrative. A unique imported fragment ke
 and can also show the clearly labelled, visible reviewed event. Competing or archived owners never
 lend their narrative to the fragment.
 """
-import json
 import unittest
 from unittest.mock import patch
 
@@ -24,16 +23,16 @@ ROWS = {
 
 class EventSourceRecallTests(RecallMemoryFixture, unittest.TestCase):
     def memory(self, rows=None, events=None, recall=None):
-        self.write_events(events if events is not None else [self.event('V1', 'frag')])
-        return self.open_memory(dict(rows or ROWS), recall=recall or {
+        memory = self.open_memory(dict(rows or ROWS), recall=recall or {
             'cooldown_turns': 0, 'association_enabled': False,
         })
+        from contextlib import closing
 
-    def write_events(self, rows):
-        path = self.store.root / 'fake' / 'events.jsonl'
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(''.join(json.dumps(row, ensure_ascii=False) + '\n' for row in rows),
-                        encoding='utf-8')
+        from veil.brain.storage import brain_events, brain_writer
+        with closing(brain_writer.connect_write(memory.brain_authority.db_path)) as db, brain_writer._write_tx(db):
+            for row in events if events is not None else [self.event('V1', 'frag')]:
+                brain_events.upsert_event(db, row, commit=False, ensure=False)
+        return memory
 
     @staticmethod
     def event(event_id, *sources, story=STORY_V1, story_source='final-import'):
@@ -215,8 +214,9 @@ class EventSourceRecallTests(RecallMemoryFixture, unittest.TestCase):
     # ---- transient disk failure ----
     def test_a_transient_ledger_read_failure_is_retried_next_turn(self):
         memory = self.memory()
-        from veil.brain.storage.brain_read import BrainRead
         import sqlite3
+
+        from veil.brain.storage.brain_read import BrainRead
         with patch.object(BrainRead, 'recall_ownership', side_effect=sqlite3.OperationalError('cannot read')):
             refs, text = self.recalled(memory, 'fragment alpha beta')
         self.assertEqual(['frag'], refs)  # Optional event lookup did not hide the verified card.
