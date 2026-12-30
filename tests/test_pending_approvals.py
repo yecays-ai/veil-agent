@@ -54,6 +54,16 @@ class PendingApprovalsTests(unittest.TestCase):
         self.assertIn('not executed', self.pending.wake_offer()[0])
         self.assertIn('尚未执行', self.pending.timeline_row(decided, decision=True)['content'])
 
+    def test_revocation_after_delivery_is_a_new_decision(self):
+        key = self.pending.add('Extra budget', kind='budget', amount_cny='2', target={'activity': 'chat'})['id']
+        self.pending.decide(key, 'approved')
+        self.pending.mark_told([key])
+        now = datetime.now().astimezone()
+        with patch('veil.tools.pending_approvals._now', return_value=now + timedelta(minutes=2)):
+            self.pending.revoke(key)
+        self.assertIn('revoked', self.pending.wake_offer()[0])
+        self.assertIn('撤销', self.pending.timeline(now.isoformat())[0]['content'])
+
     def test_add_list_decide_and_context(self):
         item = self.pending.add('Peter 想保存 note.txt 到桌面。', 'run-1')
         self.assertEqual(item['status'], 'pending')

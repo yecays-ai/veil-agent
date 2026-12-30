@@ -484,6 +484,9 @@ tool_groups = [{groups}]
         self.assertEqual(row['bytes'], len(json.dumps(definition, ensure_ascii=False).encode('utf-8')))
         editor = next(x for x in editor_rows if x['id'] == 'tool.shell')
         self.assertEqual(editor['text'], description)
+        self.chat.tool_groups = ()
+        self.assertIn('每轮都带', next(x for x in _tool_rows(self.chat) if x['id'] == 'tool.shell')['site'])
+        self.assertFalse(self.chat.mcp_services.schemas.call_args.kwargs['start'])
 
 
 if __name__ == '__main__':

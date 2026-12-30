@@ -546,7 +546,7 @@ def write_workspace_bytes(target, summary, data, version_hook):
     if existed and version_hook:
         version_hook(target, target.read_bytes())
     atomic_write_bytes(target, data, mode=None, sync_parent=False, expected=expected, replace=False)
-    return f'{"Overwrote" if existed else "Wrote"} {target} ({len(data)} bytes).', '成功', summary
+    return f'{"Overwrote" if existed else "Wrote"} {summary} ({len(data)} bytes).', '成功', summary
 
 
 def _handle_append(target, summary, args):
@@ -570,7 +570,7 @@ def _handle_append(target, summary, args):
             os.fsync(handle.fileno())
         except OSError as exc:
             return f'Append may have written some or all of the text; read it back before retrying: {exc}', '结果未知', summary
-    return f'Appended {len(data)} bytes to {target}.', '成功', summary
+    return f'Appended {len(data)} bytes to {summary}.', '成功', summary
 
 
 def normalized_edits(edits):
@@ -614,7 +614,7 @@ def _handle_edit(target, summary, args, version_hook):
     if version_hook:
         version_hook(target, old_raw)
     atomic_write_bytes(target, data, mode=None, sync_parent=False, expected=expected, replace=False)
-    return f'Edited {target} ({len(edits)} edit(s), {len(data)} bytes).', '成功', summary
+    return f'Edited {summary} ({len(edits)} edit(s), {len(data)} bytes).', '成功', summary
 
 
 def _handle_delete(target, summary, version_hook):
@@ -764,7 +764,7 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
             if t.exists() and not t.is_dir():
                 return f'Path exists and is not a directory: {t}', '出错', s
             t.mkdir(parents=True, exist_ok=True)
-            return f'Directory ready: {t}', '成功', s
+            return f'Directory ready: {s}', '成功', s
         if name == 'scribble':
             t, s = target()
             if not isinstance(content := args.get('content'), str):

@@ -1352,6 +1352,15 @@ enabled = true
         no_approval.assert_not_called()
 
     @unittest.skipUnless(os.name == 'nt', 'Windows host output')
+    def test_live_log_ascii_prefix_does_not_force_utf8(self):
+        from veil.tools.host_jobs import HostJobs
+        from veil.tools.user_notices import UserNotices
+        jobs = HostJobs(UserNotices(self.store.root, self.cfg.id))
+        jobs.root.mkdir(exist_ok=True, parents=True)
+        jobs._log('fixture', 'stdout').write_bytes(b'a' * 8192 + '中文'.encode('gbk'))
+        row = json.loads(jobs._output_page(dict(job_id='fixture', status='running'), 'stdout', 8192, 8192, None))
+        self.assertEqual((row['output'], row['next_offset']), ('中文', 8196))
+
     def test_running_job_pages_utf8_without_hiding_log_cap(self):
         from veil.autonomy.long_tasks import LongTaskStore
         from veil.tools.host_turn import execution_task

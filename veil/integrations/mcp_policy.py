@@ -130,7 +130,7 @@ def _evaluate(worker, expression, should_stop):
         try:
             return parse_json_result(_observe(worker, 'browser_evaluate', {'expression': expression}, should_stop)) or {}
         except Exception:
-            pass
+            return {'observation_failed': True}
     return {}
 
 
@@ -301,7 +301,7 @@ def tool_policy(sid, tool, args=None, *, worker=None, read_hint=False, github_wo
                         info['dialog'] = dialog[0]
                     return 'ask', info
         except Exception:
-            return 'ask', {}
+            return 'ask', {'observation_failed': True}
     return 'ask', _evaluate(worker, _PAGE_JS, should_stop)
 
 

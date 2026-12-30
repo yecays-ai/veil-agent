@@ -263,6 +263,9 @@ class WindowsObserverTests(unittest.TestCase):
         payload = str(result).split('\n', 1)[1]
         self.assertLessEqual(len(str(result).encode('utf-8')), 512)
         self.assertTrue(json.loads(payload)['truncated'])
+        from veil.windows.windows_observer import bounded_payload_json
+        compact = bounded_payload_json({'window_id': 'w-1', 'title': '前' * 164}, '当前窗口', 512)
+        self.assertEqual(json.loads(compact.split('\n', 1)[1])['window_id'], 'w-1')
         self.assertEqual(tool_policy('eye_window'), 'desktop_read')
         self.assertEqual(tool_policy('powershell'), 'deny')
 

@@ -315,11 +315,12 @@ class HostJobs(JobRecords):
         try:
             with self._log(job, stream).open('rb') as handle:
                 size = os.fstat(handle.fileno()).st_size
-                if encoding not in ('utf-8', 'gbk', 'cp1252'):
-                    # Live and older logs have no final encoding; probe the same prefix for every page.
-                    encoding = decode_host_output(handle.read(HOST_OUTPUT_PAGE_BYTES), final=False)[2]
                 handle.seek(offset)
                 raw = handle.read(min(size_limit, max(0, size - offset)))
+                if encoding not in ('utf-8', 'gbk', 'cp1252'):
+                    handle.seek(0)
+                    prefix = handle.read(HOST_OUTPUT_PAGE_BYTES)
+                    encoding = decode_host_output(raw if prefix.isascii() else prefix, final=False)[2]
         except FileNotFoundError:
             raw, size, retained = b'', offset, False
         else:

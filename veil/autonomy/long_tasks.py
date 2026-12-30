@@ -133,15 +133,17 @@ class LongTaskStore:
         except OSError as exc:
             raise UserError('Long-task state could not be saved safely; the previous version was preserved.') from exc
 
+    @staticmethod
+    def _full_progress(task, archived):
+        return [{'time': r['time'], 'text': r['text']} for r in archived
+                if r.get('task_id') == task['task_id']] + task.get('progress', [])
+
     def _summary(self, task, *, archived=None):
         summary = {key: task[key] for key in ('task_id', 'title', 'goal', 'status', 'next_step',
                                                'waiting_for', 'created_at', 'updated_at')}
         summary['pending_action'] = self._pending_view(task['pending_action'], task['task_id'])
         summary['completion_evidence'] = task.get('completion_evidence', '')
-        summary['progress'] = task['progress'][-3:]
-        if archived is not None:
-            summary['progress'] = [{'time': r['time'], 'text': r['text']} for r in archived
-                                   if r.get('task_id') == task['task_id']] + task['progress']
+        summary['progress'] = task['progress'][-3:] if archived is None else self._full_progress(task, archived)
         events = task['tool_events'] if archived is not None else task['tool_events'][-4:]
         summary['tool_events'] = [self._model_event(event) for event in events]
         return summary
@@ -251,6 +253,14 @@ class LongTaskStore:
                 return self._update(args, self._read_file())
             except ValueError as exc:
                 return str(exc), '被拒绝', '长期任务'
+
+    def desktop_detail(self, task_id):
+        with self.store.mutex:
+            task = self.read()
+            if not task or task['task_id'] != task_id:
+                task = self._archived_tasks()[0].get(task_id)
+            if task:
+                return {**task, 'progress': self._full_progress(task, self._archive_rows('progress-archive')[1])}
 
     def edit_from_desktop(self, task_id, body):
         if body.keys() - {'id', 'title', 'content', 'state', 'progress_update', 'expected_revision'}:

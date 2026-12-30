@@ -221,8 +221,9 @@ class PendingApprovals:
             except approvals.ApprovalDenied as exc:
                 self._flush_if(data, expired_changed)
                 raise UserError(str(exc)) from exc
+            if not item.get('revoked'):
+                item.update(decided_at=grant.revoked_at, told_at='')
             _sync_item_from_grant(item, grant)
-            item['decided_at'] = item.get('decided_at') or grant.revoked_at
             approvals.write_items(self.path, data)
             return item
 
@@ -378,8 +379,9 @@ class PendingApprovals:
             label = '你已表示同意，操作尚未执行'
         if decision and item['kind'] == 'enable' and item['status'] == 'revoked':
             label = '已停止重试，未更改当前开关'
+        suffix = ':revoked' if item.get('revoked') else ':decision'
         return {'role': 'system', 'origin': 'approval_receipt', 'time': item.get('decided_at' if decision else 'created_at'),
-                'message_id': 'approval:' + item['id'] + (':decision' if decision else ':request'),
+                'message_id': 'approval:' + item['id'] + (suffix if decision else ':request'),
                 'content': f"{label}：{item['prompt']}",
                 **({'screen_share': True} if is_screen_share(item) and not decision else {})}
 

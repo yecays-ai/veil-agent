@@ -502,10 +502,12 @@ class MCPServices:
 
     def has_stateful_services(self, *, include_disabled=False):
         with self.lock:
-            return any(not r.get('builtin') for r in self.config['services']) if include_disabled else bool(self._stateful_services())
+            return bool(self.config_error or self.config['services']) if include_disabled else bool(self._stateful_services())
 
     def problem_note(self):
         with self.lock:
+            if self.config_error:
+                return 'MCP configuration could not be read. Check MCP settings before retrying.'
             now, lines = time.monotonic(), []
             for svc in self._stateful_services():
                 sid = svc['id']
@@ -532,6 +534,8 @@ class MCPServices:
         args = {} if args is None else args
         if not isinstance(args, dict) or not set(args) <= {'retry'} or not isinstance(args.get('retry', ''), str):
             return 'mcp_status takes only an optional retry service id.', '被拒绝', STATUS_TOOL_NAME
+        if self.config_error:
+            return self.problem_note(), '出错', STATUS_TOOL_NAME
         target, note = args.get('retry') or None, ''
         if target:
             with self.lock:
@@ -554,8 +558,6 @@ class MCPServices:
         with self.lock:
             view, now, out = self.view(), time.monotonic(), []
             for row in view['services']:
-                if row.get('builtin'):
-                    continue
                 sid, state = row['id'], row['status']
                 if not view['enabled'] or not row['enabled']:
                     switch = 'MCP master switch' if not view['enabled'] else 'service switch'
@@ -676,6 +678,8 @@ class MCPServices:
         if should_stop and should_stop():
             return failure('已停止，MCP 调用未发出。', '已停止')
         permission, policy_info = (svc['permission'], {}) if policy is None else policy
+        if policy_info.get('observation_failed'):
+            return failure('浏览器观察失败，请检查连接并重新观察。未发送操作。')
         if provider == CHROME_BRIDGE_SERVICE and tool_name == 'browser_click' and call_args.get('text') and not policy_info.get('point'):
             return failure('No unique, visible and unobstructed text target. Scroll or take a fresh snapshot; no click sent.')
         policy_ask = permission == 'ask'
@@ -707,6 +711,8 @@ class MCPServices:
                                            checkout_grants=self.checkout_grants, should_stop=should_stop)
             if should_stop and should_stop():
                 return failure('已停止，MCP 调用未发出。', '已停止')
+            if fresh and fresh[1].get('observation_failed'):
+                return failure('浏览器复查失败，请检查连接并重新观察。未发送操作。')
             if fresh != (permission, policy_info):
                 return failure('浏览器页面或目标已改变，请重新观察；没有执行操作。')
         if policy_ask:

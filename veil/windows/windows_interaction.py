@@ -245,6 +245,7 @@ class WindowsInteractionTools:
             if self.approved_apps_path is None or app_id in self.configured_app_ids or not remove_approved_app(self.approved_apps_path, app_id):
                 return False
             self.applications.pop(app_id, None)
+            self.discovered_applications.pop(app_id, None)
             return True
 
     def candidate_for_window(self, window):
@@ -324,7 +325,7 @@ class WindowsInteractionTools:
     def get_app(self, app_id):
         return (self.applications.get(app_id) or self.discovered_applications.get(app_id)) if isinstance(app_id, str) else None
 
-    def application_id_for(self, window):
+    def application_id_for(self, window, *, known_only=False):
         path = str(window.get('process_path', ''))
         if not path:
             return None
@@ -332,6 +333,8 @@ class WindowsInteractionTools:
         for aid, app in self.applications.items():
             if any(fnmatch.fnmatchcase(norm, ntpath.normcase(ntpath.normpath(p))) for p in app['process_paths']):
                 return aid
+        if known_only:
+            return None
         for aid, app in self.discovered_applications.items():
             for p in app['process_paths']:
                 np = ntpath.normcase(ntpath.normpath(p))
@@ -451,6 +454,16 @@ class WindowsInteractionTools:
         items = self.discovery.discover_applications(existing_apps=self.applications)
         if stopped():
             raise InteractionPaused('Application discovery was stopped.')
+        # A wildcard approval can match several launchers. Keep those choices distinct.
+        matches = {}
+        for item in items:
+            if item.get('launch_path') and item['can_interact'] and item['can_launch']:
+                known = self.application_id_for({'process_path': item['launch_path']}, known_only=True)
+                if known and known not in self.configured_app_ids:
+                    matches.setdefault(known, []).append(item)
+        for known, choices in matches.items():
+            if len(choices) == 1:
+                choices[0]['app_id'] = known
         self.discovered_applications = {item['app_id']: item for item in items}
         return items
 

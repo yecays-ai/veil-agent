@@ -184,9 +184,11 @@ def call_effect(name, arguments):
         return True
     if name == 'quest_check':
         return action == 'stop'
+    if name == 'swap_brain':
+        return action != 'inspect'
     if name == 'memory_checkup':
         return action == 'append'
-    if name in ('life_record', 'thought', 'pocket', 'ledger'):
+    if name in ('life_record', 'thought', 'pocket', 'ledger', 'ongoing'):
         return action not in ('list', 'view', 'list_closed')
     if name == 'scribble' and arguments.get('dryRun') is True:
         return False

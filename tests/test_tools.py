@@ -65,7 +65,9 @@ class ToolPolicyTests(unittest.TestCase):
     def test_one_read_tool_accepts_a_batch_and_reads_real_host_paths(self):
         manager = self.manager()
         manager.cfg.tools['max_result_bytes'] = 4096
-        (self.workspace / 'one.txt').write_text('alpha', encoding='utf-8')
+        receipt, state, _ = manager.invoke('scribble', {'path': 'one.txt', 'content': 'alpha'})
+        self.assertEqual(state, '成功', receipt)
+        self.assertIn('Wrote one.txt', receipt)
         outside = self.root / 'outside.txt'
         outside.write_text('beta', encoding='utf-8')
         from veil.tools.host_files import HOST_FILE_TOOLS
@@ -636,6 +638,12 @@ max_result_bytes = 200
         self.cfg.tools['max_steps'] = 0
         self.assertEqual(chat.send('Compare, write, verify.'), 'Verified.')
         self.assertEqual(tools.invoke.call_count, 13)
+
+    def test_query_only_calls_do_not_reset_progress(self):
+        from veil.tools.tool_facts import call_effect
+        for name, read, write in [('ongoing', 'list', 'add'), ('swap_brain', 'inspect', 'select')]:
+            self.assertIs(call_effect(name, {'action': read}), False)
+            self.assertIs(call_effect(name, {'action': write}), True)
 
     def test_repeated_read_preserves_receipts_without_deciding_the_next_action(self):
         call = self.tool_call('read_notes', '{"path":"one.txt"}', 'one')

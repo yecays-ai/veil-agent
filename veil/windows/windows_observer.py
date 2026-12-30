@@ -123,10 +123,8 @@ def bounded_payload_json(payload, text, max_bytes):
                 if len(raw.encode('utf-8')) > budget:
                     bounded.pop('observation', None)
                     raw = encode(bounded)
-            elif 'screenshot_frame' in bounded:
-                raw = encode({k: bounded[k] for k in ('window_id', 'screenshot_frame') if k in bounded} | {'truncated': True})
             else:
-                raw = '{"truncated":true}'
+                raw = encode({k: bounded[k] for k in ('window_id', 'app_id', 'screenshot_frame') if k in bounded} | {'truncated': True})
     return f'{text}\n{raw}'
 
 

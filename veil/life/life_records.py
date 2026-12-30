@@ -960,6 +960,9 @@ def edit_desktop_record(chat, body):
         if len(body) != 1 or not isinstance(key, str) or not key:
             return 400, {'error': 'invalid lookup'}
         try:
+            if key.startswith('long-task:'):
+                task = chat.long_tasks.desktop_detail(key.removeprefix('long-task:'))
+                return 200, {'found': bool(task), 'record': _desktop_active_task(task, read_only=True) if task else None}
             row = next((r for r in chat.life_records.read() if isinstance(r, dict)
                         and r.get('id') == key and r.get('kind') != 'diary'), None)
         except (OSError, ValueError):

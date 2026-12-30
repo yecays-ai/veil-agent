@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { api } from "../liveChat";
 import type { Row, Life } from "./lifeRecordsModel";
 import { labels, recurring, dayDifference, today, stateLabels, surface, input, followupLabel, todoDone, todoCanToggle, todoToggleBody } from "./lifeRecordsModel";
 
@@ -26,6 +28,8 @@ export function LifeRecordDetails({
   open: (row?: Row) => void;
   action: (payload: Record<string, unknown>) => Promise<boolean>;
 }) {
+  const [detail, setDetail] = useState<Row | null>();
+  const progress = detail?.updated_at === row.updated_at && detail?.progress || row.progress;
   const todayKey = today();
   const isRec = recurring(row);
   const check = dayChecks[row.id];
@@ -144,10 +148,15 @@ export function LifeRecordDetails({
         </details>
       )}
 
-      {!!row.progress?.length && (
-        <details className="mt-3 text-xs">
-          <summary>计划进展（{row.progress.length}）</summary>
-          {row.progress.map((v, i) => <p key={i} className="mt-2 whitespace-pre-wrap">{v.time?.slice(0, 16).replace("T", " ")} {v.text}</p>)}
+      {!!progress?.length && (
+        <details className="mt-3 text-xs" onToggle={async e => {
+          if (!e.currentTarget.open || row.source !== "long_task_update" || detail?.updated_at === row.updated_at) return;
+          try { setDetail((await api<{ record: Row | null }>("/api/life", { find: row.id })).record); }
+          catch { setDetail(null); }
+        }}>
+          <summary>计划进展（{detail?.updated_at === row.updated_at ? "" : "最近 "}{progress.length}）</summary>
+          {detail === null && <p>更早进展未能读取，重新展开可重试。</p>}
+          {progress.map((v, i) => <p key={i} className="mt-2 whitespace-pre-wrap">{v.time?.slice(0, 16).replace("T", " ")} {v.text}</p>)}
         </details>
       )}
     </article>

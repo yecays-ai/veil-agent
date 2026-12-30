@@ -239,7 +239,7 @@ def _available_schemas(chat, configurable, *, inventory=False):
                     if schema['function']['name'] == 'bubble_up':
                         schema['function']['parameters']['properties']['care_ref'] = _p(
                             'string', description='Only for the due sleep reminder shown in this wake.')
-    schemas.extend(connection_schemas(chat, configurable and host_on, start=not inventory))
+    schemas.extend(connection_schemas(chat, configurable and host_on, start=not configurable))
     if not chat.tool_mode or (not inventory and chat.bg and chat.bg.is_glance):
         return schemas
     if tools_on and access['owner'] and not autonomous and getattr(chat.user_notices, 'subagents', None) is not None:

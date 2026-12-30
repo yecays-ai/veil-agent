@@ -228,6 +228,19 @@ class WindowsInteractionTests(unittest.TestCase):
         self.assertEqual(backend.launches, 0)
         self.assertEqual(backend.actions, [('activate', None)])
 
+    def test_scout_reuses_approved_window_id_after_restart(self):
+        tools, backend = self.make_tools()
+        tools.configured_app_ids = frozenset()
+        tools.applications['notepad']['launch_path'] = None
+        tools.discovery.discover_applications.return_value = [dict(
+            app_id='notepad_2', label='Notepad', launch_path=NOTEPAD_PATH, process_paths=[NOTEPAD_PATH],
+            can_interact=True, can_launch=True, can_observe=True, discovered=True)]
+        result, _, _ = tools.invoke('scout_desktop', {'view': 'apps'})
+        row, = json.loads(str(result).split('\n', 1)[1])['applications']
+        self.assertEqual(row['app_id'], 'notepad')
+        self.assertEqual(tools.invoke('open_app', {'app_id': row['app_id']})[1], '成功')
+        self.assertEqual(backend.launches, 0)
+
     def test_unallowlisted_launch_and_wrong_process_window_are_refused(self):
         tools, backend = self.make_tools()
         result, state, _ = tools.invoke('open_app', {'app_id': 'powershell'})
