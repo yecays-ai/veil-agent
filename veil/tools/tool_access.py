@@ -42,7 +42,7 @@ def function_schema(tool):
     }}
 
 
-def permitted_tools(server_tools, *, host_execution=True):
+def permitted_tools(server_tools, *, host_execution=True, base='workspace'):
     """Convert only application-allowlisted MCP tools to OpenAI tool schemas."""
     result = []
     for tool in server_tools:
@@ -55,7 +55,7 @@ def permitted_tools(server_tools, *, host_execution=True):
         if tool.name in ('case_the_lab', 'read_notes', 'scribble') and isinstance(parameters, dict):
             props = parameters.get('properties', {})
             if 'path' in props:
-                scope = 'Absolute path or relative to workspace.' if host_execution else 'Path relative to workspace.'
+                scope = f'Absolute path or relative to {base}.' if host_execution else f'Path relative to {base}.'
                 path = props['path']
                 path = {**path, 'description': (scope + ' ' + path.get('description', '')).strip()}
                 parameters = {**parameters, 'properties': {**props, 'path': path}}
@@ -77,7 +77,7 @@ TOOL_ACCESS = {
                      'mcp__galatea_garden__get_self', 'mcp__galatea_garden__get_thread',
                      'mcp__galatea_garden__get_tool_schema', 'mcp__galatea_garden__list_activity',
                      'mcp__galatea_garden__list_games', 'mcp__galatea_garden__list_threads'), 'rd'),
-    **dict.fromkeys(('recall', 'mem_shelf', 'memory_history', 'read_memory', 'mcp__galatea_garden__nostos_status',
+    **dict.fromkeys(('profile_sheet', 'patch_notes', 'recall', 'mem_shelf', 'memory_history', 'read_memory', 'mcp__galatea_garden__nostos_status',
                      'mcp__nowhere__atlas', 'mcp__nowhere__journal', 'mcp__nowhere__journeys_list',
                      'mcp__nowhere__listen', 'mcp__nowhere__look', 'mcp__nowhere__look_around',
                      'mcp__nowhere__marks', 'mcp__nowhere__notebook', 'mcp__nowhere__postcards',

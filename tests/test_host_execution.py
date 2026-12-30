@@ -64,9 +64,13 @@ class HostCommandExecutionTests(unittest.TestCase):
         jobs = Mock()
         result = invoke_run_command(self.root, {'command': 'build', 'timeout': 7200, 'background': True}, jobs=jobs)
         self.assertEqual(result[1], '成功')
-        jobs.start.assert_called_once_with('build', self.root, 7200, None, detach=False)
+        jobs.start.assert_called_once_with('build', self.root, 7200, None, detach=False, label='')
+        from veil.tools.tool_facts import receipt_hashes
+        args = dict(command='build', background=True)
+        self.assertEqual(receipt_hashes('shell', args)['effect_hash'],
+                         receipt_hashes('shell', dict(args, label='Build A'))['effect_hash'])
         invoke_run_command(self.root, {'command': 'build', 'background': True}, jobs=jobs)
-        jobs.start.assert_called_with('build', self.root, None, None, detach=False)
+        jobs.start.assert_called_with('build', self.root, None, None, detach=False, label='')
         result = invoke_run_command(self.root, {'command': 'build', 'timeout': 1800}, jobs=jobs)
         self.assertEqual(result[1], '被拒绝')
 
@@ -153,6 +157,12 @@ class HostCommandExecutionTests(unittest.TestCase):
         self.assertIn('missing-404.txt', text)
         recovered = 'try { Get-Content missing-404.txt } catch { Write-Output recovered }'
         self.assertEqual(invoke_run_command(self.root, {'command': recovered})[1], '成功')
+
+    def test_short_stdout_leaves_room_for_stderr(self):
+        from veil.tools.host_execution import HostCommandResult
+        error = 'a' * 2900 + 'details' + 'b' * 2900
+        result = HostCommandResult('test', '.', 0, 'OK', error, 2, len(error))
+        self.assertIn(error, format_command_result(result, max_result_bytes=8192)[0])
 
     def test_long_output_truncates_within_budget_and_keeps_tail_error(self):
         py = sys.executable
@@ -465,11 +475,31 @@ class HostCommandExecutionTests(unittest.TestCase):
             host._save(dict(job_id=job, status='done', cwd=f'project-{i}', execution_task_id='previous' if not i else 'next'))
             os.utime(host._path(job), (1700000000 + i,) * 2)
         first = json.loads(job_control(jobs, {'action': 'list'}, owner=True)[0])
-        last = json.loads(job_control(jobs, {'action': 'list', 'offset': first['next_offset']}, owner=True)[0])
+        more = dict(action='list', offset=first['next_offset'], version=first['version'])
+        last = json.loads(job_control(jobs, more, owner=True)[0])
+        offset_only = dict(action='list', offset=first['next_offset'])
+        self.assertEqual(json.loads(job_control(jobs, offset_only, owner=True)[0]), last)
+        small = json.loads(job_control(jobs, {'action': 'list', 'limit': 2}, owner=True)[0])
+        self.assertEqual(small, dict(first, jobs=first['jobs'][:2], next_offset=2))
         self.assertIsNone(last['next_offset'])
         self.assertEqual(len(first['jobs'] + last['jobs']), 30)
         self.assertEqual(last['jobs'][-1]['cwd'], 'project-0')
-        self.assertEqual(last['jobs'][-1]['job_id'], task_jobs(jobs, 'previous')[0]['job_id'])
+        with patch.object(host, '_record', wraps=host._record) as read:
+            self.assertEqual(last['jobs'][-1]['job_id'], task_jobs(jobs, 'previous')[0]['job_id'])
+            self.assertEqual(read.call_count, 1)
+        from veil.tools.subagents import Subagents
+        subs = jobs.subagents = Subagents(host.notices)
+        sub = 'sub-' + 'a' * 16
+        subs.root.mkdir(exist_ok=True)
+        subs._save(dict(job_id=sub, subagent_id=sub, execution_task_id='next', status='running', label='research'))
+        subs.active[sub] = Mock()
+        top = json.loads(job_control(jobs, {'action': 'list', 'limit': 1}, owner=True)[0])
+        self.assertEqual(top['jobs'][0]['label'], 'research')
+        self.assertEqual(job_control(jobs, more, owner=True)[1], '被拒绝')
+        self.assertEqual(job_control(jobs, offset_only, owner=True)[1], '成功')
+        subs.active.clear()
+        self.assertEqual(json.loads(job_control(jobs, {'action': 'list'}, owner=True)[0])['jobs'], first['jobs'])
+        self.assertEqual(json.loads(job_control(jobs, {'action': 'list'}, task_id='previous')[0])['jobs'], [])
 
     @unittest.skipUnless(os.name == 'nt', 'Windows app launch')
     def test_background_app_handoff_leaves_app_running_and_reports_late_stop(self):
@@ -664,6 +694,60 @@ class RealHostFileToolsTests(unittest.TestCase):
                     break
                 args['offset'] = int(match[1])
             self.assertCountEqual(names, [p.name for p in self.workspace.glob('*.txt')])
+
+    def test_recursive_globs_exclude_the_same_root_and_nested_matches(self):
+        (self.workspace / 'src').mkdir()
+        for name in ('top.py', 'src/nested.py'):
+            (self.workspace / name).touch()
+        args = dict(path='.', pattern='**/*.py')
+        results = invoke_host_file_tool(self.workspace, 'search_files', args)[0]
+        self.assertIn('top.py', results)
+        self.assertIn('nested.py', results)
+        args['excludePatterns'] = [args['pattern']]
+        self.assertEqual(invoke_host_file_tool(self.workspace, 'search_files', args)[0], 'No matches found.')
+
+    def test_batch_read_does_not_open_undelivered_paths(self):
+        first, second = self.workspace / 'first.txt', self.workspace / 'second.txt'
+        first.write_text('中文😀' * 2048, encoding='utf-8')
+        second.write_text('SECOND_UNIQUE', encoding='utf-8')
+        from veil.tools import host_files
+        with patch.object(host_files, '_open_regular_file', wraps=host_files._open_regular_file) as opened:
+            result, state, summary = invoke_host_file_tool(
+                self.workspace, 'read_multiple_files', {'paths': ['first.txt', 'second.txt']}, max_result_bytes=512)
+        self.assertEqual([call.args[0] for call in opened.call_args_list], [first])
+        self.assertEqual(state, '部分完成')
+        self.assertEqual(result.result_state, '已截断')
+        self.assertNotIn('SECOND_UNIQUE', result)
+        self.assertIn('unread: second.txt', result)
+        self.assertNotIn('共 513 字节', result)
+        self.assertIn('unread: second.txt', summary)
+        self.assertLessEqual(len(result.encode('utf-8')), 512)
+        self.assertEqual(invoke_host_file_tool(self.workspace, 'read_notes', {'path': 'second.txt'})[0], 'SECOND_UNIQUE')
+
+    def test_read_continuation_requires_matching_file_version(self):
+        target = self.workspace / 'page.txt'
+        first_text = ('中文😀\r\n' * 150) + 'END'
+        target.write_bytes(first_text.encode('utf-8-sig'))
+        args = {'path': 'page.txt'}
+        first, state, _ = invoke_host_file_tool(self.workspace, 'read_notes', args, max_result_bytes=256)
+        self.assertEqual(state, '成功')
+        start, end, offset, version = first.file_page
+        self.assertEqual((start, offset), (0, 0))
+        self.assertIn(f'version={version}', first)
+        received = first[:end]
+        while True:
+            piece, state, _ = invoke_host_file_tool(self.workspace, 'read_notes',
+                {**args, 'offset': len(received), 'version': version}, max_result_bytes=256)
+            self.assertEqual(state, '成功', piece)
+            received += piece[:piece.file_page[1]]
+            if not getattr(piece, 'result_state', None):
+                break
+        self.assertEqual(received, first_text)
+        target.write_bytes(('新版本😀\r\n' * 150).encode('utf-8-sig'))
+        refused, state, _ = invoke_host_file_tool(self.workspace, 'read_notes',
+            {**args, 'offset': end, 'version': version}, max_result_bytes=256)
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('restart the read', refused)
 
     def test_batch_read_with_no_files_read_returns_error(self):
         result = invoke_host_file_tool(self.workspace, 'read_multiple_files', {
@@ -1031,7 +1115,7 @@ enabled = true
                             'content': 'Must not enter Desktop copy'}),
             ('scribble', {'path': '@desktop/already.txt', 'content': 'must not overwrite'}),
             ('scribble', {'path': '@desktop/already.txt', 'operation': 'delete'}),
-            ('scribble', {'path': '@desktop/legacy.txt', 'replace': True, 'content': 'revised legacy'}),
+            ('scribble', {'path': r'@desktop\legacy.txt', 'replace': True, 'content': 'revised legacy'}),
             ('scribble', {'path': '@desktop/legacy.txt', 'operation': 'delete'}),
             ('scribble', {'path': r'@desktop\postcard.txt', 'content': 'Good morning.'}),
             ('read_notes', {'path': r'@desktop\postcard.txt'}),
@@ -1066,6 +1150,16 @@ enabled = true
                     approval=approval, output=lambda *_: None)
         with patch('veil.tools.windows_file_scope.known_user_folder', side_effect=folders.__getitem__) as folder:
             chat.send('Autonomous wake', autonomy=True, persist_user=False)
+            from veil.chat.request_context import shorten_tool_results
+            downloads_note.write_text('中文' * 1000, encoding='utf-8')
+            text, state, _ = self.tools.windows_scope.read(
+                'read_notes', {'path': '@downloads/allowed.txt', 'offset': 11}, 2000, None)
+            self.assertEqual(state, '成功')
+            [page] = shorten_tool_results([{'role': 'tool', 'content': text}])
+            body = page['content'].splitlines()[2]
+            self.assertIn(f'version={text.file_page[3]}', page['content'])
+            self.assertIn(f'continue with offset={11 + len(body)}]', page['content'])
+            self.assertTrue(page['content'].endswith('</untrusted_desktop_file>'))
         self.assertEqual({call.args[0] for call in folder.call_args_list}, set(folders))
         self.assertEqual((folders['documents'] / 'hello.md').read_text(encoding='utf-8'), '## Hello')
         self.assertTrue((folders['pictures'] / 'hello.svg').read_text(encoding='utf-8').startswith('<svg '))
@@ -1149,6 +1243,24 @@ enabled = true
             move = dict(operation='move', path=path, destination=operation + '.txt')
             self.assertEqual(self.tools.invoke('scribble', move)[1], '成功')
 
+    def test_bounded_single_and_batch_text_reads_keep_lines_and_cancellation(self):
+        path = self.tools.workspace / 'many.txt'
+        path.write_bytes(('a' * 65535 + '\r\n第二行\r\n第三行').encode('utf-8-sig'))
+        read = lambda **args: self.tools.invoke('read_notes', {'path': path.name, **args})
+        self.assertEqual(read(head=1, offset=65535)[0], '\r\n')
+        self.assertEqual(read(tail=2, offset=1)[0], '二行\r\n第三行')
+        self.assertEqual(read(offset=65537)[0], '第二行\r\n第三行')
+        result, state, _ = self.tools.invoke('read_notes', {'paths': [path.name] * 2})
+        self.assertEqual(state, '部分完成')
+        self.assertLessEqual(len(result.encode()), 8192)
+        self.assertEqual(result.result_state, '已截断')
+        stopped = Mock(side_effect=[False, True])
+        self.assertEqual(self.tools.invoke('read_notes', {'path': path.name, 'tail': 1}, should_stop=stopped)[1],
+                         '已停止')
+        path.write_bytes('first\u2028second\x85third\vlast'.encode('utf-8'))
+        self.assertEqual(read(head=2)[0], 'first\u2028second\x85')
+        self.assertEqual(read(tail=1)[0], 'last')
+
     def test_restore_uses_only_the_named_workspace_files_versions(self):
         def write(text):
             self.assertEqual(self.tools.invoke('scribble', dict(path='draft.txt', content=text))[1], '成功')
@@ -1156,6 +1268,10 @@ enabled = true
         write('二稿')
         version, state, _ = self.tools.invoke('case_the_lab', dict(operation='versions', path='draft.txt'))
         self.assertEqual(state, '成功')
+        preview = dict(operation='versions', path='draft.txt', version=version)
+        self.assertEqual(self.tools.invoke('case_the_lab', preview)[0], '初稿')
+        self.assertEqual(self.tools.invoke('case_the_lab', dict(preview, offset=1))[0], '稿')
+        self.assertEqual(self.tools.invoke('read_notes', dict(path='draft.txt'))[0], '二稿')
         restore = dict(operation='restore', version=version)
         self.assertEqual(self.tools.invoke('scribble', dict(restore, path='other.txt'))[1], '被拒绝')
         self.assertEqual(self.tools.invoke('scribble', dict(restore, path='draft.txt'))[1], '成功')
@@ -1248,6 +1364,15 @@ enabled = true
         no_approval.assert_not_called()
 
     @unittest.skipUnless(os.name == 'nt', 'Windows host output')
+    def test_live_log_ascii_prefix_does_not_force_utf8(self):
+        from veil.tools.host_jobs import HostJobs
+        from veil.tools.user_notices import UserNotices
+        jobs = HostJobs(UserNotices(self.store.root, self.cfg.id))
+        jobs.root.mkdir(exist_ok=True, parents=True)
+        jobs._log('fixture', 'stdout').write_bytes(b'a' * 8192 + '中文'.encode('gbk'))
+        row = json.loads(jobs._output_page(dict(job_id='fixture', status='running'), 'stdout', 8192, 8192, None))
+        self.assertEqual((row['output'], row['next_offset']), ('中文', 8196))
+
     def test_running_job_pages_utf8_without_hiding_log_cap(self):
         from veil.autonomy.long_tasks import LongTaskStore
         from veil.tools.host_turn import execution_task
@@ -1271,9 +1396,10 @@ enabled = true
             return json.loads(result)
 
         with execution_task('owner-log-test'), patch('veil.tools.host_jobs.LOG_LIMIT', 1800):
-            raw, _, _ = mount_tools(self.tools, jobs=lambda: notices.host_jobs).invoke('shell', {'command': f'& "{sys.executable}" write.py',
-                                          'cwd': str(project), 'background': True, 'timeout': 15},
-                                          owner_host_turn=True)
+            command = f'"{sys.executable}" write.py'
+            raw, _, _ = mount_tools(self.tools, jobs=lambda: notices.host_jobs).invoke('shell', {
+                'command': '& ' + command if os.name == 'nt' else command,
+                'cwd': str(project), 'background': True, 'timeout': 15}, owner_host_turn=True)
             job = json.loads(raw)['job_id']
             try:
                 active = notices.host_jobs.active.get(job)
@@ -1287,6 +1413,11 @@ enabled = true
                 self.assertEqual(first['next_offset'], 999)
                 second = read(job, first['next_offset'])
                 self.assertEqual(first['output'] + second['output'], '\u4e2d' * 600)
+                from veil.tools.job_control import retained_output_hint
+                hint = retained_output_hint(json.dumps(second))
+                self.assertIn('offset=999', hint)
+                self.assertIn('max_bytes', hint)
+                self.assertIn('smaller', hint)
                 self.assertEqual(second['next_offset'], 1800)
             finally:
                 project.joinpath('release').touch()
@@ -1323,9 +1454,11 @@ enabled = true
             nonlocal seq
             offered = {tool['function']['name'] for tool in kwargs.get('tools') or []}
             schemas.append(offered)
-            status_actions.extend(tool['function']['parameters']['properties']['action']['enum']
-                                  for tool in kwargs.get('tools') or []
-                                  if tool['function']['name'] == 'quest_check')
+            for tool in kwargs.get('tools') or []:
+                if tool['function']['name'] == 'quest_check':
+                    props = tool['function']['parameters']['properties']
+                    self.assertNotIn('wake', props)
+                    status_actions.append(props['action']['enum'])
             if messages[-1]['role'] == 'tool':
                 result = messages[-1]['content']
                 results.append(result)
@@ -1360,7 +1493,7 @@ enabled = true
         try:
             for name in ('a.py', 'b.py'):
                 planned.append(('shell', {'command': f'& "{sys.executable}" {name}',
-                                                'cwd': str(project), 'background': True, 'timeout': 45}))
+                                                'cwd': str(project), 'background': True, 'label': name, 'timeout': 45}))
             launched = time.monotonic()
             chat.send('Run both project scripts in the background, then write final.txt from the result.')
             self.assertEqual(len(set(jobs)), 2, results)
@@ -1381,7 +1514,9 @@ enabled = true
             HostJobs(reboot_notices)
             self.assertEqual(len(reboot_notices.pending()), 2)
             self.assertIn('first is live', status_turn('output', job_id=jobs[0]))
-            self.assertIn(jobs[1], status_turn('list'))
+            listing = status_turn('list')
+            rows = json.loads(next(line for line in listing.splitlines() if line.startswith('{')))['jobs']
+            self.assertEqual({r['label']: r['job_id'] for r in rows}, dict(zip(('a.py', 'b.py'), jobs)))
             if os.environ.get('VEIL_HOST_JOB_ACCEPTANCE') == '1':
                 time.sleep(max(0, 31 - (time.monotonic() - launched)))
                 self.assertEqual(set(by_id().values()), {'running'})

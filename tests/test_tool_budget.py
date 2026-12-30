@@ -98,7 +98,7 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(by_tool['hold']['name'], 'hold')
         self.assertIsNone(by_tool['hold']['group'])
         self.assertEqual(by_tool['trace_mem']['group'], 'memory_admin')
-        self.assertEqual(report['always_on_bytes'], by_tool['hold']['bytes'])
+        self.assertEqual(report['always_on_bytes'], by_tool['hold']['bytes'] + by_tool['expand_capability']['bytes'])
         self.assertEqual([(item['kind'], item['group']) for item in report['over']], [('group', 'mcp_weather')])
 
 
@@ -124,6 +124,14 @@ tool_groups = [{groups}]
             schema('mcp__galatea_garden__get_thread'), schema('mcp__galatea_garden__nostos_status'),
             schema('mcp__nowhere__walk'), schema('mcp__weather__today')]
         self.chat.mcp_services.has_stateful_services.return_value = False
+
+    def test_manifest_reads_do_not_block_retry_and_checkup_only_writes_on_append(self):
+        from veil.tools.tool_facts import requires_replay_guard
+
+        for name in ('profile_sheet', 'patch_notes'):
+            self.assertFalse(requires_replay_guard(name, {}, None))
+        for action in ('read', 'list', 'append'):
+            self.assertEqual(requires_replay_guard('memory_checkup', dict(action=action), None), action == 'append')
 
     def test_checkup_tool_reads_and_appends_to_local_issue(self):
         from veil.brain.checkups import archive
@@ -605,6 +613,9 @@ tool_groups = [{groups}]
         self.assertEqual(row['bytes'], len(json.dumps(definition, ensure_ascii=False).encode('utf-8')))
         editor = next(x for x in editor_rows if x['id'] == 'tool.shell')
         self.assertEqual(editor['text'], description)
+        self.chat.tool_groups = ()
+        self.assertIn('每轮都带', next(x for x in _tool_rows(self.chat) if x['id'] == 'tool.shell')['site'])
+        self.assertFalse(self.chat.mcp_services.schemas.call_args.kwargs['start'])
 
 
 if __name__ == '__main__':

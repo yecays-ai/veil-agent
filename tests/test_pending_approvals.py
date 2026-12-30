@@ -42,6 +42,29 @@ class PendingApprovalsTests(unittest.TestCase):
         self.assertEqual(self.pending.decide(existing['id'], 'approved')['status'], 'approved')
         self.assertFalse(list(self.pending.path.parent.glob('*.tmp')))
 
+    def test_autonomous_decision_does_not_claim_a_live_execution_grant(self):
+        from veil.tools import approvals
+
+        grant = approvals.ask_now(lambda prompt: approvals.capture_deferred_action(self.pending, prompt),
+                                  kind='action', summary='test', scope={'op': 'test'}, prompt='Test?')
+        self.assertEqual(approvals.refusal(grant.reason, None, '')[1], '已暂缓')
+        item, = self.pending.list()['items']
+        decided = self.pending.decide(item['id'], 'approved')
+        self.assertEqual(decided['uses_left'], 0)
+        self.assertIn('not executed', self.pending.wake_offer()[0])
+        self.assertIn('尚未执行', self.pending.timeline_row(decided, decision=True)['content'])
+
+    def test_revocation_after_delivery_is_a_new_decision(self):
+        key = self.pending.add('Extra budget', kind='budget', amount_cny='2', target={'activity': 'chat'})['id']
+        self.pending.decide(key, 'approved')
+        stale = self.pending.context()
+        now = datetime.now().astimezone()
+        with patch('veil.tools.pending_approvals._now', return_value=now + timedelta(minutes=2)):
+            self.pending.revoke(key)
+        self.pending.confirm_delivery([{'content': stale}])
+        self.assertIn('revoked', self.pending.wake_offer()[0])
+        self.assertIn('撤销', self.pending.timeline(now.isoformat())[0]['content'])
+
     def test_add_list_decide_and_context(self):
         item = self.pending.add('Peter 想保存 note.txt 到桌面。', 'run-1')
         self.assertEqual(item['status'], 'pending')
@@ -112,6 +135,18 @@ class PendingApprovalsTests(unittest.TestCase):
             self.pending.mark_told((decided['id'],))
             self.pending.add('new request')
             self.assertEqual(self.pending.list()['pending'], 2)
+
+    def test_telling_the_role_does_not_spend_an_approved_budget(self):
+        with patch('veil.tools.pending_approvals.MAX_ITEMS', 2):
+            grant = self.pending.add('budget', kind='budget', target={'activity': 'chat'}, amount_cny='1')
+            old = self.pending.add('old')
+            for item in (grant, old):
+                self.pending.decide(item['id'], 'approved')
+                self.pending.mark_told((item['id'],))
+            self.pending.add('new')
+            self.assertEqual(self.pending.next_budget_grant('chat')['id'], grant['id'])
+            self.assertEqual(self.pending.take_next_budget_grant(lambda: False, activity='chat'), 1)
+            self.assertIsNone(self.pending.next_budget_grant('chat'))
 
     def test_expired_request_stays_in_history_without_context_injection(self):
         item = self.pending.add('已过期的申请')

@@ -200,6 +200,7 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
             {'name': 'Notepad App', 'target': 'C:\\Windows\\notepad.exe', 'args': '', 'source': 'start_menu'},
         ]
 
+        self.backend.existing_files.add(r'C:\Windows\notepad.exe')
         apps = self.discovery.discover_applications(existing_apps={'notepad': {'launch_path': 'C:\\Windows\\notepad.exe'}})
         app_ids = [a['app_id'] for a in apps]
         labels = [a['label'] for a in apps]
@@ -226,6 +227,7 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
 
         # Existing configured app targets are deduplicated
         self.assertNotIn('notepad_app', app_ids)
+        self.assertEqual(app_ids.count('notepad'), 1)
 
         # Duplicate targets are deduplicated
         code_apps = [a for a in apps if 'code.exe' in a['launch_path'].lower()]

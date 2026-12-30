@@ -9,12 +9,12 @@ from veil.core.agent_types import ToolRejected, UserError, now
 
 WALLET_TOOL = {'type': 'function', 'function': {
     'name': 'pocket',
-    'description': 'View your virtual allowance or move it between pocket and savings, set a savings goal, record a virtual expense, gift or debt/credit. Debt and credit change the same signed pocket balance; savings goal shortfall includes any overdraft. No real money. Only the owner can reward, fine, edit or delete.',
+    'description': 'Virtual allowance only. Save or withdraw, set goals, log gifts and expenses. Debt affects balance and goal shortfall. Only owner can reward, fine, edit or delete.',
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['view', 'save', 'withdraw', 'goal', 'gift', 'expense', 'owe', 'owed']},
-        'amount_cents': {'type': 'integer', 'description': 'Positive amount in cents (100 = 1 yuan).'},
+        'amount_cents': {'type': 'integer', 'description': 'Positive; 100 = 1 yuan.'},
         'reason': {'type': 'string', 'maxLength': 240, 'description': 'Reason, or the goal name.'},
-        'offset': {'type': 'integer', 'minimum': 0, 'description': 'View older receipts, starting with the newest 20.'},
+        'offset': {'type': 'integer', 'minimum': 0, 'description': 'Newest 20 first.'},
     }, 'required': ['action'], 'additionalProperties': False},
 }}
 
