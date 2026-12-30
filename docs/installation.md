@@ -24,7 +24,6 @@ cd veil-agent
 ```
 
 - `setup.bat` 需要联网；它只更新 `.venv` 依赖和文件工具，不安装本地大模型，也不会自动下载模型。
-- 项目更新后需要重新运行 `setup.bat`，聊天、人设与记忆数据会保留。
 
 ## 3. 两份本机私有文件
 
@@ -75,7 +74,7 @@ EMBED_API_KEY=你的硅基流动密钥      # 记忆向量召回用
 - 确需联网同步依赖时，显式加 `--allow-online-deps`；只回滚代码可加 `--skip-package`。
 - 重新打包前会把现有 `desktop\dist` 移到 `.local-tmp`；打包失败会恢复原桌面程序。
 
-其他低频工具（如 GitHub Token、小红书登录、工作台开关、人设版本还原、隔离预览）也统一存放在 `scripts/windows/`。
+[Windows 辅助脚本](../scripts/windows/) 另有恢复人设、撤销音色规则和打开隔离预览。GitHub 与浏览器按 [现行接入说明](../HANDOFF.md#原生能力替换联调现行配置参考) 配置。
 
 ## 6. 模型与预算
 
