@@ -56,8 +56,8 @@ async function readEndpoint(root, { requireReady = true } = {}) {
     });
     if (!response.ok) return null;
     const state = await response.json();
-    if (state.stopped !== false || (requireReady && state.ready !== true)) return null;
-    return { url: `${origin}/?t=${encodeURIComponent(value.token)}`, origin, name: state.name, character_name: state.character_name || state.name, user_name: state.user_name, role_id: state.role_id || (state.ready !== true ? value.role_id : null) };
+    if (state.stopped !== false || (requireReady && (state.ready !== true || state.stopping))) return null;
+    return { url: `${origin}/?t=${encodeURIComponent(value.token)}`, origin, name: state.name, character_name: state.character_name || state.name, user_name: state.user_name, ready: state.ready, stopping: state.stopping, role_id: state.role_id || (state.ready !== true ? value.role_id : null) };
   } catch { return null; }
 }
 
@@ -84,8 +84,9 @@ async function launch(root, roleId) {
 async function connect(root, launcher = launch, roleId) {
   if (roleId != null && !roleIdValid(roleId)) throw new Error('角色编号无效。');
   if (!await validRoot(root)) throw new Error('请选择已经完成 setup.bat 安装的 VEIL Agent 文件夹。');
-  let endpoint = await readEndpoint(root);
-  if (!endpoint) {
+  let endpoint = await readEndpoint(root, { requireReady: false });
+  if (endpoint?.stopping) throw new Error('当前角色仍在退出，请稍后重新打开聊天。');
+  if (endpoint?.ready !== true) {
     if (process.env.VEIL_AGENT_DATA) {
       // An acceptance window must never fall back to a normal Agent with production data.
       throw new Error('验收实例的后端未运行；不会启动普通 Agent。');

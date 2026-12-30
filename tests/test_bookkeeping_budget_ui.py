@@ -42,7 +42,7 @@ class BookkeepingBudgetUiTest(TestCase):
                 'prompt_tokens': 1000, 'completion_tokens': 50, 'cached_tokens': 600 if reported else 0,
                 'cache_reported': reported})
         (fixture.store.root / 'web_service.json').write_text(json.dumps({
-            'port': fixture.port, 'token': web.TOKEN, 'gateway_token': fixture.server.gateway_token,
+            'port': fixture.port, 'token': web.TOKEN, 'gateway_token': fixture.server.gateway_token, 'role_id': 'test',
         }), encoding='utf-8')
         phone = create_server('127.0.0.1', 0, '127.0.0.0/24', fixture.store.root, KEY, 'test')
         with patch.object(budget, 'current_grant', return_value=Decimal('1')), serve(phone) as port, sync_playwright() as pw:

@@ -56,9 +56,9 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     'weekly-snoozed':{state:'unchecked',followup:'snoozed',snoozed_until:new Date(Date.now()+3600000).toISOString()},
     'weekly-expired':{state:'unchecked',followup:'snoozed',snoozed_until:new Date(Date.now()-3600000).toISOString()}
   }};
-  let activeRole='ghost', running=true, failNextRole=null, roleChoice=0, roleClick;
+  let activeRole='ghost', running=true, failNextRole=null, roleChoice=0, roleClick, openChatClick;
   const exits=[], errors=[], trayTips=[], trayAssets=[];
-  let delayExit=false, releaseExit, releaseRead, readResult, delayProfile=false, releaseProfile;
+  let delayExit=false, dropExitReply=false, releaseExit, releaseRead, readResult, delayProfile=false, releaseProfile;
   const tip=Tray.prototype.setToolTip;Tray.prototype.setToolTip=function(value){trayTips.push(value);return tip.call(this,value);};
   const createImage=nativeImage.createFromPath;nativeImage.createFromPath=file=>{trayAssets.push(path.basename(file));return createImage(file);};
   let attachmentSeen=false, releaseAttachment, attachmentResult;const openedAttachments=[];
@@ -173,7 +173,12 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     else if(u.pathname==='/api/wallet') data={pocket_cents:0,savings_cents:0,transactions:[]};
     else if(u.pathname==='/api/chat/together') data={today:fixtureDay,since:fixtureDay,days:1,streak:1,lit_today:true,activity:{[fixtureDay]:2}};
     else if(u.pathname==='/api/health') data={ready:running,stopped:!running,role_id:activeRole,character_name:activeRole==='ghost'?'Ghost':activeRole==='nova'?'Nova':'Peter',user_name:'Mira'};
-    else if(u.pathname==='/api/exit') {exits.push(activeRole);if(delayExit){await new Promise(resolve=>{releaseExit=resolve;});delayExit=false;}running=false;await fs.unlink(endpointFile);}
+    else if(u.pathname==='/api/exit') {exits.push(activeRole);
+      if(dropExitReply){
+        releaseExit=async()=>{running=false;await fs.unlink(endpointFile);};
+        return res.destroy();
+      }
+      if(delayExit){await new Promise(resolve=>{releaseExit=resolve;});delayExit=false;}running=false;await fs.unlink(endpointFile);}
     else if(req.method==='POST'&&!['/api/composing','/api/request-reply'].includes(u.pathname)){res.statusCode=400;data={error:'Unexpected fixture write'};}
     res.end(JSON.stringify(data));
   });
@@ -190,7 +195,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   dialog.showMessageBox=async()=>({response:roleChoice});
   dialog.showErrorBox=(_title,message)=>{errors.push(message);console.error('host error:',message);};
   const menuBuild=Menu.buildFromTemplate.bind(Menu);
-  Menu.buildFromTemplate=template=>{roleClick=template.find(item=>item.label==='\u5207\u6362\u89d2\u8272')?.click||roleClick;return menuBuild(template);};
+  Menu.buildFromTemplate=template=>{roleClick=template.find(item=>item.label==='\u5207\u6362\u89d2\u8272')?.click||roleClick;openChatClick=template[0].click;return menuBuild(template);};
   const hostCalls=[];const handle=ipcMain.handle.bind(ipcMain);
   ipcMain.handle=(channel,handler)=>handle(channel,async(event,...args)=>{
     const entry=event.senderFrame?.url;
@@ -646,6 +651,12 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   assert.deepEqual(exits,['ghost','nova','ghost']);
   roleChoice=3;void run('window.veilDesktop.chooseCharacter()').catch(()=>{});await expectRole('peter','Peter fictional history');assert.ok(trayTips.at(-1).includes('Peter'));assert.equal(trayAssets.at(-1),'pep.png');
   roleChoice=1;void run('window.veilDesktop.chooseCharacter()').catch(()=>{});await expectRole('ghost','Fictional saved history');assert.equal(trayAssets.at(-1),'veil.png');
-  console.log('ROLE SWITCH PASS: Ghost -> Nova -> Ghost, failed Nova startup, explicit recovery');
+  dropExitReply=true;roleChoice=2;const disconnected=win;const errorCount=errors.length;
+  void run('window.veilDesktop.chooseCharacter()').catch(()=>{});
+  await wait(()=>errors.length>errorCount&&disconnected.isDestroyed(),'lost exit reply retained the old chat');
+  await releaseExit();
+  openChatClick();await expectRole('ghost','Fictional saved history');
+  assert.deepEqual(exits,['ghost','nova','ghost','ghost','peter','ghost']);
+  console.log('ROLE SWITCH PASS: Ghost -> Nova -> Ghost, failed Nova startup, lost exit reply, tray recovery');
   clearTimeout(failsafe);server.close();app.exit(0);
 })().catch(e=>{console.error(e);clearTimeout(failsafe);server?.close();app.exit(1)});

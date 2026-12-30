@@ -59,7 +59,7 @@ test('a stale agent endpoint is replaced after the service restarts with a new p
   assert.equal(published, 1);
 });
 
-function createScreenPopFixture({ failLoad = false } = {}) {
+function createScreenPopFixture({ failLoad = false, beforeClaim } = {}) {
   const { EventEmitter } = require('node:events');
   const ipcHandlers = {};
   const createdWindows = [];
@@ -96,6 +96,7 @@ function createScreenPopFixture({ failLoad = false } = {}) {
     safeContents: () => {},
     endpointRequest: async (route, _method, body) => {
       if (route === '/api/screen-pop/claim') {
+        if (beforeClaim) await beforeClaim();
         const style = body.id.startsWith('popup') ? 'popup' : 'danmaku';
         return {
           command: {
@@ -140,6 +141,20 @@ test('screen-pop host manages popup/danmaku lifecycle, IPC events, and quit flus
     assert.ok(eventsPosted.some(e => e.id === 'danmaku-1' && e.event === 'finished'));
     assert.ok(eventsPosted.some(e => e.id === 'popup-1' && e.event === 'dismissed'));
   }
+});
+
+test('flushing screen pops cancels a claim that returns after the switch', { skip: process.platform !== 'win32' }, async () => {
+  let release;
+  const { host, createdWindows, eventsPosted } = createScreenPopFixture({
+    beforeClaim: () => new Promise(resolve => { release = resolve; }),
+  });
+  host.registerIpc();
+  const claim = host.show('popup-old');
+  await host.flush();
+  release();
+  await claim;
+  assert.deepEqual(createdWindows, []);
+  assert.deepEqual(eventsPosted, []);
 });
 
 test('screen-pop host cleans up loadURL failure without unhandled ready rejection', async () => {
@@ -212,12 +227,12 @@ test('reuses a ready authenticated service without launching or writing Agent da
   for (const file of ['web_launcher.py', 'web_agent.py', '.venv/Scripts/python.exe'])
     await fs.writeFile(path.join(root, file), 'fake fixture');
   const token = 'fictional_token_123456789';
-  let ready = true, stopped = false;
+  let ready = true, stopped = false, stopping = false;
   const server = http.createServer((req, res) => {
     assert.equal(req.headers['x-token'], token);
     assert.equal(req.url, '/api/health');
     res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify({ name: 'Fictional', role_id: 'other-role', ready, stopped }));
+    res.end(JSON.stringify({ name: 'Fictional', role_id: 'other-role', ready, stopped, stopping }));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -234,6 +249,10 @@ test('reuses a ready authenticated service without launching or writing Agent da
   assert.equal(launches, 0);
   assert.equal(endpoint.role_id, 'other-role');
   assert.equal(new URL(endpoint.url).hostname, '127.0.0.1');
+  stopping = true;
+  await assert.rejects(connect(root, launcher), /仍在退出/);
+  assert.equal(launches, 0);
+  stopping = false;
   ready = false;
   assert.equal(await readEndpoint(root), null);
   await connect(root, launcher);
@@ -508,6 +527,16 @@ test('voice wake gates enrollment, serializes speech, and restores tray status',
       return { ok: true, media: { id: 'fixture-media' + sequence } };
     },
   });
+  const oldEnrollment = voice.start('enroll');
+  await tick();
+  endpoint = null;
+  voice.stop();
+  await voice.start('listen');
+  endpoint = { origin: 'http://127.0.0.1:2' };
+  confirm({ response: 0 });
+  await oldEnrollment;
+  assert.deepEqual(launches, []);
+
   const enrollment = voice.start('enroll');
   await tick();
   await voice.start('listen');

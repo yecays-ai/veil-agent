@@ -141,8 +141,7 @@ async function selectRoot() {
   if (settings.root !== choice.filePaths[0]) delete settings.roleId;
   settings.root = choice.filePaths[0]; await save().catch(() => {}); return settings.root;
 }
-async function pickRole(root, currentRole) {
-  const roles = await availableRoles(root);
+async function pickRole(roles, currentRole) {
   if (!roles.length) throw new Error('没有找到已配置的角色。请先创建 characters/<角色编号>/character.toml。');
   const result = await dialog.showMessageBox({
     type: 'question', title: 'VEIL · 选择角色', message: '选择要连接的角色',
@@ -160,35 +159,36 @@ async function chooseCharacter() {
     const root = agentRoot() || await selectRoot();
     if (!root) return false;
     const live = await readEndpoint(root, { requireReady: false });
-    selected = await pickRole(root, live?.role_id || settings.roleId);
+    selected = await pickRole(await availableRoles(root), live?.role_id || settings.roleId);
     if (!selected) return false;
     if (live?.role_id === selected && agentEndpoint?.url === live.url && chat && !chat.isDestroyed()) return true;
     roleSwitching = true;
+    refreshTrayMenu();
     voiceWake.stop(); screenPop.stopPolling();
     await screenPop.flush();
     if (live && live.role_id !== selected) {
       await endpointRequest('/api/exit', 'POST', {}, false, live);
       await waitForEndpointRemoval(root, live);
     }
-    agentEndpoint = null; publishIdentity(); refreshTrayMenu();
-    for (const win of detachedWindows.values()) if (!win.isDestroyed()) win.destroy();
-    if (chat && !chat.isDestroyed()) chat.destroy();
-    settings.roleId = selected;
-    await save();
   } catch (error) {
     dialog.showErrorBox('VEIL · 无法切换角色', error.message);
     selected = null;
   } finally {
-    connecting = false;
     if (roleSwitching) {
-      roleSwitching = false;
-      if (selected && !quitting) await showChat();
+      // A lost exit response or a timeout can still be followed by the old service stopping.
+      agentEndpoint = null;
+      publishIdentity();
+      for (const win of detachedWindows.values()) if (!win.isDestroyed()) win.destroy();
+      if (chat && !chat.isDestroyed()) chat.destroy();
+      roleSwitching = connecting = false;
+      refreshTrayMenu();
+      if (selected && !quitting) await showChat(selected);
       if (!quitting) screenPop.startPolling();
-    }
+    } else connecting = false;
   }
-  return Boolean(selected && agentEndpoint?.role_id === selected);
+  return Boolean(selected && agentEndpoint?.role_id === selected && chat && !chat.isDestroyed());
 }
-async function showChat() {
+async function showChat(selectedRole) {
   if (chat && !chat.isDestroyed()) { if (chat.isMinimized()) chat.restore(); chat.show(); chat.focus(); return; }
   if (connecting) return; connecting = true;
   try {
@@ -196,16 +196,17 @@ async function showChat() {
     const adjacent = adjacentAgentRoot();
     if (!root && await validRoot(adjacent)) { root = adjacent; settings.root = root; await save().catch(() => {}); }
     if (!root) root = await selectRoot(); if (!root) return;
-    let selected = settings.roleId;
+    let selected = selectedRole || settings.roleId;
     if (!selected && !await readEndpoint(root, { requireReady: false })) {
       const roles = await availableRoles(root);
-      if (roles.length && !roles.includes('peter')) selected = roles.length === 1 ? roles[0] : await pickRole(root);
-      if (roles.length && !roles.includes('peter') && !selected) return;
+      if (roles.length && !roles.includes('peter')) {
+        selected = roles.length === 1 ? roles[0] : await pickRole(roles);
+        if (!selected) return;
+      }
     }
     const endpoint = await connect(root, undefined, selected); if (quitting) return;
-    if (selected && endpoint.role_id !== selected) throw new Error('当前服务不是所选角色。');
     agentEndpoint = endpoint;
-    if (endpoint.role_id) { settings.roleId = endpoint.role_id; await save(); }
+    if (endpoint.role_id && settings.roleId !== endpoint.role_id) { settings.roleId = endpoint.role_id; await save(); }
     publishIdentity(); refreshTrayMenu();
     const restored = settings.chatBounds && ['x', 'y', 'width', 'height'].every(key => Number.isFinite(settings.chatBounds[key]));
     const anchor = restored ? settings.chatBounds : screen.getCursorScreenPoint();
@@ -576,7 +577,7 @@ ipcMain.handle('window:control', (event, action) => {
   return win.isMaximized();
 });
 const voiceWake = createVoiceWake({
-  getEndpoint: () => agentEndpoint,
+  getEndpoint: () => roleSwitching ? null : agentEndpoint,
   getAgentRoot: agentRoot,
   getCharacterName: characterName,
   isQuitting: () => quitting,
@@ -607,7 +608,7 @@ async function quitAgent() {
 function refreshTrayMenu() {
   if (!tray || tray.isDestroyed()) return;
   const voice = voiceWake.getState();
-  const canStart = Boolean(agentEndpoint) && !voice.running && !voice.pending;
+  const canStart = Boolean(agentEndpoint) && !roleSwitching && !voice.running && !voice.pending;
   const voiceItems = voice.disabled ? [] : [
     { label: voice.status, enabled: false },
     { label: '录入/更新唤醒声纹', enabled: canStart, click: () => void voiceWake.start('enroll') },
@@ -617,7 +618,7 @@ function refreshTrayMenu() {
     { type: 'separator' },
   ];
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: '打开聊天', click: showChat },
+    { label: '打开聊天', click: () => void showChat() },
     { label: '切换角色', click: () => void chooseCharacter() },
     { label: '查看自主活动', click: showActivity },
     { label: '外观设置', click: showAppearance },
@@ -629,7 +630,7 @@ function createTray() {
   trayIcon = 'veil.png';
   tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'assets', trayIcon)).resize({ width: 16, height: 16 }));
   refreshTrayMenu();
-  tray.on('click', showChat);
+  tray.on('click', () => void showChat());
   publishIdentity();
 }
 

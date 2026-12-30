@@ -33,8 +33,6 @@ def serve(server):
 
 class FakeDesktop(BaseHTTPRequestHandler):
     model_status = 200
-    role_id = 'fixture'
-
     def do_GET(self):
         self.reply()
 
@@ -64,7 +62,7 @@ class FakeDesktop(BaseHTTPRequestHandler):
                     'presets': {'desktop': {'extra_body': {'seed': 9}}},
                 }}
             elif self.path == '/api/health':
-                value = {'role_id': self.role_id, 'character_name': 'Fixture', 'ready': True}
+                value = {'role_id': 'fixture', 'character_name': 'Fixture', 'ready': True}
             elif self.path == '/api/mcp':
                 value = {'enabled': True, 'revision': 7, 'services': [
                     {'id': 'fixture', 'enabled': True, 'permission': 'ask',
@@ -160,16 +158,12 @@ class MobileLanTest(TestCase):
             # Same-role restart keeps the existing paired data and restores forwarding.
             endpoint_path.write_text(json.dumps(endpoint), encoding='utf-8')
             self.assertEqual(self.request(port, '/api/life')[0], 200)
-            # Legacy endpoint index verifies role via authenticated health before forwarding.
+            # An index from an old service has no role and must wait for a restart.
             endpoint.pop('role_id')
             endpoint_path.write_text(json.dumps(endpoint), encoding='utf-8')
             calls.clear()
-            self.assertEqual(self.request(port, '/api/life')[0], 200)
-            self.assertEqual([call[1] for call in calls], ['/api/health', '/api/life'])
-            with patch.object(FakeDesktop, 'role_id', None):
-                self.assertEqual(self.request(port, '/api/life')[0], 503)
-            with patch.object(FakeDesktop, 'role_id', 'other'):
-                self.assertEqual(self.request(port, '/api/life')[0], 409)
+            self.assertEqual(self.request(port, '/api/life')[0], 503)
+            self.assertEqual(calls, [])
 
     def test_invalid_health_json_does_not_blame_the_activity_limit_or_echo_values(self):
         with TemporaryDirectory() as folder, self.phone(folder) as (port, _):
@@ -1083,7 +1077,7 @@ class MobileLanTest(TestCase):
         for name in ('One', 'Two', 'Three', 'Four', 'Five', 'Six'):
             library.add_pack(name)
         (fixture.store.root / 'web_service.json').write_text(json.dumps({
-            'port': fixture.port, 'token': web.TOKEN, 'gateway_token': fixture.server.gateway_token,
+            'port': fixture.port, 'token': web.TOKEN, 'gateway_token': fixture.server.gateway_token, 'role_id': 'test',
         }), encoding='utf-8')
 
         def scenario(_):
@@ -1135,7 +1129,7 @@ class MobileLanTest(TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         (fixture.store.root / 'web_service.json').write_text(json.dumps({
-            'port': fixture.port, 'token': web.TOKEN, 'gateway_token': fixture.server.gateway_token,
+            'port': fixture.port, 'token': web.TOKEN, 'gateway_token': fixture.server.gateway_token, 'role_id': 'test',
         }), encoding='utf-8')
 
         def scenario(_):

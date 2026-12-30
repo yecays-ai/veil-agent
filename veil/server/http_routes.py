@@ -39,7 +39,7 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
             'name': self.hub.name, 'character_name': self.hub.name,
             'role_id': getattr(getattr(self.hub.chat, 'cfg', None), 'id', None),
             'user_name': user_name(getattr(self.hub.chat, 'cfg', None)),
-            'ready': self.hub.ready, 'stopped': self.hub.stopped,
+            'ready': self.hub.ready, 'stopping': self.hub.stopping, 'stopped': self.hub.stopped,
         })
 
     def _get_memory_library(self, query):
