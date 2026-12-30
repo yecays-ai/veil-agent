@@ -59,6 +59,109 @@ daily_budget_cny = "2"
         self.hub = Hub('Test', self.activity)
         self.controller = AutonomyController(self.chat, self.hub)
 
+    def test_garden_wake_uses_authenticated_hub_and_existing_autonomous_run(self):
+        import sys
+        from http.client import HTTPConnection
+
+        from veil.core.agent_types import AUTONOMY_WAKE
+        from veil.server.web_agent import start_server
+
+        self.hub.chat, self.hub.autonomy = self.chat, self.controller
+        self.hub.ready = True
+        self.activity.set(True)
+        self.controller.set_quiet_enabled(False)
+        fixture = Path(__file__).parent / 'fixtures' / 'mcp_echo_server.py'
+        self.chat.mcp_services.save({'enabled': True, 'services': [
+            {'id': 'galatea_garden', 'enabled': True, 'command': sys.executable,
+             'args': [str(fixture)], 'permission': 'ask'}]})
+        self.addCleanup(self.chat.mcp_services.close)
+        server = start_server(self.hub, 'synthetic-wake-token', 0)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def signal(role='test', token='synthetic-wake-token', reason='game_turn_required'):
+            conn = HTTPConnection('127.0.0.1', server.server_address[1], timeout=3)
+            try:
+                conn.request('POST', '/api/garden/wake', json.dumps({'role_id': role, 'reason': reason}),
+                             {'X-Token': token, 'Content-Type': 'application/json'})
+                response = conn.getresponse()
+                return response.status, json.loads(response.read())
+            finally:
+                conn.close()
+
+        self.assertEqual(signal()[0], 409)  # role never opted in
+        self.cfg.autonomy['garden_wake_enabled'] = True
+        self.assertEqual(signal(role='other')[0], 409)
+        self.assertEqual(signal(token='invalid')[0], 403)
+        self.assertEqual(signal(reason='unknown')[0], 400)
+        from docs.examples.garden_wake_inject import deliver
+        from veil.server.local_http import save_endpoint
+
+        endpoint = self.root / 'synthetic-endpoint.json'
+        envelope = {'version': 1, 'type': 'garden_wake', 'reason': 'game_turn_required',
+                    'message': 'untrusted remote text must not reach the model'}
+        save_endpoint(endpoint, server.server_address[1], 'synthetic-wake-token', role_id='other')
+        with self.assertRaises(ValueError):
+            deliver(endpoint, 'other', envelope)  # stale endpoint metadata; actual health identifies test
+        save_endpoint(endpoint, server.server_address[1], 'invalid', role_id='test')
+        with self.assertRaises(ValueError):
+            deliver(endpoint, 'test', envelope)
+        save_endpoint(endpoint, server.server_address[1], 'synthetic-wake-token', role_id='test')
+        with self.assertRaises(ValueError):
+            deliver(endpoint, 'other', envelope)
+        with self.assertRaises(ValueError):
+            deliver(endpoint, '', envelope)
+        with self.assertRaises(ValueError):
+            deliver(endpoint, 'test', {**envelope, 'reason': 'unknown'})
+        deliver(endpoint, 'test', envelope)
+        self.assertTrue(self.controller.garden_wake_pending)
+        self.assertTrue(self.hub.stop_turn('all'))
+        self.assertEqual(signal(), (202, {'accepted': True, 'coalesced': False}))
+        self.assertEqual(signal(), (202, {'accepted': True, 'coalesced': True}))
+        self.assertTrue(self.hub.stop_turn('all'))
+        self.assertFalse(self.controller.garden_wake_pending)
+        self.hub.input_coordinator.set_composing(True)
+        self.assertEqual(signal()[0], 202)
+        self.assertIsNone(self.hub.background_state.claim_due(
+            self.hub.input_coordinator, None, self.controller, self.activity,
+            stopping=lambda: False, on_claim=lambda: None))
+        self.hub.input_coordinator.set_composing(False)
+        with patch.object(self.controller, 'in_quiet', return_value=True):
+            self.assertFalse(self.controller.due())
+            self.assertFalse(self.controller.garden_wake_pending)
+            self.assertEqual(signal()[0], 409)
+        self.assertEqual(signal(), (202, {'accepted': True, 'coalesced': False}))
+        self.assertEqual(self.hub.input_fn(), AUTONOMY_WAKE)
+
+        def next_turn_arrives(messages, **kwargs):
+            self.assertTrue(self.controller.active)
+            self.assertIn('External wake hint', str(messages))
+            self.assertEqual(signal(), (202, {'accepted': True, 'coalesced': False}))
+            self.assertEqual(signal(), (202, {'accepted': True, 'coalesced': True}))
+            return self.model.return_value
+
+        self.model.side_effect = next_turn_arrives
+        self.controller.run()
+        self.model.side_effect = None
+        self.assertEqual(len(self.controller.rows), 1)
+        self.assertEqual(self.controller._eligible_count(), 1)
+        self.assertTrue(self.controller.garden_wake_pending)
+        self.assertEqual(self.hub.input_fn(), AUTONOMY_WAKE)
+        self.controller.run()
+        self.assertEqual(len(self.controller.rows), 2)
+        self.assertEqual(self.controller._eligible_count(), 2)
+        self.assertFalse(self.controller.garden_wake_pending)
+        self.assertIn('External wake hint', str(self.model.call_args.args[0]))
+        self.assertNotIn(envelope['message'], str(self.model.call_args.args[0]))
+        self.assertFalse(any(r.get('role') == 'user' for r in self.chat.history_events))
+        self.assertEqual(signal()[0], 409)  # daily wake limit reached
+        self.assertFalse(self.controller.due())
+        self.assertFalse(self.controller.garden_wake_pending)
+        self.assertTrue(self.hub.set_activity(False, notify=False))
+        self.assertFalse(self.controller.garden_wake_pending)
+        self.assertEqual(signal()[0], 409)
+        self.assertEqual(len(self.controller.rows), 2)
+
     def autonomous_message_chat(self, calls):
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 8, 'max_output_tokens': 50})
         first = SimpleNamespace(tool_calls=calls, content='独立活动总结：继续整理实验室。',
@@ -1573,6 +1676,7 @@ daily_budget_cny = "2"
 
     def test_interrupted_write_is_blocked_in_next_actual_wake(self):
         from test_tools import ToolLoopTests
+
         from veil.system.runtime_monitor import RuntimeMonitor
 
         helper = ToolLoopTests()

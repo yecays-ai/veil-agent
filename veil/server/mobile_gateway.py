@@ -62,7 +62,7 @@ PROFILE_ACTIONS = {
     'reverify_relationship', 'restore', 'save_identity_reference',
 }
 MCP_STATUS_FIELDS = {'id', 'builtin', 'adapter', 'managed', 'enabled', 'permission', 'direct_grant',
-                     'status', 'tools', 'error_at'}
+                     'status', 'tools', 'error_at', 'package', 'source'}
 FILES = re.compile(r'^/(?:media|sticker)/[A-Za-z0-9_.-]{1,180}$')
 
 BODY_LIMITS = dict.fromkeys(PAGE_WRITES, 256 * 1024) | {'/api/peter-page': PETER_PAGE_BODY_LIMIT,
@@ -96,7 +96,9 @@ def _mcp_config_for_phone(current, requested):
             raise ValueError('Edit MCP permissions and programs on the desktop')
         entry = {key: existing[key] for key in (
             'id', 'builtin', 'adapter', 'managed', 'direct_grant', 'command', 'args', 'cwd',
-            'permission', 'enabled') if key in existing}
+            'permission', 'enabled', 'package') if key in existing}
+        if existing.get('package') and row['enabled'] and not existing['enabled']:
+            raise ValueError('Enable imported extensions on the desktop')
         entry['enabled'] = row['enabled']
         if entry.get('managed') == 'nowhere' and not row['enabled']:
             entry['direct_grant'] = False

@@ -109,6 +109,7 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
         '/api/request-reply': (ApiRoutes._post_request_reply, JSON_BODY),
         '/api/budget/category': (ApiRoutes._post_category_budget, JSON_BODY),
         '/api/mcp': (ApiRoutes._post_mcp, JSON_BODY),
+        '/api/garden/wake': (ApiRoutes._post_garden_wake, (1024, 'invalid Garden wake request')),
         '/api/experience-memory': (ApiRoutes._post_experience_memory, JSON_BODY),
         '/api/work-checkpoint': (ApiRoutes._post_work_checkpoint, JSON_BODY),
         '/api/voice-style': (ApiRoutes._post_voice_style, JSON_BODY),

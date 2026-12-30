@@ -59,6 +59,19 @@ class WorkspaceRoutes:
                 logger.exception('Cannot read consolidation settings')
         return http_response(200, view)
 
+    def _post_garden_wake(self, body):
+        if set(body) != {'role_id', 'reason'} or body.get('reason') != 'game_turn_required':
+            return http_response(400, {'error': 'unsupported Garden wake request'})
+        with self.hub.cond:
+            controller = self.hub.autonomy
+            if (self.hub.stopping or self.hub.stopped or not controller
+                    or body['role_id'] != controller.chat.cfg.id):
+                return http_response(409, {'error': 'Garden wake target is not active'})
+            if self.hub.autonomy_interrupted.is_set() or (coalesced := controller.queue_garden_wake()) is None:
+                return http_response(409, {'error': 'Garden wake unavailable: check the current activity, quiet hours and wake limits'})
+            self.hub.cond.notify_all()
+            return http_response(202, {'accepted': True, 'coalesced': coalesced})
+
     def _post_switch(self, path, body):
         enabled = body.get('enabled')
         if not isinstance(enabled, bool):
@@ -239,6 +252,7 @@ class WorkspaceRoutes:
             return http_response(200, self.hub.chat.mcp_services.view())
 
     def _post_mcp(self, body):
+        from veil.integrations.mcp_local import import_manifest
         from veil.integrations.mcp_services import MCPConfigError, MCPConflict
         if self.hub.chat is None or self.hub.stopping or self.hub.stopped:
             return http_response(409, {'error': identity_text('{character_name} 尚未就绪。', getattr(self.hub.chat, 'cfg', None))})
@@ -248,7 +262,14 @@ class WorkspaceRoutes:
                     return http_response(400, {'error': '缺少 MCP 配置版本，请刷新页面。'})
                 services = self.hub.chat.mcp_services
                 before = services.view()
-                saved = services.save(body, expected_revision=body['revision'])
+                if set(body) == {'manifest', 'revision'}:
+                    workspace = getattr(getattr(self.hub.chat, 'files', None), 'workspace', None)
+                    if workspace is None:
+                        raise MCPConfigError('当前角色的本地工作区不可用。')
+                    saved = import_manifest(services, body['manifest'], body['revision'],
+                                            folder=workspace.resolve() / 'mcp-local')
+                else:
+                    saved = services.save(body, expected_revision=body['revision'])
                 settings_notices.mcp_changes(self.hub, before, saved)
                 services.schemas()
                 return http_response(200, services.view())

@@ -116,6 +116,141 @@ class LocalMCPTest(unittest.TestCase):
         finally:
             services.close()
 
+    def test_desktop_manifest_lifecycle_uses_existing_role_mcp(self):
+        import json
+        from urllib.error import HTTPError
+        from urllib.request import Request, urlopen
+
+        from tests.chat_fixture import write_character
+        from veil.core.budget import ActivityState
+        from veil.server.mobile_gateway import _mcp_config_for_phone
+        from veil.server.web_agent import Hub, start_server
+
+        approval = Mock(return_value='y')
+        model = Mock()
+        files = FilesystemTools(self.root, self.cfg, self.store)
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, approval=approval,
+                    output=lambda *_: None, **file_tool_options(files))
+        self.addCleanup(chat.mcp_services.close)
+        other_cfg = write_character(self.root, role='other', config='[tools]\nenabled=true\nhost_execution=true\n[web]\nenabled=false\n')
+        other_files = FilesystemTools(self.root, other_cfg, self.store)
+        other = Chat(other_cfg, self.store, Budget(self.store), Mock(), output=lambda *_: None,
+                     **file_tool_options(other_files))
+        self.addCleanup(other.mcp_services.close)
+
+        def connect(role):
+            hub = Hub(role.cfg.id, ActivityState(self.store.root / role.cfg.id / 'resident-state.json'),
+                      data_root=self.store.root, config_root=self.root)
+            hub.chat = role
+            server = start_server(hub, 'synthetic-token', 0)
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            origin = f'http://127.0.0.1:{server.server_address[1]}'
+
+            def request(body=None):
+                req = Request(origin + '/api/mcp', headers={'X-Token': 'synthetic-token', 'Content-Type': 'application/json'},
+                              data=json.dumps(body).encode() if body is not None else None)
+                try:
+                    with urlopen(req, timeout=10) as response:
+                        return response.status, json.loads(response.read())
+                except HTTPError as exc:
+                    return exc.code, json.loads(exc.read())
+            return request
+
+        desktop, other_desktop = connect(chat), connect(other)
+        script = files.workspace / 'mcp-local' / 'self_packing.py'
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text(SOURCE, encoding='utf-8')
+        manifest = {'id': 'self_packing', 'name': 'Packing calculator', 'version': '1', 'description': 'Read-only synthetic calculation'}
+
+        def row(view):
+            return next(s for s in view['services'] if s['id'] == manifest['id'])
+
+        def import_package(data, request=desktop):
+            return request({'manifest': data, 'revision': request()[1]['revision']})
+
+        def switch(view, enabled):
+            return desktop({'enabled': True, 'revision': view['revision'], 'services': [
+                {**s, 'enabled': enabled} if s['id'] == manifest['id'] else s for s in view['services']]})
+
+        self.assertNotEqual(files.workspace, other_files.workspace)
+        self.assertEqual(import_package(manifest, other_desktop)[0], 400)
+        self.assertEqual(import_package({**manifest, 'command': 'not-a-manifest'})[0], 400)
+        status, view = import_package(manifest)
+        self.assertEqual(status, 200)
+        self.assertFalse(row(view)['enabled'])
+        self.assertEqual(row(view)['permission'], 'ask')
+        self.assertEqual(row(view)['package']['version'], '1')
+        self.assertTrue(row(view)['source'].endswith('/mcp-local/self_packing.py'))
+        self.assertIsNone(chat.mcp_services._link(manifest['id']).worker)
+        self.assertNotIn(manifest['id'], [s['id'] for s in other_desktop()[1]['services']])
+        self.assertFalse(chat.mcp_services.can_enable(manifest['id']))
+        edited = {**row(view), 'package': {**row(view)['package'], 'version': 'manual-edit'}}
+        self.assertEqual(desktop({'enabled': True, 'revision': view['revision'], 'services': [
+            edited if r['id'] == manifest['id'] else r for r in view['services']]})[0], 400)
+        self.assertEqual(row(desktop()[1])['package']['version'], '1')
+        with self.assertRaises(ValueError):
+            _mcp_config_for_phone(view, {'enabled': True, 'revision': view['revision'], 'services': [
+                {'id': s['id'], 'enabled': True if s['id'] == manifest['id'] else s['enabled']} for s in view['services']]})
+
+        def call_tool(tool_name, expected):
+            received = []
+            model.reset_mock()
+
+            def reply(messages, **kwargs):
+                names = {t['function']['name'] for t in kwargs['tools'] or []}
+                if model.call_count == 1 and tool_name not in names:
+                    return tool_response([_call('expand_capability', {'groups': ['mcp_self_packing']}, 'discover')]), 10, 2, 0
+                if model.call_count <= 2 and not any(m.get('tool_call_id') == 'extension-read' for m in messages):
+                    self.assertIn(tool_name, names)
+                    return tool_response([_call(tool_name, {'cards': 9, 'size': 4}, 'extension-read')]), 10, 2, 0
+                received.extend(m['content'] for m in messages if m.get('tool_call_id') == 'extension-read')
+                return _text_message('Done.'), 10, 2, 0
+
+            model.side_effect = reply
+            chat.send('Use my local packing calculator to count nine cards in groups of four.')
+            self.assertIn(expected, str(received))
+            self.assertTrue(approval.called)
+
+        status, view = switch(view, True)
+        self.assertEqual(status, 200)
+        first = 'mcp__self_packing__packs'
+        _wait(lambda: 'packs' in row(desktop()[1])['tools'])
+        call_tool(first, 'bags=3')
+        status, view = switch(desktop()[1], False)
+        self.assertEqual(status, 200)
+        self.assertNotIn(first, [t['function']['name'] for t in chat.mcp_services.schemas()])
+        script.write_text(SOURCE.replace('packs', 'bundle'), encoding='utf-8')
+        self.assertEqual(switch(view, True)[0], 400)
+        updated = {**manifest, 'version': '2'}
+        status, view = import_package(updated)
+        self.assertEqual(status, 200)
+        self.assertFalse(row(view)['enabled'])
+        self.assertEqual(row(view)['package']['version'], '2')
+        self.assertEqual(switch(view, True)[0], 200)
+        _wait(lambda: 'bundle' in row(desktop()[1])['tools'])
+        call_tool('mcp__self_packing__bundle', 'bags=3')
+
+        def restart():
+            chat.mcp_services.close()
+            chat.mcp_services = MCPServices(self.path, host_execution_allowed=lambda: True)
+            self.addCleanup(chat.mcp_services.close)
+
+        restart()
+        _wait(lambda: 'bundle' in row(desktop()[1])['tools'])
+        self.assertEqual(row(desktop()[1])['package']['version'], '2')
+        script.write_text(SOURCE, encoding='utf-8')
+        restart()
+        view = desktop()[1]
+        self.assertEqual(row(view)['tools'], [])
+        self.assertIn('源码已变更', row(view)['error'])
+        self.assertIsNone(chat.mcp_services._link(manifest['id']).worker)
+        self.assertEqual(desktop({'enabled': True, 'revision': view['revision'], 'services': [
+            s for s in view['services'] if s['id'] != manifest['id']]})[0], 200)
+        self.assertTrue(script.is_file())
+        self.assertNotIn(manifest['id'], [s['id'] for s in desktop()[1]['services']])
+        self.assertNotIn(manifest['id'], [s['id'] for s in other_desktop()[1]['services']])
+
     def test_failed_install_conflict_retry_disable_and_remove_keep_existing_worker(self):
         import sys
         from veil.integrations.mcp_local import change_local

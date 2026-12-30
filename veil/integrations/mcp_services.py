@@ -16,7 +16,7 @@ from veil.core.agent_types import RequestNotSent, identity_text
 from veil.core.facts import decode_tool_arguments
 from veil.integrations.mcp_local import (
     BUILTIN_ADAPTERS, CHROME_BRIDGE_PORT, CHROME_BRIDGE_SERVICE, GITHUB_SERVICE,
-    MCPConfigError, TOOL_PREFIX, default_services, editable_config, local_failure, local_script, local_source,
+    MCPConfigError, MCPSourceError, TOOL_PREFIX, default_services, editable_config, local_failure, local_script, local_source,
     registry_config, split_tool_name, validate_config,
 )
 from veil.integrations import mcp_policy
@@ -108,7 +108,7 @@ class MCPServices:
         return self.links.setdefault(sid, _Link())
 
     def _report(self, service, link, message):
-        text = local_failure(service['id'], str(message)) if local_script(service) else str(message)
+        text = local_failure(service['id'], str(message)) if local_script(service) and not isinstance(message, MCPSourceError) else str(message)
         link.report(text[:300])
 
     def _check_revision(self, expected_revision, *, required=False):
@@ -117,13 +117,28 @@ class MCPServices:
         if (required or expected_revision is not None) and expected_revision != self.revision:
             raise MCPConflict('MCP 配置已在另一个窗口改变，请重试。')
 
-    def _commit_config(self, raw, expected_revision=None, *, verified=None):
+    def _commit_config(self, raw, expected_revision=None, *, verified=None, imported=None):
         self._check_revision(expected_revision)
         config = editable_config(raw, self.config)
+        old = {r['id']: r for r in self.config['services']}
+        for row in config['services']:
+            previous = old.get(row['id'], {})
+            if row['id'] == imported:
+                row['enabled'] = False
+                continue
+            if row.get('package') or previous.get('package'):
+                if any(row.get(k) != previous.get(k) for k in ('package', 'command', 'args', 'cwd')):
+                    raise MCPConfigError('请通过扩展清单更新或移除扩展。')
+                if row['enabled'] and not previous.get('enabled'):
+                    if not self.host_execution_allowed():
+                        raise MCPConfigError('当前角色未开启本机执行，不能启用本地扩展。')
+                    try:
+                        local_source(self.path.parent.resolve(), row)
+                    except ValueError as exc:
+                        raise MCPConfigError(str(exc)) from exc
         self._write_config(config)
         # Revision guards config saves. Only the affected service gets a new link;
         # a receipt may update status only while its link and worker still own it.
-        old = {r['id']: r for r in self.config['services']}
         rows = {r['id']: r for r in config['services']}
         to_close = []
         for sid, link in list(self.links.items()):
@@ -157,14 +172,14 @@ class MCPServices:
     def can_enable(self, service_id):
         with self.lock:
             row = self._service(service_id)
-            return bool(self.config['enabled'] and row and not row['enabled'] and not row.get('managed'))
+            return bool(self.config['enabled'] and row and not row['enabled'] and not row.get('managed') and not row.get('package'))
 
     def enable_service(self, service_id):
         with self.lock:
             if not self.config['enabled']:
                 raise MCPConfigError('MCP 总开关已关闭；没有更改任何设置。')
             row = self._service(service_id)
-            if not row or row.get('managed'):
+            if not row or row.get('managed') or row.get('package'):
                 raise MCPConfigError('这项 MCP 服务已不存在或需专门授权。')
             if row['enabled']:
                 return
@@ -210,7 +225,7 @@ class MCPServices:
     def local_blocked(self, service):
         if service.get('managed') in (GITHUB_SERVICE, CHROME_BRIDGE_SERVICE) and hasattr(self.cfg, 'web'):
             return not (self.cfg.web or {}).get('enabled')
-        return service['permission'] == 'direct' and not self.host_execution_allowed() and local_script(service) is not None
+        return (service['permission'] == 'direct' or bool(service.get('package'))) and not self.host_execution_allowed() and local_script(service) is not None
 
     @staticmethod
     def _retire(worker):
@@ -592,8 +607,10 @@ class MCPServices:
                                  'tools': [t.name for t in adapter.tools] if adapter else [],
                                  'error': err or link.error, 'error_at': link.error_at})
                     continue
+                source = {'source': local_script(svc)} if svc.get('package') else {}
                 if self.local_blocked(svc):
-                    rows.append({**svc, 'status': 'off', 'tools': [], 'error': 'Web is disabled.' if svc.get('managed') else 'Host execution is disabled.'})
+                    rows.append({**svc, **source,
+                                 'status': 'off', 'tools': [], 'error': 'Web is disabled.' if svc.get('managed') else 'Host execution is disabled.'})
                     continue
                 status = self._worker_status(svc, link)
                 conn = active and status == 'connected'
@@ -604,7 +621,8 @@ class MCPServices:
                     missing = identity_text('部分 MCP 工具名称或参数说明不兼容，{character_name} 无法调用这些工具。', self.cfg)
                     error = f'{missing} {error}' if error else missing
                 rows.append({
-                    **svc, 'status': 'error' if status == 'closing' else status if active else 'off',
+                    **svc, **source,
+                    'status': 'error' if status == 'closing' else status if active else 'off',
                     'tools': [n.removeprefix(f'{TOOL_PREFIX}{sid}__') for n in entries],
                     'observer_url': worker.observer_url if conn and svc.get('managed') == 'nowhere' else None,
                     'error': error,
