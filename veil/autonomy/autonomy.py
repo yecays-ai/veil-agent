@@ -555,7 +555,7 @@ class AutonomyController:
         if self.garden_wake_pending:
             if claim:
                 self.claimed_alarm_ids.clear()
-                self.claimed_wake_reason = wake_context.GARDEN_WAKE_NOTE
+                self.claimed_wake_reason = wake_context.GARDEN_WAKE_HINT
             return True
         next_at = self.next_wake() if allow_periodic else None
         if next_at is None or current < next_at:
@@ -665,7 +665,7 @@ class AutonomyController:
                 if ids:
                     self._transition_alarms(ids, 'pending')
             finally:
-                if wake_reason == wake_context.GARDEN_WAKE_NOTE:
+                if wake_reason == wake_context.GARDEN_WAKE_HINT:
                     self.garden_wake_pending = False
                 if state := self._background_state():
                     state.reset_claim()
@@ -725,7 +725,7 @@ class AutonomyController:
             finally:
                 delivery.close()
                 self.active = False
-                if wake_reason == wake_context.GARDEN_WAKE_NOTE:
+                if wake_reason == wake_context.GARDEN_WAKE_HINT:
                     self.garden_wake_pending = False
             if not self.rows or self.rows[-1].get('started_at') != started_at:
                 self._append(record)

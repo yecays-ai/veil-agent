@@ -60,8 +60,8 @@ daily_budget_cny = "2"
         self.controller = AutonomyController(self.chat, self.hub)
 
     def test_garden_wake_uses_authenticated_hub_and_existing_autonomous_run(self):
-        from http.client import HTTPConnection
         import sys
+        from http.client import HTTPConnection
 
         from veil.core.agent_types import AUTONOMY_WAKE
         from veil.server.web_agent import start_server
@@ -1657,6 +1657,7 @@ daily_budget_cny = "2"
 
     def test_interrupted_write_is_blocked_in_next_actual_wake(self):
         from test_tools import ToolLoopTests
+
         from veil.system.runtime_monitor import RuntimeMonitor
 
         helper = ToolLoopTests()

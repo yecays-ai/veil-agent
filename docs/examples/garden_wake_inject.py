@@ -1,9 +1,9 @@
 """User-operated adapter for the Garden Wake Bridge v1 command injector."""
 import argparse
-from http.client import HTTPConnection, HTTPException
 import json
-from pathlib import Path
 import sys
+from http.client import HTTPConnection, HTTPException
+from pathlib import Path
 
 
 def deliver(endpoint_file, role_id, event):
