@@ -172,8 +172,11 @@ def open_groups(args, groups, directories, expanded):
             or any(not isinstance(group, str) for group in requested)):
         return 'expand_capability needs a list of group names.', '被拒绝'
 
-    if 'social' in requested and 'social' not in groups:
+    missing = set(requested) - groups.keys()
+    if 'social' in missing:
         requested = [*requested, *SOCIAL_PARTS]
+        if groups.keys() & SOCIAL_PARTS:
+            missing.remove('social')
     if not (opened := [g for g in dict.fromkeys(requested) if g and g in groups]):
         return 'No tools in those groups are currently available. Choose a group from the offered directory.', '被拒绝'
     catalog_groups = directories.intersection(opened)
@@ -211,6 +214,7 @@ def open_groups(args, groups, directories, expanded):
         'Already open: ' + ', '.join(already) if already else '',
         'Released: ' + ', '.join(released) if released else '',
         listing,
+        'Unavailable: ' + ', '.join(sorted(missing)) if missing else '',
     ))), '成功'
 
 
@@ -218,6 +222,9 @@ def inventory(schemas, configured, *, services=None, selected=()):
     """Every tool definition with its size and where it sits, for the context page and the budget check."""
     rows, always_on, group_bytes = [], 0, {}
     groups, directories = grouped_schemas(schemas, configured, services)
+    offered = offer_groups(schemas, groups, directories, set(selected))
+    if offered is not schemas:
+        groups.setdefault(None, {})[EXPAND_TOOL_NAME] = offered[-1]
     for group, entries in groups.items():
         for name, schema in entries.items():
             size = schema_bytes(schema)

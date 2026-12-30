@@ -276,12 +276,17 @@ class StdioWorker:
             raise MCPCallUncertain(reason + '，执行结果未知。')
         return reply.result()
 
-    def wait_ready(self, should_stop):
-        deadline = time.monotonic() + (self.start_timeout or START_TIMEOUT) + 5
+    def wait_start(self, should_stop, timeout):
+        deadline = time.monotonic() + timeout
         while not self.ready.done() and (left := deadline - time.monotonic()) > 0:
             if should_stop and should_stop():
-                raise MCPConfigError('Task stopped.')
+                return False
             wait((self.ready,), timeout=min(left, 0.2) if should_stop else left)
+        return True
+
+    def wait_ready(self, should_stop):
+        if not self.wait_start(should_stop, (self.start_timeout or START_TIMEOUT) + 5):
+            raise MCPConfigError('Task stopped.')
         self.ready.result(timeout=0)
 
     def stop(self):

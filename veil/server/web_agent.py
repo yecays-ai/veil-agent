@@ -804,8 +804,6 @@ def serve_chat(chat, hub, acceptance=False):
         from veil.tools.tools_agent import attach_game_tool
         hub.game_manager = LabGames(files.workspace, hub.game_port, files.lab.name)
         attach_game_tool(chat.tools, hub.game_manager)
-    if hasattr(chat, 'refresh_tool_inventory'):
-        chat.refresh_tool_inventory()
     settings_notices.connect_approval_timeline(hub, chat, hub.publish_removed)
     settings_notices.start_maintenance(hub)
     _restore_chat(chat, hub)

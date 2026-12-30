@@ -74,10 +74,13 @@ export function PendingApprovalCards({
             · {when(approval.expires_at)} 到期
           </div>
           <p className="text-sm mt-1 whitespace-pre-wrap">{approval.prompt}</p>
+          {approval.kind === "action" && (
+            <p className="mt-1 text-xs text-ink-muted">这里只记录你的决定。执行前还会请你确认。</p>
+          )}
           <div className="flex justify-end gap-2 mt-2">
             <ApprovalButtons
               retry={!!approval.decided_at}
-              label={approval.kind === "enable" ? "同意开启" : "同意一次"}
+              label={approval.kind === "enable" ? "同意开启" : approval.kind === "action" ? "我同意" : "同意一次"}
               disabled={decisionTask.busy}
               onAnswer={(accept) => void decisionTask.run(() => onDecide(approval.id, accept ? "approved" : "denied"))}
             />

@@ -152,7 +152,7 @@ class WebTests(unittest.TestCase):
         from tests.chat_fixture import _text_message, _tool_message
 
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 8, 'tool_groups': ['self']})
-        cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 6400}}})
+        cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 6000}}})
         chat = Chat(cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self._attach_chat(chat)
         chat.life_records.set_auto_record_enabled(False)

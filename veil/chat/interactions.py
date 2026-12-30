@@ -24,15 +24,15 @@ INTERACTION_STATES_HEADER = 'Saved chat states (newest = 1; omit current and syn
 
 MESSAGE_INTERACT_TOOL = {'type': 'function', 'function': {
     'name': 'nudge',
-    'description': 'React to or bookmark a message by ID. You can also read or change your own chat relationship settings: block/unblock the other person, set their remark name, your signature or pat text, or pat them. These are in-chat gestures, not account permissions.',
+    'description': 'React or bookmark by ID, pat, or manage your side of this chat. No account permissions.',
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['react', 'favorite', 'relationship_state', 'block', 'remark', 'signature', 'pat_text', 'pat']},
         'message_id': {'type': 'string', 'maxLength': 120, 'description': 'chat:<id> or <id>.'},
         'emoji': {'type': 'string', 'maxLength': 16, 'description': 'One emoji, or empty to remove.'},
-        'favorite': {'type': 'boolean', 'description': 'True to bookmark, false to undo.'},
-        'note': {'type': 'string', 'maxLength': 500, 'description': 'Optional personal reason for favoriting; omit to leave unchanged.'},
-        'value': {'type': 'string', 'maxLength': 200, 'description': 'New remark, signature, or complete received-pat wording without the person who pats you, e.g. 揉了揉{name}的脑袋，猫咪晃晃尾巴. {name} expands to your name. Empty restores the default.'},
-        'blocked': {'type': 'boolean', 'description': 'True to block the other person, false to unblock.'},
+        'favorite': {'type': 'boolean', 'description': 'False removes bookmark.'},
+        'note': {'type': 'string', 'maxLength': 500, 'description': 'Bookmark reason; omit to keep.'},
+        'value': {'type': 'string', 'maxLength': 200, 'description': 'Remark, signature or full pat suffix (e.g. 揉了揉{name}的脑袋). {name} means you. Empty resets.'},
+        'blocked': {'type': 'boolean', 'description': 'False unblocks.'},
     }, 'required': ['action'], 'additionalProperties': False},
 }}
 

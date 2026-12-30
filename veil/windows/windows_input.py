@@ -17,7 +17,7 @@ from veil.windows.desktop_access import (
 from veil.windows.windows_discovery import safe_window_capture, sensitive_control_label
 from veil.windows.windows_desktop import (
     MAX_SCAN_CONTROLS, MAX_TREE_DEPTH, ObservationError, ObservationPaused, ProtectedWindow,
-    WindowsDesktopBackend, WindowsToolResult, _control_identity, _control_patterns, _safe_attr, _text,
+    WindowsDesktopBackend, WindowsToolResult, _control_identity, _control_labels, _control_patterns, _safe_attr, _text,
 )
 
 _IDLE_TICK_MARGIN_MS = 35
@@ -148,8 +148,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                 if kind in ('EditControl', 'DocumentControl'):
                     self._check_password(control, 'The input field could not be checked safely.')
                 if match is None:
-                    name = _text(control.Name, 240)
-                    auto_id = _text(control.AutomationId, 160)
+                    name, auto_id = _control_labels(control)
                 if match is None and _control_identity(current['id'], control, path, auto_id, kind, name) == control_id:
                     if kind in ('EditControl', 'DocumentControl') and sensitive_control_label(control, name, auto_id, *ancestors):
                         raise ProtectedWindow('A protected security or credential input was detected.')
@@ -192,6 +191,14 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
     def _run_pattern(self, control, selected, meta, action, text, stopped, input_monitor, snapshot):
         self._cancelled(stopped)
         kind = meta['type']
+
+        def readback(check, verification):
+            try:
+                confirmed = check()
+            except Exception as exc:
+                raise InteractionUncertain(f'{action} was dispatched but readback failed; do not retry automatically.') from exc
+            return {'confirmed': confirmed, 'verification': verification}
+
         if action in ('invoke', 'select'):
             pat = control.GetInvokePattern() if action == 'invoke' else control.GetSelectionItemPattern()
             if not pat:
@@ -203,10 +210,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                 raise InteractionUncertain(f"{'InvokePattern' if action == 'invoke' else 'SelectionItemPattern'} did not confirm the action; do not repeat it automatically.")
             if action == 'invoke':
                 return {'dispatch_confirmed': True, 'outcome_verified': False}
-            try:
-                return {'confirmed': bool(pat.IsSelected), 'verification': 'selected'}
-            except Exception as exc:
-                raise InteractionUncertain('Selection was dispatched but readback failed; do not retry automatically.') from exc
+            return readback(lambda: bool(pat.IsSelected), 'selected')
         if action == 'toggle':
             pat = control.GetTogglePattern()
             if not pat:
@@ -216,7 +220,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             self._cancelled(stopped)
             if pat.Toggle(waitTime=0) is False:
                 raise InteractionUncertain('TogglePattern did not confirm the state change.')
-            return {'confirmed': int(pat.ToggleState) != before, 'verification': 'toggle_state_changed'}
+            return readback(lambda: int(pat.ToggleState) != before, 'toggle_state_changed')
         if action in ('expand', 'collapse'):
             pat = control.GetExpandCollapsePattern()
             if not pat:
@@ -227,9 +231,9 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             self._require_unchanged_input(input_monitor, snapshot)
             self._cancelled(stopped)
             ok = pat.Expand(waitTime=0) if action == 'expand' else pat.Collapse(waitTime=0)
-            if ok is False or int(pat.ExpandCollapseState) != desired:
+            if ok is False:
                 raise InteractionUncertain('The requested expand/collapse state was not confirmed.')
-            return {'confirmed': True, 'verification': 'expand_collapse_state'}
+            return readback(lambda: int(pat.ExpandCollapseState) == desired, 'expand_collapse_state')
         if action == 'set_text':
             if kind not in ('EditControl', 'DocumentControl') or meta.get('read_only'):
                 raise ObservationError('Text replacement is limited to writable UIA Edit or Document controls.')
@@ -240,7 +244,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                 self._cancelled(stopped)
                 if pat.SetValue(text, waitTime=0) is False:
                     raise InteractionUncertain('ValuePattern did not confirm the text replacement; do not retry automatically.')
-                return {'confirmed': self._control_value(control, kind) == text, 'verification': 'value_readback'}
+                return readback(lambda: self._control_value(control, kind) == text, 'value_readback')
             if '\n' in text or '\r' in text:
                 raise ObservationError('Keyboard fallback is refused for multiline text; this control needs a settable ValuePattern.')
             if len(text) > MAX_KEYBOARD_FALLBACK_CHARS:
@@ -261,7 +265,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             escaped = text.replace('{', '{{}').replace('}', '{}}')
             with input_monitor.own_input():
                 control.SendKeys('{Ctrl}a' + escaped, interval=0, waitTime=0)
-            return {'confirmed': self._control_value(control, kind) == text, 'verification': 'keyboard_readback'}
+            return readback(lambda: self._control_value(control, kind) == text, 'keyboard_readback')
         raise ObservationError('Unsupported UI Automation action.')
 
     def apply_control_action(self, selected, control_id, action, text, stopped, input_monitor, snapshot, *, validate_control):

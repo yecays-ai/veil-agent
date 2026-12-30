@@ -151,7 +151,7 @@ def live_context(hub, tool_snapshot, limit=10):
 
 
 def _tool_inventory(chat, counts):
-    # Chat publishes its completed definition snapshot; polling never starts MCP workers.
+    # The inventory reads connected tools without starting workers.
     listed = getattr(chat, 'tool_inventory_snapshot', None)
     if not isinstance(listed, dict):
         return None
