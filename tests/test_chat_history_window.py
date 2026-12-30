@@ -1,13 +1,13 @@
 """Chat window rollover preserves original history and direct retrieval."""
-from tests.chat_fixture import write_character
-from veil.chat import interactions as chat_interactions
+import tempfile
+import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-import tempfile
 from types import SimpleNamespace
-import unittest
 
+from tests.chat_fixture import write_character
+from veil.chat import interactions as chat_interactions
 from veil.core.veil_agent import Budget, Chat, Store
 
 

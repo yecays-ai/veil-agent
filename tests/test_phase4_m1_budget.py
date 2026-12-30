@@ -6,7 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from tests.chat_fixture import _text_message
-from veil.core.veil_agent import Budget, BudgetExceeded, Character, Chat, RequestNotSent, Store
+from veil.core.veil_agent import Budget, BudgetExceeded, Character, Chat, Store
 
 
 def _make_cfg(root: Path, *, max_input_tokens: int = 128_000, max_output_tokens: int = 1024):
