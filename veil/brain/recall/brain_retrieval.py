@@ -5,7 +5,6 @@ from datetime import date
 from decimal import Decimal
 from functools import lru_cache
 import math
-from operator import mul
 from pathlib import Path
 import re
 import sqlite3
@@ -79,7 +78,7 @@ def tokenize(text, *, stopwords_enabled=False):
 
 _FOLLOWUP_NON_ANCHORS = frozenset("""
 any better worse getting got update updates doing going
-结果 情况 进展 后来 如何 怎么样 怎样 那件事 这件事 怎么回事 啥情况
+结果 情况 进展 后来 如何 怎么样 怎样 那件事 这件事 怎么回事 啥情况 现在
 """.split())
 _GREETING_RE = re.compile(
     r'^[\s\W_]*(?:早安|早上好|早呀|早啊|早|午安|中午好|下午好|晚上好|晚安|在吗|在不在|你好|嗨|哈喽|hello|hi|hey|good\s+(?:morning|afternoon|evening|night)|morning|night)[呀啊嘛呢啦哦哈吗\s\W_]*$',
@@ -96,31 +95,6 @@ def match_terms(query):
     query = re.sub(r"(?i)(?:\b(?:ca|wo|sha))?n['’]t\b|['’](?:s|re|ve|ll|d|m)\b", '', query)
     terms = [token for token in tokenize(query, stopwords_enabled=True) if token not in ENGLISH_STOPWORDS]
     return sorted(dict.fromkeys(terms), key=len, reverse=True)
-
-
-def _topic_terms(query, clues):
-    terms = {
-        word for word in clues
-        if word.isascii() and len(word) > 1 and word not in _FOLLOWUP_NON_ANCHORS
-    }
-    if re.search(r'[\u4e00-\u9fff]', query):
-        from jieba.posseg import cut
-        terms.update(
-            word for word, tag in cut(query, HMM=False)
-            if tag.startswith('n') and word not in CHINESE_STOPWORDS and word not in _FOLLOWUP_NON_ANCHORS
-        )
-    return terms
-
-
-def _matches_topic(terms, result):
-    # Latin tokens must match words: "end" is not an anchor for "weekend".
-    latin = {word for word in terms if word.isascii()}
-    other = terms - latin
-    for row in result:
-        text = (row['title'] + '\n' + row['body']).casefold()
-        if any(word in text for word in other) or (latin and latin.intersection(re.findall(r'[a-z0-9_]+', text))):
-            return True
-    return False
 
 
 class BrainIndex:
@@ -149,10 +123,10 @@ class BrainIndex:
         with BrainRead(self.db_path) as reader:
             reader.connection.execute('BEGIN')
             embedding_model = reader.embedding_model()
-            metadata = list(reader.recall_index_rows())
-            stories = reader.recall_stories([row[0] for row in metadata])
-            rows = [(key, created, imp, title or '', (rev, sha256_hex(stories[key]) if key in stories else None))
-                    for key, created, imp, title, rev in metadata]
+            rows, extra = [], {}
+            for row, _, story, why in reader.recall_index_rows():
+                rows.append(row)
+                extra[row[0]] = story, why
             missing = [key for key, _, _, title, rev in rows if not rev[0] or (key, title, rev) not in previous]
             bodies = dict(reader.recall_content(missing)) if missing else {}
 
@@ -162,11 +136,11 @@ class BrainIndex:
                 words.append(previous[key, title, rev])
                 continue
             body = bodies[key] or ''
-            rows[i] = key, created, imp, title, (self._body_revision(body, rev[0]), rev[1])
+            rows[i] = key, created, imp, title, (rev[0] or sha256_hex(body), *rev[1:])
             # Both the original clue and a later correction can lead to the current story.
-            story = stories.get(key, '')
+            story, why = extra[key]
             text = body if not story or story in body else body + '\n' + story
-            words.append(tokenize(f"{title}\n{text}", stopwords_enabled=self.stopwords_enabled))
+            words.append(tokenize(f"{title}\n{text}\n{why}", stopwords_enabled=self.stopwords_enabled))
         self.rows, self.words, self.bm25, self.embedding_model = (
             rows, words, BM25Okapi(words) if any(words) else None, embedding_model)
 
@@ -179,29 +153,24 @@ class BrainIndex:
                 self.signature = sig
         return self
 
-    @staticmethod
-    def _body_revision(body, stored):
-        return stored or sha256_hex(body or '')
-
     def _winner_content(self, ranked_rows):
         expected = {r[0]: r[3:] for r in ranked_rows}
         with BrainRead(self.db_path) as reader:
             reader.connection.execute('BEGIN')
-            stories = reader.recall_stories(list(expected))
-            content = {}
-            for key, title, body, rev in reader.recall_content(list(expected), verify_revision=True):
-                story = stories.get(key)
-                revision = (self._body_revision(body, rev), sha256_hex(story) if story else None)
-                if expected[key] == (title or '', revision):
-                    content[key] = (title or '', story or body or '')
-            return content
+            return {key: (title, story or body or '')
+                    for (key, _, _, title, revision), body, story, _ in reader.recall_index_rows(expected)
+                    if expected[key] == (title, revision)}
 
     def _vector_scores(self, query_vector, rows, embedding_model, diag):
-        if not query_vector or not rows:
+        if query_vector is None or not rows:
             return {}
+        import numpy as np
         scores = {}
         try:
-            query_norm = math.sqrt(sum(map(mul, query_vector, query_vector)))
+            query_vector = np.asarray(query_vector, dtype=np.float64)
+            if query_vector.ndim != 1 or not query_vector.size:
+                return scores
+            query_norm = math.sqrt(query_vector @ query_vector)
         except (TypeError, ValueError):
             return scores
         with BrainRead(self.db_path) as reader:
@@ -212,7 +181,7 @@ class BrainIndex:
                 if len(vector) != len(query_vector):
                     diag['skipped_dim'] += 1
                     continue
-                scores[key] = max(0.0, cosine(query_vector, vector, query_norm=query_norm))
+                scores[key] = max(0.0, cosine(query_vector, np.asarray(vector, dtype=np.float64), query_norm))
         return scores
 
     def _keyword_scores(self, bm25, rows, tokens, allowed):
@@ -352,17 +321,16 @@ class BrainIndex:
         ]
         # Previous dialogue may supply a follow-up anchor without altering current ranking.
         if previous and bm25 and not _is_greeting(query):
-            clues = match_terms(query)
-            anchors = _topic_terms(query, clues)
-            if not (keyword_scores and _matches_topic(anchors, result)):
+            terms = set(match_terms(query))
+            clues = terms - _FOLLOWUP_NON_ANCHORS
+            # A failed search is not evidence of a follow-up. Keep the prior clue tentative.
+            matched = keyword_scores and any(len(w) > 1 and w in bm25.idf for w in clues)
+            if not matched or query.lstrip().startswith(('那', '这')):
                 prior = self._keyword_scores(bm25, all_rows, match_terms(previous), allowed)
                 if prior:
-                    prior_id = diag['previous_candidate'] = max(prior, key=prior.get)
-                    competing = not keyword_scores and any(
-                        vector_scores.get(row['id'], 0) > vector_scores.get(prior_id, 0) for row in result)
-                    # A new clue (including a vector-only action like "take off") is not a confirmed continuation.
-                    weak = anchors or (competing and clues)
-                    diag['previous_kind'] = 'suggestion' if weak else 'followup'
+                    diag['previous_candidate'] = max(prior, key=prior.get)
+                    followup = not clues and (terms or query.rstrip().endswith(('?', '？')))
+                    diag['previous_kind'] = 'followup' if followup else 'suggestion'
 
         diag.update(
             count=len(result),
@@ -392,8 +360,13 @@ def get_index(db_path, settings):
     return _cached_index(Path(db_path).resolve(), bool(settings.get('stopwords_enabled', False)))
 
 
+def recall_text(item):
+    body = item['body'] or ''
+    return f"{body}\nWhy I remembered: {reason}" if (reason := item.get('reason')) else body
+
+
 def format_hit(item):
-    return f"[bucket_id:{item['id']}] {item['title']}\n{item['body']}"
+    return f"[bucket_id:{item['id']}] {item['title']}\n{recall_text(item)}"
 
 
 def search_rows(db_path, query, limit=8, embedder=None, settings=None, *, previous='', query_vector=None, model='', date_from='', date_to='', offset=0):
@@ -405,12 +378,9 @@ def search_rows(db_path, query, limit=8, embedder=None, settings=None, *, previo
                      'ids': [it['id'] for it in results], **diagnostics}
 
 
-def cosine(a, b, *, query_norm=None):
-    if not a or len(a) != len(b):
-        raise ValueError('embedding sizes differ')
-    na = math.sqrt(sum(map(mul, a, a))) if query_norm is None else query_norm
-    nb = math.sqrt(sum(y * y for y in b))
-    return sum(map(mul, a, b)) / (na * nb) if na and nb else 0.0
+def cosine(query, vector, query_norm):
+    norm = query_norm * math.sqrt(vector @ vector)
+    return float(query @ vector) / norm if norm else 0.0
 
 
 class QueryEmbedder:

@@ -81,6 +81,16 @@ class BrainRetrievalTests(unittest.TestCase):
         _, meta = self.search('我们因为记忆吵架')
         self.assertEqual(meta['ids'][0], 'fight')
 
+    def test_vector_only_search_normalizes_and_ignores_zero_and_opposite_directions(self):
+        index = brain_retrieval.BrainIndex(self.db)
+        query = [2.0] + [0.0] * 1023
+        hits = index.search('', query_vector=query, weights=(1, 0))
+        scores = {row['id']: row['score'] for row in hits}
+        self.assertAlmostEqual(scores['blue'], 1.0)
+        self.assertAlmostEqual(scores['fight'], 0.9 / (1.81 ** 0.5), places=6)
+        for scale in (0, -1):
+            self.assertEqual(index.search('', query_vector=[x * scale for x in query], weights=(1, 0)), [])
+
     def test_standalone_search_hides_pending_deletions_when_schema_supports_them(self):
         with closing(sqlite3.connect(self.db)) as db, db:
             for ddl in brain_writer.TABLE_DDLS:

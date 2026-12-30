@@ -408,6 +408,17 @@ class RealChatRestartSequenceTests(ChatAssemblyFixture, unittest.TestCase):
         self.assertIn('[bucket_id:passport]', switched)
         self.assertNotIn('[bucket_id:whale]', switched)
 
+    def test_an_unmatched_message_does_not_turn_the_last_subject_into_a_followup(self):
+        self.rows = {'moon': {'title': 'Moon', 'content': 'The telescope arrived.'}}
+        chat, model, memory = self.build(10000)
+        for query in ('抱抱我', '我好累', '不聊了', 'I miss you', '嗯', 'okay'):
+            chat.send('Moon')
+            chat.send(query)
+            self.assertNotEqual(memory.last_recall_debug['retrieval'].get('previous_kind'), 'followup')
+            text = message_text(model.call_args.args[0])
+            if '[bucket_id:moon]' in text:
+                self.assertIn('(Possible association)', text)
+
     def test_chinese_followup_keeps_full_prior_memory_without_association_downgrade(self):
         long_tail = '最后我们把蓝鲸摆在了窗台最左边的木架上'
         whale_body = (

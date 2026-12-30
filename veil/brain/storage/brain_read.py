@@ -131,7 +131,10 @@ def stage_reason_sql(connection, event_id):
         return why.strip() if isinstance(why, str) else ''
 
     connection.create_function('stage_why', 1, stage_why, deterministic=True)
-    return (f"(SELECT stage_why(payload_json) FROM event_stages WHERE event_id={event_id} AND state='committed' "
+    cleared = ("AND NOT EXISTS (SELECT 1 FROM events e WHERE e.event_id=event_stages.event_id "
+               "AND json_valid(e.payload_json) AND json_extract(e.payload_json,'$.why_cleared')) "
+               if any(r[1] == 'payload_json' for r in connection.execute('PRAGMA table_info(events)')) else '')
+    return (f"(SELECT stage_why(payload_json) FROM event_stages WHERE event_id={event_id} AND state='committed' {cleared}"
             "AND stage_why(payload_json) NOT IN ('','经历整理','经历整理：按后来的变化重写') ORDER BY ord,stage_id LIMIT 1)")
 
 
@@ -213,12 +216,33 @@ class BrainRead:
         owners = event_bodies(self.connection, ids)
         return {mid: story for mid, (_, story) in owners.items() if story}
 
-    def recall_index_rows(self) -> sqlite3.Cursor:
-        return model_recall_rows(self.connection, 'm.id,m.created,m.importance,m.title,m.body_sha256')
+    def recall_index_rows(self, ids=None):
+        """Index and verify the same searchable fields, loading bodies only for selected IDs."""
+        fields = 'm.id,m.created,m.importance,m.title,m.body_sha256,m.why_remembered'
+        if ids is None:
+            rows = list(model_recall_rows(self.connection, fields + ',NULL'))
+        else:
+            rows = list(model_recall_rows(self.connection, fields + ',m.body',
+                        ' AND m.id IN (SELECT value FROM json_each(?))', (json.dumps(list(ids)),)))
+        owners = event_bodies(self.connection, [row[0] for row in rows])
+        reasons = stage_reasons(self.connection, [eid for eid, _ in owners.values()])
+        for key, created, imp, title, rev, why, body in rows:
+            eid, story = owners.get(key, (None, None))
+            why = why or reasons.get(eid, '')
+            revision = (rev or (sha256_hex(body) if body is not None else None),
+                        sha256_hex(story) if story else None, sha256_hex(why))
+            yield (key, created, imp, title or '', revision), body, story or '', why
 
-    def recall_content(self, ids: list[str], *, verify_revision: bool = False) -> sqlite3.Cursor:
-        fields = 'm.id,m.title,m.body,m.body_sha256' if verify_revision else 'm.id,m.body'
-        return model_recall_rows(self.connection, fields, ' AND m.id IN (SELECT value FROM json_each(?))',
+    def add_reasons(self, cards):
+        missing = [row['event_id'] for row in cards.values() if row.get('event_id')
+                   and row.get('primary', True) and not row.get('why_remembered')]
+        reasons = stage_reasons(self.connection, missing)
+        for row in cards.values():
+            if row.get('primary', True):
+                row['reason'] = row.get('why_remembered') or reasons.get(row.get('event_id'), '')
+
+    def recall_content(self, ids: list[str]) -> sqlite3.Cursor:
+        return model_recall_rows(self.connection, 'm.id,m.body', ' AND m.id IN (SELECT value FROM json_each(?))',
                                  (json.dumps(ids),))
 
     def opening_rows(self, limit=8):

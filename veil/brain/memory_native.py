@@ -17,7 +17,7 @@ from veil.brain.memory_tool_protocol import (
     MERGED_MEMORY_LIMIT_BYTES, NATIVE_TOOLS, PINNED_LIMIT, SEARCH, TITLE_LIMIT, TRACE, WHY_LIMIT,
     MemoryToolResult, turn_provenance,
 )
-from veil.brain.recall.brain_retrieval import match_terms
+from veil.brain.recall.brain_retrieval import match_terms, recall_text
 from veil.brain.recall.recall_budget import excerpt
 from veil.brain.storage.brain_authority import (
     AmbiguousMemoryPassage, EditedMemoryBody, ProjectionLocked, UnconfirmedWrite, trace_changes,
@@ -249,7 +249,7 @@ class NativeMemoryTools:
     def panel_edit(self, memory_id, changes, expected_sha256=''):
         fields = {k: v for k, v in changes.items() if k in ('title', 'content', 'why_remembered')}
         if (not isinstance(memory_id, str) or not fields or len(fields) != len(changes)
-                or any(not isinstance(v, str) or not v.strip() for v in fields.values())):
+                or any(not isinstance(v, str) or (k != 'why_remembered' and not v.strip()) for k, v in fields.items())):
             return False, '没有可保存的修改。'
         limits = {'title': TITLE_LIMIT, 'why_remembered': WHY_LIMIT}
         too_long = [k for k, limit in limits.items() if len(fields.get(k, '')) > limit]
@@ -436,6 +436,8 @@ class NativeMemoryTools:
         if err is not None:
             return err
         memory_id, card, summary, delete, edit_reason, explicit_sources = validated
+        if 'merge_into' in args and (not args['merge_into'] or set(args) - {'bucket_id', 'merge_into', 'edit_reason'}):
+            return 'Use merge_into alone to archive a duplicate. To combine text use hold(target_id, merge_ids, content).', '被拒绝', summary
         if delete:
             reason = args.get('delete_reason', '')
             if not isinstance(reason, str) or not reason.strip() or len(reason) > WHY_LIMIT:
@@ -868,12 +870,11 @@ class NativeMemoryTools:
             key = hit['id']
             if key not in rows:
                 continue
-            body = rows[key]['body']
             title = rows[key]['title'] or rows[key]['name'] or '标题未登记'
             event_id = rows[key].get('event_id') if self.events else None
             timeline = f' | memory_timeline event_id: {event_id}' if event_id else ''
             header = f'[Memory ID: {key} | Title: {title}{timeline}]'
-            rendered.append((pos, key, header, body))
+            rendered.append((pos, key, header, recall_text(rows[key])))
         if not rendered:
             return 'No relevant memories were found.' + more, '成功', query.strip()[:40]
         fitted = self._fit_search_results(rendered, query, offset, more, has_explicit_limit='limit' in args)

@@ -116,6 +116,7 @@ class RecallLifecycle:
                 for key, (event_id, story) in event_bodies(reader.connection, rows).items():
                     eff = resolved_event_body(rows[key]['body'], story, archived=rows[key]['bucket'] == 'archive')
                     rows[key].update(body=eff, story=eff, event_id=event_id)
+                reader.add_reasons(rows)
             except (OSError, sqlite3.Error, UserError) as exc:
                 self.retrieval_failure('event_ownership', exc)
             return rows
@@ -220,6 +221,7 @@ class RecallLifecycle:
         try:
             for key, fields in reader.recall_ownership(rows).items():
                 rows[key].update(fields)
+            reader.add_reasons(rows)
         except (sqlite3.Error, OSError, ValueError) as exc:
             self.retrieval_failure('event_ownership', exc)
         visible = self._visible_rows(rows)

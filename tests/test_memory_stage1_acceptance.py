@@ -44,6 +44,52 @@ class FormationFlowTests(unittest.TestCase):
         self.chat.output = self.output.append
         self.cons = self.chat.consolidation
 
+    def test_recall_uses_the_current_reason_and_never_treats_it_as_body(self):
+        self.env(None)
+        reason = 'It was our first reunion.'
+        self.native.invoke('hold', {'content': 'I saw the Moon.', 'title': 'Moon', 'why_remembered': reason})
+        page = json.loads(self.native.invoke('mem_shelf', {})[0])
+        mid = page['items'][0]['memory_id']
+        self.assertIn(reason, self.native.invoke('recall', {'query': 'reunion'})[0])
+        self.assertIn(reason, str(self.memory.context('reunion', include_opening=False)))
+
+        def change(value):
+            return self.native.invoke('trace_mem', {'bucket_id': mid, 'why_remembered': value})
+
+        self.assertEqual(change('A promise.')[1], '成功')
+        self.assertNotIn(mid, self.native.invoke('recall', {'query': 'reunion'})[0])
+        self.assertIn(mid, self.native.invoke('recall', {'query': 'promise'})[0])
+        self.assertEqual(change('')[1], '成功')
+        card = json.loads(self.native.invoke('read_memory', {'memory_id': mid})[0])
+        self.assertNotIn('why_remembered:', card['text'])
+        self.assertTrue(card['text'].endswith('I saw the Moon.'))
+        reopened = Memory(self.memory.cfg, self.store, self.memory.budget)
+        self.addCleanup(reopened.__exit__, None, None, None)
+        reopened.embedder = lambda: None
+        tools = NativeMemoryTools(reopened)
+        for word in ('promise', 'reunion'):
+            self.assertNotIn(mid, tools.invoke('recall', {'query': word})[0])
+        self.assertTrue(tools.panel_edit(mid, {'why_remembered': 'A new perspective.'})[0])
+        self.assertIn(mid, tools.invoke('recall', {'query': 'perspective'})[0])
+        self.assertTrue(tools.panel_edit(mid, {'why_remembered': ''})[0])
+        self.assertNotIn('why_remembered:', json.loads(tools.invoke('read_memory', {'memory_id': mid})[0])['text'])
+
+    def test_duplicate_archive_and_rewrite_protect_the_same_hand_edited_source(self):
+        self.env(None)
+        call = self.native.invoke
+        for name in ('Moon', 'River'):
+            call('hold', {'title': name, 'content': 'I saw the ' + name})
+        a, b = [item['memory_id'] for item in json.loads(call('mem_shelf', {})[0])['items']]
+        merge = {'bucket_id': a, 'merge_into': b}
+        self.assertEqual(call('trace_mem', {**merge, 'content': 'Both details'})[1], '被拒绝')
+        self.assertTrue(self.native.panel_edit(a, {'content': 'My handwritten recollection'})[0])
+        for key in (a, b):
+            call('read_memory', {'memory_id': key})
+        self.assertEqual(call('hold', {'target_id': b, 'merge_ids': [a], 'content': 'Both details'})[1], '被拒绝')
+        self.assertEqual(call('trace_mem', merge)[1], '被拒绝')
+        self.assertIn('My handwritten recollection', call('read_memory', {'memory_id': a})[0])
+        self.assertEqual(json.loads(call('mem_shelf', {})[0])['total'], 2)
+
     def test_chat_appends_to_the_visible_order_before_dream(self):
         calls = []
 
