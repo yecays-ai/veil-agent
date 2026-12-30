@@ -754,6 +754,7 @@ class MobileLanTest(TestCase):
     def test_web_push_uses_paired_gateway_and_existing_notification_events(self):
         import base64
         from types import SimpleNamespace
+
         from veil.autonomy import phone_push
         from veil.core.agent_types import SavedBubble
         from veil.core.veil_agent import ActivityState
