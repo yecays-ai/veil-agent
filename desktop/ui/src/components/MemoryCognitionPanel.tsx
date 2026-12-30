@@ -2,7 +2,6 @@ import { useState } from "react";
 import { Pencil } from "lucide-react";
 import { api } from "../liveChat";
 import {
-  errorText,
   fieldFull,
   format,
   MemoryButton,
@@ -42,7 +41,6 @@ type Consolidation = {
     results?: { cognition_updates?: { text?: string; replace_old_text?: string; item_id?: string; reason?: string; evidence_refs?: string[] }[] };
   }[];
   experience_candidates?: Experience[];
-  experience_paging?: { page?: number; pages?: number; limit?: number };
 };
 type Cognition = {
   consolidation?: Consolidation;
@@ -58,14 +56,14 @@ type Cognition = {
 
 export function MemoryCognitionPanel() {
   const [cognition, setCognition] = useState<Cognition | null>(null);
-  const [experienceLoading, setExperienceLoading] = useState(false);
+  const [visibleExperiences, setVisibleExperiences] = useState(100);
   const [cogEdit, setCogEdit] = useState<"facts" | "growth" | null>(null);
   const [cogText, setCogText] = useState("");
   const [itemEdit, setItemEdit] = useState<{ key: Collection; base?: string; item: CognitionItem } | null>(null);
   const [cogBase, setCogBase] = useState("");
   const [message, setMessage] = useState("");
   const { busy, error, setError, run } = useAsyncTask(true);
-  const { sequence: cogSeq, loading, reload } = useMemoryRead<Cognition>("/api/peter-page?view=cognition", setCognition, setError);
+  const { loading, reload } = useMemoryRead<Cognition>("/api/peter-page?view=cognition", setCognition, setError);
 
   const saveCognition = () =>
     cogEdit &&
@@ -76,31 +74,7 @@ export function MemoryCognitionPanel() {
       setMessage("已保存");
     });
 
-  async function moreExperience() {
-    const old = cognition?.consolidation, paging = old?.experience_paging;
-    if (experienceLoading || !paging?.page || !paging.pages || paging.page >= paging.pages) return;
-    const seq = cogSeq.current;
-    setExperienceLoading(true);
-    try {
-      const data = await api<Consolidation>(
-        "/api/brain/consolidation?" + new URLSearchParams({ experience_page: String(paging.page + 1), experience_limit: String(paging.limit || 100) }),
-      );
-      if (seq === cogSeq.current && data.available !== false)
-        setCognition((cur) => cur && {
-          ...cur,
-          consolidation: {
-            ...old,
-            experience_candidates: [...(old?.experience_candidates || []), ...(data.experience_candidates || [])],
-            experience_paging: data.experience_paging,
-          },
-        });
-    } catch (e) {
-      if (seq === cogSeq.current) setError(errorText(e));
-    } finally {
-      setExperienceLoading(false);
-    }
-  }
-
+  const experiences = cognition?.consolidation?.experience_candidates || [];
   const learned = cognition?.learned;
   const section = learned && { ...learned, ...learned.sections };
   const itemAction = (key: Collection, patch: Record<string, unknown>) => run(async () => {
@@ -301,10 +275,10 @@ export function MemoryCognitionPanel() {
                   </div>
                 </article>
               )}
-              {!!cognition.consolidation.experience_candidates?.length && <article className="rounded-[22px] p-5 space-y-3 veil-card-strong text-ink">
+              {experiences.length > 0 && <article className="rounded-[22px] p-5 space-y-3 veil-card-strong text-ink">
                 <h2 className="text-[14px] font-semibold">历史情境经验</h2>
                 <div className="space-y-2">
-                  {(cognition.consolidation.experience_candidates || []).map((item, i) => (
+                  {experiences.slice(0, visibleExperiences).map((item, i) => (
                     <details className="rounded-[14px] p-3 text-[13px] bg-surface-muted" key={item.id || i}>
                       <summary className="cursor-pointer select-none font-medium">{item.trigger_condition || item.experience_type || "情境经验"}</summary>
                       {item.guidance && <p className="mt-2 text-[13px] leading-relaxed whitespace-pre-wrap">{item.guidance}</p>}
@@ -313,8 +287,8 @@ export function MemoryCognitionPanel() {
                     </details>
                   ))}
                 </div>
-                {(cognition.consolidation.experience_paging?.page || 0) < (cognition.consolidation.experience_paging?.pages || 0) && (
-                  <MemoryButton disabled={experienceLoading} onClick={() => void moreExperience()}>加载更多经验</MemoryButton>
+                {visibleExperiences < experiences.length && (
+                  <MemoryButton onClick={() => setVisibleExperiences(n => n + 100)}>加载更多经验</MemoryButton>
                 )}
               </article>}
             </div>

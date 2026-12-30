@@ -875,7 +875,7 @@ class MobileLanTest(TestCase):
     def test_phone_pages_work_with_same_persona_and_no_host_control(self):
         reads = ('/api/peter-page?view=cognition', '/api/instructions', '/api/diagnostics/overview',
                  '/api/brain/overview', '/api/brain/recall-turns?page=1',
-                 '/api/brain/health', '/api/brain/consolidation', '/api/budget/summary',
+                 '/api/brain/health', '/api/budget/summary',
                  '/api/memory/library?q=fixture', '/api/memory/events', '/api/memory/event?id=one',
                  '/api/memory/read?id=m1&offset=0')
         writes = {
@@ -1048,14 +1048,8 @@ class MobileLanTest(TestCase):
             self.assertEqual(self.request(port, endpoint + 'm1')[0], 200)
             self.assertEqual(calls[-1], ('GET', '/api/memory/read?offset=0&id=m1', None))
 
-    def test_wallpaper_and_html_preview_stay_phone_local(self):
-        with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
-            endpoint = '/api/mobile/background'
-            self.assertEqual(self.request(port, endpoint, {'data': '/9j/AA=='})[0], 200)
-            self.assertEqual(json.loads(self.request(port, endpoint)[2])['dataUrl'],
-                             'data:image/jpeg;base64,/9j/AA==')
-            self.assertEqual(self.request(port, endpoint, {'clear': True})[0], 200)
-            self.assertEqual(calls, [])
+    def test_html_preview_stays_phone_local(self):
+        with TemporaryDirectory() as folder, self.phone(folder) as (port, _):
             preview = '/mobile-preview/' + 'a' * 32 + '.html?t=' + KEY
             status, headers, body = self.request(port, preview)
             self.assertEqual(status, 200)

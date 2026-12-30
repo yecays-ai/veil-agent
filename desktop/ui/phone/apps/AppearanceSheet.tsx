@@ -33,7 +33,7 @@ export function AppearanceSheet(props: AppearanceSheetProps) {
   const { wallpaperUrl, wallpaperBlur, wallpaperScrim } = props.wallpaper;
   const [polaroidPhoto, setPolaroidPhoto] = usePhonePhoto("polaroid");
   const [iconId, setIconId] = useState<BuiltinAppId>("messages");
-  const [iconPhoto, setIconPhoto] = usePhonePhoto(`icon:${iconId}`, props.desktopState.iconImages?.[iconId]);
+  const [iconPhoto, setIconPhoto] = usePhonePhoto(`icon:${iconId}`);
   const [clearError, setClearError] = useState("");
   const clearPhoto = async (save: (photo: null) => Promise<void>) => {
     setClearError("");
@@ -211,7 +211,7 @@ function NamedThemePresets({ state, onApply }: { state: DesktopState; onApply: (
   const { busy, error, run } = useAsyncTask(true);
   const load = () => void run(async () => {
     setNotice("");
-    setPresets(await loadNamedPresets(state.theme)); setReady(true);
+    setPresets(await loadNamedPresets()); setReady(true);
   });
   useEffect(load, []);
   const persist = async (next: NamedPreset[]) => {
@@ -240,7 +240,7 @@ function NamedThemePresets({ state, onApply }: { state: DesktopState; onApply: (
       <label className="preview-pill">导入主题<input type="file" className="sr-only" aria-label="导入主题" accept=".json,application/json" disabled={busy}
         onChange={e => {
           const file = e.target.files?.[0]; e.target.value = "";
-          if (file) void run(async () => { setNotice(""); await onApply(await importThemeFile(file, state.theme)); setNotice("主题已导入"); });
+          if (file) void run(async () => { setNotice(""); await onApply(await importThemeFile(file)); setNotice("主题已导入"); });
         }} /></label>
     </div>
     {!ready && !busy && <button className="preview-pill" type="button" onClick={load}>重新读取预设</button>}

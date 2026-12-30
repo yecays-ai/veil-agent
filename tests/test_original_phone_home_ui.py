@@ -177,23 +177,6 @@ class OriginalPhoneHome(unittest.TestCase):
                     self.assertEqual(errors, [])
                     context.close()
 
-            # Preserve a previously customized desktop without restoring the old default shell.
-            context = browser.new_context(viewport={"width": 430, "height": 932}, is_mobile=True, has_touch=True)
-            page = context.new_page()
-            image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9FYAAAAASUVORK5CYII="
-            old = {"version":1,"current":{"pageCount":1,"iconLayout":[{"id":"activity","page":1,"row":2,"col":3}],"dockLayout":["messages"],"widgets":[],"profile":{"icons":{"activity":image},"wallpaper":{"source":image,"blur":7}}},"presets":[]}
-            page.add_init_script(f"localStorage.setItem('companion-phone.appearance.v1', {json.dumps(json.dumps(old))})")
-            page.goto(f"http://127.0.0.1:{port}/mobile/?t={token}")
-            expect(page.locator('[data-app-id="activity"] img')).to_have_attribute("src", image)
-            expect(page.locator('[data-has-wallpaper="true"]')).to_be_visible()
-            page.wait_for_function("localStorage.getItem('veil.phone.desktop.layout.v2') !== null")
-            migrated = page.evaluate("JSON.parse(localStorage.getItem('veil.phone.desktop.layout.v2'))")
-            self.assertNotIn("iconImages", migrated)
-            self.assertEqual(migrated["icons"], [{"id":"activity","page":0,"row":2,"col":3}])
-            self.assertEqual(migrated["wallpaperBlur"], 7)
-            self.assertIsNotNone(page.evaluate("localStorage.getItem('companion-phone.appearance.v1')"))
-            context.close()
-
             # Guard picker page cap and use keyboard to open the surviving app.
             context = browser.new_context(viewport={"width": 430, "height": 932}, is_mobile=True, has_touch=True)
             page = context.new_page()

@@ -236,8 +236,6 @@ function useAppearance() {
     };
     void bridge.getVisualTheme?.().then(applyTheme);
     void bridge.getAvatar().then(setAvatar).catch(() => {});
-    if (bridge.getBackground && localStorage.getItem("veil.desktop.wallpaper") === null)
-      void bridge.getBackground().then((bg) => { if (localStorage.getItem("veil.desktop.wallpaper") === null) updateWallpaper(bg); }).catch(() => {});
     const appearanceChanged = (event: StorageEvent) => { if (event.key === APPEARANCE_KEY) setAppearance(loadAppearance()); };
     window.addEventListener("storage", appearanceChanged);
     const offTheme = bridge.onThemeChanged?.(applyTheme);

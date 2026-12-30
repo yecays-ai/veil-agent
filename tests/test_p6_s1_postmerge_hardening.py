@@ -104,7 +104,7 @@ class ApiPassThroughTests(MemoryFixture):
         self.assertEqual(chain['recall']['judge']['candidates'], 8)
         chat = SimpleNamespace(cfg=SimpleNamespace(id='peter'),
                                store=self.store,
-                               short_term_notes=None, voice_style=None, work_checkpoint=None)
+                               voice_style=None, work_checkpoint=None)
         hub = Hub.__new__(Hub)
         hub.chat = chat
         hub._context_log_cache = None

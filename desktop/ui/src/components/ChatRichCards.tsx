@@ -3,7 +3,7 @@ import { ArrowLeftRight, Check, ChevronDown, ChevronRight, Disc3, Eye, ShieldChe
 import { LiveMedia, LiveAttachments } from "./LiveMedia";
 import { ModalShell } from "./OverlayShells";
 import { api } from "../liveChat";
-import { formatShortTime, useAsyncTask, VEIL_ACCENT_STYLE } from "./uiPrimitives";
+import { CloseButton, formatShortTime, useAsyncTask, VEIL_ACCENT_STYLE } from "./uiPrimitives";
 import type { Approval } from "./PendingApprovals";
 import type {
   ChatMessage,
@@ -316,14 +316,7 @@ function ReceiptDialog({ gift = false, ariaLabel, onClose, children }: { gift?: 
       maxWidth={gift ? "max-w-[360px]" : "max-w-[348px]"}
       panelClassName={`rounded-[28px] p-6 ${gift ? "text-center" : ""}`}
     >
-      <button
-        type="button"
-        onClick={onClose}
-        className="absolute top-4 right-4 w-8 h-8 rounded-full flex items-center justify-center cursor-pointer bg-surface-muted text-ink-secondary"
-        aria-label="关闭"
-      >
-        <X className="w-4 h-4" />
-      </button>
+      <CloseButton onClose={onClose} className="absolute top-4 right-4" />
       {children}
     </ModalShell>
   );

@@ -1,6 +1,6 @@
 import { RotateCcw } from "lucide-react";
 import { ImageFilePicker, useImageCrop } from "./ImagePicker";
-import { RangeSliders, VEIL_ACCENT_STYLE, VEIL_PANEL, VEIL_PANEL_STYLE } from "./uiPrimitives";
+import { RangeSliders, Segments, VEIL_PANEL, VEIL_PANEL_STYLE } from "./uiPrimitives";
 import type { DesktopAppearance } from "./VeilWallpaperLayer";
 
 const cardStyle = { backgroundColor: "var(--veil-surface)", border: "1px solid var(--veil-border)" };
@@ -166,18 +166,9 @@ export function AppearanceControls({
           <div className="pt-4 flex items-center justify-between gap-3 flex-wrap border-t border-hairline">
             <div className="text-[13px] font-medium">聊天气泡字号</div>
             <div className="flex items-center gap-1.5 p-1 rounded-full bg-surface-muted">
-              {([["compact", "紧凑"], ["normal", "标准"], ["large", "舒适"]] as const).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  aria-pressed={appearance.fontSize === id}
-                  onClick={() => patch({ fontSize: id })}
-                  className="px-3.5 py-1.5 rounded-full text-[12px] font-medium cursor-pointer transition-colors"
-                  style={appearance.fontSize === id ? VEIL_ACCENT_STYLE : { backgroundColor: "transparent", color: "var(--veil-ink-secondary)" }}
-                >
-                  {label}
-                </button>
-              ))}
+              <Segments buttons accent value={appearance.fontSize} onChange={(fontSize) => patch({ fontSize })}
+                items={[["compact", "紧凑"], ["normal", "标准"], ["large", "舒适"]]}
+                className="px-3.5 py-1.5 rounded-full text-[12px]" />
             </div>
           </div>
         </section>

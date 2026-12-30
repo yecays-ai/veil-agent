@@ -197,14 +197,6 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
                     purpose=params.get('purpose', ''), model=params.get('model', ''), status=params.get('status', ''))
             elif path == '/api/brain/recall-report':
                 result = recall_reports.recall_turn_report(self.hub, params.get('request_id', ''))
-            elif path == '/api/brain/consolidation':
-                try:
-                    runs = max(1, min(50, int(params.get('limit', 12))))
-                    page = max(1, int(params.get('experience_page', 1)))
-                    limit = max(1, min(500, int(params.get('experience_limit', 100))))
-                except ValueError:
-                    return http_response(400, {'error': 'limit / experience_page / experience_limit 必须为整数。'})
-                result = brain.consolidation_status(self.hub, runs_limit=runs, experience_page=page, experience_limit=limit)
             else:
                 return http_response(404, {'error': 'not found'})
         except sqlite3.Error:
@@ -303,7 +295,7 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
                     versions = []
                 return http_response(200, {
                     'learned': learned, 'versions': versions,
-                    'consolidation': brain.consolidation_status(self.hub),
+                    'consolidation': brain.consolidation_history(self.hub),
                 })
             return http_response(200, persona_versions.peter_page(self.hub.chat))
         except UserError as exc:

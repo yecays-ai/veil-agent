@@ -6,7 +6,7 @@ import { parse as parseNowhere } from "./nowhereActivity.js";
 import { PendingApprovalCards, type Approval } from "./PendingApprovals";
 import {
   HairlineSwitch,
-  VEIL_ACCENT_STYLE,
+  Segments,
   formatShortTime,
   useAsyncTask,
 } from "./uiPrimitives";
@@ -488,18 +488,9 @@ export function AutonomousActivityView(props: Props) {
         <div className="flex items-center gap-1.5 shrink-0">
           {compact && (
             <div className="inline-flex items-center p-0.5 rounded-full bg-surface-muted border border-hairline">
-              {([["timeline", "时间线"], ["terminal", "终端"]] as const).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setMobileTab(id)}
-                  className="px-2.5 h-7 rounded-full text-[11.5px] font-medium cursor-pointer transition-all inline-flex items-center gap-1"
-                  style={mobileTab === id ? VEIL_ACCENT_STYLE : { backgroundColor: "transparent", color: "var(--veil-ink-muted)" }}
-                >
-                  {id === "terminal" && <Terminal size={11} />}
-                  <span>{label}</span>
-                </button>
-              ))}
+              <Segments buttons accent value={mobileTab} onChange={setMobileTab}
+                className="px-2.5 h-7 rounded-full text-[11.5px] inline-flex items-center gap-1"
+                items={[["timeline", "时间线"], ["terminal", <><Terminal size={11} />终端</>]]} />
             </div>
           )}
           <button

@@ -59,6 +59,12 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
 
+    def write_revisions(self, rows):
+        from veil.brain.learned_context import LearnedContext
+        profile = LearnedContext(self.root, 'peter', {'file': 'learned-context.json'})
+        with profile._storage(writing=True) as db:
+            db.executemany('INSERT INTO revisions(change) VALUES(?)', ((json.dumps(r),) for r in rows))
+
     def run_scan(self, **kwargs):
         return brain_health.run_health_scan(self.root, 'peter', self.db, persist=False, **kwargs)
 
@@ -221,14 +227,7 @@ class HealthPeriodOrphanTests(unittest.TestCase):
             "INSERT INTO event_stages(stage_id,event_id,at) VALUES('st_bad', 'ev_bad', '2026-11-13T10:00:00')",
             "INSERT INTO versions(memory_id, time, old_content) VALUES('p_dup1', '2026-11-13T10:00:00+08:00', '旧')",
         )
-        self.write_rows('learned-context.versions.jsonl', [
-            {'time': '2026-11-14T10:00:00+08:00', 'tool': 'save_facts'},
-        ])
-        from veil.brain.learned_context import LearnedContext
-        profile = LearnedContext(self.root, 'peter', {'file': 'learned-context.json'})
-        profile.read()
-        # Once migrated, health must use SQLite, not the preserved legacy source.
-        self.write_rows('learned-context.versions.jsonl', [])
+        self.write_revisions([{'time': '2026-11-14T10:00:00+08:00', 'tool': 'save_facts'}])
         report = self.run_scan(from_date='2026-11-10', to_date='2026-11-20')
         period = report['period']
         self.assertTrue(period['requested'])
@@ -339,7 +338,7 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         path = 'health-reports/health-snapshots.jsonl'
         rows = [snapshot(older, 0, incomplete=True), snapshot(newer, 4)]
         self.write_rows(path, [*rows, *[snapshot(out_of_range, 9)] * 400])
-        self.write_rows('learned-context.versions.jsonl', [
+        self.write_revisions([
             {'time': f'{older}T03:00:00+08:00', 'tool': 'save_facts'},
             *[{'time': f'{out_of_range}T03:00:00+08:00', 'tool': 'save_facts'}] * 20,
         ])

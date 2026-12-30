@@ -334,7 +334,7 @@ export function DesktopWorkspace(props: DesktopWorkspaceProps) {
           <div className="app-icon-box">
             <div className="folder-mini-grid grid gap-1">
               {preview.map((appId) => (
-                <AppIconGraphic key={appId} id={appId} mini source={state.iconImages?.[appId]} />
+                <AppIconGraphic key={appId} id={appId} mini />
               ))}
             </div>
           </div>
@@ -345,7 +345,7 @@ export function DesktopWorkspace(props: DesktopWorkspaceProps) {
 
     return (
       <>
-        <AppIconGraphic id={tileId} source={state.iconImages?.[tileId]} />
+        <AppIconGraphic id={tileId} />
         {!inDock && <span className="app-icon-label">{APP_REGISTRY[tileId].name}</span>}
       </>
     );

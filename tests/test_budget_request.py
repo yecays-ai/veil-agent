@@ -99,7 +99,7 @@ class BudgetGrantSpendTests(unittest.TestCase):
         from concurrent.futures import ThreadPoolExecutor
 
         self.budget.daily = Decimal('0.0124')
-        calendar = Mock(return_value=('done', 1200, 30, 0))
+        translator = Mock(return_value=('done', 1200, 30, 0))
 
         def send(model, size, category):
             messages = [{'role': 'user', 'content': 'x' * size}]
@@ -108,11 +108,11 @@ class BudgetGrantSpendTests(unittest.TestCase):
         def summarize(*args, **kwargs):
             # The first request has been sent but has not reported its usage yet.
             with ThreadPoolExecutor(max_workers=1) as pool, self.assertRaises(BudgetExceeded):
-                pool.submit(send, calendar, 1800, 'calendar_agreements').result(timeout=5)
+                pool.submit(send, translator, 1800, 'translation').result(timeout=5)
             return 'done', 5550, 30, 0
 
         send(summarize, 8500, 'experience_memory')
-        calendar.assert_not_called()
+        translator.assert_not_called()
         self.assertEqual(Budget(Store(self.store.root)).totals(), (Decimal('0.01134'), Decimal('0.01134'), 0))
 
     def test_output_fit_does_not_mix_expired_and_current_periods(self):

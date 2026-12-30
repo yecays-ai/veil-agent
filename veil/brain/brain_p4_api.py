@@ -71,9 +71,12 @@ def _with_consolidator(hub, fn, *, reading=False):
     return {'available': False, 'error': error} if reading else {'ok': False, 'error': error, 'status_code': status}
 
 
-def consolidation_status(hub, *, runs_limit=12, experience_page=1, experience_limit=100):
-    return _with_consolidator(hub, lambda c: c.status(runs_limit=runs_limit, experience_page=experience_page,
-                                                     experience_limit=experience_limit), reading=True)
+def consolidation_status(hub, *, runs_limit=12):
+    return _with_consolidator(hub, lambda c: c.status(runs_limit=runs_limit), reading=True)
+
+
+def consolidation_history(hub):
+    return _with_consolidator(hub, lambda c: c.history(), reading=True)
 
 
 def set_consolidation_settings(hub, values, *, expected_revision=None):
@@ -165,7 +168,7 @@ def overview(hub):
         by_bucket=summary['by_bucket'], by_type=summary['by_type'],
     )
     mem = getattr(chat, 'memory', None)
-    cs = consolidation_status(hub, runs_limit=3, experience_limit=1)
+    cs = consolidation_status(hub, runs_limit=3)
     exp = getattr(chat, 'experience', None)
     pending_chat = cs.get('effective', {}).get('pending_chat')
     exp_s = exp.status(pending_count=pending_chat) if exp else {}

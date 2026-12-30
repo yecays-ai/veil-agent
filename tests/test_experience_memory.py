@@ -2,16 +2,14 @@
 import json
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock
 
 from veil.brain.experience_memory import (
-    BACKFILL,
     ExperienceMemory,
     chat_source_guard,
     chat_source_version,
-    cursor,
     erase_experience_drafts,
     load_settings,
     stale_chat_drafts,
@@ -127,7 +125,7 @@ class ExperienceMemoryStage1Tests(unittest.TestCase):
         self.assertEqual(entries[0]['revision'], '')
         self.assertNotIn(mid, self.memory.surfaced_versions)
 
-    def test_pending_chat_reuses_chat_jsonl_and_legacy_cursor_with_version_tracking(self):
+    def test_pending_chat_uses_current_review_versions_and_resurfaces_edits(self):
         rows = [
             row('2026-11-05', '10:00', 'user', '很久以前的聊天', 'old'),
             row('2026-11-11', '10:00', 'user', '昨天聊了贴纸', 'y1'),
@@ -139,24 +137,12 @@ class ExperienceMemoryStage1Tests(unittest.TestCase):
         for r in rows:
             self.store.append(self.chat_path, r)
 
-        # Without legacy cursor, 3-day backfill skips 2026-11-05 and keeps 11-11 + 11-12 visible rows.
+        # Only visible chat in the three-day window enters the first review.
         pending, active = self.experience.pending_chat()
         self.assertEqual([item['id'] for item in pending], ['11-y1', '11-y2', '12-t1'])
         self.assertEqual(active, {'11-y1', '11-y2', '12-t1'})
 
-        # With legacy experience-memory.jsonl checkpoint cursor through 11-y2, only 12-t1 remains pending.
-        self.store.append('fake/experience-memory.jsonl', {
-            'kind': 'checkpoint',
-            'through_message_id': '11-y2',
-            'through_position': 3,
-            'time': f'{DAY1}T00:00:00+08:00',
-        })
-        pending2, active2 = self.experience.pending_chat()
-        self.assertEqual([item['id'] for item in pending2], ['12-t1'])
-        self.assertEqual(active2, {'12-t1'})
-
-        # Marking processed_chat with exact version clears pending; editing message re-surfaces it.
-        processed = {'12-t1': pending2[0]['version'][:16]}
+        processed = {item['id']: item['version'][:16] for item in pending}
         self.store.replace('fake/cognitive-consolidation-state.json', {'processed_chat': processed})
         self.assertEqual(self.experience.pending_chat()[0], [])
 
@@ -174,20 +160,6 @@ class ExperienceMemoryStage1Tests(unittest.TestCase):
         pending3, _ = self.experience.pending_chat()
         self.assertEqual([item['id'] for item in pending3], ['12-t1'])
         self.assertEqual(self.experience.status()['pending_chat'], 1)
-
-    def test_cursor_handles_start_event_and_anchor_fallback(self):
-        rows = [
-            row('2026-11-01', '10:00', 'user', 'early', 'm1'),
-            row('2026-11-10', '10:00', 'user', 'anchor', 'm2'),
-            row('2026-11-12', '10:00', 'user', 'recent', 'm3'),
-        ]
-        # Anchor fallback when through_message_id is missing
-        pos = cursor(rows, [{'kind': 'checkpoint', 'through_message_id': 'gone', 'through_anchors': ['10-m2']}], self.now)
-        self.assertEqual(pos, 2)
-        # Start event uses 3-day backfill relative to start time
-        start_pos = cursor(rows, [{'kind': 'start', 'time': '2026-11-12T00:00:00+08:00'}], self.now)
-        self.assertEqual(start_pos, 1)
-        self.assertEqual(BACKFILL, timedelta(days=3))
 
     def test_stale_chat_drafts_and_guard_detect_edited_or_recalled_chat(self):
         r1 = row(DAY1, '10:00', 'user', '原始内容', 'm1')

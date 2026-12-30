@@ -896,7 +896,7 @@ class WebTests(unittest.TestCase):
         models = SimpleNamespace(lock=threading.RLock(), env_lock=threading.RLock())
         cfg = SimpleNamespace(id='test', models=models)
         tool_schemas = Mock(side_effect=AssertionError('the polling thread must not build the tool list'))
-        self.hub.chat = SimpleNamespace(cfg=cfg, store=self.store, short_term_notes=None,
+        self.hub.chat = SimpleNamespace(cfg=cfg, store=self.store,
                                         tool_schemas=tool_schemas,
                                         tool_inventory_snapshot={'rows': [{'name': 'listed', 'tool': 'listed'}]})
         self.hub.busy = False

@@ -156,7 +156,6 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     else if(u.pathname==='/api/memory/library') data={items:[{memory_id:'mem_fixture',title:'Fictional memory title',body:'Fictional memory detail'}],filtered:1};
     else if(u.pathname==='/api/memory/events') data={items:[{event_id:'evt_fixture',title:'Fictional event'}],count:1};
     else if(u.pathname==='/api/brain/overview') data={counts:{active:1,archived:0},layers:[]};
-    else if(u.pathname==='/api/brain/consolidation') data={available:true};
     else if(u.pathname==='/api/brain/health') data={report:{summary:{status_label:'Fictional health status'},checks:[]},markdown:'Fictional health report',settings:{enabled:true,schedule:'manual_only'}};
     else if(u.pathname==='/api/brain/recall-turns') data={items:[{request_id:'fixture-recall',summary:'Fictional recall turn',model:'fictional-recall-model'}],total:1};
     else if(u.pathname==='/api/life'){

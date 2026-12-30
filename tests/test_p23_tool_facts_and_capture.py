@@ -543,10 +543,7 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
             return Chat(cfg, self.store, self.budget, model, tools=tools, files=files, output=lambda _: None)
 
         chat = open_chat()
-        with patch.object(self.store, 'read_tail', wraps=self.store.read_tail) as scans:
-            chat.send('Search three sources about paper instruments but do not show them yet.')
-        tool_reads = [args.args for args in scans.call_args_list if args.args[0] == 'test/tools.jsonl']
-        self.assertEqual(tool_reads, [('test/tools.jsonl', 2000)])
+        chat.send('Search three sources about paper instruments but do not show them yet.')
         chat.send('I got a glass of water.')
         chat.send('Now I am back.')
         chat = open_chat()

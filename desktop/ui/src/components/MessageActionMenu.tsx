@@ -13,7 +13,6 @@ import {
   RotateCcw,
   Download,
   FileText,
-  X,
   SmilePlus,
   ChevronDown,
 } from "lucide-react";
@@ -22,7 +21,7 @@ import { CharacterAvatar } from "./icons/VeilIcons";
 import { encodeWhisper, previewChatText, api, readMemoryRaw } from "../liveChat";
 import { ModalShell } from "./OverlayShells";
 import { RequestStepDetails, type RequestDetail } from "./RequestStepDetails";
-import { errorMessage, useDismiss } from "./uiPrimitives";
+import { CloseButton, errorMessage, useDismiss } from "./uiPrimitives";
 import "./message-actions.css";
 
 export type MessageInspectorKind = "mood" | "memory" | "request" | "edit";
@@ -285,15 +284,7 @@ export function MessageInspectorModal({
             {meta[1] && <p className={kind === "edit" ? "text-xs text-danger" : "text-[11px] mt-0.5 text-ink-muted"}>{meta[1]}</p>}
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="w-8 h-8 rounded-full flex items-center justify-center cursor-pointer transition-colors hover:bg-black/[0.05]"
-          style={{ backgroundColor: "var(--veil-surface-muted)", color: "var(--veil-ink-secondary)" }}
-          aria-label="关闭"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        <CloseButton onClose={onClose} />
       </div>
 
       {kind === "edit" ? (

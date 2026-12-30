@@ -478,10 +478,7 @@ export function MemoryEngineView({
               ))}
             </div>
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
-              <section className="lg:col-span-5 space-y-2" aria-label="记忆引擎">
-                <div className="flex items-baseline justify-between pb-2.5 border-b border-hairline">
-                  <h2 className="text-[14.5px] font-semibold">记忆引擎</h2>
-                </div>
+              <section className="lg:col-span-5 space-y-2" aria-label="记忆模块">
                 <div className="divide-y border-hairline">
                   {(overview.layers || []).map((layer) => (
                     <div key={layer.id} className="py-3.5 border-hairline">

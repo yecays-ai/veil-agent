@@ -1,6 +1,6 @@
-import { WIDGETS, WIDGET_SPAN, GRID_ROWS, GRID_COLS, DOCK_MAX, type GridItemPosition, type WidgetInstance, type DesktopState, type LayoutPresetId, type ThemeId, type BuiltinAppId } from "./types";
+import { WIDGETS, WIDGET_SPAN, GRID_ROWS, GRID_COLS, DOCK_MAX, type DesktopState, type LayoutPresetId, type ThemeId, type BuiltinAppId } from "./types";
 import { APP_REGISTRY, isFolderId } from "./apps";
-import { imageSource, readLegacyTheme, readPhoto, readPresetList, resolvePhoto, savePresetList, type Slot } from "../lib/image-upload";
+import { imageSource, readPhoto, readPresetList, savePresetList, type Slot } from "../lib/image-upload";
 
 const PRESETS: Record<LayoutPresetId, Omit<DesktopState, "theme" | "preset" | "pageCount" | "folders">> = {
   minimal: {
@@ -57,47 +57,6 @@ export function createPreset(preset: LayoutPresetId, theme: ThemeId = "mist"): D
   return { theme, preset, pageCount: 2, widgets: [...base.widgets], icons: [...base.icons], dock: [...base.dock], folders: {} };
 }
 
-export function importLegacyLayout(defaultTheme: ThemeId, old = readLegacyTheme()?.current, exact = false): DesktopState {
-  const next = createPreset("minimal", defaultTheme);
-  if (!old) return next;
-  const oldDefault = ["appearance", "characters", "activity", "settings", "memory", "mcp", "favorites", "brain", "diagnostics"];
-  const expected = oldDefault.map((id, index) => `${id}:1:${3 + Math.floor(index / 4)}:${1 + index % 4}`).sort().join("|");
-  const key = (row: { id: string; page: number; row: number; col: number }) =>
-     `${row.id}:${row.page}:${row.row}:${row.col}`;
-  if (
-    Array.isArray(old.iconLayout) && Array.isArray(old.dockLayout) && Array.isArray(old.widgets) &&
-    (
-      exact || old.iconLayout.map(key).sort().join("|") !== expected ||
-      old.dockLayout.join("|") !== "messages|bookkeeping|life|profile" ||
-      old.widgets.length !== 1 || old.widgets[0]?.id !== "here-there-default" ||
-      key(old.widgets[0]) !== "here-there-default:1:1:1" ||
-      old.widgets[0].size !== "4x2" || old.pageCount !== 2
-    )
-  ) {
-    next.icons = old.iconLayout
-      .filter((i: GridItemPosition) => Object.hasOwn(APP_REGISTRY, i.id))
-      .map((i: GridItemPosition) => ({ ...i, page: i.page - 1 }));
-    next.dock = old.dockLayout.filter((id: BuiltinAppId) => Object.hasOwn(APP_REGISTRY, id)).slice(0, DOCK_MAX);
-    next.widgets = old.widgets
-      .filter((w: { type: string }) => w.type === "here-there" || w.type === "clock")
-      .map(({ id, type, size, page, row, col }: WidgetInstance & { type: string }) => ({
-        id, kind: type === "here-there" ? "couple-days" : "clock-minimal", size, page: page - 1, row, col,
-      }));
-    next.pageCount = Math.max(1, Math.min(8, Number(old.pageCount) || 2));
-  }
-  if (typeof old.profile?.wallpaper?.blur === "number") next.wallpaperBlur = Math.max(0, Math.min(24, old.profile.wallpaper.blur));
-  if (typeof old.profile?.wallpaper?.opacity === "number") next.wallpaperScrim = Math.max(0, Math.min(85, Math.round(100 * (1 - old.profile.wallpaper.opacity))));
-  if (old.profile?.wallpaper?.fit === "contain") next.wallpaperFit = "contain";
-  // Store the old image asset references without duplicating large blobs in localStorage.
-  if (old.profile?.icons) {
-    next.iconImages = Object.fromEntries(
-      Object.entries(old.profile.icons).filter(([id, source]) => Object.hasOwn(APP_REGISTRY, id) && typeof source === "string"),
-    );
-  }
-  if (old.profile) next.legacyDecoration = legacyDecoration(old.profile);
-  return next;
-}
-
 const slots: Slot[] = ["wallpaper", "polaroid", ...Object.keys(APP_REGISTRY).map(id => "icon:" + id as Slot)];
 export type ThemeSnapshot = { layout: DesktopState; photos: Record<Slot, string | null> };
 export type NamedPreset = { id: string; name: string; snapshot: ThemeSnapshot };
@@ -106,7 +65,7 @@ const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const knownApp = (id: unknown): id is BuiltinAppId => typeof id === "string" && Object.hasOwn(APP_REGISTRY, id);
 const validTheme = (theme: unknown): theme is ThemeId => ["mist", "parchment", "rose", "midnight"].includes(theme as string);
-// Keep unsupported v1 decoration as portable data, never as executable CSS.
+// Existing v2 exports may contain custom colors. Never apply arbitrary CSS from an import.
 function legacyDecoration(raw: unknown) {
   const p = record(raw), colors = record(p.colors), dock = record(p.dock), text = record(p.text), css = record(p.cssOverrides), wallpaper = record(p.wallpaper);
   const color = (value: unknown) => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value) ? value : undefined;
@@ -183,80 +142,42 @@ export function validateLayout(value: unknown): DesktopState {
     return { ...placed, id };
   });
   const decoration = layout.legacyDecoration ? legacyDecoration(layout.legacyDecoration) : undefined;
-  const iconImages: DesktopState["iconImages"] = {};
-  for (const [id, value] of Object.entries(record(layout.iconImages))) {
-    const source = imageSource(value);
-    if (knownApp(id) && source) iconImages[id] = source;
-  }
   return {
     theme, preset, pageCount, icons: safeIcons, widgets: safeWidgets, dock, folders: safeFolders,
     wallpaperBlur: typeof layout.wallpaperBlur === "number" ? Math.max(0, Math.min(24, layout.wallpaperBlur)) : 6,
     wallpaperScrim: typeof layout.wallpaperScrim === "number" ? Math.max(0, Math.min(85, layout.wallpaperScrim)) : 38,
     wallpaperFit: layout.wallpaperFit === "contain" ? "contain" : "cover",
-    ...(Object.keys(iconImages).length ? { iconImages } : {}),
     ...(decoration ? { legacyDecoration: decoration } : {}),
   };
 }
 
-async function validateSnapshot(value: unknown): Promise<ThemeSnapshot> {
+function validateSnapshot(value: unknown): ThemeSnapshot {
   const { layout: rawLayout, photos: rawPhotos } = record(value);
   const layout = validateLayout(rawLayout);
-  delete layout.iconImages; // Snapshot images already have their own authoritative slots.
   const photos = record(rawPhotos), safePhotos = {} as ThemeSnapshot["photos"];
   for (const slot of slots) {
     if (!Object.hasOwn(photos, slot)) throw Error("主题图片项不完整。");
     const source = imageSource(photos[slot]);
     if (photos[slot] && !source) throw Error("主题含有无效图片地址。");
-    safePhotos[slot] = await resolvePhoto(source);
-  }
-  const dock = layout.legacyDecoration?.dock;
-  if (dock && typeof dock === "object" && "image" in dock) {
-    dock.image = await resolvePhoto(dock.image);
+    safePhotos[slot] = source;
   }
   return { layout, photos: safePhotos };
 }
 
-async function convertLegacy(value: unknown, theme: ThemeId) {
-  const old = record(value), profile = record(old.profile);
-  if (profile.version !== 1 || !Array.isArray(old.iconLayout) || !Array.isArray(old.widgets) || !Array.isArray(old.dockLayout))
-    throw Error("旧版主题文件格式不正确。");
-  const layout = importLegacyLayout(theme, old, true), photos: Record<string, unknown> = { wallpaper: record(profile.wallpaper).source ?? null, polaroid: null };
-  for (const id of Object.keys(APP_REGISTRY)) photos["icon:" + id] = record(profile.icons)[id] ?? null;
-  return validateSnapshot({ layout, photos });
-}
-
 export async function captureTheme(layout: DesktopState): Promise<ThemeSnapshot> {
-  const photos = Object.fromEntries(await Promise.all(slots.map(async slot => [
-    slot, await readPhoto(slot, slot.startsWith("icon:") ? layout.iconImages?.[slot.slice(5) as BuiltinAppId] : undefined)
-  ])));
+  const photos = Object.fromEntries(await Promise.all(slots.map(async slot => [slot, await readPhoto(slot)])));
   return validateSnapshot({ layout, photos });
 }
 
-export async function loadNamedPresets(theme: ThemeId): Promise<NamedPreset[]> {
-  const stored = await readPresetList<NamedPreset[]>();
-  if (stored) return stored;
-  const old = readLegacyTheme()?.presets;
-  if (!Array.isArray(old)) return [];
-  const migrated: NamedPreset[] = [];
-  for (const p of old.slice(0, 10)) {
-    try {
-      migrated.push({
-        id: typeof p.id === "string" ? p.id : crypto.randomUUID(),
-        name: String(p.name || "旧主题").slice(0, 60),
-        snapshot: await convertLegacy(p.snapshot, theme),
-      });
-    } catch { /* One damaged legacy preset must not discard the rest. */ }
-  }
-  await savePresetList(migrated);
-  return migrated;
+export async function loadNamedPresets(): Promise<NamedPreset[]> {
+  return (await readPresetList<NamedPreset[]>()) ?? [];
 }
 export { savePresetList };
 
-export async function importThemeFile(file: File, theme: ThemeId) {
+export async function importThemeFile(file: File) {
   if (file.size > maxPackage) throw Error("主题文件超过 20 MB。");
   const raw = record(JSON.parse(await file.text()));
   if (raw.schema !== "companion-phone.theme") throw Error("不是 VEIL 主题文件。");
-  if (raw.version === 1) return convertLegacy(raw.snapshot, theme);
   if (raw.version === 2) return validateSnapshot(raw.snapshot);
   throw Error("主题文件版本不受支持。");
 }

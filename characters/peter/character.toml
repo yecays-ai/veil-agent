@@ -103,10 +103,9 @@ max_steps = 4
 daily_budget_cny = "1"
 
 [profile]
-# The original Markdown and JSON files are migration sources for learned-context.sqlite3.
+# The file stem identifies the SQLite profile and its revision history.
 file = "learned-context.json"
 learned = true
-legacy_file = "about-lan.md"
 # Ticket 422: the small stable relationship base carried into every normal request. It is built from
 # the relationship items (confirmed / uncertain / outdated) in the same file, whole items only, and it
 # is never dropped silently: a part that no longer fits is recorded as degraded. To change these

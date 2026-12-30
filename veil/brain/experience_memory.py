@@ -1,4 +1,4 @@
-"""Recent experience context, chat cursor reuse for Dream, and legacy draft cleanup.
+"""Recent experience context, Dream review and memory erasure.
 
 Daytime background LLM consolidation is retired: the main model records and updates
 memories directly during chat/autonomy, and Dream discovers unreviewed chat via chat.jsonl.
@@ -25,7 +25,7 @@ from veil.core.agent_types import character_chat_text, is_shared_chat_message, m
 
 __all__ = [
     'BACKFILL', 'ExperienceMemory', 'chat_source_guard', 'chat_source_version',
-    'cursor', 'pending_chat', 'erase_experience_drafts', 'load_settings', 'readable_chat_text',
+    'pending_chat', 'erase_experience_drafts', 'load_settings', 'readable_chat_text',
     'stale_chat_drafts', 'verified_versions', 'visible_chat',
 ]
 BACKFILL = timedelta(days=3)
@@ -38,10 +38,8 @@ def readable_chat_text(row, mid):
         return character_chat_text(row.get('content'), mid)
 
 
-def visible_chat(rows, start=0, *, ids=None, outside=None, since=None):
-    indexes = range(len(rows) - 1, start - 1, -1) if since else range(start, len(rows))
-    for index in indexes:
-        row = rows[index]
+def visible_chat(rows, *, ids=None, outside=None, since=None):
+    for row in reversed(rows) if since else rows:
         stamp = aware_record_time(row.get('time')) if since else None
         if stamp and stamp < since:
             break
@@ -125,44 +123,6 @@ def chat_source_guard(memory, versions, *, message_ids=(), saved_at=None):
     return current
 
 
-def cursor(rows, events, now):
-    """Reuse legacy experience-memory.jsonl cursor when present; otherwise backfill 3 days."""
-    for event in reversed(events):
-        if event.get('kind') not in ('checkpoint', 'start'):
-            continue
-        mid = event.get('through_message_id')
-        next_id = event.get('next_message_id')
-        pos = event.get('through_position')
-        if type(pos) is int and 0 <= pos <= len(rows):
-            matches_next = bool(next_id and pos < len(rows) and message_id_for(rows[pos]) == next_id)
-            matches_prev = bool(mid and pos > 0 and message_id_for(rows[pos - 1]) == mid)
-            if matches_next or matches_prev:
-                return pos
-        for wanted, advance in ((next_id, 0), (mid, 1)):
-            if isinstance(wanted, str):
-                for i in range(len(rows) - 1, -1, -1):
-                    if message_id_for(rows[i]) == wanted:
-                        return i + advance
-        if anchors := set(event.get('through_anchors') or []):
-            end = min(pos, len(rows)) if type(pos) is int and pos >= 0 else len(rows)
-            for i in range(end - 1, -1, -1):
-                if message_id_for(rows[i]) in anchors:
-                    return i + 1
-        if event.get('kind') == 'start':
-            if (started := aware_record_time(event.get('time'))) is None:
-                return 0
-            cutoff = started - BACKFILL
-            return next((i for i, r in enumerate(rows) if (s := aware_record_time(r.get('time'))) is None or s >= cutoff), len(rows))
-    if any(e.get('kind') == 'checkpoint' for e in events):
-        return 0
-    cutoff, start = now - BACKFILL, len(rows)
-    for i in range(len(rows) - 1, -1, -1):
-        if (stamp := aware_record_time(rows[i].get('time'))) is not None and stamp < cutoff:
-            break
-        start = i
-    return start
-
-
 def erase_experience_drafts(store, role, memory_id):
     """Scrub legacy experience ledgers for an erased memory while leaving unrelated records intact."""
     from veil.paths import atomic_write_bytes
@@ -212,11 +172,8 @@ def erase_experience_drafts(store, role, memory_id):
 
 def _unreviewed(store, role, state, now, *, active=None, outside=None, since=None):
     rows = store.read_incremental(f'{role}/chat.jsonl')
-    if not rows:
-        return
-    started = aware_record_time(state['chat_started_at']) or now
-    start = cursor(rows, store.read_incremental(f'{role}/{REVIEW_LEDGER}'), started)
-    for item in visible_chat(rows, start, outside=outside, since=since):
+    cutoff = (aware_record_time(state['chat_started_at']) or now) - BACKFILL
+    for item in visible_chat(rows, outside=outside, since=max(since, cutoff) if since else cutoff):
         if active is not None:
             active.add(item['id'])
         if state['processed_chat'].get(item['id']) != item['version'][:16] and not contains_secret(item['text']):
@@ -225,7 +182,9 @@ def _unreviewed(store, role, state, now, *, active=None, outside=None, since=Non
 
 def pending_chat(store, role, state, now):
     active = set()
-    return list(_unreviewed(store, role, state, now, active=active)), active
+    pending = list(_unreviewed(store, role, state, now, active=active))
+    pending.reverse()
+    return pending, active
 
 
 class ExperienceMemory:

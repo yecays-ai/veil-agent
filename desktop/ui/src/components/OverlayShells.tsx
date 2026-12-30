@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ChevronLeft, X } from "lucide-react";
-import { useDismiss } from "./uiPrimitives";
+import { ChevronLeft } from "lucide-react";
+import { CloseButton, useDismiss } from "./uiPrimitives";
 
 function portal(node: ReactNode) {
   return typeof document !== "undefined" ? createPortal(node, document.body) : node;
@@ -136,15 +136,7 @@ export function DrawerShell({
         {mobileFullPage ? (
           <span className="w-[62px] shrink-0" aria-hidden="true" />
         ) : (
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={`关闭${title}`}
-            className="w-8 h-8 rounded-full flex items-center justify-center cursor-pointer transition-colors hover:bg-black/[0.05]"
-            style={{ backgroundColor: "var(--veil-surface-muted)", color: "var(--veil-ink-secondary)" }}
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <CloseButton onClose={onClose} label={`关闭${title}`} />
         )}
       </header>
       <div

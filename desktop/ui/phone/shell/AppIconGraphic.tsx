@@ -2,8 +2,8 @@ import { usePhonePhoto } from "../lib/image-upload";
 import type { BuiltinAppId } from "../model/types";
 import { APP_REGISTRY } from "../model/apps";
 
-export function AppIconGraphic({ id, mini = false, source }: { id: BuiltinAppId; mini?: boolean; source?: string }) {
-  const [image] = usePhonePhoto(`icon:${id}`, source);
+export function AppIconGraphic({ id, mini = false }: { id: BuiltinAppId; mini?: boolean }) {
+  const [image] = usePhonePhoto(`icon:${id}`);
   const app = APP_REGISTRY[id];
   const Icon = app.icon;
   const iconClass = "tone" in app ? "app-icon-box tone-alt" : "app-icon-box";

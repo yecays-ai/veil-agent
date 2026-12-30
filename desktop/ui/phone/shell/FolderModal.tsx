@@ -5,7 +5,6 @@ import { AppIconGraphic } from "./AppIconGraphic";
 
 interface FolderModalProps {
   folder: DesktopFolder;
-  iconImages?: Partial<Record<BuiltinAppId, string>>;
   editMode: boolean;
   onClose: () => void;
   onRename: (name: string) => void;
@@ -37,7 +36,7 @@ export function FolderModal(props: FolderModalProps) {
           return (
             <div key={appId} className="relative">
               <button type="button" className="app-tile" disabled={editMode} onClick={() => { props.onClose(); props.onOpenApp(appId); }}>
-                <AppIconGraphic id={appId} source={props.iconImages?.[appId]} />
+                <AppIconGraphic id={appId} />
                 <span className="app-icon-label">{app.name}</span>
               </button>
               {editMode && (

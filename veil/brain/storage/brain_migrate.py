@@ -1,7 +1,6 @@
 """Commit and verify event ledgers before archiving their original bytes."""
 from __future__ import annotations
 
-import base64
 import json
 import os
 import sqlite3
@@ -17,67 +16,26 @@ from veil.paths import atomic_write_bytes
 
 
 @contextmanager
-def profile_revisions(path, legacy_body, versions, journal, *, writing=False):
-    path = Path(path)
-    created = not path.exists() or path.stat().st_size == 0
-    committed = False
-    db = sqlite3.connect(path, timeout=30)
-    try:
-        with db:
+def profile_revisions(path, profile_version, *, writing=False):
+    with closing(sqlite3.connect(path, timeout=30)) as db, db:
+        version = db.execute('PRAGMA user_version').fetchone()[0]
+        if writing or version == 0:
+            db.execute('BEGIN IMMEDIATE')
             version = db.execute('PRAGMA user_version').fetchone()[0]
-            if writing or version == 0:
-                db.execute('BEGIN IMMEDIATE')
-                version = db.execute('PRAGMA user_version').fetchone()[0]
-                if version == 0:
-                    db.execute("CREATE TABLE revisions (seq INTEGER PRIMARY KEY, body TEXT, change TEXT)")
-                    raw, history = _legacy_profile_snapshot(legacy_body, versions, journal)
-                    db.executemany('INSERT INTO revisions(change) VALUES(?)', ((line,) for line in history))
-                    if raw is not None:
-                        db.execute('INSERT INTO revisions(body) VALUES(?)', (raw,))
-                    db.execute('PRAGMA user_version=1')
-            if version not in (0, 1):
-                raise ValueError('Unsupported profile database version')
-            yield db
-        committed = db.execute('PRAGMA user_version').fetchone()[0] != 0
-    finally:
-        db.close()
-        if created and not committed:
-            path.unlink(missing_ok=True)
-
-
-def _legacy_profile_snapshot(legacy_body, versions, journal):
-    # Interpret the last published legacy transaction without mutating old backup files.
-    def read(path):
-        try:
-            return path.read_bytes()
-        except FileNotFoundError:
-            return None
-
-    record = read(journal)
-    raw, history = read(legacy_body), read(versions)
-    if record is not None:
-        pending = json.loads(record)
-        if pending['state'] == 'prepared':
-            raw = pending['body']
-            raw = base64.b64decode(raw, validate=True) if raw is not None else None
-            length = pending['versions_size']
-            if length is None:
-                history = None
-            elif type(length) is not int or not 0 <= length <= len(history or b''):
-                raise ValueError('Incomplete legacy profile history')
-            else:
-                history = (history or b'')[:length]
-        elif pending['state'] != 'committed':
-            raise ValueError('Invalid legacy profile transaction')
-    rows = []
-    for line in (history or b'').decode('utf-8', errors='replace').splitlines():
-        try:
-            if isinstance(json.loads(line), dict):
-                rows.append(line)
-        except ValueError:
-            continue
-    return raw.decode('utf-8') if raw is not None else None, rows
-
+        if version == 0:
+            db.execute('CREATE TABLE revisions (seq INTEGER PRIMARY KEY, body TEXT, change TEXT)')
+            empty = {
+                'version': profile_version, 'updated_at': '',
+                'facts': {'text': '', 'updated_at': '', 'lan_text': []},
+                'growth': {'text': '', 'updated_at': ''},
+                'relationship': {'items': [], 'vetoed': [], 'updated_at': ''},
+                'ongoing': {'items': [], 'updated_at': ''},
+            }
+            db.execute('INSERT INTO revisions(body) VALUES(?)', (json.dumps(empty),))
+            db.execute('PRAGMA user_version=1')
+        elif version != 1:
+            raise ValueError(f'{path.name} 的数据库版本不受支持。')
+        yield db
 
 def _archive_dir(role_dir):
     return role_dir / 'archive' / ('pre-p3-2-event-ledgers-' + time.strftime('%Y%m%dT%H%M%S'))

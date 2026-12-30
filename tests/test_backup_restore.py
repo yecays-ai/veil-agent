@@ -122,7 +122,7 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         restored = LearnedContext(self.target / 'data', 'fixture', settings)
         self.assertEqual(restored.read()['growth']['text'], 'A fictional lesson.')
         self.assertEqual(restored.read_version_history(), versions)
-        self.assertFalse(restored.versions.exists())
+        self.assertTrue(restored.path.is_file())
 
     def test_backup_destination_inside_project_is_rejected(self):
         with self.assertRaises(backup_restore.BackupError):

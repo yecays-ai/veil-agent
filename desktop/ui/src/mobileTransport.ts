@@ -177,7 +177,6 @@ export function installMobileTransport(): MobileTransport | null {
       input.remove();
       if (!copied) throw new Error("复制失败");
     },
-    getVisualTheme: async () => ({ visualTheme: localStorage.getItem("veil-mobile-visual-theme") }),
     saveTheme: async (theme) => {
       localStorage.setItem("veil-mobile-visual-theme", theme);
     },
@@ -197,10 +196,6 @@ export function installMobileTransport(): MobileTransport | null {
     onAvatarChanged: (listener) => {
       avatarListeners.add(listener);
       return () => avatarListeners.delete(listener);
-    },
-    getBackground: async () => {
-      const response = await request("/api/mobile/background");
-      return response.ok ? response.data.dataUrl || null : null;
     },
     windowControl: async () => false,
     onWindowMaximized: () => () => {},

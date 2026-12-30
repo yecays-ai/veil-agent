@@ -16,7 +16,6 @@ CONFIG = '''
 [profile]
 file = "learned-context.json"
 learned = true
-legacy_file = "about-lan.md"
 max_bytes = 4000
 [user_persona]
 file = "lan.md"
@@ -33,7 +32,8 @@ class LearnedContextChatTests(unittest.TestCase):
         (self.root / 'persona' / 'lan.md').write_text('Lan is a designer.', encoding='utf-8')
         self.store = Store(self.root / 'data')
         (self.root / 'data' / 'test').mkdir(parents=True, exist_ok=True)
-        (self.root / 'data' / 'test' / 'about-lan.md').write_text('Lan likes blue.\n', encoding='utf-8')
+        from veil.brain.learned_context import LearnedContext
+        LearnedContext(self.store.root, 'test', self.cfg.profile).save_section('facts', 'Lan likes blue.')
         self.prompts = []
 
     def chat(self):

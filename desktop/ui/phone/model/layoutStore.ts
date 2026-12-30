@@ -14,15 +14,14 @@ import {
   type DesktopAddition,
 } from "./types";
 import { isFolderId } from "./apps";
-import { createPreset, importLegacyLayout, validateLayout } from "./presets";
+import { createPreset, validateLayout } from "./presets";
 
 const STORAGE_KEY = "veil.phone.desktop.layout.v2";
 
 export function loadDesktopState(defaultTheme: ThemeId = "mist"): DesktopState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    const layout = raw ? JSON.parse(raw) : importLegacyLayout(defaultTheme);
-    return validateLayout({ ...layout, theme: defaultTheme });
+    return raw ? validateLayout({ ...JSON.parse(raw), theme: defaultTheme }) : createPreset("minimal", defaultTheme);
   } catch {
     return createPreset("minimal", defaultTheme);
   }

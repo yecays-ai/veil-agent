@@ -12,7 +12,7 @@ import {
   saveDesktopState,
 } from "./model/layoutStore";
 import { createPreset, type ThemeSnapshot } from "./model/presets";
-import { migrateIconImages, savePhotos, usePhonePhoto } from "./lib/image-upload";
+import { savePhotos, usePhonePhoto } from "./lib/image-upload";
 import { PhoneViewportShell } from "./shell/PhoneViewportShell";
 import { DesktopWorkspace } from "./shell/DesktopWorkspace";
 import { FolderModal } from "./shell/FolderModal";
@@ -50,18 +50,6 @@ export function PhoneHomeShell(props: PhoneHomeShellProps) {
   }, [theme]);
 
   useEffect(() => {
-    if (!state.iconImages) return;
-    let active = true;
-    void migrateIconImages(state.iconImages).then(() => {
-      if (active) setState(prev => ({ ...prev, iconImages: undefined }));
-    }).catch(() => {
-      if (active) setLayoutError("旧图标未迁移，原图仍保留，请检查存储空间。");
-    });
-    return () => { active = false; };
-  }, [state.iconImages]);
-
-  useEffect(() => {
-    if (state.iconImages) return;
     try {
       saveDesktopState(state);
       setLayoutError("");
@@ -73,7 +61,6 @@ export function PhoneHomeShell(props: PhoneHomeShellProps) {
   const handleSelectPreset = (preset: LayoutPresetId) => {
     setState((prev) => ({
       ...createPreset(preset, theme),
-      iconImages: prev.iconImages,
       wallpaperFit: prev.wallpaperFit,
       legacyDecoration: prev.legacyDecoration,
       wallpaperBlur: prev.wallpaperBlur ?? 6,
@@ -129,7 +116,6 @@ export function PhoneHomeShell(props: PhoneHomeShellProps) {
       {openFolder && (
         <FolderModal
           folder={openFolder}
-          iconImages={state.iconImages}
           editMode={editMode}
           onClose={() => setOpenFolderId(null)}
           onRename={(name) =>

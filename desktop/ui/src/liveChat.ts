@@ -101,7 +101,6 @@ declare global {
       stickerUrl: (name: string) => Promise<string>;
       chooseCharacter?: () => Promise<boolean>;
       getAvatar: () => Promise<string | null>;
-      getBackground?: () => Promise<string | null>;
       saveAvatar?: (data: string) => Promise<unknown>;
       clearAvatar?: () => Promise<boolean>;
       onAvatarChanged?: (cb: (data: string | null) => void) => void | (() => void);

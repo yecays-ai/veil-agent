@@ -195,6 +195,10 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertEqual(len(view['versions']), 1)
         self.assertIn('+New fixture', view['versions'][0]['diff'])
         self.assertFalse(view['consolidation']['available'])
+        consolidation = self.hub.chat.consolidation = Mock()
+        consolidation.history.return_value = {'available': True, 'recent_runs': []}
+        self.assertTrue(self.get('/api/peter-page?view=cognition')['consolidation']['available'])
+        consolidation.status.assert_not_called()
         profile.read_version_history.side_effect = OSError('fixture history unavailable')
         with self.assertLogs('veil.server.local_http', level='WARNING'):
             degraded = self.get('/api/peter-page?view=cognition')

@@ -30,7 +30,6 @@ output_cny_per_million = "8"
 [profile]
 file = "learned-context.json"
 learned = true
-legacy_file = "about-lan.md"
 max_bytes = 4000
 [user_persona]
 file = "lan.md"
@@ -51,7 +50,6 @@ class PeterPageTests(unittest.TestCase):
         cfg = load_character(self.root, 'test')
         store = Store(self.root / 'data')
         (self.root / 'data' / 'test').mkdir(parents=True, exist_ok=True)
-        (self.root / 'data' / 'test' / 'about-lan.md').write_text('Lan likes blue.\n', encoding='utf-8')
         chat = Chat(cfg, store, Budget(store), Mock(return_value=('ok', 1, 1, 0)), output=lambda _: None)
         self.hub = Hub.__new__(Hub)
         self.hub.chat = chat

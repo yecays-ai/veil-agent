@@ -65,13 +65,6 @@ const CHAT_GET = new Map([
   ['/api/budget/summary', [noQuery, BUDGET_VIEWS]],
   ['/api/brain/health/archive', [noQuery, MEMORY_VIEWS]],
   ['/api/brain/overview', [noQuery, MEMORY_VIEWS]],
-  ['/api/brain/consolidation', [
-    (p, keys) => onlyKeys('limit', 'experience_page', 'experience_limit')(p, keys)
-      && optional(p, 'limit', /^[0-9]{1,2}$/)
-      && optional(p, 'experience_page', /^[0-9]{1,4}$/)
-      && optional(p, 'experience_limit', /^[0-9]{1,3}$/),
-    BRAIN_VIEWS,
-  ]],
   ['/api/memory/library', [
     (p, keys) => (keys.length === 1 && keys[0] === 'id' && memoryId.test(p.get('id') || ''))
       || (onlyKeys('q', 'status', 'kind', 'source', 'sort', 'limit', 'offset')(p, keys)

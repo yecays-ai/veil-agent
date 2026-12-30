@@ -379,7 +379,7 @@ def _scan_historical_snapshots(root, role_id, rdir, period, dt_from, dt_to, time
     snapshot_rows, snap_failed = read_observations(
         health_reports_dir(root, role_id) / 'health-snapshots.jsonl',
         predicate=lambda row: _in_range(row.get('scanned_at') or row.get('day'), dt_from, dt_to))
-    learned_count, learned_failed = None, False
+    learned_count, learned_failed = 0, False
     try:
         learned_db = rdir / 'learned-context.sqlite3'
         if learned_db.stat().st_size > 0:
@@ -390,10 +390,6 @@ def _scan_historical_snapshots(root, role_id, rdir, period, dt_from, dt_to, time
         pass
     except (sqlite3.Error, ValueError, TypeError, OSError):
         learned_count, learned_failed = 0, True
-    if learned_count is None:
-        learned_rows, learned_failed = read_observations(
-            rdir / 'learned-context.versions.jsonl', predicate=lambda row: _in_range(row.get('time'), dt_from, dt_to))
-        learned_count = len(learned_rows)
     period['growth']['learned_context_changes'] = learned_count
     if snap_failed or learned_failed:
         period['coverage'].update(history_read_failed=True, note='历史快照或认知版本文件读不完整，期间覆盖不能当成完整。')

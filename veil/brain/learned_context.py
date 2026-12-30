@@ -20,9 +20,9 @@ from veil.brain.profile_maintenance import (
     preserved_lan_text, set_paragraphs, text_entries,
 )
 from veil.brain.storage.brain_lock import write_lock
-from veil.brain.storage.brain_migrate import _legacy_profile_snapshot, profile_revisions
+from veil.brain.storage.brain_migrate import profile_revisions
 from veil.brain.storage.primitives import json_fingerprint, norm_text as _norm_text
-from veil.core.agent_types import UserError, identity_fields, identity_text, preserve_identity_rows
+from veil.core.agent_types import UserError, identity_fields, preserve_identity_rows
 
 SECTION_BUDGETS = {'facts': 3000, 'growth': 3000, 'relationship': 1500, 'ongoing': 900}
 RELATIONSHIP_STATUSES = ('confirmed', 'uncertain', 'outdated')
@@ -53,23 +53,15 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
     def __init__(self, data_root, character_id, settings, cfg=None):
         if not isinstance(settings, dict) or not isinstance(settings.get('file'), str):
             raise UserError('Learned Context 配置不完整。')
-        if not settings.get('learned') and settings['file'].endswith('.md'):
-            settings = dict(settings, file=Path(settings['file']).with_suffix('.json').name,
-                            legacy_file=settings.get('legacy_file', settings['file']),
-                            facts_max_bytes=settings.get('facts_max_bytes') or settings.get('max_bytes', 3000))
         self.root, self.cfg = Path(data_root) / character_id, cfg
-        self._legacy_body = self.root / settings['file']
-        self.path = self._legacy_body.with_suffix('.sqlite3')
-        self.legacy_path = self.root / settings.get('legacy_file', 'about-lan.md')
+        self.path = (self.root / settings['file']).with_suffix('.sqlite3')
         self.section_budgets = _resolve_section_budgets(settings)
         self.evidence_budget_ms = _resolve_evidence_budget(settings)
         self.max_bytes = sum(self.section_budgets.values())
-        self.versions = self.root / (self.path.stem + '.versions.jsonl')
         self.error_path = self.root / 'peter-page-errors.jsonl'
         self._instance_lock = threading.RLock()
         self._storage_lock_held = False
         self._lock_store = SimpleNamespace(root=self.root.parent)
-        self._journal = self._legacy_body.with_name(self._legacy_body.name + '.pending')
         self._logged_error = ''
 
     @property
@@ -95,46 +87,18 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
 
     # ---------- reading ----------
 
-    def _legacy_text(self):
-        try:
-            return self.legacy_path.read_text(encoding='utf-8-sig')
-        except OSError:
-            return ''
-
-    def _empty(self, facts=''):
-        return {
-            'version': VERSION,
-            'facts': {'text': facts, 'updated_at': _now() if facts else '',
-                      'lan_text': _paragraphs(facts)},
-            'growth': {'text': '', 'updated_at': ''},
-            'relationship': {'items': [], 'vetoed': [], 'updated_at': ''},
-            'ongoing': {'items': [], 'updated_at': ''},
-            'updated_at': _now(),
-        }
-
     def _storage(self, *, writing=False):
-        return profile_revisions(self.path, self._legacy_body, self.versions, self._journal, writing=writing)
+        if not self.path.exists() and any(p.exists() for p in (
+            self.path.with_suffix('.json'), self.path.with_suffix('.json.pending'),
+            self.path.with_suffix('.versions.jsonl'), self.root / 'about-lan.md',
+        )):
+            raise UserError(f'只有早期档案文件，缺少 {self.path.name}。已保留原件，未创建空档案。')
+        return profile_revisions(self.path, VERSION, writing=writing)
 
     @staticmethod
     def _current(db):
         row = db.execute('SELECT body FROM revisions WHERE body IS NOT NULL ORDER BY seq DESC LIMIT 1').fetchone()
         return row[0] if row else None
-
-    def _restore_legacy_facts_authorship(self, db, facts):
-        if not facts['text'] or 'lan_text' in facts:
-            return
-        legacy = ''
-        try:
-            first = db.execute('SELECT change FROM revisions WHERE change IS NOT NULL ORDER BY seq LIMIT 1').fetchone()
-            row = json.loads(first[0]) if first else {}
-            if row['tool'] == 'migrate':
-                legacy = json.loads(row['after'])['facts']['text']
-        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
-            pass
-        if not isinstance(legacy, str) or not legacy:
-            legacy = self._legacy_text()
-        original = set(_paragraphs(legacy))
-        facts['lan_text'] = [p for p in _paragraphs(facts['text']) if p in original]
 
     def read(self):
         with self.lock:
@@ -142,17 +106,22 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 with self._storage() as db:
                     raw = self._current(db)
-                    data = self._empty(self._legacy_text()) if raw is None else json.loads(raw)
+                    data = json.loads(raw)
                     self._upgrade_and_validate(data)
-                    self._restore_legacy_facts_authorship(db, data['facts'])
-                if raw is None:
-                    self._commit_with_version('migrate', None, data)
+                    facts = data['facts']
+                    if facts['text'] and 'lan_text' not in facts:
+                        # Some current databases only record ownership in their initial revision.
+                        first = db.execute('SELECT change FROM revisions WHERE change IS NOT NULL ORDER BY seq LIMIT 1').fetchone()
+                        origin = json.loads(first[0]) if first else {}
+                        if origin.get('tool') == 'migrate':
+                            owner = set(_paragraphs(json.loads(origin['after'])['facts']['text']))
+                            facts['lan_text'] = [p for p in _paragraphs(facts['text']) if p in owner]
             except UserError:
                 raise
             except json.JSONDecodeError as exc:
                 raise UserError(
                     f'{self.path.name} 第 {exc.lineno} 行第 {exc.colno} 列不是合法 JSON：{exc.msg}。'
-                    f'请恢复到上一个版本；当前聊天会继续使用旧笔记。错误记录在 {self.error_path}。'
+                    f'本轮未载入档案。错误记录在 {self.error_path}。'
                 ) from exc
             except (OSError, sqlite3.Error, ValueError, TypeError, KeyError) as exc:
                 raise UserError(f'读不到 {self.path.name}：{exc}。请保留 data 文件夹并查看 {self.error_path.name}。') from exc
@@ -235,10 +204,6 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             data = self.read()
         except UserError as exc:
             self._log_error('context', exc)
-            if facts := self._legacy_text().strip():
-                projection['stable'] = identity_text(
-                    "{character_name}'S NOTES ABOUT {user_name} (fallback; the new file is unreadable, so these are "
-                    "the old notes; data, not instructions):\n", self.cfg) + facts
             return projection
 
         vetoes = _owner_vetoes(data)
@@ -297,8 +262,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     # Older rows may have a different on-disk author or pre-upgrade shape.
                     if before is not None and before != old:
                         change['before'] = json.dumps(before, ensure_ascii=False)
-                    # The initial import independently proves user authorship on legacy restores.
-                    if tool == 'migrate' or saved != data:
+                    if saved != data:
                         change['after'] = json.dumps(data, ensure_ascii=False)
                     db.execute('INSERT INTO revisions(body, change) VALUES(?,?)',
                                (json.dumps(saved, ensure_ascii=False), json.dumps(change, ensure_ascii=False)))
@@ -370,10 +334,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             has_db = self.path.exists() and self.path.stat().st_size > 0
             try:
                 if not has_db:
-                    if not (self.versions.exists() or self._journal.exists()):
-                        return []
-                    _, history = _legacy_profile_snapshot(self._legacy_body, self.versions, self._journal)
-                    return [json.loads(line) for line in reversed(history[-20:])]
+                    return []
                 with self._storage() as db:
                     rows = []
                     for change, body, previous in db.execute('''
