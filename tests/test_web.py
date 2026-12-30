@@ -377,6 +377,27 @@ class WebTests(unittest.TestCase):
             result, _ = query_chat_history(chat, args, wrap_untrusted_tool_data)
             self.assertNotIn('blocked special words', result)
 
+    def test_remove_retires_every_interaction_at_same_timestamp(self):
+        from veil.server.chat_timeline import restore_chat_timeline
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        self.hub.chat, self.hub.ready = chat, True
+        stamp = datetime.now(timezone.utc).isoformat()
+        self.store.append(chat.path, {'role': 'assistant', 'message_id': 'same-time',
+                                      'content': 'Shared moment', 'time': stamp})
+        restore_chat_timeline(self.hub, chat)
+        for kind, extra in [('favorite', {}), ('react', {'emoji': 'x'})]:
+            interaction._append_event(chat, {'kind': kind, 'actor': 'user', 'at': stamp,
+                                             'message_id': 'same-time', **extra})
+        notices = [e for e in self.hub.events if e['kind'] == 'interaction_activity']
+        self.assertEqual(len(notices), 2)
+        self.hub.busy = False
+        self.assertEqual(self.call('/api/message/action', {'action': 'delete', 'message_id': 'same-time'})[0], 200)
+        removed = [e for e in self.hub.events if e['kind'] == 'message_removed'][-1]
+        self.assertEqual(set(removed['activity_texts']), {e['id'] for e in notices})
+        self.assertTrue(all('message_id' not in e for e in notices))
+        self.assertTrue(all('原消息已不可用' in e['text'] for e in notices))
+        self.assertNotEqual(notices[0]['text'], notices[1]['text'])
+
     def test_character_favorite_optional_note_is_projected_live_and_in_archive(self):
         from veil.server.chat_timeline import restore_chat_timeline
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)

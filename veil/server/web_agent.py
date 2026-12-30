@@ -581,15 +581,15 @@ class Hub:
         for event in self.events:
             if event['kind'] == 'interaction_activity' and event.get('message_id') in ids:
                 mid = event.pop('message_id')
-                notices[mid, event['time']] = event
+                notices.setdefault((mid, event['time']), []).append(event)
         changes = {}
         if notices:
             for item in interaction.read_interactions(self.chat):
                 mid = item.get('message_id')
-                if notice := notices.get((mid, item['at'])):
-                    if activity := interaction.interaction_activity(self.chat, item):
-                        notice['text'] = activity['text']
-                        changes.setdefault(mid, {})[notice['id']] = activity['text']
+                if (group := notices.get((mid, item['at']))) and (activity := interaction.interaction_activity(self.chat, item)):
+                    notice = group.pop(0)
+                    notice['text'] = activity['text']
+                    changes.setdefault(mid, {})[notice['id']] = activity['text']
         return changes
 
     def publish_removed(self, rows, *, recalled=False, draft_id=None):
