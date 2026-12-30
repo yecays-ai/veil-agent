@@ -14,6 +14,9 @@ from veil.core.model_settings import SettingsError
 from veil.tools.host_files import workspace_relative_path
 
 
+GARDEN_WAKE_NOTE = "Garden signals that it may be your turn. Check the current game state with Garden MCP get_my_status if you want to investigate."
+
+
 def _format_duration(seconds):
     total = max(0, int(seconds))
     if total < 60:
@@ -173,7 +176,7 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
         approvals_text = controller.chat.pending_approvals.context()
     except UserError:
         approvals_text = ''
-    scheduled_reason = ('Scheduled wake note: '
+    scheduled_reason = (('External wake hint: ' if wake_reason == GARDEN_WAKE_NOTE else 'Scheduled wake note: ')
                         + json.dumps(wake_reason, ensure_ascii=False) + '\n') if wake_reason else ''
     presence = presence_text(controller, rows, stamp)
     sections = {

@@ -74,7 +74,7 @@ def read(target=None, check=None):
     try:
         # Windows UI tools can leave the caller in an STA without a message loop.
         with ThreadPoolExecutor(max_workers=1) as worker:
-            return worker.submit(asyncio.run, _read(target, check)).result()
+            return worker.submit(lambda: asyncio.run(_read(target, check))).result()
     except TimeoutError as exc:
         raise ValueError('等待手环实时心率超时，本次没有收到可用读数。') from exc
     except ImportError as exc:

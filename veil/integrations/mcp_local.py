@@ -98,9 +98,13 @@ def package_metadata(raw, *, installed=False):
     return metadata
 
 
+def valid_id(sid):
+    return isinstance(sid, str) and NAME.fullmatch(sid) is not None and '__' not in sid and not sid.endswith('_')
+
+
 def validate_service(raw):
     sid = raw.get('id') if isinstance(raw, dict) else None
-    if not isinstance(sid, str) or not NAME.fullmatch(sid) or '__' in sid or sid.endswith('_'):
+    if not valid_id(sid):
         raise MCPConfigError('服务 ID 只能使用小写字母、数字和下划线，并以字母开头。')
     if raw.get('builtin') is True:
         if 'package' in raw:
@@ -304,8 +308,7 @@ def local_row(root, sid, folder, *, enabled, permission):
 def import_manifest(services, manifest, revision, *, folder=None):
     """Register metadata for an existing role-local script; never start it on import/update."""
     sid = manifest.get('id') if isinstance(manifest, dict) else None
-    if (not isinstance(sid, str) or not NAME.fullmatch(sid) or not sid.startswith('self_')
-            or '__' in sid or sid.endswith('_')):
+    if not valid_id(sid) or not sid.startswith('self_'):
         raise MCPConfigError('扩展 id 必须是有效的 self_ 开头的本地脚本名。')
     metadata = package_metadata({k: v for k, v in manifest.items() if k != 'id'})
     with services.lock:
@@ -325,15 +328,16 @@ def import_manifest(services, manifest, revision, *, folder=None):
         row['package'] = metadata
         rows = [row if r['id'] == sid else r for r in services.config['services']]
         config = {**services.config, 'services': rows if old else [*rows, row]}
-    return services.save(config, expected_revision=revision)
+        to_close = services._commit_config(config, expected_revision=revision, imported=sid)
+    services._finish_save(to_close)
+    return services.view()
 
 
 def change_local(services, args, stop, *, folder=None):
     sid = args.get('id')
     action = args.get('action')
     if (set(args) != {'id', 'revision', 'action'} or type(args['revision']) is not int
-            or not isinstance(sid, str) or not NAME.fullmatch(sid) or not sid.startswith('self_')
-            or '__' in sid or sid.endswith('_') or action not in ('install', 'enable', 'disable', 'remove')):
+            or not valid_id(sid) or not sid.startswith('self_') or action not in ('install', 'enable', 'disable', 'remove')):
         raise MCPConfigError('Use action, revision and a valid self_ service id.')
     with services.lock:
         if services.config_error is not None or services.revision != args['revision']:

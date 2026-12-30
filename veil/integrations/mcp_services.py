@@ -117,18 +117,19 @@ class MCPServices:
         if (required or expected_revision is not None) and expected_revision != self.revision:
             raise MCPConflict('MCP 配置已在另一个窗口改变，请重试。')
 
-    def _commit_config(self, raw, expected_revision=None, *, verified=None):
+    def _commit_config(self, raw, expected_revision=None, *, verified=None, imported=None):
         self._check_revision(expected_revision)
         config = editable_config(raw, self.config)
         old = {r['id']: r for r in self.config['services']}
         for row in config['services']:
             previous = old.get(row['id'], {})
-            if previous.get('package') and not row.get('package'):
-                raise MCPConfigError('请通过扩展清单更新或移除扩展。')
-            if row.get('package'):
+            if row['id'] == imported:
+                row['enabled'] = False
+                continue
+            if row.get('package') or previous.get('package'):
                 if any(row.get(k) != previous.get(k) for k in ('package', 'command', 'args', 'cwd')):
-                    row['enabled'] = False
-                elif row['enabled'] and not previous.get('enabled'):
+                    raise MCPConfigError('请通过扩展清单更新或移除扩展。')
+                if row['enabled'] and not previous.get('enabled'):
                     if not self.host_execution_allowed():
                         raise MCPConfigError('当前角色未开启本机执行，不能启用本地扩展。')
                     try:
@@ -606,8 +607,9 @@ class MCPServices:
                                  'tools': [t.name for t in adapter.tools] if adapter else [],
                                  'error': err or link.error, 'error_at': link.error_at})
                     continue
+                source = {'source': local_script(svc)} if svc.get('package') else {}
                 if self.local_blocked(svc):
-                    rows.append({**svc, **({'source': local_script(svc)} if svc.get('package') else {}),
+                    rows.append({**svc, **source,
                                  'status': 'off', 'tools': [], 'error': 'Web is disabled.' if svc.get('managed') else 'Host execution is disabled.'})
                     continue
                 status = self._worker_status(svc, link)
@@ -619,7 +621,7 @@ class MCPServices:
                     missing = identity_text('部分 MCP 工具名称或参数说明不兼容，{character_name} 无法调用这些工具。', self.cfg)
                     error = f'{missing} {error}' if error else missing
                 rows.append({
-                    **svc, **({'source': local_script(svc)} if svc.get('package') else {}),
+                    **svc, **source,
                     'status': 'error' if status == 'closing' else status if active else 'off',
                     'tools': [n.removeprefix(f'{TOOL_PREFIX}{sid}__') for n in entries],
                     'observer_url': worker.observer_url if conn and svc.get('managed') == 'nowhere' else None,

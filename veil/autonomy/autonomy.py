@@ -158,6 +158,7 @@ class AutonomyController:
         self._read_rhythm()
         self.active, self.claimed_wake_reason, self.missed_shown = False, None, set()
         self.claimed_alarm_ids = set()
+        self.garden_wake_pending = False
 
     def _validate_rows(self):
         str_fields = ('started_at', 'finished_at', 'decision', 'reason', 'result_reason', 'current_focus', 'next_step')
@@ -524,6 +525,10 @@ class AutonomyController:
             due_alarms[:] = [a for a in due_alarms if a['alarm_id'] not in quiet_ids]
         return wake_context.routes_cooling(self.chat)
 
+    def garden_wake_enabled(self):
+        return (self.chat.cfg.autonomy.get('garden_wake_enabled') is True
+                and self.chat.mcp_services.permission_for('mcp__galatea_garden__get_my_status', host_task=False) != 'deny')
+
     def due(self, *, allow_periodic=True):
         return self._scheduled_wake(allow_periodic, claim=False)
 
@@ -544,6 +549,13 @@ class AutonomyController:
                 self.claimed_alarm_ids = ids
                 notes = [a['reason'] for a in alarms]
                 self.claimed_wake_reason = notes[0] if len(notes) == 1 else notes
+            return True
+        if self.garden_wake_pending and not self.garden_wake_enabled():
+            self.garden_wake_pending = False
+        if self.garden_wake_pending:
+            if claim:
+                self.claimed_alarm_ids.clear()
+                self.claimed_wake_reason = wake_context.GARDEN_WAKE_NOTE
             return True
         next_at = self.next_wake() if allow_periodic else None
         if next_at is None or current < next_at:
@@ -653,6 +665,8 @@ class AutonomyController:
                 if ids:
                     self._transition_alarms(ids, 'pending')
             finally:
+                if wake_reason == wake_context.GARDEN_WAKE_NOTE:
+                    self.garden_wake_pending = False
                 if state := self._background_state():
                     state.reset_claim()
             return
@@ -711,6 +725,8 @@ class AutonomyController:
             finally:
                 delivery.close()
                 self.active = False
+                if wake_reason == wake_context.GARDEN_WAKE_NOTE:
+                    self.garden_wake_pending = False
             if not self.rows or self.rows[-1].get('started_at') != started_at:
                 self._append(record)
             self.active_path.unlink(missing_ok=True)

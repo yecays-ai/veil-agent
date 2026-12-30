@@ -32,7 +32,7 @@ type Service = {
   error?: string;
   tools?: string[];
   observer_url?: string;
-  package?: { name: string; version: string; description: string };
+  package?: { name: string; version: string; description: string; sha256?: string };
   source?: string;
 };
 type Journey = {
@@ -158,6 +158,8 @@ export function McpToolsView({ mode = "desktop" }: Props) {
   const activeToolsCount = view?.enabled ? services.reduce((n, s) => n + (s.enabled ? s.tools?.length || 0 : 0), 0) : 0;
   const shown = services.filter((s) => filter === "all" || s.enabled === (filter === "active"));
   const switchDisabled = !view?.enabled || loading || saveTask.busy;
+
+  const serviceSwitchDisabled = (s: Service) => switchDisabled || (isMobile && !!s.package && !s.enabled);
 
   function edit(service?: Service) {
     formBase.current = view;
@@ -356,7 +358,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                     {isMobile && <ChevronRight className="absolute right-3 w-4 h-4 opacity-45" aria-hidden="true" />}
                   </button>
                   <div className={`flex items-center gap-2 shrink-0 ${isMobile ? "mr-6" : ""}`}>
-                    <HairlineSwitch checked={s.enabled} disabled={switchDisabled || (mode === "mobile" && !!s.package && !s.enabled)} ariaLabel={`开关 ${s.id}`} stopPropagation onChange={() => void toggle(s)} />
+                    <HairlineSwitch checked={s.enabled} disabled={serviceSwitchDisabled(s)} ariaLabel={`开关 ${s.id}`} stopPropagation onChange={() => void toggle(s)} />
                   </div>
                 </div>
               ))}
@@ -404,7 +406,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                     </div>
                     <div className="inline-flex gap-2.5 items-center text-sm">
                       <span style={{ color: "var(--veil-ink-secondary)" }}>启用</span>
-                      <HairlineSwitch checked={active.enabled} disabled={switchDisabled || (mode === "mobile" && !!active.package && !active.enabled)} ariaLabel={`启用 ${active.id}`} onChange={() => void toggle(active)} />
+                      <HairlineSwitch checked={active.enabled} disabled={serviceSwitchDisabled(active)} ariaLabel={`启用 ${active.id}`} onChange={() => void toggle(active)} />
                     </div>
                   </div>
                   {active.package && <div className="space-y-1 text-sm">

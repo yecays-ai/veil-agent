@@ -185,6 +185,10 @@ class LocalMCPTest(unittest.TestCase):
         self.assertIsNone(chat.mcp_services._link(manifest['id']).worker)
         self.assertNotIn(manifest['id'], [s['id'] for s in other_desktop()[1]['services']])
         self.assertFalse(chat.mcp_services.can_enable(manifest['id']))
+        edited = {**row(view), 'package': {**row(view)['package'], 'version': 'manual-edit'}}
+        self.assertEqual(desktop({'enabled': True, 'revision': view['revision'], 'services': [
+            edited if r['id'] == manifest['id'] else r for r in view['services']]})[0], 400)
+        self.assertEqual(row(desktop()[1])['package']['version'], '1')
         with self.assertRaises(ValueError):
             _mcp_config_for_phone(view, {'enabled': True, 'revision': view['revision'], 'services': [
                 {'id': s['id'], 'enabled': True if s['id'] == manifest['id'] else s['enabled']} for s in view['services']]})
