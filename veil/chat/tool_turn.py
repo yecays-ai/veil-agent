@@ -89,7 +89,6 @@ class ToolTurn:
         context.dream_surfaced, context.dream_completed_reads = {}, {}
         context.dream_changes, context.dream_edited_memories, context.dream_base = [], {}, 2
         context.dream_activity_reads, context.dream_chat_reads = {}, {}
-        context.dream_offsets = {}
         return cls(chat, context, retry_of_request_id=None, kind='dream')
 
     def __init__(self, chat, context, *, retry_of_request_id, kind):
@@ -102,6 +101,7 @@ class ToolTurn:
         context.bind_tool_loop(self.journal)
         self.messages = context.messages
         self.read_receipts, self.profile_versions, self.chat_versions = {}, {}, {}
+        self.read_offsets = {}
         _bind_voice_delivery(self.messages, context.rows)
         self.autonomy_tool_limit, self.max_steps = (
             chat_tools._tool_step_limits(chat, self.turn.autonomy) if self.tools_enabled else (0, float('inf'))
@@ -513,9 +513,8 @@ class ToolTurn:
                 self._record_dream_change(attempt, execution)
             if execution.state == '成功' and (source_read or sheet) and revisions:
                 self.read_receipts[attempt.call.id] = (execution.result, attempt.name, execution.result, revisions)
-            elif execution.state == '成功' and (
-                    self.turn.dream and attempt.name in ('my_log', 'dig_back') or
-                    getattr(execution.result, 'chat_source_versions', None)) and result_state not in ('已截断', '结果过长'):
+            elif (execution.state == '成功' and result_state not in ('已截断', '结果过长')
+                  and (attempt.name == 'dig_back' or self.turn.dream and attempt.name == 'my_log')):
                 self.read_receipts[attempt.call.id] = (message['content'], attempt.name, execution.result, {})
             if execution.state == '成功' and (replay := getattr(execution.result, 'voice_replay', None)):
                 self._append_voice_replay(replay)
@@ -557,19 +556,19 @@ class ToolTurn:
                             rev = getattr(proof, 'revision', proof)
                             if rev and memory.surfaced_versions.get(k) == rev:
                                 ctx.dream_completed_reads[k] = rev
-            if self.turn.dream and name in ('my_log', 'dig_back') and result.startswith('{'):
+            if name in ('dig_back', 'my_log') and result.startswith('{'):
                 try:
                     page = json.loads(result)
                 except ValueError:
                     continue
                 if 'next_offset' in page:
                     key = (name, page['version'])
-                    if page['offset'] > ctx.dream_offsets.get(key, 0):
+                    if page['offset'] > self.read_offsets.get(key, 0):
                         continue
                     if page['next_offset'] is not None:
-                        ctx.dream_offsets[key] = max(ctx.dream_offsets.get(key, 0), page['next_offset'])
+                        self.read_offsets[key] = max(self.read_offsets.get(key, 0), page['next_offset'])
                         continue
-                    ctx.dream_offsets.pop(key, None)
+                    self.read_offsets.pop(key, None)
                     if name == 'my_log':
                         ctx.dream_activity_reads[page['activity_id'].removeprefix('autonomy:')] = page['version']
             if name == 'dig_back' and shown == result:

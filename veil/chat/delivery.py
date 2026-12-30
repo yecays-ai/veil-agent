@@ -39,6 +39,13 @@ def append_reply(chat, event):
 def _append_local_reply(chat, event):
     event.setdefault('time', now())
     with chat.store.mutex:
+        # Check at the same commit point for final replies and immediate bubbles.
+        if chat.turn.reply_current:
+            try:
+                if not chat.turn.reply_current():
+                    raise UserError('回复依据已变化，未发送旧回复。')
+            except (ValueError, TypeError) as exc:
+                raise UserError('无法核对回复依据，已停止发送。') from exc
         if not external_chat_source(event.get('source')) and interactions.relationship_state(chat)['user']['blocked']:
             event['delivery_rejected'] = 'blocked'
         replaced = chat.turn.regeneration_replaced_ids

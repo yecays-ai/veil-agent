@@ -451,6 +451,15 @@ class WebTests(unittest.TestCase):
         self.assertTrue(self.hub.input_coordinator.is_empty())
         self.hub.input_coordinator.set_composing(False)
 
+        seed('withdrawn', now)
+        self.assertEqual(react('withdrawn', '❤️')[0], 200)
+        self.assertIsNotNone(self.hub.input_coordinator.peek_head())
+        self.assertEqual(react('withdrawn', '')[0], 200)
+        commands = iter((self.hub.input_fn(), '/quit'))
+        run_chat(chat, input_fn=lambda _: next(commands), output=self.hub.output, start_notes=False)
+        self.model.assert_not_called()
+        self.hub.busy = False
+
         seed('latest-voice', now)
         self.assertEqual(react('latest-voice', '❤️')[0], 200)
         action = self.hub.input_coordinator.peek_head()

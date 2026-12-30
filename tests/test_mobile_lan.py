@@ -154,6 +154,11 @@ class MobileLanTest(TestCase):
             self.assertEqual(self.request(port, report, {'event': events}, key=key)[0], 200)
             self.assertIn('31.200000', query_history(root, {})[0])
             self.assertNotIn("90 秒", query_history(root, {})[0])
+            yesterday = (now - timedelta(days=1)).isoformat()
+            self.assertEqual(self.request(port, report, {'event': yesterday + '|记录 灵感 青色小船'}, key=key)[0], 200)
+            recent = query_history(root, {'topic': '灵感'})[0]
+            self.assertIn('青色小船', recent)
+            self.assertNotIn('最近7个自然日', recent)
             custom = '记录 天气 晴 18°C | 微风\n记录 睡眠 7小时'
             self.assertEqual(self.request(port, report, {'event': custom}, key=key)[0], 200)
             result = query_history(root, {'topic': '天气'})[0]
