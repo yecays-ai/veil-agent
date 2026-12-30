@@ -1,0 +1,6 @@
+{
+  "id": "self_sample",
+  "name": "只读分组计算",
+  "version": "1.0.0",
+  "description": "计算分组数量，不进行外部操作。"
+}

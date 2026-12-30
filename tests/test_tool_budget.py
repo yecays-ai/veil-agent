@@ -219,7 +219,11 @@ tool_groups = [{groups}]
         # Stub only the radio. On Windows the actual Bleak apartment check still runs.
         try:
             from bleak.backends.winrt.util import assert_mta
-            from bleak.exc import BleakBluetoothNotAvailableError, BleakBluetoothNotAvailableReason, BleakError
+            from bleak.exc import (
+                BleakBluetoothNotAvailableError,
+                BleakBluetoothNotAvailableReason,
+                BleakError,
+            )
             adapter_error = BleakBluetoothNotAvailableError('synthetic-private-id', BleakBluetoothNotAvailableReason.POWERED_OFF)
             has_sta = find_spec('pythoncom') is not None
         except ImportError:

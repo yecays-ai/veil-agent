@@ -48,7 +48,13 @@ async function setup({
       if (conflict && body.revision !== state.revision) throw Object.assign(Error("配置已更新，请核对后保存"), { status: 409 });
       assert.equal(body.revision, state.revision);
       if (fail) throw Error("fixture write failed");
-      state = { ...body, revision: state.revision + 1 };
+      if (body.manifest) {
+        const { id, ...metadata } = body.manifest;
+        state = { ...state, revision: state.revision + 1, services: [
+          ...state.services.filter(s=>s.id!==id),
+          {id, package:{...metadata,sha256:"a".repeat(64)}, source:`workspace/mcp-local/${id}.py`, enabled:false,permission:"ask",status:"off",tools:[]}
+        ] };
+      } else state = { ...body, revision: state.revision + 1 };
       return state;
     },
     { mode },
@@ -219,4 +225,33 @@ test("host MCP page IPC allows only known service pages and authorised windows",
   assert.equal(await handler("chat", journey), false);
   assert.deepEqual(opened, [garden, journey]);
   assert.ok(reads >= 4);
+});
+
+
+test("local extension manifest stays disabled and uses the existing desktop controls", async () => {
+  const { f, sent } = await setup();
+  const manifest = {id:"self_packing",name:"Packing calculator",version:"1",description:"Read-only calculation"};
+  const input=()=>f.find(n=>n.type==="input"&&n.props["aria-label"]==="导入扩展清单");
+  await f.act(input(),"onChange",{currentTarget:{files:[{size:100,text:async()=>JSON.stringify(manifest)}],value:"a.json"}});
+  assert.deepEqual(sent[0], {manifest, revision:12});
+  assert.ok(f.text(f.tree).includes("Packing calculator"));
+  assert.ok(f.text(f.tree).includes("workspace/mcp-local/self_packing.py"));
+  const pkgSwitch=f.find(n=>n.props.role==="switch"&&n.props["aria-label"]==="启用 self_packing");
+  assert.equal(isChecked(pkgSwitch),false);
+  await f.act(pkgSwitch,"onClick",{stopPropagation(){}});
+  assert.equal(sent[1].services.find(s=>s.id===manifest.id).enabled,true);
+  assert.equal(sent[1].services.find(s=>s.id===manifest.id).permission,"ask");
+  const update={...manifest,version:"2"};
+  await f.act(input(),"onChange",{currentTarget:{files:[{size:100,text:async()=>JSON.stringify(update)}],value:"a.json"}});
+  assert.deepEqual(sent[2], {manifest:update,revision:14});
+  assert.equal(isChecked(f.find(n=>n.props.role==="switch"&&n.props["aria-label"]==="启用 self_packing")),false);
+  await f.act(f.button("移除"));
+  assert.equal(sent[3].services.some(s=>s.id===manifest.id),false);
+});
+
+test("phone shows package metadata but cannot import or first-enable a local extension", async () => {
+  const {f,sent}=await setup({mode:"mobile",service:{package:{name:"Packing calculator",version:"1",description:"Read-only calculation"},source:"workspace/mcp-local/self_sample.py"}});
+  assert.ok(f.text(f.tree).includes("Packing calculator"));
+  assert.equal(f.all().some(n=>n.type==="input"&&n.props["aria-label"]==="导入扩展清单"),false);
+  const sw=switches(f)[1];assert.equal(sw.props.disabled,true);assert.deepEqual(sent,[]);
 });

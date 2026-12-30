@@ -239,6 +239,7 @@ class WorkspaceRoutes:
             return http_response(200, self.hub.chat.mcp_services.view())
 
     def _post_mcp(self, body):
+        from veil.integrations.mcp_local import import_manifest
         from veil.integrations.mcp_services import MCPConfigError, MCPConflict
         if self.hub.chat is None or self.hub.stopping or self.hub.stopped:
             return http_response(409, {'error': identity_text('{character_name} 尚未就绪。', getattr(self.hub.chat, 'cfg', None))})
@@ -248,7 +249,14 @@ class WorkspaceRoutes:
                     return http_response(400, {'error': '缺少 MCP 配置版本，请刷新页面。'})
                 services = self.hub.chat.mcp_services
                 before = services.view()
-                saved = services.save(body, expected_revision=body['revision'])
+                if set(body) == {'manifest', 'revision'}:
+                    workspace = getattr(getattr(self.hub.chat, 'files', None), 'workspace', None)
+                    if workspace is None:
+                        raise MCPConfigError('当前角色的本地工作区不可用。')
+                    saved = import_manifest(services, body['manifest'], body['revision'],
+                                            folder=workspace.resolve() / 'mcp-local')
+                else:
+                    saved = services.save(body, expected_revision=body['revision'])
                 settings_notices.mcp_changes(self.hub, before, saved)
                 services.schemas()
                 return http_response(200, services.view())

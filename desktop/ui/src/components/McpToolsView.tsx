@@ -32,6 +32,8 @@ type Service = {
   error?: string;
   tools?: string[];
   observer_url?: string;
+  package?: { name: string; version: string; description: string };
+  source?: string;
 };
 type Journey = {
   state?: { pos?: number[]; path?: { lat: number; lon: number }[]; last_text?: string };
@@ -42,13 +44,13 @@ type Props = { mode?: "desktop" | "mobile" };
 
 const GARDEN_URL = "https://galatea.abysslumina.com/";
 
-function projectConfig(view: View): { enabled: boolean; services: Service[] } {
+function projectConfig(view: View, mode: Props["mode"]): { enabled: boolean; services: Service[] } {
   return {
     enabled: view.enabled,
-    services: view.services.map(({ id, builtin, adapter, managed, direct_grant, command, args, cwd, enabled, permission }) =>
+    services: view.services.map(({ id, builtin, adapter, managed, direct_grant, command, args, cwd, enabled, permission, package: metadata }) =>
       builtin
         ? { id, builtin: true, adapter, enabled }
-        : { id, managed, direct_grant, command, args, cwd, enabled, permission },
+        : { id, managed, direct_grant, command, args, cwd, enabled, permission, ...(mode === "desktop" && metadata ? { package: metadata } : {}) },
     ),
   };
 }
@@ -118,12 +120,12 @@ export function McpToolsView({ mode = "desktop" }: Props) {
     void load();
   }, []);
 
-  async function save(change: (current: ReturnType<typeof projectConfig>) => ReturnType<typeof projectConfig>, base = view) {
+  async function save(change: (current: ReturnType<typeof projectConfig>) => ReturnType<typeof projectConfig> | { manifest: unknown }, base = view) {
     if (!base || loading) return false;
     return Boolean(
       await saveTask.run(async () => {
         try {
-          const result = await api<View>("/api/mcp", { ...change(projectConfig(base)), revision: base.revision });
+          const result = await api<View>("/api/mcp", { ...change(projectConfig(base, mode)), revision: base.revision });
           setView(result);
           return true;
         } catch (e) {
@@ -190,8 +192,18 @@ export function McpToolsView({ mode = "desktop" }: Props) {
     }
   }
 
+  async function importPackage(file: File) {
+    if (!view || loading || file.size > 16_384) { saveTask.setError("请选择小于 16 KB 的 JSON 扩展清单。"); return; }
+    try {
+      const manifest = JSON.parse(await file.text());
+      if (view?.services.some(s => s.id === manifest?.id && s.enabled) && !window.confirm("更新会停用当前扩展，请确认。")) return;
+      if (await save(() => ({ manifest }))) { setSelected(manifest.id); setForm(null); }
+    } catch (e) { saveTask.setError(errorMessage(e)); }
+  }
+
   async function toggle(s: Service) {
     const enabled = !s.enabled;
+    if (s.package && enabled && (mode !== "desktop" || !window.confirm("仅启用你已审阅并信任的当前角色本地源码。此操作会启动程序；工具调用仍每次询问。"))) return;
     if (s.managed === "nowhere" && enabled && mode === "desktop" && !window.confirm("允许直接调用此服务并更改旅程，停用时撤销。继续？")) {
       return;
     }
@@ -256,6 +268,12 @@ export function McpToolsView({ mode = "desktop" }: Props) {
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
           </button>
           {mode === "desktop" && (
+            <>
+            <label className={VEIL_BUTTON} style={VEIL_PANEL_STYLE}>
+              导入 / 更新扩展
+              <input type="file" className="sr-only" accept=".json,application/json" aria-label="导入扩展清单" disabled={!view || loading || saveTask.busy}
+                onChange={(e) => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (file) void importPackage(file); }} />
+            </label>
             <button
               type="button"
               onClick={() => edit()}
@@ -265,6 +283,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
               <Plus className="w-3.5 h-3.5" />
               添加服务
             </button>
+            </>
           )}
         </div>
       </header>
@@ -316,7 +335,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                       <Plug className="w-4 h-4" />
                     </span>
                     <span className="min-w-0">
-                      <strong className="block font-mono-num text-[13.5px] font-semibold truncate">{s.id}</strong>
+                      <strong className="block font-mono-num text-[13.5px] font-semibold truncate">{s.package?.name || s.id}</strong>
                       <span className="mt-0.5 flex items-center gap-2 text-[11px] text-ink-faint">
                         <span className="inline-flex items-center gap-1">
                           <span
@@ -337,7 +356,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                     {isMobile && <ChevronRight className="absolute right-3 w-4 h-4 opacity-45" aria-hidden="true" />}
                   </button>
                   <div className={`flex items-center gap-2 shrink-0 ${isMobile ? "mr-6" : ""}`}>
-                    <HairlineSwitch checked={s.enabled} disabled={switchDisabled} ariaLabel={`开关 ${s.id}`} stopPropagation onChange={() => void toggle(s)} />
+                    <HairlineSwitch checked={s.enabled} disabled={switchDisabled || (mode === "mobile" && !!s.package && !s.enabled)} ariaLabel={`开关 ${s.id}`} stopPropagation onChange={() => void toggle(s)} />
                   </div>
                 </div>
               ))}
@@ -380,14 +399,18 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                 <>
                   <div className="flex items-center justify-between gap-3">
                     <div>
-                      <h2 className="text-lg font-medium">{active.id}</h2>
+                      <h2 className="text-lg font-medium">{active.package?.name || active.id}</h2>
                       <p className="text-xs mt-1 text-ink-muted">{statusLabel(active, view.enabled)}</p>
                     </div>
                     <div className="inline-flex gap-2.5 items-center text-sm">
                       <span style={{ color: "var(--veil-ink-secondary)" }}>启用</span>
-                      <HairlineSwitch checked={active.enabled} disabled={switchDisabled} ariaLabel={`启用 ${active.id}`} onChange={() => void toggle(active)} />
+                      <HairlineSwitch checked={active.enabled} disabled={switchDisabled || (mode === "mobile" && !!active.package && !active.enabled)} ariaLabel={`启用 ${active.id}`} onChange={() => void toggle(active)} />
                     </div>
                   </div>
+                  {active.package && <div className="space-y-1 text-sm">
+                    <p className="text-xs text-ink-muted">{active.id} · {active.package.version} · {active.source || "角色本地源码"}</p>
+                    <p>{active.package.description}</p>
+                  </div>}
                   {active.error && <p role="alert" className="text-sm text-danger">{active.error}</p>}
                   <p className="text-xs text-ink-muted">
                     {permissionLabel(active)} · {active.tools?.length || 0} 个工具
@@ -481,10 +504,10 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                   )}
                   {mode === "desktop" && !active.builtin && !active.managed && (
                     <div className="flex gap-2">
-                      <button type="button" className={`${VEIL_BUTTON} flex items-center gap-1`} style={VEIL_PANEL_STYLE} onClick={() => edit(active)}>
+                      {!active.package && <button type="button" className={`${VEIL_BUTTON} flex items-center gap-1`} style={VEIL_PANEL_STYLE} onClick={() => edit(active)}>
                         <Pencil size={13} />
                         编辑
-                      </button>
+                      </button>}
                       <button
                         type="button"
                         className={`${VEIL_BUTTON} flex items-center gap-1`}

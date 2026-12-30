@@ -48,7 +48,10 @@ def local_mcp_tool(chat, arguments, autonomy):
         folder = chat.files.workspace.resolve() / 'mcp-local'
         if not args:
             with services.lock:
-                return f'python={sys.executable}\nrevision={services.revision}\nscript folder={folder}', '成功', 'mcp_local'
+                from veil.paths import PROJECT_ROOT
+                guide = PROJECT_ROOT / 'docs/examples/README.md'
+                return (f'python={sys.executable}\nrevision={services.revision}\nscript folder={folder}\ndeveloper guide={guide}',
+                        '成功', 'mcp_local')
         result = change_local(services, args, chat.user_stop, folder=folder)
         chat.refresh_tool_inventory()
         return result, '成功', 'mcp_local'
