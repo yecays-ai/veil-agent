@@ -48,6 +48,7 @@ export function LifeRecordDetails({row, selected, dayChecks, data, filter, peter
         {row.time ? ` · ${row.time}` : ""} · {selectedStatus}
         {isRec ? ` · ${row.repeat === "daily" ? "每天" : "每周"}` : ""}
         {diff !== null ? ` · ${diff === 0 ? "今天截止" : diff > 0 ? `还剩 ${diff} 天` : `已过 ${-diff} 天`}` : ""}
+        {row.state === "completed" && row.completed_at && (row.kind === "deadline" || row.kind === "plan") ? ` · 完成于 ${row.completed_at.slice(0, 10)}` : ""}
       </p>
       {!!metaNotes.length && <p className="mt-2 text-xs text-ink-muted">{metaNotes.join(" · ")}</p>}
       {row.content && <p className="mt-1 text-sm whitespace-pre-wrap text-ink-secondary">{row.content}</p>}
@@ -96,7 +97,7 @@ export function LifeRecordDetails({row, selected, dayChecks, data, filter, peter
             </details>
           </div>
         ) : (
-          <button className="mt-3 text-xs cursor-pointer" disabled={busy} onClick={() => void action(todoToggleBody(row, selected, false))}>
+          <button className={row.kind === "deadline" ? "mt-3 px-3 py-1.5 rounded-full text-xs font-medium cursor-pointer bg-accent-soft text-accent" : "mt-3 text-xs cursor-pointer"} disabled={busy} onClick={() => void action(todoToggleBody(row, selected, false))}>
             标记完成
           </button>
         ))

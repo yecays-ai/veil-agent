@@ -18,6 +18,7 @@ import {
   recordTarget,
   recurring,
   selectLifeRows,
+  stateLabels,
   today,
   todoCanToggle,
   todoDone as isTodoDone,
@@ -92,6 +93,10 @@ function useLifeRecords({revision, epoch, targetRecord, together, userName, pete
       if (!alive) return;
       if (folded) setLocated(row);
       setSelected(row.date);
+      if (row.kind === "deadline" || row.kind === "plan") {
+        setMobileTab("board");
+        setOverlay({kind: "detail", id: row.id});
+      }
       const d = parseDateKey(row.date);
       setMonth(new Date(d.year, d.monthIndex, 1));
     };
@@ -367,6 +372,8 @@ export function LiveLifeRecordsView(props: Props) {
   );
   const sheetNode = <LifeDailySheet {...sheet} />;
 
+  const closed = (row: Row) => row.archived || ["completed", "cancelled", "expired"].includes(row.state);
+  const finishedBoard = [...filteredDeadlines, ...filteredPlans].filter(closed);
   const plansAndTickets = (
     <div className="space-y-3">
       {peak.count > 0 && (
@@ -392,7 +399,7 @@ export function LiveLifeRecordsView(props: Props) {
           }
         />
       )}
-      {filteredDeadlines.map((dl) => (
+      {filteredDeadlines.filter(row => !closed(row)).map((dl) => (
         <TicketStub
           key={dl.id}
           left={
@@ -402,14 +409,24 @@ export function LiveLifeRecordsView(props: Props) {
             </>
           }
           right={
-            <>
-              <span className="font-editorial text-[28px] font-semibold text-accent">{dayDifference(dl.date, todayKey)}</span>
-              <span className="text-[11px]">天</span>
-            </>
+            dl.state === "active" ? (
+              <>
+                <span className="font-editorial text-[28px] font-semibold text-accent">{Math.abs(dayDifference(dl.date, todayKey))}</span>
+                <span className="text-[11px]">{dayDifference(dl.date, todayKey) < 0 ? "天逾期" : "天"}</span>
+              </>
+            ) : <span className="text-[12px]">{stateLabels[dl.state] || dl.state}</span>
           }
         />
       ))}
-      {filteredPlans.map((plan) => <div key={plan.id} className="rounded-[20px] p-4 bg-surface border border-hairline">{renderRow(plan)}</div>)}
+      {filteredPlans.filter(row => !closed(row)).map((plan) => <div key={plan.id} className="rounded-[20px] p-4 bg-surface border border-hairline">{renderRow(plan)}</div>)}
+      {!!finishedBoard.length && (
+        <details className="rounded-[20px] px-4 py-3 bg-surface border border-hairline text-xs">
+          <summary className="cursor-pointer text-ink-secondary">已完成与历史（{finishedBoard.length}）</summary>
+          <div className="space-y-3 mt-3">
+            {finishedBoard.map(row => <div key={row.id} className="pt-3 border-t border-hairline">{renderRow(row)}</div>)}
+          </div>
+        </details>
+      )}
     </div>
   );
 

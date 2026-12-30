@@ -580,6 +580,36 @@ class ChatSendUITests(unittest.TestCase):
             search.get_by_text('Mango', exact=True).click()
             expect(phone.get_by_text('Mango', exact=True)).to_be_visible()
 
+    def test_life_board_folds_completed_and_completes_live_deadline(self):
+        from datetime import date, timedelta
+        fixture, token, request = self.paired_chat()
+        records = fixture.hub.chat.life_records
+        due = (date.today() - timedelta(days=6)).isoformat()
+        records.write({"kind": "deadline", "title": "Finished commission", "date": due, "state": "completed"}, "user")
+        records.write({"kind": "plan", "title": "Finished character plan", "date": due, "state": "completed"}, "character")
+        records.write({"kind": "deadline", "title": "Current commission", "date": due}, "user")
+        with chat_browser(fixture, token) as (browser, port, expect):
+            desk = desktop_page(browser, request, '?view=life')
+            phone = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+            phone.goto(f"http://127.0.0.1:{port}/mobile/?t={token}&view=life")
+            phone.get_by_role("tab", name="计划与票根").click()
+            for page in (desk, phone):
+                expect(page.get_by_text("已完成与历史（2）", exact=True)).to_be_visible()
+                expect(page.get_by_text("Finished commission", exact=True)).not_to_be_visible()
+                expect(page.get_by_text("Finished character plan", exact=True)).not_to_be_visible()
+                expect(page.get_by_text("Current commission", exact=True)).to_be_visible()
+            ticket = phone.locator("article").filter(has_text="Current commission")
+            ticket.get_by_role("button", name="标记完成").click()
+            expect(phone.get_by_text("已完成与历史（3）", exact=True)).to_be_visible()
+            expect(phone.get_by_text("Current commission", exact=True)).not_to_be_visible()
+            phone.get_by_text("已完成与历史（3）", exact=True).click()
+            expect(phone.get_by_text("Finished commission", exact=True)).to_be_visible()
+            expect(phone.get_by_text("Finished character plan", exact=True)).to_be_visible()
+            expect(phone.get_by_text("Current commission", exact=True)).to_be_visible()
+            expect(phone.get_by_text("天逾期", exact=True)).to_have_count(0)
+            self.assertTrue(any(row["title"] == "Current commission" and row["state"] == "completed"
+                                for row in request("/api/life")["data"]["records"]))
+
     def test_open_calendar_sees_character_writes_and_rejects_stale_form(self):
         from datetime import date
         fixture, token, request = self.paired_chat()
