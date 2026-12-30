@@ -233,35 +233,27 @@ def _offer_reaction_reply(hub, payload):
             hub.busy = True
 
 
-def publish_interaction_update(hub, chat, payload):
-    kind, mid = payload['kind'], payload.get('message_id')
-    fields = {key: payload[key] for key in ('has_heart', 'voice_state', 'reactions', 'favorite',
-                                             'character_favorite', 'character_favorite_note') if key in payload}
-    activity = payload.get('activity')
+def publish_interaction_update(hub, chat, event):
+    kind, mid = event['kind'], event.get('message_id')
+    if kind == 'heart':
+        hub.push('message_updated', '', message_id=mid, has_heart=event['has_heart'])
+        return
     with hub.cond:
-        if kind in interaction.MESSAGE_STATE_EVENTS:
-            # A committed receipt can be published after a newer receipt or after source removal.
-            row = processing.find_chat_row(chat, mid)
-            if is_shared_chat_message(row):
-                fields = interaction.current_message_update(chat, kind, payload['actor'], mid)
-            else:
-                fields = {}
-        if fields:
+        # Commit order and delivery order can differ. Resolve the source and state here, once.
+        row = processing.find_chat_row(chat, mid) if mid else None
+        if kind in interaction.MESSAGE_STATE_EVENTS and is_shared_chat_message(row):
+            fields = interaction.current_message_update(chat, kind, event['actor'], mid)
             hub.push('message_updated', '', message_id=mid, **fields)
-        if activity and activity.get('message_id'):
-            row = processing.find_chat_row(chat, mid)
-            if not row or row.get('recalled'):
-                activity = interaction.interaction_activity(chat, payload['receipt'])
+        activity = interaction.interaction_activity(chat, event, row)
         if activity:
             eid = hub.push('interaction_activity', **activity)
-        if 'relationship' in payload:
+        if kind == 'relationship':
             hub.push('relationship_updated', '', relationship=interaction.relationship_state(chat))
-    if activity:
-        if payload.get('soft_notice'):
-            from veil.autonomy import phone_push
-            phone_push.notify(chat.cfg, 'interaction', store=chat.store, body=activity['text'], view=(hub, eid))
-        if payload.get('offer_reply') and activity.get('message_id'):
-            _offer_reaction_reply(hub, {**activity, 'emoji': payload['emoji']})
+    if activity and event.get('soft_notice'):
+        from veil.autonomy import phone_push
+        phone_push.notify(chat.cfg, 'interaction', store=chat.store, body=activity['text'], view=(hub, eid))
+    if activity and event.get('offer_reply') and activity.get('message_id'):
+        _offer_reaction_reply(hub, {**activity, 'emoji': event['emoji']})
 
 
 def _heart_ids(chat, rows):

@@ -129,19 +129,23 @@ def relationship_action(chat, actor, body):
     return state
 
 
-def _append_event(chat, payload, *, offer_reply=False, emit=True):
+def _append_event(chat, payload, *, source=None, emit=True):
     event = {**payload, 'at': payload.get('at') or now()}
-    if (mid := event.get('message_id')) and event['kind'] in MESSAGE_STATE_EVENTS | {'whisper_opened'}:
-        # The source may later be deleted. Record the actual visibility, not its text.
-        event['source_readable'] = is_shared_chat_message(find_chat_row(chat, mid))
+    if source is not None:
+        # Deletion must not turn a rejected message into a model-visible interaction.
+        event.update(message_id=source['message_id'], source_readable=is_shared_chat_message(source))
     chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'interaction': event})
     if emit:
-        publish_event(chat, event, offer_reply=offer_reply)
+        publish_event(chat, event)
     return event
 
 
+def message_state(chat, mid):
+    return project_message_states(chat, read_interactions(chat, message_id=mid)).get(mid, {})
+
+
 def current_message_update(chat, kind, actor, mid):
-    state = project_message_states(chat, read_interactions(chat, message_id=mid)).get(mid, {})
+    state = message_state(chat, mid)
     if kind in ('react', 'unreact'):
         return {'reactions': state.get('reactions', {})}
     if kind in ('favorite', 'unfavorite'):
@@ -153,24 +157,13 @@ def current_message_update(chat, kind, actor, mid):
 
 
 def publish_event(chat, event, *, offer_reply=False):
-    """One committed event drives state changes and the live notification."""
-    if not callable(cb := getattr(chat, 'interaction_updated', None)):
-        return
-    kind, actor, mid = event['kind'], event.get('actor'), event.get('message_id')
-    item = interaction_activity(chat, event, find_chat_row(chat, mid))
-    payload = {'kind': kind, 'actor': actor, 'message_id': mid, 'activity': item, 'receipt': event}
-    if kind == 'relationship':
-        payload['relationship'] = relationship_state(chat)
-    elif mid and kind in MESSAGE_STATE_EVENTS:
-        payload.update(current_message_update(chat, kind, actor, mid))
-        if kind in ('react', 'unreact'):
-            payload.update(emoji=event.get('emoji'), offer_reply=offer_reply)
-        if actor == 'character':
-            push = kind == 'favorite' or (kind == 'react' and (chat.turn.autonomy or _is_older_message(chat, mid)))
-            payload['soft_notice'] = bool(item and push)
-    elif not item:
-        return
-    cb(payload)
+    """Send the receipt only. The UI reads current state when it delivers the update."""
+    if callable(cb := getattr(chat, 'interaction_updated', None)):
+        push = event.get('actor') == 'character' and (
+            event['kind'] == 'favorite' or
+            (event['kind'] == 'react' and (chat.turn.autonomy or _is_older_message(chat, event['message_id'])))
+        )
+        cb({**event, 'offer_reply': offer_reply, 'soft_notice': push})
 
 
 def _in_cooldown(chat, kind, actor, seconds):
@@ -337,8 +330,9 @@ def _message_activity(event, row, actor, other):
     character = event.get('actor') == 'character'
     if kind == 'chat_review' and character and event.get('announce'):
         return f'{actor} 正在回顾过去的聊天' + (f'（{event["period"]}）' if event.get('period') else '')
-    if (character and (kind in ('unreact', 'unfavorite') or (kind == 'favorite' and not event.get('announce')))) or (
-            kind == 'favorite' and event.get('announce') is False):
+    if character and kind in ('unreact', 'unfavorite'):
+        return None
+    if kind == 'favorite' and not event.get('announce', not character):
         return None
     owner = _message_owner(row, other, character)
     action = {'react': f'给{owner}消息贴了 {event.get("emoji", "")}', 'unreact': f'取消了在{owner}消息上的表情',
@@ -396,12 +390,16 @@ def recent_interaction_activity(chat, *, after='', exclude=None, interaction_eve
     if targets:
         source = chat.store.read_incremental(chat.path) if chat_events is None else chat_events
         rows = {mid: r for r in source if not r.get('deleted') and (mid := message_id_for(r)) in targets}
-    if for_model:
-        events = [ev for ev in events if not is_replaced_reply(chat, ev)
-                  and (not ev.get('message_id') or
-                       (character_can_read_chat(source) and not source.get('delivery_rejected')
-                        if (source := rows.get(ev['message_id'])) is not None else ev.get('source_readable') is True))]
-    return [item for e in events if (item := interaction_activity(chat, e, rows.get(e.get('message_id'))))]
+    items = []
+    for event in events:
+        row = rows.get(event.get('message_id'))
+        if for_model and event.get('message_id'):
+            readable = not row.get('delivery_rejected') if row is not None else event.get('source_readable') is True
+            if not readable or is_replaced_reply(chat, event):
+                continue
+        if item := interaction_activity(chat, event, row):
+            items.append(item)
+    return items
 
 
 def model_interaction_timeline(chat, *, after='', exclude=None, chat_events=None, interaction_events=None):
@@ -434,11 +432,11 @@ def record_user_reaction(chat, message_id, emoji):
         if not cleaned or cleaned == current:
             if not current:
                 return reactions
-            event = _append_event(chat, {'kind': 'unreact', 'actor': 'user', 'message_id': mid, 'emoji': current}, emit=False)
+            event = _append_event(chat, {'kind': 'unreact', 'actor': 'user', 'emoji': current}, source=row, emit=False)
             reactions.pop('user', None)
         else:
             prior = any(e['kind'] == 'react' and e.get('actor') == 'user' for e in events)
-            event = _append_event(chat, {'kind': 'react', 'actor': 'user', 'message_id': mid, 'emoji': cleaned}, emit=False)
+            event = _append_event(chat, {'kind': 'react', 'actor': 'user', 'emoji': cleaned}, source=row, emit=False)
             offer_reply = row['role'] == 'assistant' and not current and not prior
             reactions['user'] = cleaned
     publish_event(chat, event, offer_reply=offer_reply)
@@ -448,12 +446,13 @@ def record_user_reaction(chat, message_id, emoji):
 def record_user_favorite_event(chat, message_id, favorite):
     mid = _clean_message_id(message_id)
     with chat.store.mutex:
-        if not _interaction_source(chat, mid) or type(favorite) is not bool:
+        row = _interaction_source(chat, mid)
+        if not row or type(favorite) is not bool:
             raise UserError('Invalid message or favorite state.')
-        current = project_message_states(chat, read_interactions(chat, message_id=mid)).get(mid, {}).get('favorite', False)
+        current = message_state(chat, mid).get('favorite', False)
         if current == favorite:
             return favorite
-        event = _append_event(chat, {'kind': 'favorite' if favorite else 'unfavorite', 'actor': 'user', 'message_id': mid}, emit=False)
+        event = _append_event(chat, {'kind': 'favorite' if favorite else 'unfavorite', 'actor': 'user'}, source=row, emit=False)
     publish_event(chat, event)
     return favorite
 
@@ -464,9 +463,9 @@ def record_voice_state(chat, message_id, state):
     with chat.store.mutex:
         if not _is_voice_row(row := _interaction_source(chat, mid)) or row['role'] != 'assistant':
             raise UserError('找不到对应的语音消息。')
-        message = project_message_states(chat, read_interactions(chat, message_id=mid)).get(mid, {})
+        message = message_state(chat, mid)
         voice = message.get('voice', {})
-        event = {'actor': 'user', 'message_id': mid}
+        event = {'actor': 'user'}
         if state == 'transcript_viewed':
             if voice.get('transcript_viewed'):
                 return voice
@@ -475,7 +474,7 @@ def record_voice_state(chat, message_id, state):
             if state == 'played_partial' and voice.get('play_state') in ('partial', 'complete'):
                 return voice
             event.update(kind='voice_replayed' if voice.get('play_state') == 'complete' else 'voice_played', state=state)
-        event = _append_event(chat, event, emit=False)
+        event = _append_event(chat, event, source=row, emit=False)
         voice = _apply_voice_receipt(message, event)
     publish_event(chat, event)
     return voice
@@ -496,10 +495,10 @@ def record_character_voice_listen(chat, message_id, media_id, request_id, tool_c
         field = 'read_count' if transcript else 'listen_count'
         kinds = ('voice_transcript_read',) if transcript else ('voice_listened', 'voice_replayed')
         count = 1 + sum(e['kind'] in kinds for e in events)
-        event = {'kind': kind, 'actor': 'character', 'message_id': mid,
+        event = {'kind': kind, 'actor': 'character',
                  'request_id': request_id, 'tool_call_id': tool_call_id, field: count}
         try:
-            event = _append_event(chat, event, emit=False)
+            event = _append_event(chat, event, source=row, emit=False)
         except (OSError, UserError):
             return False
     publish_event(chat, event)
@@ -507,7 +506,7 @@ def record_character_voice_listen(chat, message_id, media_id, request_id, tool_c
 
 
 def record_whisper_opened(chat, row):
-    _append_event(chat, {'kind': 'whisper_opened', 'actor': 'character', 'message_id': row['message_id']})
+    _append_event(chat, {'kind': 'whisper_opened', 'actor': 'character'}, source=row)
 
 
 def clear_chat_css(chat, expires_at):
@@ -565,7 +564,7 @@ def execute_message_interact(chat, raw_arguments):
         row = _interaction_source(chat, mid)
         if not row or not character_can_read_chat(row):
             return 'That message could not be found or cannot be interacted with.', '被拒绝', 'nudge'
-        st = project_message_states(chat, read_interactions(chat, message_id=mid)).get(mid, {})
+        st = message_state(chat, mid)
         if action == 'react':
             try:
                 emoji = _clean_emoji(args.get('emoji'))
@@ -575,11 +574,11 @@ def execute_message_interact(chat, raw_arguments):
             if not emoji:
                 if not current:
                     return 'You had no reaction on that message.', '成功', 'nudge'
-                event = _append_event(chat, {'kind': 'unreact', 'actor': 'character', 'message_id': mid, 'emoji': current}, emit=False)
+                event = _append_event(chat, {'kind': 'unreact', 'actor': 'character', 'emoji': current}, source=row, emit=False)
                 result = f'Removed your {current} reaction from chat:{mid}.'
             else:
                 if current != emoji:
-                    event = _append_event(chat, {'kind': 'react', 'actor': 'character', 'message_id': mid, 'emoji': emoji}, emit=False)
+                    event = _append_event(chat, {'kind': 'react', 'actor': 'character', 'emoji': emoji}, source=row, emit=False)
                 result = f'Reacted {emoji} to chat:{mid}.'
         else:
             if type(fav := args.get('favorite')) is not bool:
@@ -591,8 +590,8 @@ def execute_message_interact(chat, raw_arguments):
             if was_favorite == fav and (not fav or note is None or note == st.get('character_favorite_note', '')):
                 return f'Favorite state is already set for chat:{mid}.', '成功', 'nudge'
             kind = 'favorite' if fav else 'unfavorite'
-            event = _append_event(chat, {'kind': kind, 'actor': 'character', 'message_id': mid, 'announce': fav and not was_favorite,
-                                         **({'note': note} if fav and note is not None else {})}, emit=False)
+            event = _append_event(chat, {'kind': kind, 'actor': 'character', 'announce': fav and not was_favorite,
+                                         **({'note': note} if fav and note is not None else {})}, source=row, emit=False)
             result = f'Favorited chat:{mid}.' if fav else f'Removed chat:{mid} from your favorites.'
     if event is not None:
         publish_event(chat, event)

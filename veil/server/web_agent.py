@@ -21,7 +21,6 @@ from veil.chat import tool_schemas as chat_tools
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN, MediaFiles
 from veil.chat.attachment_utils import media_ids as _media_ids
 from veil.chat.message_media import compact_media
-from veil.chat.processing import latest_read_message_id
 from veil.chat.session import is_chat_command, run_chat
 from veil.core.agent_types import (
     RequestNotSent,
@@ -34,7 +33,6 @@ from veil.core.agent_types import (
 from veil.core.budget import ActivityState
 from veil.core.model_settings import SettingsConflict
 from veil.core.veil_agent import load_chat_profile, prepare_chat
-from veil.interaction import visible_tool_timeline
 from veil.paths import PROJECT_ROOT as ROOT
 from veil.server import activity_view, settings_notices
 from veil.server.chat_timeline import (
@@ -619,7 +617,7 @@ class Hub:
                 self.push('message_recalled' if recalled else 'message_removed',
                           '[Message recalled]' if recalled else '', message_id=row['message_id'],
                           activity_texts=changes.get(row['message_id'], {}))
-            if any(r.get('role') == 'user' for r in rows) and (mid := latest_read_message_id(self.chat)):
+            if any(r.get('role') == 'user' for r in rows) and (mid := processing.latest_read_message_id(self.chat)):
                 if not any(e['kind'] == 'message_read' and e.get('message_id') == mid for e in kept):
                     self.push('message_read', '', message_id=mid)
         try:
@@ -718,7 +716,7 @@ class Hub:
 
         accepted, row = self.screen_pop.record_event(body, save)
         if row:
-            receipt = visible_tool_timeline([row], '')[0]
+            receipt = interaction.visible_tool_timeline([row], '')[0]
             eid = self.push('system', receipt['content'], time=receipt['time'], message_id=receipt['message_id'])
             phone_push.notify(chat.cfg, row['screen_pop_style'], store=chat.store, view=(self, eid))
         return accepted

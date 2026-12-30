@@ -11,20 +11,14 @@ from veil.brain.recall.recall_budget import protected_recent_tokens, reading_too
 from veil.brain.recent_experiences import heart_context, recent_experience_context
 from veil.brain.relationship_base import build as build_relationship_base
 from veil.brain.relationship_base import message as relationship_message
-from veil.chat import processing
+from veil.chat import message_actions, processing
 from veil.chat.attachment_utils import (
     MEDIA_ID_PATTERN,
     printer_original_parts,
     register_tool_captures,
 )
 from veil.chat.chat_search import project_search_history
-from veil.chat.message_actions import (
-    private_note_replies,
-    private_note_sources,
-    recall_context,
-)
 from veil.chat.message_media import degrade_oldest_media
-from veil.chat.processing import quote_sources
 from veil.chat.turn import activity_status, turn_output
 from veil.core.agent_types import (
     MESSAGE_ID_RE,
@@ -53,7 +47,6 @@ from veil.core.facts import (
     usage_status_for,
     wrap_untrusted_tool_data,
 )
-from veil.interaction import project_open_state
 from veil.life import virtual_cards
 from veil.life.life_state import (
     MAX_FINISHED,
@@ -168,7 +161,7 @@ def user_message_content(chat, text, media, user_events=None):
     if not events:
         return chat.message_media.content(character_chat_text(text), media, voice_info=chat.voice_info)
     parts = []
-    sources = quote_sources(chat, events)
+    sources = processing.quote_sources(chat, events)
     for row in events:
         content = character_chat_text(row.get('content') or '', row.get('message_id'))
         if isinstance(rm := row.get('media'), dict):
@@ -233,7 +226,7 @@ def model_history_messages(chat, events, photo_placeholder, autonomy_facts):
             if batches > 2:
                 photo_start = i + 1
                 break
-    sources = quote_sources(chat, events)
+    sources = processing.quote_sources(chat, events)
     for i, msg in enumerate(events):
         role, content = msg['role'], character_chat_text(msg.get('content') or '', msg.get('message_id'))
         if msg.get('recalled'):
@@ -793,9 +786,9 @@ def _private_context(chat, request):
     turn.heart_enabled = heart_prompt.lower() not in ('', 'off')
     request.heart_message = request.heart_time = None
     request.heart_projection = 'no_recent_note' if turn.heart_enabled else 'off'
-    replies = private_note_replies(chat)
+    replies = message_actions.private_note_replies(chat)
     note = heart_context(chat.store, request.cfg, replies, chat.history_window.get('session_start')) if turn.heart_enabled else None
-    turn.thought_sources = private_note_sources(chat, replies)
+    turn.thought_sources = message_actions.private_note_sources(chat, replies)
     ideas = chat.thoughts.offer(turn.thought_sources)
     if note or ideas:
         payload = dict(note or {})
@@ -883,7 +876,7 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
             pass
     request.work_checkpoint = work_cp
     request.add(request.auxiliary_context, ('work_checkpoint', work_cp), ('background', request.background_message),
-                ('recall_candidates', recall_context(chat) if tool_schema else None),
+                ('recall_candidates', message_actions.recall_context(chat) if tool_schema else None),
                 ('virtual_cards', virtual_cards.virtual_card_context(chat) if tool_schema else None),
                 ('recent_experiences', recent_experience_context(
                     chat.store, cfg, now_stamp=stamp, for_autonomy=autonomy and request.role != 'glance')),
@@ -923,8 +916,8 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
     history = [message for _, message in pairs]
     hist_events = dict(zip(map(id, history), events))
     request.labels.update({mid: 'private_print_history' if row.get('private_original') else 'history' for mid, row in hist_events.items()})
-    project_open_state(chat, history, events, interactions=interactions,
-                       include_read_receipts=autonomy or not persist_user, reaction_notice=reaction_notice)
+    interaction.project_open_state(chat, history, events, interactions=interactions,
+                                   include_read_receipts=autonomy or not persist_user, reaction_notice=reaction_notice)
     search_ev = project_search_history(history, events, tool_rows[-400:], wrap_untrusted_tool_data)
     project_recent_print(chat, history, events, wrap_untrusted_tool_data, request.labels)
     try:

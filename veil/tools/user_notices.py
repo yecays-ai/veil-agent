@@ -326,8 +326,7 @@ def deliver(chat, payload, output):
         reaction = details[0] if details else None
         if reaction:
             mid, _, emoji = reaction
-            events = interaction.read_interactions(chat, message_id=mid)
-            state = interaction.project_message_states(chat, events).get(mid, {})
+            state = interaction.message_state(chat, mid)
             if state.get('reactions', {}).get('user') != emoji:
                 return
     delivered = False
