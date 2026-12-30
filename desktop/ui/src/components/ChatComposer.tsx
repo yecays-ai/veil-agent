@@ -34,7 +34,7 @@ function FilePreview({ file, remove }: { file: File; remove: () => void }) {
   return (
     <div className="relative shrink-0 w-16 h-16 rounded-xl overflow-hidden bg-surface-muted">
       {url ? <img src={url} alt={file.name} className="w-full h-full object-cover" /> : <span className="block text-xs p-1 break-all">{file.name}</span>}
-      <button type="button" aria-label={`移除 ${file.name}`} onClick={remove} className="absolute top-0 right-0 rounded-full bg-black/60 text-white w-5 h-5">
+      <button type="button" aria-label={`移除 ${file.name}`} onClick={remove} className="absolute top-0 right-0 rounded-full bg-black/60 text-white size-7 grid place-items-center">
         ×
       </button>
     </div>

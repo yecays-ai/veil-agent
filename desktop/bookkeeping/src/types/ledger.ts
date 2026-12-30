@@ -14,7 +14,6 @@ export type CardBackgroundKind = 'image' | 'gradient' | 'custom';
 export interface CardBackgroundPreset {
   id: string;
   name: string;
-  subtitle: string;
   kind: CardBackgroundKind;
   imageUrl?: string;
   gradientClass?: string;

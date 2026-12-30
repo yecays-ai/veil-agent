@@ -338,7 +338,7 @@ export function MemoryVaultView({
             className={(mode === "mobile" && !selected ? "hidden " : "flex ") + "lg:col-span-8 flex-col min-h-0 overflow-y-auto veil-scroll pr-1"}
             style={mode === "mobile" ? { paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 28px)" } : undefined}
           >
-            <article className={"veil-glass-strong space-y-5 max-w-[740px] mx-auto w-full veil-stage-enter " + (mode === "mobile" ? "rounded-[22px] p-5" : "rounded-[26px] p-7 sm:p-9")}>
+            {(selected || items.length > 0) && <article className={"veil-glass-strong space-y-5 max-w-[740px] mx-auto w-full veil-stage-enter " + (mode === "mobile" ? "rounded-[22px] p-5" : "rounded-[26px] p-7 sm:p-9")}>
               {selected ? (
                 <>
                   <div className="flex items-start justify-between gap-2">
@@ -518,7 +518,7 @@ export function MemoryVaultView({
               ) : (
                 <div className="h-full grid place-items-center text-sm text-ink-muted">选择一条记忆</div>
               )}
-            </article>
+            </article>}
           </div>
         </div>
       )}

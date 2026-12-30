@@ -27,7 +27,6 @@ export const BackgroundPickerSheet: React.FC<BackgroundPickerSheetProps> = ({
         if(await onSelectBackground({
           id: `custom-${Date.now()}`,
           name: '相册自选',
-          subtitle: file.name,
           kind: 'custom',
           imageUrl: reader.result,
           gradientClass: 'from-[#364452] to-[#232B34]',
@@ -42,9 +41,7 @@ export const BackgroundPickerSheet: React.FC<BackgroundPickerSheetProps> = ({
     <BottomSheet label={`更换 ${wallet.displayName} 卡面背景`} onClose={onClose}>
 
       <div className={sheetPanelClass}>
-        <SheetHeader title={`更换「${wallet.displayName} 的钱包」卡面背景`} onClose={onClose}>
-          仅修改 {wallet.displayName} 这一面，另一面会保持原样
-        </SheetHeader>
+        <SheetHeader title={`更换「${wallet.displayName} 的钱包」卡面背景`} onClose={onClose} />
 
         <input
           ref={fileInputRef}
@@ -63,7 +60,6 @@ export const BackgroundPickerSheet: React.FC<BackgroundPickerSheetProps> = ({
         </button>
 
         <div className="mt-4">
-          <div className="text-[11.5px] text-ledger-ink-muted mb-2.5">推荐卡面</div>
           <div className="grid grid-cols-3 gap-2.5">
             {CARD_BACKGROUND_PRESETS.map((preset) => {
               const isSelected = wallet.background.id === preset.id;
@@ -100,9 +96,6 @@ export const BackgroundPickerSheet: React.FC<BackgroundPickerSheetProps> = ({
                   </div>
                   <div className="mt-1.5 text-[11.5px] font-medium text-ledger-ink truncate">
                     {preset.name}
-                  </div>
-                  <div className="text-[10px] text-ledger-ink-muted truncate">
-                    {preset.subtitle}
                   </div>
                 </button>
               );

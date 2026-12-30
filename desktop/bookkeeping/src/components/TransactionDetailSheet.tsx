@@ -134,13 +134,6 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
               disabled={!title.trim() || !accounts.some(a => a.id === accountId)}>保存</button>
           </div>
         )}
-        <button
-          type="button"
-          onClick={onClose}
-          className="mt-5 w-full h-11 rounded-[14px] bg-ledger-surface-muted text-ledger-ink text-[13px] font-medium hover:bg-[#EAE2D6] active:scale-[0.99] transition-all"
-        >
-          收好这张小票
-        </button>
       </form>
     </BottomSheet>
   );

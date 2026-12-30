@@ -19,21 +19,20 @@ export interface GridItemPosition {
 export type WidgetSize = "2x2" | "2x3" | "3x2" | "4x2";
 
 export const WIDGETS = [
-  { kind: "clock-minimal", size: "2x3", title: "衬线大时钟", desc: "极简竖排时钟（2×3）" },
-  { kind: "polaroid", size: "3x2", title: "胶带拍立得", desc: "和纸胶带胶片卡（3×2）" },
-  { kind: "couple-days", size: "2x2", title: "双人陪伴天数", desc: "同步真实相伴天数（2×2）", opens: "life" },
-  { kind: "message-strip", size: "4x2", title: "实时消息条", desc: "同步最近一句聊天（4×2）", opens: "messages" },
-  { kind: "cassette", size: "4x2", title: "立体磁带机", desc: "旋转卷轴 + 波形（4×2）" },
-  { kind: "receipt", size: "2x2", title: "手撕账单小票", desc: "同步钱包余额 + 条形码（2×2）", opens: "bookkeeping" },
-  { kind: "duo-stats", size: "4x2", title: "双人今日统计", desc: "手机活动与角色自主活动排名（4×2）" },
-  { kind: "todo", size: "2x2", title: "今日待办", desc: "桌面直接可勾选（2×2）" },
-  { kind: "vinyl", size: "2x2", title: "旋转黑胶唱片", desc: "黑胶纹路 + 唱臂（2×2）" },
-  { kind: "quote", size: "2x2", title: "暗夜摘抄卡", desc: "深色杂志语录卡（2×2）" },
+  { kind: "clock-minimal", size: "2x3", title: "衬线大时钟" },
+  { kind: "polaroid", size: "3x2", title: "胶带拍立得" },
+  { kind: "couple-days", size: "2x2", title: "双人陪伴天数", opens: "life" },
+  { kind: "message-strip", size: "4x2", title: "实时消息条", opens: "messages" },
+  { kind: "cassette", size: "4x2", title: "立体磁带机" },
+  { kind: "receipt", size: "2x2", title: "手撕账单小票", opens: "bookkeeping" },
+  { kind: "duo-stats", size: "4x2", title: "双人今日统计" },
+  { kind: "todo", size: "2x2", title: "今日待办" },
+  { kind: "vinyl", size: "2x2", title: "旋转黑胶唱片" },
+  { kind: "quote", size: "2x2", title: "暗夜摘抄卡" },
 ] as const satisfies readonly {
   kind: string;
   size: WidgetSize;
   title: string;
-  desc: string;
   opens?: BuiltinAppId;
 }[];
 

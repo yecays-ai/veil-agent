@@ -125,10 +125,10 @@ export function StickerTray({ send }: { send: (sticker: StickerPayload) => void 
       <div className="flex-1 min-h-0 overflow-y-auto veil-scroll space-y-2">
         {manage && (
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
-              <span>拖动上方图集旁的手柄排序</span>
+            {packs.length > 1 && <div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
+              <span>拖动手柄排序</span>
               {pack && pack.id !== packs[0]?.id && <button type="button" className={BTN} disabled={busy} onClick={() => movePack(pack.id, packs[0].id)}>移到最前</button>}
-            </div>
+            </div>}
             <div className="flex gap-2">
               <input value={newName} onChange={(e) => setNewName(e.target.value)} maxLength={10} placeholder="新图集" className={`${INPUT} flex-1`} />
               <button className={BTN} disabled={busy || !newName.trim()} onClick={() => void write({ action: "add_pack", name: newName })}>新建</button>
@@ -219,7 +219,7 @@ export function StickerTray({ send }: { send: (sticker: StickerPayload) => void 
             ),
           )}
         </div>
-        {!pack?.stickers.length && <p className="text-xs text-center py-3 text-ink-muted">还没有表情包</p>}
+        {!notice && !pack?.stickers.length && <p className="text-xs text-center py-3 text-ink-muted">还没有表情包</p>}
       </div>
       {notice && <p role="status" className="text-xs shrink-0 text-ink-muted">{notice}</p>}
     </div>

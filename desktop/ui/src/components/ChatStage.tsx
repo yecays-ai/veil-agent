@@ -358,8 +358,9 @@ export function ChatStage(props: ChatStageProps) {
             const isSelected = selectedIds.includes(msg.id);
             const isHighlighted = highlightedMsgId === msg.id || !!albumMessages?.some((p) => p.id === highlightedMsgId);
             const hasReactions = Boolean(msg.reactions?.length);
-            let spacing = hasReactions ? "mt-3" : "mt-1.5";
-            if (isFirst) spacing = "mt-5 first:mt-0";
+            const compactText = compactMobile && (!msg.kind || msg.kind === "text") && !msg.media && !msg.attachments?.length;
+            let spacing = hasReactions ? "mt-3" : compactText ? "mt-1" : "mt-1.5";
+            if (isFirst) spacing = compactText && !hasReactions ? "mt-2.5 first:mt-0" : "mt-5 first:mt-0";
             if (prevIsReasoning) spacing = "mt-1";
             const handleOpenMenu = (e: React.MouseEvent) => openMenu(msg, e, e.currentTarget as HTMLElement);
             const translate = !isUser && !msg.recalled && showTranslation;
@@ -393,7 +394,7 @@ export function ChatStage(props: ChatStageProps) {
                 ].filter(Boolean).join(" ")}
                 style={isHighlighted ? { backgroundColor: "var(--veil-accent-soft)", boxShadow: "0 0 0 1.5px var(--veil-accent)" } : undefined}
               >
-                <div className={`flex items-start gap-3 max-w-[92%] sm:max-w-[80%] ${isUser ? "flex-row-reverse" : "flex-row"}`}>
+                <div className={`flex items-start ${compactText ? "gap-2 max-w-[95%]" : "gap-3 max-w-[92%] sm:max-w-[80%]"} ${isUser ? "flex-row-reverse" : "flex-row"}`}>
                   {selectMode && selectable(msg) && (
                     <SelectionButton label="选择消息" checked={isSelected} className="mt-2.5 size-5"
                       onClick={() => toggleSelectId(msg.id)} />
@@ -447,7 +448,7 @@ export function ChatStage(props: ChatStageProps) {
                           </div>
                         )}
 
-                        <MessageBubble msg={msg} album={albumMessages} isFirst={isFirst} isLast={isLast} hasHeart={!!heartMessage}
+                        <MessageBubble compact={compactText} msg={msg} album={albumMessages} isFirst={isFirst} isLast={isLast} hasHeart={!!heartMessage}
                           peterName={peterName} userName={userName} onLocateArchive={onLocateArchive}
                           onOpenCard={setActiveCardId} onRevealWhisper={onRevealWhisper}
                           showTranslation={translate} translated={translate ? translations.get(msg.content)?.text : undefined}

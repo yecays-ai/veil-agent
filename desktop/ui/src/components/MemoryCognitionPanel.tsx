@@ -136,18 +136,15 @@ export function MemoryCognitionPanel() {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             <div className="lg:col-span-7 space-y-5">
               {([
-                ["facts", "他记的你", "关于你的偏好、习惯与重要事实"],
-                ["growth", "成长记录", "你们之间逐渐沉淀的理解与变化"],
-              ] as const).map(([key, label, desc]) => {
+                ["facts", "他记的你"],
+                ["growth", "成长记录"],
+              ] as const).map(([key, label]) => {
                 const value = section[key];
                 const paragraphs = (value?.text || "").split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
                 return (
                   <article key={key} className="rounded-[22px] p-5 sm:p-6 space-y-4 veil-card-strong text-ink">
                     <div className="flex items-start justify-between gap-3 pb-3 border-b border-hairline">
-                      <div>
-                        <h2 className="font-editorial text-[20px] leading-tight font-medium">{label}</h2>
-                        <p className="text-[11.5px] mt-0.5 text-ink-muted">{desc}</p>
-                      </div>
+                      <h2 className="font-editorial text-[20px] leading-tight font-medium">{label}</h2>
                       {value && !cogEdit && !itemEdit && (
                         <button
                           type="button"

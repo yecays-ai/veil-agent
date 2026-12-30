@@ -39,6 +39,7 @@ function bubbleCorner(isUser: boolean, first: boolean, last: boolean) {
 }
 
 interface BubbleProps {
+  compact: boolean;
   msg: ChatMessage;
   album?: ChatMessage[];
   isFirst: boolean;
@@ -59,7 +60,7 @@ interface BubbleProps {
 }
 
 export function MessageBubble({
-  msg, album, isFirst, isLast, hasHeart, peterName, userName, translated, showTranslation,
+  compact, msg, album, isFirst, isLast, hasHeart, peterName, userName, translated, showTranslation,
   showTranscript, transcriptStatus, highlighted, onPhotoMenu, onPhotoSelect,
   onLocateArchive, onOpenCard, onRevealWhisper,
 }: BubbleProps) {
@@ -127,17 +128,17 @@ export function MessageBubble({
   if (msg.attachments?.length && !msg.content.trim()) return null;
 
   const parsed = splitInlineQuote(msg.content);
+  const inset = compact ? "" : "pr-1";
   return (
     <div data-translation-text={showTranslation && isBubbleTranslationText(msg.content) ? msg.content : undefined}
-      className={`relative px-4 py-2.5 sm:px-4.5 sm:py-3 ${bubbleCorner(isUser, isFirst, isLast)} ${bubbleClass} transition-all duration-150`}>
+      className={`relative ${compact ? "px-3 py-[7px]" : "px-4 py-2.5 sm:px-4.5 sm:py-3"} ${bubbleCorner(isUser, isFirst, isLast)} ${bubbleClass} transition-all duration-150`}>
       {renderQuote(msg.quote ?? parsed.quote)}
-      <div className={`chat-bubble-content leading-[1.6] whitespace-pre-wrap break-words ${hasHeart && !translated ? "pr-4" : "pr-1"}`}>
+      <div className={`chat-bubble-content whitespace-pre-wrap break-words ${compact ? "leading-[1.4]" : "leading-[1.6]"} ${hasHeart && !translated ? "pr-4" : inset}`}>
         {formatBubble(parsed.body)}
       </div>
       {translated && (
         <div
-          className={`veil-bubble-translation mt-2 pt-2 text-[13px] leading-[1.6] ${hasHeart ? "pr-4" : "pr-1"}`}
-          style={{ borderTop: "1px solid var(--veil-hairline)", color: "var(--veil-ink-secondary)" }}
+          className={`veil-bubble-translation text-[13px] text-ink-secondary ${compact ? "mt-1 leading-[1.4]" : "mt-2 pt-2 border-t border-hairline leading-[1.6]"} ${hasHeart ? "pr-4" : inset}`}
         >
           {translated}
         </div>

@@ -93,7 +93,7 @@ export function WorkbenchSnapshotsPane(props: {
         <section className={isMobile ? "space-y-5" : "flex-1 overflow-y-auto veil-scroll px-9 py-7 min-w-0"}>
           <div className="max-w-[780px] space-y-6">
             {!request || !current ? (
-              <p className="text-sm text-ink-muted">选择一轮请求</p>
+              !!snapshots.length && <p className="text-sm text-ink-muted">选择一轮请求</p>
             ) : (
               <>
                 <div className="flex items-center justify-between gap-3">
