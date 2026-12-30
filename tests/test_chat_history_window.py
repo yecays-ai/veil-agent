@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from tests.chat_fixture import write_character
-from veil.chat import interactions as chat_interactions
+from veil.core import agent_types
 from veil.core.veil_agent import Budget, Chat, Store
 
 
@@ -80,7 +80,7 @@ class ChatHistoryWindowTests(unittest.TestCase):
         chat.store.append(chat.path, old)
         _seed_rounds(chat, 23)
         self.assertNotIn(old['content'], str(chat.recent()))
-        wanted = chat_interactions.message_id_for(old)
+        wanted = agent_types.message_id_for(old)
         out, *_ = query_chat_history(chat, {'message_id': wanted}, wrap_untrusted_tool_data)
         self.assertIn(old['content'], out)
 

@@ -6,6 +6,7 @@ from veil.chat import bubbles, tool_dispatch
 from veil.chat.turn import turn_output
 from veil.core.agent_types import ChatOutput, _ToolExecution, now
 from veil.core.facts import autonomy_tool_refs, decode_tool_arguments, stable_hash
+from veil.interaction import visible_tool_timeline
 from veil.tools.host_turn import current_execution_task
 from veil.tools.tool_access import (
     READ_ONLY_TOOLS,
@@ -19,7 +20,6 @@ from veil.tools.tool_activity import (
     display_call,
     private_browser_tool,
     tool_activity_facts,
-    visible_tool_timeline,
 )
 from veil.tools.tool_facts import (
     append_tool_receipt,

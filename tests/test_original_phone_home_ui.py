@@ -7,6 +7,7 @@ from pathlib import Path
 
 import test_web as web
 from test_mobile_lan import serve
+
 from veil.server.mobile_gateway import create_server
 
 
@@ -83,6 +84,7 @@ class OriginalPhoneHome(unittest.TestCase):
                     expect(workspace).not_to_have_class(re.compile(r"is-edit"))
                     if height == 932:
                         from io import BytesIO
+
                         from PIL import Image
                         photo = BytesIO()
                         Image.new("RGB", (120,180), "#cc5577").save(photo, "PNG")
@@ -222,11 +224,12 @@ class OriginalPhoneHome(unittest.TestCase):
 
             # Both genuine history projection and the phone launcher must honor sealed cards.
             from datetime import datetime, timezone
+
             from veil.core.agent_types import QQ_CHANNEL_TAG
             from veil.server.chat_timeline import restore_chat_timeline
             whisper = '[悄悄话]' + json.dumps({'secret': 'Hidden fixture words', 'hint': 'Paper hint'})
             for role, mid, content, fields in (
-                ('assistant', 'saved-quote', 'Fixture quotation', {'favorite': True}),
+                ('assistant', 'saved-quote', 'Fixture quotation', {}),
                 ('user', 'sealed-input', whisper, {}),
                 ('assistant', 'structured-reply', 'Fixture reply', {'reply_to': 'sealed-input'}),
                 ('user', 'legacy-reply', '> Test：\n> ' + whisper + '\n\nFixture legacy reply', {}),
@@ -235,6 +238,8 @@ class OriginalPhoneHome(unittest.TestCase):
                 fixture.store.append('test/chat.jsonl', {'role': role, 'message_id': mid, 'content': content,
                                      'time': datetime.now(timezone.utc).isoformat(), **fields})
             chat = fixture.hub.chat = web.Chat(fixture.cfg, fixture.store, web.Budget(fixture.store), fixture.model, output=fixture.hub.output)
+            from veil.interaction import record_user_favorite_event
+            record_user_favorite_event(chat, 'saved-quote', True)
             restore_chat_timeline(fixture.hub, chat)
             context = browser.new_context(viewport={'width': 430, 'height': 932}, is_mobile=True, has_touch=True)
             page = context.new_page()

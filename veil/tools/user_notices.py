@@ -1,18 +1,25 @@
 """Single-delivery notices for settings and background work."""
 import json
-from veil.tools.host_turn import execution_task, host_work_scope
-from veil.chat import delivery, interactions, reply_cadence
-from veil.core.agent_types import ChatOutput, LifeNotice, RequestFailed, TooLong
 import threading
 import uuid
 from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 
-from veil.core.agent_types import identity_text, UserError, timeline_time
-
+from veil import interaction
+from veil.chat import delivery, reply_cadence
+from veil.core.agent_types import (
+    ChatOutput,
+    LifeNotice,
+    RequestFailed,
+    TooLong,
+    UserError,
+    identity_text,
+    timeline_time,
+)
 from veil.life.wallet import reward_texts
 from veil.tools.approvals import read_items, write_items
+from veil.tools.host_turn import execution_task, host_work_scope
 
 # Pending Lab receipts from older installs are display-only.
 JOB_NOTICE_KINDS = frozenset({'host_job', 'subagent', 'lab_job'})
@@ -269,6 +276,12 @@ class UserNotices:
             self._offered = (block, tuple(item['id'] for item in offered))
         return '\n'.join(filter(None, (active, block)))
 
+    def reward_delivery_ids(self, changing):
+        with self.lock:
+            block, offered = self._offered
+            ids = self._publishing | (set(offered) if block and block in changing else set())
+            return {item_id for item_id in ids if item_id.startswith('wallet-')}
+
     def confirm_delivery(self, messages):
         """Confirm a chat request actually carried the block."""
         with self.lock:
@@ -313,8 +326,7 @@ def deliver(chat, payload, output):
         reaction = details[0] if details else None
         if reaction:
             mid, _, emoji = reaction
-            events = interactions.read_interactions(chat, message_id=mid)
-            state = interactions.project_message_states(chat, events).get(mid, {})
+            state = interaction.message_state(chat, mid)
             if state.get('reactions', {}).get('user') != emoji:
                 return
     delivered = False

@@ -106,12 +106,13 @@ export interface ChatMessage {
   timelineId?: number;
   attachments?: ChatAttachment[];
   sender: "peter" | "user" | "system";
-  kind?: "text" | "transfer" | "gift" | "sticker" | "system" | "music" | "whisper" | "decision";
+  kind?: "text" | "transfer" | "gift" | "sticker" | "system" | "interaction" | "music" | "whisper" | "decision";
   content: string;
   timestamp: string;
   dateKey?: string; // e.g. '2026-12-24'
   read?: boolean;
   pendingVoice?: boolean;
+  voiceState?: { play_state: 'unplayed' | 'partial' | 'complete'; play_count: number; transcript_viewed: boolean };
   pending?: boolean;
   requestId?: string;
   inputMessageIds?: string[];
@@ -128,6 +129,7 @@ export interface ChatMessage {
   sentAt?: string;
   hasHeart?: boolean;
   optionalInteraction?: boolean;
+  interactionTarget?: string;
   pat?: { actor: "user" | "character"; body: string; history: boolean };
   quote?: {
     id?: string;

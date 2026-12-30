@@ -190,7 +190,7 @@ class BookkeepingTests(unittest.TestCase):
         self.assertEqual(saved, self.api())
 
     def test_ledger_notification_is_silent_but_reward_wakes_once(self):
-        from veil.chat.interactions import private_interaction_notices
+        from veil.interaction import model_interaction_timeline
         from veil.server.chat_timeline import restore_chat_timeline
         from veil.tools.user_notices import deliver
         chat, hub = self.fixture.hub.chat, self.fixture.hub
@@ -206,7 +206,7 @@ class BookkeepingTests(unittest.TestCase):
         self.assertEqual(len(activities()),3)
         self.assertIn('Quiet lunch', activities()[0])
         self.assertIn('17.30', activities()[0])
-        self.assertIn('Quiet lunch', str(private_interaction_notices(chat)))
+        self.assertIn('Quiet lunch', str(model_interaction_timeline(chat)))
         self.assertEqual(chat.user_notices.claim_wake(),('',()))
         self.fixture.model.assert_not_called()
         reward = dict(action='reward', id='surprise', amount_cents=100, reason='Surprise allowance')
@@ -231,7 +231,7 @@ class BookkeepingTests(unittest.TestCase):
 
     def test_committed_record_notice_failure_and_reward_replay(self):
         chat = self.fixture.hub.chat
-        with patch('veil.chat.interactions._append_event', side_effect=OSError('notice unavailable')), self.assertLogs('veil.life.bookkeeping', 'WARNING'):
+        with patch('veil.interaction._append_event', side_effect=OSError('notice unavailable')), self.assertLogs('veil.life.bookkeeping', 'WARNING'):
             state = self.api('add_transaction', dict(id='saved', title='Lunch', category='daily',
                 memberId='lan', type='expense', amount_cents=100, dateKey='2026-12-24', timeLabel='11:10', note=''))
         self.assertEqual(state['accounts'][0]['balance_cents'], -100)
@@ -460,7 +460,7 @@ class BookkeepingTests(unittest.TestCase):
         invalid = dict(action='add_transaction', data=dict(tx, dateKey='2026-02-30'))
         self.assertIn('dateKey', self.tool('ledger', invalid, 'invalid').result)
         add = dict(action='add_transaction', data=tx)
-        with patch('veil.chat.interactions._append_event', side_effect=OSError), self.assertLogs('veil.life.bookkeeping'):
+        with patch('veil.interaction._append_event', side_effect=OSError), self.assertLogs('veil.life.bookkeeping'):
             result = self.tool('ledger', add, 'abc')
         self.assertEqual(result.state, '成功')
         receipt = json.loads(result.result)

@@ -48,6 +48,8 @@ $backup = "X:\VEIL-backups\VEIL-Agent-Backup-实际时间戳"
 - 尚有 `story_pending` 的旧事件须在旧版独立副本中用 `uncovered_stages_map` 与 `resolved_event_body` 将有效故事保存为 `events.story`，在现有事务内去掉 `story_pending/dirty`；归档卡本身、阶段、来源、历史版本及覆盖证据保持原样。确认有效正文、归档恢复、来源回查和指纹后才启用新版本。此过程不调用模型，不作为日常运行路径。
 - 已迁移的原始备份文件无需再导入；保留 SQLite 内已有回执及历史，完整的新角色直接创建当前库。
 
+旧聊天收藏若仅留在 `chat.jsonl` 的 `favorite: true`，先在冷备隔离副本比对 `message-processing.jsonl` 的用户收藏/取消收藏事件。只为尚无用户收藏状态的可见消息补写一次 `favorite`（`actor=user`、原消息 ID、转换时间、`announce=false`）；不覆盖新状态或用户取消记录，不伪造旧收藏时刻，不修改聊天原文。确认 ID 集合一致后再恢复；如果已存事件集合一致，无需转换。
+
 ## 恢复被打断了怎么办
 
 症状：启动 Peter 时提示「检测到未完成的备份恢复」。这是保护：数据目录可能是半恢复状态，程序不会使用它。

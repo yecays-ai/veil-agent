@@ -2,7 +2,7 @@
 import json
 from contextlib import nullcontext
 
-from veil.chat import interactions as chat_interactions
+from veil.chat import processing
 from veil.chat import stickers as sticker_module
 from veil.chat.attachment_utils import prepare_attachment
 from veil.chat.delivery import discard_message, save_message
@@ -56,7 +56,7 @@ _MISSING_QUOTE = 'That user message is no longer available to quote; nothing was
 
 
 def _quote_target(chat, ref):
-    row = chat_interactions.find_chat_row(chat, ref)
+    row = processing.find_chat_row(chat, ref)
     if is_shared_chat_message(row) and row.get('role') == 'user':
         return row
 

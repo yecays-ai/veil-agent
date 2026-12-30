@@ -1,24 +1,29 @@
-from tests.chat_fixture import _text_message, _tool_message, write_character
-from veil.chat import bubbles
-from veil.chat.processing import latest_read_message_id
-from veil.chat.turn import BackgroundContext
-from veil.chat import tool_schemas as chat_tools
-from veil.chat import interactions as chat_interactions
 import json
 import tempfile
 import unittest
-from datetime import datetime, timedelta
 from dataclasses import replace
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests.chat_fixture import _text_message, _tool_message, write_character
 from tests.file_tool_fixture import file_tool_options
-
 from veil.autonomy.autonomy import AutonomyController, activity_command
+from veil.chat import bubbles, message_actions
+from veil.chat import tool_schemas as chat_tools
+from veil.chat.processing import latest_read_message_id
+from veil.chat.turn import BackgroundContext
 from veil.core.facts import activity_deliveries, activity_history
-from veil.core.veil_agent import ActivityState, Budget, Chat, RequestFailed, Store, UserError
+from veil.core.veil_agent import (
+    ActivityState,
+    Budget,
+    Chat,
+    RequestFailed,
+    Store,
+    UserError,
+)
 from veil.server.web_agent import ChatInput, Hub
 from veil.tools.tool_access import ToolBinding, ToolDirectory
 
@@ -414,7 +419,7 @@ daily_budget_cny = "2"
             bubble = next(row for row in reversed(self.store.read(self.chat.path)) if row.get('autonomy_run_id'))
             self.assertNotIn('heart_note', bubble)
             self.assertNotIn('heart_followup', bubble)
-            chat_interactions.recall_message(self.chat, bubble['message_id'], role='assistant')
+            message_actions.recall_message(self.chat, bubble['message_id'], role='assistant')
             self.model.side_effect = None
             self.model.return_value = (_text_message('Welcome back.'), 100, 20, 0)
             self.chat.send(f'New subject {inline}.')
@@ -616,7 +621,7 @@ daily_budget_cny = "2"
                 self.assertTrue(self.chat.outbox.cancel())
             self.assertFalse(any(row.get('content') == bubble for row in self.store.read(self.chat.path)))
             restarted = Chat(cfg, Store(self.store.root), self.budget, self.model)
-            saved = latest_heart_note(restarted.store, cfg, chat_interactions.private_note_replies(restarted))
+            saved = latest_heart_note(restarted.store, cfg, message_actions.private_note_replies(restarted))
             self.assertEqual(saved['text'] if saved else None, note)
 
     def test_queued_inline_release_survives_cancel_with_an_old_note(self):
@@ -640,7 +645,7 @@ daily_budget_cny = "2"
         self.assertIn(note, str(self.model.call_args_list[0].args[0]))
         self.assertTrue(self.chat.outbox.cancel())
         restarted = Chat(cfg, Store(self.store.root), self.budget, self.model)
-        self.assertIsNone(latest_heart_note(restarted.store, cfg, chat_interactions.private_note_replies(restarted)))
+        self.assertIsNone(latest_heart_note(restarted.store, cfg, message_actions.private_note_replies(restarted)))
 
     def test_blank_autonomous_provider_response_does_not_dispatch_again(self):
 
@@ -1152,8 +1157,9 @@ daily_budget_cny = "2"
         self.assertEqual(path.read_bytes(), activity_bytes)
 
     def test_glance_restarts_timer_at_budget_day_rollover(self):
-        from veil.autonomy.glance import GlanceController
         from datetime import datetime, timedelta, timezone
+
+        from veil.autonomy.glance import GlanceController
         glance = GlanceController(self.chat, self.hub)
         current = datetime(2026, 1, 2, tzinfo=timezone.utc)
         glance._desktop_is_open = Mock(return_value=True)
@@ -1536,6 +1542,7 @@ daily_budget_cny = "2"
 
     def _check_queued_after_glance(self, outcome, *, ordinary_wake=False):
         from test_tools import ToolLoopTests
+
         from veil.autonomy.glance import GlanceController
         from veil.core.agent_types import RequestNotSent
 

@@ -9,7 +9,6 @@ from veil.core.facts import activity_context, activity_deliveries, activity_note
 from veil.life.life_state import local_time_label
 from veil.tools.recorded_tools import recorded_tool_name
 
-MAX_ITEMS = 5
 MAX_CONTEXT_BYTES = 18000
 RECENT_AUTONOMY_LIMIT = 3
 RECENT_AUTONOMY_HOURS = 48
@@ -51,8 +50,8 @@ def glance_activity_outcome(activity, cfg, store=None):
     # Older custom names were saved in the glance summary without a canonical name.
     # The original tool ledger can identify them, but only within this exact glance.
     if store and activity.get('started_at') and result in ('失败', '搁置', '部分完成'):
-        from veil.tools.tool_groups import group_of
         from veil.tools.tool_facts import tool_fact_rows
+        from veil.tools.tool_groups import group_of
         unknown = {name for name in delivered if name and group_of(name) == 'other'}
         if unknown:
             run_id = 'glance:' + activity['started_at']
@@ -116,30 +115,6 @@ def _recent_autonomy_entries(store, cfg, *, now_stamp=None, limit=RECENT_AUTONOM
     return list(reversed(picked))
 
 
-def _screen_entries(rows, glance, now_stamp):
-    # Only the shell acknowledgement proves display. Older windows are never resurrected.
-    before, seen = 0, set()
-    for row in reversed(rows):
-        if row.get('screen_pop_event') != 'shown' or recorded_tool_name(row) != 'ambush_screen':
-            continue
-        call, text, stamp = row.get('call_id'), row.get('screen_pop_text'), row.get('time')
-        if not isinstance(call, str) or not call or call in seen or not isinstance(text, str) or not text or not aware_record_time(stamp):
-            continue
-        run = row.get('autonomy_run_id')
-        if row.get('stale_glance'):
-            continue
-        if glance and aware_record_time(stamp) < aware_record_time(glance['started_at']):
-            before += 1
-            if before > 2:
-                break
-        seen.add(call)
-        yield {'kind': 'screen_message', 'time': stamp, 'when': local_time_label(stamp, now_stamp),
-               'call_id': call, 'style': row.get('screen_pop_style'), 'text': text[:500],
-               'display_result': 'shown', 'activity_id': run}
-        if len(seen) >= MAX_ITEMS:
-            break
-
-
 def latest_heart_note(store, cfg, replies):
     with store.mutex:
         notes = [r for r in _current_items(store, cfg, tolerant=True) if r.get('kind') == 'heart']
@@ -164,11 +139,9 @@ def heart_context(store, cfg, replies, cutoff):
     return note
 
 
-def recent_experience_context(store, cfg, *, now_stamp=None, for_autonomy=False, tool_rows=None, shown=None):
-    if tool_rows is None:
-        tool_rows = store.read_incremental(f'{cfg.id}/tools.jsonl')
+def recent_experience_context(store, cfg, *, now_stamp=None, for_autonomy=False):
     glance = last_glance(store, cfg)
-    combined = list(_screen_entries(tool_rows, glance, now_stamp))
+    combined = []
     if glance:
         combined.append(dict(_glance_entry(glance, cfg), when=local_time_label(glance['started_at'], now_stamp)))
     if not for_autonomy:
@@ -178,8 +151,6 @@ def recent_experience_context(store, cfg, *, now_stamp=None, for_autonomy=False,
     combined.sort(key=lambda it: str(it.get('time') or ''))
     while combined and len(json.dumps(combined, ensure_ascii=False).encode('utf-8')) > MAX_CONTEXT_BYTES - 1200:
         combined.pop(0)
-    if shown is not None:
-        shown.update('output:' + item['call_id'] for item in combined if item['kind'] == 'screen_message')
     return (prompts.text('memory.recent_experiences.frame').rstrip('\n') + '\nRecords: '
             + json.dumps(combined, ensure_ascii=False, separators=(',', ':'))) if combined else None
 

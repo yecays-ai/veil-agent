@@ -2,12 +2,12 @@
 from copy import deepcopy
 
 from veil import prompts
-from veil.chat.interactions import MESSAGE_INTERACT_TOOL
 from veil.chat.turn import activity_status
 from veil.core.agent_types import identity_text
 from veil.core.budget import ActivityState
 from veil.core.facts import decode_tool_arguments
 from veil.core.model_routing import MODEL_ROUTING_TOOL
+from veil.interaction import MESSAGE_INTERACT_TOOL
 from veil.tools import pending_approvals as approval_requests
 from veil.tools.subagents import subagent_schema
 
@@ -172,11 +172,11 @@ def task_access(chat, autonomy):
 
 def _available_schemas(chat, configurable):
     from veil.autonomy.thoughts import THOUGHT_TOOL
-    from veil.chat.chat_search import TOOL_SCHEMA as CHAT_SEARCH
     from veil.chat.chat_appearance import TOOL as CHAT_APPEARANCE
+    from veil.chat.chat_search import TOOL_SCHEMA as CHAT_SEARCH
+    from veil.life.bookkeeping import BOOKKEEPING_TOOL
     from veil.life.life_records import LIFE_TOOL
     from veil.life.wallet import WALLET_TOOL
-    from veil.life.bookkeeping import BOOKKEEPING_TOOL
     from veil.phone_activity import ACTIVITY_FILE, PHONE_TOOL
     from veil.tools.pending_approvals import SCREEN_SHARE_TOOL
     from veil.tools.tool_access import function_schema, permitted_tools

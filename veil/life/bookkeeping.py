@@ -351,7 +351,7 @@ def execute(chat, body=None, *, actor='user', record_id=None):
             mark_ledger_changed(chat)
         receipt(result)
     if notice:
-        from veil.chat.interactions import _append_event
+        from veil.interaction import _append_event
         try:
             _append_event(chat, {'kind': 'bookkeeping', 'actor': actor, 'action': action,
                                  **{key: notice[key] for key in ('memberId', 'type', 'amount_cents', 'title')}})

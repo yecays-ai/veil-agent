@@ -11,10 +11,16 @@ import uuid
 from contextlib import suppress
 from decimal import Decimal, InvalidOperation
 
-from veil import prompts
-from veil.chat import interactions as chat_interactions
+from veil import interaction, prompts
+from veil.chat import message_actions
 from veil.core.agent_types import (
-    SavedBubble, UserError, character_can_read_chat, identity_fields, now, semantic_role, user_name,
+    SavedBubble,
+    UserError,
+    character_can_read_chat,
+    identity_fields,
+    now,
+    semantic_role,
+    user_name,
 )
 from veil.core.facts import decode_tool_arguments
 from veil.life import wallet
@@ -268,7 +274,7 @@ def create_virtual_card(chat, sender, kind, fields, client_action_id=None):
     if cid:
         row['client_action_id'] = cid
     with chat.store.mutex:
-        if chat_interactions.relationship_state(chat)['user' if is_char else 'character']['blocked']:
+        if interaction.relationship_state(chat)['user' if is_char else 'character']['blocked']:
             row['delivery_rejected'] = 'blocked'
         chat.store.append(chat.path, row)
     with suppress(UserError):
@@ -282,7 +288,7 @@ def act_on_virtual_card(chat, actor, message_id, action):
     if not isinstance(action, str):
         raise VirtualCardError('这个操作无效。', 'This card action is invalid.')
     with chat.store.mutex:
-        index, row = chat_interactions.message_record(chat, message_id, archive=True)
+        index, row = message_actions.message_record(chat, message_id, archive=True)
         if not isinstance(card := row.get('virtual_card'), dict) or card.get('type') not in ('transfer', 'gift'):
             raise VirtualCardError('找不到这张虚拟卡片。', 'That virtual card was not found.')
         if row.get('delivery_rejected'):

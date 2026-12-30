@@ -1,9 +1,20 @@
 """Run a chat session and dispatch incoming user and background events."""
-from veil.chat import delivery as chat_delivery, processing, reply_cadence as chat_cadence, tool_schemas as chat_tools
-from veil.chat.interactions import self_facts
+from veil.chat import delivery as chat_delivery
+from veil.chat import processing
+from veil.chat import reply_cadence as chat_cadence
+from veil.chat import tool_schemas as chat_tools
+from veil.chat.request_context import self_facts
 from veil.core.agent_types import (
-    AUTONOMY_WAKE, GLANCE_WAKE, BudgetExceeded, ChatOutput, EmptyReplyError,
-    RequestFailed, RequestNotSent, TooLong, UserError, external_chat_source,
+    AUTONOMY_WAKE,
+    GLANCE_WAKE,
+    BudgetExceeded,
+    ChatOutput,
+    EmptyReplyError,
+    RequestFailed,
+    RequestNotSent,
+    TooLong,
+    UserError,
+    external_chat_source,
 )
 
 

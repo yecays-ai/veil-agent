@@ -1,7 +1,8 @@
 """Commit prepared replies once, then publish them immediately or after the turn."""
 from contextlib import suppress
 
-from veil.chat import interactions, processing, reply_text
+from veil import interaction
+from veil.chat import message_actions, processing, reply_text
 from veil.chat.turn import turn_output
 from veil.core.agent_types import (
     RequestFailed,
@@ -46,13 +47,13 @@ def _append_local_reply(chat, event):
                     raise UserError('回复依据已变化，未发送旧回复。')
             except (ValueError, TypeError) as exc:
                 raise UserError('无法核对回复依据，已停止发送。') from exc
-        if not external_chat_source(event.get('source')) and interactions.relationship_state(chat)['user']['blocked']:
+        if not external_chat_source(event.get('source')) and interaction.relationship_state(chat)['user']['blocked']:
             event['delivery_rejected'] = 'blocked'
         replaced = chat.turn.regeneration_replaced_ids
-        if not replaced or not event.get('regeneration_parent_message_id') or not interactions.replaceable_reply(event):
+        if not replaced or not event.get('regeneration_parent_message_id') or not processing.replaceable_reply(event):
             chat.store.append(chat.path, event)
             return
-        rows = interactions.chat_rows(chat)
+        rows = processing.chat_rows(chat)
         indexes = [i for i, row in enumerate(rows) if row['message_id'] in replaced]
         if len(indexes) != len(replaced):
             raise UserError('原回复已变化，无法重新生成。')
@@ -63,7 +64,7 @@ def _append_local_reply(chat, event):
         except OSError as exc:
             raise UserError('重新生成的回复未能保存，请检查本机存储。') from exc
         chat.turn.regeneration_replaced_ids = frozenset()
-    interactions.retire_changed_sources(chat, replaced=replaced)
+    message_actions.retire_changed_sources(chat, replaced=replaced)
     if callable(removed := getattr(chat, 'message_removed', None)):
         removed([rows[i] for i in indexes])
 

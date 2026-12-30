@@ -32,6 +32,7 @@ export type TimelineEvent = {
   history?: boolean;
   recalled?: boolean;
   favorite?: boolean;
+  voice_state?: ChatMessage['voiceState'];
   character_favorite?: boolean;
   character_favorite_note?: string;
   reactions?: Record<string, string> | string[];
@@ -342,10 +343,25 @@ export const isSubmission = (e: TimelineEvent) => e.kind === "user" || e.kind ==
 
 export const changesQuote = (e: TimelineEvent) => e.edited || e.kind === "message_removed" || e.kind === "message_recalled";
 
+// The ledger records microseconds; Date.parse alone rounds them to milliseconds.
+function timelineInstant(value?: string): number {
+  return Date.parse(value ?? "") * 1000 + Number((value?.match(/\.\d{3}(\d{1,3})/)?.[1] ?? "").padEnd(3, "0"));
+}
+
 export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]): ChatMessage[] {
-  const rows = new Map(previous.map((m) => [m.id, m]));
+  let rows = new Map(previous.map((m) => [m.id, m]));
+  const insertNotice = (notice: ChatMessage) => {
+    const entries = [...rows];
+    const at = timelineInstant(notice.sentAt);
+    const before = entries.findIndex(([, row]) => !row.pending && timelineInstant(row.sentAt) > at);
+    if (before < 0) rows.set(notice.id, notice);
+    else {
+      entries.splice(before, 0, [notice.id, notice]);
+      rows = new Map(entries);
+    }
+  };
   for (const e of events) {
-    const interaction = e.kind === "interaction_activity" || e.kind === "interaction_notice";
+    const interaction = e.kind === "interaction_activity";
     const id = (!interaction && e.message_id) || "event-" + e.id;
     if (e.kind === "trace" && e.trace) {
       let block: ChatMessage | undefined;
@@ -402,12 +418,13 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
     }
     for (const [key, text] of Object.entries(e.activity_texts ?? {})) {
       const activity = rows.get("event-" + key);
-      if (activity) rows.set(activity.id, { ...activity, content: text });
+      if (activity) rows.set(activity.id, { ...activity, content: text, interactionTarget: undefined });
     }
     const old = rows.get(id);
     if (changesQuote(e)) {
       const preview = e.edited ? previewChatText(e.text).slice(0, 200) : "原消息不可用";
       for (const row of rows.values()) {
+        if (!e.edited && row.interactionTarget === id) rows.set(row.id, { ...row, interactionTarget: undefined });
         if (row.quote?.id === id) rows.set(row.id, { ...row, quote: e.edited ? { ...row.quote, preview } : { preview } });
       }
     }
@@ -428,7 +445,7 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
       continue;
     }
     const update = e.kind === "message_updated",
-      system = ["system", "notice", "interaction_activity", "interaction_notice", "error", "approval"].includes(e.kind);
+      system = ["system", "notice", "interaction_activity", "error", "approval"].includes(e.kind);
     if (update && !old) continue;
     const fromUser = isSubmission(e);
     if (!update && !system && !fromUser && e.kind !== "assistant") continue;
@@ -442,9 +459,10 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
           sentAt: e.time,
           requestId: e.request_id,
           optionalInteraction: e.optional_interaction,
+          interactionTarget: interaction ? e.message_id : undefined,
           content: e.text || "",
           ...messageStamp(new Date(e.time)),
-          kind: system ? "system" : "text",
+          kind: interaction ? "interaction" : system ? "system" : "text",
           ...(e.life_id && { life: { id: e.life_id, undo: e.calendar_undo_id } }),
           ...(e.pat_actor && { pat: { actor: e.pat_actor, body: e.pat_body || "", history: !!e.history } }),
         };
@@ -477,6 +495,7 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
       };
     }
     if (e.favorite !== undefined) msg.bookmarkedByUser = e.favorite;
+    if (e.voice_state) msg.voiceState = e.voice_state;
     if (e.character_favorite !== undefined) msg.bookmarkedByPeter = e.character_favorite;
     if (e.character_favorite_note !== undefined) msg.peterBookmarkNote = e.character_favorite_note;
     if (e.reactions) {
@@ -491,7 +510,19 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
       };
     if (id.startsWith("phone-screen-") && msg.media?.kind === "image") msg.content = "";
     applyCard(msg, e);
-    rows.set(id, e.recalled ? recalledMessage(msg) : msg);
+    const projected = e.recalled ? recalledMessage(msg) : msg;
+    if (interaction && !old) insertNotice(projected);
+    else {
+      rows.set(id, projected);
+      if ((fromUser || e.kind === "assistant") && (!old || old.pending) && !projected.pending) {
+        // A saved reply can be revealed after a later interaction. Reposition only the notices;
+        // preserve the existing order of ordinary bubbles, drafts and trace blocks.
+        const at = timelineInstant(projected.sentAt);
+        const later = [...rows.values()].filter(row => row.kind === "interaction" && timelineInstant(row.sentAt) > at);
+        for (const notice of later) rows.delete(notice.id);
+        for (const notice of later) insertNotice(notice);
+      }
+    }
   }
   return [...rows.values()];
 }
@@ -504,6 +535,7 @@ type ArchiveItem = {
   time: string;
   text: string;
   favorite?: boolean;
+  voice_state?: ChatMessage['voiceState'];
   character_favorite?: boolean;
   character_favorite_note?: string;
   delivery_rejected?: string;
@@ -528,6 +560,7 @@ function archiveMessages(items: ArchiveItem[]): ChatMessage[] {
       has_heart: r.has_heart,
       reactions: r.reactions,
       favorite: r.favorite,
+      voice_state: r.voice_state,
       character_favorite: r.character_favorite,
       character_favorite_note: r.character_favorite_note,
       delivery_rejected: r.delivery_rejected,

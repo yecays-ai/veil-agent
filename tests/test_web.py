@@ -1,38 +1,54 @@
-from tests.chat_fixture import _call, _text_message, _tool_message, tool_response, write_character
-from tests.file_tool_fixture import file_tool_options
-from veil.chat import bubbles
-from veil.chat import processing
-from veil.chat import delivery as chat_delivery
-from veil.chat import tool_schemas as chat_tools
-from veil.chat import interactions as chat_interactions
-from io import BytesIO
-import json
 import base64
 import hashlib
+import json
 import socket
 import ssl
 import sys
 import tempfile
 import threading
-import traceback
 import time
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
+import traceback
 import unittest
-from tests.timeline_support import timeline_texts, without_time
 import urllib.error
 import urllib.request
-from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from io import BytesIO
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from veil.core.veil_agent import (ActivityState, Budget, Chat, Store, UserError,
-                        estimate_request_tokens, run_chat)
+from tests.chat_fixture import (
+    _call,
+    _text_message,
+    _tool_message,
+    tool_response,
+    write_character,
+)
+from tests.file_tool_fixture import file_tool_options
+from tests.timeline_support import timeline_texts, without_time
+from veil import interaction
+from veil.chat import bubbles, message_actions, processing
+from veil.chat import delivery as chat_delivery
+from veil.chat import tool_schemas as chat_tools
+from veil.chat.voice_output import (
+    clean_voice_transcript,
+    transcribe_voice,
+    voice_transport_category,
+)
+from veil.core.veil_agent import (
+    ActivityState,
+    Budget,
+    Chat,
+    Store,
+    UserError,
+    estimate_request_tokens,
+    run_chat,
+)
 from veil.server.web_agent import Hub, serve_chat, start_server
-from veil.chat.voice_output import clean_voice_transcript, transcribe_voice, voice_transport_category
 from veil.tools.tools_agent import FilesystemTools
 
 TOKEN = 'test-token'
@@ -166,23 +182,41 @@ class WebTests(unittest.TestCase):
         self.assertIn('patch_notes', names)
         self.assertNotIn('decorate_chat', names)
 
+    def test_retired_interaction_keeps_history_without_a_dead_target(self):
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        self._attach_chat(chat)
+        self.hub.busy = False
+        for action in ('delete', 'recall'):
+            mid = 'source-' + action
+            self.store.append(chat.path, {'message_id': mid, 'role': 'user', 'content': 'private original',
+                                          'time': datetime.now(timezone.utc).isoformat()})
+            favorite = {'action': 'favorite', 'message_id': mid, 'favorite': True}
+            self.assertEqual(self.call('/api/message/action', favorite)[0], 200)
+            self.assertEqual(self.call('/api/chat/search?id=' + mid)[0], 200)
+            self.assertEqual(self.call('/api/message/action', {'action': action, 'message_id': mid})[0], 200)
+            self.assertEqual(self.call('/api/chat/search?id=' + mid)[0], 404)
+        live = [e for e in self.hub.events if e['kind'] == 'interaction_activity']
+        restored = interaction.recent_interaction_activity(chat)
+        self.assertEqual(len(live), 2)
+        self.assertEqual([e['text'] for e in live], [e['text'] for e in restored])
+        self.assertFalse(any(e.get('message_id') for e in live + restored))
+        model = interaction.model_interaction_timeline(chat)
+        self.assertEqual([e['content'] for e in model], [e['text'] for e in live])
+        self.assertNotIn('private original', str(model))
+
     def test_relationship_actions_share_one_state_and_notification_timeline(self):
         from veil.server.chat_timeline import restore_chat_timeline
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self.hub.chat = chat
         self.hub.ready = True
         restore_chat_timeline(self.hub, chat)
-        # Older stored suffix settings remain usable, without rewriting the ledger.
-        chat.store.append(f'{chat.cfg.id}/{chat_interactions.PROCESSING_LOG}', {'interaction': {
-            'kind': 'relationship', 'actor': 'user', 'action': 'pat_text', 'value': '的肩膀', 'at': datetime.now(timezone.utc).isoformat()}})
-        self.assertEqual(chat_interactions.relationship_state(chat)['user']['pat_text'], '拍了拍{name} 的肩膀')
         actions = [('remark', 'Little spider'), ('pat_text', '你揉了揉{name}的脑袋，猫咪晃晃尾巴')]
         for action, value in actions:
             self.assertEqual(self.call('/api/message/action', {'action': action, 'value': value})[0], 200)
         for action, value in [('remark', 'Sunshine'), ('signature', 'My own signature'), ('pat_text', '轻轻拍了拍{name}的肩膀')]:
-            result, state, _ = chat_interactions.execute_message_interact(chat, json.dumps({'action': action, 'value': value}))
+            result, state, _ = interaction.execute_message_interact(chat, json.dumps({'action': action, 'value': value}))
             self.assertEqual(state, '成功', result)
-        result, state, _ = chat_interactions.execute_message_interact(chat, '{"action":"pat"}')
+        result, state, _ = interaction.execute_message_interact(chat, '{"action":"pat"}')
         self.assertEqual(state, '成功')
         self.assertEqual(self.call('/api/message/action', {'action': 'pat'})[0], 200)
         status, response = self.call('/api/message/action', {'action': 'relationship_state'})
@@ -190,15 +224,20 @@ class WebTests(unittest.TestCase):
         self.assertEqual(response['relationship']['character']['signature'], 'My own signature')
         self.assertEqual(response['relationship']['user']['remark'], 'Little spider')
         self.assertEqual(response['relationship']['character']['remark'], 'Sunshine')
-        self.assertTrue(chat_interactions.valid_relationship_action({'action': 'block', 'blocked': False}))
+        self.assertTrue(interaction.valid_relationship_action({'action': 'block', 'blocked': False}))
         self.assertEqual(self.call('/api/message/action', {'action': 'signature', 'value': 'x', 'actor': 'character'})[0], 400)
         events = self.call('/api/events')[1]['events']
         self.assertTrue(any(e.get('pat_actor') == 'user' and e['pat_body'] == '轻轻拍了拍Test的肩膀' for e in events))
         self.assertTrue(any(e.get('pat_actor') == 'character' and e['pat_body'] == '揉了揉Lan的脑袋，猫咪晃晃尾巴' for e in events))
         self.assertTrue(any(e['kind'] == 'relationship_updated' for e in events))
         reopened = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
-        self.assertEqual(chat_interactions.relationship_state(reopened), response['relationship'])
-        context = next(row['content'] for row in reopened.history if 'Current chat relationship' in str(row.get('content')))
+        self.assertEqual(interaction.relationship_state(reopened), response['relationship'])
+        self.assertFalse(any('Current chat relationship' in str(row.get('content')) for row in reopened.history))
+        from types import SimpleNamespace
+
+        from veil.chat.request_context import _runtime_facts
+        _, context = _runtime_facts(reopened, SimpleNamespace(cfg=reopened.cfg, memory=reopened.memory, tool_schema=[], role='chat'),
+                                    datetime.now(timezone.utc).isoformat(), False, interaction.read_interactions(reopened))
         self.assertIn('user=Lan, character=Test', context)
         self.assertIn("each side's remark names the other person", context)
         self.assertIn('"remark": "Little spider"', context)
@@ -225,14 +264,14 @@ class WebTests(unittest.TestCase):
         self.assertFalse(any(e['kind'] == 'error' for e in self.hub.events))
 
     def test_bidirectional_block_preserves_rejected_attempts_but_does_not_queue_user(self):
-        from veil.server.chat_timeline import restore_chat_timeline
         from veil.autonomy import phone_push
+        from veil.server.chat_timeline import restore_chat_timeline
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self.hub.chat = chat
         self.hub.ready = True
         self.hub.busy = False
         restore_chat_timeline(self.hub, chat)
-        self.assertEqual(chat_interactions.execute_message_interact(chat, '{"action":"block","blocked":true}')[1], '成功')
+        self.assertEqual(interaction.execute_message_interact(chat, '{"action":"block","blocked":true}')[1], '成功')
         status, response = self.call('/api/send', {'text': 'A blocked user message'})
         self.assertEqual((status, response.get('delivery_rejected')), (200, 'blocked'))
         self.assertFalse(self.hub.busy)
@@ -250,8 +289,8 @@ class WebTests(unittest.TestCase):
         self.assertEqual([r['role'] for r in rows], ['user', 'assistant'])
         together = self.call('/api/chat/together')[1]
         self.assertEqual((together['lit_today'], together['streak'], together['activity']), (False, 0, {}))
-        self.assertEqual(chat_interactions.execute_message_interact(chat, '{"action":"block","blocked":false}')[1], '成功')
-        self.assertTrue(chat_interactions.relationship_state(chat)['user']['blocked'])
+        self.assertEqual(interaction.execute_message_interact(chat, '{"action":"block","blocked":false}')[1], '成功')
+        self.assertTrue(interaction.relationship_state(chat)['user']['blocked'])
         self.model.return_value = ('Direct reply while blocked', 100, 20, 10)
         chat.send('A new user message after Peter unblocks Lan')
         chat_delivery.emit_reply_bubbles(chat, self.hub.output)
@@ -271,13 +310,13 @@ class WebTests(unittest.TestCase):
     def test_blocked_submission_retry_remains_rejected_after_restart_and_unblock(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self.hub.chat, self.hub.ready, self.hub.busy = chat, True, False
-        chat_interactions.execute_message_interact(chat, '{"action":"block","blocked":true}')
+        interaction.execute_message_interact(chat, '{"action":"block","blocked":true}')
         body = {'text': 'blocked', 'request_id': 'retry'}
         chat.persist_incoming('earlier attempt', 'retry')
         chat.fail_incoming(['retry'])
         with patch.object(chat, 'record_incoming_state', side_effect=OSError('journal unavailable')):
             self.assertEqual(self.call('/api/send', body)[1]['delivery_rejected'], 'blocked')
-        chat_interactions.execute_message_interact(chat, '{"action":"block","blocked":false}')
+        interaction.execute_message_interact(chat, '{"action":"block","blocked":false}')
         self.assertEqual(self.call('/api/message/action', {'action': 'delete', 'message_id': 'retry'})[0], 200)
         fresh = self._restart_hub()
         self.assertEqual(self.call('/api/send', body), (200, {'ok': True, 'duplicate': True}))
@@ -289,7 +328,7 @@ class WebTests(unittest.TestCase):
     def test_blocked_voice_append_failure_preserves_only_the_saved_recording(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self.hub.chat, self.hub.ready, self.hub.busy = chat, True, False
-        chat_interactions.execute_message_interact(chat, '{"action":"block","blocked":true}')
+        interaction.execute_message_interact(chat, '{"action":"block","blocked":true}')
         raw = b'\x1a\x45\xdf\xa3fictional audio'
         append = self.store.append
         for written in (False, True):
@@ -326,12 +365,12 @@ class WebTests(unittest.TestCase):
     def test_rejected_content_cannot_be_recovered_via_search_or_interactions(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self.hub.chat, self.hub.ready = chat, True
-        chat_interactions.execute_message_interact(chat, '{"action":"block","blocked":true}')
+        interaction.execute_message_interact(chat, '{"action":"block","blocked":true}')
         status, _ = self.call('/api/send', {'text': 'blocked special words', 'request_id': 'blocked-hidden'})
         self.assertEqual(status, 200)
         chat.history, chat.rounds = chat.recent()
         self.assertNotIn('blocked special words', str(chat.history))
-        result, state, _ = chat_interactions.execute_message_interact(
+        result, state, _ = interaction.execute_message_interact(
             chat, '{"action":"favorite","message_id":"blocked-hidden","favorite":true}')
         self.assertEqual(state, '被拒绝', result)
         from veil.chat.chat_search import query_chat_history
@@ -340,6 +379,68 @@ class WebTests(unittest.TestCase):
             result, _ = query_chat_history(chat, args, wrap_untrusted_tool_data)
             self.assertNotIn('blocked special words', result)
 
+    def test_remove_retires_every_interaction_at_same_timestamp(self):
+        from veil.server.chat_timeline import restore_chat_timeline
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        self.hub.chat, self.hub.ready = chat, True
+        stamp = datetime.now(timezone.utc).isoformat()
+        self.store.append(chat.path, {'role': 'assistant', 'message_id': 'same-time',
+                                      'content': 'Shared moment', 'time': stamp})
+        restore_chat_timeline(self.hub, chat)
+        callback = chat.interaction_updated
+        pending = []
+        chat.interaction_updated = pending.append
+        with patch('veil.interaction.now', return_value=stamp):
+            interaction.record_user_favorite_event(chat, 'same-time', True)
+            interaction.record_user_reaction(chat, 'same-time', 'x')
+        for payload in reversed(pending):
+            callback(payload)
+        notices = [e for e in self.hub.events if e['kind'] == 'interaction_activity']
+        self.assertEqual(len(notices), 2)
+        self.hub.busy = False
+        self.assertEqual(self.call('/api/message/action', {'action': 'delete', 'message_id': 'same-time'})[0], 200)
+        removed = [e for e in self.hub.events if e['kind'] == 'message_removed'][-1]
+        self.assertEqual(set(removed['activity_texts']), {e['id'] for e in notices})
+        self.assertTrue(all('message_id' not in e for e in notices))
+        self.assertTrue(all('原消息已不可用' in e['text'] for e in notices))
+        self.assertIn('贴了 x', notices[0]['text'])
+        self.assertIn('收藏', notices[1]['text'])
+        # A committed receipt may arrive at the UI after its source was removed.
+        self.store.append(chat.path, {'role': 'assistant', 'message_id': 'late-source',
+                                      'content': 'Another shared moment', 'time': stamp})
+        interaction.record_user_favorite_event(chat, 'late-source', True)
+        late = pending[-1]
+        self.assertEqual(self.call('/api/message/action', {'action': 'delete', 'message_id': 'late-source'})[0], 200)
+        callback(late)
+        last = self.hub.events[-1]
+        self.assertEqual(last['kind'], 'interaction_activity')
+        self.assertIsNone(last.get('message_id'))
+        self.assertIn('原消息已不可用', last['text'])
+        self.assertIn(last['text'], [e['content'] for e in interaction.model_interaction_timeline(chat)])
+
+    def test_silent_favorite_is_searchable_and_removable_without_a_new_notice(self):
+        from veil.server.chat_timeline import restore_chat_timeline
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        self.hub.chat, self.hub.ready = chat, True
+        row = {'role': 'assistant', 'message_id': 'star', 'content': 'Saved message',
+               'time': datetime.now(timezone.utc).isoformat()}
+        self.store.append(chat.path, row)
+        interaction._append_event(chat, {'kind': 'favorite', 'actor': 'user', 'announce': False}, source=row)
+        chat.history, chat.rounds = chat.recent()
+        restore_chat_timeline(self.hub, chat)
+        self.assertTrue(next(e for e in self.hub.events if e.get('message_id') == 'star')['favorite'])
+        self.assertEqual(self.call('/api/chat/search?favorites=1')[1]['items'][0]['id'], 'star')
+        self.assertEqual(self.call('/api/chat/together')[1]['keepsakes'][0]['id'], 'star')
+        state = interaction.project_message_states(chat)['star']
+        self.assertEqual(interaction.message_state_text(chat, row, state), 'Favorited by Lan')
+        self.assertEqual(interaction.model_interaction_timeline(chat), [])
+        self.hub.busy = False
+        self.assertEqual(self.call('/api/message/action', {'action': 'favorite', 'message_id': 'star',
+                                                           'favorite': False})[0], 200)
+        self.assertFalse(interaction.project_message_states(chat)['star']['favorite'])
+        self.assertEqual(self.call('/api/chat/search?favorites=1')[1]['items'], [])
+        self.assertEqual(self.call('/api/chat/together')[1]['keepsakes'], [])
+
     def test_character_favorite_optional_note_is_projected_live_and_in_archive(self):
         from veil.server.chat_timeline import restore_chat_timeline
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
@@ -347,7 +448,7 @@ class WebTests(unittest.TestCase):
         row = {'role': 'user', 'message_id': 'favorite-fixture', 'content': 'A shared moment', 'time': datetime.now(timezone.utc).isoformat()}
         self.store.append(chat.path, row)
         restore_chat_timeline(self.hub, chat)
-        call = lambda **kw: chat_interactions.execute_message_interact(chat, json.dumps({
+        call = lambda **kw: interaction.execute_message_interact(chat, json.dumps({
             'action': 'favorite', 'message_id': row['message_id'], 'favorite': True, **kw
         }))
         self.assertEqual(call(note='It made me smile')[1], '成功')
@@ -364,11 +465,11 @@ class WebTests(unittest.TestCase):
         self.assertEqual(call(note='')[1], '成功')  # explicit empty note clears it
         self.assertEqual(self.call('/api/chat/search?favorites=1')[1]['items'][0]['character_favorite_note'], '')
         self.assertEqual(call(note='x' * 501)[1], '被拒绝')
-        self.assertEqual(chat_interactions.execute_message_interact(chat, '{"action":"favorite","message_id":"favorite-fixture","favorite":false}')[1], '成功')
+        self.assertEqual(interaction.execute_message_interact(chat, '{"action":"favorite","message_id":"favorite-fixture","favorite":false}')[1], '成功')
         self.assertEqual(self.call('/api/chat/search?favorites=1')[1]['items'], [])
         self.assertEqual(call()[1], '成功')
         reopened = Chat(self.cfg, self.store, Budget(self.store), self.model)
-        self.assertEqual(chat_interactions.project_message_states(reopened)['favorite-fixture'].get('character_favorite_note', ''), '')
+        self.assertEqual(interaction.project_message_states(reopened)['favorite-fixture'].get('character_favorite_note', ''), '')
         self.model.assert_not_called()
 
     def test_heart_badge_is_per_bubble_and_private_on_the_live_and_saved_timeline(self):
@@ -398,7 +499,7 @@ class WebTests(unittest.TestCase):
         chat.history, chat.rounds = chat.recent()
         self.hub.push('assistant', 'A real saved bubble', message_id='late')
         with patch.object(phone_push, 'notify') as push:
-            self.assertTrue(chat_interactions.attach_private_note(chat, 'late-request', (), {'time': stamp, 'heart_note': note}))
+            self.assertTrue(message_actions.attach_private_note(chat, 'late-request', (), {'time': stamp, 'heart_note': note}))
             push.assert_not_called()
         events = self.call('/api/events')[1]['events']
         self.assertEqual([(e['kind'], e['message_id']) for e in events if e.get('has_heart')],
@@ -479,8 +580,8 @@ class WebTests(unittest.TestCase):
                                 for m in request if isinstance(m.get('content'), str)))
         latest = next(m['content'] for m in request
                       if m['role'] == 'assistant' and '(latest-voice)' in m['content'])
-        self.assertNotIn('Reactions: Lan: ❤️', latest)
-        self.assertFalse(any(row.get('role') == 'user' for row in chat_interactions.chat_rows(chat)))
+        self.assertNotIn('Reaction by Lan at ', latest)
+        self.assertFalse(any(row.get('role') == 'user' for row in processing.chat_rows(chat)))
         events = self.call('/api/events')[1]['events']
         self.assertTrue(any(e['kind'] == 'assistant' and e['text'] == 'Caught that heart.' for e in events))
         self.hub.busy = False
@@ -490,7 +591,10 @@ class WebTests(unittest.TestCase):
 
     def test_character_interaction_push_binds_to_the_live_phone_event(self):
         from veil.autonomy import phone_push
-        from veil.chat.interactions import execute_message_interact, record_character_chat_review
+        from veil.interaction import (
+            execute_message_interact,
+            record_character_chat_review,
+        )
         from veil.server.chat_timeline import restore_chat_timeline
 
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
@@ -516,11 +620,11 @@ class WebTests(unittest.TestCase):
             record_character_chat_review(chat, since='2026-12-01')
             self.assertEqual(2, push.call_count)
         events = self.call('/api/events')[1]['events']
-        self.assertFalse(any(e['kind'] == 'interaction_notice' for e in events))
         activity = [e for e in events if e['kind'] == 'interaction_activity']
         self.assertEqual(4, len(activity))  # favorite, old and recent reactions, one review
-        self.assertIn('older fictional note', activity[1]['text'])
-        self.assertIn('latest fictional note', activity[2]['text'])
+        self.assertEqual(activity[1]['message_id'], 'older')
+        self.assertEqual(activity[2]['message_id'], 'latest')
+        self.assertNotIn('fictional note', str(activity))
         for call, notice in zip(push.call_args_list, activity[:2]):
             self.assertEqual('interaction', call.args[1])
             self.assertEqual((self.hub, notice['id']), call.kwargs['view'])
@@ -534,7 +638,6 @@ class WebTests(unittest.TestCase):
         replay_events = replay.events
         self.assertEqual([(e['text'], e['time']) for e in activity],
                          [(e['text'], e['time']) for e in replay_events if e['kind'] == 'interaction_activity'])
-        self.assertFalse(any(e['kind'] == 'interaction_notice' for e in replay_events))
         original = next(e for e in replay_events if e['kind'] == 'user' and e.get('message_id') == 'older')
         self.assertEqual(original.get('reactions'), {'character': '🙂'}, original)
         self.model.assert_not_called()
@@ -598,16 +701,6 @@ class WebTests(unittest.TestCase):
         reopened.send('Next synthetic wake', autonomy=True, persist_user=False)
         self.assertFalse(any('New batch' in m for m in marked() + marked('Unread by Lan')))
 
-    def test_favorite_keeps_a_legacy_quote_target_deletable(self):
-        self.store.append('test/chat.jsonl', {'role': 'user', 'content': 'legacy target'})
-        self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
-        mid = self.hub.chat.history_events[-1]['message_id']
-        self.hub.busy = False
-        self.assertEqual(self.call('/api/message/action', {'action': 'favorite', 'message_id': mid, 'favorite': True})[0], 200)
-        self.assertEqual(self.call('/api/chat/search?id=' + mid)[0], 200)
-        self.assertEqual(self.call('/api/message/action', {'action': 'delete', 'message_id': mid})[0], 200)
-        self.assertEqual(self.call('/api/chat/search?id=' + mid)[0], 404)
-
     def test_chat_archive_search_and_together_use_surviving_chat(self):
         from urllib.parse import urlencode
 
@@ -620,13 +713,13 @@ class WebTests(unittest.TestCase):
             ('assistant', '今天只有我发了', 'answer-2', today),
         ):
             self.store.append('test/chat.jsonl', {'role': role, 'content': text, 'time': stamp.isoformat(),
-                                                 'message_id': msg_id, 'recalled': msg_id == 'recalled-1',
-                                                 'favorite': msg_id in {'lan-1', 'recalled-1'}})
+                                                 'message_id': msg_id, 'recalled': msg_id == 'recalled-1'})
         self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
-        from veil.chat.interactions import PROCESSING_LOG
+        from veil.chat.processing import PROCESSING_LOG
 
-        self.store.append(f'test/{PROCESSING_LOG}', {'interaction': {
-            'message_id': 'answer-1', 'kind': 'favorite', 'actor': 'character'}})
+        for mid, actor in (('answer-1', 'character'), ('lan-1', 'user'), ('recalled-1', 'user')):
+            self.store.append(f'test/{PROCESSING_LOG}', {'interaction': {
+                'message_id': mid, 'kind': 'favorite', 'actor': actor, 'at': today.isoformat()}})
         saved = self.call('/api/chat/search?favorites=1')[1]['items']
         self.assertEqual([(row['id'], row['favorite'], row['character_favorite']) for row in saved],
                          [('answer-1', False, True), ('lan-1', True, False)])
@@ -733,6 +826,7 @@ class WebTests(unittest.TestCase):
 
     def test_shared_deadline_from_life_page_and_chat_without_reminders(self):
         from datetime import timedelta
+
         from tests.test_tools import ToolLoopTests
         from veil.core.agent_types import now
 
@@ -1248,7 +1342,7 @@ class WebTests(unittest.TestCase):
         self._attach_chat(Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output))
         self.hub.busy = False
         entered, release = threading.Event(), threading.Event()
-        delete = chat_interactions.delete_messages
+        delete = message_actions.delete_messages
         result = []
 
         def slow_delete(chat, ids):
@@ -1257,7 +1351,7 @@ class WebTests(unittest.TestCase):
                 raise TimeoutError
             return delete(chat, ids)
 
-        with patch.object(chat_interactions, 'delete_messages', side_effect=slow_delete):
+        with patch.object(message_actions, 'delete_messages', side_effect=slow_delete):
             worker = threading.Thread(target=lambda: result.append(self.call(
                 '/api/message/action', {'action': 'delete', 'message_id': 'delete-target'})[0]))
             worker.start()
@@ -1348,7 +1442,13 @@ class WebTests(unittest.TestCase):
         favorite_event = [e for e in self.hub.events if e['kind'] == 'message_updated'][-1]
         self.assertNotIn('edited', favorite_event)
         row = next(r for r in self.store.read('test/chat.jsonl') if r.get('message_id') == 'edit-message')
-        self.assertEqual((row['content'], row['favorite']), ('Edited reply.', True))
+        self.assertEqual(row['content'], 'Edited reply.')
+        self.assertNotIn('favorite', row)
+        self.assertTrue(interaction.project_message_states(chat)['edit-message']['favorite'])
+        self.assertEqual(self.call('/api/message/action', {'action': 'edit', 'message_id': 'edit-message', 'content': 'Edited again.'})[0], 200)
+        event = [e for e in self.hub.events if e['kind'] == 'message_updated'][-1]
+        self.assertNotIn('favorite', event)
+        self.assertTrue(interaction.project_message_states(chat)['edit-message']['favorite'])
 
     def test_voice_transport_errors_keep_their_real_category(self):
         cases = (
@@ -1547,7 +1647,7 @@ class WebTests(unittest.TestCase):
                          '[from desktop] [Lan sent a photo] [chat:test-request-1]')
         self.assertEqual(reopened_user['content'][-1]['image_url'], sent_user['content'][-1]['image_url'])
         reopened = self._restart_hub()
-        self.assertEqual(reopened.media.media_for_request('test-request-1')['id'], media['id'])
+        self.assertEqual(reopened.media.info(media['id'])['request_id'], 'test-request-1')
         self.assertEqual(reopened.submit('[图片]', 'test-request-1', media['id']).status, 'duplicate')
 
         # Losing an old photo must degrade that turn to a placeholder instead
@@ -1800,7 +1900,7 @@ class WebTests(unittest.TestCase):
         sent = next(item for item in self.model.call_args.args[0] if item['role'] == 'user')
         self.assertEqual(without_time(sent['content']), '[from desktop] [voice message] hello Peter')
         self.assertNotIn('voice_id', str(sent))
-        self.assertEqual([e['kind'] for e in chat_interactions.read_interactions(self.hub.chat)
+        self.assertEqual([e['kind'] for e in interaction.read_interactions(self.hub.chat)
                           if e.get('message_id') == canonical['message_id']], ['voice_transcript_read'])
 
     @staticmethod
@@ -1858,7 +1958,7 @@ class WebTests(unittest.TestCase):
 
         self.model.side_effect = model
         self.run_loop(scenario)
-        self.assertEqual([e['message_id'] for e in chat_interactions.read_interactions(self.hub.chat)
+        self.assertEqual([e['message_id'] for e in interaction.read_interactions(self.hub.chat)
                           if e['kind'] == 'voice_listened'], ['spoken'])
 
     def _voice_wake_source_roundtrip(self, native):
@@ -2170,7 +2270,7 @@ class WebTests(unittest.TestCase):
         bodies = {}
         for state in ('orphan', 'received', 'canonical', 'uncertain', 'deleted'):
             media = self.hub.media.save_media('image/png', b'\x89PNG\r\n\x1a\n' + state.encode())
-            digest = chat_interactions.submission_digest(state, [media['id']])
+            digest = processing.submission_digest(state, [media['id']])
             media = self.hub.media.commit_media(media['id'], state, digest)
             bodies[state] = {'text': state, 'request_id': state, 'media': {'id': media['id']}}
             if state != 'orphan':
@@ -2433,6 +2533,7 @@ class WebTests(unittest.TestCase):
 
     def test_service_main_starts_isolated_chat_and_clears_endpoint_on_exit(self):
         from contextlib import nullcontext
+
         from veil.server import web_agent
         cfg_root = self.store.root.parent
         isolated_data = cfg_root / 'launcher-test-data'
@@ -3192,13 +3293,14 @@ class WebTests(unittest.TestCase):
         self.assertTrue(all('raw' not in row for row in data['snapshots']))
 
     def test_phone_push_suppresses_ordinary_chat_on_fresh_foreground_before_render(self):
+        from http.client import HTTPConnection
+
         from tests.test_mobile_lan import KEY, MobileLanTest, serve
         from tests.test_phone_push import subscription
         from veil.autonomy import phone_push
         from veil.core.agent_types import SavedBubble
         from veil.server.local_http import save_endpoint
         from veil.server.mobile_gateway import create_server
-        from http.client import HTTPConnection
 
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self.hub.chat = chat
@@ -3341,7 +3443,10 @@ class WebTests(unittest.TestCase):
 
     def test_screen_pop_keeps_probe_failure_distinct_from_locked(self):
         from veil.windows.screen_pop import screen_state
-        from veil.windows.windows_desktop import InputDesktopLocked, WindowsDesktopBackend
+        from veil.windows.windows_desktop import (
+            InputDesktopLocked,
+            WindowsDesktopBackend,
+        )
 
         for error, reason in [(RuntimeError('probe failed'), 'probe_failed'),
                               (InputDesktopLocked('secure desktop'), 'locked')]:
@@ -3601,6 +3706,7 @@ class WebTests(unittest.TestCase):
         from http.client import HTTPConnection
         from types import SimpleNamespace
         from unittest.mock import patch
+
         from veil.server import http_transport, local_http
 
         # Unauthenticated GET to unknown path returns 404 (not 403).
@@ -3773,8 +3879,7 @@ class StartupErrorTests(unittest.TestCase):
         return False
 
     def test_detached_service_leaves_startup_reason_for_launcher(self):
-        from veil.server import web_agent
-        from veil.server import web_launcher
+        from veil.server import web_agent, web_launcher
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             with patch.object(web_agent, 'ROOT', root):

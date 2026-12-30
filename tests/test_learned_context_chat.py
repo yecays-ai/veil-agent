@@ -1,6 +1,4 @@
 
-from tests.chat_fixture import _text_message, _tool_message, write_chat_character
-from veil.chat import interactions as chat_interactions
 import json
 import re
 import tempfile
@@ -8,9 +6,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from veil.core.veil_agent import Budget, Chat, Store
+from tests.chat_fixture import _text_message, _tool_message, write_chat_character
 from tests.test_learned_context import add_note, replace_note
-
+from veil.chat import message_actions
+from veil.core.veil_agent import Budget, Chat, Store
 
 CONFIG = '''
 [profile]
@@ -175,7 +174,7 @@ class LearnedContextChatTests(unittest.TestCase):
         text, clipped = read({'keywords': ['Anchor']})
         self.assertFalse(clipped)
         chat.cfg.tools['max_result_bytes'] = 8192
-        chat_interactions.edit_message(chat, 'short', 'Anchor: We walk on Saturdays.')
+        message_actions.edit_message(chat, 'short', 'Anchor: We walk on Saturdays.')
         text, fresh = read({'message_id': 'short'})
         self.assertIn('Saturdays', text)
         self.assertNotEqual(fresh['short'], exact['short'])
@@ -201,7 +200,7 @@ class LearnedContextChatTests(unittest.TestCase):
                 visible = results['read'] if exact else results['search']
                 self.assertIn(original, visible)
                 ref = re.search(r'\[(chat:[\w-]+)\]', visible)[1]
-                chat_interactions.edit_message(chat, ref.removeprefix('chat:'), 'I meant Saturdays.')
+                message_actions.edit_message(chat, ref.removeprefix('chat:'), 'I meant Saturdays.')
                 call = ('note', 'jot_about_lan', {'section': 'relationship', 'ops': [{
                     'op': 'add', 'text': 'Sunday walks together.', 'sources': [ref], 'status': 'confirmed'}]})
             else:
@@ -245,7 +244,7 @@ class LearnedContextChatTests(unittest.TestCase):
                     elif cid == 'browse':
                         self.assertIn('Walk on Sundays.', body)
                         ref = re.search(r'\[(chat:[\w-]+)\]', body)[1]
-                        chat_interactions.edit_message(chat, ref.removeprefix('chat:'), filler + 'Actually, Saturdays.')
+                        message_actions.edit_message(chat, ref.removeprefix('chat:'), filler + 'Actually, Saturdays.')
                         call = note('stale', 'Sunday')
                     elif cid == 'stale':
                         call = ('reread', 'dig_back', {'message_id': ref})
@@ -283,7 +282,7 @@ class LearnedContextChatTests(unittest.TestCase):
         chat.history, chat.rounds = chat.recent()
         agreement = '周末不要发长消息'
         add_note(chat.profile, 'relationship', agreement, status='confirmed', sources=['chat:first', 'chat:second'])
-        chat_interactions.edit_message(chat, 'first', '周末买苹果')
+        message_actions.edit_message(chat, 'first', '周末买苹果')
         item, = chat.profile.read()['relationship']['items']
         self.assertEqual((item['status'], item['missing_refs']), ('confirmed', ['chat:first']))
 
@@ -297,7 +296,7 @@ class LearnedContextChatTests(unittest.TestCase):
         revised = '周末消息简短些'
         result, state, _ = replace_note(chat.profile, 'relationship', agreement, revised, status='confirmed')
         self.assertEqual(state, '成功', result)
-        chat_interactions.recall_message(chat, 'second')
+        message_actions.recall_message(chat, 'second')
         self.assertEqual(chat.profile.read()['relationship']['items'][-1]['status'], 'uncertain')
         add_note(chat.profile, 'relationship', '周末买苹果', status='confirmed', sources=['chat:first'])
         reopened = self.chat()
@@ -326,7 +325,7 @@ class LearnedContextChatTests(unittest.TestCase):
         for setting in (agreement, 'Lan is a designer.', 'Lan likes blue.', 'Anger needs repair', 'Lan is angry'):
             self.assertIn(setting, text)
 
-        chat_interactions.delete_messages(chat, ['source1'])
+        message_actions.delete_messages(chat, ['source1'])
         reopened = self.chat()
         self.assertEqual(reopened.profile.read()['relationship']['items'][0]['status'], 'uncertain')
         reopened.send('还记得吗？')
