@@ -19,16 +19,18 @@ export function MessagesSheet({ summary, avatarUrl, onClose, onOpenView }: Messa
     {
       view: "chat",
       name: summary.characterName,
-      time: summary.lastMessageTime || "此刻",
-      preview: summary.lastMessageText || "点这里开始今天的聊天",
+      time: summary.lastMessageTime,
+      preview: summary.lastMessageText,
     },
     {
       view: "favorites",
-      name: "消息收藏",
-      time: "归档",
-      preview: "查看你和角色收藏下来的重要消息",
+      name: "收藏夹",
+      time: "",
+      preview: "",
     },
-  ].filter((t) => !needle || t.name.toLowerCase().includes(needle) || t.preview.toLowerCase().includes(needle));
+  ].filter((t) => needle
+    ? t.name.toLowerCase().includes(needle) || t.preview.toLowerCase().includes(needle)
+    : t.view === "chat");
 
   return (
     <div className="app-host">
@@ -36,7 +38,6 @@ export function MessagesSheet({ summary, avatarUrl, onClose, onOpenView }: Messa
         <button type="button" className="app-back-btn" onClick={onClose}>
           <ChevronLeft size={21} strokeWidth={2.1} /><span>桌面</span>
         </button>
-        <span className="text-[13.5px] font-semibold tracking-[0.02em]" style={{ color: "var(--veil-ink-secondary)" }}>Messages</span>
         <button type="button" className="app-back-btn w-[34px] h-[34px] justify-center rounded-full" aria-label="进入对话" onClick={openRealChat}>
           <SquarePen size={18} strokeWidth={1.9} />
         </button>
@@ -47,7 +48,7 @@ export function MessagesSheet({ summary, avatarUrl, onClose, onOpenView }: Messa
 
         <div className="relative mb-1">
           <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" style={{ color: "var(--veil-ink-muted)" }} />
-          <input className="imsg-search w-full h-9.5 rounded-xl border-0 bg-surface-muted text-ink text-[16px]" placeholder="搜索联系人或消息" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <input className="imsg-search w-full h-9.5 rounded-xl border-0 bg-surface-muted text-ink text-[16px]" placeholder="搜索会话" value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
 
         {!needle && (
@@ -74,6 +75,7 @@ export function MessagesSheet({ summary, avatarUrl, onClose, onOpenView }: Messa
         )}
 
         <div className="rounded-[20px] overflow-hidden" style={{ background: "var(--veil-surface-strong)", border: "1px solid var(--veil-hairline)" }}>
+          {!threads.length && <p className="p-4 text-center text-sm text-ink-muted">没有匹配的会话</p>}
           {threads.map((t) => (
             <button
               key={t.view}
@@ -95,14 +97,14 @@ export function MessagesSheet({ summary, avatarUrl, onClose, onOpenView }: Messa
               )}
               <div className="flex-1 min-w-0">
                 <div className="flex justify-between items-baseline gap-2">
-                  <span className="text-[15.5px] font-semibold" style={{ color: "var(--veil-ink)" }}>{t.name}</span>
+                  <span className="truncate text-[15.5px] font-semibold" style={{ color: "var(--veil-ink)" }}>{t.name}</span>
                   <span className="text-[12px] inline-flex items-center gap-0.5 shrink-0" style={{ color: "var(--veil-ink-muted)" }}>
                     {t.time}<ChevronRight size={14} className="opacity-60" />
                   </span>
                 </div>
-                <div className="text-[13.5px] leading-[1.4] mt-[3px] line-clamp-2" style={{ color: "var(--veil-ink-secondary)" }}>
+                {t.preview && <div className="text-[13.5px] leading-[1.4] mt-[3px] line-clamp-2 wrap-anywhere" style={{ color: "var(--veil-ink-secondary)" }}>
                   {t.preview}
-                </div>
+                </div>}
               </div>
             </button>
           ))}

@@ -170,7 +170,7 @@ function HealthSummary({ health, locked, onScan }: { health: Health; locked: boo
     ? "尚无检查结果"
     : errorChecks.length
       ? `发现 ${errorChecks.length} 项异常${warnChecks.length ? ` · ${warnChecks.length} 项提醒` : ""}`
-      : warnChecks.length ? `${warnChecks.length} 项需要留意` : "记忆库状态健康";
+      : warnChecks.length ? `${warnChecks.length} 项需要留意` : allChecks.length ? `${allChecks.length} 项检查通过` : "记忆库状态健康";
 
   return (
     <>
@@ -198,24 +198,12 @@ function HealthSummary({ health, locked, onScan }: { health: Health; locked: boo
         <MemoryButton active disabled={locked} onClick={onScan}>立即检查</MemoryButton>
       </div>
 
-      {issueChecks.length > 0 ? (
+      {issueChecks.length > 0 && (
         <section className="space-y-3" aria-label="异常与提醒项">
           <h3 className="text-[13.5px] font-semibold px-1">需要关注的问题（{issueChecks.length}）</h3>
           {issueChecks.map((c, i) => <HealthIssueCard key={i} check={c} />)}
         </section>
-      ) : allChecks.length > 0 ? (
-        <div
-          className="rounded-[18px] px-4 py-3.5 text-[13px] flex items-center gap-2"
-          style={{
-            backgroundColor: "color-mix(in srgb, var(--veil-positive) 9%, var(--veil-surface))",
-            border: "1px solid color-mix(in srgb, var(--veil-positive) 25%, transparent)",
-            color: "var(--veil-positive)",
-          }}
-        >
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>本次共检查 {allChecks.length} 项，全部通过，没有发现异常。</span>
-        </div>
-      ) : null}
+      )}
 
       {okChecks.length > 0 && issueChecks.length > 0 && (
         <div className="rounded-[18px] px-4 py-3 bg-surface border border-hairline">
@@ -588,14 +576,14 @@ export function MemoryEngineView({
                 <option value="hit">实际命中</option>
                 <option value="miss">未命中</option>
               </select>
-              <MemoryButton><Search size={14} /></MemoryButton>
+              <MemoryButton aria-label="搜索召回记录"><Search size={14} /></MemoryButton>
             </form>
             <MemorySplitPane
               mobile={mode === "mobile"}
               selected={!!turn}
               className="flex gap-4 min-h-0"
               onBack={() => setTurn(null)}
-              emptyText="选择一轮对话"
+              emptyText={turns.length ? "选择一轮对话" : undefined}
               list={
                 <>
                   {turns.map((t) => (

@@ -106,7 +106,7 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
   const models = view.models || [];
   const custom = models.filter((m) => !m.builtin);
   const endpoint = view.endpoints.find((e) => e.id === selected);
-  const builtinView = selected === "builtin";
+  const builtinView = selected === "builtin" || (!view.endpoints.length && models.some(m => m.builtin));
   const visibleModels = builtinView
     ? models.filter((m) => m.builtin)
     : custom.filter((m) => m.endpoint === endpoint?.id);
@@ -221,7 +221,7 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
           ))}
           {view.models.some((m) => m.builtin) && (
             <ProviderButton
-              active={selected === "builtin" && !endpointForm}
+              active={builtinView && !endpointForm}
               title="内置模型"
               subtitle={`${view.models.filter((m) => m.builtin).length} 模型`}
               onClick={() => selectProvider("builtin")}

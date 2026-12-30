@@ -77,16 +77,16 @@ export function AppearanceSheet(props: AppearanceSheetProps) {
                 onClick={() => props.onPhonePush?.(!phonePush.enabled)}
                 className={`preview-pill shrink-0 !py-[7px] !px-[13px] !text-[12px] disabled:opacity-50 ${phonePush.enabled ? "active" : ""}`}
               >
-                {phonePush.busy ? "处理中" : phonePush.enabled ? "已开启" : "开启"}
+                {phonePush.busy ? "处理中" : phonePush.enabled ? "关闭" : "开启"}
               </button>
             </div>
             <div className="flex items-center justify-between gap-2.5 pt-2" style={{ borderTop: "1px solid var(--veil-hairline)" }}>
               <div className="text-[12px]" style={{ color: "var(--veil-ink-secondary)" }}>
-                {notifMsg || "自定义推送与主屏幕图标"}
+                {notifMsg || "通知与主屏幕图标"}
               </div>
               <ImageFilePicker
                 className="preview-pill shrink-0 !py-[5px] !px-2.5 !text-[12px]"
-                label="换通知图标"
+                label="换图"
                 ariaLabel="更换图标"
                 onChoose={(file) => void crop.choose(file, { jpeg: true, title: "调整图标", alt: "裁剪图标预览", onSave: uploadNotificationIcon })}
               />
@@ -96,7 +96,7 @@ export function AppearanceSheet(props: AppearanceSheetProps) {
 
         <div className="widget-surface rounded-[22px] p-4 flex flex-col gap-3">
           <div className="flex items-center justify-between">
-            <div className="preview-section-label !mb-0">桌面壁纸 · 模糊与透明度</div>
+            <div className="preview-section-label !mb-0">桌面壁纸</div>
             <div className="flex gap-2">
               <ImageFilePicker
                 className="preview-pill !py-[5px] !px-2.5 !text-[12px] inline-flex items-center gap-1"
@@ -117,15 +117,15 @@ export function AppearanceSheet(props: AppearanceSheetProps) {
           >
             <PhoneWallpaperBackdrop {...props.wallpaper} inset="-16px" />
             <span className="relative z-2 text-[12.5px] font-semibold px-2.5 py-1 rounded-full" style={{ background: "var(--veil-glass-strong)", color: "var(--veil-ink)" }}>
-              文字清晰度预览 · 模糊 {wallpaperBlur}px / 柔光 {wallpaperScrim}%
+              文字预览
             </span>
           </div>
 
           <RangeSliders
             mutedLabel
             items={[
-              ["背景模糊度", `${wallpaperBlur} px`, 0, 24, wallpaperBlur, props.onChangeWallpaperBlur],
-              ["柔光蒙层透明度（越高字越清楚）", `${wallpaperScrim}%`, 0, 85, wallpaperScrim, props.onChangeWallpaperScrim],
+              ["模糊", `${wallpaperBlur} px`, 0, 24, wallpaperBlur, props.onChangeWallpaperBlur],
+              ["柔光", `${wallpaperScrim}%`, 0, 85, wallpaperScrim, props.onChangeWallpaperScrim],
             ]}
           />
         </div>

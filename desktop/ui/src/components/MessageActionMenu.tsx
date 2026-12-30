@@ -269,8 +269,8 @@ export function MessageInspectorModal({
 
   const meta = {
     mood: ["偷看心情", `${peterName} 悄悄写于 ${message.timestamp}`],
-    memory: ["记忆召回", "本条回复触发的记忆与上下文"],
-    request: ["本次请求详情", "模型线路与上下文估算"],
+    memory: ["记忆召回", null],
+    request: ["本次请求详情", null],
     edit: ["编辑消息", detailError],
   }[kind];
 

@@ -166,7 +166,6 @@ export function HealthArchive({ open }: { open: (id: string) => void }) {
         {!list.loading && !issues.length && !error && <div className="rounded-3xl px-5 py-14 text-center veil-card-strong text-ink">
           <Archive className="mx-auto mb-4 opacity-60" size={32}/>
           <p className="font-medium">等待第一份体检报告</p>
-          <p className="text-sm mt-2 opacity-70">收录后，按年月翻阅检查结果和角色批注。</p>
         </div>}
         <div className="exam-shelf">
           {issues.map((id, i) => <div key={id} className="contents">
@@ -215,8 +214,11 @@ export function HealthArchive({ open }: { open: (id: string) => void }) {
           <label className="w-24 shrink-0">期号<input className={fieldFull + " veil-card-strong text-ink"} inputMode="numeric" maxLength={6} value={number} onChange={e => setNumber(e.target.value.replace(/\D/g,""))}/></label>
         </div>}
         {mode !== "artwork" && <>
-        <p className="text-sm leading-6 opacity-75">{mode === "notes" ? "用与报告相同的 ## 小标题把批注贴在对应段落，也可以直接写总评。"
-          : "导入 Markdown，用 # 写标题、## 分条、[[记忆编号]] 关联原文、[chat:消息编号] 查看聊天。表格首列写项目，其余列按指标填写数字，可切换图表。"}</p>
+        <details className="text-sm leading-6 text-ink-secondary">
+          <summary className="cursor-pointer">Markdown 格式</summary>
+          <p>{mode === "notes" ? "用与报告相同的 ## 小标题对应段落，或直接写总评。"
+            : "用 # 写标题、## 分条、[[记忆编号]] 关联原文、[chat:消息编号] 查看聊天。表格首列写项目，其余列填写数字，可切换图表。"}</p>
+        </details>
         <input type="file" accept=".md,.txt" className="w-full text-sm" onChange={async e => {
           const file = e.target.files?.[0];
           if (!file) return;

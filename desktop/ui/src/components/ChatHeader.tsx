@@ -108,7 +108,7 @@ export function ChatHeader(props: ChatHeaderProps) {
       <div className="veil-chat-header-controls justify-end">
         {[
           { action: props.onOpenFavorites, icon: <FavoritesSoftIcon className="w-[18px] h-[18px]" />, label: "打开收藏页面", title: "收藏" },
-          { action: props.onToggleSearch, icon: <Search className="w-4 h-4" />, label: "查找聊天记录", title: "查找聊天记录 (⌘K)", active: props.searchOpen },
+          { action: props.onToggleSearch, icon: <Search className="w-4 h-4" />, label: "查找聊天记录", title: "查找聊天记录 (Ctrl+K)", active: props.searchOpen },
           { action: props.onOpenChatSettings, icon: <MoreHorizontal className="w-4 h-4" />, label: "聊天设置", title: "聊天设置" },
         ]
           .filter(({ action }) => action)

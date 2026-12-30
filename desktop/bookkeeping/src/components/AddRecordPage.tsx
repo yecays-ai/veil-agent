@@ -142,8 +142,8 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = (props) => {
   const accentBorderColor = type === 'income' ? '#4E8A74' : '#C8645E';
 
   return (
-    <div className="flex flex-col justify-between min-h-full">
-      <div className="px-4 pt-2 pb-3 space-y-3.5">
+    <div className="flex flex-col h-full min-h-[400px]">
+      <div className="flex-1 min-h-0 overflow-y-auto px-4 pt-2 pb-3 space-y-3.5 [@media(max-height:740px)]:space-y-1.5">
         <div className="flex items-center justify-between border-b border-ledger-surface-muted pb-2">
           <div className="flex items-center gap-6" role="tablist" aria-label="记账类型">
             {(['expense', 'income'] as const).map(id => (
@@ -168,7 +168,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = (props) => {
         </div>
 
         <div
-          className="pt-2 pb-2.5 border-b-[1.5px] transition-colors"
+          className="py-2 [@media(max-height:740px)]:py-0.5 border-b-[1.5px] transition-colors"
           style={{ borderBottomColor: accentBorderColor }}
         >
           <div className="flex items-baseline justify-between gap-2">
@@ -223,21 +223,21 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = (props) => {
               {props.accounts.map(a => <option value={a.id} key={a.id}>{a.name}</option>)}
             </select>
           </div>
-          <div className="min-h-[50px] px-4 py-2.5 flex items-center justify-between gap-2">
+          <div className="min-h-[50px] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-3 min-w-0">
               <Calendar className="w-4 h-4 text-ledger-ink-muted stroke-[1.75] shrink-0" />
               <span className="text-[13px] text-ledger-ink-muted shrink-0 w-9">时间</span>
-              <span className="text-[13.5px] text-ledger-ink tabular-nums truncate">
+              <span className="text-[13.5px] text-ledger-ink tabular-nums whitespace-nowrap">
                 {customDate||DATE_OPTIONS[dateIdx].fullLabel}
               </span>
+              <input aria-label="选择日期" type="date" value={customDate||DATE_OPTIONS[dateIdx].dateKey} onChange={e=>setCustomDate(e.target.value)} className="w-7 text-transparent"/>
             </div>
 
-            <div className="inline-flex items-center gap-1 shrink-0">
-              <input aria-label="选择日期" type="date" value={customDate||DATE_OPTIONS[dateIdx].dateKey} onChange={e=>setCustomDate(e.target.value)} className="max-w-[28px] text-transparent"/>
+            <div className="ml-auto inline-flex items-center gap-1 shrink-0">
               {DATE_OPTIONS.map((d, idx) => (
                 <button key={d.dateKey} type="button" aria-pressed={!customDate && dateIdx === idx}
                   onClick={() => {setCustomDate(''); setDateIdx(idx);}}
-                  className="px-2 py-0.5 rounded-[7px] text-[11px] font-medium transition-colors bg-ledger-surface-muted
+                  className="px-2 min-h-7 rounded-[7px] text-[11px] font-medium transition-colors bg-ledger-surface-muted
                     text-ledger-ink-muted hover:text-ledger-ink aria-pressed:bg-ledger-ink aria-pressed:text-ledger-surface-strong">
                   {d.shortLabel}
                 </button>
@@ -284,8 +284,8 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = (props) => {
         </div>
       </div>
 
-      <div className="px-3 pb-3 pt-2 bookkeeping-linen border-t border-ledger-border">
-        <div className="grid grid-cols-4 gap-2">
+      <div className="shrink-0 px-3 pb-3 pt-2 bookkeeping-linen border-t border-ledger-border">
+        <div className="grid grid-cols-4 gap-1.5">
           {['7','8','9','-','4','5','6','+','1','2','3'].map(key=>(
             <KeyButton key={key} label={key==='-'?'−':key} variant={key==='-'||key==='+'?'op':undefined} onClick={()=>appendKey(key)}/>
           ))}
@@ -312,7 +312,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = (props) => {
             type="button"
             onClick={() => appendKey('del')}
             aria-label="退格删除"
-            className="h-[48px] rounded-[13px] bg-ledger-surface-strong border border-ledger-border shadow-[0_1px_2px_rgba(61,51,42,0.04)] flex items-center justify-center text-ledger-ink-secondary hover:bg-ledger-shell-solid active:scale-[0.96] active:bg-ledger-surface-muted transition-all select-none"
+            className="h-[clamp(38px,6dvh,48px)] rounded-[13px] bg-ledger-surface-strong border border-ledger-border shadow-[0_1px_2px_rgba(61,51,42,0.04)] flex items-center justify-center text-ledger-ink-secondary hover:bg-ledger-shell-solid active:scale-[0.96] active:bg-ledger-surface-muted transition-all select-none"
           >
             <Delete className="w-[19px] h-[19px] stroke-[1.8]" />
           </button>
@@ -412,7 +412,7 @@ const KeyButton: React.FC<{
   <button
     type="button"
     onClick={onClick}
-    className={`h-[48px] rounded-[13px] border shadow-[0_1px_2px_rgba(61,51,42,0.04)] flex items-center justify-center font-medium tabular-nums active:scale-[0.96] transition-all select-none ${
+    className={`h-[clamp(38px,6dvh,48px)] rounded-[13px] border shadow-[0_1px_2px_rgba(61,51,42,0.04)] flex items-center justify-center font-medium tabular-nums active:scale-[0.96] transition-all select-none ${
       variant === 'op'
         ? 'bg-ledger-shell-solid border-[#E8DED0] text-[20px] text-ledger-ink-secondary hover:bg-ledger-surface-muted'
         : 'bg-ledger-surface-strong border-[#E8DED0] text-[19px] text-ledger-ink hover:bg-ledger-shell-solid active:bg-ledger-surface-muted'

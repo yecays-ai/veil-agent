@@ -137,14 +137,14 @@ export function MemoryViewHeader<T extends string>(props: {
   return (
     <>
       <header className={`flex flex-wrap items-end justify-between gap-4 pb-4 ${mb} shrink-0 border-b border-hairline`}>
-        <div className="flex flex-wrap items-baseline gap-4 sm:gap-8">
+        <div className="contents sm:flex sm:flex-wrap sm:items-baseline sm:gap-8">
           <h1 className={titleClassName}>{props.title}</h1>
           <UnderlineTabs
             tabs={props.tabs}
             active={props.activeTab}
             onSelect={props.onSelectTab}
             disabled={props.tabDisabled}
-            className="flex items-center gap-4 sm:gap-6"
+            className="flex items-center gap-4 sm:gap-6 max-sm:order-last max-sm:w-full"
             paddedHeader
           />
         </div>
@@ -166,11 +166,12 @@ export function MemoryPagination(props: {
   onNext: () => void;
   label: ReactNode;
 }) {
+  if (!props.canPrev && !props.canNext) return null;
   return (
     <div className="flex justify-between items-center text-xs py-2 text-ink-muted">
-      <button disabled={!props.canPrev} onClick={props.onPrev}><ChevronLeft size={18} /></button>
+      <button aria-label="上一页" className="size-9 grid place-items-center" disabled={!props.canPrev} onClick={props.onPrev}><ChevronLeft size={18} /></button>
       <span>{props.label}</span>
-      <button disabled={!props.canNext} onClick={props.onNext}><ChevronRight size={18} /></button>
+      <button aria-label="下一页" className="size-9 grid place-items-center" disabled={!props.canNext} onClick={props.onNext}><ChevronRight size={18} /></button>
     </div>
   );
 }
@@ -237,7 +238,7 @@ export function MemorySplitPane({
   return (
     <div className={className}>
       <div className={(mobile && selected ? "hidden " : "") + "w-full sm:w-[38%] space-y-2 pr-1" + overflow}>{list}</div>
-      <article className={(mobile && !selected ? "hidden " : "") + "flex-1 min-w-0 rounded-[22px] p-5 sm:p-6" + overflow + " veil-card-strong text-ink"}>
+      {(selected || (!mobile && emptyText)) && <article className={"flex-1 min-w-0 rounded-[22px] p-5 sm:p-6" + overflow + " veil-card-strong text-ink"}>
         {selected ? (
           <>
             {mobile && onBack && (
@@ -245,12 +246,10 @@ export function MemorySplitPane({
             )}
             {children}
           </>
-        ) : emptyText ? (
-          <div className="h-full grid place-items-center text-sm text-ink-muted">{emptyText}</div>
         ) : (
-          children
+          <div className="h-full grid place-items-center text-sm text-ink-muted">{emptyText}</div>
         )}
-      </article>
+      </article>}
     </div>
   );
 }

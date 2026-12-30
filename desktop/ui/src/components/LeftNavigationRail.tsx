@@ -36,31 +36,31 @@ interface LeftNavigationRailProps {
   peterAvatarUrl?: string | null;
 }
 
-type RailItem = readonly [id: NavId, label: string, hint: string, Icon: typeof ChatBubbleSoftIcon];
+type RailItem = readonly [id: NavId, label: string, Icon: typeof ChatBubbleSoftIcon];
 const NAV_GROUPS: readonly (readonly [title: string, items: readonly RailItem[]])[] = [
   [
     "日常",
     [
-      ["chat", "聊天", "Chat", ChatBubbleSoftIcon],
-      ["journal", "生活记录", "Journal", JournalSoftIcon],
-      ["activity", "自主活动", "Pulse", ActivityPulseSoftIcon],
-      ["my-profile", "我的主页", "Me", ProfileSoftIcon],
+      ["chat", "聊天", ChatBubbleSoftIcon],
+      ["journal", "生活记录", JournalSoftIcon],
+      ["activity", "自主活动", ActivityPulseSoftIcon],
+      ["my-profile", "我的主页", ProfileSoftIcon],
     ],
   ],
   [
     "Veil Brain",
     [
-      ["memory-vault", "记忆库", "Memory", BrainSoftIcon],
-      ["recall", "记忆引擎", "Engine", VaultSoftIcon],
+      ["memory-vault", "记忆库", BrainSoftIcon],
+      ["recall", "记忆引擎", VaultSoftIcon],
     ],
   ],
   [
     "管理",
     [
-      ["ledger", "账本预算", "Ledger", LedgerSoftIcon],
-      ["mcp", "工具与 MCP", "MCP", McpPlugSoftIcon],
-      ["diagnostics", "指令与诊断", "System", SystemTerminalSoftIcon],
-      ["settings", "统一配置", "Config", SettingsSoftIcon],
+      ["ledger", "账本预算", LedgerSoftIcon],
+      ["mcp", "工具与 MCP", McpPlugSoftIcon],
+      ["diagnostics", "指令与诊断", SystemTerminalSoftIcon],
+      ["settings", "统一配置", SettingsSoftIcon],
     ],
   ],
 ];
@@ -218,22 +218,14 @@ export function LeftNavigationRail(props: LeftNavigationRailProps) {
             </button>
           </div>
 
-          <div className="flex-1 w-full flex flex-col justify-center gap-2 my-2 overflow-y-auto overflow-x-hidden veil-scroll py-1">
+          <div className="flex-1 w-full flex flex-col justify-center-safe gap-3 my-2 overflow-y-auto overflow-x-hidden veil-scroll py-1">
             {NAV_GROUPS.map(([groupTitle, items]) => (
-              <div key={groupTitle} className="w-full">
-                <div className="h-[18px] px-[14px] mb-1 flex items-center overflow-hidden">
-                  <span
-                    className="text-[10.5px] font-medium tracking-wider whitespace-nowrap transition-all duration-300 veil-rail-ease"
-                    style={{ color: "var(--veil-ink-faint)", ...revealStyle(isExpanded, -6) }}
-                  >
-                    {groupTitle}
-                  </span>
-                </div>
+              <div key={groupTitle} role="group" aria-label={groupTitle} className="w-full shrink-0">
                 <div
                   className="veil-rail-pod flex flex-col gap-1 p-[6px] transition-[border-radius,background-color] duration-300"
                   style={{ borderRadius: isExpanded ? "22px" : "27px" }}
                 >
-                  {items.map(([id, label, hint, Icon]) => {
+                  {items.map(([id, label, Icon]) => {
                     const isActive = props.activeNav === id;
                     const ledger = id === "ledger";
                     return (
@@ -263,13 +255,11 @@ export function LeftNavigationRail(props: LeftNavigationRailProps) {
                           style={revealStyle(isExpanded, -8, true)}
                         >
                           <span className="text-[13.5px] font-medium truncate">{label}</span>
-                          <span className={ledger ? "ml-2 shrink-0 font-mono-num text-[11.5px]" : "ml-2 shrink-0 text-[11px]"}
-                            style={{
-                              color: isActive ? "inherit" : ledger ? "var(--veil-ink-muted)" : "var(--veil-ink-faint)",
-                              opacity: ledger ? (isActive ? 0.92 : 1) : (isActive ? 0.82 : 0.72),
-                            }}>
-                            {ledger ? formatCurrency(props.allowanceBalance) : hint}
-                          </span>
+                          {ledger && (
+                            <span className="ml-2 shrink-0 font-mono-num text-[11.5px]" style={{ color: isActive ? "inherit" : "var(--veil-ink-muted)" }}>
+                              {formatCurrency(props.allowanceBalance)}
+                            </span>
+                          )}
                         </span>
                       </button>
                     );

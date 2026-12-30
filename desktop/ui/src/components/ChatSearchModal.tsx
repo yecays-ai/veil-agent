@@ -143,7 +143,7 @@ export function ChatSearchModal(props: {
           }}
         >
           <div className="flex items-center gap-2.5">
-            <div className="veil-card-strong flex-1 h-10 px-3.5 rounded-full flex items-center gap-2">
+            <div className="veil-card-strong flex-1 min-w-0 h-10 px-3.5 rounded-full flex items-center gap-2">
               <Search size={16} className="text-ink-muted" />
               <input
                 ref={input}
@@ -153,7 +153,7 @@ export function ChatSearchModal(props: {
                 className="flex-1 min-w-0 bg-transparent text-[13px] outline-none"
               />
               {query && (
-                <button type="button" aria-label="清空关键词" onClick={() => setQuery("")} className="p-1 rounded-full cursor-pointer hover:bg-black/[0.05] text-ink-muted">
+                <button type="button" aria-label="清空关键词" onClick={() => setQuery("")} className="p-2 -mr-2 rounded-full cursor-pointer hover:bg-black/[0.05] text-ink-muted">
                   <X size={14} />
                 </button>
               )}
@@ -161,7 +161,7 @@ export function ChatSearchModal(props: {
             <button
               type="button"
               onClick={onClose}
-              className="w-9 h-9 grid place-items-center rounded-full cursor-pointer transition-colors hover:bg-black/[0.05] text-ink-secondary"
+              className="w-9 h-9 shrink-0 grid place-items-center rounded-full cursor-pointer transition-colors hover:bg-black/[0.05] text-ink-secondary"
               aria-label="关闭查找"
             >
               <X size={16} />
