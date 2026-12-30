@@ -47,7 +47,9 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     id, kind: 'note', title, content: '', date, state: 'active', repeat: 'weekly', created_by: 'character', revision: 3,
   });
   const longTask={id:'long-task:fixture',kind:'plan',title:'Fixture paused task',content:'',date:fixtureYesterday,
-    state:'paused',source:'long_task_update',revision:7,read_only:true,created_by:'character'};
+    state:'paused',source:'long_task_update',revision:7,read_only:true,created_by:'character',
+    updated_at:'2026-01-01T00:00:00',progress:[{text:'Latest step'}]};
+  let progressReads=0;
   const weeklyRecords=[weekly('weekly-yesterday','Fictional weekly check',fixtureYesterday),
     weekly('weekly-cancelled','Fictional cancelled weekly',fixtureDay),weekly('weekly-snoozed','Fictional snoozed weekly',fixtureDay),
     weekly('weekly-expired','Fictional expired weekly',fixtureDay)];
@@ -143,6 +145,10 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
       if(req.method==='POST'){
         let raw='';for await(const chunk of req)raw+=chunk;
         const change=JSON.parse(raw);
+        if (change.find === longTask.id) {
+          const record=progressReads++ ? {...longTask,progress:[{text:'Archived step'},...longTask.progress]} : null;
+          return res.end(JSON.stringify({record}));
+        }
         if (change.id === longTask.id) {
           assert.equal(change.expected_revision, longTask.revision);
           longTask.state=change.state;
@@ -155,7 +161,8 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
         }
       }
       data={records:[{id:'fixture-lan-event',kind:'event',title:'Fictional user event',content:'',date:fixtureDay,state:'active',created_by:'user'},
-        longTask,{id:'fixture-character-event',kind:'event',title:'Fictional character event',content:'',date:fixtureDay,state:'active',created_by:'character'},...weeklyRecords],
+        longTask,{...longTask,id:'ordinary-plan',source:'manual',title:'Ordinary plan'},
+        {id:'fixture-character-event',kind:'event',title:'Fictional character event',content:'',date:fixtureDay,state:'active',created_by:'character'},...weeklyRecords],
         daily_checks:{started:fixtureYesterday,days:lifeChecks},moods:{},periods:[],auto_record_enabled:false};
     }
     else if(u.pathname==='/api/screen-pop/next') data={commands:[]};
@@ -495,6 +502,13 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
       await wait(()=>current.call('!document.body.textContent.includes("Fictional user event") && document.body.textContent.includes("Fictional character event")'),'life author filter not using canonical author');
       const weeklyRow=title=>`[...document.querySelectorAll('button')].find(b=>b.textContent.includes(${JSON.stringify(title)}))`;
       assert.ok(await current.call('document.body.textContent.includes("Fixture paused task")'));
+      const progressToggle='[...document.querySelectorAll("summary")].find(b=>b.textContent.includes("计划进展（最近 1）"))';
+      assert.ok(await current.call('document.body.textContent.includes("计划进展（1）")'));
+      await current.call(progressToggle+'.click()');
+      await wait(()=>current.call('document.body.textContent.includes("更早进展未能读取")'),'missing archive failure');
+      await current.call(progressToggle+'.click()');
+      await current.call(progressToggle+'.click()');
+      await wait(()=>current.call('document.body.textContent.includes("Archived step") && !document.body.textContent.includes("更早进展未能读取")'),'progress retry');
       for(const [button,next] of [['恢复任务','暂停任务'],['暂停任务','恢复任务']]){
         await wait(()=>current.call(`!!${weeklyRow(button)} && !${weeklyRow(button)}.disabled`),button);
         await current.call(`${weeklyRow(button)}.click()`);

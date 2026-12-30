@@ -28,8 +28,10 @@ export function LifeRecordDetails({
   open: (row?: Row) => void;
   action: (payload: Record<string, unknown>) => Promise<boolean>;
 }) {
-  const [detail, setDetail] = useState<Row | null>();
-  const progress = detail?.updated_at === row.updated_at && detail?.progress || row.progress;
+  const [detail, setDetail] = useState<{ id: string; updated_at?: string; progress?: Row["progress"] | null }>();
+  const task = row.source === "long_task_update";
+  const archive = task && detail?.id === row.id && detail.updated_at === row.updated_at ? detail : undefined;
+  const progress = archive?.progress ?? row.progress;
   const todayKey = today();
   const isRec = recurring(row);
   const check = dayChecks[row.id];
@@ -150,12 +152,16 @@ export function LifeRecordDetails({
 
       {!!progress?.length && (
         <details className="mt-3 text-xs" onToggle={async e => {
-          if (!e.currentTarget.open || row.source !== "long_task_update" || detail?.updated_at === row.updated_at) return;
-          try { setDetail((await api<{ record: Row | null }>("/api/life", { find: row.id })).record); }
-          catch { setDetail(null); }
+          if (!task || !e.currentTarget.open || (archive && archive.progress !== null)) return;
+          const request = { id: row.id, updated_at: row.updated_at };
+          setDetail(request);
+          const record = await api<{ record: Row | null }>("/api/life", { find: row.id })
+            .then(data => data.record).catch(() => null);
+          const steps = record?.id === row.id && record.updated_at === row.updated_at ? record.progress : null;
+          setDetail(current => current === request ? { ...request, progress: steps ?? null } : current);
         }}>
-          <summary>计划进展（{detail?.updated_at === row.updated_at ? "" : "最近 "}{progress.length}）</summary>
-          {detail === null && <p>更早进展未能读取，重新展开可重试。</p>}
+          <summary>计划进展（{task && !archive?.progress ? "最近 " : ""}{progress.length}）</summary>
+          {archive?.progress === null && <p>更早进展未能读取，重新展开可重试。</p>}
           {progress.map((v, i) => <p key={i} className="mt-2 whitespace-pre-wrap">{v.time?.slice(0, 16).replace("T", " ")} {v.text}</p>)}
         </details>
       )}

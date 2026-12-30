@@ -4,7 +4,6 @@ from __future__ import annotations
 import base64
 from datetime import datetime, timezone
 import fnmatch
-from functools import lru_cache
 import hashlib
 from io import BytesIO, TextIOWrapper
 import os
@@ -12,7 +11,6 @@ from pathlib import Path
 import re
 import shutil
 import stat
-import time
 from types import SimpleNamespace
 from zipfile import BadZipFile, ZipFile
 
@@ -302,14 +300,7 @@ def _line_ends(reader, should_stop):
         yield pos + len(carry)
 
 
-@lru_cache(maxsize=32)
-def _bookmark(path, version):
-    # Only a seek cookie and character offsets survive closing the file.
-    return SimpleNamespace(page=None)
-
-
 def _read_single_text(target, offset, capacity, head=None, tail=None, scoped=False, should_stop=None, expected=None, backup=None):
-    opened_at = time.time_ns()
     try:
         path_info = target.lstat()
     except FileNotFoundError:
@@ -338,15 +329,8 @@ def _read_single_text(target, offset, capacity, head=None, tail=None, scoped=Fal
         if scoped and info.st_size > 512 * 1024:
             raise ValueError('Windows text file exceeds the read limit.')
         with TextIOWrapper(handle, encoding='utf-8-sig', newline='') as reader:
-            # Same-size rewrites may share a Windows clock tick.
-            cursor = _bookmark(target, (identity, head, tail)) if info.st_size > capacity and info.st_mtime_ns < opened_at else None
-            previous = cursor.page if cursor else None
             remaining, length = offset, None
-            if previous and offset > previous[0]:
-                prior, position, length = previous
-                reader.seek(position)
-                remaining -= prior
-            elif head or tail:
+            if head or tail:
                 # Locate the boundary in constant space, even for a very long final line.
                 line = head
                 if tail:
@@ -371,11 +355,8 @@ def _read_single_text(target, offset, capacity, head=None, tail=None, scoped=Fal
                     raise ValueError(f'offset must be an integer from 0 to {offset - remaining}.')
             if offset or head or tail:
                 _check_scan(should_stop)
-            position = reader.tell() if cursor else None
             text = reader.read(capacity + 1 if length is None else min(capacity + 1, length - offset))
             check_unchanged(target, path_info)
-            if cursor:
-                cursor.page = offset, position, length
     return _render_text_page(text, capacity, offset, version, more=len(text) > capacity)
 
 

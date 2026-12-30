@@ -477,6 +477,8 @@ class HostCommandExecutionTests(unittest.TestCase):
         first = json.loads(job_control(jobs, {'action': 'list'}, owner=True)[0])
         more = dict(action='list', offset=first['next_offset'], version=first['version'])
         last = json.loads(job_control(jobs, more, owner=True)[0])
+        offset_only = dict(action='list', offset=first['next_offset'])
+        self.assertEqual(json.loads(job_control(jobs, offset_only, owner=True)[0]), last)
         small = json.loads(job_control(jobs, {'action': 'list', 'limit': 2}, owner=True)[0])
         self.assertEqual(small, dict(first, jobs=first['jobs'][:2], next_offset=2))
         self.assertIsNone(last['next_offset'])
@@ -494,6 +496,7 @@ class HostCommandExecutionTests(unittest.TestCase):
         top = json.loads(job_control(jobs, {'action': 'list', 'limit': 1}, owner=True)[0])
         self.assertEqual(top['jobs'][0]['label'], 'research')
         self.assertEqual(job_control(jobs, more, owner=True)[1], '被拒绝')
+        self.assertEqual(job_control(jobs, offset_only, owner=True)[1], '成功')
         subs.active.clear()
         self.assertEqual(json.loads(job_control(jobs, {'action': 'list'}, owner=True)[0])['jobs'], first['jobs'])
         self.assertEqual(json.loads(job_control(jobs, {'action': 'list'}, task_id='previous')[0])['jobs'], [])
@@ -1390,9 +1393,10 @@ enabled = true
             return json.loads(result)
 
         with execution_task('owner-log-test'), patch('veil.tools.host_jobs.LOG_LIMIT', 1800):
-            raw, _, _ = mount_tools(self.tools, jobs=lambda: notices.host_jobs).invoke('shell', {'command': f'& "{sys.executable}" write.py',
-                                          'cwd': str(project), 'background': True, 'timeout': 15},
-                                          owner_host_turn=True)
+            command = f'"{sys.executable}" write.py'
+            raw, _, _ = mount_tools(self.tools, jobs=lambda: notices.host_jobs).invoke('shell', {
+                'command': '& ' + command if os.name == 'nt' else command,
+                'cwd': str(project), 'background': True, 'timeout': 15}, owner_host_turn=True)
             job = json.loads(raw)['job_id']
             try:
                 active = notices.host_jobs.active.get(job)

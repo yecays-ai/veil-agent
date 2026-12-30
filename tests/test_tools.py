@@ -1118,9 +1118,10 @@ max_result_bytes = 200
 
     def test_final_message_stops_later_calls_in_the_batch(self):
         calls = [self.tool_call('bubble_up', '{"text":"Done.","done":true}', 'done'),
-                 self.tool_call('scribble', '{"path":"late.txt","content":"late"}', 'write')]
+                 self.tool_call('scribble', '{"path":"late.txt","content":"late"}', 'write'),
+                 self.tool_call('bubble_up', '{"text":"Last line.","done":true}', 'last')]
         chat, tools = self._tool_loop([self.message(calls)], ('ok', '成功', 'late.txt'), ('scribble',))
-        self.assertEqual(chat.send('finish'), 'Done.')
+        self.assertEqual(chat.send('finish'), 'Last line.')
         tools.invoke.assert_not_called()
 
     def test_context_overflow_keeps_a_ready_bubble_without_starting_adjacent_work(self):

@@ -71,71 +71,26 @@ def interrupted_wake_tools(rows, wake_id):
     return tools
 
 
-def indexed_receipts(store, character, *, child=None, digests=(), autonomous=False):
-    # Use the ledger's own lifetime. Keep row references, and regroup only calls with new receipts.
-    with store.mutex:
-        state, extra = store.incremental_state(f'{character}/tools.jsonl')
-        if not state:
-            return []
-        rows = state['rows']
-        if extra:
-            rows, state = rows + extra, {}  # The unfinished last line may change.
-        calls, pending, effects, offset = state.get('receipts', ({}, {}, {}, 0))
-        changed = {}
-        for index in range(offset, len(rows)):
-            row = rows[index]
-            if not isinstance(row, dict) or not row.get('tool'):
-                continue
-            wake, request, call = bool(row.get('autonomy_run_id')), row.get('request_id'), row.get('call_id')
-            if not wake and not row.get('side_effect') and not row.get('subagent_id'):
-                continue
-            call_key = call if isinstance(call, str) and call else index
-            entries = calls.setdefault((wake, request), {}).setdefault(call_key, [])
-            entries.append(index)
-            changed[entries[0]] = entries
-        for key, entries in changed.items():
-            row, orphan = tool_call_outcome([rows[i] for i in entries])
-            if row.get('autonomy_run_id'):
-                unknown = _effect_uncertain(row, orphan)
-                digest = row.get('effect_hash', row.get('arguments_hash'))
-                if unknown is False and isinstance(digest, str):
-                    effects.setdefault(digest, {})[key] = entries
-            else:
-                unknown = row.get('side_effect') and (orphan or (
-                    row.get('foreground_unknown') and row.get('state') in ('出错', '结果未确认', '部分完成')))
-            if unknown:
-                pending[key] = entries
-            else:
-                pending.pop(key, None)
-        state['receipts'] = calls, pending, effects, len(rows)
-        if child:
-            return [tool_call_outcome([rows[i] for i in call]) for call in calls.get((False, child), {}).values()]
-        selected = dict(pending)
-        for digest in digests:
-            selected.update(effects.get(digest, {}))
-        return [tool_call_outcome([rows[i] for i in call]) for start, call in sorted(selected.items())
-                if bool(rows[start].get('autonomy_run_id')) == autonomous]
+def autonomous_action_receipts(store, character):
+    """Read the business tool ledger, including outcomes outside the prompt's recent window."""
+    rows = (row for row in store.read_incremental(f'{character}/tools.jsonl')
+            if isinstance(row, dict) and row.get('autonomy_run_id'))
+    yield from side_effect_receipts(rows)
 
 
 def side_effect_receipts(rows):
     return _side_effects(tool_fact_rows(rows))
 
 
-def _effect_uncertain(row, orphaned):
-    name = recorded_tool_name(row)
-    if name in WINDOWS_WRITES or row.get('side_effect', name in SIDE_EFFECT_TOOLS or name.startswith('mcp__')):
-        status = tool_fact_status(row, orphaned=orphaned)
-        if status in ('succeeded', 'verified_executed', 'confirmation_required'):
-            return False
-        if status == 'unconfirmed' or row.get('state') == '部分完成':
-            return True
-    return None
-
-
 def _side_effects(facts):
     for row, orphaned in facts:
-        if (uncertain := _effect_uncertain(row, orphaned)) is not None:
-            yield row, uncertain
+        name = recorded_tool_name(row)
+        if name in WINDOWS_WRITES or row.get('side_effect', name in SIDE_EFFECT_TOOLS or name.startswith('mcp__')):
+            status = tool_fact_status(row, orphaned=orphaned)
+            if status in ('succeeded', 'verified_executed', 'confirmation_required'):
+                yield row, False
+            elif status == 'unconfirmed' or row.get('state') == '部分完成':
+                yield row, True
 
 
 def _target_hash(target):
@@ -156,14 +111,21 @@ def unresolved_autonomous_actions(store, character, active_run=None, *, recent_l
     if long_tasks is not None:
         for row in long_tasks.legacy_unknown_actions():
             yield _verification_view({**row, 'path': row['target']})
-    current = (r for r, _ in indexed_receipts(store, character, autonomous=True)
-               if r.get('request_id') and r.get('call_id') and r.get('autonomy_run_id') != active_run)
-    yield from map(_verification_view, current if recent_limit is None else deque(current, maxlen=recent_limit))
+    current = (_verification_view(row) for row, uncertain in autonomous_action_receipts(store, character)
+               if uncertain and row.get('request_id') and row.get('call_id') and row.get('autonomy_run_id') != active_run)
+    yield from current if recent_limit is None else deque(current, maxlen=recent_limit)
 
 
 def unresolved_foreground_actions(store, character, *, active_subagents=()):
-    return (_verification_view(row) for row, orphan in indexed_receipts(store, character)
-            if row.get('request_id') and row.get('call_id') and (not orphan or row.get('subagent_id') not in active_subagents))
+    rows = (row for row in store.read_incremental(f'{character}/tools.jsonl')
+            if isinstance(row, dict) and row.get('side_effect') and not row.get('autonomy_run_id'))
+    for row, orphaned in tool_fact_rows(rows):
+        if not row.get('request_id') or not row.get('call_id'):
+            continue
+        if orphaned and row.get('subagent_id') not in active_subagents:
+            yield _verification_view(row)
+        elif row.get('foreground_unknown') and row.get('state') in ('出错', '结果未确认', '部分完成'):
+            yield _verification_view(row)
 
 
 def append_tool_receipt(store, character, row):
@@ -396,11 +358,8 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
         actions = list(_side_effects(current))
         active_requests = {row.get('request_id') for row, _ in actions}
         previous, payload = previous_action(name, arguments)
-        digests = set(hashes.values())
-        if payload is not arguments:
-            digests.add(stable_hash(payload))
-        prior_actions = indexed_receipts(store, character, autonomous=True, digests=digests)
-        for row, uncertain in reversed([*_side_effects(prior_actions), *actions]):
+        prior_actions = autonomous_action_receipts(store, character)
+        for row, uncertain in reversed([*prior_actions, *actions]):
             if recorded_tool_name(row) not in (name, previous):
                 continue
             same_args = _same_action(row, **hashes) or (payload is not arguments and _same_action(row, stable_hash(payload)))

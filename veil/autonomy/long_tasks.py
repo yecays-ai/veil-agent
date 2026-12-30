@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import uuid
 
 from veil.core.agent_types import identity_text, RequestFailed, TooLong, UserError, now
-from veil.core.facts import activity_actions, stable_hash
+from veil.core.facts import activity_actions
 from veil.core.model_routing import (
     RATE_LIMIT_COOLDOWN_BASE_SECONDS, _can_auto_resume, _parse_iso, _redact,
     read_routing_state, save_routing_state,
@@ -59,7 +59,6 @@ class LongTaskStore:
         self.character_id = character_id
         self.path = Path(store.root) / character_id / 'long-task.json'
         self.revision = 0
-        self._archive = self._detail = None
 
     def handles(self, name):
         return name in ('quest_check', 'quest_update')
@@ -133,19 +132,19 @@ class LongTaskStore:
         except OSError as exc:
             raise UserError('Long-task state could not be saved safely; the previous version was preserved.') from exc
 
-    @staticmethod
-    def _full_progress(task, archived):
+    def _full_progress(self, task):
+        archived = self.store.read_incremental(f'{self.character_id}/long-task-progress-archive.jsonl')
         committed = task.get('archived_steps', 0)
         return [{'time': r['time'], 'text': r['text']} for r in archived
                 if r.get('task_id') == task['task_id'] and r.get('number', 0) <= committed] + task.get('progress', [])
 
-    def _summary(self, task, *, archived=None):
+    def _summary(self, task, *, detail=False):
         summary = {key: task[key] for key in ('task_id', 'title', 'goal', 'status', 'next_step',
                                                'waiting_for', 'created_at', 'updated_at')}
         summary['pending_action'] = self._pending_view(task['pending_action'], task['task_id'])
         summary['completion_evidence'] = task.get('completion_evidence', '')
-        summary['progress'] = task['progress'][-3:] if archived is None else self._full_progress(task, archived)
-        events = task['tool_events'] if archived is not None else task['tool_events'][-4:]
+        summary['progress'] = self._full_progress(task) if detail else task['progress'][-3:]
+        events = task['tool_events'] if detail else task['tool_events'][-4:]
         summary['tool_events'] = [self._model_event(event) for event in events]
         return summary
 
@@ -153,21 +152,7 @@ class LongTaskStore:
         task = self.read() if task is None else task
         if not task:
             return 'There is no active long-term task.'
-        if not detail:
-            return json.dumps(self._summary(task), ensure_ascii=False, separators=(',', ':'))
-        with self.store.mutex:
-            stamp, rows = self._archive_rows('progress-archive')
-            key = (stamp, task)
-            if not self._detail or self._detail[0] != key:
-                self._detail = key, json.dumps(self._summary(task, archived=rows), ensure_ascii=False, separators=(',', ':'))
-            return self._detail[1]
-
-    def _archive_rows(self, kind):
-        state, extra = self.store.incremental_state(f'{self.character_id}/long-task-{kind}.jsonl')
-        if not state:
-            return None, ()
-        rows = state['rows']
-        return (state['gen'], len(rows), extra), rows + extra if extra else rows
+        return json.dumps(self._summary(task, detail=detail), ensure_ascii=False, separators=(',', ':'))
 
     @staticmethod
     def _model_event(event):
@@ -197,18 +182,8 @@ class LongTaskStore:
         result['operation_id'] = LongTaskStore._operation_id(task_id, pending)
         return LongTaskStore._model_event(result)
 
-    def _archived_tasks(self, current_id=None):
-        with self.store.mutex:
-            stamp, rows = self._archive_rows('history')
-            if not self._archive or self._archive[0] != stamp:
-                tasks = self._latest_tasks(rows)
-                ids = list(reversed(tasks))
-                self._archive = stamp, tasks, ids, stable_hash(ids)
-            _, tasks, ids, version = self._archive
-            if current_id in tasks:
-                ids = [key for key in ids if key != current_id]
-                version = stable_hash(ids)
-            return tasks, ids, version
+    def _archived_tasks(self):
+        return self._latest_tasks(self.store.read_incremental(f'{self.character_id}/long-task-history.jsonl'))
 
     def invoke(self, name, args, *, jobs=None, owner=False, task_control=False, should_stop=None, wake_id=None):
         if name == 'quest_check':
@@ -216,13 +191,15 @@ class LongTaskStore:
                 return job_control(jobs, args, owner=owner, task_id=current_execution_task() if task_control else None, should_stop=should_stop)
             task, task_id = self.read(), current_execution_task()
             if args.get('action') == 'history' and args.keys() <= DIRECTORY_KEYS and (owner or wake_id):
-                archive, ids, version = self._archived_tasks(task['task_id'] if task else None)
-                return directory_page(args, 'tasks', ids, archive.get, ('task_id', 'title', 'status', 'updated_at'), version=version)
+                archive = self._archived_tasks()
+                if task:
+                    archive.pop(task['task_id'], None)
+                return directory_page(args, 'tasks', list(reversed(archive)), archive.get, ('task_id', 'title', 'status', 'updated_at'))
             if args.get('action') == 'detail' and args.keys() <= {'action', 'wake', 'offset', 'limit', 'task_id'}:
                 if 'task_id' in args:
                     if not (owner or wake_id) or 'wake' in args:
                         return 'Use an archived task ID from history without wake.', '被拒绝', name
-                    archive, _, _ = self._archived_tasks()
+                    archive = self._archived_tasks()
                     task = archive.get(args['task_id']) if isinstance(args['task_id'], str) else None
                     if not self._valid(task):
                         return 'Archived task not found or incomplete. Check history.', '被拒绝', name
@@ -259,9 +236,9 @@ class LongTaskStore:
         with self.store.mutex:
             task = self.read()
             if not task or task['task_id'] != task_id:
-                task = self._archived_tasks()[0].get(task_id)
+                task = self._archived_tasks().get(task_id)
             if task:
-                return {**task, 'progress': self._full_progress(task, self._archive_rows('progress-archive')[1])}
+                return {**task, 'progress': self._full_progress(task)}
 
     def edit_from_desktop(self, task_id, body):
         if body.keys() - {'id', 'title', 'content', 'state', 'progress_update', 'expected_revision'}:
@@ -406,7 +383,7 @@ class LongTaskStore:
         """Keep the latest snapshot of each archived task, in archive order."""
         path = f'{self.character_id}/long-task-history.jsonl'
         if limit is None:
-            return list(self._archived_tasks()[0].values())
+            return list(self._archived_tasks().values())
         scan = limit
         while True:
             rows = self.store.read_tail(path, scan)

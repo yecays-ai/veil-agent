@@ -15,7 +15,7 @@ from veil import prompts
 from veil.tools.tool_activity import PRIVATE_BROWSER_RESULT, private_browser_tool, tool_activity_facts
 from veil.tools.tool_facts import (
     is_file_overwrite, receipt_hashes, record_tool_activity, replay_receipt, replay_refusal, requires_replay_guard,
-    indexed_receipts, tool_made_progress,
+    tool_fact_rows, tool_made_progress,
 )
 from veil.chat.request_context import assistant_tool_turn, first_exchange_end, model_tool_result, shorten_tool_results
 from veil.core.agent_types import RequestNotSent, SubagentResult, TruncatedToolResult, UserError, identity_names, now
@@ -437,10 +437,11 @@ class Subagents(JobRecords):
             return delivered, state
 
         if side_effect:
-            receipts = indexed_receipts(store, self.role, child=sub_id)
+            rows = (row for row in store.read_incremental(f'{self.role}/tools.jsonl')
+                    if isinstance(row, dict) and row.get('request_id') == sub_id)
             # Later steps can retest a command or restore a previous version of a file.
             repeatable = name == 'shell' or is_file_overwrite(name, args)
-            if prior := replay_receipt(receipts, name, recovering=not repeatable, legacy_args=args, **hashes):
+            if prior := replay_receipt(tool_fact_rows(rows), name, recovering=not repeatable, legacy_args=args, **hashes):
                 result = replay_refusal(prior)
                 record('被拒绝', name, result)
                 return result, '被拒绝', name, [], False

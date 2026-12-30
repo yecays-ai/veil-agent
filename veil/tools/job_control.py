@@ -31,13 +31,13 @@ def detail_page(args, key, raw, version, id_field, label, metadata=None):
     return page, '成功', label
 
 
-def directory_page(args, kind, ids, lookup, fields, *, version=None):
+def directory_page(args, kind, ids, lookup, fields):
     offset, limit = args.get('offset', 0), args.get('limit', 24)
     if type(offset) is not int or offset < 0 or type(limit) is not int or limit < 1:
         return 'Use a non-negative offset and a positive entry limit.', '被拒绝', kind
-    version = version or stable_hash(ids)
-    if (offset or 'version' in args) and args.get('version') != version:
-        return 'Directory changed or version missing. Restart at the first page.', '被拒绝', kind
+    version = stable_hash(ids)
+    if 'version' in args and args['version'] != version:
+        return 'Directory changed. Restart at the first page.', '被拒绝', kind
     rows, next_offset = [], None
     for index in range(offset, len(ids)):
         if not (row := lookup(ids[index])):
@@ -74,7 +74,7 @@ def job_status_tool(jobs=None, *, owner=False, subagent=False, task_control=Fals
             if not owner:
                 description += ' List and stop only subagents of this task.'
         if 'history' in actions or 'list' in actions:
-            props['version'] = {'type': 'string', 'description': 'Required for directory continuation.'}
+            props['version'] = {'type': 'string', 'description': 'Optional: check that the directory is unchanged.'}
     if host or subs:
         props['job_id'] = {'type': 'string', 'description': 'For a specific job.'}
     if host:

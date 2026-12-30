@@ -617,7 +617,7 @@ class ToolTurn:
             return self._stop_tools('step_limit', LIMIT_MESSAGE)
         if not valid_call_ids(message.tool_calls):
             return self._stop_tools('tool_failure', '本步工具调用 ID 重复或缺失，本步没有执行。')
-        overflow = budget_refusal = None
+        overflow = budget_refusal = placeholders = None
         offered = {schema['function']['name'] for schema in self.offered}
         attempts = [ToolAttempt(self.journal, step, call, offered) for call in message.tool_calls]
         final_bubbles = not self.turn.autonomy and all(
@@ -654,6 +654,10 @@ class ToolTurn:
                     return True
             if self._stopped_by_user() or self._yielded('Stopped before dispatching the next tool.'):
                 return False
+            if self.turn.ending == 'bubble' and attempt.offered_name != 'bubble_up':
+                if placeholders:
+                    self.messages.append({**placeholders[idx], 'content': 'Not run: final message sent.'})
+                continue
             blocked = budget_refusal or (overflow if attempt.offered_name != 'bubble_up' else None)
             if self.turn.autonomy and not blocked:
                 if self.autonomy_tool_steps >= self.autonomy_tool_limit:
@@ -663,10 +667,6 @@ class ToolTurn:
                     break
                 self.autonomy_tool_steps += 1
             batch.append(self._run_batch_call(attempt, blocked, overflow, next_offered))
-            if not blocked and self.turn.ending == 'bubble':
-                if placeholders:
-                    self.messages.extend({**slot, 'content': 'Not run: final message sent.'} for slot in placeholders[idx + 1:])
-                break
             if self._yielded('Autonomous activity yielded after this step to let chat or a control action proceed.'):
                 break
         if budget_refusal:
