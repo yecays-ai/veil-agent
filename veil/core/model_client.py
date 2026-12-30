@@ -12,7 +12,6 @@ from veil.core.model_settings import PLAN_PROTOCOL, PLAN_URL, output_capacity, r
 
 MODEL_TIMEOUT_SECONDS = 180
 CONNECTION_KEEPALIVE_SECONDS = 90.0
-CONNECTION_WARM_TIMEOUT_SECONDS = 10.0
 
 _DATA_URI_RE = re.compile(r'^data:([^;]+);base64,([A-Za-z0-9+/=\s]+)$', re.I)
 _MD_DATA_IMG_RE = re.compile(r'!\[[^\]]*\]\((data:image/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+)\)', re.I)
@@ -117,7 +116,7 @@ def _to_gemini_parts(content):
     return parts
 
 
-def _build_gemini_payload(messages, *, max_tokens, json_output, tools, options, thinking_disabled):
+def _gemini_contents(messages):
     import json
     sys_parts, contents, call_names = [], [], {}
     for msg in messages:
@@ -161,6 +160,11 @@ def _build_gemini_payload(messages, *, max_tokens, json_output, tools, options, 
             contents[-1]['parts'].extend(parts)
         else:
             contents.append({'role': 'user', 'parts': parts})
+    return sys_parts, contents
+
+
+def _build_gemini_payload(messages, *, max_tokens, json_output, tools, options, thinking_disabled):
+    sys_parts, contents = _gemini_contents(messages)
     gen = {'maxOutputTokens': max_tokens}
     if 'temperature' in options:
         gen['temperature'] = options['temperature']

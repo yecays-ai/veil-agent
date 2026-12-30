@@ -12,7 +12,6 @@ CATEGORIES = (
 )
 
 CATEGORY_IDS = tuple(item[0] for item in CATEGORIES)
-CATEGORY_TITLES = dict(CATEGORIES)
 KINDS = ('text', 'marker')
 
 

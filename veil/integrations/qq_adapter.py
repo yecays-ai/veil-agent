@@ -259,7 +259,7 @@ class QQAdapter(Social):
         owner = peer == self.protocol.owner
         media_rows = []
         if project:
-            for raw, mime, filename in assets:
+            for raw, _mime, filename in assets:
                 meta = inspect_attachment(filename, raw)
                 row = self.hub.media.save_attachment({**meta, 'data': raw})
                 if not row:

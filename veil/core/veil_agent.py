@@ -632,12 +632,6 @@ def prepare_chat(root, cfg, store, budget):
     return connect, use_memory
 
 
-def background_cfg(cfg):
-    if not (bg := getattr(cfg, 'background_provider', None)):
-        return cfg
-    return replace(cfg, provider=bg, max_output_tokens=cfg.models.output_for(bg, 'background')[0] if cfg.models else cfg.max_output_tokens)
-
-
 def memory_available(cfg):
     missing_provider = (getattr(cfg, 'provider', None) or {}).get('missing')
     missing_bg = (getattr(cfg, 'background_provider', None) or {}).get('missing')

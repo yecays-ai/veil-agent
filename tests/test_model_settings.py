@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from veil.core.model_settings import FOLLOW_CHAT, ModelSettings, SettingsConflict, SettingsError
-from veil.core.veil_agent import Budget, Chat, Store, background_cfg, load_character, make_model
+from veil.core.veil_agent import Budget, Chat, Store, load_character, make_model
 from veil.core.agent_types import BudgetExceeded, UserError
 
 TOML = '''name = "Test"
@@ -706,7 +706,6 @@ output_cny_per_million = "2"
         self.assertEqual((cfg.provider_name, cfg.provider['model']), ('relay', '[k]fake-sonnet'))
         self.assertEqual(cfg.provider['max_input_tokens'], 64000)
         self.assertEqual(cfg.background_provider['model'], 'other-model')
-        self.assertEqual(background_cfg(cfg).provider['model'], 'other-model')
         self.assertEqual(cfg.models.limits(), (Decimal('30'), Decimal('600')))
 
     def test_deleted_model_falls_back_to_character_default(self):
@@ -1155,7 +1154,6 @@ output_cny_per_million = "2"
             clients, model = make_model(self.root, cfg)
             with clients:
                 chat = Chat(cfg, store, Budget(store), model)
-                self.assertEqual(background_cfg(cfg).max_output_tokens, 2400)
                 chat.send('wake', autonomy=True)
         self.assertEqual(_request_payload(requests[0])['max_tokens'], 2400)
         self.assertEqual(chat.cfg.max_output_tokens, 12000)
