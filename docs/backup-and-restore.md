@@ -42,6 +42,8 @@ $backup = "X:\VEIL-backups\VEIL-Agent-Backup-实际时间戳"
 
 备份创建、校验只检查文件完整性。恢复前会核对每个长期任务的最后状态；仍有非空 `pending_action` 时请先使用 [旧版本 322d299c](https://github.com/yecays-ai/veil-agent/tree/322d299cb4833794db0a34f1b7f4d14b020380fa) 离线核实未确认操作。仍含旧 `tool_events` 的任务或三元模型路由参数，先用 [旧版本 41d7e65b](https://github.com/yecays-ai/veil-agent/tree/41d7e65b791946e0cf0abf395bcbb3b1af46b89f) 在隔离副本中整理为现行进展与四元路由，再恢复；原始记录保留。现行任务的真实工具回执仍由统一账本保留。
 
+旧版 Dream 使用 `experience-memory.jsonl` 的 checkpoint 游标。停机冷备后，先在同一份隔离聊天副本上用旧版和现版核对待处理消息；仅将旧游标已越过而新扫描重新出现的消息 ID 和**当前版本指纹**一次性写入 `processed_chat`，确认待处理 ID 与版本完全一致后再升级。不要把仍待处理的消息标为完成，也不要修改原聊天账本。
+
 ## 恢复被打断了怎么办
 
 症状：启动 Peter 时提示「检测到未完成的备份恢复」。这是保护：数据目录可能是半恢复状态，程序不会使用它。

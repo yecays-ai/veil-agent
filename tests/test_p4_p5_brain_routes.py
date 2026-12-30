@@ -127,6 +127,17 @@ class P4P5BrainRoutesTest(TestCase):
         with patch.object(brain_read, 'connect_readonly', side_effect=traced):
             yield queries
 
+    def test_activity_does_not_describe_unconfirmed_legacy_receipt_as_saved(self):
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            conn.execute("INSERT INTO write_journal(time,operation,memory_id,detail_json,status) VALUES(?,?,?,?,?)",
+                         ('2026-12-30T12:30:00+00:00','legacy_claim',None,'{}','unconfirmed'))
+            conn.commit()
+        before = self.db_path.read_bytes()
+        overview = self.get('/api/brain/overview')
+        activity = next(row for row in overview['activities'] if '写入未确认' in row['title'])
+        self.assertNotIn('已同步写入', activity['detail'])
+        self.assertEqual(self.db_path.read_bytes(), before)
+
     def test_overview_skips_bodies_and_library_keeps_version_count_without_mutation(self):
         lib = self.library('q=%E6%97%A7%E4%B9%A6%E5%BA%97&status=locked')
         self.assertEqual(1, lib['filtered'])

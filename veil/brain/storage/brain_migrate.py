@@ -13,13 +13,15 @@ from veil.brain.storage.primitives import LOOKUP_TYPES, parse_frontmatter, sha25
 
 
 @contextmanager
-def profile_revisions(path, profile_version, *, writing=False):
+def profile_revisions(path, profile_version, *, writing=False, legacy_paths=()):
     with closing(sqlite3.connect(path, timeout=30)) as db, db:
         version = db.execute('PRAGMA user_version').fetchone()[0]
         if writing or version == 0:
             db.execute('BEGIN IMMEDIATE')
             version = db.execute('PRAGMA user_version').fetchone()[0]
         if version == 0:
+            if any(p.exists() for p in legacy_paths):
+                raise ValueError(f'{path.name} 尚未初始化且存在早期档案，已保留原件，未创建空档案。')
             db.execute('CREATE TABLE revisions (seq INTEGER PRIMARY KEY, body TEXT, change TEXT)')
             empty = {
                 'version': profile_version, 'updated_at': '',

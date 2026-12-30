@@ -176,3 +176,25 @@ class LearnedContextTests(unittest.TestCase):
             profile.save_section('facts', 'replacement')
         self.assertEqual(original.read_bytes(), b'original')
         self.assertFalse(profile.path.exists())
+
+    def test_uninitialized_sqlite_does_not_shadow_existing_profile(self):
+        import sqlite3
+        from contextlib import closing
+
+        for role, existing_table in [('empty-db', False), ('version-zero', True)]:
+            with self.subTest(role=role):
+                profile = LearnedContext(self.root, role, {'file': 'learned-context.json'})
+                profile.root.mkdir()
+                original = profile.root / 'about-lan.md'
+                original.write_bytes(b'original')
+                profile.path.touch()
+                if existing_table:
+                    with closing(sqlite3.connect(profile.path)) as conn:
+                        conn.execute('CREATE TABLE other (id INTEGER)')
+                        conn.commit()
+                with self.assertRaises(UserError):
+                    profile.read()
+                self.assertEqual(original.read_bytes(), b'original')
+                with closing(sqlite3.connect(profile.path)) as conn:
+                    self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 0)
+                    self.assertIsNone(conn.execute("SELECT name FROM sqlite_master WHERE name='revisions'").fetchone())
