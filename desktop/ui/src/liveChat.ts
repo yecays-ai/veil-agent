@@ -75,7 +75,7 @@ export type Snapshot = {
   user_name?: string;
   models?: {
     revision?: string;
-    use: { peter: string; background?: string };
+    use: { peter: string };
     request_options?: Record<string, Record<string, unknown>>;
     endpoints?: { id: string; name: string }[];
     models: {
@@ -101,7 +101,6 @@ declare global {
       stickerUrl: (name: string) => Promise<string>;
       chooseCharacter?: () => Promise<boolean>;
       getAvatar: () => Promise<string | null>;
-      getBackground?: () => Promise<string | null>;
       saveAvatar?: (data: string) => Promise<unknown>;
       clearAvatar?: () => Promise<boolean>;
       onAvatarChanged?: (cb: (data: string | null) => void) => void | (() => void);

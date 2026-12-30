@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, Copy, Pencil, RotateCcw, Search, X } from "lucide-react";
 import { api, copyText } from "../liveChat";
-import { VEIL_ACCENT_STYLE, VEIL_BUTTON, VEIL_MUTED, VEIL_PANEL_STYLE, useAsyncTask } from "./uiPrimitives";
+import { VEIL_BUTTON, VEIL_MUTED, VEIL_PANEL_STYLE, useAsyncTask } from "./uiPrimitives";
 
 export type WorkbenchPaneStatus = { count?: number; updatedAt?: string; busy: boolean };
 
@@ -11,30 +11,25 @@ export function workbenchSplitClass(isMobile: boolean) {
     : "flex-1 flex min-h-0 overflow-hidden";
 }
 
-export function WorkbenchRow({
-  active,
-  showRail,
-  extraClass = "",
-  onClick,
-  children,
-}: {
+export function WorkbenchRow(props: {
   active: boolean;
   showRail: boolean;
   extraClass?: string;
   onClick: () => void;
   children: ReactNode;
 }) {
+  const { extraClass = "" } = props;
   return (
     <button
       type="button"
-      onClick={onClick}
+      onClick={props.onClick}
       className={`relative w-full text-left px-3.5 py-2.5 rounded-[14px] cursor-pointer transition-colors ${extraClass}`}
-      style={{ background: active ? "var(--veil-surface)" : "transparent" }}
+      style={{ background: props.active ? "var(--veil-surface)" : "transparent" }}
     >
-      {active && showRail && (
+      {props.active && props.showRail && (
         <span className="absolute left-0 top-2.5 bottom-2.5 w-[2.5px] rounded-full bg-accent" />
       )}
-      {children}
+      {props.children}
     </button>
   );
 }
@@ -46,7 +41,6 @@ type Instruction = {
   note?: string;
   source?: string;
   text?: string;
-  kind: string;
   kind_label?: string;
   editable?: boolean;
   overridden?: boolean;
@@ -55,19 +49,14 @@ type Instruction = {
 
 type InstructionPage = { categories: { id?: string; title: string; entries: Instruction[] }[]; generated_at?: string };
 
-export function WorkbenchInstructionsPane({
-  active,
-  isMobile,
-  refreshTick,
-  targetInstructionId,
-  onStatus,
-}: {
+export function WorkbenchInstructionsPane(props: {
   active: boolean;
   isMobile: boolean;
   refreshTick: number;
   targetInstructionId?: string;
   onStatus: (status: WorkbenchPaneStatus) => void;
 }) {
+  const { active, isMobile } = props;
   const [instructions, setInstructions] = useState<InstructionPage | null>(null);
   const [search, setSearch] = useState("");
   const [group, setGroup] = useState("");
@@ -97,12 +86,12 @@ export function WorkbenchInstructionsPane({
   const modifiedCount = entries.filter((e) => e.overridden).length;
 
   useEffect(() => {
-    if (targetInstructionId) {
-      setSelected(targetInstructionId);
+    if (props.targetInstructionId) {
+      setSelected(props.targetInstructionId);
       setMobileDetailOpen(true);
       setEditing(false);
     }
-  }, [targetInstructionId]);
+  }, [props.targetInstructionId]);
 
   useEffect(() => {
     if (!active) return;
@@ -110,11 +99,11 @@ export function WorkbenchInstructionsPane({
     return () => {
       ++loadVersion.current;
     };
-  }, [active, refreshTick]);
+  }, [active, props.refreshTick]);
 
   useEffect(() => {
-    onStatus({ count: instructions ? entries.length : undefined, updatedAt: instructions?.generated_at, busy: task.busy });
-  }, [entries.length, instructions, onStatus, task.busy]);
+    props.onStatus({ count: instructions ? entries.length : undefined, updatedAt: instructions?.generated_at, busy: task.busy });
+  }, [entries.length, instructions, props.onStatus, task.busy]);
 
   const openInstruction = (id: string) => {
     setSelected(id);
@@ -229,8 +218,7 @@ export function WorkbenchInstructionsPane({
       {isMobile ? (
         chosen.editable && chosen.overridden && !editing && (
           <button type="button" disabled={task.busy} onClick={() => void saveInstruction(true)}
-            className="w-full h-10 rounded-full text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
-            style={{ ...VEIL_PANEL_STYLE, color: "var(--veil-danger)" }}>
+            className="w-full h-10 rounded-full text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer veil-card-strong text-danger">
             <RotateCcw className="w-3.5 h-3.5" /><span>恢复这条指令的默认内容</span>
           </button>
         )
@@ -238,14 +226,14 @@ export function WorkbenchInstructionsPane({
         <div className="flex gap-2 mt-4">
           {editing ? (
             <>
-              <button type="button" className={VEIL_BUTTON} style={VEIL_ACCENT_STYLE} disabled={task.busy} onClick={() => void saveInstruction()}>保存</button>
+              <button type="button" className={VEIL_BUTTON + " bg-accent text-accent-ink"} disabled={task.busy} onClick={() => void saveInstruction()}>保存</button>
               <button type="button" className={VEIL_BUTTON} onClick={() => setEditing(false)}>取消</button>
             </>
           ) : (
-            <button type="button" className={VEIL_BUTTON} style={VEIL_PANEL_STYLE} onClick={startEdit}>修改</button>
+            <button type="button" className={VEIL_BUTTON + " veil-card-strong"} onClick={startEdit}>修改</button>
           )}
           {chosen.overridden && !editing && (
-            <button type="button" className={VEIL_BUTTON} style={VEIL_PANEL_STYLE} disabled={task.busy} onClick={() => void saveInstruction(true)}>
+            <button type="button" className={VEIL_BUTTON + " veil-card-strong"} disabled={task.busy} onClick={() => void saveInstruction(true)}>
               <RotateCcw size={13} className="inline mr-1" />恢复默认
             </button>
           )}
@@ -311,7 +299,7 @@ export function WorkbenchInstructionsPane({
                     <div className="flex items-center gap-2 text-[11px] text-ink-faint">
                       <span>{e.group}</span>
                       {e.editable && <span>· 可编辑</span>}
-                      {e.default_changed && <span style={{ color: "var(--veil-accent)" }}>· 默认有更新</span>}
+                      {e.default_changed && <span className="text-accent">· 默认有更新</span>}
                     </div>
                   </div>
                   <ChevronRight className="w-4 h-4 shrink-0 opacity-45" aria-hidden="true" />

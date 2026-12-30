@@ -78,7 +78,7 @@ VEIL 所做的，是为他提供连续的记忆、生活环境，以及将想法
 | 阶段 | 做了什么 | 实现 |
 | --- | --- | --- |
 | 经历 | 保存原始聊天与自主活动；近期经历和心情可以在当前对话中自然延续。 | [近期经历与心情](veil/brain/recent_experiences.py) · [请求上下文](veil/chat/request_context.py) |
-| 形成记忆 | 定期从聊天中整理真正值得留下的经历；同一件事可以在原事件上继续发展，保留时间、阶段及原始依据。 | [经历整理](veil/brain/experience_memory.py) · [事件记忆](veil/brain/event_memory.py) |
+| 形成记忆 | 角色可记录值得留下的经历；同一件事可以在原事件上继续发展，保留时间、阶段及原始依据。 | [记录工具](veil/brain/memory_native.py) · [事件记忆](veil/brain/event_memory.py) |
 | Dream | 夜间回顾新旧记忆，修订或归并事件，更新对 Lan 的认识、关系与自身成长。 | [夜间整理](veil/brain/cognitive_consolidation.py) · [资料维护](veil/brain/profile_maintenance.py) |
 | 自然想起 | BM25 与向量混合检索，加上自然联想候选，由模型判断此刻哪些记忆值得想起；也可以不选。 | [检索](veil/brain/recall/brain_retrieval.py) · [上下文与回查](veil/brain/recall/recall_budget.py) |
 | 延续生活 | 按上下文预算读入所选记忆，模型自己决定是否提起；也可以主动回查完整内容。然后新的经历再进入这个循环。 | [记忆入口](veil/brain/memory_agent.py) · [召回预算](veil/brain/recall/recall_budget.py) · [记忆工具](veil/brain/memory_native.py) |
@@ -86,12 +86,12 @@ VEIL 所做的，是为他提供连续的记忆、生活环境，以及将想法
 ## 从哪里逛起
 
 - [产品纲领](docs/PRODUCT_PREMISE.md)：VEIL 的长期方向，以及在开发时如何取舍。
-- [当前状态](STATUS.md) · [交接](HANDOFF.md) · [体验验收](docs/ACCEPTANCE.md)
+- [文档索引](docs/README.md) · [当前状态](STATUS.md) · [交接](HANDOFF.md) · [体验验收](docs/ACCEPTANCE.md)
 - 记忆体检 · 公开报告按期收录在 `docs/memory-checkups/`，仅发布单独整理的脱敏版本。
 - [对话核心](veil/core/veil_agent.py) · [工具轮](veil/chat/tool_turn.py) · [请求上下文](veil/chat/request_context.py)
 - [记忆](veil/brain/) · [自主活动](veil/autonomy/) · [工具](veil/tools/)
 - [桌面入口](desktop/main.cjs) · [本机服务](veil/server/web_agent.py) · [前端](desktop/ui/)
-- Windows 当前入口：[初始化后端](setup.bat)、[构建桌面](setup-desktop.bat)、[桌面启动](start-desktop.vbs)、[更新](update-main.cmd)；根目录的旧 Python 命令和批处理别名只是兼容已保存的命令与快捷方式，实际实现归 veil/ 和 desktop/。
+- Windows 当前入口：[初始化后端](setup.bat)、[构建桌面](setup-desktop.bat)、[桌面启动](start-desktop.vbs)、[更新](update-main.cmd)；根目录的旧 Python 命令用于兼容已有入口，实际模块见[仓库导航](docs/architecture/repo-layout.md)。
 
 ## 特别感谢
 

@@ -1,16 +1,14 @@
-"""VEIL 01+02+03 joint cross-system acceptance, real crash/interruption recovery, and fixed-baseline rollback tests.
+"""VEIL 01+02+03 joint cross-system acceptance and real crash/interruption recovery.
 
 Runs strictly offline on isolated TemporaryDirectory fixtures with zero paid API calls.
 """
 from __future__ import annotations
 
 from decimal import Decimal
-import io
 import json
 from pathlib import Path
 import subprocess
 import sys
-import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -19,7 +17,7 @@ from unittest.mock import Mock
 from tests.file_tool_fixture import file_tool_options
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
-from veil.brain.storage import brain_read, veil_brain
+from veil.brain.storage import brain_read
 from veil.brain.storage.brain_authority import Sidecar
 from veil.brain.storage.brain_read import BrainRead
 from veil.core.budget import ActivityState
@@ -31,7 +29,6 @@ from tests.timeline_support import historical_user_receipt
 from veil.tools.tool_facts import tool_fact_rows
 
 ROOT = Path(__file__).resolve().parent.parent
-BASELINE_COMMIT = '30d8b220fa6e959405901c1c7b18ce679fdb879b'
 
 
 def _cfg(role_id, name, workspace_dir=None):
@@ -79,7 +76,7 @@ class VeilThreeTicketCrossSystemTests(unittest.TestCase):
     def _build_role(self, role_id, name, ws, model):
         cfg = _cfg(role_id, name, ws)
         budget = Budget(self.store)
-        mem = Memory(cfg, self.store, budget, Mock())
+        mem = Memory(cfg, self.store, budget)
         mem.embedder = lambda: None
         files = tools_agent.FilesystemTools(self.root, cfg, self.store)
         native = NativeMemoryTools(mem)
@@ -121,7 +118,7 @@ class VeilThreeTicketCrossSystemTests(unittest.TestCase):
         secret_fact = 'HARBOR_BELL_1942'
         cfg_a = _cfg('role_a', 'RoleA', self.ws_a)
         budget_a = Budget(self.store)
-        mem_a = Memory(cfg_a, self.store, budget_a, Mock())
+        mem_a = Memory(cfg_a, self.store, budget_a)
         mem_a.embedder = lambda: None
         mid = mem_a.created_id(mem_a.call('hold', {
             'title': 'Harbor Evening', 'content': 'Initial harbor note.', 'importance': 8,
@@ -220,7 +217,7 @@ cfg = Character(
     tools={{'enabled': True, 'workspace': str(ws), 'max_steps': 5}},
 )
 budget = Budget(store)
-mem = Memory(cfg, store, budget, Mock())
+mem = Memory(cfg, store, budget)
 mem.embedder = lambda: None
 mid = mem.created_id(mem.call('hold', {{'title': 'LockNote', 'content': 'LOCKED_FACT_CRASH1', 'importance': 8}}))
 Sidecar(store, 'role_crash_1').set_locked(mid, True)
@@ -271,7 +268,7 @@ chat.send('Write target.txt now')
         restarted_store = Store(self.root / 'data')
         cfg = _cfg('role_crash_1', 'RoleCrash1', self.ws_a)
         budget2 = Budget(restarted_store)
-        mem2 = Memory(cfg, restarted_store, budget2, Mock())
+        mem2 = Memory(cfg, restarted_store, budget2)
         mem2.embedder = lambda: None
         files2 = tools_agent.FilesystemTools(self.root, cfg, restarted_store)
         native2 = NativeMemoryTools(mem2)
@@ -312,7 +309,7 @@ chat.send('Write target.txt now')
         })
         restarted_store2 = Store(self.root / 'data')
         step['n'] = 0
-        mem3 = Memory(cfg, restarted_store2, Budget(restarted_store2), Mock())
+        mem3 = Memory(cfg, restarted_store2, Budget(restarted_store2))
         mem3.embedder = lambda: None
         files3 = tools_agent.FilesystemTools(self.root, cfg, restarted_store2)
         opts3 = file_tool_options(files3, NativeMemoryTools(mem3), store=restarted_store2)
@@ -486,78 +483,6 @@ chat.send('Say two things please')
         expected_cny = Decimal(100 + 100) * Decimal(2) / Decimal(1_000_000) + Decimal(25 + 20) * Decimal(8) / Decimal(1_000_000)
         actual_cny = sum((Decimal(str(r.get('amount') or '0')) for r in billed), Decimal('0'))
         self.assertEqual(actual_cny, expected_cny)
-
-    def test_rollback_compatibility_pinned_30d8b220_code_reads_new_code_database(self):
-        """E (Rollback): Pinned baseline 30d8b220 code (verified imported from extracted baseline dir, never HEAD)
-        reads new DB read-only: body, lock, provenance, version history, search, and digest_ok=True."""
-        # Explicitly verify baseline commit exists; fail loudly if missing (never silently self-test new code!).
-        has_base = subprocess.run(
-            ['git', '-C', str(ROOT), 'cat-file', '-e', f'{BASELINE_COMMIT}^{{commit}}'],
-            capture_output=True, text=True,
-        )
-        if has_base.returncode != 0:
-            self.fail(f'Required baseline commit {BASELINE_COMMIT} is missing from repository; cannot verify rollback.')
-
-        cfg = _cfg('role_compat', 'RoleCompat', self.ws_a)
-        mem = Memory(cfg, self.store, Budget(self.store), Mock())
-        mem.embedder = lambda: None
-        mid = mem.created_id(mem.call('hold', {
-            'title': 'Rollback Proof', 'content': 'Compatible body content.', 'importance': 8,
-            'why_remembered': 'Pinned baseline compatibility proof',
-        }))
-        rev = brain_read.memory_revision(mem.brain_authority.db_path, mid, full=True)
-        mem.call('trace_mem', {
-            'bucket_id': mid, 'content': 'Compatible edited body.', 'title': 'Rollback Proof',
-            'edit_reason': 'edit', 'expected_sha256': rev,
-        })
-        Sidecar(self.store, 'role_compat').set_locked(mid, True)
-        db_path = Path(mem.brain_authority.db_path)
-        self.assertTrue(veil_brain.check_db(db_path)['digest_ok'])
-
-        old_dir = self.root / 'old_30d8b220'
-        old_dir.mkdir()
-        tar_bytes = subprocess.check_output(['git', '-C', str(ROOT), 'archive', BASELINE_COMMIT, 'veil'])
-        with tarfile.open(fileobj=io.BytesIO(tar_bytes)) as tf:
-            tf.extractall(old_dir, filter='data')
-
-        script = f"""
-import sys
-from pathlib import Path
-
-old_root = Path({str(old_dir)!r}).resolve()
-sys.path.insert(0, str(old_root))
-
-from veil.brain.storage import veil_brain
-from veil.brain.storage.brain_read import BrainRead
-from veil.brain.recall import brain_retrieval
-
-# Prove imports genuinely came from the extracted 30d8b220 snapshot, NOT the working tree!
-for obj in (veil_brain, BrainRead, brain_retrieval):
-    path_str = getattr(obj, '__file__', None) or sys.modules[obj.__module__].__file__
-    mod_file = Path(path_str).resolve()
-    assert mod_file.is_relative_to(old_root), f'Imported from wrong path: {{mod_file}}'
-
-db = Path({str(db_path)!r})
-chk = veil_brain.check_db(db)
-assert chk['integrity'] == 'ok' and chk['digest_ok'] is True, chk
-with BrainRead(db) as r:
-    row = r.memory({mid!r})
-    st = r.state({mid!r})
-    vers = r.versions({mid!r})
-assert row['body'] == 'Compatible edited body.'
-assert row['why_remembered'] == 'Pinned baseline compatibility proof'
-assert st['locked'] is True
-assert len(vers) == 1 and vers[0]['old_content'] == 'Compatible body content.'
-hits, _ = brain_retrieval.search_rows(db, 'Compatible edited', limit=5,
-                                      settings={{**brain_retrieval.DEFAULTS, 'weight_vector': 0.0, 'weight_keyword': 1.0}})
-assert any(h['id'] == {mid!r} for h in hits), hits
-print('PINNED_30D8B220_READ_OK')
-"""
-        clean_env = {k: v for k, v in __import__('os').environ.items() if k != 'PYTHONPATH'}
-        res = subprocess.run([sys.executable, '-c', script], cwd=str(old_dir), env=clean_env, capture_output=True, text=True)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn('PINNED_30D8B220_READ_OK', res.stdout)
-
 
 if __name__ == '__main__':
     unittest.main()

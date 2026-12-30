@@ -1,11 +1,9 @@
-import { modelIcon, planBillingNotice, reasoningOptions } from "../modelCatalog";
+import { modelIcon, reasoningOptions } from "../modelCatalog";
 import type { SettingsView } from "./SettingsModelsTab";
 import {
   VEIL_BUTTON,
   VEIL_INPUT,
-  VEIL_INPUT_STYLE,
   VEIL_PANEL,
-  VEIL_PANEL_STYLE,
   errorMessage,
 } from "./uiPrimitives";
 
@@ -13,7 +11,6 @@ const ROLES = [
   ["peter", "聊天"],
   ["autonomy", "自主活动"],
   ["delegate", "子 Agent"],
-  ["background", "记忆后台"],
   ["dream", "Dream 认知整理"],
   ["glance", "瞄一眼"],
   ["image_gen", "生图"],
@@ -43,13 +40,11 @@ type Props = {
 
 export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, onError }: Props) {
   const { role, options, presetName } = state;
-  const chatSubscription = view.models.find((m) => m.id === view.use.peter)?.billing === "subscription";
   const selected = view.use[role];
   const effective = selected === "follow-chat" || (role === "delegate" && !selected) ? view.use.peter : selected;
   const plan = view.models.find((m) => m.id === effective)?.protocol === "chatgpt_plan";
   const dream = view.models.find((m) => m.id === view.use.dream);
   const dreamOptions = view.request_options?.dream || {};
-  const background = view.models.find((m) => m.id === view.use.background);
   const saveOptions = (values: Record<string, unknown>) => onSave({
     role_options: { role, model: effective || null, previous: view.request_options?.[role] || {}, values },
   });
@@ -80,16 +75,12 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
   }
 
   return (
-    <div className={`${VEIL_PANEL} space-y-4`} style={VEIL_PANEL_STYLE}>
-      <p className="text-xs leading-relaxed">
-        {chatSubscription ? planBillingNotice(background) : "已开启的日历自动记事按聊天模型计费。"}
-      </p>
+    <div className={`${VEIL_PANEL} space-y-4 veil-card-strong`}>
       {ROLES.map(([id, label]) => (
         <div key={id} className="flex items-center justify-between gap-3">
           <span className="text-sm">{label}</span>
           <select
-            className="w-1/2 rounded-xl px-3 py-2 text-sm"
-            style={VEIL_INPUT_STYLE}
+            className="w-1/2 rounded-xl px-3 py-2 text-sm bg-shell-solid border border-border text-ink"
             disabled={busy}
             aria-label={label}
             value={view.use[id] || (id === "dream" ? "follow-chat" : "")}
@@ -111,7 +102,7 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
       {dream && (
         <label className="flex items-center justify-between gap-3 text-sm">
           Dream 推理强度
-          <select aria-label="Dream 推理强度" className="w-1/2 rounded-xl px-3 py-2" style={VEIL_INPUT_STYLE} disabled={busy}
+          <select aria-label="Dream 推理强度" className="w-1/2 rounded-xl px-3 py-2 bg-shell-solid border border-border text-ink" disabled={busy}
             value={String(dreamOptions.reasoning_effort || "")}
             onChange={({ target }) => {
               const values = { ...dreamOptions };
@@ -140,7 +131,6 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
         <select
           aria-label="添加备用模型"
           className={`${VEIL_INPUT} mt-2`}
-          style={VEIL_INPUT_STYLE}
           value=""
           disabled={busy}
           onChange={(e) => {
@@ -161,7 +151,6 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
         <div className="mt-3 space-y-2">
           <select
             className={VEIL_INPUT}
-            style={VEIL_INPUT_STYLE}
             value={role}
             onChange={(e) => onStateChange((prev) => ({ ...prev, role: e.target.value }))}
           >
@@ -174,22 +163,19 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
             aria-label="请求参数 JSON"
             rows={6}
             className={`${VEIL_INPUT} font-mono`}
-            style={VEIL_INPUT_STYLE}
             value={options}
             onChange={(e) => onStateChange((prev) => ({ ...prev, options: e.target.value }))}
           />
           <button
             type="button"
-            className={VEIL_BUTTON}
-            style={VEIL_PANEL_STYLE}
+            className={VEIL_BUTTON + " veil-card-strong"}
             disabled={busy}
             onClick={() => void saveJsonOptions(false)}>
             保存参数
           </button>
           <button
             type="button"
-            className={VEIL_BUTTON}
-            style={VEIL_PANEL_STYLE}
+            className={VEIL_BUTTON + " veil-card-strong"}
             disabled={busy}
             onClick={() => void saveOptions({})}
           >
@@ -222,14 +208,12 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
           <div className="flex gap-2">
             <input
               className={VEIL_INPUT}
-              style={VEIL_INPUT_STYLE}
               aria-label="预设名称"
               value={presetName}
               onChange={(e) => onStateChange((prev) => ({ ...prev, presetName: e.target.value }))} />
             <button
               type="button"
-              className={VEIL_BUTTON}
-              style={VEIL_PANEL_STYLE}
+              className={VEIL_BUTTON + " veil-card-strong"}
               disabled={busy || !presetName.trim()}
               onClick={() => void saveJsonOptions(true)}>
               存为预设

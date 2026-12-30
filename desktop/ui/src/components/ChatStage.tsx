@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ChevronDown, Check, CircleAlert, Info, Heart, Star } from "lucide-react";
+import { ChevronDown, CircleAlert, Info, Heart, Star } from "lucide-react";
 import { ChatMessage } from "../types/veil";
 import { LiveAttachments, photoGroup, useVoiceTranscripts } from "./LiveMedia";
 import { copyText, isConversationMessage, previewChatText } from "../liveChat";
 import { MessageBubble } from "./MessageBubble";
 import { CharacterAvatar, ProfileSoftIcon } from "./icons/VeilIcons";
+import { SelectionButton } from "./uiPrimitives";
 import { ChatHeader, type ChatHeaderProps } from "./ChatHeader";
 import {
   ApprovalCard,
@@ -394,19 +395,8 @@ export function ChatStage(props: ChatStageProps) {
               >
                 <div className={`flex items-start gap-3 max-w-[92%] sm:max-w-[80%] ${isUser ? "flex-row-reverse" : "flex-row"}`}>
                   {selectMode && selectable(msg) && (
-                    <button
-                      type="button"
-                      onClick={() => toggleSelectId(msg.id)}
-                      className="mt-2.5 w-5 h-5 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors"
-                      style={{
-                        backgroundColor: isSelected ? "var(--veil-accent)" : "transparent",
-                        border: isSelected ? "1px solid var(--veil-accent)" : "1.5px solid var(--veil-border-strong)",
-                        color: "var(--veil-accent-ink)",
-                      }}
-                      aria-label="选择消息"
-                    >
-                      {isSelected && <Check className="w-3 h-3" />}
-                    </button>
+                    <SelectionButton label="选择消息" checked={isSelected} className="mt-2.5 size-5"
+                      onClick={() => toggleSelectId(msg.id)} />
                   )}
 
                   {!isUser && (
@@ -488,7 +478,7 @@ export function ChatStage(props: ChatStageProps) {
                     )}
                     {msg.deliveryRejected && <span className="text-[11px] mt-1 text-ink-muted">消息已发出，但被对方拒收了</span>}
                     {isLast && (
-                      <div className={`mt-1.5 flex items-center gap-1.5 text-[11px] px-1 ${isUser ? "justify-end" : "justify-start"}`} style={{ color: "var(--veil-ink-faint)" }}>
+                      <div className={`mt-1.5 flex items-center gap-1.5 text-[11px] px-1 ${isUser ? "justify-end" : "justify-start"} text-ink-faint`}>
                         <span className="font-mono-num">{receiptMessage.timestamp}</span>
                         {isUser && receiptMessage.timelineId && !receiptMessage.recalled && !receiptMessage.pending && !receiptMessage.deliveryRejected && receiptMessage.id === latestUserId && (
                           <>

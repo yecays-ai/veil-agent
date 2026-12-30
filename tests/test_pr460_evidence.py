@@ -56,9 +56,9 @@ class Pr460EvidenceTests(unittest.TestCase):
         self.lc.invoke('jot_about_lan', {'section': 'relationship', 'ops': [
             {'op': 'add', 'text': claim, 'status': 'confirmed', 'sources': ['event:e1', 'memory:m1']},
         ]})
-        self.assertEqual('confirmed', self.lc.relationship_items()[0]['status'])
+        self.assertEqual('confirmed', self.lc.read()['relationship']['items'][0]['status'])
         self.chat_path.unlink()
-        live = self.lc.relationship_items()[0]
+        live = self.lc.read()['relationship']['items'][0]
         self.assertEqual('confirmed', live['status'])
         reviewed = self.lc.reverify_relationship_evidence()['items'][0]
         self.assertEqual('uncertain', reviewed['status'])

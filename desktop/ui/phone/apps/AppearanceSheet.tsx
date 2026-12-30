@@ -28,27 +28,12 @@ interface AppearanceSheetProps {
   onOpenView: (view: string) => void;
 }
 
-export function AppearanceSheet({
-  theme,
-  desktopState,
-  onApplyTheme,
-  wallpaper,
-  hasLocalWallpaper,
-  phonePush,
-  onPhonePush,
-  onClose,
-  onSelectTheme,
-  onSelectPreset,
-  onChangeLocalWallpaper,
-  onChangeWallpaperBlur,
-  onChangeWallpaperScrim,
-  onOpenWidgetPicker,
-  onOpenView,
-}: AppearanceSheetProps) {
-  const { wallpaperUrl, wallpaperBlur, wallpaperScrim } = wallpaper;
+export function AppearanceSheet(props: AppearanceSheetProps) {
+  const { phonePush } = props;
+  const { wallpaperUrl, wallpaperBlur, wallpaperScrim } = props.wallpaper;
   const [polaroidPhoto, setPolaroidPhoto] = usePhonePhoto("polaroid");
   const [iconId, setIconId] = useState<BuiltinAppId>("messages");
-  const [iconPhoto, setIconPhoto] = usePhonePhoto(`icon:${iconId}`, desktopState.iconImages?.[iconId]);
+  const [iconPhoto, setIconPhoto] = usePhonePhoto(`icon:${iconId}`);
   const [clearError, setClearError] = useState("");
   const clearPhoto = async (save: (photo: null) => Promise<void>) => {
     setClearError("");
@@ -65,8 +50,8 @@ export function AppearanceSheet({
 
   return (
     <div className="app-host">
-      <header className="app-host-header">
-        <button type="button" className="app-back-btn" onClick={onClose}>
+      <header className="app-host-header flex items-center justify-between bg-shell-solid shrink-0">
+        <button type="button" className="app-back-btn" onClick={props.onClose}>
           <ChevronLeft size={20} /><span>桌面</span>
         </button>
         <span className="text-[15px] font-semibold">外观与桌面</span>
@@ -75,7 +60,7 @@ export function AppearanceSheet({
 
       {crop.dialog}
       {clearError && <p role="alert">{clearError}</p>}
-      <div className="imsg-scroll flex flex-col gap-3.5">
+      <div className="imsg-scroll flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y flex flex-col gap-3.5">
         {phonePush && (
           <div className="widget-surface rounded-[22px] p-4 flex flex-col gap-3">
             <div className="flex items-center justify-between gap-3">
@@ -89,7 +74,7 @@ export function AppearanceSheet({
               <button
                 type="button"
                 disabled={phonePush.busy || !phonePush.available}
-                onClick={() => onPhonePush?.(!phonePush.enabled)}
+                onClick={() => props.onPhonePush?.(!phonePush.enabled)}
                 className={`preview-pill shrink-0 !py-[7px] !px-[13px] !text-[12px] disabled:opacity-50 ${phonePush.enabled ? "active" : ""}`}
               >
                 {phonePush.busy ? "处理中" : phonePush.enabled ? "已开启" : "开启"}
@@ -116,10 +101,10 @@ export function AppearanceSheet({
               <ImageFilePicker
                 className="preview-pill !py-[5px] !px-2.5 !text-[12px] inline-flex items-center gap-1"
                 label={wallpaperUrl ? "换图" : "上传壁纸"}
-                onChoose={(file) => void crop.choose(file, { shape: "portrait", title: "调整壁纸", blur: wallpaperBlur, onBlur: onChangeWallpaperBlur, useOriginal: true, onSave: onChangeLocalWallpaper })}
+                onChoose={(file) => void crop.choose(file, { shape: "portrait", title: "调整壁纸", blur: wallpaperBlur, onBlur: props.onChangeWallpaperBlur, useOriginal: true, onSave: props.onChangeLocalWallpaper })}
               />
-              {hasLocalWallpaper && (
-                <button type="button" className="preview-pill !py-[5px] !px-[9px] !text-[12px] inline-flex items-center gap-1" onClick={() => void clearPhoto(onChangeLocalWallpaper)}>
+              {props.hasLocalWallpaper && (
+                <button type="button" className="preview-pill !py-[5px] !px-[9px] !text-[12px] inline-flex items-center gap-1" onClick={() => void clearPhoto(props.onChangeLocalWallpaper)}>
                   <Trash2 size={12} /><span>清除</span>
                 </button>
               )}
@@ -130,7 +115,7 @@ export function AppearanceSheet({
             className="relative h-[92px] rounded-2xl overflow-hidden flex items-center justify-center"
             style={{ border: "1px solid var(--veil-border)", background: "var(--veil-wallpaper)" }}
           >
-            <PhoneWallpaperBackdrop {...wallpaper} inset="-16px" />
+            <PhoneWallpaperBackdrop {...props.wallpaper} inset="-16px" />
             <span className="relative z-2 text-[12.5px] font-semibold px-2.5 py-1 rounded-full" style={{ background: "var(--veil-glass-strong)", color: "var(--veil-ink)" }}>
               文字清晰度预览 · 模糊 {wallpaperBlur}px / 柔光 {wallpaperScrim}%
             </span>
@@ -139,8 +124,8 @@ export function AppearanceSheet({
           <RangeSliders
             mutedLabel
             items={[
-              ["背景模糊度", `${wallpaperBlur} px`, 0, 24, wallpaperBlur, onChangeWallpaperBlur],
-              ["柔光蒙层透明度（越高字越清楚）", `${wallpaperScrim}%`, 0, 85, wallpaperScrim, onChangeWallpaperScrim],
+              ["背景模糊度", `${wallpaperBlur} px`, 0, 24, wallpaperBlur, props.onChangeWallpaperBlur],
+              ["柔光蒙层透明度（越高字越清楚）", `${wallpaperScrim}%`, 0, 85, wallpaperScrim, props.onChangeWallpaperScrim],
             ]}
           />
         </div>
@@ -189,19 +174,19 @@ export function AppearanceSheet({
 
         <div className="widget-surface rounded-[22px] p-4">
           <div className="preview-section-label">桌面风格预设</div>
-          <PhonePresetButtons preset={desktopState.preset} onSelect={onSelectPreset} />
-          <NamedThemePresets state={desktopState} onApply={onApplyTheme} />
+          <PhonePresetButtons preset={props.desktopState.preset} onSelect={props.onSelectPreset} />
+          <NamedThemePresets state={props.desktopState} onApply={props.onApplyTheme} />
         </div>
 
         <div className="widget-surface rounded-[22px] p-4">
           <div className="preview-section-label">主题色</div>
-          <PhoneThemeButtons theme={theme} onSelect={onSelectTheme} />
+          <PhoneThemeButtons theme={props.theme} onSelect={props.onSelectTheme} />
         </div>
 
         <button
           type="button"
           className="preview-pill active w-full !py-[13px] !px-4 !rounded-[18px]"
-          onClick={() => { onClose(); onOpenWidgetPicker(); }}
+          onClick={() => { props.onClose(); props.onOpenWidgetPicker(); }}
         >
           管理小组件
         </button>
@@ -209,7 +194,7 @@ export function AppearanceSheet({
         <button
           type="button"
           className="preview-pill w-full !py-3 !px-4 !rounded-[18px]"
-          onClick={() => onOpenView("more")}
+          onClick={() => props.onOpenView("more")}
         >
           统一配置
         </button>
@@ -226,7 +211,7 @@ function NamedThemePresets({ state, onApply }: { state: DesktopState; onApply: (
   const { busy, error, run } = useAsyncTask(true);
   const load = () => void run(async () => {
     setNotice("");
-    setPresets(await loadNamedPresets(state.theme)); setReady(true);
+    setPresets(await loadNamedPresets()); setReady(true);
   });
   useEffect(load, []);
   const persist = async (next: NamedPreset[]) => {
@@ -255,7 +240,7 @@ function NamedThemePresets({ state, onApply }: { state: DesktopState; onApply: (
       <label className="preview-pill">导入主题<input type="file" className="sr-only" aria-label="导入主题" accept=".json,application/json" disabled={busy}
         onChange={e => {
           const file = e.target.files?.[0]; e.target.value = "";
-          if (file) void run(async () => { setNotice(""); await onApply(await importThemeFile(file, state.theme)); setNotice("主题已导入"); });
+          if (file) void run(async () => { setNotice(""); await onApply(await importThemeFile(file)); setNotice("主题已导入"); });
         }} /></label>
     </div>
     {!ready && !busy && <button className="preview-pill" type="button" onClick={load}>重新读取预设</button>}

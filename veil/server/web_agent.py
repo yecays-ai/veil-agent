@@ -62,7 +62,7 @@ class Hub:
         self.life_path = self.data_root / 'life-records.json'
         self.started_at, self.last_interaction, self.next_calendar_poll = time.time(), time.monotonic() - 1200, 0.0
         self.chat = self.memory_tools = self.acceptance_limits = self.pending = self.autonomy = self.glance = None
-        self.last_client_seen = self.models_view = self.background_running = self.deferred_outputs = None
+        self.models_view = self.deferred_outputs = None
         self.events, self.last_event_id = [], 0
         self.busy, self.stopping, self.stopped, self.ready, self.models_reload_pending = True, False, False, False, False
         self.message_action_busy = False
@@ -75,8 +75,6 @@ class Hub:
         self._approval_answer = None
         self.screen_pop = ScreenPop(lambda: self.stopping or self.stopped)
         self.emitted_error_requests = OrderedDict()
-        self.capability_record, self.current_capabilities = (lambda: None), (lambda: 'Current capabilities are not available.')
-        self.runtime_status = lambda: {'state': 'healthy', 'classification': 'healthy', 'message': '运行正常。'}
         self.activity_transition = lambda enabled: self.activity.set(enabled)
         self.media = MediaFiles(media_root)
 
@@ -429,7 +427,7 @@ class Hub:
         if self.chat is None:
             self.models_view = None
             return None
-        self.models_view, self.background_running = self.chat.sync_models(reload=reload, acceptance_limits=self.acceptance_limits)
+        self.models_view = self.chat.sync_models(reload=reload, acceptance_limits=self.acceptance_limits)
         return self.models_view
 
     def _change_models(self, action):
@@ -683,14 +681,12 @@ class Hub:
             if item is not None:
                 row['screen_pop_item'] = item
             else:
-                from veil.brain.recent_experiences import record_screen_message
-                call_id = call_id or command['id']
-                try:
-                    record_screen_message(chat.store, chat.cfg, call_id=call_id, text=command['text'],
-                                          style=style, stamp=stamp, run_id=run_id)
-                except (OSError, UserError):
-                    pass
-                row.update(call_id=call_id, screen_pop_text=command['text'])
+                row.update(call_id=call_id or command['id'], screen_pop_text=command['text'])
+                if str(run_id or '').startswith('glance:'):
+                    from veil.brain.recent_experiences import last_glance
+                    active = last_glance(chat.store, chat.cfg)
+                    if not active or run_id != 'glance:' + active['started_at']:
+                        row['stale_glance'] = True
             append_tool_receipt(chat.store, chat.cfg.id, row)
             self._tool_activity_cache = None
             return row
@@ -721,26 +717,16 @@ class Hub:
         if compact:
             return data
         tools = activity_view.tool_activity_snapshot(self)
-        lock = getattr(getattr(getattr(self.chat, 'cfg', None), 'models', None), 'lock', None)
-        if lock is not None and not lock.acquire(blocking=False):
-            caps = getattr(self, '_current_capabilities_cache', None)
-        else:
-            try:
-                caps = self._current_capabilities_cache = self.current_capabilities()
-            finally:
-                if lock is not None:
-                    lock.release()
-        data.update(settings_notices.chat_status(self))
+        paused = getattr(self.chat, 'paused_tasks', None)
+        data['has_paused_tasks'] = bool(paused and paused.has_paused_tasks())
         for ctrl in (self.autonomy, self.glance):
             if ctrl:
                 data.update(ctrl.status())
-        data.update(name=self.name, activity_enabled=self.activity.enabled(), current_capabilities=caps,
-                    capability_record=self.capability_record(), tool_activity=tools[0], models=self.models_view,
+        data.update(name=self.name, activity_enabled=self.activity.enabled(), tool_activity=tools[0],
+                    models=self.models_view,
                     **identity_names(getattr(self.chat, 'cfg', None)))
         if context == 'full':
             data['live_context'] = activity_view.live_context(self, tools)
-        elif context == 'voice':
-            data['voice_style'] = activity_view.voice_style_view(self.chat)
         return data
 
 
@@ -805,16 +791,13 @@ def serve_chat(chat, hub, acceptance=False):
         hub.game_manager = LabGames(files.workspace, hub.game_port, files.lab.name)
         attach_game_tool(chat.tools, hub.game_manager)
     settings_notices.connect_approval_timeline(hub, chat, hub.publish_removed)
-    settings_notices.start_maintenance(hub)
+    from veil.brain.brain_health import start_health_scheduler
+    start_health_scheduler(hub)
     _restore_chat(chat, hub)
     hub.autonomy, hub.glance = (None, None) if acceptance else (AutonomyController(chat, hub), GlanceController(chat, hub))
     if hub.autonomy is not None:
         hub.autonomy.glance = hub.glance
-    hub.capability_record = lambda: chat_tools.capability_history_record(chat)
     hub.activity_transition = lambda enabled: chat_tools.set_activity_enabled(chat, hub.activity, enabled)
-    hub.current_capabilities = lambda: chat_tools.current_capability_snapshot(chat)
-    if chat.runtime_monitor:
-        hub.runtime_status = lambda: chat.runtime_monitor.snapshot(chat.long_tasks, chat.files)
     from veil.integrations.qq_adapter import bind_qq
     hub.input_coordinator.release_admission()
     bind_qq(hub, chat)
@@ -851,7 +834,7 @@ def main(argv=None):
     p.add_argument('--character', default='peter')
     p.add_argument('--port', type=int, default=0)
     for flag, kw in (
-        ('--no-browser', {'action': 'store_true'}), ('--config-root', {'default': ''}),
+        ('--config-root', {'default': ''}),
         ('--data-dir', {'default': ''}), ('--acceptance', {'action': 'store_true'}),
     ):
         p.add_argument(flag, help=argparse.SUPPRESS, **kw)
@@ -877,11 +860,9 @@ def main(argv=None):
             connect, use_memory = prepare_chat(config_root, cfg, store, budget)
             activity = ActivityState(store.root / cfg.id / 'resident-state.json')
             from veil.chat.stickers import StickerLibrary
-            from veil.system.runtime_monitor import RuntimeMonitor
-            runtime_monitor = RuntimeMonitor(store, cfg.id, activity.enabled)
             hub = Hub(cfg.name, activity, media_root=store.root / cfg.id / 'media', data_root=data_dir, config_root=config_root, starting=True)
             if cfg.memory and cfg.memory.get('enabled') and not use_memory:
-                hub.push('notice', '模型还没有选择，记忆后台暂未启动；请在设置里选择模型后重启。')
+                hub.push('notice', '尚未选择聊天模型，长期记忆暂未启动。请在设置里选择模型后重启。')
             hub.acceptance_limits, hub.sticker_library, token = limits, StickerLibrary(store.root / 'stickers'), secrets.token_urlsafe(24)
             try:
                 server = start_server(hub, token, args.port)
@@ -890,7 +871,7 @@ def main(argv=None):
             save_endpoint(endpoint_path, server.server_address[1], token, server.gateway_token, role_id=cfg.id)
             failed = False
             try:
-                with connect(approval=hub.approval, output=hub.output, runtime_monitor=runtime_monitor) as chat:
+                with connect(approval=hub.approval, output=hub.output) as chat:
                     hub.memory_tools = chat.memory_tools
                     serve_chat(chat, hub, acceptance=args.acceptance)
             except UserError as exc:

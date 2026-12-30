@@ -13,7 +13,6 @@ import {
   RotateCcw,
   Download,
   FileText,
-  X,
   SmilePlus,
   ChevronDown,
 } from "lucide-react";
@@ -22,7 +21,7 @@ import { CharacterAvatar } from "./icons/VeilIcons";
 import { encodeWhisper, previewChatText, api, readMemoryRaw } from "../liveChat";
 import { ModalShell } from "./OverlayShells";
 import { RequestStepDetails, type RequestDetail } from "./RequestStepDetails";
-import { errorMessage, useDismiss, VEIL_MUTED } from "./uiPrimitives";
+import { CloseButton, errorMessage, useDismiss } from "./uiPrimitives";
 import "./message-actions.css";
 
 export type MessageInspectorKind = "mood" | "memory" | "request" | "edit";
@@ -46,23 +45,8 @@ interface MessageActionMenuProps {
   onOpenInspector: (message: ChatMessage, kind: MessageInspectorKind) => void;
 }
 
-export function MessageActionMenu({
-  message,
-  anchor,
-  scrollRoot,
-  onClose,
-  onReact,
-  onCopy,
-  onQuote,
-  onToggleBookmark,
-  onDelete,
-  onRecall,
-  alreadyAnswered,
-  onRegenerate,
-  onToggleTranscript,
-  onToggleSelectMode,
-  onOpenInspector,
-}: MessageActionMenuProps) {
+export function MessageActionMenu(props: MessageActionMenuProps) {
+  const { message, anchor, onClose, scrollRoot } = props;
   const selectedRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
@@ -112,19 +96,19 @@ export function MessageActionMenu({
 
   const user = message.sender === "user";
   const voice = message.media?.kind === "voice" || message.media?.mime?.startsWith("audio/");
-  const inspect = (kind: MessageInspectorKind) => () => onOpenInspector(message, kind);
-  const choose = (emoji: string) => onReact(message.id, message.userReaction === emoji ? "" : emoji);
-  const recallAllowed = user && !!onRecall && !!message.requestId && !!message.sentAt && Date.now() >= Date.parse(message.sentAt) && Date.now() - Date.parse(message.sentAt) <= 120000 && !alreadyAnswered;
+  const inspect = (kind: MessageInspectorKind) => () => props.onOpenInspector(message, kind);
+  const choose = (emoji: string) => props.onReact(message.id, message.userReaction === emoji ? "" : emoji);
+  const recallAllowed = user && !!props.onRecall && !!message.requestId && !!message.sentAt && Date.now() >= Date.parse(message.sentAt) && Date.now() - Date.parse(message.sentAt) <= 120000 && !props.alreadyAnswered;
 
   type Item = { label: string; icon: React.ReactNode; disabled?: boolean; danger?: boolean; action: () => void };
   const item = (label: string, Icon: React.ElementType, action: () => void, disabled = false, danger = false): Item => ({
     label, icon: <Icon className="lucide-icon" />, action, disabled, danger,
   });
 
-  const actions: Item[] = message.recalled || message.pendingVoice ? [item("删除", Trash2, () => onDelete(message.id), false, true)] : voice
+  const actions: Item[] = message.recalled || message.pendingVoice ? [item("删除", Trash2, () => props.onDelete(message.id), false, true)] : voice
     ? [
-        item("转文字", FileText, () => onToggleTranscript?.(message.id), !onToggleTranscript),
-        item(message.bookmarkedByUser ? "取消收藏" : "收藏", Star, () => onToggleBookmark(message.id)),
+        item("转文字", FileText, () => props.onToggleTranscript?.(message.id), !props.onToggleTranscript),
+        item(message.bookmarkedByUser ? "取消收藏" : "收藏", Star, () => props.onToggleBookmark(message.id)),
         item("下载", Download, () => {
           if (message.media?.filename)
             void window.veilDesktop.mediaUrl(message.media.filename).then((src) => {
@@ -135,22 +119,22 @@ export function MessageActionMenu({
             });
         }, !message.media?.filename),
         item("本次请求", Eye, inspect("request")),
-        item("删除", Trash2, () => onDelete(message.id), false, true),
+        item("删除", Trash2, () => props.onDelete(message.id), false, true),
       ]
     : [
-        item("复制", Copy, () => onCopy(message), !message.content.trim() || !!message.media),
+        item("复制", Copy, () => props.onCopy(message), !message.content.trim() || !!message.media),
         item("编辑", Pencil, inspect("edit"), (!!message.whisper && !message.whisper.revealed) || !!message.media || ["transfer", "gift", "sticker"].includes(message.kind || "") || !message.content.trim()),
-        item("引用", Quote, () => onQuote(message), !message.content.trim()),
+        item("引用", Quote, () => props.onQuote(message), !message.content.trim()),
         item("记忆召回", Brain, inspect("memory"), user),
         item("本次请求", Eye, inspect("request")),
-        item("多选", CircleCheck, () => onToggleSelectMode(message.id)),
-        item(message.bookmarkedByUser ? "取消收藏" : "收藏", Star, () => onToggleBookmark(message.id)),
-        item("删除", Trash2, () => onDelete(message.id), false, true),
+        item("多选", CircleCheck, () => props.onToggleSelectMode(message.id)),
+        item(message.bookmarkedByUser ? "取消收藏" : "收藏", Star, () => props.onToggleBookmark(message.id)),
+        item("删除", Trash2, () => props.onDelete(message.id), false, true),
       ];
 
   if (!message.recalled && !user) actions.splice(2, 0, item("偷看心情", Eye, inspect("mood")));
-  if (onRegenerate) actions.splice(actions.length - 1, 0, item("重新生成", RotateCcw, () => onRegenerate(message.id)));
-  if (!message.recalled && !message.pendingVoice && user && onRecall) actions.splice(actions.length - 1, 0, item("撤回", Undo, () => onRecall(message.id), !recallAllowed));
+  if (props.onRegenerate) actions.splice(actions.length - 1, 0, item("重新生成", RotateCcw, () => props.onRegenerate?.(message.id)));
+  if (!message.recalled && !message.pendingVoice && user && props.onRecall) actions.splice(actions.length - 1, 0, item("撤回", Undo, () => props.onRecall?.(message.id), !recallAllowed));
 
   return createPortal(
     <div className="chat-action-layer" role="dialog" aria-label="消息操作菜单">
@@ -202,12 +186,7 @@ export function MessageActionMenu({
   );
 }
 
-function AccordionCard({
-  open,
-  onToggle,
-  header,
-  children,
-}: {
+function AccordionCard(props: {
   open: boolean;
   onToggle: () => void;
   header: React.ReactNode;
@@ -215,13 +194,13 @@ function AccordionCard({
 }) {
   return (
     <div className="veil-card-strong rounded-[18px] overflow-hidden">
-      <button type="button" onClick={onToggle} className="w-full px-3.5 py-3 flex items-center justify-between gap-2 text-left cursor-pointer">
-        <div className="min-w-0">{header}</div>
-        <ChevronDown className={`w-3.5 h-3.5 shrink-0 transition-transform ${open ? "rotate-180" : ""}`} style={VEIL_MUTED} />
+      <button type="button" onClick={props.onToggle} className="w-full px-3.5 py-3 flex items-center justify-between gap-2 text-left cursor-pointer">
+        <div className="min-w-0">{props.header}</div>
+        <ChevronDown className={`w-3.5 h-3.5 shrink-0 transition-transform ${props.open ? "rotate-180" : ""} text-ink-muted`} />
       </button>
-      {open && (
+      {props.open && (
         <div className="px-3.5 pb-3.5 pt-2.5 border-t border-hairline">
-          {children}
+          {props.children}
         </div>
       )}
     </div>
@@ -305,15 +284,7 @@ export function MessageInspectorModal({
             {meta[1] && <p className={kind === "edit" ? "text-xs text-danger" : "text-[11px] mt-0.5 text-ink-muted"}>{meta[1]}</p>}
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="w-8 h-8 rounded-full flex items-center justify-center cursor-pointer transition-colors hover:bg-black/[0.05]"
-          style={{ backgroundColor: "var(--veil-surface-muted)", color: "var(--veil-ink-secondary)" }}
-          aria-label="关闭"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        <CloseButton onClose={onClose} />
       </div>
 
       {kind === "edit" ? (

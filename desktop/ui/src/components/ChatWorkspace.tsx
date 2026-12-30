@@ -10,7 +10,7 @@ import { ChatStage } from "./ChatStage";
 import { ChatComposer } from "./ChatComposer";
 import { ChatSettingsDrawer } from "./ChatSettingsDrawer";
 import type { usePendingApprovals } from "./PendingApprovals";
-import { ModalShell } from "./OverlayShells";
+import { ConfirmDialog } from "./OverlayShells";
 import { useStoredString } from "./uiPrimitives";
 
 export type ChatIntentPayload =
@@ -20,7 +20,7 @@ export type ChatIntentPayload =
   | { type: "clearArchive" };
 export type ChatIntent = (ChatIntentPayload & { seq: number }) | null;
 
-interface ChatWorkspaceProps {
+export interface ChatWorkspaceProps {
   draft: ReturnType<typeof useChatDraft>;
   chatScope: boolean;
   mobile: boolean;
@@ -239,7 +239,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
     [pageMessages, stickers, stickerCatalog.history, revealedWhispers, showInteraction],
   );
 
-  const newConversationDisabled = !snapshot?.ready || snapshot.stopped || chatOccupied || sending;
+  const newConversationDisabled = !snapshot?.ready || snapshot.stopped || snapshot.message_action_busy || sending;
   const latestUser = messages.filter((m) => m.sender === "user" && isConversationMessage(m)).at(-1);
   const typing =
     (replying || queuedReplies > 0) &&
@@ -333,31 +333,21 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
           peterName={displayName}
         />
       )}
-      <ModalShell open={Boolean(deleteTarget)} onClose={() => !deleting && setDeleteTarget(null)} ariaLabel="删除消息" maxWidth="max-w-[320px]" zIndex="z-[90]" role="alertdialog">
-        <h2 className="text-base font-medium">{deleteTarget?.length === 1 ? "删除这条消息？" : "删除所选 " + deleteTarget?.length + " 条消息？"}</h2>
-        <div className="flex justify-end gap-2 mt-5">
-          <button type="button" className="px-4 py-2 rounded-full text-sm cursor-pointer" disabled={deleting} onClick={() => setDeleteTarget(null)}>
-            取消
-          </button>
-          <button
-            type="button"
-            className="px-4 py-2 rounded-full text-sm cursor-pointer text-danger bg-surface-muted"
-            disabled={deleting}
-            onClick={deleteMessage}
-          >
-            删除
-          </button>
-        </div>
-      </ModalShell>
-      <ModalShell open={confirmNew} onClose={() => setConfirmNew(false)} ariaLabel="新对话" maxWidth="max-w-[320px]" zIndex="z-[90]" role="alertdialog">
-        <h2 className="text-base font-medium">开启新对话？</h2>
-        <p className="mt-2 text-sm text-ink-muted">历史聊天会保留，只重置当前对话上下文。</p>
-        <div className="flex justify-end gap-2 mt-4">
-          <button type="button" onClick={() => setConfirmNew(false)} className="px-4 py-2 rounded-full text-sm">取消</button>
-          <button type="button" disabled={newConversationDisabled} onClick={() => { if (newConversationDisabled || lock.current) return; setConfirmNew(false); setChatSettingsOpen(false); void delivery.send("/new"); }} className="px-4 py-2 rounded-full text-sm bg-accent-soft text-accent">开始</button>
-        </div>
-      </ModalShell>
+      <ConfirmDialog open={!!deleteTarget} label="删除消息" confirm="删除" danger busy={deleting}
+        title={deleteTarget?.length === 1 ? "删除这条消息？" : "删除所选 " + deleteTarget?.length + " 条消息？"}
+        onClose={() => setDeleteTarget(null)} onConfirm={deleteMessage} />
+      <ConfirmDialog open={confirmNew} onClose={() => setConfirmNew(false)} label="新对话"
+        title="开启新对话？" confirm="开始" disabled={newConversationDisabled}
+        onConfirm={() => {
+          if (newConversationDisabled || lock.current) return;
+          setConfirmNew(false);
+          setChatSettingsOpen(false);
+          void delivery.send("/new");
+        }}>
+        {replying ? "当前回复结束后开启新对话，历史聊天会保留。" : "历史聊天会保留，只重置当前对话上下文。"}
+      </ConfirmDialog>
       <ChatSettingsDrawer
+        {...props}
         showInteraction={showInteraction}
         onToggleInteraction={(enabled) => setShowInteractionRaw(String(enabled))}
         showPet={showPet}
@@ -365,22 +355,13 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
         onNewConversation={() => setConfirmNew(true)}
         newConversationDisabled={newConversationDisabled}
         open={chatSettingsOpen}
-        mobile={mobile}
         onClose={() => setChatSettingsOpen(false)}
         peterName={props.characterName}
         relationship={relationship}
         onRelationshipChange={setRelationship}
-        appearance={props.appearance}
-        onChangeAppearance={props.onChangeAppearance}
-        chatWallpaperUrl={props.chatWallpaperUrl}
-        onChangeChatWallpaper={props.onChangeChatWallpaper}
         showTranslation={translation}
         onToggleTranslation={toggleTranslation}
-        characterStyle={props.characterStyle}
         temporaryCss={snapshot?.chat_appearance}
-        onCharacterStyle={props.onCharacterStyle}
-        phonePush={props.phonePush}
-        onPhonePush={props.onPhonePush}
       />
     </div>
   );

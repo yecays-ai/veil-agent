@@ -24,7 +24,6 @@ export type Row = {
   source?: string;
   created_at?: string;
   updated_at?: string;
-  updated_by?: string;
   completed_at?: string;
   mood?: string;
   auto_recorded?: boolean;
@@ -50,7 +49,6 @@ export type Life = {
   records: Row[];
   moods: Record<string, Record<string, { emoji: string; at: string }>>;
   periods: { start: string; end?: string }[];
-  auto_record_enabled: boolean;
   folded?: number;
   daily_checks?: {
     started?: string | null;

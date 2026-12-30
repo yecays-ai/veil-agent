@@ -49,8 +49,8 @@ _APPROVED_APPS_LOCK = threading.RLock()
 
 WINDOWS_INTERACTION_TOOL_SCHEMAS = [
     local_tool('scout_desktop',
-            'Read installed app IDs and permissions (optional query by name or ID), or desktop icon IDs, positions and layout.',
-            {'view': {'type': 'string', 'enum': ['apps', 'icons']}, 'query': {'type': 'string'},
+            'Read installed app IDs and permissions (optional query by name or ID), desktop icon positions, or recent layout snapshot IDs for tidy_icons.',
+            {'view': {'type': 'string', 'enum': ['apps', 'icons', 'snapshots']}, 'query': {'type': 'string'},
              'offset': {'type': 'integer', 'minimum': 0, 'description': 'Use next_offset for more apps or icons.'}}, ('view',)),
     local_tool('open_app',
             'Open or reuse+activate an app by app_id (auto-discovers installed apps if needed). Pass observe=auto for controls or force for controls and a clickable screenshot.',
@@ -189,7 +189,7 @@ class WindowsInteractionTools:
 
     def __init__(self, enabled, applications, *, max_result_bytes=8192, backend=None,
                  platform_enabled=None, idle_seconds=3, timeout_seconds=8, input_monitor=None,
-                 discovery=None, desktop_icons_manager=None, desktop_icons_backend=None,
+                 discovery=None, desktop_icons_backend=None,
                  store=None, character_id=None, lab=None, approved_apps_path=None, cfg=None, observer=None):
         self.enabled = enabled is True
         self.platform_enabled = (os.name == 'nt') if platform_enabled is None else bool(platform_enabled)
@@ -208,12 +208,10 @@ class WindowsInteractionTools:
         self.input_monitor = input_monitor or DesktopInputMonitor()
         self.store, self.cfg, self.character_id = store, cfg, character_id or 'default'
         self.lab = Path(lab) if lab else (Path(store.root) / self.character_id / 'lab' if store and hasattr(store, 'root') else None)
-        if desktop_icons_manager is not None:
-            self.desktop_icons_manager = desktop_icons_manager
-        else:
-            from veil.windows.desktop_icons import DesktopIconsManager, FakeDesktopIconsBackend, Win32DesktopIconsBackend
-            b = desktop_icons_backend or (Win32DesktopIconsBackend() if (self.platform_enabled and os.name == 'nt') else FakeDesktopIconsBackend())
-            self.desktop_icons_manager = DesktopIconsManager(store=self.store, character_id=self.character_id, cfg=cfg, backend=b)
+        self.desktop_icons_manager = None
+        if desktop_icons_backend is not None or (self.platform_enabled and os.name == 'nt'):
+            from veil.windows.desktop_icons import DesktopIconsManager
+            self.desktop_icons_manager = DesktopIconsManager(store, self.character_id, desktop_icons_backend, cfg=cfg)
         self.tools = list(WINDOWS_INTERACTION_TOOL_SCHEMAS) if self.enabled and self.platform_enabled else []
 
     def _load_approved_apps(self):
@@ -344,7 +342,7 @@ class WindowsInteractionTools:
 
     def preview_summary(self, name, args):
         if name == 'scout_desktop':
-            return 'Desktop icons inspection' if isinstance(args, dict) and args.get('view') == 'icons' else 'Windows application discovery'
+            return 'Desktop icons inspection' if isinstance(args, dict) and args.get('view') in ('icons', 'snapshots') else 'Windows application discovery'
         if name == 'tidy_icons':
             return 'Desktop icons restore' if isinstance(args, dict) and 'restore' in args else 'Desktop icons arrangement'
         app = self.get_app(args.get('app_id') if isinstance(args, dict) else None)
@@ -544,9 +542,9 @@ class WindowsInteractionTools:
         return result, state or '成功', summary
 
     def _scout(self, args, should_stop, summary):
-        icons = args.get('view') == 'icons' and 'query' not in args
+        icons = args.get('view') in ('icons', 'snapshots') and 'query' not in args
         if not icons and args.get('view') != 'apps':
-            return WindowsToolResult('Use view=icons or view=apps. Only apps accept query.', activity_detail='参数无效。'), '被拒绝'
+            return WindowsToolResult('Use view=icons, snapshots or apps. Only apps accept query.', activity_detail='参数无效。'), '被拒绝'
         offset = args.get('offset', 0)
         if set(args) - {'view', 'query', 'offset'} or type(offset) is not int or offset < 0 or not isinstance(args.get('query', ''), str):
             return WindowsToolResult('Invalid arguments. Optional query must be a string.', activity_detail='参数无效。'), '被拒绝'
@@ -556,6 +554,12 @@ class WindowsInteractionTools:
             if stopped():
                 raise InteractionPaused('The autonomous activity was paused.')
             if icons:
+                if self.desktop_icons_manager is None:
+                    raise InteractionError('Windows desktop icons are unavailable.')
+                if args['view'] == 'snapshots':
+                    rows = self.desktop_icons_manager.list_snapshots()
+                    items = [{k: r.get(k) for k in ('snapshot_id', 'created_at', 'trigger', 'icon_count')} for r in rows[offset:]]
+                    return self._success({'snapshots': items, 'offset': offset, 'total': len(rows)}, 'Recent layouts', summary)
                 data = self.desktop_icons_manager.read_desktop()
                 page = data['icons'][offset:]
                 data.update(icons=page, offset=offset, total=data['count'], count=len(page))
@@ -574,6 +578,8 @@ class WindowsInteractionTools:
         return self._run(op, summary, should_stop, timeout=self.timeout_seconds, side_effect=False)
 
     def _desktop_icons_arrange(self, args, should_stop, summary):
+        if self.desktop_icons_manager is None:
+            return 'Windows desktop icons are unavailable.', '被拒绝', summary
         if set(args) == {'restore'} and isinstance(snapshot := args['restore'], str) and snapshot:
             return self._move_icons(self.desktop_icons_manager.restore_snapshot,
                                     {} if snapshot == 'last' else {'snapshot_id': snapshot}, should_stop, summary)

@@ -237,8 +237,8 @@ class NativeMemoryTests(Fixture):
                                model_dump=lambda exclude_none=True: payload)
 
     def chat(self, *replies):
-        self.model.side_effect = [(r, 100, 20, 0) for r in replies]
-        return Chat(self.cfg, self.store, self.budget, self.model, self.memory, self.tools,
+        model = Mock(side_effect=[(r, 100, 20, 0) for r in replies])
+        return Chat(self.cfg, self.store, self.budget, model, self.memory, self.tools,
                     output=self.output.append)
 
     def hold(self, title, content):
@@ -461,7 +461,7 @@ class MemoryToolGuardTests(Fixture):
         with patch.object(self.memory.brain_authority, 'acknowledge', side_effect=SystemExit):
             with self.assertRaises(SystemExit):
                 self.call('trace_mem', args)
-        reopened = Memory(self.cfg, self.store, self.memory.budget, Mock())
+        reopened = Memory(self.cfg, self.store, self.memory.budget)
         self.addCleanup(reopened.__exit__, None, None, None)
         reopened.embedder = lambda: None
         native = NativeMemoryTools(reopened, 8192)
@@ -709,7 +709,7 @@ class MemoryToolGuardTests(Fixture):
             with self.assertRaises(SystemExit):
                 self.call('hold', args)
         self.assertEqual(len(fixture_memory_ids(self.memory)), count + 1)
-        reopened = Memory(self.cfg, self.memory.store, self.memory.budget, Mock())
+        reopened = Memory(self.cfg, self.memory.store, self.memory.budget)
         reopened.embedder = lambda: None
         self.addCleanup(reopened.__exit__, None, None, None)
         reply, state, _ = NativeMemoryTools(reopened, 200).invoke('hold', args)
@@ -730,9 +730,9 @@ class MemoryToolGuardTests(Fixture):
         original = source.read_bytes()
         with patch.object(Path, 'rename', side_effect=OSError('crash before archiving')):
             with self.assertRaises(OSError):
-                Memory(self.cfg, store, self.memory.budget, Mock())
+                Memory(self.cfg, store, self.memory.budget)
         self.assertEqual(source.read_bytes(), original)
-        reopened = Memory(self.cfg, store, self.memory.budget, Mock())
+        reopened = Memory(self.cfg, store, self.memory.budget)
         self.addCleanup(reopened.__exit__, None, None, None)
         reopened.embedder = lambda: None
         result, state, _ = NativeMemoryTools(reopened, 500).invoke('hold', args)
@@ -768,7 +768,7 @@ class MemoryToolGuardTests(Fixture):
                        "WHERE memory_id='committed' AND operation='update'")
         # An identical body without proof must not be treated as completion either.
         _seed_brain_md(self.memory, 'unconfirmed', 'AA')
-        reopened = Memory(self.cfg, self.store, self.memory.budget, Mock())
+        reopened = Memory(self.cfg, self.store, self.memory.budget)
         self.addCleanup(reopened.__exit__, None, None, None)
         reopened.embedder = lambda: None
         native = NativeMemoryTools(reopened, 500)
@@ -835,14 +835,14 @@ class MemoryToolGuardTests(Fixture):
                                    "WHERE operation='create' AND memory_id=?", (key,)).fetchone()[0]
         self.memory.store.append('fake/memory/_agent/write-reconciliation.jsonl', {
             'operation_id': operation, 'fingerprint': self.memory.write_fingerprint(args), 'status': 'submitted'})
-        reopened = Memory(self.cfg, self.memory.store, self.memory.budget, Mock())
+        reopened = Memory(self.cfg, self.memory.store, self.memory.budget)
         self.addCleanup(reopened.__exit__, None, None, None)
         reopened.embedder = lambda: None
         self.assertEqual(reopened.created_id(reopened.call('hold', args)), key)
         from copy import copy
         other = copy(self.cfg)
         other.id = 'other'
-        separate = Memory(other, self.memory.store, self.memory.budget, Mock())
+        separate = Memory(other, self.memory.store, self.memory.budget)
         self.addCleanup(separate.__exit__, None, None, None)
         separate.embedder = lambda: None
         self.assertNotEqual(separate.write_fingerprint(args), reopened.write_fingerprint(args))

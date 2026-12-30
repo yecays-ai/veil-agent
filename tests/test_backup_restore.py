@@ -122,7 +122,7 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         restored = LearnedContext(self.target / 'data', 'fixture', settings)
         self.assertEqual(restored.read()['growth']['text'], 'A fictional lesson.')
         self.assertEqual(restored.read_version_history(), versions)
-        self.assertFalse(restored.versions.exists())
+        self.assertTrue(restored.path.is_file())
 
     def test_backup_destination_inside_project_is_rejected(self):
         with self.assertRaises(backup_restore.BackupError):
@@ -194,6 +194,11 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
                                       "story": "amberfrog private story"}) + "\n", encoding="utf-8")
         with self.assertRaisesRegex(backup_restore.BackupError, "不支持仍含旧事件账本"):
             self._create()
+        original = legacy.read_bytes()
+        with self.assertRaisesRegex(ValueError, "旧事件账本"):
+            migrate_role(store, 'fixture')
+        self.assertEqual(legacy.read_bytes(), original)
+        self.assertEqual(path.read_bytes(), before)
         legacy.unlink()
         confirm = mock.Mock(return_value="RESTORE")
         with self.assertRaisesRegex(backup_restore.BackupError, "替换会丢失永久删除记录"):
@@ -350,6 +355,52 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         with self.assertRaisesRegex(backup_restore.BackupError, "不受当前程序支持"):
             backup_restore.verify_backup(backup)
 
+    def test_current_and_null_task_snapshots_remain_restorable(self):
+        files = {"data/fixture/long-task.json": b'{"task_id":"new"}',
+                 "data/fixture/long-task-history.jsonl": b'{"task_id":"old","pending_action":null}\n'}
+        self._write_files(self.source, files)
+        backup = self._create()
+        backup_restore.restore_backup(backup, self.target, desktop_dir=None)
+        for relative, content in files.items():
+            self.assertEqual((self.target / relative).read_bytes(), content)
+
+    def test_legacy_pending_task_backup_rejected_before_replacing_target(self):
+        self._write_files(self.source, {
+            "data/fixture/long-task-history.jsonl": b'{"task_id":"old","pending_action":{"tool":"append_file"}}\n',
+        })
+        backup = self._create()
+        self.assertIsNotNone(backup_restore.verify_backup(backup))
+        self._write_files(self.target, {"keep.txt": b"unchanged"})
+        with self.assertRaisesRegex(backup_restore.BackupError, "322d299c"):
+            backup_restore.restore_backup(backup, self.target, replace=True, desktop_dir=None)
+        self.assertEqual((self.target / "keep.txt").read_bytes(), b"unchanged")
+
+    def test_anonymous_pending_task_record_still_requires_recovery(self):
+        raw = b'{"pending_action":{"tool":"append_file"}}'
+        self._write_files(self.source, {"data/fixture/long-task.json": raw})
+        backup = self._create()
+        self.assertIsNotNone(backup_restore.verify_backup(backup))
+        with self.assertRaisesRegex(backup_restore.BackupError, "322d299c"):
+            backup_restore.restore_backup(backup, self.target, desktop_dir=None)
+
+    def test_superseded_pending_task_history_is_restorable(self):
+        old = b'{"task_id":"old","pending_action":{"tool":"append_file"}}\n{"task_id":"old","pending_action":null}\n'
+        self._write_files(self.source, {"data/fixture/long-task-history.jsonl": old})
+        backup = self._create()
+        self.assertIsNotNone(backup_restore.verify_backup(backup))
+        backup_restore.restore_backup(backup, self.target, desktop_dir=None)
+        self.assertEqual((self.target / "data/fixture/long-task-history.jsonl").read_bytes(), old)
+
+    def test_legacy_task_receipts_remain_valid_backup_but_require_conversion_before_restore(self):
+        raw = b'{"task_id":"completed","tool_events":[{"tool":"append_file"}]}'
+        self._write_files(self.source, {"data/fixture/long-task.json": raw})
+        backup = self._create()
+        self.assertIsNotNone(backup_restore.verify_backup(backup))
+        self._write_files(self.target, {"keep.txt": b"unchanged"})
+        with self.assertRaisesRegex(backup_restore.BackupError, "41d7e65b"):
+            backup_restore.restore_backup(backup, self.target, replace=True, desktop_dir=None)
+        self.assertEqual((self.target / "keep.txt").read_bytes(), b"unchanged")
+
     def test_manifest_symlink_is_rejected(self):
         backup = self._create()
         manifest = backup / backup_restore.MANIFEST_NAME
@@ -379,7 +430,7 @@ class DesktopAndRecoveryTests(BackupFixture, unittest.TestCase):
     def _desktop(self, name="desktop-appdata"):
         folder = self.base / name
         folder.mkdir()
-        (folder / "desktop.json").write_text('{"size": 320, "backgroundExt": ".png"}', encoding="utf-8")
+        (folder / "desktop.json").write_text('{"visualTheme": "rose"}', encoding="utf-8")
         (folder / "appearance-background.png").write_bytes(b"fake png bytes")
         (folder / "attachments" / "abc").mkdir(parents=True)
         (folder / "attachments" / "abc" / "page.html").write_bytes(b"cache copy")
@@ -387,13 +438,13 @@ class DesktopAndRecoveryTests(BackupFixture, unittest.TestCase):
         (folder / "session-data" / "Cookies").write_bytes(b"chromium")
         return folder
 
-    def test_desktop_settings_and_background_are_saved_but_caches_are_not(self):
+    def test_desktop_settings_exclude_caches_and_retired_backgrounds(self):
         desktop = self._desktop()
         backup, _ = backup_restore.create_backup(self.source, self.backups, desktop_dir=desktop)
         manifest = backup_restore.verify_backup(backup)
         paths = {entry["path"] for entry in manifest["files"]}
         self.assertIn("payload/desktop-data/desktop.json", paths)
-        self.assertIn("payload/desktop-data/appearance-background.png", paths)
+        self.assertNotIn("payload/desktop-data/appearance-background.png", paths)
         self.assertFalse([path for path in paths if "attachments" in path or "session-data" in path])
         self.assertEqual(manifest["components"][-1], "desktop-data")
 
@@ -417,7 +468,7 @@ class DesktopAndRecoveryTests(BackupFixture, unittest.TestCase):
         messages = []
         backup_restore.restore_backup(backup, self.target, desktop_dir=fresh,
                                       desktop_running=lambda: False, notice=messages.append)
-        self.assertEqual((fresh / "appearance-background.png").read_bytes(), b"fake png bytes")
+        self.assertEqual(json.loads((fresh / "desktop.json").read_text())["visualTheme"], "rose")
         self.assertIn(str(fresh), messages[-1])
 
     def test_restore_never_overwrites_a_running_or_existing_desktop_config(self):
@@ -442,7 +493,7 @@ class DesktopAndRecoveryTests(BackupFixture, unittest.TestCase):
             self.assertEqual(len(side), 1)
             self.assertEqual(side[0].parent, target.parent)
             self.assertEqual((side[0] / "desktop.json").read_text(encoding="utf-8"),
-                             '{"size": 320, "backgroundExt": ".png"}')
+                             '{"visualTheme": "rose"}')
             self.assertIn("没有写入当前位置", messages[-1])
 
     def test_old_backups_without_desktop_data_still_restore(self):

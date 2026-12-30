@@ -108,12 +108,6 @@ class TurnState:
         self.memory_kinds = dict(received)
         return True
 
-    def record_stop_reason(self, request_id, reason):
-        if not self._matches(request_id):
-            return False
-        self.tool_stop_reason = str(reason or '')
-        return True
-
     @property
     def bubbles_since_input(self):
         return [row['content'] for row in self.sent_messages[self.sent_before_input:]]

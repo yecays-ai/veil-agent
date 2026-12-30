@@ -27,7 +27,7 @@ const VIEW_NAMES = new Set([
   'brain-home', 'brain-health', 'brain-recall', 'brain-cognition', 'workspace-events',
   'diagnostics', 'instructions',
 ]);
-const settings = { theme: 'light', visualTheme: 'rose' };
+const settings = { visualTheme: 'rose' };
 const chatURL = pathToFileURL(path.join(__dirname, 'ui/dist/index.html')).href;
 const bookkeepingURL = pathToFileURL(path.join(__dirname, 'bookkeeping/dist/index.html')).href;
 const viewURL = view => `${chatURL}?view=${view}&detached=1`;
@@ -493,19 +493,13 @@ ipcMain.handle('chat:clear-avatar', async event => {
 });
 
 ipcMain.handle('chat:save-theme', (event, theme) => {
-  if (!fromChatPage(event) || !['light', 'dark', 'rose', 'gold', 'blue', 'night'].includes(theme)) return false;
-  if (['rose', 'gold', 'blue', 'night'].includes(theme)) {
-    settings.visualTheme = theme;
-    settings.theme = theme === 'night' ? 'dark' : 'light';
-  } else {
-    settings.theme = theme;
-    settings.visualTheme = theme === 'dark' ? 'night' : (settings.visualTheme === 'night' ? 'rose' : (settings.visualTheme || 'rose'));
-  }
+  if (!fromChatPage(event) || !['rose', 'gold', 'blue', 'night'].includes(theme)) return false;
+  settings.visualTheme = theme;
   saveSoon();
-  broadcastChannel('theme:changed', { theme: settings.theme, visualTheme: settings.visualTheme });
+  broadcastChannel('theme:changed', { visualTheme: theme });
   return true;
 });
-ipcMain.handle('chat:get-visual-theme', event => fromChatPage(event) ? { theme: settings.theme || 'light', visualTheme: settings.visualTheme || 'rose' } : null);
+ipcMain.handle('chat:get-visual-theme', event => fromChatPage(event) ? { visualTheme: settings.visualTheme } : null);
 ipcMain.handle('chat:open-mcp-page', async (event, address) => {
   if (!(fromChat(event) || detachedViewFromEvent(event) === 'mcp') || typeof address !== 'string') return false;
   let url;
@@ -639,18 +633,8 @@ if (!process.env.VEIL_DESKTOP_TEST && !app.requestSingleInstanceLock()) app.quit
 else {
   app.on('second-instance', () => { if (app.isReady()) void showChat(); });
   app.whenReady().then(async () => {
-    let needsSave = false;
     try { Object.assign(settings, JSON.parse(await fs.readFile(settingsPath(), 'utf8'))); }
-    catch {
-      if (app.isPackaged) {
-        try {
-          const legacy = path.join(path.dirname(process.execPath), 'data', 'desktop.json');
-          Object.assign(settings, JSON.parse(await fs.readFile(legacy, 'utf8')));
-          needsSave = true;
-        } catch {}
-      }
-    }
-    if (needsSave) await save().catch(() => {});
+    catch {}
     const { session } = require('electron');
     session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) =>
       callback(canRequestChatMedia(contents, permission, details)));

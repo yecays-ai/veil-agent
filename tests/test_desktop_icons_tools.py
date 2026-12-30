@@ -2,10 +2,10 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 
 from tests.chat_fixture import _model_script, _text_message, _tool_message, write_character
-from veil.windows.desktop_icons import DesktopIcon, DisplayMetrics, FakeDesktopIconsBackend
+from veil.windows.desktop_icons import DesktopIcon, DisplayMetrics
+from tests.test_desktop_icons import FakeDesktopIconsBackend
 from veil.tools.tool_access import READ_ONLY_TOOLS
 from veil.tools.tool_access import tool_policy
 from veil.core.veil_agent import Store
@@ -128,9 +128,15 @@ class DesktopIconsToolsTests(unittest.TestCase):
         before = {item['icon_id']: (item['x'], item['y']) for item in snapshot['icons']}
         self.assertEqual(before, {'icon_calc_shortcut': (10, 10), 'icon_paint_shortcut': (10, 110)})
 
-        # 3. Restore
+        listed, state, _ = self.interaction_tools.invoke('scout_desktop', {'view': 'snapshots'})
+        self.assertEqual(state, '成功')
+        saved, = json.loads(listed.splitlines()[-1])['snapshots']
+        self.assertNotIn('icons', saved)
+        self.assertEqual(saved['snapshot_id'], arranged['snapshot_id'])
+
+        # Restore using only the identifier returned by the read tool.
         res_restore, state_restore, summary_restore = self.interaction_tools.invoke(
-            'tidy_icons', {'restore': 'last'}
+            'tidy_icons', {'restore': saved['snapshot_id']}
         )
         self.assertEqual(state_restore, '成功')
         restored_result = json.loads(res_restore.split('\n', 1)[1])
@@ -310,21 +316,6 @@ class DesktopIconsToolsTests(unittest.TestCase):
         self.interaction_tools.input_monitor.changed_since = lambda _snapshot: True
         self.assertTrue(stop())
         self.assertTrue(self.interaction_tools._desktop_icon_stop(lambda: True)())
-
-    def test_manual_restore_uses_the_same_snapshot_as_the_tool(self):
-        from veil.server.http_workspace import WorkspaceRoutes
-
-        routes = WorkspaceRoutes()
-        routes.hub = SimpleNamespace(chat=None)
-        self.assertEqual(routes._desktop_icons().status_code, 503)
-        routes.hub.chat = SimpleNamespace(windows_interaction=self.interaction_tools)
-        self.interaction_tools.invoke('tidy_icons', {'moves': [
-            {'icon_id': self.icons[0].icon_id, 'x': 300, 'y': 300}]})
-        snapshot, = json.loads(routes._desktop_icons().body)['snapshots']
-        receipt = json.loads(routes._desktop_icons({'snapshot_id': snapshot['snapshot_id']}).body)
-        self.assertTrue(receipt['ok'])
-        self.assertEqual(self.icons[0].x, 10)
-
 
 if __name__ == '__main__':
     unittest.main()

@@ -34,17 +34,6 @@ from veil.core.veil_agent import Budget, Chat, Store
 from veil.tools.tools_agent import FilesystemTools, mount_tools
 
 
-class StubModel:
-    """No-op model stub preserved for cross-module test fixtures (zero LLM calls expected in event layer)."""
-
-    def __call__(self, messages, **kwargs):
-        raise AssertionError('Stage 1 EventMemory must never invoke an LLM')
-
-
-class StoryModel(StubModel):
-    """Compat alias for UI/integration fixtures."""
-
-
 class EventFixture(unittest.TestCase):
     def setUp(self):
         base = os.environ.get('VEIL_TEST_TMP')
@@ -56,7 +45,7 @@ class EventFixture(unittest.TestCase):
         self.budget = Budget(self.store)
 
     def open_memory(self, budget):
-        memory = Memory(self.cfg, self.base_store, budget, Mock())
+        memory = Memory(self.cfg, self.base_store, budget)
         memory.embedder = lambda: None
         self.addCleanup(memory.__exit__, None, None, None)
         self.memory, self.store = memory, memory.store
@@ -68,7 +57,7 @@ class EventFixture(unittest.TestCase):
                 'SELECT id,body FROM memories WHERE is_deleted=0')}
 
     def open_tools(self):
-        return NativeMemoryTools(self.memory, 8192, model=self.model)
+        return NativeMemoryTools(self.memory, 8192)
 
     @property
     def events(self):
@@ -89,7 +78,6 @@ class EventMemoryTests(EventFixture):
         cfg = memory_character()
         self.cfg = replace(cfg, memory={**cfg.memory, 'events': {'enabled': True}},
                            tools={**cfg.tools, 'max_result_bytes': 200})
-        self.model = StubModel()
         self.open_memory(self.budget)
         files = FilesystemTools(self.temp, self.cfg, self.store)
         self.tools = mount_tools(files, self.native)
@@ -583,7 +571,7 @@ class EventMemoryTests(EventFixture):
 
     def test_events_off_keeps_the_old_save_path(self):
         cfg = replace(self.cfg, memory={k: v for k, v in self.cfg.memory.items() if k != 'events'})
-        memory = Memory(cfg, self.base_store, self.budget, Mock())
+        memory = Memory(cfg, self.base_store, self.budget)
         memory.embedder = lambda: None
         self.addCleanup(memory.__exit__, None, None, None)
         native = NativeMemoryTools(memory, 8192)

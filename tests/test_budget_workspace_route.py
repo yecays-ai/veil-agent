@@ -53,7 +53,7 @@ class BudgetWorkspaceRouteTest(TestCase):
                           'remaining_cny': '23.25'}, data['monthly'])
         self.assertEqual('0.5', data['pending_cny'])
         self.assertFalse(data['ledger_unverified'])
-        self.assertIn('fictional-model', data['model_summary'])
+        self.assertNotIn('model_summary', data)
         self.assertTrue(any(row['model'] == 'fictional-model' for row in data['breakdown']))
         categories = {row['id']: row for row in data['categories']}
         self.assertEqual('0.5', categories['glance']['pending_cny'])

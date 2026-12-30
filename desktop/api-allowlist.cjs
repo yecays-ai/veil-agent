@@ -35,7 +35,7 @@ const CHAT_GET = new Map([
     return /^[0-9]+$/.test(p.get('after')) && (
       order === 'after'
       || (order === 'after,compact' && p.get('compact') === '1')
-      || (order === 'after,context' && ['none', 'voice'].includes(p.get('context')))
+      || (order === 'after,context' && p.get('context') === 'none')
     );
   }, EVENT_VIEWS]],
   ['/api/health', [noQuery, MAIN_ONLY]],
@@ -65,13 +65,6 @@ const CHAT_GET = new Map([
   ['/api/budget/summary', [noQuery, BUDGET_VIEWS]],
   ['/api/brain/health/archive', [noQuery, MEMORY_VIEWS]],
   ['/api/brain/overview', [noQuery, MEMORY_VIEWS]],
-  ['/api/brain/consolidation', [
-    (p, keys) => onlyKeys('limit', 'experience_page', 'experience_limit')(p, keys)
-      && optional(p, 'limit', /^[0-9]{1,2}$/)
-      && optional(p, 'experience_page', /^[0-9]{1,4}$/)
-      && optional(p, 'experience_limit', /^[0-9]{1,3}$/),
-    BRAIN_VIEWS,
-  ]],
   ['/api/memory/library', [
     (p, keys) => (keys.length === 1 && keys[0] === 'id' && memoryId.test(p.get('id') || ''))
       || (onlyKeys('q', 'status', 'kind', 'source', 'sort', 'limit', 'offset')(p, keys)
@@ -106,15 +99,8 @@ const CHAT_GET = new Map([
     SNAPSHOT_VIEWS,
   ]],
   ['/api/diagnostics/overview', [
-    (p, keys) => noQuery(p, keys) || (keys.length === 1 && p.get('failures') === '1'),
-    DIAGNOSTIC_VIEWS,
-  ]],
-  ['/api/diagnostics/issues', [
-    (p, keys) => onlyKeys('hours', 'module', 'limit', 'failures')(p, keys)
-      && validFailures(p)
-      && optional(p, 'hours', /^[0-9]{1,3}$/)
-      && optional(p, 'module', /^[a-z_]{1,24}$/)
-      && optional(p, 'limit', /^[0-9]{1,3}$/),
+    (p, keys) => noQuery(p, keys) || (onlyKeys('failures', 'hours')(p, keys) && p.get('failures') === '1'
+      && validFailures(p) && optional(p, 'hours', /^[0-9]{1,3}$/)),
     DIAGNOSTIC_VIEWS,
   ]],
   ['/api/diagnostics/trace', [
@@ -159,7 +145,6 @@ const CHAT_POST = new Map([
   ...posts(['/api/models/use', '/api/models/fetch', '/api/windows-apps'], SETTINGS_VIEWS),
   ...posts(['/api/models', '/api/budget/category'], BUDGET_VIEWS),
   ...posts(['/api/exit'], ['more']),
-  ...posts(['/api/experience-memory'], [...MEMORY_VIEWS, ...BUDGET_VIEWS]),
   ...posts(['/api/pending-approvals'], ['activity', ...CONFIG_VIEWS]),
   ...posts(['/api/instructions'], CONFIG_VIEWS),
   ...posts(['/api/mcp'], ['mcp', ...CONFIG_VIEWS]),

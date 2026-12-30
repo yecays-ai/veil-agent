@@ -2,14 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { Copy } from "lucide-react";
 import type { WorkbenchPaneStatus } from "./WorkbenchInstructionsPane";
 import { api, copyText } from "../liveChat";
-import { VEIL_BUTTON, VEIL_PANEL_STYLE, formatShortTime, useAsyncTask } from "./uiPrimitives";
+import { VEIL_BUTTON, formatShortTime, useAsyncTask } from "./uiPrimitives";
 
 type Issue = {
   id: string;
   time?: string;
   title?: string;
   detail?: string;
-  severity?: string;
   module_label?: string;
   request_id?: string;
   run_id?: string;
@@ -32,18 +31,6 @@ type Overview = {
     memory?: { percent?: number };
   };
   issues?: Issue[];
-  counts?: { issues?: number };
-};
-
-type Trace = {
-  note?: string;
-  confirmed?: boolean;
-  request_id?: string;
-  run_id?: string;
-  autonomy?: unknown;
-  tools?: unknown[];
-  model_calls?: unknown[];
-  recall?: unknown;
 };
 
 const PRE_CLASS = "whitespace-pre-wrap break-words text-[12px] leading-relaxed select-text";
@@ -61,9 +48,9 @@ export function WorkbenchDiagnosticsPane({
   onStatus: (status: WorkbenchPaneStatus) => void;
 }) {
   const [overview, setOverview] = useState<Overview | null>(null);
-  const [issues, setIssues] = useState<Issue[]>([]);
+  const issues = overview?.issues || [];
   const [hours, setHours] = useState("72");
-  const [trace, setTrace] = useState<{ id: string; data: Trace } | null>(null);
+  const [trace, setTrace] = useState<{ id: string; data: unknown } | null>(null);
   const task = useAsyncTask();
   const loadVersion = useRef(0);
   const traceVersion = useRef(0);
@@ -72,14 +59,8 @@ export function WorkbenchDiagnosticsPane({
     if (!active) return;
     void task.runLatest(
       loadVersion,
-      () => Promise.all([
-        api<Overview>("/api/diagnostics/overview?failures=1"),
-        api<{ items: Issue[] }>(`/api/diagnostics/issues?failures=1&hours=${encodeURIComponent(hours)}&limit=120`),
-      ]),
-      ([data, found]) => {
-        setOverview(data);
-        setIssues(found.items || []);
-      },
+      () => api<Overview>('/api/diagnostics/overview?failures=1&hours=' + encodeURIComponent(hours)),
+      setOverview,
     );
     return () => { ++loadVersion.current; };
   }, [active, hours, refreshTick]);
@@ -100,8 +81,8 @@ export function WorkbenchDiagnosticsPane({
     setTrace(null);
     await task.runLatest(
       traceVersion,
-      () => api<{ chain: Trace }>(`/api/diagnostics/trace?${new URLSearchParams({ [key]: value })}`),
-      (res) => setTrace({ id: issue.id, data: res.chain }),
+      () => api<{ chain: Record<string, unknown>; snapshots?: unknown[] }>(`/api/diagnostics/trace?${new URLSearchParams({ [key]: value })}`),
+      (res) => setTrace({ id: issue.id, data: { ...res.chain, snapshots: res.snapshots } }),
     );
   }
 
@@ -191,21 +172,18 @@ export function WorkbenchDiagnosticsPane({
                   <time className="font-mono-num text-[11.5px] shrink-0 text-ink-muted">{formatShortTime(issue.time)}</time>
                 </div>
                 {issue.detail && (
-                  <pre className={`${PRE_CLASS} px-3 py-2 rounded-[12px]`}
-                    style={{ backgroundColor: "var(--veil-surface-muted)", color: "var(--veil-ink-secondary)" }}>{issue.detail}</pre>
+                  <pre className={`${PRE_CLASS} px-3 py-2 rounded-[12px] bg-surface-muted text-ink-secondary`}>{issue.detail}</pre>
                 )}
                 <div className="flex items-center gap-2 pt-0.5">
-                  <button type="button" className={`${VEIL_BUTTON} inline-flex items-center gap-1.5 hover:brightness-95`}
-                    style={VEIL_PANEL_STYLE} onClick={() => void copyIssue(issue)}>
+                  <button type="button" className={`${VEIL_BUTTON} inline-flex items-center gap-1.5 hover:brightness-95 veil-card-strong`} onClick={() => void copyIssue(issue)}>
                     <Copy size={12} /><span>复制</span>
                   </button>
                   {(issue.request_id || issue.run_id || issue.call_id) && (
-                    <button type="button" className={`${VEIL_BUTTON} hover:brightness-95`}
-                      style={VEIL_PANEL_STYLE} onClick={() => void showTrace(issue)}>查看这一轮</button>
+                    <button type="button" className={`${VEIL_BUTTON} hover:brightness-95 veil-card-strong`} onClick={() => void showTrace(issue)}>查看这一轮</button>
                   )}
                 </div>
                 {trace?.id === issue.id && (
-                  <pre className={`${PRE_CLASS} mt-2 p-3 rounded-xl max-h-[260px] overflow-y-auto veil-scroll`} style={VEIL_PANEL_STYLE}>
+                  <pre className={`${PRE_CLASS} mt-2 p-3 rounded-xl max-h-[260px] overflow-y-auto veil-scroll veil-card-strong`}>
                     {JSON.stringify(trace.data, null, 2)}
                   </pre>
                 )}

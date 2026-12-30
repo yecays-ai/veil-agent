@@ -62,7 +62,7 @@ class ToolFirstDreamTests(unittest.TestCase):
             profile={'learned': True, 'file': 'learned-context.json'},
         )
         budget = Budget(store, daily=Decimal('10'), monthly=Decimal('100'))
-        memory = Memory(cfg, store, budget, Mock(return_value=('', 10, 1, 0, 'stop')))
+        memory = Memory(cfg, store, budget)
         memory.embedder = lambda: None
         self.addCleanup(memory.__exit__, None, None, None)
         if models_json is not None:
@@ -78,7 +78,7 @@ class ToolFirstDreamTests(unittest.TestCase):
                 models=ModelSettings(root, 'probe', {'fake': provider}, 'fake'),
             )
             memory.cfg = cfg
-        native = NativeMemoryTools(memory, 8192, model=None)
+        native = NativeMemoryTools(memory, 8192)
         tools = ToolDirectory([
             ToolBinding(lambda: native.tools, lambda n, a, ap, st, _o: native.invoke(n, a, ap, should_stop=st), native.preview_summary),
         ])
@@ -159,6 +159,7 @@ class ToolFirstDreamTests(unittest.TestCase):
 
         cons = chat.consolidation
         cons.update_settings({'enabled': True})
+        chat.mcp_services.schemas = Mock(side_effect=AssertionError('Dream must not start external discovery'))
         out = cons.run_once(trigger='manual')
         self.assertTrue(out['ok'], out)
         self.assertEqual(out['status'], 'completed')
@@ -385,8 +386,11 @@ class ToolFirstDreamTests(unittest.TestCase):
                  'max_input_tokens': 20000, 'max_output_tokens': 8192,
                  'input_cny_per_million': '2', 'output_cny_per_million': '8'},
             ],
-            'use': {'chat': 'm111111', 'dream': 'm222222'},
-            'request_options': {'dream': {'reasoning_effort': 'high'}},
+            'use': {'peter': 'm111111', 'dream': 'm222222'},
+            'route_request_options': {'dream': {
+                json.dumps(['VEIL_KEY_E111111', 'https://example.invalid/v1', 'dream-model', 'openai'],
+                           separators=(',', ':')): {'reasoning_effort': 'high'},
+            }},
         }
         mode = {'kind': 'truncate'}
         started = threading.Event()

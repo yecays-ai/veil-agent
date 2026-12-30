@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from veil.core.model_settings import FOLLOW_CHAT, ModelSettings, SettingsConflict, SettingsError
-from veil.core.veil_agent import Budget, Chat, Store, background_cfg, load_character, make_model
+from veil.core.veil_agent import Budget, Chat, Store, load_character, make_model
 from veil.core.agent_types import BudgetExceeded, UserError
 
 TOML = '''name = "Test"
@@ -94,12 +94,13 @@ class ModelSettingsTests(unittest.TestCase):
         from veil.core.model_settings import PLAN_PROTOCOL, PLAN_URL, request_config
 
         cfg = load_character(self.root, 'test')
+        paid_cfg = request_config(cfg, 'peter', 50)
         with patch('veil.core.chatgpt_plan.connected', return_value=True):
             view = cfg.models.save({'endpoints': [{'name': 'ChatGPT subscription', 'auth': PLAN_PROTOCOL,
                                                    'base_url': PLAN_URL}], 'models': []})
             endpoint = view['endpoints'][0]
             self.assertTrue(endpoint['key_set'])
-            self.assertEqual(endpoint['key_hint'], '')
+            self.assertNotIn('key_hint', endpoint)
             view = cfg.models.save({'endpoints': [endpoint], 'models': [{'endpoint': endpoint['id'],
                                      'model': 'gpt-6.3-astra', 'label': 'Subscription Astra',
                                      'billing': 'subscription', 'max_input_tokens': 100000}]})
@@ -114,9 +115,8 @@ class ModelSettingsTests(unittest.TestCase):
             for role in ('autonomy', 'glance', 'delegate'):
                 self.assertEqual([c['id'] for c in cfg.models.authorized_candidates(role)], [mid])
                 self.assertEqual(cfg.models.primary_id(role), mid)
-            paid_cfg = request_config(cfg, 'background', 50)
-            self.assertEqual(request_config(cfg, 'peter', 50).provider['model'], paid_cfg.provider['model'])
-            for role in ('autonomy', 'background', 'glance', 'delegate'):
+            self.assertEqual(request_config(cfg, 'peter', 50).provider['protocol'], PLAN_PROTOCOL)
+            for role in ('autonomy', 'dream', 'glance', 'delegate'):
                 cfg.models.use(role, mid)
                 self.assertEqual(request_config(cfg, role, 50).provider['protocol'], PLAN_PROTOCOL)
                 self.assertEqual([c['id'] for c in cfg.models.authorized_candidates(role)], [mid])
@@ -197,14 +197,15 @@ class ModelSettingsTests(unittest.TestCase):
 
     def test_removing_active_quota_model_requires_explicit_route_change(self):
         cfg = load_character(self.root, 'test')
-        for role in ('peter', 'background', 'autonomy', 'glance', 'delegate'):
+        for role in ('peter', 'dream', 'autonomy', 'glance', 'delegate'):
             view = cfg.models.save(RELAY)
             endpoint = view['endpoints'][0]
             view = cfg.models.save({'endpoints': [endpoint], 'models': [{'endpoint': endpoint['id'],
                                    'model': 'quota-model', 'billing': 'subscription', 'max_input_tokens': 6000}]})
             mid = next(m['id'] for m in view['models'] if not m['builtin'])
             cfg.models.use(role, mid)
-            with self.assertRaisesRegex(SettingsError, '再删除当前订阅'):
+            reason = '请先切换 Dream 模型' if role == 'dream' else '再删除当前订阅'
+            with self.assertRaisesRegex(SettingsError, reason):
                 cfg.models.save({'endpoints': [], 'models': []})
             self.assertEqual(load_character(self.root, 'test').models.primary_id(role), mid)
             cfg.models.use(role, 'builtin:fake')
@@ -235,8 +236,7 @@ class ModelSettingsTests(unittest.TestCase):
         self.assertEqual(payload['input'][0]['type'], 'additional_tools')
         self.assertEqual(payload['input'][1]['role'], 'developer')
         self.assertEqual(payload['input'][-1], {'type': 'function_call_output', 'call_id': 'call_old', 'output': 'fixture result'})
-        _call_plan(client, 'gpt-6.3-astra', messages, None, {}, want_message=False, detail=False, json_output=True)
-        self.assertEqual(client.responses.create.call_args.kwargs['text'], {'format': {'type': 'json_object'}})
+
 
     def add_relay(self, per_call=True):
         cfg = load_character(self.root, 'test')
@@ -375,7 +375,7 @@ class ModelSettingsTests(unittest.TestCase):
         path.parent.mkdir(parents=True)
         for raw in ('{broken', '[]', '{"models": "bad"}',
                     '{"use": {"peter": "mabcdef"}}',
-                    '{"use": {"peter": "builtin:fake", "background": "not-a-model"}}',
+                    '{"use": {"peter": "builtin:fake", "dream": "not-a-model"}}',
                     '{"endpoints": [{"name": "broken"}]}'):
             with self.subTest(raw=raw):
                 path.write_text(raw, encoding='utf-8')
@@ -580,7 +580,7 @@ output_cny_per_million = "2"
                 hub.chat = Chat(cfg, store, Budget(store), model)
                 hub.refresh_models()
                 writer.models.save({**RELAY, 'output_limits': {'chat': 500, 'tools': 800}})
-                writer.models.use('background', 'builtin:other')
+                writer.models.use('dream', 'builtin:other')
                 def post(path, body):
                     return LocalRequestHandler._post_models(
                         SimpleNamespace(hub=hub), SimpleNamespace(path=path), body)
@@ -589,7 +589,7 @@ output_cny_per_million = "2"
                 view = json.loads(result.body)['models']
                 self.assertEqual(view, hub.models_view)
                 self.assertEqual(view['endpoints'][0]['name'], 'relay')
-                self.assertEqual(hub.background_running, 'builtin:other')
+                self.assertEqual(view['use']['dream'], 'builtin:other')
                 hub.chat.send('fixture after stale save')
                 writer.models.save({'output_limits': {'chat': 650, 'tools': 800}})
                 writer.models.use('peter', 'builtin:other')
@@ -698,15 +698,53 @@ output_cny_per_million = "2"
         self.assertFalse(cfg.models.journal.exists())
         self.assertEqual(restarted.provider['model'], 'fake-model')
 
-    def test_peter_and_background_pick_separately_and_survive_restart(self):
+    def test_memory_only_startup_needs_no_mode_or_file_permissions(self):
+        from tests.chat_fixture import write_character
+        from veil.chat.tool_schemas import current_request_tool_schemas
+        from veil.core.veil_agent import prepare_chat
+
+        cfg = write_character(self.root, role='notes', input_tokens=50000,
+                              config='[memory]\nenabled=true\nmodel="fake-embedding"\ninput_cny_per_million="0"')
+        store = Store(self.root / 'data')
+        connect, enabled = prepare_chat(self.root, cfg, store, Budget(store))
+        self.assertTrue(enabled)
+        with connect() as chat:
+            self.addCleanup(chat.mcp_services.close)
+            offered = {s['function']['name'] for s in current_request_tool_schemas(chat)}
+            self.assertTrue({'hold', 'recall', 'read_memory'} <= offered)
+            self.assertFalse({'scribble', 'shell'} & offered)
+
+    def test_retired_background_selection_disappears_on_normal_save(self):
+        from veil.core.veil_agent import memory_available, prepare_chat
         cfg, model_id = self.add_relay()
         cfg.models.use('peter', model_id)
-        cfg.models.use('background', 'builtin:other')
+        cfg.models.save({'request_parameters': {'role': 'peter', 'values': {'reasoning_effort': 'high'}}})
+        path = cfg.models.path
+        data = json.loads(path.read_bytes())
+        expected = cfg.models.public()
+        expected.pop('revision')
+        data['use']['background'] = True
+        path.write_text(json.dumps(data), encoding='utf-8')
+        original = path.read_bytes()
         cfg = load_character(self.root, 'test')
+        self.assertEqual(path.read_bytes(), original)
         self.assertEqual((cfg.provider_name, cfg.provider['model']), ('relay', '[k]fake-sonnet'))
-        self.assertEqual(cfg.provider['max_input_tokens'], 64000)
-        self.assertEqual(cfg.background_provider['model'], 'other-model')
-        self.assertEqual(background_cfg(cfg).provider['model'], 'other-model')
+        actual = cfg.models.public()
+        actual.pop('revision')
+        self.assertEqual(actual, expected)
+        self.assertNotIn('background', actual['use'])
+        cfg.memory['enabled'] = True
+        self.assertTrue(memory_available(cfg))
+        store = Store(self.root / 'data')
+        with patch('veil.core.veil_agent.make_model', wraps=make_model) as clients:
+            prepare_chat(self.root, cfg, store, Budget(store))
+        clients.assert_called_once_with(self.root, cfg)
+        cfg.models.use('dream', 'builtin:other')
+        cfg.models.save({'output_limits': {'chat': 400}})
+        saved = json.loads(path.read_bytes())
+        self.assertNotIn('background', saved['use'])
+        self.assertEqual(saved['route_request_options'], data['route_request_options'])
+        self.assertEqual(load_character(self.root, 'test').models.primary_id('dream'), 'builtin:other')
         self.assertEqual(cfg.models.limits(), (Decimal('30'), Decimal('600')))
 
     def test_deleted_model_falls_back_to_character_default(self):
@@ -745,13 +783,13 @@ output_cny_per_million = "2"
         def model(*args, **kwargs):
             calls.append(kwargs['_provider']['model'])
             if len(calls) == 1:
-                cfg.models.use('background', relay)
+                cfg.models.use('dream', relay)
             return 'OK', 100, 20, 0
 
         model.raw = lambda *a, **kw: model(*a, **kw)
         for _ in range(2):
-            budget.request_model(request_config(cfg, 'background', 256), model,
-                                 [{'role': 'user', 'content': 'test'}], role='background',
+            budget.request_model(request_config(cfg, 'dream', 256), model,
+                                 [{'role': 'user', 'content': 'test'}], role='dream',
                                  category='memory', accounting='memory')
         self.assertEqual(calls, ['fake-model', '[k]fake-sonnet'])
         charges = [Decimal(r['amount']) for r in store.read('costs.jsonl') if r['type'] == 'settle']
@@ -792,7 +830,7 @@ output_cny_per_million = "2"
         route = next(r for r in routes if r['id'] == model_id)
         self.assertEqual(route['pricing']['today_spend_cny'], '0.06')
 
-    def test_switch_and_calendar_send_only_the_actual_route_options(self):
+    def test_switch_sends_only_the_actual_route_options(self):
         cfg, relay = self.add_relay()
         settings = cfg.models
         settings.use('peter', relay)
@@ -804,15 +842,11 @@ output_cny_per_million = "2"
 
         requests = []
         store = Store(self.root / 'data')
-        from veil.life.calendar_agreements import CalendarAgreements
         with _capture_model_requests(requests):
             clients, model = make_model(self.root, cfg)
             with clients:
                 chat = Chat(cfg, store, Budget(store), model)
                 chat.send('fixture A')
-                # Run the real background worker synchronously; no sleeps or paid calls.
-                with patch.object(chat.life_records, 'auto_record_enabled', return_value=True):
-                    CalendarAgreements(chat, lambda _: None)._process('fixture A', 'fixture reply', [])
                 settings.use('peter', 'builtin:fake')
                 chat.send('fixture B')
                 settings.save({'request_parameters': {'role': 'peter', 'values': {
@@ -822,32 +856,51 @@ output_cny_per_million = "2"
                 settings.reload()
                 chat.send('fixture D')
 
-        first, calendar, default, configured, restored = map(_request_payload, requests)
-        for request in (first, calendar, restored):
+        first, default, configured, restored = map(_request_payload, requests)
+        for request in (first, restored):
             self.assertEqual(request['reasoning_effort'], 'high')
             self.assertNotIn('thinking', request)
             self.assertEqual(request['relay_mode'], 'fixture')
             self.assertEqual(request['temperature'], 0.4)
             self.assertEqual(request['top_p'], 0.7)
-        self.assertEqual(calendar['response_format'], {'type': 'json_object'})
         self.assertNotIn('reasoning_effort', default)
         self.assertNotIn('relay_mode', default)
         self.assertNotIn('temperature', default)
         self.assertNotIn('top_p', default)
-        self.assertNotIn('X-Route', requests[2].headers)
+        self.assertNotIn('X-Route', requests[1].headers)
         self.assertEqual(configured['reasoning_effort'], 'medium')
         self.assertEqual(default['max_tokens'], 42)
         self.assertEqual(settings.public()['request_options']['peter'], desktop)
         self.assertEqual(store.read('test/calendar-agreements.jsonl'), [])
 
-    def test_legacy_options_stay_on_original_route_when_model_row_is_reused(self):
+    def test_old_options_require_offline_conversion_without_rewriting_config(self):
         cfg, relay = self.add_relay()
         settings = cfg.models
         settings.use('peter', relay)
+        settings.save({'request_parameters': {'role': 'peter', 'values': {'reasoning_effort': 'high'}}})
         raw = json.loads(settings.path.read_text(encoding='utf8'))
-        raw.pop('route_request_options')
-        raw['request_options'] = {'peter': {'reasoning_effort': 'high', 'temperature': 0.4, 'max_tokens': 42}}
-        settings.path.write_text(json.dumps(raw), encoding='utf8')
+        route, options = next(iter(raw['route_request_options']['peter'].items()))
+        old_key = json.dumps(json.loads(route)[:3], separators=(',', ':'))
+        cases = [
+            ({**raw, 'route_request_options': {'peter': {old_key: options}}}, '41d7e65b'),
+            ({**raw, 'request_options': {'peter': {'reasoning_effort': 'low'}}}, '41d7e65b'),
+            ({**raw, 'request_options': {'background': {'temperature': 0.4}}}, '用途无效'),
+            ({**raw, 'route_request_options': {'background': {'legacy-key': options}}}, '专属请求参数格式无效'),
+        ]
+        for old, error in cases:
+            original = json.dumps(old).encode('utf-8')
+            settings.path.write_bytes(original)
+            with self.assertRaisesRegex(SettingsError, error):
+                settings.reload()
+            self.assertEqual(settings.path.read_bytes(), original)
+
+    def test_scoped_options_stay_on_original_route_when_model_row_is_reused(self):
+        cfg, relay = self.add_relay()
+        settings = cfg.models
+        settings.use('peter', relay)
+        settings.save({'request_parameters': {'role': 'peter', 'values': {
+            'reasoning_effort': 'high', 'temperature': 0.4, 'max_tokens': 42}}})
+        raw = json.loads(settings.path.read_text(encoding='utf8'))
         settings.reload()
         before = settings.public()
         original_model = raw['models'][0]['model']
@@ -992,15 +1045,15 @@ output_cny_per_million = "2"
         cfg = load_character(self.root, 'test')
         cfg.models.save({'request_options': {'peter': {'temperature': 0.3, 'top_p': 0.9,
             'max_tokens': 25, 'reasoning_effort': 'xhigh', 'extra_body': {'vendor_mode': 'fast'},
-            'extra_headers': {'X-Route': 'local'}}, 'background': {'temperature': 0.7}}})
+            'extra_headers': {'X-Route': 'local'}}, 'autonomy': {'temperature': 0.7}}})
         seen = []
 
         with _capture_model_requests(seen):
             clients, model = make_model(self.root, cfg)
             with clients:
                 model([{'role': 'user', 'content': 'test'}])
-                model([{'role': 'user', 'content': 'test'}], _purpose='background')
-                model([{'role': 'user', 'content': 'test'}], _purpose='background', max_tokens=777)
+                model([{'role': 'user', 'content': 'test'}], _purpose='autonomy')
+                model([{'role': 'user', 'content': 'test'}], _purpose='autonomy', max_tokens=777)
         first, background, explicit = map(_request_payload, seen)
         self.assertEqual(seen[0].headers['x-route'], 'local')
         self.assertEqual((first['temperature'], first['top_p'], first['max_tokens']), (0.3, 0.9, 25))
@@ -1021,7 +1074,6 @@ output_cny_per_million = "2"
         hub = Hub('Test', ActivityState(store.root / 'test' / 'resident-state.json'),
                   media_root=store.root / 'test' / 'media')
         hub.chat = Chat(cfg, store, Budget(store), Mock(return_value=('A fictional reply', 100, 20, 10)))
-        hub.background_running = cfg.models.chosen('background')[0]
         hub.refresh_models()
         server = start_server(hub, 'fake-token', 0)
         port = server.server_address[1]
@@ -1080,8 +1132,8 @@ output_cny_per_million = "2"
         self.assertEqual((status, data['models']['use']['peter']), (200, model_id))
         self.assertEqual(hub.chat.cfg.provider['model'], '[k]fake-sonnet')
         status, data = call('/api/models/use', {'role': 'background', 'model': model_id})
-        self.assertFalse(data['models']['background_restart'])
-        self.assertEqual(hub.chat.cfg.background_provider['model'], '[k]fake-sonnet')
+        self.assertEqual(status, 400)
+        self.assertNotIn('background', hub.chat.cfg.models.public()['use'])
         status, events = call('/api/events?after=0')
         self.assertEqual(events['models']['use']['peter'], model_id)
         key = 'sk-fake-relay-1234'
@@ -1090,7 +1142,7 @@ output_cny_per_million = "2"
         env = (self.root / '.env').read_text(encoding='utf-8')
         self.assertIn(key, env)
         self.assertIn('FAKE_KEY=fake', env)
-        self.assertEqual(events['models']['endpoints'][0]['key_hint'], '…1234')
+        self.assertNotIn('key_hint', events['models']['endpoints'][0])
 
     def test_fetch_models_does_not_reuse_saved_key_for_an_edited_url(self):
         import httpx
@@ -1146,7 +1198,7 @@ output_cny_per_million = "2"
                 'fake': {'max_output_tokens': 12000},
                 'other': {'max_output_tokens': 2400},
             },
-            'use': {'peter': 'builtin:fake', 'autonomy': 'builtin:other', 'background': 'builtin:other'},
+            'use': {'peter': 'builtin:fake', 'autonomy': 'builtin:other'},
         })
         cfg = load_character(self.root, 'test')
         store = Store(self.root / 'data')
@@ -1155,7 +1207,6 @@ output_cny_per_million = "2"
             clients, model = make_model(self.root, cfg)
             with clients:
                 chat = Chat(cfg, store, Budget(store), model)
-                self.assertEqual(background_cfg(cfg).max_output_tokens, 2400)
                 chat.send('wake', autonomy=True)
         self.assertEqual(_request_payload(requests[0])['max_tokens'], 2400)
         self.assertEqual(chat.cfg.max_output_tokens, 12000)

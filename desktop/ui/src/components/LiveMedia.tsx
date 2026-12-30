@@ -305,17 +305,15 @@ export function PhotoAlbum({
   );
 }
 
-export function LiveMedia({
-  message,
-  compact = false,
-  showTranscript = false,
-  transcriptStatus,
-}: {
+type MediaProps = {
   message: ChatMessage;
   compact?: boolean;
   showTranscript?: boolean;
   transcriptStatus?: string;
-}) {
+};
+
+export function LiveMedia(props: MediaProps) {
+  const {message, compact, showTranscript} = props;
   const album = message.media?.album;
   if (album?.length && isPhoto(message.media) && album.every(isPhoto))
     return <PhotoAlbum messages={[message]} caption={compact ? message.content : undefined} />;
@@ -332,7 +330,7 @@ export function LiveMedia({
         ))}
       </div>
     );
-  return <LiveMediaItem message={message} compact={compact} showTranscript={showTranscript} transcriptStatus={transcriptStatus} />;
+  return <LiveMediaItem {...props} />;
 }
 
 const formatClock = (seconds: number) => {
@@ -341,17 +339,7 @@ const formatClock = (seconds: number) => {
   return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}`;
 };
 
-function LiveMediaItem({
-  message,
-  compact = false,
-  showTranscript = false,
-  transcriptStatus,
-}: {
-  message: ChatMessage;
-  compact?: boolean;
-  showTranscript?: boolean;
-  transcriptStatus?: string;
-}) {
+function LiveMediaItem({message, compact, showTranscript, transcriptStatus}: MediaProps) {
   const media = message.media!;
   const [url, setUrl] = useState("");
   const [expanded, setExpanded] = useState(false);

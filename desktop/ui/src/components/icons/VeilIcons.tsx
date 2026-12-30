@@ -50,16 +50,16 @@ export function CharacterAvatar({ className = 'w-9 h-9', src, name = '角色' }:
   );
 }
 
+const softStroke = { stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round" } as const;
+
+function softFill(active?: boolean, selected = 0.18, idle = 0.06) {
+  return { ...softStroke, fill: "currentColor", fillOpacity: active ? selected : idle };
+}
+
 export const ChatBubbleSoftIcon = decorativeIcon(active => (
   <>
-    <path
-      d="M4.8 11.7C4.8 7.8 8 4.8 12 4.8C16 4.8 19.2 7.8 19.2 11.7C19.2 15.6 16 18.6 12 18.6C10.7 18.6 9.5 18.3 8.4 17.7L4.8 19L5.8 15.4C5.1 14.3 4.8 13 4.8 11.7Z"
-      fill="currentColor"
-      fillOpacity={active ? '0.18' : '0.07'}
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
+    <path {...softFill(active, 0.18, 0.07)}
+      d="M4.8 11.7C4.8 7.8 8 4.8 12 4.8C16 4.8 19.2 7.8 19.2 11.7C19.2 15.6 16 18.6 12 18.6C10.7 18.6 9.5 18.3 8.4 17.7L4.8 19L5.8 15.4C5.1 14.3 4.8 13 4.8 11.7Z" strokeLinecap="round"
     />
     <circle cx="9.2" cy="11.7" r="0.95" fill="currentColor" />
     <circle cx="12" cy="11.7" r="0.95" fill="currentColor" />
@@ -69,47 +69,22 @@ export const ChatBubbleSoftIcon = decorativeIcon(active => (
 
 export const FavoritesSoftIcon = decorativeIcon(active => (
   <>
-    <path
-      d="M12 4.6L14.2 9.1L19.2 9.8L15.6 13.3L16.5 18.2L12 15.8L7.5 18.2L8.4 13.3L4.8 9.8L9.8 9.1L12 4.6Z"
-      fill="currentColor"
-      fillOpacity={active ? '0.22' : '0.07'}
-      stroke="currentColor"
-      strokeWidth="1.45"
-      strokeLinejoin="round"
+    <path {...softFill(active, 0.22, 0.07)}
+      d="M12 4.6L14.2 9.1L19.2 9.8L15.6 13.3L16.5 18.2L12 15.8L7.5 18.2L8.4 13.3L4.8 9.8L9.8 9.1L12 4.6Z" strokeWidth="1.45"
     />
   </>
 ));
 
 export const JournalSoftIcon = decorativeIcon(active => (
   <>
-    <rect
-      x="5"
-      y="4.25"
-      width="14"
-      height="15.5"
-      rx="4"
-      fill="currentColor"
-      fillOpacity={active ? '0.18' : '0.06'}
-      stroke="currentColor"
-      strokeWidth="1.5"
-    />
-    <path d="M9 10H15M9 13.8H13.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    <rect {...softFill(active)} x="5" y="4.25" width="14" height="15.5" rx="4" />
+    <path d="M9 10H15M9 13.8H13.5" {...softStroke} />
   </>
 ));
 
 export const ActivityPulseSoftIcon = decorativeIcon(active => (
   <>
-    <rect
-      x="4.2"
-      y="5.2"
-      width="15.6"
-      height="13.6"
-      rx="4"
-      fill="currentColor"
-      fillOpacity={active ? '0.18' : '0.06'}
-      stroke="currentColor"
-      strokeWidth="1.45"
-    />
+    <rect {...softFill(active)} x="4.2" y="5.2" width="15.6" height="13.6" rx="4" strokeWidth="1.45" />
     <path
       d="M6.8 12.2H9.3L10.9 8.7L13.1 15.2L14.8 11.4H17.2"
       stroke="currentColor"
@@ -122,13 +97,8 @@ export const ActivityPulseSoftIcon = decorativeIcon(active => (
 
 export const BrainSoftIcon = decorativeIcon(active => (
   <>
-    <path
+    <path {...softFill(active)}
       d="M12 4.5C9.5 4.5 7.5 6.3 7.3 8.7C5.8 9.2 4.8 10.6 4.8 12.3C4.8 14.3 6.3 15.9 8.2 16.1C8.8 18 10.3 19.3 12 19.3C13.7 19.3 15.2 18 15.8 16.1C17.7 15.9 19.2 14.3 19.2 12.3C19.2 10.6 18.2 9.2 16.7 8.7C16.5 6.3 14.5 4.5 12 4.5Z"
-      fill="currentColor"
-      fillOpacity={active ? '0.18' : '0.06'}
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinejoin="round"
     />
     <path d="M12 7.8V16" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
   </>
@@ -136,123 +106,63 @@ export const BrainSoftIcon = decorativeIcon(active => (
 
 export const VaultSoftIcon = decorativeIcon(active => (
   <>
-    <path
+    <path {...softFill(active)}
       d="M5.75 7.4C5.75 6 6.85 5 8.25 5H15.75C17.15 5 18.25 6 18.25 7.4V18.8L12 15.5L5.75 18.8V7.4Z"
-      fill="currentColor"
-      fillOpacity={active ? '0.18' : '0.06'}
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinejoin="round"
     />
   </>
 ));
 
 export const LedgerSoftIcon = decorativeIcon(active => (
   <>
-    <rect
-      x="4.2"
-      y="6.2"
-      width="15.6"
-      height="11.6"
-      rx="3.4"
-      fill="currentColor"
-      fillOpacity={active ? '0.18' : '0.06'}
-      stroke="currentColor"
-      strokeWidth="1.5"
-    />
+    <rect {...softFill(active)} x="4.2" y="6.2" width="15.6" height="11.6" rx="3.4" />
     <circle cx="15" cy="12" r="1.2" fill="currentColor" />
   </>
 ));
 
 export const ProfileSoftIcon = decorativeIcon(active => (
   <>
-    <circle
-      cx="12"
-      cy="8.6"
-      r="3.4"
-      fill="currentColor"
-      fillOpacity={active ? '0.2' : '0.07'}
-      stroke="currentColor"
-      strokeWidth="1.5"
-    />
+    <circle {...softFill(active, 0.2, 0.07)} cx="12" cy="8.6" r="3.4" />
     <path
       d="M6 18.6C6.7 15.6 9.1 14 12 14C14.9 14 17.3 15.6 18 18.6"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
+      {...softStroke}
     />
   </>
 ));
 
 export const SettingsSoftIcon = decorativeIcon(active => (
   <>
-    <path d="M5 8.5H19M5 15.5H19" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-    <circle
-      cx="9.5"
-      cy="8.5"
-      r="2.2"
-      fill={active ? 'currentColor' : 'var(--veil-surface-strong)'}
-      stroke="currentColor"
-      strokeWidth="1.5"
-    />
-    <circle
-      cx="14.5"
-      cy="15.5"
-      r="2.2"
-      fill={active ? 'currentColor' : 'var(--veil-surface-strong)'}
-      stroke="currentColor"
-      strokeWidth="1.5"
-    />
+    <path d="M5 8.5H19M5 15.5H19" {...softStroke} />
+    <g fill={active ? 'currentColor' : 'var(--veil-surface-strong)'} stroke="currentColor" strokeWidth="1.5">
+      <circle cx="9.5" cy="8.5" r="2.2" />
+      <circle cx="14.5" cy="15.5" r="2.2" />
+    </g>
   </>
 ));
 
 export const McpPlugSoftIcon = decorativeIcon(active => (
   <>
-    <path d="M9.2 4.8V8.2M14.8 4.8V8.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-    <path
+    <path d="M9.2 4.8V8.2M14.8 4.8V8.2" {...softStroke} />
+    <path {...softFill(active, 0.2, 0.07)}
       d="M7 8.4H17V11.6C17 14.3 14.8 16.4 12 16.4C9.2 16.4 7 14.3 7 11.6V8.4Z"
-      fill="currentColor"
-      fillOpacity={active ? '0.2' : '0.07'}
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinejoin="round"
     />
-    <path d="M12 16.4V19.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    <path d="M12 16.4V19.4" {...softStroke} />
   </>
 ));
 
 export const SystemTerminalSoftIcon = decorativeIcon(active => (
   <>
-    <rect
-      x="4.2"
-      y="5.2"
-      width="15.6"
-      height="13.6"
-      rx="3.8"
-      fill="currentColor"
-      fillOpacity={active ? '0.18' : '0.06'}
-      stroke="currentColor"
-      strokeWidth="1.5"
-    />
+    <rect {...softFill(active)} x="4.2" y="5.2" width="15.6" height="13.6" rx="3.8" />
     <path
       d="M8.4 10L10.8 12L8.4 14M12.6 14H15.6"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
+      {...softStroke}
     />
   </>
 ));
 
 export const RequestReplyStarIcon = decorativeIcon(active => (
   <>
-    <path
-      d="M11 2.8C11.8 7.1 14.5 9.8 18.8 10.6C14.5 11.4 11.8 14.1 11 18.4C10.2 14.1 7.5 11.4 3.2 10.6C7.5 9.8 10.2 7.1 11 2.8Z"
-      stroke="currentColor"
-      strokeWidth="1.45"
-      strokeLinejoin="round"
-      fill="currentColor"
-      fillOpacity={active ? '0.26' : '0.07'}
+    <path {...softFill(active, 0.26, 0.07)}
+      d="M11 2.8C11.8 7.1 14.5 9.8 18.8 10.6C14.5 11.4 11.8 14.1 11 18.4C10.2 14.1 7.5 11.4 3.2 10.6C7.5 9.8 10.2 7.1 11 2.8Z" strokeWidth="1.45"
     />
     <circle cx="16.8" cy="5.2" r="1.15" fill="currentColor" opacity="0.7" />
   </>

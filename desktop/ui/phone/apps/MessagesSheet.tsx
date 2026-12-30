@@ -32,7 +32,7 @@ export function MessagesSheet({ summary, avatarUrl, onClose, onOpenView }: Messa
 
   return (
     <div className="app-host">
-      <header className="app-host-header">
+      <header className="app-host-header flex items-center justify-between bg-shell-solid shrink-0">
         <button type="button" className="app-back-btn" onClick={onClose}>
           <ChevronLeft size={21} strokeWidth={2.1} /><span>桌面</span>
         </button>
@@ -42,16 +42,16 @@ export function MessagesSheet({ summary, avatarUrl, onClose, onOpenView }: Messa
         </button>
       </header>
 
-      <div className="imsg-scroll">
-        <h2 className="imsg-large-title">信息</h2>
+      <div className="imsg-scroll flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y">
+        <h2 className="imsg-large-title text-[30px] font-bold tracking-[-0.02em] text-ink">信息</h2>
 
         <div className="relative mb-1">
           <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" style={{ color: "var(--veil-ink-muted)" }} />
-          <input className="imsg-search" placeholder="搜索联系人或消息" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <input className="imsg-search w-full h-9.5 rounded-xl border-0 bg-surface-muted text-ink text-[16px]" placeholder="搜索联系人或消息" value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
 
         {!needle && (
-          <div className="imsg-pinned-row">
+          <div className="imsg-pinned-row grid gap-3.5">
             <button type="button" className="imsg-pinned-card" onClick={openRealChat}>
               <div className="imsg-pinned-avatar !p-0 overflow-visible">
                 <CharacterAvatar src={avatarUrl} name={summary.characterName} className="w-full h-full rounded-full object-cover" />
@@ -59,7 +59,7 @@ export function MessagesSheet({ summary, avatarUrl, onClose, onOpenView }: Messa
                   <span className="absolute top-0.5 right-0.5 w-[13px] h-[13px] rounded-full" style={{ background: "var(--veil-imessage-blue)", border: "2.5px solid var(--veil-shell-solid)" }} />
                 )}
               </div>
-              <span className="imsg-pinned-name">{summary.characterName}</span>
+              <span className="text-[12px] font-medium text-ink tracking-[0.01em]">{summary.characterName}</span>
             </button>
             {([
               ["peter", "角色档案", <Sparkles key="s" size={24} strokeWidth={1.7} />, "var(--veil-accent)"],
@@ -67,7 +67,7 @@ export function MessagesSheet({ summary, avatarUrl, onClose, onOpenView }: Messa
             ] as const).map(([view, label, icon, color]) => (
               <button key={view} type="button" className="imsg-pinned-card" onClick={() => onOpenView(view)}>
                 <div className="imsg-pinned-avatar" style={{ background: "var(--veil-surface-muted)", color }}>{icon}</div>
-                <span className="imsg-pinned-name">{label}</span>
+                <span className="text-[12px] font-medium text-ink tracking-[0.01em]">{label}</span>
               </button>
             ))}
           </div>
@@ -78,7 +78,7 @@ export function MessagesSheet({ summary, avatarUrl, onClose, onOpenView }: Messa
             <button
               key={t.view}
               type="button"
-              className="imsg-row"
+              className="imsg-row appearance-none w-full border-0 bg-transparent flex items-center gap-3 text-left cursor-pointer"
               onClick={() => onOpenView(t.view)}
             >
               <div className="w-2.5 flex justify-center shrink-0">

@@ -38,8 +38,6 @@ class Character:
     glance: dict = None
     background: str = None
     voice_style: str = None
-    # None reuses the chat model.
-    background_provider: dict = None
     models: object = None
     context: dict = None
     persona_path: str = None
@@ -170,10 +168,7 @@ def _startup_models(root, character_id, cfg):
     else:
         _, provider_name, provider = peter_choice
     chat_output_limit, tools_output_limit = models.output_for(provider)
-    background_choice = models.startup_choice('background')
-    background_provider = (dict(MISSING_PROVIDER) if background_choice is None
-                           else background_choice[2])
-    return models, provider_name, provider, background_provider, chat_output_limit, tools_output_limit
+    return models, provider_name, provider, chat_output_limit, tools_output_limit
 
 
 def _enabled_table(table, name):
@@ -216,8 +211,7 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
             'reply_later_max_pending': positive_int(tools.get('reply_later_max_pending', 3)),
             'reply_later_daily_wakes': positive_int(tools.get('reply_later_daily_wakes', 20)),
         }
-        groups = tuple('web' if group == 'xiaohongshu' else group for group in raw_tools.get('tool_groups', ())
-                       if group not in ('desktop_files', 'build'))
+        groups = tuple(raw_tools.get('tool_groups', ()))
         if any(not isinstance(item, str) or item not in TOOL_GROUPS for item in groups):
             raise ValueError('tools.tool_groups may only list: ' + ', '.join(TOOL_GROUPS))
         tools['tool_groups'] = tuple(dict.fromkeys(groups))
@@ -264,7 +258,7 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
     screen_pop = cfg.get('screen_pop')
     if screen_pop is not None:
         screen_pop = {'enabled': _enabled_table(screen_pop, 'screen_pop')}
-    if tools is None and ((cfg.get('memory') or {}).get('mode') == 'native'
+    if tools is None and ((cfg.get('memory') or {}).get('enabled')
                           or (windows_observation or {}).get('enabled')
                           or (windows_interaction or {}).get('enabled')
                           or (screen_pop or {}).get('enabled')):
@@ -291,7 +285,7 @@ def load_character(root, character_id):
         if not persona:
             raise UserError('人设文件为空，请填写后重开。')
         persona_versions.snapshot(persona_path)
-        (models, provider_name, provider, background_provider,
+        (models, provider_name, provider,
          chat_output_limit, tools_output_limit) = _startup_models(root, character_id, cfg)
         (tools, windows_observation, windows_interaction,
          screen_pop) = _tool_settings(root, cfg, character_id, tools_output_limit)
@@ -339,8 +333,8 @@ def load_character(root, character_id):
         if voice is not None and voice.get('provider') != 'minimax':
             raise ValueError('unsupported voice provider')
         memory = dict(cfg.get('memory') or {})
-        if memory.get('enabled', False):
-            memory.pop('ombre_port', None)
+        memory.pop('mode', None)
+        memory.pop('ombre_port', None)
         profile = cfg.get('profile')
         if profile is not None:
             raw_profile = profile
@@ -372,12 +366,6 @@ def load_character(root, character_id):
                     if type(raw_budget) is not int or not 100 <= raw_budget <= 10000:
                         raise ValueError('profile.evidence_budget_ms must be an integer from 100 to 10000')
                     profile['evidence_budget_ms'] = raw_budget
-                if 'legacy_file' in raw_profile:
-                    legacy = raw_profile['legacy_file']
-                    if (not isinstance(legacy, str) or Path(legacy).name != legacy
-                            or not legacy.endswith('.md')):
-                        raise ValueError('profile.legacy_file must be a .md filename')
-                    profile['legacy_file'] = legacy
                 nested = raw_profile.get('relationship_base')
                 if isinstance(nested, dict):
                     profile['relationship_base'] = relationship_settings(profile | {'relationship_base': nested})
@@ -409,7 +397,7 @@ def load_character(root, character_id):
                          persona_path=str(persona_path),
                          background=str(background_path(persona_path)),
                          voice_style=str(voice_path(persona_path)),
-                         background_provider=background_provider, models=models, model_revision=models.revision,
+                         models=models, model_revision=models.revision,
                          context={'work_checkpoint': keep_checkpoint},
                          user_persona=user_persona, root=str(root), user_name=str(cfg.get('user_name') or '用户'))
     except UserError:

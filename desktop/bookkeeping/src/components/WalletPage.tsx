@@ -1,6 +1,6 @@
 import { useMemberNames } from '../ledger/memberNames';
 import {Segmented} from './Segmented';
-import {BottomSheet, SheetClose, sheetPanelClass} from './BottomSheet';
+import {BottomSheet, SheetHeader, sheetPanelClass} from './BottomSheet';
 import React, { useState } from 'react';
 import {
   Banknote,
@@ -71,11 +71,7 @@ function AccountEditor({initial, onClose, onAddAccount, onDeleteAccount}:
   return (
     <BottomSheet label={title} onClose={close}>
       <form className={sheetPanelClass} onSubmit={e => { e.preventDefault(); void save(false); }}>
-        <div className="w-9 h-1 rounded-full bg-ledger-border mx-auto mb-3.5" />
-        <div className="flex items-center justify-between mb-4">
-          <h3 className="text-[16px] font-semibold">{title}</h3>
-          <SheetClose onClose={close} />
-        </div>
+        <SheetHeader title={title} onClose={close} />
         <fieldset className="space-y-2.5" disabled={saving}>
           <input aria-label="账户名称" required maxLength={24} value={account.name} className={inputClass}
             onChange={e => setAccount({...account, name: e.target.value})} placeholder="账户名称（如：信用卡、外币卡）" />
@@ -100,18 +96,8 @@ function AccountEditor({initial, onClose, onAddAccount, onDeleteAccount}:
   );
 }
 
-export const WalletPage: React.FC<WalletPageProps> = ({
-  activeMember,
-  onChangeMember,
-  lanWallet,
-  accounts,
-  peterWalletState,
-  apiLink,
-  onPeterAction,
-  onSelectReceipt,
-  onAddAccount,
-  onDeleteAccount,
-}) => {
+export const WalletPage: React.FC<WalletPageProps> = (props) => {
+  const { peterWalletState } = props;
   const [peterActionMode, setPeterActionMode] = useState<PeterSheetActionMode | null>(null);
   const names = useMemberNames();
   const [editingAccount, setEditingAccount] = useState<RealAccount | null>(null);
@@ -139,9 +125,9 @@ export const WalletPage: React.FC<WalletPageProps> = ({
     id: newId(), name: '', subtitle: '自定义账户', kind: 'bank', accentColor: '#95779E', balance: 0,
   });
   return (
-    <div className={onChangeMember ? 'px-4 pt-2 pb-6 space-y-4' : 'space-y-4'}>
-      {onChangeMember && (
-        <Segmented label="钱包成员" value={activeMember} onChange={onChangeMember}
+    <div className={props.onChangeMember ? 'px-4 pt-2 pb-6 space-y-4' : 'space-y-4'}>
+      {props.onChangeMember && (
+        <Segmented label="钱包成员" value={props.activeMember} onChange={props.onChangeMember}
           className="grid grid-cols-2 gap-1 p-1 rounded-[14px] bg-ledger-surface-muted"
           buttonClass="h-9 rounded-[11px] text-[12.5px] inline-flex items-center justify-center gap-1.5"
           options={[
@@ -150,7 +136,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
           ]} />
       )}
 
-      {activeMember === 'peter' ? (
+      {props.activeMember === 'peter' ? (
         <div className="space-y-4">
           <section
             aria-label={names.peter + " 的口袋零花钱"}
@@ -255,7 +241,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                     <button
                       key={item.id}
                       type="button"
-                      onClick={() => onSelectReceipt(item)}
+                      onClick={() => props.onSelectReceipt(item)}
                       className="w-full py-3.5 flex items-start justify-between gap-3 text-left hover:bg-ledger-shell-solid/70 active:bg-[#F4EDE3] rounded-lg px-1 -mx-1 transition-colors"
                     >
                       <div className="min-w-0 flex-1">
@@ -291,12 +277,12 @@ export const WalletPage: React.FC<WalletPageProps> = ({
 
             <div className="mt-3 text-[11.5px] text-ledger-ink-muted">总余额 · 名下账户汇总</div>
             <div className="mt-1 font-serif-num text-[38px] leading-[1.08] font-semibold tracking-[-0.02em] text-ledger-ink">
-              {formatSignedCurrency(lanWallet.balance)}
+              {formatSignedCurrency(props.lanWallet.balance)}
             </div>
 
             <div className="mt-3.5 pt-3 border-t border-[#E3D9CA] flex items-center justify-between text-[11.5px] text-ledger-ink-secondary tabular-nums">
-              <span>本月收入 <strong className="font-medium text-[#4E8A74]">¥{formatCurrency(lanWallet.monthlyIncome)}</strong></span>
-              <span>本月支出 <strong className="font-medium">¥{formatCurrency(lanWallet.monthlyExpense)}</strong></span>
+              <span>本月收入 <strong className="font-medium text-[#4E8A74]">¥{formatCurrency(props.lanWallet.monthlyIncome)}</strong></span>
+              <span>本月支出 <strong className="font-medium">¥{formatCurrency(props.lanWallet.monthlyExpense)}</strong></span>
             </div>
           </section>
 
@@ -316,7 +302,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
             </div>
 
             <div className="warm-card rounded-[20px] overflow-hidden divide-y divide-ledger-surface-muted">
-              {accounts.map(acc => {
+              {props.accounts.map(acc => {
                 const Icon = accountKinds[acc.kind].Icon;
                 return (
                   <button key={acc.id} type="button" onClick={() => setEditingAccount(acc)}
@@ -337,15 +323,15 @@ export const WalletPage: React.FC<WalletPageProps> = ({
             </div>
           </section>
 
-          {apiLink}
+          {props.apiLink}
         </div>
       )}
 
       {peterActionMode && <PeterActionSheet mode={peterActionMode} wallet={peterWalletState}
-        onClose={() => setPeterActionMode(null)} onConfirm={onPeterAction} />}
+        onClose={() => setPeterActionMode(null)} onConfirm={props.onPeterAction} />}
 
       {editingAccount && <AccountEditor initial={editingAccount} onClose={() => setEditingAccount(null)}
-        onAddAccount={onAddAccount} onDeleteAccount={onDeleteAccount} />}
+        onAddAccount={props.onAddAccount} onDeleteAccount={props.onDeleteAccount} />}
     </div>
   );
 };

@@ -1,22 +1,13 @@
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ChevronLeft, X } from "lucide-react";
-import { useDismiss } from "./uiPrimitives";
+import { ChevronLeft } from "lucide-react";
+import { CloseButton, useDismiss } from "./uiPrimitives";
 
 function portal(node: ReactNode) {
   return typeof document !== "undefined" ? createPortal(node, document.body) : node;
 }
 
-export function ModalShell({
-  open,
-  onClose,
-  ariaLabel,
-  maxWidth = "max-w-[420px]",
-  zIndex = "z-50",
-  role = "dialog",
-  panelClassName = "rounded-[26px] p-5",
-  children,
-}: {
+export function ModalShell(props: {
   open: boolean;
   onClose: () => void;
   ariaLabel: string;
@@ -26,17 +17,18 @@ export function ModalShell({
   panelClassName?: string;
   children: ReactNode;
 }) {
-  useDismiss(open, onClose);
-  if (!open) return null;
+  const { maxWidth = "max-w-[420px]", zIndex = "z-50", role = "dialog", panelClassName = "rounded-[26px] p-5" } = props;
+  useDismiss(props.open, props.onClose);
+  if (!props.open) return null;
   return portal(
     <div
       className={`fixed inset-0 ${zIndex} flex items-center justify-center p-4`}
       style={{ overscrollBehavior: "none" }}
       role={role}
       aria-modal="true"
-      aria-label={ariaLabel}
+      aria-label={props.ariaLabel}
     >
-      <div className="veil-backdrop-enter absolute inset-0 bg-black/26 backdrop-blur-[5px]" style={{ touchAction: "none" }} onClick={onClose} aria-hidden="true" />
+      <div className="veil-backdrop-enter absolute inset-0 bg-black/26 backdrop-blur-[5px]" style={{ touchAction: "none" }} onClick={props.onClose} aria-hidden="true" />
       <div
         className={`veil-pop-enter relative z-10 w-full max-h-[90dvh] overflow-y-auto veil-scroll ${maxWidth} ${panelClassName}`}
         style={{
@@ -46,9 +38,37 @@ export function ModalShell({
           color: "var(--veil-ink)",
         }}
       >
-        {children}
+        {props.children}
       </div>
     </div>,
+  );
+}
+
+export function ConfirmDialog(props: {
+  open: boolean;
+  label: string;
+  title: string;
+  confirm: string;
+  busy?: boolean;
+  disabled?: boolean;
+  danger?: boolean;
+  onClose: () => void;
+  onConfirm: () => void;
+  children?: ReactNode;
+}) {
+  const button = "px-4 py-2 rounded-full text-sm cursor-pointer disabled:opacity-40";
+  const tone = props.danger ? "text-danger bg-surface-muted" : "bg-accent-soft text-accent";
+  return (
+    <ModalShell open={props.open} onClose={() => !props.busy && props.onClose()} ariaLabel={props.label}
+      maxWidth="max-w-[320px]" zIndex="z-[90]" role="alertdialog">
+      <h2 className="text-base font-medium">{props.title}</h2>
+      {props.children && <p className="mt-2 text-sm text-ink-muted">{props.children}</p>}
+      <div className="flex justify-end gap-2 mt-5">
+        <button type="button" className={button} disabled={props.busy} onClick={props.onClose}>取消</button>
+        <button type="button" className={button + " " + tone} disabled={props.busy || props.disabled}
+          onClick={props.onConfirm}>{props.confirm}</button>
+      </div>
+    </ModalShell>
   );
 }
 
@@ -116,15 +136,7 @@ export function DrawerShell({
         {mobileFullPage ? (
           <span className="w-[62px] shrink-0" aria-hidden="true" />
         ) : (
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={`关闭${title}`}
-            className="w-8 h-8 rounded-full flex items-center justify-center cursor-pointer transition-colors hover:bg-black/[0.05]"
-            style={{ backgroundColor: "var(--veil-surface-muted)", color: "var(--veil-ink-secondary)" }}
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <CloseButton onClose={onClose} label={`关闭${title}`} />
         )}
       </header>
       <div

@@ -380,14 +380,10 @@ class AutonomyController:
             next_at = rhythm['until'] + timedelta(minutes=self._natural_wait(rhythm['until'], self._mean_interval({'mode': 'normal'})))
         return self.started_at + timedelta(minutes=self._natural_wait(self.started_at, mean)) if next_at < self.started_at else next_at
 
-    def _next_wake_details(self):
+    def next_wake(self):
         state = self.activity.snapshot()
-        if not state['enabled']:
-            return None, '自主活动已暂停。'
-        if activity_paused(self.chat.cfg, 'autonomy'):
-            return None, '自主活动未分配可用模型，已暂停，闹钟保留。'
-        if self._eligible_count() >= self.daily_max_runs:
-            return None, '今日自主活动次数已用完。'
+        if not state['enabled'] or activity_paused(self.chat.cfg, 'autonomy') or self._eligible_count() >= self.daily_max_runs:
+            return None
         periodic = self._periodic_next_wake(state)
         if periodic is not None and self.quiet_enabled() and (bounds := self._quiet_bounds(max(periodic, datetime.now().astimezone()))):
             periodic = max(periodic, bounds[1])
@@ -396,12 +392,9 @@ class AutonomyController:
             if self.quiet_enabled() and self._quiet_bounds(alarm_at):
                 continue
             if periodic is None or alarm_at <= periodic:
-                return alarm_at, alarm['reason']
+                return alarm_at
             break
-        if periodic is None:
-            rhythm = self._read_rhythm()
-            return None, identity_text(f'{{character_name}} 自己暂停了自然醒，{rhythm["until"].strftime("%H:%M")} 恢复；他定的闹钟照常。', getattr(self.chat, 'cfg', None))
-        return periodic, None
+        return periodic
 
     def _recover_active(self):
         try:
@@ -422,9 +415,10 @@ class AutonomyController:
             return
         budget, character = self.chat.budget, self.chat.cfg.id
         pending = getattr(self.chat, 'pending_approvals', None)
+        cost = budget.wake_cost(character, wake_id)
         # A paid dispatch can settle at zero and still consume its grant.
         if (pending is not None
-                and not budget.wake_cost(character, wake_id)
+                and not cost
                 and not budget.wake_paid_dispatched(character, wake_id)):
             pending.release_unsent_budget_grant(wake_id)
         tools = interrupted_wake_tools(self.chat.store.read_incremental(f'{character}/tools.jsonl'), wake_id)
@@ -435,7 +429,7 @@ class AutonomyController:
             'result': '被打断',
             'result_reason': '后台任务中断。', 'current_focus': '',
             'next_step': '',
-            'cost_cny': str(budget.wake_cost(character, wake_id, recover_legacy=True)),
+            'cost_cny': str(cost),
         })
         self.active_path.unlink(missing_ok=True)
 
@@ -509,9 +503,6 @@ class AutonomyController:
     def _eligible_count(self, day=None):
         return self.activity.wake_count(self.rows, day or self._today())
 
-    def next_wake(self):
-        return self._next_wake_details()[0]
-
     def _wake_blocked(self, current, due_alarms, *, garden=False):
         limit = self.daily_max_runs
         if self._eligible_count() >= limit:
@@ -581,17 +572,13 @@ class AutonomyController:
         return True
 
     def status(self):
-        next_at, next_reason = self._next_wake_details()
-        history = _activity_history(self.chat, self.rows[-20:])
-        last = history[-1] if history else None
+        next_at = self.next_wake()
         return {
             'next_wake_at': next_at.isoformat() if next_at else None,
-            'next_wake_reason': '当前没有已排定的唤醒时间。' if next_at is None and next_reason is None else next_reason,
-            'last_result': (f"{last['result']}：{last['result_reason']}" if last else '')[:180],
-            'last_activity': last, 'activity_history': history, 'activity_stats': daily_activity_stats(self.rows),
+            'activity_history': _activity_history(self.chat, self.rows[-20:]),
+            'activity_stats': daily_activity_stats(self.rows),
             'autonomy_busy': self.active, 'wakes_today': self._eligible_count(), 'daily_max_runs': self.daily_max_runs,
-            'quiet_hours': self.quiet_text() or None, 'quiet_enabled': self.quiet_enabled(), 'rhythm': self.rhythm_text(),
-            'scheduled_wakes': [{'id': a['alarm_id'], 'at': a['at'], 'note': a['reason']} for a in self._pending_alarms()],
+            'quiet_hours': self.quiet_text() or None, 'quiet_enabled': self.quiet_enabled(),
         }
 
     def _recall_query(self, wake_reason=None):

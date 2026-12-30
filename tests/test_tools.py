@@ -342,10 +342,6 @@ class ToolPolicyTests(unittest.TestCase):
 
 class ToolLoopTests(unittest.TestCase):
     def setUp(self):
-        # These tests isolate chat/tool dispatch; calendar workers have their own tests.
-        calendar = patch('veil.life.life_records.LifeRecords.auto_record_enabled', return_value=False)
-        calendar.start()
-        self.addCleanup(calendar.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -1304,14 +1300,14 @@ max_result_bytes = 200
 
     def test_calibrated_social_schema_expansion_fits_the_65k_model_limit(self):
         self.cfg.provider['max_input_tokens'] = 65_536
-        self.cfg.tools['tool_groups'] = ('social',)
+        self.cfg.tools['tool_groups'] = ('garden_forum',)
         request_id, _ = self.budget.reserve(self.cfg)
         self.budget.settle(request_id, self.cfg, 12_000, 20, 0, input_bytes=60_000)
 
         social_schema = {'type': 'function', 'function': {
             'name': 'mcp__galatea_garden__get_thread', 'description': 'x' * 150_000,
             'parameters': {'type': 'object', 'properties': {}}}}
-        expand = self.tool_call('expand_capability', '{"groups":["social"],"tools":["get_thread"]}', 'expand')
+        expand = self.tool_call('expand_capability', '{"groups":["garden_forum"],"tools":["get_thread"]}', 'expand')
         read = self.tool_call('mcp__galatea_garden__get_thread', '{}', 'read')
         responses = [self.message([expand]), self.message([read]),
                      self.message(content='I read the posts and finished the reply.')]
@@ -1354,12 +1350,12 @@ max_result_bytes = 200
     def test_context_limit_stop_is_an_error_not_a_peter_reply(self):
         self.cfg.provider['max_input_tokens'] = 8000
         self.cfg.name = 'Mira'
-        self.cfg.tools['tool_groups'] = ('social',)
+        self.cfg.tools['tool_groups'] = ('garden_forum',)
         social_schema = {'type': 'function', 'function': {
             'name': 'mcp__galatea_garden__get_thread', 'description': 'x' * 100_000,
             'parameters': {'type': 'object', 'properties': {}}}}
         model = Mock(side_effect=lambda messages, **_kwargs: (
-            self.message([self.tool_call('expand_capability', '{"groups":["social"],"tools":["get_thread"]}', 'expand')]),
+            self.message([self.tool_call('expand_capability', '{"groups":["garden_forum"],"tools":["get_thread"]}', 'expand')]),
             max(1, round(request_byte_size(messages, _kwargs.get('tools')) * 0.1)), 20, 0))
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, output=output.append)

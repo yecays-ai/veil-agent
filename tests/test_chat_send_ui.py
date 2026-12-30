@@ -144,6 +144,30 @@ class ChatSendUITests(unittest.TestCase):
 
         return fixture, token, request
 
+    def test_phone_new_conversation_can_queue_while_replying(self):
+        fixture, token, _ = self.paired_chat()
+        chat = fixture.hub.chat
+        fixture._attach_chat(chat)
+        fixture.hub.busy = True
+        with chat_browser(fixture, token) as (browser, port, expect):
+            phone = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+            open_phone_chat(phone, port, token)
+            phone.get_by_role('button', name='聊天设置').tap()
+            new_chat = phone.get_by_role('button', name='新对话', exact=True)
+            expect(new_chat).to_be_enabled(timeout=3000)
+            new_chat.tap()
+            confirm = phone.get_by_role('alertdialog', name='新对话')
+            expect(confirm).to_be_visible()
+            expect(confirm.get_by_role('button', name='开始')).to_be_enabled()
+            with phone.expect_response(lambda response: '/api/send' in response.url) as receipt:
+                confirm.get_by_role('button', name='开始').tap()
+            self.assertEqual(receipt.value.status, 200)
+            self.assertEqual(str(fixture.hub.input_coordinator.peek_head()), '/new')
+            self.assertFalse(any(e['kind'] == 'reset' for e in fixture.hub.events))
+            fixture._run_one_chat_input(chat)
+            self.assertTrue(any(e['kind'] == 'reset' for e in fixture.hub.events))
+            fixture.model.assert_not_called()
+
     def test_band_setup_scans_only_on_request_and_requires_confirmation(self):
         fixture, token, _ = self.paired_chat()
         band = dict(name='HUAWEI Band 9', target='fixture-band')
@@ -563,7 +587,12 @@ class ChatSendUITests(unittest.TestCase):
             desk = desktop_page(browser, request, '?view=life')
             phone = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
             phone.goto(f'http://127.0.0.1:{port}/mobile/?t={token}&view=life')
-            expect(phone.get_by_role('button', name='自动入历')).to_be_enabled()
+            add = phone.get_by_role('button', name='添加记录')
+            capture = phone.locator('form').filter(has=add).get_by_role('textbox')
+            capture.fill('Readiness probe')
+            expect(add).to_be_enabled()
+            capture.fill('')
+            expect(phone.get_by_role('button', name='自动入历')).to_have_count(0)
             records = fixture.hub.chat.life_records
             records.invoke({'action': 'create', 'kind': 'event', 'title': 'Shared outing', 'date': date.today().isoformat()})
             for page in (desk, phone):
@@ -960,7 +989,10 @@ class ChatSendUITests(unittest.TestCase):
         chat = fixture.hub.chat
         undo = 'd' * 24
         row = chat.life_records.write({'kind': 'event', 'title': 'Fictional outing', 'date': date.today().isoformat()},
-                                      'character', auto=True, undo_id=undo)
+                                      'character')
+        # Fixture for a still-reversible receipt from the retired calendar worker.
+        chat.store.append(f'{chat.cfg.id}/calendar-agreements.jsonl',
+                          {'at': row['updated_at'], 'undo_id': undo, 'before': None, 'after': row})
         fixture.hub.push('notice', 'Calendar fixture', life_id=row['id'], calendar_undo_id=undo)
         with chat_browser(fixture, token) as (browser, port, expect):
             desk = desktop_page(browser, request)
@@ -969,16 +1001,10 @@ class ChatSendUITests(unittest.TestCase):
             mobile.goto(f'http://127.0.0.1:{port}/mobile/?t={token}&view=chat')
             mobile.get_by_role('button', name='查看', exact=True).click()
             expect(mobile.get_by_text('Fictional outing', exact=True).first).to_be_visible()
-            toggle = mobile.get_by_role('button', name='自动入历')
-            previous = toggle.get_attribute('aria-pressed')
-            toggle.click()
-            expect(toggle).not_to_have_attribute('aria-pressed', previous)
             desk.get_by_role('button', name='撤销', exact=True).click()
             expect(desk.get_by_text('已撤销自动入历', exact=True)).to_be_visible()
             expect(mobile.get_by_text('Fictional outing', exact=True)).to_have_count(0)
             mobile.reload()
-            expect(toggle).to_be_visible()
-            expect(toggle).not_to_have_attribute('aria-pressed', previous)
             expect(mobile.get_by_text('Fictional outing', exact=True)).to_have_count(0)
         fixture.model.assert_not_called()
 
@@ -1554,10 +1580,15 @@ class ChatSendUITests(unittest.TestCase):
                     first_bubble = page.locator(f'[data-message-id="{first}"]')
                     second_bubble = page.locator(f'[data-message-id="{second}"]')
                     expect(first_bubble).to_be_visible()
-                    self.assertTrue(fixture.call('/api/chat/search?favorites=1')[1]['items'])
+                    self.assertEqual([row['id'] for row in fixture.call('/api/chat/search?favorites=1')[1]['items']], [first])
                     second_bubble.click(button='right')
-                    page.get_by_text('收藏',exact=True).click()
-                    self.assertTrue(fixture.wait(lambda: len(fixture.call('/api/chat/search?favorites=1')[1]['items']) == 2))
+                    with page.expect_response(lambda res: res.url.endswith('/api/message/action') and res.request.method == 'POST'
+                                              and res.request.post_data_json == {'action': 'favorite', 'message_id': second, 'favorite': True}) as favorite:
+                        page.get_by_text('收藏',exact=True).click()
+                    self.assertEqual(favorite.value.status, 200)
+                    self.assertEqual(favorite.value.request.post_data_json,
+                                     {'action': 'favorite', 'message_id': second, 'favorite': True})
+                    self.assertCountEqual([row['id'] for row in fixture.call('/api/chat/search?favorites=1')[1]['items']], [first, second])
                     page.get_by_role('button',name='打开收藏页面').click()
                     tabs = page.get_by_role('tab',name=re.compile('的收藏 · 1'))
                     expect(tabs).to_have_count(2)
@@ -1566,8 +1597,13 @@ class ChatSendUITests(unittest.TestCase):
                     tabs.first.click()
                     page.get_by_role('button',name='定位原消息').click()
                     second_bubble.click(button='right')
-                    page.get_by_text('取消收藏',exact=True).click()
-                    self.assertTrue(fixture.wait(lambda: len(fixture.call('/api/chat/search?favorites=1')[1]['items']) == 1))
+                    with page.expect_response(lambda res: res.url.endswith('/api/message/action') and res.request.method == 'POST'
+                                              and res.request.post_data_json == {'action': 'favorite', 'message_id': second, 'favorite': False}) as favorite:
+                        page.get_by_text('取消收藏',exact=True).click()
+                    self.assertEqual(favorite.value.status, 200)
+                    self.assertEqual(favorite.value.request.post_data_json,
+                                     {'action': 'favorite', 'message_id': second, 'favorite': False})
+                    self.assertEqual([row['id'] for row in fixture.call('/api/chat/search?favorites=1')[1]['items']], [first])
 
                 answers = []
                 worker = Thread(target=lambda: answers.append(fixture.hub.approval('Fictional approval')), daemon=True)

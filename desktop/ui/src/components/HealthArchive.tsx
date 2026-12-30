@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Archive, ArrowLeft } from "lucide-react";
 import { api, fetchArchive } from "../liveChat";
-import { errorText, fieldFull, MemoryButton, surface, useMemoryDraftGuard, useMemoryRead } from "./MemoryUi";
+import { errorText, fieldFull, MemoryButton, useMemoryDraftGuard, useMemoryRead } from "./MemoryUi";
 
 import { ReportBody } from "./ReportBody";
 
@@ -163,7 +163,7 @@ export function HealthArchive({ open }: { open: (id: string) => void }) {
             show("create");
           }}>＋ 放入报告</MemoryButton>
         </div>
-        {!list.loading && !issues.length && !error && <div style={surface} className="rounded-3xl px-5 py-14 text-center">
+        {!list.loading && !issues.length && !error && <div className="rounded-3xl px-5 py-14 text-center veil-card-strong text-ink">
           <Archive className="mx-auto mb-4 opacity-60" size={32}/>
           <p className="font-medium">等待第一份体检报告</p>
           <p className="text-sm mt-2 opacity-70">收录后，按年月翻阅检查结果和角色批注。</p>
@@ -195,7 +195,7 @@ export function HealthArchive({ open }: { open: (id: string) => void }) {
             <MemoryButton onClick={() => show("artwork")}>管理作品</MemoryButton>
           </>}
           {other && <span className="exam-swipe">左右滑动对照</span>}
-          {alternatives.length > 0 && <select style={surface} className="rounded-xl p-2 min-w-0 max-w-full" aria-label="对照期号"
+          {alternatives.length > 0 && <select className="rounded-xl p-2 min-w-0 max-w-full veil-card-strong text-ink" aria-label="对照期号"
             value={other?.id ?? ""} onChange={e => e.target.value ? request("compare", e.target.value) : setOther(undefined)}>
             <option value="">{other ? "退出对照" : "选择另一期对照"}</option>
             {alternatives.map(id => <option key={id} value={id}>No.{id.slice(11)} · {id.slice(0,10)}</option>)}
@@ -211,8 +211,8 @@ export function HealthArchive({ open }: { open: (id: string) => void }) {
       </>}
       {mode !== "list" && mode !== "read" && <>
         {mode === "create" && <div className="footprints flex gap-3 text-sm">
-          <label className="min-w-0 flex-1">体检日期<input className={fieldFull} style={surface} type="date" value={day} onChange={e => setDay(e.target.value)}/></label>
-          <label className="w-24 shrink-0">期号<input className={fieldFull} style={surface} inputMode="numeric" maxLength={6} value={number} onChange={e => setNumber(e.target.value.replace(/\D/g,""))}/></label>
+          <label className="min-w-0 flex-1">体检日期<input className={fieldFull + " veil-card-strong text-ink"} type="date" value={day} onChange={e => setDay(e.target.value)}/></label>
+          <label className="w-24 shrink-0">期号<input className={fieldFull + " veil-card-strong text-ink"} inputMode="numeric" maxLength={6} value={number} onChange={e => setNumber(e.target.value.replace(/\D/g,""))}/></label>
         </div>}
         {mode !== "artwork" && <>
         <p className="text-sm leading-6 opacity-75">{mode === "notes" ? "用与报告相同的 ## 小标题把批注贴在对应段落，也可以直接写总评。"
@@ -234,7 +234,7 @@ export function HealthArchive({ open }: { open: (id: string) => void }) {
           catch (e) { setError(errorText(e)); }
           finally { setBusy(false); }
         }}/>
-        <textarea style={surface} className={fieldFull} rows={13} aria-label={labels[mode]} value={text} onChange={e => setText(e.target.value)}/>
+        <textarea className={fieldFull + " veil-card-strong text-ink"} rows={13} aria-label={labels[mode]} value={text} onChange={e => setText(e.target.value)}/>
         </>}
         {mode !== "notes" && <>
           <label className="block text-sm">附上作品 · SVG、PNG、JPEG、WebP、GIF

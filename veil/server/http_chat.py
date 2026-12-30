@@ -34,7 +34,6 @@ from veil.server.http_transport import (
 
 class ChatRoutes:
     def _get_events(self, query):
-        self.hub.last_client_seen = time.time()
         try:
             after = max(0, int((query.get('after') or ['0'])[0]))
         except ValueError:

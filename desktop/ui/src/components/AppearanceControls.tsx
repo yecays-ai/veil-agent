@@ -1,6 +1,6 @@
 import { RotateCcw } from "lucide-react";
 import { ImageFilePicker, useImageCrop } from "./ImagePicker";
-import { RangeSliders, VEIL_ACCENT_STYLE, VEIL_PANEL, VEIL_PANEL_STYLE } from "./uiPrimitives";
+import { RangeSliders, Segments, VEIL_PANEL, VEIL_PANEL_STYLE } from "./uiPrimitives";
 import type { DesktopAppearance } from "./VeilWallpaperLayer";
 
 const cardStyle = { backgroundColor: "var(--veil-surface)", border: "1px solid var(--veil-border)" };
@@ -32,8 +32,7 @@ function CustomCssSection({ chat, value, onChange }: {
           <button
             type="button"
             onClick={() => onChange("")}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11.5px] cursor-pointer shrink-0"
-            style={{ ...VEIL_PANEL_STYLE, color: "var(--veil-ink-secondary)" }}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11.5px] cursor-pointer shrink-0 veil-card-strong text-ink-secondary"
           >
             <RotateCcw className="w-3 h-3" />
             <span>清空</span>
@@ -61,8 +60,7 @@ function CustomCssSection({ chat, value, onChange }: {
         placeholder={chat
           ? "/* 仅影响聊天室，覆盖全局样式 */\n.veil-bubble-user {\n  /* border-radius: 24px; */\n}"
           : "/* 示例：覆盖全局强调色或圆角 */\n:root {\n  /* --veil-accent: #9a7d4f; */\n}"}
-        className="w-full rounded-[14px] px-3 py-2.5 font-mono-num text-[12px] leading-relaxed focus:outline-none resize-y"
-        style={{ ...VEIL_PANEL_STYLE, color: "var(--veil-ink)" }}
+        className="w-full rounded-[14px] px-3 py-2.5 font-mono-num text-[12px] leading-relaxed focus:outline-none resize-y veil-card-strong text-ink"
       />
     </section>
   );
@@ -155,7 +153,7 @@ export function AppearanceControls({
           />
         </section>
       ) : (
-        <section className={`${VEIL_PANEL} space-y-5`} style={VEIL_PANEL_STYLE}>
+        <section className={`${VEIL_PANEL} space-y-5 veil-card-strong`}>
           <h2 className="text-[14.5px] font-semibold">通透度与阅读偏好</h2>
           <RangeSliders
             className="grid grid-cols-1 sm:grid-cols-2 gap-5"
@@ -168,18 +166,9 @@ export function AppearanceControls({
           <div className="pt-4 flex items-center justify-between gap-3 flex-wrap border-t border-hairline">
             <div className="text-[13px] font-medium">聊天气泡字号</div>
             <div className="flex items-center gap-1.5 p-1 rounded-full bg-surface-muted">
-              {([["compact", "紧凑"], ["normal", "标准"], ["large", "舒适"]] as const).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  aria-pressed={appearance.fontSize === id}
-                  onClick={() => patch({ fontSize: id })}
-                  className="px-3.5 py-1.5 rounded-full text-[12px] font-medium cursor-pointer transition-colors"
-                  style={appearance.fontSize === id ? VEIL_ACCENT_STYLE : { backgroundColor: "transparent", color: "var(--veil-ink-secondary)" }}
-                >
-                  {label}
-                </button>
-              ))}
+              <Segments buttons accent value={appearance.fontSize} onChange={(fontSize) => patch({ fontSize })}
+                items={[["compact", "紧凑"], ["normal", "标准"], ["large", "舒适"]]}
+                className="px-3.5 py-1.5 rounded-full text-[12px]" />
             </div>
           </div>
         </section>

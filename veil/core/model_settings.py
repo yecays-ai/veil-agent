@@ -21,14 +21,14 @@ from veil.paths import atomic_write_bytes, snapshot_base64, sync_directory
 
 BUILTIN_PREFIX = 'builtin:'
 OPTIONAL_ROLES = ('delegate', 'image_gen', 'translation')
-ROLES = ('peter', 'autonomy', 'background', 'dream', 'glance', *OPTIONAL_ROLES)
+ROLES = ('peter', 'autonomy', 'dream', 'glance', *OPTIONAL_ROLES)
 GLANCE_DEFAULT_MODEL = 'grok-4.6'
 PROTOCOLS = ('openai', 'gemini_native')
 INPUT_MODALITIES = ('text', 'image', 'audio', 'pdf', 'video')
 PROTOCOL_FIELDS = ('requires_user_wake',)
 MODEL_CAPABILITIES = ('provider_output_tokens', 'reasoning_field', 'input_modalities', *PROTOCOL_FIELDS)
 FOLLOW_CHAT = 'follow-chat'
-ROLE_LABELS = {'peter': '聊天', 'autonomy': '自主活动', 'background': '记忆后台', 'dream': 'Dream',
+ROLE_LABELS = {'peter': '聊天', 'autonomy': '自主活动', 'dream': 'Dream',
                'glance': '瞄一眼', 'delegate': '委派任务', 'image_gen': '生图模型', 'translation': '翻译'}
 DEFAULT_DAILY, DEFAULT_MONTHLY, MAX_DAILY_CAP = Decimal('10'), Decimal('300'), Decimal(1000)
 DEFAULT_MAX_INPUT, MAX_OUTPUT_TOKENS = 32768, 2_000_000
@@ -156,12 +156,11 @@ def _check_modalities(modalities, *, unique=False):
     return list(dict.fromkeys(modalities))
 
 
-def _route_key(provider, *, legacy=False):
+def _route_key(provider):
     if not provider:
         return None
-    parts = [provider.get('api_key_env'), (provider.get('base_url') or '').rstrip('/'), provider.get('model')]
-    if not legacy:
-        parts.append(provider.get('protocol', 'openai'))
+    parts = [provider.get('api_key_env'), (provider.get('base_url') or '').rstrip('/'),
+             provider.get('model'), provider.get('protocol', 'openai')]
     return json.dumps(parts, ensure_ascii=False, separators=(',', ':'))
 
 
@@ -173,9 +172,7 @@ def billing_route_key(provider):
 def request_options_for(provider, data, role):
     generic = data.get('request_options', {}).get(role, {})
     by_route = data.get('route_request_options', {}).get(role, {})
-    scoped = by_route.get(_route_key(provider))
-    if scoped is None and provider:
-        scoped = by_route.get(_route_key(provider, legacy=True), {})
+    scoped = by_route.get(_route_key(provider), {})
     if provider and provider.get('protocol') == PLAN_PROTOCOL:
         return {k: v for k, v in (scoped or {}).items() if k == 'reasoning_effort'}
     return {**generic, **(scoped or {})}
@@ -219,8 +216,6 @@ def request_config(cfg, role, default, *, ceiling=False, chat_limit=True):
     mid = models._effective_id(data, role)
     if not (p := models._provider(data, mid)):
         raise SettingsError('请先在模型设置里选择可用的模型。')
-    if role == 'peter' and p.get('billing') == 'subscription':
-        return request_config(cfg, 'background', default, ceiling=ceiling, chat_limit=chat_limit)
     follow = role == 'dream' and models._selected(data, role) == FOLLOW_CHAT
     options = request_options_for(p, data, 'peter' if follow else role)
     if role == 'dream':
@@ -385,7 +380,14 @@ class ModelSettings:
             r: {k: {n: v for n, v in self._request_options({r: o}).get(r, {}).items() if n in ROUTE_REQUEST_FIELDS} for k, o in by.items()}
             for r, by in profiles.items()
         }
-        self._store_options(data, self._request_options(raw.get('request_options', {})), migrate='route_request_options' not in raw)
+        try:
+            if any(not isinstance(parts := json.loads(key), list) or len(parts) != 4
+                   for by in profiles.values() for key in by):
+                raise ValueError
+        except (TypeError, ValueError):
+            raise SettingsError('Old model route keys require conversion with VEIL 41d7e65b.') from None
+        if any(set(values) & ROUTE_REQUEST_FIELDS for values in data['request_options'].values()):
+            raise SettingsError('Old generic request options require conversion with VEIL 41d7e65b.')
         return data
 
     def _settings_options(self, fields, *, persisted=False):
@@ -455,25 +457,23 @@ class ModelSettings:
     def _active_provider(self, data, role):
         return self._provider(data, self._effective_id(data, role)) or {}
 
-    def _store_options(self, data, options, *, migrate=False, previous=None):
+    def _store_options(self, data, options, *, previous):
         profiles, generic = data['route_request_options'], {}
         data['request_options'] = generic
         for role in ROLES:
             cur = options.get(role, {})
             active = self._active_provider(data, role)
-            if previous and active.get('protocol') == PLAN_PROTOCOL:
+            if active.get('protocol') == PLAN_PROTOCOL:
                 if set(cur) - {'reasoning_effort'}:
                     raise SettingsError('ChatGPT 订阅仅支持设置推理强度 reasoning_effort，无法指定输出上限。')
                 cur = {**cur, **previous['request_options'].get(role, {})}
             if basic := {k: v for k, v in cur.items() if k not in ROUTE_REQUEST_FIELDS}:
                 generic[role] = basic
-            if not migrate and previous is None:
-                continue
             route = _route_key(active)
-            before = self._active_provider(previous, role) if previous is not None else {}
+            before = self._active_provider(previous, role)
             scoped = {k: v for k, v in cur.items() if k in ROUTE_REQUEST_FIELDS}
-            if route is None or (previous is not None and _route_key(before) != route):
-                old = request_options_for(before, previous, role) if previous is not None else {}
+            if route is None or _route_key(before) != route:
+                old = request_options_for(before, previous, role)
                 if scoped and any(old.get(k) != v for k, v in scoped.items()):
                     raise SettingsError('请先保存模型选择，再设置该模型的专属请求参数。')
                 continue
@@ -637,6 +637,8 @@ class ModelSettings:
             return self._selected(self.data, role)
 
     def _selected(self, data, role):
+        if role not in ROLES:
+            raise SettingsError('不认识的用途。')
         if role in data['use']:
             return data['use'][role]
         if role in OPTIONAL_ROLES:
@@ -721,8 +723,7 @@ class ModelSettings:
             env = self._env_values()
             endpoints = [{'id': e['id'], 'name': e['name'], 'base_url': e['base_url'],
                           **({'auth': PLAN_PROTOCOL} if e.get('auth') == PLAN_PROTOCOL else {}),
-                          'key_set': self._key_available({'protocol': e.get('auth'), 'api_key_env': e['key_env']}, env),
-                          'key_hint': ('…' + k[-4:]) if len(k := (env.get(e['key_env']) or '').strip()) >= 8 and e.get('auth') != PLAN_PROTOCOL else ''}
+                          'key_set': self._key_available({'protocol': e.get('auth'), 'api_key_env': e['key_env']}, env)}
                          for e in self.data['endpoints']]
             models = []
             for name, base in self.builtins.items():
@@ -743,7 +744,7 @@ class ModelSettings:
                            'key_set': ep_map.get(m['endpoint'], {}).get('key_set', False)} for m in self.data['models'])
             choice = self.startup_choice('peter')
             use = {r: self._selected(self.data, r) for r in ROLES}
-            use.update(peter=choice[0] if choice else None, background=self.primary_id('background'))
+            use['peter'] = choice[0] if choice else None
             notice = ''
             if choice is None:
                 notice = '还没有可用的聊天模型；请在模型设置里添加接口和模型。'
@@ -753,7 +754,6 @@ class ModelSettings:
                     'use_explicit': {r: r in self.data['use'] for r in ROLES}, 'migration_notice': notice,
                     'request_options': self._public_options(self.data), 'presets': self.data['presets'],
                     'builtin_overrides': self.data['builtin_overrides'], 'output_limits': self.effective_output_limits(),
-                    'output_ceiling': MAX_OUTPUT_TOKENS, 'output_limit_overrides': dict(self.data['output_limits']),
                     'authorized_models': list(self.data['authorized_models']),
                     'limits': self._public_limits()}
 
@@ -882,7 +882,8 @@ class ModelSettings:
             return choice or (None, None, None)
 
     def _write(self, data):
-        atomic_write_bytes(self.path, (json.dumps({**data, 'model_schema': 2}, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
+        saved = {**data, 'model_schema': 2}
+        atomic_write_bytes(self.path, (json.dumps(saved, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
 
     def _write_env(self, new_keys, removed):
         from dotenv import set_key, unset_key

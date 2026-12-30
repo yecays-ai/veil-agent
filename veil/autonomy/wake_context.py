@@ -126,6 +126,24 @@ def _earlier_activities(rows, *, include_paths):
     return prompts.text('autonomy.earlier.frame') + '\n' + '\n'.join(earlier) + '\n'
 
 
+def _life_wake_context(controller, stamp):
+    life_text = ''
+    try:
+        from veil.life.life_state import state_brief
+        life = controller.chat.life_records
+        life_rows = life.read()
+        life_text = state_brief(life_rows=life_rows, today=stamp.date().isoformat(),
+                                moods=life.moods(), reference=stamp.isoformat(),
+                                cfg=controller.chat.cfg, checks=life.daily_checks(life_rows))
+        life_text = life_text + '\n' if life_text else ''
+        from veil.life.life_care import wake_hint
+        if hint := wake_hint(life.path.parent, stamp, controller.chat):
+            life_text = hint + '\n' + life_text
+    except (OSError, ValueError, AttributeError):
+        pass
+    return life_text
+
+
 def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_bytes):
     stamp = stamp or datetime.now().astimezone()
     rows = controller.chat.store.read(controller.chat.path)
@@ -158,20 +176,7 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
     if isinstance(lab, Path) and isinstance(workspace, Path):
         path = workspace_relative_path(workspace, lab).replace('\\', '/')
         lab_context = f'Lab directory (workspace-relative): {json.dumps(path, ensure_ascii=False)}. Browse with case_the_lab.\n'
-    life_text = ''
-    try:
-        from veil.life.life_state import state_brief
-        life = controller.chat.life_records
-        life_rows = life.read()
-        life_text = state_brief(life_rows=life_rows, today=stamp.date().isoformat(),
-                                moods=life.moods(), reference=stamp.isoformat(),
-                                cfg=controller.chat.cfg, checks=life.daily_checks(life_rows))
-        life_text = life_text + '\n' if life_text else ''
-        from veil.life.life_care import wake_hint
-        if hint := wake_hint(life.path.parent, stamp, controller.chat):
-            life_text = hint + '\n' + life_text
-    except (OSError, ValueError, AttributeError):
-        pass
+    life_text = _life_wake_context(controller, stamp)
     missed_text = controller._missed_alarm_text()
     try:
         approvals_text = controller.chat.pending_approvals.context()

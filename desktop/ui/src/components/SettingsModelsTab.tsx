@@ -5,7 +5,6 @@ import {
   CatalogForm,
   VEIL_BUTTON,
   VEIL_MUTED,
-  VEIL_PANEL_STYLE,
   draftField,
   selectField,
 } from "./uiPrimitives";
@@ -28,7 +27,6 @@ type SettingsEndpoint = {
   base_url: string;
   auth?: "chatgpt_plan";
   key_set: boolean;
-  key_hint?: string;
 };
 
 function authStatus(endpoint: SettingsEndpoint) {
@@ -302,8 +300,7 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
                   <button
                     type="button"
                     disabled={busy}
-                    className={VEIL_BUTTON}
-                    style={VEIL_PANEL_STYLE}
+                    className={VEIL_BUTTON + " veil-card-strong"}
                     onClick={() => void fetchModels(modelForm.endpoint)}>
                     获取模型列表
                   </button>
@@ -376,8 +373,7 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
             {visibleModels.map((m) => (
               <div
                 key={m.id}
-                className={`flex items-center rounded-[16px] px-3 py-3 ${builtinView ? "justify-between" : "gap-2"}`}
-                style={{ background: "var(--veil-surface-muted)" }}
+                className={`flex items-center rounded-[16px] px-3 py-3 ${builtinView ? "justify-between" : "gap-2"} bg-surface-muted`}
               >
                 <div className={builtinView ? "min-w-0" : "min-w-0 flex-1"}>
                   <div className="text-sm truncate">{m.label || m.model}</div>

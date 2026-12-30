@@ -102,6 +102,34 @@ def chat_event(row):
     return event
 
 
+def conversation_groups(events, start, *, notices=None, ledger=None):
+    # Ledger state is discarded on rewrite. Only append-only sessions may reuse groups.
+    previous = ledger.pop('conversation', None) if ledger is not None else None
+    cursor, groups = start, []
+    if previous and previous[0] == start:
+        _, cursor, groups, prior_notices = previous
+        notices.extend(prior_notices)
+        if groups and cursor < len(events):
+            groups[-1] = groups[-1].copy()
+    for row in events[cursor:]:
+        if row.get('deleted'):
+            continue
+        role = row['role']
+        if role not in ('user', 'assistant') or not isinstance(row['content'], str):
+            raise ValueError('invalid chat record')
+        if row.get('print_receipt'):
+            if notices is not None:
+                notices.append(chat_event(row))
+            continue
+        if (role == 'user' and not row.get('delivery_rejected')) or not groups:
+            groups.append([])
+        groups[-1].append(row)
+    if ledger is not None:
+        ledger['conversation'] = start, len(events), groups, notices
+        return groups.copy()
+    return groups
+
+
 def chat_rows(chat, *, start=0):
     rows = chat.store.read_incremental(chat.path)
     return [chat_event(row) for row in (rows[start:] if start else rows)]
@@ -970,23 +998,23 @@ def recall_context(chat):
     return 'Internal recall candidates for unsend. Keep IDs out of chat.\n' + lines
 
 
-def memory_mode(memory):
-    return 'native' if memory else False
-
-
-def self_facts(cfg, budget, memory=False, capabilities=None, voice=False):
+def self_facts(cfg, budget, memory=None, capabilities=()):
     """(stable, changing): stable prefix is cacheable; changing tail carries time and budget."""
     stamp = budget.clock()
     weekday = ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday')[datetime.fromisoformat(stamp).weekday()]
+    tools = {s['function']['name']: s['function'] for s in capabilities or ()}
+    voice = 'voice' in tools.get('bubble_up', {}).get('parameters', {}).get('properties', {})
+    memory_fact = 'You have no long-term memory; after restart you know only restored recent rounds. '
+    if memory:
+        memory_fact = identity_text('Long-term memory: {user_name} can read, edit and delete notes on the memory page. ', cfg)
+        if 'hold' in tools:
+            memory_fact += 'You decide what to save with hold, even without an explicit request. '
     stable = fill(identity_text(prompts.text('system.facts'), cfg), {
         'name': json.dumps(cfg.name, ensure_ascii=False), 'provider': json.dumps(cfg.provider_name, ensure_ascii=False),
         'model': json.dumps(cfg.provider['model'], ensure_ascii=False), 'rounds': str(cfg.history_rounds),
-        'memory': (identity_text('Long-term memory: you decide what to save and call the hold tool yourself (the user need not say '
-                                 '"remember"); relevant memories are also recalled automatically each turn; '
-                                 '{user_name} can read, edit and delete them on the memory page. ', cfg)
-                   if memory else 'You have no long-term memory; after restart you know only restored recent rounds. '),
+        'memory': memory_fact,
         'tools': '' if capabilities else 'There are no tools attached to this request. ',
-        'voice': 'You can speak in voice messages with bubble_up voice: true. ' if voice and capabilities else 'You have no voice. ',
+        'voice': 'You can speak in voice messages with bubble_up voice: true. ' if voice else 'You have no voice. ',
         'capabilities': '',
         'maintenance': '',
     })

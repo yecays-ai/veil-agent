@@ -32,75 +32,8 @@ class LearnedContextTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        self.legacy = "Lan likes blue.\n\nShe ships orders herself.\n"
-        (self.root / 'test').mkdir(parents=True)
-        (self.root / 'test' / 'about-lan.md').write_text(self.legacy, encoding='utf-8')
-        self.ctx = LearnedContext(self.root, 'test', {
-            'file': 'learned-context.json', 'legacy_file': 'about-lan.md', 'max_bytes': 4000})
-
-    def test_migration_keeps_legacy_bytes_and_starts_three_sections(self):
-        data = self.ctx.read()
-        self.assertEqual(data['facts']['text'], self.legacy)
-        self.assertEqual(data['growth']['text'], '')
-        self.assertEqual(data['ongoing']['items'], [])
-        self.assertTrue((self.root / 'test' / 'learned-context.sqlite3').exists())
-
-    def test_startup_migrates_implicit_old_file_or_explicit_role_file(self):
-        from veil.core.veil_agent import Budget, Chat, Store, load_character
-
-        (self.root / 'persona').mkdir()
-        (self.root / 'persona' / 'role.md').write_text('Test persona', encoding='utf-8')
-        store = Store(self.root)
-        for role, setting, expected in (
-            ('test', '', self.legacy),
-            ('ghost', 'legacy_file = "about-user.md"\n', 'Mira likes green.\n'),
-        ):
-            with self.subTest(role=role):
-                role_path = self.root / 'characters' / role
-                role_path.mkdir(parents=True)
-                (self.root / role).mkdir(exist_ok=True)
-                (self.root / role / 'about-user.md').write_text('Mira likes green.\n', encoding='utf-8')
-                (self.root / role / 'about-lan.md').write_text(self.legacy, encoding='utf-8')
-                (role_path / 'character.toml').write_text(
-                    f'name = "{role}"\npersona = "persona/role.md"\n'
-                    '[profile]\nlearned = true\nfile = "learned-context.json"\n' + setting,
-                    encoding='utf-8')
-                def no_model(*args, **kwargs):
-                    self.fail('Profile migration must not call a model.')
-                chat = Chat(load_character(self.root, role), store, Budget(store), no_model)
-                self.addCleanup(chat.mcp_services.close)
-                self.assertEqual(chat.profile.read()['facts']['text'], expected)
-                self.assertTrue((self.root / role / 'learned-context.sqlite3').exists())
-
-    def test_old_migration_protects_legacy_facts_without_freezing_peters_notes(self):
-        # Emulate a profile and history written before migrated facts carried authorship.
-        self.ctx.read()
-        before = self.legacy + '\nPeter: Tea is her favorite.'
-        stored = self.ctx.read()
-        stored['facts']['text'] = before
-        stored['facts'].pop('lan_text', None)
-        with self.ctx._storage(writing=True) as db:
-            db.execute('UPDATE revisions SET body=? WHERE body IS NOT NULL', (json.dumps(stored),))
-        migration = self.ctx.read_version_history()[-1]
-        migrated = json.loads(migration['after'])
-        migrated['facts'].pop('lan_text', None)
-        migration['after'] = json.dumps(migrated)
-        with self.ctx._storage(writing=True) as db:
-            db.execute('UPDATE revisions SET change=? WHERE change IS NOT NULL', (json.dumps(migration),))
-        self.ctx.legacy_path.unlink()
-
-        entries = json.loads(self.ctx.profile_manifest({'section': 'facts'})[0])['sections']['facts']['entries']
-        rows = {row['text']: row['id'] for row in entries}
-        rejected, status, _ = self.ctx.profile_edit({'section': 'facts', 'ops': [
-            {'op': 'replace', 'id': rows['Lan likes blue.'], 'text': 'Peter: She likes coffee.'},
-        ]})
-        self.assertEqual(status, '被拒绝', rejected)
-        self.assertEqual(self.ctx.read()['facts']['text'], before)
-        section = self.ctx.status()['sections']['facts']
-        self.assertEqual(section['lan_text'], ['Lan likes blue.', 'She ships orders herself.'])
-        result, status, _ = add_note(self.ctx, 'facts', 'Peter: She likes coffee.')
-        self.assertEqual(status, '成功', result)
-        self.assertIn('Peter: She likes coffee.', self.ctx.read()['facts']['text'])
+        self.ctx = LearnedContext(self.root, 'test', {'file': 'learned-context.json'})
+        self.ctx.save_section('facts', 'Lan likes blue.\n\nShe ships orders herself.')
 
     def test_profile_edit_protects_the_users_copy_of_a_duplicate_paragraph(self):
         stored = self.ctx.read()
@@ -177,25 +110,10 @@ class LearnedContextTests(unittest.TestCase):
         active, _, _ = self.ctx.invoke('ongoing', {'action': 'list', 'status': 'active'})
         self.assertIn('No active', active)
 
-    def test_old_archived_entries_read_as_completed(self):
-        # Files saved with archived entries must remain readable.
-        path = self.root / 'test' / 'learned-context.json'
-        path.parent.mkdir(exist_ok=True)
-        data = self.ctx._empty(self.legacy)
-        data['ongoing']['items'] = [{'id': 'old1', 'text': 'old archived thing', 'status': 'archived',
-                                     'sources': [], 'updated_at': '2026-11-21T08:20:55+08:00'}]
-        path.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
-        item = self.ctx.read()['ongoing']['items'][0]
-        self.assertEqual(item['status'], 'completed')
-        self.assertIn('2026-11-21', item['completed_at'])
-        dynamic = self.ctx.build_prompt()['ongoing']
-        self.assertNotIn('old archived thing', dynamic)
-        self.assertIn('1 finished item(s)', dynamic)
-
     def test_finished_items_do_not_use_the_shared_budget(self):
         # what the model never sees must not block new ongoing items.
         small = LearnedContext(self.root, 'test', {
-            'file': 'learned-context.json', 'legacy_file': 'about-lan.md', 'max_bytes': 100})
+            'file': 'learned-context.json', 'max_bytes': 100})
         small.invoke('ongoing', {'action': 'add', 'text': 'a' * 40})
         item_id = small.read()['ongoing']['items'][0]['id']
         small.invoke('ongoing', {'action': 'complete', 'id': item_id})
@@ -204,7 +122,7 @@ class LearnedContextTests(unittest.TestCase):
 
     def test_section_budget_rejects_without_changing_and_isolates_sections(self):
         small = LearnedContext(self.root, 'test', {
-            'file': 'learned-context.json', 'legacy_file': 'about-lan.md',
+            'file': 'learned-context.json',
             'section_budgets': {'facts': 1800, 'growth': 40, 'relationship': 1500, 'ongoing': 900},
         })
         result, state, _ = add_note(small, 'growth', 'x' * 60)
@@ -235,67 +153,48 @@ class LearnedContextTests(unittest.TestCase):
         self.ctx.save_section('facts', 'forced edit', expected_updated_at=before, force=True)
         self.assertEqual(self.ctx.read()['facts']['text'], 'forced edit')
 
-    def test_corrupt_file_falls_back_and_logs(self):
-        path = self.root / 'test' / 'learned-context.json'
-        path.write_text('{not json', encoding='utf-8')
-        self.assertIn('Lan likes blue.', self.ctx.build_prompt()['stable'])
+    def test_corrupt_profile_does_not_inject_stale_owner_notes(self):
+        (self.ctx.root / 'about-lan.md').write_text('Stale facts', encoding='utf-8')
+        with self.ctx._storage(writing=True) as db:
+            db.execute("UPDATE revisions SET body='broken'")
+        self.assertIsNone(self.ctx.build_prompt()['stable'])
         self.assertFalse(self.ctx.status()['available'])
-        self.assertTrue((self.root / 'test' / 'peter-page-errors.jsonl').exists())
-        with self.assertRaises(Exception):
+        self.assertTrue(self.ctx.error_path.exists())
+        with self.assertRaises(UserError):
             self.ctx.read()
-
-    def test_repaired_legacy_profile_is_imported_after_failed_first_read(self):
-        role = self.root / 'test'
-        path = role / 'learned-context.json'
-        saved = self.ctx._empty('Restored facts')
-        old_change = {'tool': 'save_facts', 'after': json.dumps(saved)}
-        (role / 'learned-context.versions.jsonl').write_text(json.dumps(old_change), encoding='utf-8')
-        for broken in ('{"version":', '{"version":0}'):
-            path.write_text(broken, encoding='utf-8')
-            self.assertEqual(self.ctx.read_version_history(), [old_change])
-            self.assertFalse(self.ctx.status()['available'])
-        path.write_text(json.dumps(saved), encoding='utf-8')
-        reopened = LearnedContext(self.root, 'test', {'file': path.name})
-        self.assertEqual(reopened.read()['facts']['text'], 'Restored facts')
-        self.assertEqual(reopened.read_version_history(), [old_change])
 
     def test_empty_ongoing_text_is_rejected(self):
         _, state, _ = self.ctx.invoke('ongoing', {'action': 'add', 'text': '  '})
         self.assertEqual(state, '被拒绝')
 
-    def test_unmigrated_history_and_failed_load_leave_no_empty_sqlite_and_preserve_health(self):
-        from veil.brain.brain_health import _scan_historical_snapshots
-        from veil.core.agent_types import UserError
+    def test_absent_database_does_not_overwrite_an_existing_profile(self):
+        profile = LearnedContext(self.root, 'other', {'file': 'learned-context.json'})
+        profile.root.mkdir()
+        original = profile.root / 'learned-context.json'
+        original.write_bytes(b'original')
+        with self.assertRaises(UserError):
+            profile.save_section('facts', 'replacement')
+        self.assertEqual(original.read_bytes(), b'original')
+        self.assertFalse(profile.path.exists())
 
-        role = self.root / 'test'
-        role.mkdir(parents=True, exist_ok=True)
-        legacy = role / 'learned-context.json'
-        versions = role / 'learned-context.versions.jsonl'
-        db_file = role / 'learned-context.sqlite3'
-        change = {'time': '2026-12-01T10:00:00+08:00', 'tool': 'save_facts', 'after': '{}'}
-        versions.write_text(json.dumps(change) + '\n', encoding='utf-8')
-
-        self.assertEqual(self.ctx.read_version_history(), [change])
-        self.assertFalse(db_file.exists())
-
-        legacy.write_text('{"version":', encoding='utf-8')
-        with self.assertRaises(UserError) as exc:
-            self.ctx.read()
-        self.assertIn(self.ctx.error_path.name, str(exc.exception))
-        self.assertIn('不是合法 JSON', str(exc.exception))
-        self.assertFalse(db_file.exists())
-
-        period = {'growth': {}, 'coverage': {}}
-        _scan_historical_snapshots(self.root, 'test', role, period, None, None, False)
-        self.assertFalse(period['coverage'].get('history_read_failed'))
-        self.assertEqual(period['growth']['learned_context_changes'], 1)
-
-    def test_restore_legacy_facts_authorship_degrades_on_sqlite_error(self):
+    def test_uninitialized_sqlite_does_not_shadow_existing_profile(self):
         import sqlite3
+        from contextlib import closing
 
-        self.ctx.legacy_path.write_text('Legacy paragraph.', encoding='utf-8')
-        facts = {'text': 'Legacy paragraph.\n\nNew note.'}
-        db = sqlite3.connect(':memory:')
-        self.addCleanup(db.close)
-        self.ctx._restore_legacy_facts_authorship(db, facts)  # No revisions table in this snapshot.
-        self.assertEqual(facts['lan_text'], ['Legacy paragraph.'])
+        for role, existing_table in [('empty-db', False), ('version-zero', True)]:
+            with self.subTest(role=role):
+                profile = LearnedContext(self.root, role, {'file': 'learned-context.json'})
+                profile.root.mkdir()
+                original = profile.root / 'about-lan.md'
+                original.write_bytes(b'original')
+                profile.path.touch()
+                if existing_table:
+                    with closing(sqlite3.connect(profile.path)) as conn:
+                        conn.execute('CREATE TABLE other (id INTEGER)')
+                        conn.commit()
+                with self.assertRaises(UserError):
+                    profile.read()
+                self.assertEqual(original.read_bytes(), b'original')
+                with closing(sqlite3.connect(profile.path)) as conn:
+                    self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 0)
+                    self.assertIsNone(conn.execute("SELECT name FROM sqlite_master WHERE name='revisions'").fetchone())

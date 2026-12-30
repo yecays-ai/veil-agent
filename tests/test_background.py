@@ -88,6 +88,16 @@ class InjectionTests(unittest.TestCase):
     def contents(self, request):
         return [m['content'] for m in request]
 
+    def test_leaving_a_studio_does_not_invent_a_job_change(self):
+        self.library.write_text('[core] A quiet studio.\n\nI resigned from my job.', encoding='utf-8')
+        chat = Chat(self.cfg, self.store, self.budget, self.model)
+        chat.send('他昨晚决定离开工作室，去吃夜宵。')
+        self.assertIn('A quiet studio.', str(self.sent[-1]))
+        self.assertNotIn('resigned', str(self.sent[-1]))
+        self.library.write_text('I resigned from my job.\nKeywords: 辞职', encoding='utf-8')
+        chat.send('还记得辞职那天吗？')
+        self.assertIn('resigned', str(self.sent[-1]))
+
     def test_chat_uses_current_background_but_only_logs_metadata(self):
         memory = Mock()
         memory.context.return_value = [{'role': 'system', 'content': 'recalled: blue'}]

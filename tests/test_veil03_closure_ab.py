@@ -190,11 +190,11 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         chat = Chat(self.cfg, self.store, self.budget, Mock())
         hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'))
         self.addCleanup(chat.mcp_services.close)
-        provider = chat.cfg.background_provider.copy()
+        provider = chat.cfg.provider.copy()
         with patch('veil.server.web_agent.run_chat'), patch.object(chat, 'bind_channel_hooks', wraps=chat.bind_channel_hooks) as bind:
             serve_chat(chat, hub, acceptance=True)
         bind.assert_called_once()
-        self.assertEqual(chat.cfg.background_provider, provider)
+        self.assertEqual(chat.cfg.provider, provider)
         self.assertEqual(chat.claim_steer, hub.claim_steer)
         with self.assertRaises(TypeError):
             chat.bind_channel_hooks(output=hub.output, cfg=None)
@@ -428,7 +428,6 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
 
         # 4. Late callback from turn 1 MUST be rejected by TurnState of turn 3
         self.assertFalse(chat.turn.record_memory_receipt(rid1, {'mem-stale': 'search'}))
-        self.assertFalse(chat.turn.record_stop_reason(rid1, 'stale-stop'))
         self.assertEqual(chat.turn.memory_refs, [f'mem-{rid3[:6]}'])
         self.assertIsNone(chat.turn.heart_note)
         self.assertEqual(chat.turn.tool_stop_reason, '')

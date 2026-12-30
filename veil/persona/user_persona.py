@@ -30,13 +30,3 @@ class UserPersona:
         if len(text.encode('utf-8')) > self.max_bytes:
             raise UserError(identity_text(f'关于你（{{user_name}} 的人设）超出上限：{len(text.encode("utf-8"))} / {self.max_bytes} 字节。', self.cfg))
         persona_versions.write_page_file(self.path, text)
-        return self.status()
-
-    def status(self):
-        text = self.read()
-        try:
-            mtime = self.path.stat().st_mtime
-        except OSError:
-            mtime = 0
-        return {'text': text, 'bytes': len(text.encode('utf-8')), 'max_bytes': self.max_bytes,
-                'mtime': mtime, 'path': str(self.path)}

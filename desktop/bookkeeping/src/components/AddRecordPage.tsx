@@ -45,17 +45,11 @@ function evaluateExpression(expr: string) {
   return terms.reduce((cents, term) => cents + Math.round(Number(term) * 100), 0) / 100;
 }
 
-export const AddRecordPage: React.FC<AddRecordPageProps> = ({
-  defaultMember,
-  categories,
-  accounts,
-  onSaveRecord,
-  onOpenCategoryManager,
-}) => {
+export const AddRecordPage: React.FC<AddRecordPageProps> = (props) => {
   const DATE_OPTIONS=dateOptions();
   const names = useMemberNames();
   const [type, setType] = useState<TransactionType>('expense');
-  const [memberId, setMemberId] = useState<MemberId>(defaultMember);
+  const [memberId, setMemberId] = useState<MemberId>(props.defaultMember);
   const [category, setCategory] = useState<TransactionCategory>('api_ai');
   const [accountId,setAccountId]=useState("alipay");
   const [saving,setSaving]=useState(false);
@@ -67,11 +61,11 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
   const [note, setNote] = useState<string>('');
 
   const [categoryPickerOpen, setCategoryPickerOpen] = useState(false);
-  const typeCategories = categories.filter(c => c.type === type);
+  const typeCategories = props.categories.filter(c => c.type === type);
   const activeCatMeta = typeCategories.find(c => c.id === category) ?? typeCategories[0];
   const handleTypeSwitch = (nextType: TransactionType) => {
     setType(nextType);
-    setCategory(categories.find(c => c.type === nextType)?.id ?? '');
+    setCategory(props.categories.find(c => c.type === nextType)?.id ?? '');
     setIsShared(nextType === 'expense');
   };
 
@@ -93,7 +87,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
 
   const computedAmount = evaluateExpression(exprStr);
   const positive = Number.isFinite(computedAmount) && computedAmount > 0;
-  const canSave = !saving && positive && !!activeCatMeta && accounts.some(a => a.id === accountId);
+  const canSave = !saving && positive && !!activeCatMeta && props.accounts.some(a => a.id === accountId);
 
   const handleConfirmPress = async () => {
     if (saving) return;
@@ -116,7 +110,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
     }
     setSaving(true);
     try {
-      if (await onSaveRecord(pending.current.item)) {
+      if (await props.onSaveRecord(pending.current.item)) {
         pending.current = null;
         setExprStr('');
         setNote('');
@@ -165,7 +159,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
 
           <button
             type="button"
-            onClick={() => onOpenCategoryManager(type)}
+            onClick={() => props.onOpenCategoryManager(type)}
             className="h-7 px-2.5 rounded-full bg-ledger-surface-muted text-[11px] font-medium text-ledger-ink-secondary inline-flex items-center gap-1 hover:bg-ledger-border hover:text-ledger-ink transition-colors whitespace-nowrap"
           >
             <Settings2 className="w-3 h-3 stroke-[1.9]" />
@@ -226,7 +220,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
             <Wallet className="size-4 text-ledger-ink-muted" />
             <span className="text-ledger-ink-muted shrink-0 w-9">账户</span>
             <select aria-label="支付账户" className="flex-1 bg-transparent" value={accountId} onChange={e => setAccountId(e.target.value)}>
-              {accounts.map(a => <option value={a.id} key={a.id}>{a.name}</option>)}
+              {props.accounts.map(a => <option value={a.id} key={a.id}>{a.name}</option>)}
             </select>
           </div>
           <div className="min-h-[50px] px-4 py-2.5 flex items-center justify-between gap-2">
@@ -330,7 +324,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
           onClose={() => setCategoryPickerOpen(false)}
           onManage={() => {
             setCategoryPickerOpen(false);
-            onOpenCategoryManager(type);
+            props.onOpenCategoryManager(type);
           }}
           onSelect={id => {
             setCategory(id);

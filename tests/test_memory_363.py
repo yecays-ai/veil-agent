@@ -31,8 +31,7 @@ class Fixture(unittest.TestCase):
         self.store = Store(Path(self.temp.name) / 'data')
         self.cfg = self.character()
         self.budget = Budget(self.store)
-        self.model = Mock()
-        self.memory = Memory(self.cfg, self.store, self.budget, self.model)
+        self.memory = Memory(self.cfg, self.store, self.budget)
         self.memory.embedder = lambda: None
         self.addCleanup(self.memory.__exit__, None, None, None)
         files = FilesystemTools(Path(self.temp.name), self.cfg, self.store)

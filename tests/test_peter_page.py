@@ -30,7 +30,6 @@ output_cny_per_million = "8"
 [profile]
 file = "learned-context.json"
 learned = true
-legacy_file = "about-lan.md"
 max_bytes = 4000
 [user_persona]
 file = "lan.md"
@@ -51,7 +50,6 @@ class PeterPageTests(unittest.TestCase):
         cfg = load_character(self.root, 'test')
         store = Store(self.root / 'data')
         (self.root / 'data' / 'test').mkdir(parents=True, exist_ok=True)
-        (self.root / 'data' / 'test' / 'about-lan.md').write_text('Lan likes blue.\n', encoding='utf-8')
         chat = Chat(cfg, store, Budget(store), Mock(return_value=('ok', 1, 1, 0)), output=lambda _: None)
         self.hub = Hub.__new__(Hub)
         self.hub.chat = chat
@@ -60,10 +58,12 @@ class PeterPageTests(unittest.TestCase):
         data = persona_versions.peter_page(self.hub.chat)
         self.assertEqual(data['persona']['text'], 'Old persona')
         self.assertEqual(data['user_persona']['text'], 'Lan is a designer.')
-        self.assertEqual(data['learned']['sections']['facts']['text'], 'Lan likes blue.\n')
+        self.assertNotIn('learned', data)
+        self.assertFalse(self.hub.chat.profile.path.exists())
         saved = persona_versions.save_peter_page(self.hub.chat, {'action': 'save_learned', 'section': 'growth',
                                                'text': 'Repair first, explain later.'})
-        self.assertIn('Repair first', saved['learned']['sections']['growth']['text'])
+        self.assertEqual(saved, {'ok': True})
+        self.assertIn('Repair first', self.hub.chat.profile.read()['growth']['text'])
         saved = persona_versions.save_peter_page(self.hub.chat, {'action': 'save_persona', 'text': 'New persona'})
         self.assertEqual(saved['persona']['text'], 'New persona')
         self.assertEqual(self.hub.chat.cfg.persona, 'New persona')
@@ -91,8 +91,15 @@ class PeterPageTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 page = json.loads(raw)
                 self.assertEqual(page['persona']['text'], 'Edited on phone')
-                self.assertIn('budget', page['learned'])
-                versions = json.loads(raw)['persona']['versions']
+                self.assertNotIn('learned', page)
+                status, _, raw = request(phone, path, {'action': 'save_user_persona', 'text': 'New user note'})
+                self.assertEqual(status, 200)
+                original = json.loads(raw)['user_persona']['versions'][0]['name']
+                status, _, raw = request(desktop, path, {'action': 'restore', 'section': 'user_persona',
+                                                         'version': original}, key=phone_test.LOCAL_KEY)
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(raw)['user_persona']['text'], 'Lan is a designer.')
+                versions = page['persona']['versions']
                 version = next(row['name'] for row in versions
                                if (self.root / 'persona' / 'versions' / row['name']).read_text(
                                    encoding='utf8').strip() == 'Old persona')
@@ -116,7 +123,7 @@ class PeterPageTests(unittest.TestCase):
         base = self.hub.chat
         cfg = replace(base.cfg, tools={'enabled': True, 'max_steps': 6})
         cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 32000, 'requires_user_wake': True}}})
-        base.life_records.set_auto_record_enabled(False)
+
         text = 'Think independently. Choose your own tools.'
         self.assertEqual(persona_versions.save_peter_page(base, {'action': 'load_response_directive'}), {'text': '', 'max_chars': 500})
         persona_versions.save_peter_page(base, {'action': 'save_response_directive', 'text': text, 'previous_text': ''})
@@ -134,7 +141,7 @@ class PeterPageTests(unittest.TestCase):
             _tool_message(('reply', 'bubble_up', {'text': 'A fictional reply', 'done': True})),
         )
         chat = Chat(cfg, base.store, base.budget, responses, output=lambda _: None)
-        chat.life_records.set_auto_record_enabled(False)
+
         chat.send('A fictional user message')
         self.assertEqual(len(captured), 2)
         for payload, _ in captured:
@@ -171,7 +178,7 @@ class PeterPageTests(unittest.TestCase):
 
         persona_versions.save_peter_page(base, {'action': 'save_response_directive', 'text': '', 'previous_text': updated})
         reopened = Chat(cfg, base.store, base.budget, Mock(return_value=(_text_message('after reset'), 100, 20, 0)), output=lambda _: None)
-        reopened.life_records.set_auto_record_enabled(False)
+
         reopened.send('After reset')
         self.assertNotIn(updated, str(reopened.model.call_args.args[0]))
         self.assertNotIn('Response Directive (style and initiative', str(reopened.model.call_args.args[0]))
@@ -199,7 +206,7 @@ class PeterPageTests(unittest.TestCase):
             return _tool_message((f'lookup-{step}', 'patch_notes', {})), 100, 20, 0
 
         chat = Chat(cfg, base.store, base.budget, model, output=lambda _: None)
-        chat.life_records.set_auto_record_enabled(False)
+
         chat.send('One long conversation turn.')
         self.assertEqual([[item.splitlines()[-1] for item in rows] for rows in calls],
                          [[], ['First directive.'], ['New directive.'], []])

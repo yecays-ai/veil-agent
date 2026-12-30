@@ -512,6 +512,7 @@ html.mobile .font-editorial {
   transform: scale(0.965);
 }
 
+[aria-checked="true"] > .veil-switch-thumb { transform: translateX(18px); }
 .veil-switch-thumb {
   transition: transform 220ms cubic-bezier(0.34, 1.45, 0.64, 1);
 }

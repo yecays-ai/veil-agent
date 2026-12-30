@@ -1,4 +1,4 @@
-import {BottomSheet,sheetPanelClass,SheetClose} from './BottomSheet';
+import {BottomSheet,sheetPanelClass,SheetHeader} from './BottomSheet';
 import React, { useRef } from 'react';
 import { Check, Upload } from 'lucide-react';
 import { CARD_BACKGROUND_PRESETS } from '../ledger/ledger';
@@ -42,19 +42,9 @@ export const BackgroundPickerSheet: React.FC<BackgroundPickerSheetProps> = ({
     <BottomSheet label={`更换 ${wallet.displayName} 卡面背景`} onClose={onClose}>
 
       <div className={sheetPanelClass}>
-        <div className="w-9 h-1 rounded-full bg-ledger-border mx-auto mb-3.5" />
-
-        <div className="flex items-center justify-between mb-4">
-          <div>
-            <h3 className="text-[15px] font-semibold text-ledger-ink">
-              更换「{wallet.displayName} 的钱包」卡面背景
-            </h3>
-            <p className="text-[11.5px] text-ledger-ink-muted mt-0.5">
-              仅修改 {wallet.displayName} 这一面，另一面会保持原样
-            </p>
-          </div>
-          <SheetClose onClose={onClose} />
-        </div>
+        <SheetHeader title={`更换「${wallet.displayName} 的钱包」卡面背景`} onClose={onClose}>
+          仅修改 {wallet.displayName} 这一面，另一面会保持原样
+        </SheetHeader>
 
         <input
           ref={fileInputRef}

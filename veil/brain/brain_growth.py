@@ -104,17 +104,6 @@ def _event_updates(db, bounds, fields):
                              " AND kind IN ('event-op','event-update')"))
 
 
-def growth_window(growth, limit=None):
-    """Project a shorter interval without repeating the full memory and journal reads."""
-    days = growth['days'] if limit is None else growth['days'][-limit:]
-    summary = {**growth['summary'], 'from_date': days[0]['date'], 'to_date': days[-1]['date']}
-    for key in _COUNTS[:5]:
-        summary[f'actual_{key}'] = sum(row[key] for row in days)
-    for key in ('events_created', 'events_updated', 'net_growth'):
-        summary[key] = sum(row[key] for row in days)
-    return {'summary': summary, 'days': days}
-
-
 def _growth_statistics(con, tables, range_key, from_date='', to_date=''):
     today = datetime.now().date()
     lo, hi = _bounds(range_key, from_date, to_date, today)
@@ -201,12 +190,17 @@ def _growth_statistics(con, tables, range_key, from_date='', to_date=''):
                        f'有 {unlogged} 条历史归档或删除记忆缺少写入账本流水，无法精确重建其状态变更时间'
                        if unlogged else ''), by_type=dict(kinds), by_bucket=dict(buckets),
                    last_updated_at=stamp)
+    summary.update(from_date=days[0]['date'], to_date=days[-1]['date'])
+    for key in _COUNTS[:5]:
+        summary[f'actual_{key}'] = sum(row[key] for row in days)
+    for key in ('events_created', 'events_updated', 'net_growth'):
+        summary[key] = sum(row[key] for row in days)
     return counts, {'summary': summary, 'days': days}
 
 
 def overview_data(db):
     with _snapshot(db) as (con, tables):
-        counts, growth = _growth_statistics(con, tables, '30d')
+        counts, growth = _growth_statistics(con, tables, '7d')
         if 'tombstones' in tables:
             counts['tombstones'] = con.execute('SELECT COUNT(*) FROM tombstones').fetchone()[0]
         return counts, query_recent_activity(con, tables), growth
@@ -214,8 +208,7 @@ def overview_data(db):
 
 def growth_report_data(db, range_key, from_date, to_date, include_details=False):
     with _snapshot(db) as snapshot:
-        _, growth = _growth_statistics(*snapshot, range_key, from_date, to_date)
-        history = growth_window(growth)
+        _, history = _growth_statistics(*snapshot, range_key, from_date, to_date)
         if not include_details:
             return history, []
         summary = history['summary']

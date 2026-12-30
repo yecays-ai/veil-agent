@@ -15,3 +15,16 @@ export function SheetClose({onClose,raised=false}:{onClose:()=>void;raised?:bool
     <X className="w-4.5 h-4.5 stroke-[1.8]" />
   </button>;
 }
+
+export function SheetHeader({title, children, onClose}: {title: string; children?: ReactNode; onClose: () => void}) {
+  return <>
+    <div className="w-9 h-1 rounded-full bg-ledger-border mx-auto mb-3.5 shrink-0" />
+    <div className="flex items-center justify-between gap-3 mb-4 shrink-0">
+      <div>
+        <h3 className="text-[15.5px] font-semibold text-ledger-ink">{title}</h3>
+        {children && <p className="mt-0.5 text-[11.5px] text-ledger-ink-muted tabular-nums">{children}</p>}
+      </div>
+      <SheetClose onClose={onClose} />
+    </div>
+  </>;
+}

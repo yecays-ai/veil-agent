@@ -11,7 +11,6 @@ import tempfile
 import unittest
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import Mock
 
 from veil.brain.memory_agent import Memory
 from veil.brain.storage.brain_authority import Sidecar
@@ -102,7 +101,7 @@ class RecallMemoryFixture:
         if recall is not None:
             memory_cfg['recall'] = recall
         cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake', memory_cfg)
-        memory = Memory(cfg, self.store, Budget(self.store), Mock())
+        memory = Memory(cfg, self.store, Budget(self.store))
         memory.embedder = lambda: None
         memory.rng = random.Random(7)
         self.addCleanup(memory.__exit__, None, None, None)

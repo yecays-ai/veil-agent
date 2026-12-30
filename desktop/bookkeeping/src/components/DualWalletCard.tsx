@@ -13,18 +13,12 @@ interface DualWalletCardProps {
   onOpenWalletDetail: (side: MemberId) => void;
 }
 
-export const DualWalletCard: React.FC<DualWalletCardProps> = ({
-  wallets,
-  activeSide,
-  onSelectSide,
-  onOpenBgPicker,
-  onOpenBudgetEditor,
-  onOpenWalletDetail,
-}) => {
+export const DualWalletCard: React.FC<DualWalletCardProps> = (props) => {
+  const { wallets, activeSide } = props;
   const wallet = wallets[activeSide];
   const otherSide = activeSide === 'lan' ? 'peter' : 'lan';
   const otherName = wallets[otherSide].displayName;
-  const onFlip = () => onSelectSide(otherSide);
+  const onFlip = () => props.onSelectSide(otherSide);
   const [imgFailed, setImgFailed] = useState(false);
 
   useEffect(() => {
@@ -107,7 +101,7 @@ export const DualWalletCard: React.FC<DualWalletCardProps> = ({
 
           <button
             type="button"
-            onClick={() => onOpenBgPicker(activeSide)}
+            onClick={() => props.onOpenBgPicker(activeSide)}
             aria-label={`更换 ${wallet.displayName} 卡面背景`}
             className="min-h-[44px] min-w-[44px] px-1.5 flex items-center justify-end focus-visible:outline-none group"
           >
@@ -142,7 +136,7 @@ export const DualWalletCard: React.FC<DualWalletCardProps> = ({
 
             <button
               type="button"
-              onClick={() => onOpenWalletDetail(activeSide)}
+              onClick={() => props.onOpenWalletDetail(activeSide)}
               aria-label={wallet.id === 'peter' ? '进入 ' + wallet.displayName + ' 的小钱包' : '进入 ' + wallet.displayName + ' 账户详情'}
               className="shrink-0 inline-flex items-center gap-0.5 h-7 pl-2.5 pr-1.5 rounded-full bg-[#FFFDF9]/14 backdrop-blur-md border border-[#FFFDF9]/20 text-[11px] font-medium text-[#FFFDF9]/92 hover:bg-[#FFFDF9]/24 active:scale-95 transition-all whitespace-nowrap"
             >
@@ -170,7 +164,7 @@ export const DualWalletCard: React.FC<DualWalletCardProps> = ({
 
         <button
           type="button"
-          onClick={() => onOpenBudgetEditor(activeSide)}
+          onClick={() => props.onOpenBudgetEditor(activeSide)}
           className="mt-4 w-full text-left pt-2.5 border-t border-[#FFF8F0]/14 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70 rounded-lg"
           aria-label="调整本月预算"
         >
@@ -224,7 +218,7 @@ export const DualWalletCard: React.FC<DualWalletCardProps> = ({
     const focus = side === 'lan' ? 'focus-visible:ring-[#C8645E]/30' : 'focus-visible:ring-[#537391]/30';
     const dot = side === 'lan' ? 'w-4 bg-[#C8645E]' : 'w-4 bg-[#537391]';
     return (
-      <button type="button" onClick={() => onSelectSide(side)} aria-label={'切换到 ' + wallets[side].displayName}
+      <button type="button" onClick={() => props.onSelectSide(side)} aria-label={'切换到 ' + wallets[side].displayName}
         className={'py-1 px-2 flex items-center gap-1.5 text-[11.5px] transition-colors rounded-md ' +
           'focus-visible:outline-none focus-visible:ring-2 ' + focus}>
         <span className={'h-[4px] rounded-full transition-all duration-300 ' + (selected ? dot : 'w-1.5 bg-[#D8CFC3]')} />

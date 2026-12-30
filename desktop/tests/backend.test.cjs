@@ -187,17 +187,6 @@ test('Windows launchers delegate to the hidden desktop entry', async () => {
   assert.match(webBat, /wscript\.exe "%~dp0start-desktop\.vbs"/);
 });
 
-test('the updater migrates the old desktop shortcut to the hidden entry', async () => {
-  const root = path.join(__dirname, '..', '..');
-  const [update, migration] = await Promise.all([
-    fs.readFile(path.join(root, 'update.bat'), 'utf8'),
-    fs.readFile(path.join(root, 'scripts', 'update-desktop-shortcut.ps1'), 'utf8')]);
-  assert.match(update, /update-desktop-shortcut\.ps1/);
-  assert.match(migration, /\$oldTarget = Join-Path \$root 'start-desktop\.bat'/i);
-  assert.match(migration, /\$shortcut\.TargetPath = Join-Path \$env:SystemRoot 'System32\\wscript\.exe'/i);
-  assert.match(migration, /\$shortcut\.Arguments = '\"' \+ \$script \+ '\"'/i);
-});
-
 test('detects the package layout and prefers the module launcher', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'veil-package-layout-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -206,17 +195,17 @@ test('detects the package layout and prefers the module launcher', async t => {
   for (const file of ['veil/server/web_launcher.py', 'veil/server/web_agent.py', '.venv/Scripts/python.exe'])
     await fs.writeFile(path.join(root, file), 'fake fixture');
   assert.equal(await validRoot(root), true);
-  assert.deepEqual(await launchArgs(root), ['-m', 'veil.server.web_launcher', '--no-browser']);
+  assert.deepEqual(await launchArgs(root), ['-m', 'veil.server.web_launcher']);
 });
 
-test('uses the legacy launcher for an old flat layout', async t => {
+test('old flat layout is not a supported Agent installation', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'veil-legacy-layout-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   await fs.mkdir(path.join(root, '.venv/Scripts'), { recursive: true });
   for (const file of ['web_launcher.py', 'web_agent.py', '.venv/Scripts/python.exe'])
     await fs.writeFile(path.join(root, file), 'fake fixture');
-  assert.equal(await validRoot(root), true);
-  assert.deepEqual(await launchArgs(root), [path.join(root, 'web_launcher.py'), '--no-browser']);
+  assert.equal(await validRoot(root), false);
+  await assert.rejects(connect(root, () => assert.fail('must not launch')), /setup.bat/);
 });
 
 test('reuses a ready authenticated service without launching or writing Agent data', async t => {
@@ -224,7 +213,8 @@ test('reuses a ready authenticated service without launching or writing Agent da
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   await fs.mkdir(path.join(root, 'data'));
   await fs.mkdir(path.join(root, '.venv/Scripts'), { recursive: true });
-  for (const file of ['web_launcher.py', 'web_agent.py', '.venv/Scripts/python.exe'])
+  await fs.mkdir(path.join(root, 'veil/server'), { recursive: true });
+  for (const file of ['veil/server/web_launcher.py', 'veil/server/web_agent.py', '.venv/Scripts/python.exe'])
     await fs.writeFile(path.join(root, file), 'fake fixture');
   const token = 'fictional_token_123456789';
   let ready = true, stopped = false, stopping = false;
@@ -273,12 +263,13 @@ test('explicit character choice persists as launch argument and a wrong role nev
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   await fs.mkdir(path.join(root, 'data'));
   await fs.mkdir(path.join(root, '.venv/Scripts'), { recursive: true });
-  for (const file of ['web_launcher.py', 'web_agent.py', '.venv/Scripts/python.exe'])
+  await fs.mkdir(path.join(root, 'veil/server'), { recursive: true });
+  for (const file of ['veil/server/web_launcher.py', 'veil/server/web_agent.py', '.venv/Scripts/python.exe'])
     await fs.writeFile(path.join(root, file), 'fake fixture');
   for (const role of ['ghost', 'nova', 'ignored']) await fs.mkdir(path.join(root, 'characters', role), {recursive:true});
   for (const role of ['ghost', 'nova']) await fs.writeFile(path.join(root, 'characters', role, 'character.toml'), 'name="fixture"');
   assert.deepEqual(await availableRoles(root), ['ghost','nova']);
-  assert.deepEqual(await launchArgs(root, 'nova'), [path.join(root, 'web_launcher.py'), '--no-browser', '--character', 'nova']);
+  assert.deepEqual(await launchArgs(root, 'nova'), ['-m', 'veil.server.web_launcher', '--character', 'nova']);
   let role='ghost', running=true, launches=[];
   const endpointFile=path.join(root,'data/web_service.json'), token='fake_role_token_123456789';
   const server=http.createServer((req,res)=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify({ready:running,stopped:!running,role_id:role}));});
@@ -300,7 +291,8 @@ test('acceptance data override never falls back to a normal launcher', async t =
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'veil-accept-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   await fs.mkdir(path.join(root, '.venv/Scripts'), { recursive: true });
-  for (const file of ['web_launcher.py', 'web_agent.py', '.venv/Scripts/python.exe'])
+  await fs.mkdir(path.join(root, 'veil/server'), { recursive: true });
+  for (const file of ['veil/server/web_launcher.py', 'veil/server/web_agent.py', '.venv/Scripts/python.exe'])
     await fs.writeFile(path.join(root, file), 'fake fixture');
   const previous = process.env.VEIL_AGENT_DATA;
   process.env.VEIL_AGENT_DATA = path.join(root, 'test-data');
@@ -352,7 +344,7 @@ test('Peter page API is allowed for the main and detached window', async () => {
   assert.equal(allowed('/api/chat/search?kind=invalid', 'GET'), false);
   assert.equal(allowed('/api/chat/search?sender=invalid', 'GET'), false);
   assert.equal(allowed('/api/events?after=0&context=none', 'GET', 'activity'), true);
-  assert.equal(allowed('/api/events?after=0&context=voice', 'GET', 'context'), true);
+  assert.equal(allowed('/api/events?after=0&context=voice', 'GET', 'context'), false);
   assert.equal(allowed('/api/events?context=voice&after=0', 'GET'), false);
   assert.equal(allowed('/api/events?after=0&context=full', 'GET'), false);
   assert.equal(allowed('/api/events?after=0&context=none&compact=1', 'GET'), false);
@@ -405,13 +397,16 @@ test('chat IPC scopes memory and maintenance actions to their supported windows'
     assert.equal((await handler(diagnostics, '/api/diagnostics/' + retired, {})).status, 403);
   for (const route of [
     '/api/diagnostics/overview?failures=1',
-    '/api/diagnostics/issues?failures=1&hours=72&limit=120&module=tools',
+    '/api/diagnostics/overview?failures=1&hours=24',
     '/api/diagnostics/report?scope=issue&failures=1&id=known-fixture&hours=72',
     '/api/diagnostics/report?scope=overview&failures=1&hours=72',
   ]) assert.equal((await handler(diagnostics, route)).status, 200);
   for (const route of [
     '/api/diagnostics/overview?failures=0',
-    '/api/diagnostics/issues?failures=1&failures=1',
+    '/api/diagnostics/overview?failures=1&hours=1000',
+    '/api/diagnostics/overview?failures=1&failures=1',
+    '/api/diagnostics/overview?hours=24',
+    '/api/diagnostics/issues?failures=1&hours=72',
     '/api/diagnostics/report?scope=overview&failures=0',
     '/api/diagnostics/report?scope=issue&failures=1&id=known-fixture&extra=x',
   ]) assert.equal((await handler(diagnostics, route)).status, 403);

@@ -121,60 +121,7 @@ def _in_monitors(x: int, y: int, monitors: Sequence[Dict[str, Any]]) -> bool:
     return any(m['left'] <= x <= m['right'] - 40 and m['top'] <= y <= m['bottom'] - 40 for m in monitors)
 
 
-class BaseDesktopIconsBackend:
-    def get_metrics(self) -> DisplayMetrics:
-        raise NotImplementedError
-
-    def get_icons(self) -> List[DesktopIcon]:
-        raise NotImplementedError
-
-    def set_icon_positions(self, positions: Sequence[Tuple[str, int, int]]) -> Dict[str, Tuple[int, int]]:
-        raise NotImplementedError
-
-    def display_obstructions(self) -> List[str]:
-        return []
-
-
-class FakeDesktopIconsBackend(BaseDesktopIconsBackend):
-    def __init__(self, icons: Optional[List[DesktopIcon]] = None, metrics: Optional[DisplayMetrics] = None,
-                 auto_arrange: bool = False, obstructions: Optional[List[str]] = None):
-        self.obstructions = list(obstructions or [])
-        self.metrics = metrics or DisplayMetrics(
-            resolution=(1920, 1080),
-            monitors=[{'id': 0, 'left': 0, 'top': 0, 'right': 1920, 'bottom': 1080, 'is_primary': True}],
-            auto_arrange=auto_arrange,
-        )
-        defaults = icons or [
-            DesktopIcon('icon_recycle_bin_system', '此电脑', 'system', 20, 20),
-            DesktopIcon('icon_recycle_bin_2_system', '回收站', 'system', 20, 120),
-            DesktopIcon('icon_calculator_shortcut', '计算器', 'shortcut', 20, 220),
-            DesktopIcon('icon_paint_shortcut', '画图', 'shortcut', 20, 320),
-            DesktopIcon('icon_notes_file', 'notes.txt', 'file', 140, 20),
-        ]
-        self.icons: Dict[str, DesktopIcon] = {icon.icon_id: icon for icon in defaults}
-
-    def get_metrics(self) -> DisplayMetrics:
-        return self.metrics
-
-    def display_obstructions(self) -> List[str]:
-        return list(self.obstructions)
-
-    def get_icons(self) -> List[DesktopIcon]:
-        return [DesktopIcon(**asdict(icon)) for icon in self.icons.values()]
-
-    def set_icon_positions(self, positions: Sequence[Tuple[str, int, int]]) -> Dict[str, Tuple[int, int]]:
-        if self.metrics.auto_arrange:
-            raise DesktopIconsLayoutBlocked('Windows 自动排列已启用，无法移动图标。')
-        verified: Dict[str, Tuple[int, int]] = {}
-        for icon_id, x, y in positions:
-            if icon_id in self.icons:
-                icon = self.icons[icon_id]
-                icon.x, icon.y = int(x), int(y)
-                verified[icon_id] = (icon.x, icon.y)
-        return verified
-
-
-class Win32DesktopIconsBackend(BaseDesktopIconsBackend):
+class Win32DesktopIconsBackend:
     IID_IFolderView = '{CDE725B0-CCC9-4519-917E-325D72FAB4CE}'
 
     def __init__(self):
@@ -363,10 +310,10 @@ def validate_layout_plan(
 
 
 class DesktopIconsManager:
-    def __init__(self, store: Any, character_id: str, backend: Optional[BaseDesktopIconsBackend] = None,
+    def __init__(self, store: Any, character_id: str, backend=None,
                  storage_rel_path: Optional[str] = None, cfg=None):
         self.cfg, self.store, self.character_id = cfg, store, character_id
-        self.backend = backend or (Win32DesktopIconsBackend() if os.name == 'nt' else FakeDesktopIconsBackend())
+        self.backend = backend or Win32DesktopIconsBackend()
         self.storage_path = storage_rel_path or f'{character_id}/desktop_icon_snapshots.jsonl'
 
     def read_desktop(self) -> Dict[str, Any]:
@@ -392,7 +339,7 @@ class DesktopIconsManager:
         return snapshot
 
     def list_snapshots(self, limit: int = 10) -> List[Dict[str, Any]]:
-        return list(reversed(self.store.read(self.storage_path)[-limit:])) if self.store is not None else []
+        return list(reversed(self.store.read_tail(self.storage_path, limit))) if self.store is not None else []
 
     def _obstructions(self) -> List[str]:
         with suppress(Exception):

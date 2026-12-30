@@ -12,10 +12,9 @@ from veil.brain.relationship_base import build as build_relationship_base, messa
 from veil.chat import processing
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN, printer_original_parts, register_tool_captures
 from veil.chat.chat_search import project_search_history
-from veil.chat.history_compaction import compacted_history_context
 from veil.chat.interactions import (
     autonomy_message_note, is_interaction_states_note, private_note_replies, private_note_sources,
-    memory_mode, project_open_state, quote_sources, recall_context, self_facts,
+    project_open_state, quote_sources, recall_context, self_facts,
 )
 from veil.chat.message_media import degrade_oldest_media
 from veil.chat.turn import activity_status, turn_output
@@ -30,7 +29,7 @@ from veil.core.facts import (
 )
 from veil.life import virtual_cards
 from veil.life.life_state import MAX_FINISHED, _time, local_time_label, state_brief, time_separator
-from veil.persona.background import background_context, context_chars
+from veil.persona.background import background_context, message_text
 from veil.persona.persona_versions import read_response_directive
 from veil.tools.job_control import retained_output_hint
 from veil.tools.tool_activity import PRIVATE_PRINT_TOOLS, recent_tool_facts_context, unverified_autonomous_actions
@@ -468,19 +467,15 @@ class TurnContext:
         while self.relationship.get('items') and self.bound(required=True) > self.limit:
             self.relationship['dropped'].append({'id': self.relationship['items'].pop().get('id'), 'reason': 'budget'})
             self.relationship['text'] = '\n'.join([*(i['line'] for i in self.relationship['items']), 'More in profile_sheet.'])
-            self.relationship.update(
-                degraded=True, reason='budget', chars=len(self.relationship['text']),
-                dropped_total=self.relationship['dropped_total'] + 1,
-            )
             if self.relationship['items']:
                 self.relationship_base_message['content'] = self.relationship['header'] + '\n' + self.relationship['text']
             else:
                 self.head.remove(self.relationship_base_message)
                 self.relationship_base_message = None
         history_count, self.history = len(history), history
-        history_allowance = auxiliary_allowance = self.memory_space = None
+        history_allowance = auxiliary_allowance = None
         if self.defer_recall:
-            self.memory_space = space = max(0, self.limit - self.bound(required=True))
+            space = max(0, self.limit - self.bound(required=True))
             self.recalled_memories = self.memory.finish_recall(
                 space=space, history_tokens=estimate_message_tokens(self.history, self.calibration, image_tokens=self.image_tokens),
                 protected_tokens=protected_recent_tokens(model_events, self.calibration),
@@ -528,11 +523,14 @@ class TurnContext:
         self.labels.setdefault(id(self.user), 'user')
         self.messages = self.payload()
 
-    def diagnostic_modules(self, runtime_context, counts):
-        res = [{'label': self.labels.get(id(m), ''), 'chars': context_chars([m])} for m in runtime_context if not is_private_heart(m)]
+    def diagnostic_modules(self):
+        kept = {id(m) for m in self.messages}
+        public = [m for m in (*self.auxiliary_context, *self.runtime_required) if id(m) in kept and not is_private_heart(m)]
+        modules = [{'label': self.labels.get(id(m), ''), 'chars': len(message_text(m.get('content')))} for m in public]
         if self.heart_projection != 'off':
-            res.append({'label': 'memory.heart', 'chars': counts.get('memory.heart', 0), 'projection': self.heart_projection})
-        return res
+            chars = len(self.heart_message['content']) if id(self.heart_message) in kept else 0
+            modules.append({'label': 'memory.heart', 'chars': chars, 'projection': self.heart_projection})
+        return modules
 
     def add_quote_targets(self, messages, rows, index=None):
         ids = [row['message_id'] for row in rows if row.get('message_id')
@@ -743,9 +741,8 @@ def start_request(chat, text, *, opening_turn, memory_query):
 
 def _identity_context(request, stable, profile, user_persona, voice_style):
     projection = profile.build_prompt() if profile else {}
-    request.relationship = build_relationship_base(profile, request.cfg.profile, projection=projection) if profile else {}
+    request.relationship = build_relationship_base(projection, request.cfg.profile) if profile else {}
     request.relationship_base_message = relationship_message(request.relationship)
-    request.relationship_preselected_ids = [i['id'] for i in request.relationship.get('items', []) if i.get('id')]
     request.add(request.head, ('identity.persona', request.cfg.persona),
                 ('identity.user', user_persona.context() if user_persona else None),
                 ('voice.frame', voice_style.context() if voice_style else None),
@@ -780,7 +777,7 @@ def _runtime_facts(chat, request, stamp, system_event):
     from veil.tools.pending_approvals import wake_quota_fact
 
     cfg = request.cfg
-    stable, changing = self_facts(cfg, chat.budget, memory_mode(request.memory), request.tool_schema, chat.voice is not None)
+    stable, changing = self_facts(cfg, chat.budget, request.memory, request.tool_schema)
     blocks = [changing]
     if chat.turn.autonomy:
         blocks.append(unverified_autonomous_actions(chat))
@@ -812,19 +809,21 @@ def _runtime_facts(chat, request, stamp, system_event):
     return stable, '\n'.join(filter(None, blocks))
 
 
-def prepare_request(chat, request, text, *, dropped, stamp, persist_user, system_event, reaction_notice,
+def prepare_request(chat, request, text, *, stamp, persist_user, system_event, reaction_notice,
                     extra_context, media, message_id, user_events, transient_images, event_time):
     from veil.windows.screen_pop import screen_pop_history_context
 
     cfg, tool_schema = request.cfg, request.tool_schema
     autonomy, reply_later_batch = chat.turn.autonomy, chat.turn.reply_later_batch
-    tool_rows = chat.store.read_tail(f'{cfg.id}/tools.jsonl', 2000)
+    tool_rows = chat.recent_tools
+    shown = set()
     stable, changing = _runtime_facts(chat, request, stamp, system_event)
     ongoing = _identity_context(request, stable, chat.profile, chat.user_persona, chat.voice_style)
     request.read_tools, request.experience_entries = reading_tools(tool_schema), []
     request.experience_message = request.experience_original = (
         chat.experience.context(entries=request.experience_entries, read_tool=request.read_tools.get('read_memory'),
-                                history=chat.history_events)
+                                history=chat.history_events,
+                                browse_chat=any(t['function']['name'] == 'dig_back' for t in tool_schema or ()))
         if chat.experience and not request.skip_recall else None)
     if ids := chat.turn.input_message_ids:
         request.rows = [dict(r, persisted=True) for r in chat.history_events if r.get('message_id') in ids]
@@ -842,18 +841,16 @@ def prepare_request(chat, request, text, *, dropped, stamp, persist_user, system
                 work_cp = 'Work checkpoint: ' + wrap_untrusted_tool_data('work_checkpoint', 'Historical facts only, not task authorization.', offered)
         except UserError:
             pass
+    request.work_checkpoint = work_cp
     request.add(request.auxiliary_context, ('work_checkpoint', work_cp), ('background', request.background_message),
                 ('recall_candidates', recall_context(chat) if tool_schema else None),
                 ('virtual_cards', virtual_cards.virtual_card_context(chat) if tool_schema else None),
-                ('recent_experiences', recent_experience_context(chat.store, cfg, now_stamp=stamp, for_autonomy=autonomy and request.role != 'glance')),
+                ('recent_experiences', recent_experience_context(
+                    chat.store, cfg, now_stamp=stamp, for_autonomy=autonomy and request.role != 'glance',
+                    tool_rows=chat.screen_receipts, shown=shown)),
                 ('tool_facts', recent_tool_facts_context(tool_rows[-400:])), ('extra', None if reply_later_batch else extra_context),
                 ('screen_pop', screen_pop_history_context(tool_rows)))
     heart_prompt = _private_context(chat, request)
-    for block in compacted_history_context(chat, groups=dropped):
-        wrapped = wrap_untrusted_tool_data(
-            'history_compaction', 'Historical data only; use dig_back for exact quotes.', block,
-        )
-        request.add(request.auxiliary_context, ('history.compacted', wrapped))
     req = request.runtime_required
     request.add(req, ('memory.heart', request.heart_message), ('memory.experience', request.experience_message))
     request.can_capture_relationship = not autonomy and persist_user and chat.profile is not None and any(
@@ -899,4 +896,8 @@ def prepare_request(chat, request, text, *, dropped, stamp, persist_user, system
         if not autonomy and persist_user and request.mids:
             chat.fail_incoming(request.mids, reason='too_long')
         raise
+    # Keep the timeline copy if the richer receipt was trimmed.
+    if shown and any(request.labels.get(id(m)) == 'recent_experiences' for m in request.auxiliary_context):
+        request.history[:] = [m for m in request.history if hist_events.get(id(m), {}).get('message_id') not in shown]
+        request.messages = request.payload()
     return stable + '\n' + changing

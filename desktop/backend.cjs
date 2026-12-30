@@ -7,28 +7,12 @@ function pythonPath(root) {
   return process.env.VEIL_PYTHON || path.join(root, '.venv/Scripts/python.exe');
 }
 
-async function hasPackageLayout(root) {
-  try {
-    await Promise.all([
-      path.join(root, 'veil', 'server', 'web_launcher.py'),
-      path.join(root, 'veil', 'server', 'web_agent.py'),
-    ].map(file => fs.access(file)));
-    return true;
-  } catch { return false; }
-}
-
-async function hasLegacyLayout(root) {
-  try {
-    await Promise.all(['web_launcher.py', 'web_agent.py'].map(file => fs.access(path.join(root, file))));
-    return true;
-  } catch { return false; }
-}
-
 async function validRoot(root) {
   if (typeof root !== 'string' || !path.isAbsolute(root)) return false;
   try {
-    await fs.access(pythonPath(root));
-    return (await hasPackageLayout(root)) || (await hasLegacyLayout(root));
+    await Promise.all([pythonPath(root), path.join(root, 'veil/server/web_launcher.py'),
+      path.join(root, 'veil/server/web_agent.py')].map(file => fs.access(file)));
+    return true;
   } catch { return false; }
 }
 
@@ -61,16 +45,14 @@ async function readEndpoint(root, { requireReady = true } = {}) {
   } catch { return null; }
 }
 
-async function launchArgs(root, roleId) {
+function launchArgs(root, roleId) {
   if (roleId != null && !roleIdValid(roleId)) throw new Error('角色编号无效。');
-  const args = (await hasPackageLayout(root))
-    ? ['-m', 'veil.server.web_launcher', '--no-browser']
-    : [path.join(root, 'web_launcher.py'), '--no-browser'];
+  const args = ['-m', 'veil.server.web_launcher'];
   return roleId == null ? args : [...args, '--character', roleId];
 }
 
 async function launch(root, roleId) {
-  const args = await launchArgs(root, roleId);
+  const args = launchArgs(root, roleId);
   return new Promise((resolve, reject) => {
     const child = spawn(pythonPath(root), args, {
         cwd: root, windowsHide: true, stdio: 'ignore', shell: false,

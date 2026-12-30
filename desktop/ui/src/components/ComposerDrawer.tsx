@@ -12,7 +12,6 @@ import {
   WhisperEnvelopeIcon,
 } from "./icons/VeilIcons";
 import { StickerTray } from "./StickerTray";
-import { VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
 
 export type TrayTab = "main" | "stickers" | "media" | "transfer" | "gift" | "whisper" | "decision" | "sticky" | "models";
 
@@ -260,8 +259,7 @@ export function ComposerDrawer({
                   <button
                     type="button"
                     onClick={() => { setGiftEmoji("💸"); setGiftContent("-¥200.00 欠条一张"); }}
-                    className="veil-card-strong px-3 h-8 rounded-full text-[11.5px] cursor-pointer transition-colors hover:bg-black/[0.04]"
-                    style={VEIL_MUTED}
+                    className="veil-card-strong px-3 h-8 rounded-full text-[11.5px] cursor-pointer transition-colors hover:bg-black/[0.04] text-ink-muted"
                   >
                     💸 -¥200 欠条
                   </button>
@@ -272,8 +270,7 @@ export function ComposerDrawer({
                 <button
                   type="submit"
                   disabled={!notePanel.value.trim()}
-                  className={`h-8 rounded-full text-[12.5px] font-medium cursor-pointer disabled:opacity-40 ${trayTab === "whisper" ? "px-4 shrink-0" : "px-5"} ${trayTab === "gift" ? "shrink-0 transition-opacity hover:opacity-90" : ""}`}
-                  style={VEIL_ACCENT_STYLE}
+                  className={`h-8 rounded-full text-[12.5px] font-medium cursor-pointer disabled:opacity-40 ${trayTab === "whisper" ? "px-4 shrink-0" : "px-5"} ${trayTab === "gift" ? "shrink-0 transition-opacity hover:opacity-90" : ""} bg-accent text-accent-ink`}
                 >
                   {notePanel.send}
                 </button>

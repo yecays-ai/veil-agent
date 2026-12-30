@@ -3,7 +3,7 @@ import { ChevronLeft, Footprints, RefreshCw } from "lucide-react";
 import LifeMetrics from "./LifeMetrics";
 import { MobileActivityTimeline } from "./MobileActivityTimeline";
 import { ModalShell } from "./OverlayShells";
-import { HairlineSwitch, UnderlineTabs, useAsyncTask, VEIL_ACCENT_STYLE, VEIL_PANEL_STYLE } from "./uiPrimitives";
+import { HairlineSwitch, UnderlineTabs, useAsyncTask } from "./uiPrimitives";
 import { api, copyText } from "../liveChat";
 
 type Row = { title: string; time: string; detail: string; kind: string };
@@ -164,7 +164,7 @@ export default function PhoneActivity({ userName, characterName, onBack, revisio
             </div>
             <p className="mt-2 text-[12px] opacity-90">{latest ? "最近更新于 " + latest : emptyText}</p>
           </section>
-          {paired && <button type="button" className={action} style={VEIL_PANEL_STYLE} disabled={busy}
+          {paired && <button type="button" className={action + " veil-card-strong"} disabled={busy}
             onClick={()=>index ? setIndex(undefined) : void run(async()=>{
               setIndex((await api<{rows:{day:string;topic:string}[]}>(endpoint,{action:"snapshots"})).rows);
             })}>{index?"收起快照":"最近 7 天快照"}</button>}
@@ -179,12 +179,12 @@ export default function PhoneActivity({ userName, characterName, onBack, revisio
           <section className={panel}>
             <h2 className="font-semibold text-[16px]">快捷指令</h2>
             {state.damaged && <p role="alert">记录损坏，请重新配对或停用并清空。</p>}
-            {!paired && <button type="button" className={action} style={VEIL_ACCENT_STYLE}
+            {!paired && <button type="button" className={action + " bg-accent text-accent-ink"}
               disabled={busy} onClick={() => update("pair")}>配对快捷指令</button>}
             {key && <>
               <div className="grid grid-cols-2 gap-2">
-                <button type="button" className={action} style={VEIL_PANEL_STYLE} onClick={() => copy(url, "地址")}>复制上报地址</button>
-                <button type="button" className={action} style={VEIL_ACCENT_STYLE} onClick={() => copy(key, "配对码")}>复制配对码</button>
+                <button type="button" className={action + " veil-card-strong"} onClick={() => copy(url, "地址")}>复制上报地址</button>
+                <button type="button" className={action + " bg-accent text-accent-ink"} onClick={() => copy(key, "配对码")}>复制配对码</button>
               </div>
               <button type="button" className="min-h-11 text-accent"
                 disabled={busy} onClick={() => update("test")}>测试连接（上报当前页）</button>
@@ -215,14 +215,14 @@ export default function PhoneActivity({ userName, characterName, onBack, revisio
           <div className="grid divide-y divide-hairline">
             {paired && <button type="button" className="min-h-11 text-left" disabled={busy} onClick={() => update("pair")}>重新配对</button>}
             {paired && <button type="button" className="min-h-11 text-left" disabled={busy} onClick={() => update("clear")}>清空记录</button>}
-            <button type="button" className="min-h-11 text-left" disabled={busy} style={{color:"var(--veil-danger)"}} onClick={() => update("disable")}>停用并清空</button>
+            <button type="button" className="min-h-11 text-left text-danger" disabled={busy} onClick={() => update("disable")}>停用并清空</button>
           </div>
         </details>}
       </div>
       {snapshot && <ModalShell open onClose={()=>setSnapshot(undefined)} ariaLabel={snapshot.title} panelClassName="rounded-[26px] p-5 space-y-4">
         <h2 className="font-semibold">{snapshot.title}</h2>
         <div className="whitespace-pre-wrap break-words text-sm leading-relaxed">{snapshot.detail.replaceAll("；","\n")}</div>
-        <button type="button" autoFocus className={action} style={VEIL_ACCENT_STYLE} onClick={()=>setSnapshot(undefined)}>关闭详情</button>
+        <button type="button" autoFocus className={action + " bg-accent text-accent-ink"} onClick={()=>setSnapshot(undefined)}>关闭详情</button>
       </ModalShell>}
     </div>
   );

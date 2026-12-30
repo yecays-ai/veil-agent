@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState, type ComponentProps, type FormEvent, type ReactNode, type RefObject } from "react";
-import { X } from "lucide-react";
+import { Check, X } from "lucide-react";
 
 export const errorMessage = (e: unknown, fallback = "") =>
   e instanceof Error ? e.message : fallback || String(e);
 
 export const VEIL_PANEL = "rounded-[22px] p-4";
 export const VEIL_PANEL_STYLE = { backgroundColor: "var(--veil-surface-strong)", border: "1px solid var(--veil-border)" };
-export const VEIL_INPUT = "w-full rounded-xl px-3 py-2 text-sm bg-transparent outline-none";
-export const VEIL_INPUT_STYLE = { backgroundColor: "var(--veil-shell-solid)", border: "1px solid var(--veil-border)", color: "var(--veil-ink)" };
+export const VEIL_INPUT = "w-full rounded-xl px-3 py-2 text-sm bg-shell-solid border border-border text-ink outline-none";
 export const VEIL_BUTTON = "rounded-full px-3 py-1.5 text-xs cursor-pointer disabled:opacity-40";
 export const VEIL_ACCENT_STYLE = { backgroundColor: "var(--veil-accent)", color: "var(--veil-accent-ink)" };
 export const VEIL_MUTED = { color: "var(--veil-ink-muted)" };
@@ -113,14 +112,12 @@ export function HairlineSwitch({
   checked,
   onChange,
   ariaLabel,
-  danger = false,
   disabled = false,
   stopPropagation = false,
 }: {
   checked: boolean;
   onChange: () => void;
   ariaLabel: string;
-  danger?: boolean;
   disabled?: boolean;
   stopPropagation?: boolean;
 }) {
@@ -135,17 +132,10 @@ export function HairlineSwitch({
         if (stopPropagation) e.stopPropagation();
         onChange();
       }}
-      className="relative w-10 h-[22px] rounded-full transition-colors duration-200 cursor-pointer shrink-0 disabled:opacity-40 veil-focus-ring focus-visible:ring-2 focus-visible:outline-none"
-      style={{
-        backgroundColor: checked ? (danger ? "var(--veil-danger)" : "var(--veil-accent)") : "var(--veil-border-strong)",
-      }}
+      className="bg-border-strong aria-checked:bg-accent relative w-10 h-[22px] rounded-full transition-colors duration-200 cursor-pointer shrink-0 disabled:opacity-40 veil-focus-ring focus-visible:ring-2 focus-visible:outline-none"
     >
       <span
-        className="veil-switch-thumb absolute top-[2px] left-[2px] w-[18px] h-[18px] rounded-full bg-white"
-        style={{
-          transform: checked ? "translateX(18px)" : "translateX(0px)",
-          boxShadow: "0 1px 3px rgba(0,0,0,0.18)",
-        }}
+        className="veil-switch-thumb shadow-[0_1px_3px_rgba(0,0,0,0.18)] absolute top-[2px] left-[2px] w-[18px] h-[18px] rounded-full bg-white"
       />
     </button>
   );
@@ -172,7 +162,6 @@ export function draftField<T>(
     <Field key={String(key)} label={label} plain={plain}>
       <input
         className={VEIL_INPUT}
-        style={VEIL_INPUT_STYLE}
         value={String(draft[key] ?? "")}
         onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
         {...props}
@@ -193,7 +182,6 @@ export function selectField<T>(
     <Field label={label} plain={plain}>
       <select
         className={VEIL_INPUT}
-        style={VEIL_INPUT_STYLE}
         value={String(draft[key] ?? "")}
         onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
       >
@@ -207,14 +195,7 @@ export function selectField<T>(
   );
 }
 
-export function CatalogForm({
-  title,
-  busy,
-  onClose,
-  onSubmit,
-  extraActions,
-  children,
-}: {
+export function CatalogForm(props: {
   title: string;
   busy: boolean;
   onClose: () => void;
@@ -223,20 +204,20 @@ export function CatalogForm({
   children: ReactNode;
 }) {
   return (
-    <form onSubmit={onSubmit} className="space-y-3">
+    <form onSubmit={props.onSubmit} className="space-y-3">
       <div className="flex justify-between">
-        <h2 className="font-medium">{title}</h2>
-        <button type="button" onClick={onClose} aria-label="关闭">
+        <h2 className="font-medium">{props.title}</h2>
+        <button type="button" onClick={props.onClose} aria-label="关闭">
           <X size={17} />
         </button>
       </div>
-      {children}
+      {props.children}
       <div className="flex justify-end gap-2">
-        {extraActions}
-        <button type="button" className={VEIL_BUTTON} onClick={onClose}>
+        {props.extraActions}
+        <button type="button" className={VEIL_BUTTON} onClick={props.onClose}>
           取消
         </button>
-        <button className={VEIL_BUTTON} disabled={busy} style={VEIL_ACCENT_STYLE}>
+        <button className={VEIL_BUTTON + " bg-accent text-accent-ink"} disabled={props.busy}>
           保存
         </button>
       </div>
@@ -244,15 +225,47 @@ export function CatalogForm({
   );
 }
 
-export function UnderlineTabs<T extends string>({
-  tabs,
-  active,
-  onSelect,
-  disabled,
-  className,
-  ariaLabel,
-  paddedHeader = false,
-}: {
+export function CloseButton({ onClose, label = "关闭", className = "" }: {
+  onClose: () => void; label?: string; className?: string;
+}) {
+  return (
+    <button type="button" onClick={onClose} aria-label={label}
+      className={className + " size-8 rounded-full grid place-items-center cursor-pointer bg-surface-muted text-ink-secondary transition-colors hover:bg-black/[0.05]"}>
+      <X size={16} />
+    </button>
+  );
+}
+
+export function SelectionButton({ checked, label, className, ...button }: ComponentProps<"button"> & {
+  checked: boolean; label: string;
+}) {
+  return (
+    <button type="button" aria-label={label} aria-pressed={checked} {...button}
+      className={className + " rounded-full grid place-items-center shrink-0 cursor-pointer disabled:cursor-default transition-colors border-[1.5px] border-border-strong aria-pressed:border-accent aria-pressed:bg-accent text-accent-ink"}>
+      {checked && <Check className="w-3/5 h-3/5 stroke-[2.8]" />}
+    </button>
+  );
+}
+
+export function Segments<T extends string>({items, value, onChange, className, buttons = false, accent = false}: {
+  items: readonly (readonly [T, ReactNode])[];
+  value: T;
+  onChange: (next: T) => void;
+  className: string;
+  buttons?: boolean;
+  accent?: boolean;
+}) {
+  const active = accent ? " bg-accent text-accent-ink" : " text-ink bg-surface-strong shadow-[var(--veil-shadow-bubble)]";
+  return items.map(([id, label]) => (
+    <button key={id} type="button" onClick={() => onChange(id)}
+      {...(buttons ? {"aria-pressed": value === id} : {role: "tab", "aria-selected": value === id})}
+      className={className + " font-medium cursor-pointer transition-all" + (value === id ? active : " text-ink-muted")}>
+      {label}
+    </button>
+  ));
+}
+
+export function UnderlineTabs<T extends string>(props: {
   tabs: readonly (readonly [T, string])[];
   active: T;
   onSelect: (id: T) => void;
@@ -261,25 +274,22 @@ export function UnderlineTabs<T extends string>({
   ariaLabel?: string;
   paddedHeader?: boolean;
 }) {
+  const { paddedHeader = false } = props;
   const size = paddedHeader ? "pb-1 text-[14px]" : "pb-2.5 text-[13.5px] disabled:opacity-40";
   const underline = paddedHeader ? "-bottom-[17px]" : "bottom-0";
   return (
-    <nav className={className} role="tablist" aria-label={ariaLabel}>
-      {tabs.map(([id, label]) => {
-        const selected = active === id;
+    <nav className={props.className} role="tablist" aria-label={props.ariaLabel}>
+      {props.tabs.map(([id, label]) => {
+        const selected = props.active === id;
         return (
           <button
             key={id}
             type="button"
             role="tab"
             aria-selected={selected}
-            disabled={disabled}
-            onClick={() => onSelect(id)}
-            className={`relative whitespace-nowrap cursor-pointer transition-colors ${size}`}
-            style={{
-              color: selected ? "var(--veil-ink)" : "var(--veil-ink-muted)",
-              fontWeight: selected ? 600 : 400,
-            }}
+            disabled={props.disabled}
+            onClick={() => props.onSelect(id)}
+            className={`relative whitespace-nowrap cursor-pointer transition-colors text-ink-muted aria-selected:text-ink aria-selected:font-semibold ${size}`}
           >
             {label}
             {selected && <span className={`absolute left-0 right-0 h-[2px] rounded-full bg-accent ${underline}`} />}

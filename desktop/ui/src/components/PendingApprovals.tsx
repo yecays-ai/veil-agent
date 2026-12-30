@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../liveChat";
-import { VEIL_ACCENT_STYLE, VEIL_PANEL_STYLE, formatShortTime, useAsyncTask } from "./uiPrimitives";
+import { VEIL_PANEL_STYLE, formatShortTime, useAsyncTask } from "./uiPrimitives";
 
 export type Approval = {
   id: string;
@@ -25,10 +25,8 @@ export function ApprovalButtons({ label, retry, disabled, onAnswer }: {
   const style = "px-4 py-2 rounded-full text-xs cursor-pointer";
   return (
     <>
-      <button type="button" disabled={disabled} className={style} onClick={() => onAnswer(false)}
-        style={{ background: "var(--veil-surface-muted)", color: "var(--veil-ink)" }}>{retry ? "停止重试" : "拒绝"}</button>
-      <button type="button" disabled={disabled} className={style} onClick={() => onAnswer(true)}
-        style={VEIL_ACCENT_STYLE}>{retry ? "重试开启" : label}</button>
+      <button type="button" disabled={disabled} className={style + " bg-surface-muted text-ink"} onClick={() => onAnswer(false)}>{retry ? "停止重试" : "拒绝"}</button>
+      <button type="button" disabled={disabled} className={style + " bg-accent text-accent-ink"} onClick={() => onAnswer(true)}>{retry ? "重试开启" : label}</button>
     </>
   );
 }
@@ -37,20 +35,12 @@ export function PendingApprovalCards({
   approvals,
   error,
   onDecide,
-  target,
 }: {
   approvals: Approval[];
   error?: string;
   onDecide: (id: string, decision: "approved" | "denied") => Promise<void>;
-  target?: string | null;
 }) {
   const decisionTask = useAsyncTask(true);
-
-  useEffect(() => {
-    if (target) {
-      document.querySelector<HTMLElement>(`[data-approval-id="${CSS.escape(target)}"]`)?.scrollIntoView({ block: "nearest" });
-    }
-  }, [target, approvals.length]);
 
   useEffect(() => {
     if (!approvals.length) decisionTask.setError("");

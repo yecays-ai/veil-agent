@@ -417,7 +417,6 @@ class WindowsInteractionTests(unittest.TestCase):
         from veil.chat.chat_search import search_tool_history
         from veil.tools.tool_activity import recent_tool_facts_context
         from veil.tools.tool_facts import record_tool_activity, safe_tool_activity_detail, side_effect_receipts
-        from veil.system.runtime_monitor import RuntimeMonitor
 
         name = 'poke_control'
         self.assertEqual(state, '结果未确认')
@@ -436,9 +435,6 @@ class WindowsInteractionTests(unittest.TestCase):
                 self.assertIn('status: unconfirmed', search_tool_history(
                     rows, name, '', sanitize=safe_tool_activity_detail, wrap_result=str))
                 self.assertEqual([uncertain for _, uncertain in side_effect_receipts(rows)], [True])
-                monitor = RuntimeMonitor(store, 'test', lambda: True)
-                monitor.observe_tool(name, outcome, side_effect=flag)
-                self.assertEqual(monitor.current['code'], 'side_effect_result_unknown')
                 rejected = dict(rows[-1], state='被拒绝')
                 self.assertFalse(list(side_effect_receipts([rejected])))
                 self.assertIn('status: rejected', search_tool_history(

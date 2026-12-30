@@ -53,7 +53,7 @@ class NativeHoldAuthorityTests(BrainFixture):
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute('SELECT state FROM event_stages').fetchall(), [('pending',)])
 
-        with Memory(self.cfg, self.store, self.memory.budget, self.memory.model) as reopened:
+        with Memory(self.cfg, self.store, self.memory.budget) as reopened:
             reopened._embedder = self.memory._embedder
             tools = NativeMemoryTools(reopened)
             with closing(sqlite3.connect(self.db)) as db:

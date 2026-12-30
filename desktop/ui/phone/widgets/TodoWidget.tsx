@@ -65,7 +65,7 @@ export function TodoWidget({ revision }: { revision: number }) {
             <button
               key={item.id}
               type="button"
-              className="wf-todo-row"
+              className="wf-todo-row appearance-none border-0 bg-transparent py-1 px-0 w-full flex items-center gap-2 text-[11.5px] text-left cursor-pointer"
               aria-pressed={done}
               disabled={
                 todoBusy || day !== today() || !todoCanToggle(item, day, day)

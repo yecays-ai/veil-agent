@@ -2,13 +2,13 @@ import { useRef, useState, type CSSProperties } from "react";
 import { ImageCropDialog, type CropShape } from "./ImageCropDialog";
 import { encodeStoredImage } from "./imageProcessing";
 
-export function ImageFilePicker({ label, ariaLabel, accept = "image/*", onChoose, className, style, disabled }: {
+export function ImageFilePicker({ label, ariaLabel, accept = "image/*", onChoose, className, style }: {
   label: string; ariaLabel?: string; accept?: string; onChoose: (file: File) => void;
-  className: string; style?: CSSProperties; disabled?: boolean;
+  className: string; style?: CSSProperties;
 }) {
   return <label className={className + " focus-within:ring-2 focus-within:ring-[var(--veil-accent-ring)]"} style={style}>
     {label}
-    <input type="file" accept={accept} aria-label={ariaLabel ?? label} className="sr-only" disabled={disabled}
+    <input type="file" accept={accept} aria-label={ariaLabel ?? label} className="sr-only"
       onChange={(e) => {
         const file = e.currentTarget.files?.[0];
         e.currentTarget.value = "";
