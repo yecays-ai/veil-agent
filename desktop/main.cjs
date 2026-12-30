@@ -345,7 +345,12 @@ ipcMain.handle('chat:attachment-text', async (event, id) => {
 ipcMain.handle('chat:open-attachment', async (event, id) => {
   if (!(fromChat(event) || detachedViewFromEvent(event) === 'chat') || !/^[0-9a-f]{32}$/.test(id || ''))
     throw new Error('请求未允许。');
-  const result = await endpointRequest(`/api/attachment?id=${encodeURIComponent(id)}`);
+  const endpoint = agentEndpoint;
+  if (!endpoint || !/^[a-z0-9][a-z0-9_-]*$/.test(endpoint.role_id || '')) return false;
+  const current = () => !connecting && (fromChat(event) || detachedViewFromEvent(event) === 'chat') &&
+    agentEndpoint?.role_id === endpoint.role_id && agentEndpoint?.url === endpoint.url;
+  const result = await endpointRequest(`/api/attachment?id=${encodeURIComponent(id)}`, 'GET', undefined, false, endpoint);
+  if (!current()) return false;
   const attachment = result.attachment;
   if (!attachment || attachment.id !== id || attachment.kind !== 'attachment' ||
       attachment.view !== 'html' || attachment.mime !== 'text/html' ||
@@ -359,8 +364,8 @@ ipcMain.handle('chat:open-attachment', async (event, id) => {
   if (!['.html', '.htm'].includes(extension) || attachment.filename !== `${id}${extension}` ||
       path.extname(attachment.name).toLowerCase() !== extension)
     throw new Error('附件文件名无效。');
-  const token = new URL(agentEndpoint.url).searchParams.get('t');
-  const mediaUrl = `${agentEndpoint.origin}/media/${encodeURIComponent(id)}?t=${encodeURIComponent(token)}`;
+  const token = new URL(endpoint.url).searchParams.get('t');
+  const mediaUrl = `${endpoint.origin}/media/${encodeURIComponent(id)}?t=${encodeURIComponent(token)}`;
   const response = await fetch(mediaUrl, { redirect: 'error', signal: AbortSignal.timeout(30000) });
   if (!response.ok) throw new Error('附件读取失败。');
   if (!response.body || typeof response.body[Symbol.asyncIterator] !== 'function')
@@ -375,8 +380,9 @@ ipcMain.handle('chat:open-attachment', async (event, id) => {
   }
   if (byteCount !== attachment.size)
     throw new Error('附件大小与记录不一致。');
+  if (!current()) return false;
   const bytes = Buffer.concat(chunks, byteCount);
-  const attachmentRoot = path.join(app.getPath('userData'), 'attachments');
+  const attachmentRoot = path.join(app.getPath('userData'), endpoint.role_id === 'peter' ? 'attachments' : `attachments-${endpoint.role_id}`);
   await fs.mkdir(attachmentRoot, { recursive: true });
   const rootStat = await fs.lstat(attachmentRoot);
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) throw new Error('附件缓存目录不可用。');
@@ -398,6 +404,7 @@ ipcMain.handle('chat:open-attachment', async (event, id) => {
     await fs.rename(temporary, destination);
     const saved = await fs.stat(destination);
     if (!saved.isFile() || saved.size !== bytes.length) throw new Error('附件缓存校验失败。');
+    if (!current()) return false;
     const openError = await shell.openPath(destination);
     if (openError) throw new Error(openError);
     return true;

@@ -145,6 +145,17 @@ class MobileLanTest(TestCase):
                 conn.close()
             self.assertEqual(calls, [])
             self.assertEqual(self.request(port, '/media/fixture.png?t=' + KEY + '&role=other')[0], 409)
+            # A pre-upgrade browser must refresh rather than send unbound requests.
+            for method, route, body in [('GET', '/api/life', None), ('POST', '/api/life', '{}'),
+                                        ('GET', '/media/fixture.png?t=' + KEY, None)]:
+                conn = HTTPConnection('127.0.0.1', port, timeout=4)
+                try:
+                    conn.request(method, route, body, {'X-Token': KEY, 'Sec-Fetch-Mode': 'cors'})
+                    with conn.getresponse() as response:
+                        self.assertEqual(response.status, 409)
+                        response.read()
+                finally:
+                    conn.close()
             self.assertEqual(calls, [])
             # Same-role restart keeps the existing paired data and restores forwarding.
             endpoint_path.write_text(json.dumps(endpoint), encoding='utf-8')
@@ -676,7 +687,9 @@ class MobileLanTest(TestCase):
             self.assertIn(("icon: '" + asset + "'").encode(), worker)
             status, headers, default = self.request(port, asset, key=None)
             self.assertEqual((status, headers['Content-Type']), (200, 'image/png'))
-            self.assertEqual(self.request(port, '/mobile/assets/pep.png')[2], default)
+            self.assertNotEqual(self.request(port, '/mobile/assets/pep.png')[2], default)
+            with serve(create_server('127.0.0.1', 0, '127.0.0.0/24', folder, KEY, 'peter')) as legacy:
+                self.assertEqual(self.request(legacy, asset, key=None)[2], self.request(port, '/mobile/assets/pep.png')[2])
             from base64 import b64encode
             from io import BytesIO
             import re
@@ -702,7 +715,7 @@ class MobileLanTest(TestCase):
             garbage = {'data': b64encode(bytes.fromhex('ffd8ffe0ffd9')).decode()}
             self.assertEqual(self.request(port, upload, garbage)[0], 400)
             self.assertEqual(self.request(port, asset, key=None)[2], jpeg.getvalue())
-            self.assertEqual(self.request(port, '/mobile/assets/pep.png')[2], default)
+            self.assertNotEqual(self.request(port, '/mobile/assets/pep.png')[2], default)
 
     def test_phone_accepts_video_sized_media_body(self):
         body = {'mime': 'video/mp4', 'name': 'clip.mp4', 'data': 'A' * (9 * 1024 * 1024)}

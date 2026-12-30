@@ -58,6 +58,8 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   }};
   let activeRole='ghost', running=true, failNextRole=null, roleChoice=0, roleClick;
   const exits=[], errors=[];
+  let attachmentSeen=false, releaseAttachment, attachmentResult;const openedAttachments=[];
+  shell.openPath=async file=>{openedAttachments.push(file);return "";};
   const endpointFile=path.join(temp,'data','web_service.json');
   await fs.mkdir(path.dirname(endpointFile),{recursive:true});
   for(const role of ['ghost','nova']) {const dir=path.join(temp,'characters',role);await fs.mkdir(dir,{recursive:true});await fs.writeFile(path.join(dir,'character.toml'),'');}
@@ -73,7 +75,8 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
       let raw='';for await(const chunk of req)raw+=chunk;
       const body=JSON.parse(raw); assert.equal(req.headers.origin,'http://127.0.0.1:'+server.address().port);
       events.push({id:events.length+1,kind:'user',text:body.text,message_id:body.request_id,request_id:body.request_id,time:new Date().toISOString()});
-    } else if(u.pathname==='/api/chat/search') data={items:u.searchParams.get('id')==='sample'?[{id:'sample',sender:'user',text:'Archive context',time:'2026-12-30T00:00:00Z'}]:[],more:false};
+    } else if(u.pathname==='/api/attachment'){attachmentSeen=true;await new Promise(resolve=>{releaseAttachment=resolve;});data={};}
+    else if(u.pathname==='/api/chat/search') data={items:u.searchParams.get('id')==='sample'?[{id:'sample',sender:'user',text:'Archive context',time:'2026-12-30T00:00:00Z'}]:[],more:false};
     else if(u.pathname==='/api/windows-apps') {
       const app={app_id:'fixture-app',label:'Fixture application'};
       if(req.method==='POST'){
@@ -187,6 +190,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   const hostCalls=[];const handle=ipcMain.handle.bind(ipcMain);
   ipcMain.handle=(channel,handler)=>handle(channel,async(event,...args)=>{
     const entry=event.senderFrame?.url;const result=await handler(event,...args);
+    if(channel==='chat:open-attachment') attachmentResult=result;
     if(channel==='chat:request')hostCalls.push({entry,path:args[0],method:args[1]?'POST':'GET',action:args[1]?.action,status:result.status});
     return result;
   });
@@ -594,11 +598,26 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   assert.deepEqual(await fs.readFile(path.join(temp,'appearance-background.png')),oldBackground);
   assert.equal(JSON.parse(await fs.readFile(path.join(temp,'desktop.json'),'utf8')).backgroundExt,'.png');
   const currentChat=()=>BrowserWindow.getAllWindows().find(w=>/ui\/dist\/index\.html$/.test(w.webContents.getURL()));
-  const expectRole=async(role,history)=>{await wait(async()=>{const current=currentChat();if(!current)return false;win=current;return run(`document.body.textContent.includes(${JSON.stringify(history)})`);},role+' history not loaded');assert.equal(JSON.parse(await fs.readFile(path.join(temp,'desktop.json'),'utf8')).roleId,role);};
+  const expectRole=async(role,history)=>{await wait(async()=>{const current=currentChat();if(!current)return false;win=current;return run(`document.body.textContent.includes(${JSON.stringify(history)})`);},role+' history not loaded');await wait(async()=>{try{return JSON.parse(await fs.readFile(path.join(temp,'desktop.json'),'utf8')).roleId===role;}catch{return false;}},role+' selection not saved');};
+  const saveCover=async (view,color)=>{
+    await view.call(`(async()=>{const c=document.createElement('canvas');c.width=16;c.height=8;const ctx=c.getContext('2d');ctx.fillStyle=${JSON.stringify(color)};ctx.fillRect(0,0,16,8);const blob=await new Promise(resolve=>c.toBlob(resolve,'image/png'));const dt=new DataTransfer();dt.items.add(new File([blob],'cover.png',{type:'image/png'}));const input=document.querySelector('input[aria-label="\u4e0a\u4f20\u5c01\u9762"]');input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await wait(()=>view.call('!!document.querySelector("dialog[open] .primary-button") && !document.querySelector("dialog[open] .primary-button").disabled'),'cover crop not ready');
+    await view.call('document.querySelector("dialog[open] .primary-button").click()');
+    await wait(()=>view.call(`!!document.querySelector('div[style*="background-image: url"]')`),'cover save not visible');
+    return view.call(`document.querySelector('div[style*="background-image: url"]').style.backgroundImage`);
+  };
+  for(let i=hostCalls.length-1;i>=0;i--)if(hostCalls[i].entry?.includes('view=peter&detached=1'))hostCalls.splice(i,1);
+  const ghostCoverPage=await openView('peter','/api/peter-page','Fictional persona');const ghostCover=await saveCover(ghostCoverPage,'#d02331');await closeView('peter',ghostCoverPage);
+  void run('window.veilDesktop.openAttachment("123456789012345678901234567890ab")').catch(()=>{});
+  await wait(()=>attachmentSeen&&!!releaseAttachment,'attachment request did not start');
   roleChoice=2;const oldGhost=win;void run('window.veilDesktop.chooseCharacter()').catch(()=>{});
   await expectRole('nova','Nova fictional history');assert.equal(oldGhost.isDestroyed(),true);assert.equal(await run('document.body.textContent.includes("Fictional saved history")'),false);
+  releaseAttachment();await wait(()=>attachmentResult===false,'stale attachment was not cancelled');assert.deepEqual(openedAttachments,[],'closed role opened an attachment');assert.equal(requests.some(row=>row[1].startsWith('/media/123456789012345678901234567890ab')),false);
+  const novaCoverPage=await openView('peter','/api/peter-page','Fictional persona');assert.equal(await novaCoverPage.call(`!!document.querySelector('div[style*="background-image: url"]')`),false,'Nova inherited Ghost cover');const novaCover=await saveCover(novaCoverPage,'#2164b3');assert.notEqual(novaCover,ghostCover);
+  await novaCoverPage.call(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='\u6062\u590d\u9ed8\u8ba4').click()`);await wait(()=>novaCoverPage.call(`!document.querySelector('div[style*="background-image: url"]')`),'Nova cover not cleared');await closeView('peter',novaCoverPage);
   roleChoice=1;const oldNova=win;void run('window.veilDesktop.chooseCharacter()').catch(()=>{});
   await expectRole('ghost','Fictional saved history');assert.equal(oldNova.isDestroyed(),true);
+  const restoredCoverPage=await openView('peter','/api/peter-page','Fictional persona');assert.equal(await restoredCoverPage.call(`document.querySelector('div[style*="background-image: url"]').style.backgroundImage`),ghostCover);await closeView('peter',restoredCoverPage);
   roleChoice=2;failNextRole='nova';void run('window.veilDesktop.chooseCharacter()').catch(()=>{});
   await wait(()=>errors.includes('Fictional startup failure')&&!currentChat(),'failed startup retained stale chat');
   roleChoice=1;assert.ok(roleClick);roleClick();await expectRole('ghost','Fictional saved history');

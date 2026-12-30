@@ -363,7 +363,9 @@ export default function App() {
   };
 
   const mode = mobile ? "mobile" : "desktop";
+  const profileRoleId = timeline.snapshot?.role_id || document.documentElement.dataset.veilRole;
   const profileProps = {
+    roleId: profileRoleId || "",
     userName,
     peterName: characterName,
     peterAvatarUrl: avatar,
@@ -482,8 +484,8 @@ export default function App() {
         onOpenVault={() => nav("memory-vault")}
       />
     ),
-    profile: <LiveProfileView key="character" member="character" {...profileProps} />,
-    "my-profile": <LiveProfileView key="user" member="user" {...profileProps} />,
+    profile: profileRoleId ? <LiveProfileView key={`character:${profileRoleId}`} member="character" {...profileProps} /> : null,
+    "my-profile": profileRoleId ? <LiveProfileView key={`user:${profileRoleId}`} member="user" {...profileProps} /> : null,
     ledger: (
       <BookkeepingView
         theme={theme}

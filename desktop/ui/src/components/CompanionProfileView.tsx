@@ -17,6 +17,7 @@ type PersonaPage = {
 type EditKind = "persona" | "background" | "user_persona" | "identity_reference";
 
 interface LiveProfileProps {
+  roleId: string;
   userName: string;
   peterName: string;
   peterAvatarUrl?: string | null;
@@ -53,6 +54,7 @@ function ProfileAction({
 
 export function LiveProfileView({
   member = "character",
+  roleId,
   userName,
   peterName,
   peterAvatarUrl,
@@ -68,8 +70,9 @@ export function LiveProfileView({
   const [page, setPage] = useState<PersonaPage | null>(null);
   const [localAvatar, setLocalAvatar] = useState(peterAvatarUrl);
   useEffect(() => setLocalAvatar(peterAvatarUrl), [peterAvatarUrl]);
-  const [userAvatar, setUserAvatar] = useStoredString("veil.profile.user.avatar");
-  const [coverPhoto, setCoverPhoto] = useStoredString(`veil.profile.cover.${member}`);
+  const roleSuffix = roleId === "peter" ? "" : `:${roleId}`;
+  const [userAvatar, setUserAvatar] = useStoredString(`veil.profile.user.avatar${roleSuffix}`);
+  const [coverPhoto, setCoverPhoto] = useStoredString(`veil.profile.cover.${member}${roleSuffix}`);
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
   const crop = useImageCrop();
   const [loadError, setLoadError] = useState("");
