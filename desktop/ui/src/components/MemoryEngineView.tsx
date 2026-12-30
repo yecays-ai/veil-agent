@@ -479,9 +479,9 @@ export function MemoryEngineView({
               ))}
             </div>
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
-              <section className="lg:col-span-5 space-y-2" aria-label="六层记忆引擎">
+              <section className="lg:col-span-5 space-y-2" aria-label="记忆引擎">
                 <div className="flex items-baseline justify-between pb-2.5 border-b border-hairline">
-                  <h2 className="text-[14.5px] font-semibold">六层记忆引擎</h2>
+                  <h2 className="text-[14.5px] font-semibold">记忆引擎</h2>
                 </div>
                 <div className="divide-y border-hairline">
                   {(overview.layers || []).map((layer) => (
@@ -550,7 +550,7 @@ export function MemoryEngineView({
                   <section>
                     <h2 className="font-editorial text-[20px] mb-3">最近的记忆</h2>
                     <div className="space-y-2">
-                      {overview.activities.slice(0, 6).map((a, i) => (
+                      {overview.activities.map((a, i) => (
                         <div key={i} className="rounded-[18px] p-4 veil-card-strong text-ink">
                           <div className="flex justify-between text-sm">
                             <span>{a.title || "记忆变更"}</span>

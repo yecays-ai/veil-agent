@@ -369,6 +369,7 @@ class InvestigationCheckpoint:
 
     def work_context(self, conversation_key, dropped_rounds):
         """Offer the work block once per conversation and once per dropped history chunk."""
+        self.pending_work_injection = None
         key = str(conversation_key or '')
         try:
             dropped = max(0, int(dropped_rounds or 0))

@@ -25,6 +25,23 @@ class TestPR460Storage(unittest.TestCase):
     def instance(self):
         return LearnedContext(self.root, 'fixture', {'file': 'learned-context.json'})
 
+    def test_history_uses_adjacent_bodies_and_keeps_old_inline_snapshots(self):
+        self.lc.save_section('facts', 'original')
+        with self.lc._storage(writing=True) as db:
+            old = self.lc._current(db)
+            inline = json.dumps({'tool': 'save_facts', 'before': None, 'after': old})
+            db.execute('UPDATE revisions SET change=? WHERE seq=(SELECT MAX(seq) FROM revisions)', (inline,))
+        for i in range(1, 22):
+            self.lc.save_section('facts', f'edit {i}')
+            if i == 1:
+                self.assertEqual(self.instance().read_version_history()[1], json.loads(inline))
+        with self.lc._storage() as db:
+            self.assertFalse(any('edit ' in change for change, in db.execute('SELECT change FROM revisions')))
+        rows = self.instance().read_version_history()
+        self.assertEqual(len(rows), 20)
+        self.assertEqual(json.loads(rows[-1]['before'])['facts']['text'], 'edit 1')
+        self.assertEqual(json.loads(rows[0]['after'])['facts']['text'], 'edit 21')
+
     def test_crash_before_commit_keeps_body_and_history(self):
         self.lc.save_section('facts', 'before')
         history = self.lc.read_version_history()

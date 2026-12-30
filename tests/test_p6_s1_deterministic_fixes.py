@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from test_brain_writer import edit_seed, seed_memory
 
@@ -66,7 +66,7 @@ class BrainFixture(unittest.TestCase):
                          'brain': {'write_authority': True, 'shadow': False},
                          'retrieval': {'backend': 'brain'}}
         self.cfg = Character('fake', 'Example', 'persona', 20, 1024, provider, 'fake', self.settings)
-        self.memory = Memory(self.cfg, self.store, Budget(self.store), Mock())
+        self.memory = Memory(self.cfg, self.store, Budget(self.store))
         self.memory._embedder = CountingEmbedder([0.4] * 1024)
         self.addCleanup(self.memory.__exit__, None, None, None)
 

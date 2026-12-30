@@ -97,7 +97,7 @@ class P4P5BrainRoutesTest(TestCase):
         cfg = SimpleNamespace(id='peter')
         auth = SimpleNamespace(db_path=self.db_path)
         memory = SimpleNamespace(brain_authority=auth)
-        chat = SimpleNamespace(cfg=cfg, store=store, memory=memory, experience=SimpleNamespace(status=lambda: {'enabled': True, 'available': True, 'pending_chars': 120, 'min_chars': 3000, 'spent_today': '0.01'}), profile=SimpleNamespace(status=lambda **_kw: {'available': True, 'bytes': 200, 'max_bytes': 3000}))
+        chat = SimpleNamespace(cfg=cfg, store=store, memory=memory, experience=SimpleNamespace(status=lambda **kw: {'enabled': True, 'available': True, 'pending_chars': 120, 'min_chars': 3000, 'spent_today': '0.01'}), profile=SimpleNamespace(status=lambda: {'available': True}, section_budget_status=lambda: {'used_bytes': 200, 'max_bytes': 3000}))
         self.hub = SimpleNamespace(name='Peter', ready=True, stopped=False, data_root=self.data_root, chat=chat, memory_tools=None)
         self.req = web_agent.LocalRequestHandler.__new__(web_agent.LocalRequestHandler)
         self.req.server = SimpleNamespace(hub=self.hub, token='tok-test', gateway_token=None, server_address=('127.0.0.1', 65100))
@@ -128,34 +128,25 @@ class P4P5BrainRoutesTest(TestCase):
         with patch.object(brain_read, 'connect_readonly', side_effect=traced):
             yield queries
 
-    def test_overview_and_library_serve_real_db_use_previous_version_without_mutation(self):
+    def test_overview_skips_bodies_and_library_keeps_version_count_without_mutation(self):
         lib = self.library('q=%E6%97%A7%E4%B9%A6%E5%BA%97&status=locked')
         self.assertEqual(1, lib['filtered'])
         self.assertEqual('m1', lib['items'][0]['memory_id'])
         self.assertEqual(1, lib['items'][0]['version_count'])
         self.assertEqual(self.before_db_bytes, self.db_path.read_bytes())
         with closing(sqlite3.connect(self.db_path)) as conn:
-            current = conn.execute("SELECT body FROM memories WHERE id = 'm1'").fetchone()[0]
-            conn.execute(
-                "INSERT INTO versions(memory_id, time, operation_reason, old_content, old_sha256)"
-                " VALUES ('m1', '2026-11-25T16:00:00+08:00', 'current snapshot', ?, 'fixture')",
-                (current,),
-            )
-            conn.execute("INSERT INTO write_journal(time, operation, memory_id, detail_json, status) "
-                         "VALUES('2026-11-25', 'edit', 'm2', ?, 'ok')", (json.dumps({'content': 'new'}),))
-            conn.executemany("INSERT INTO versions(memory_id, time, old_content) VALUES('m2', '2026-11-25', ?)",
-                             [('first',), ('previous',), ('new',)])
             conn.execute("INSERT INTO memories(id, bucket, pinned, vector_state) VALUES ('old', 'archive', 1, 'pending')")
             conn.execute("INSERT INTO memories(id, is_deleted, pinned, vector_state) VALUES ('gone', 1, 1, 'pending')")
             conn.execute("INSERT INTO tombstones(memory_id) VALUES ('removed')")
             conn.commit()
         before = self.db_path.read_bytes()
-        overview = self.get('/api/brain/overview')
-        activity = next(row for row in overview['activities'] if row['memory_id'] == 'm1')
-        other = next(row for row in overview['activities'] if row['memory_id'] == 'm2')
-        self.assertEqual(other['diff'][-2:], ['-previous', '+new'])
-        self.assertEqual(activity['content'], current)
-        self.assertEqual(activity['diff'][-2:], ['-旧版内容', f'+{current}'])
+        with self.library_reads() as queries:
+            overview = self.get('/api/brain/overview')
+        self.assertFalse(any('old_content' in q for q in queries))
+        self.assertTrue(any('雨天旧书店' in row['title'] for row in overview['activities']))
+        self.assertTrue(all(set(row) == {'title', 'time', 'detail'} for row in overview['activities']))
+        self.assertNotIn('trends', overview)
+        self.assertNotIn('recall_config', overview)
         self.assertEqual(self.db_path.read_bytes(), before)
         self.assertEqual(4, len(overview['layers']))
         standalone = self.get('/api/brain/growth?range=7d')
@@ -168,8 +159,6 @@ class P4P5BrainRoutesTest(TestCase):
             by_bucket={'dynamic': 1}, by_type={'memory': 1},
         ))
         self.assertEqual(standalone['days'], overview['growth']['days'])
-        self.assertEqual(len(overview['trends']['7d']), 7)
-        self.assertEqual(len(overview['trends']['30d']), 4)
         self.assertEqual({k: v for k, v in standalone['summary'].items() if k != 'last_updated_at'},
                          {k: v for k, v in overview['growth']['summary'].items() if k != 'last_updated_at'})
 
@@ -189,9 +178,9 @@ class P4P5BrainRoutesTest(TestCase):
         chat = self.hub.chat
         chat.memory.brain_authority.db_path = self.role_dir / 'missing.db'
         chat.profile = None
-        chat.experience.status = lambda: {'enabled': True, 'available': False}
+        chat.experience.status = lambda **kw: {'enabled': True, 'available': False}
         overview = self.get('/api/brain/overview')
-        for layer in overview['layers'] + overview['recall_association']['controls']:
+        for layer in overview['layers']:
             self.assertFalse(layer['running'] or layer['ready'] or layer['tone'] == 'good', layer)
 
     def test_cognition_view_reads_profile_history_once_without_loading_persona(self):
@@ -684,7 +673,6 @@ class P4P5BrainRoutesTest(TestCase):
 
         # The view uses actual admission bytes even without the text, not a recount of visible rows.
         from veil.brain.learned_context import LearnedContext
-        from veil.brain.profile_maintenance import cognition_budget_for
 
         profile = LearnedContext(self.data_root, self.hub.chat.cfg.id,
                                  {'file': 'learned-context.json', 'max_bytes': 4000})
@@ -694,11 +682,12 @@ class P4P5BrainRoutesTest(TestCase):
         profile.save_ongoing([{'id': 'open', 'text': texts[2], 'status': 'active'},
                               {'id': 'closed', 'text': 'closed', 'status': 'completed'}])
         profile.save_relationship([{'id': 'relation', 'text': texts[3], 'status': 'confirmed', 'source': 'user'}])
-        status = profile.status(with_text=False)
-        self.assertEqual('', status['sections']['facts']['text'])
+        self.hub.chat.profile = profile
+        layer = next(x for x in self.get('/api/brain/overview')['layers'] if x['id'] == 'cognition')
+        self.assertIn(f"{sum(len(t.encode()) for t in texts)} / {profile.max_bytes}", layer['detail'])
         self.assertEqual(dict(zip(('facts', 'growth', 'ongoing', 'relationship'),
                                   (len(text.encode('utf-8')) for text in texts))),
-                         cognition_budget_for(status)['by_section'])
+                         {k: v['used_bytes'] for k, v in profile.section_budget_status()['sections'].items()})
         # Strictly read-only DB invariant still holds
         self.assertEqual(self.before_db_bytes, self.db_path.read_bytes())
 

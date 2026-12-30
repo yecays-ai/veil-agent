@@ -62,7 +62,7 @@ class Hub:
         self.life_path = self.data_root / 'life-records.json'
         self.started_at, self.last_interaction, self.next_calendar_poll = time.time(), time.monotonic() - 1200, 0.0
         self.chat = self.memory_tools = self.acceptance_limits = self.pending = self.autonomy = self.glance = None
-        self.last_client_seen = self.models_view = self.background_running = self.deferred_outputs = None
+        self.last_client_seen = self.models_view = self.deferred_outputs = None
         self.events, self.last_event_id = [], 0
         self.busy, self.stopping, self.stopped, self.ready, self.models_reload_pending = True, False, False, False, False
         self.message_action_busy = False
@@ -429,7 +429,7 @@ class Hub:
         if self.chat is None:
             self.models_view = None
             return None
-        self.models_view, self.background_running = self.chat.sync_models(reload=reload, acceptance_limits=self.acceptance_limits)
+        self.models_view = self.chat.sync_models(reload=reload, acceptance_limits=self.acceptance_limits)
         return self.models_view
 
     def _change_models(self, action):
@@ -683,14 +683,12 @@ class Hub:
             if item is not None:
                 row['screen_pop_item'] = item
             else:
-                from veil.brain.recent_experiences import record_screen_message
-                call_id = call_id or command['id']
-                try:
-                    record_screen_message(chat.store, chat.cfg, call_id=call_id, text=command['text'],
-                                          style=style, stamp=stamp, run_id=run_id)
-                except (OSError, UserError):
-                    pass
-                row.update(call_id=call_id, screen_pop_text=command['text'])
+                row.update(call_id=call_id or command['id'], screen_pop_text=command['text'])
+                if str(run_id or '').startswith('glance:'):
+                    from veil.brain.recent_experiences import last_glance
+                    active = last_glance(chat.store, chat.cfg)
+                    if not active or run_id != 'glance:' + active['started_at']:
+                        row['stale_glance'] = True
             append_tool_receipt(chat.store, chat.cfg.id, row)
             self._tool_activity_cache = None
             return row
@@ -881,7 +879,7 @@ def main(argv=None):
             runtime_monitor = RuntimeMonitor(store, cfg.id, activity.enabled)
             hub = Hub(cfg.name, activity, media_root=store.root / cfg.id / 'media', data_root=data_dir, config_root=config_root, starting=True)
             if cfg.memory and cfg.memory.get('enabled') and not use_memory:
-                hub.push('notice', '模型还没有选择，记忆后台暂未启动；请在设置里选择模型后重启。')
+                hub.push('notice', '尚未选择聊天模型，长期记忆暂未启动。请在设置里选择模型后重启。')
             hub.acceptance_limits, hub.sticker_library, token = limits, StickerLibrary(store.root / 'stickers'), secrets.token_urlsafe(24)
             try:
                 server = start_server(hub, token, args.port)

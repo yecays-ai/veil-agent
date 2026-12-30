@@ -464,8 +464,8 @@ class ChatTests(unittest.TestCase):
                 self.assertIn(note, str(sent[-1]['messages']))
 
     def test_old_feeling_and_kept_interest_reach_chat_and_wake_independently(self):
-        from veil.brain.recent_experiences import record_experience
-        record_experience(self.store, self.cfg, {'kind': 'heart', 'id': 'heart', 'time': '2025-01-01T01:00:00+08:00',
+        from veil.brain.recent_experiences import record_heart
+        record_heart(self.store, self.cfg, {'time': '2025-01-01T01:00:00+08:00',
                                                 'heart_note': 'Still hurt.'})
         self.chat.thoughts.invoke({'action': 'create', 'text': 'Try origami.', 'keep': True})
         self.model.return_value = ('Nice colors.', 100, 20, 0)
@@ -718,10 +718,10 @@ class ChatTests(unittest.TestCase):
         self.assertTrue(rows)
         bundle = request_snapshots.for_request(self.store.root, 'test', rows[0]['request_id'])
         self.assertGreaterEqual(len(bundle['steps']), 2)
-        self.assertEqual(bundle['steps'][0]['step'], 2)
+        self.assertEqual(bundle['steps'][0]['step'], 1)
         full = request_snapshots.for_request(self.store.root, 'test', rows[0]['request_id'], include_unsent=True)
-        self.assertEqual(full['steps'][0]['step'], 1)
-        self.assertFalse(full['steps'][0]['sent'])
+        self.assertEqual(len(full['steps']), len(seen))
+        self.assertEqual(full, bundle)
         last = bundle['steps'][-1]
         self.assertTrue(any(block['label'] == 'tool_result' for block in last['blocks']))
         self.assertTrue(last['tools'])
@@ -1533,6 +1533,22 @@ class ChatTests(unittest.TestCase):
         self.assertTrue(any(getattr(item, 'reset', False) for item in output))
         self.assertEqual(self.store.read(self.chat.path), rows)
         self.model.assert_not_called()
+
+    def test_trimmed_checkpoint_waits_for_a_request_that_carries_it(self):
+        checkpoint = self.chat.investigation
+        checkpoint.record('Finish the notebook', 'earlier', 'scribble', {'path': 'note'}, '成功', 'note', 'ok', side_effect=True)
+        checkpoint.complete('earlier')
+        def estimate(messages, *args, **kwargs):
+            return 2 if 'Work checkpoint:' in str(messages) else 1
+
+        with patch.dict(self.cfg.provider, max_input_tokens=1), patch(
+                'veil.chat.request_context.estimate_request_tokens', side_effect=estimate):
+            self.chat.send('continue')
+        self.assertNotIn('Work checkpoint:', str(self.model.call_args.args[0]))
+        self.chat.send('next')
+        self.assertIn('Finish the notebook', str(self.model.call_args.args[0]))
+        self.chat.send('later')
+        self.assertNotIn('Work checkpoint:', str(self.model.call_args.args[0]))
 
     def test_resume_checkpoint_survives_optional_context_pruning(self):
         self.chat.investigation.record('Investigate A.', 'request-1', 'read_notes',

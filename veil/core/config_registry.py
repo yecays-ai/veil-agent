@@ -8,7 +8,6 @@ from veil.core.model_settings import BUILTIN_PREFIX, FOLLOW_CHAT, ID_PATTERN, RO
 _ROLE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
 _MODEL_APPLY = {
     'peter': 'next_request',
-    'background': 'next_request',
     'autonomy': 'next_task',
     'dream': 'next_task',
     'glance': 'next_task',
@@ -75,13 +74,13 @@ def _model_id(value, *, follow_chat=False):
 
 
 def model_config_overview(*, role_id: str, settings: Mapping | None = None,
-                          chat_model: str | None = None, background_model: str | None = None) -> dict:
+                          chat_model: str | None = None) -> dict:
     """Read ModelSettings.public()'s selections and proven loaded model identifiers only."""
     _check_role(role_id)
     use = settings.get('use') if isinstance(settings, Mapping) else None
     explicit = settings.get('use_explicit') if isinstance(settings, Mapping) else None
     catalog = settings.get('models') if isinstance(settings, Mapping) else None
-    runtime = {'peter': chat_model, 'background': background_model}
+    runtime = {'peter': chat_model}
     entries = []
     for purpose in ROLES:
         cfg_obs = {'status': 'unknown', 'value': None, 'source': None}

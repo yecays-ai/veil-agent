@@ -2,7 +2,7 @@
 import re
 from collections import Counter
 
-from veil.brain.recent_experiences import record_experience
+from veil.brain.recent_experiences import record_heart
 from veil.chat import interactions
 from veil.chat.turn import turn_output
 from veil.core.agent_types import ChatOutput, RequestFailed, UserError, now
@@ -113,7 +113,7 @@ def separate_heart(turn, text):
 def delivery_heart(chat):
     fields = chat.turn.heart_fields()
     if fields and chat.turn.autonomy:
-        record_experience(chat.store, chat.cfg, {'kind': 'heart', 'id': 'heart', **chat.turn.private_note})
+        record_heart(chat.store, chat.cfg, chat.turn.private_note)
         chat.turn.recorded_heart = fields['heart_note']
         if not fields['heart_note']:
             return {}

@@ -60,10 +60,12 @@ class PeterPageTests(unittest.TestCase):
         data = persona_versions.peter_page(self.hub.chat)
         self.assertEqual(data['persona']['text'], 'Old persona')
         self.assertEqual(data['user_persona']['text'], 'Lan is a designer.')
-        self.assertEqual(data['learned']['sections']['facts']['text'], 'Lan likes blue.\n')
+        self.assertNotIn('learned', data)
+        self.assertFalse(self.hub.chat.profile.path.exists())
         saved = persona_versions.save_peter_page(self.hub.chat, {'action': 'save_learned', 'section': 'growth',
                                                'text': 'Repair first, explain later.'})
-        self.assertIn('Repair first', saved['learned']['sections']['growth']['text'])
+        self.assertEqual(saved, {'ok': True})
+        self.assertIn('Repair first', self.hub.chat.profile.read()['growth']['text'])
         saved = persona_versions.save_peter_page(self.hub.chat, {'action': 'save_persona', 'text': 'New persona'})
         self.assertEqual(saved['persona']['text'], 'New persona')
         self.assertEqual(self.hub.chat.cfg.persona, 'New persona')
@@ -91,8 +93,15 @@ class PeterPageTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 page = json.loads(raw)
                 self.assertEqual(page['persona']['text'], 'Edited on phone')
-                self.assertIn('budget', page['learned'])
-                versions = json.loads(raw)['persona']['versions']
+                self.assertNotIn('learned', page)
+                status, _, raw = request(phone, path, {'action': 'save_user_persona', 'text': 'New user note'})
+                self.assertEqual(status, 200)
+                original = json.loads(raw)['user_persona']['versions'][0]['name']
+                status, _, raw = request(desktop, path, {'action': 'restore', 'section': 'user_persona',
+                                                         'version': original}, key=phone_test.LOCAL_KEY)
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(raw)['user_persona']['text'], 'Lan is a designer.')
+                versions = page['persona']['versions']
                 version = next(row['name'] for row in versions
                                if (self.root / 'persona' / 'versions' / row['name']).read_text(
                                    encoding='utf8').strip() == 'Old persona')

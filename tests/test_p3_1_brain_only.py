@@ -41,7 +41,7 @@ class BrainFixture(RoleFixture):
         self.db.parent.mkdir(parents=True)
         initialize(self.db)
         # No backend argument: P3-1 startup must work without an Ombre client at all.
-        self.memory = Memory(self.cfg, self.store, Budget(self.store), Mock())
+        self.memory = Memory(self.cfg, self.store, Budget(self.store))
         self.memory._embedder = FakeEmbedder()
         self.addCleanup(self.memory.__exit__, None, None, None)
 
@@ -57,7 +57,7 @@ class BrainOnlyTests(BrainFixture):
         self.assertIn(f'[bucket_id:{memory_id}]', str(self.memory.context('')))
         with BrainRead(self.db) as reader:
             self.assertEqual(reader.memory(memory_id)['vector_state'], 'ready')
-        tools = NativeMemoryTools(self.memory, 8192, model=Mock())
+        tools = NativeMemoryTools(self.memory, 8192)
         names = {tool.name for tool in tools.tools}
         self.assertIn('trace_mem', names)
         self.assertNotIn('dream', names)
@@ -190,7 +190,7 @@ class BrainOnlyTests(BrainFixture):
         NativeMemoryTools(self.memory)._save_delete_request({
             'request_id': 'r-hidden', 'memory_id': memory_id, 'title': 'Hidden secret',
             'reason': 'private reason', 'status': 'pending'})
-        tools = NativeMemoryTools(self.memory, 8192, model=Mock())
+        tools = NativeMemoryTools(self.memory, 8192)
         notes = tools.process_pending_deletions(lambda _: 'y')
         self.assertEqual(notes, [])
         rows = self.memory._brain_read(lambda r: [__import__("json").loads(row[0]) for row in r.connection.execute("SELECT raw_json FROM delete_requests ORDER BY created_at")])
@@ -220,7 +220,7 @@ class BrainInitializationTests(RoleFixture):
         role_dir.mkdir(parents=True)
         (role_dir / 'models.json.lock').touch()
         (role_dir / 'capabilities.json').write_text('{"version": 1, "tools": []}', encoding='utf-8')
-        with Memory(self.cfg, self.store, Budget(self.store), Mock()) as memory:
+        with Memory(self.cfg, self.store, Budget(self.store)) as memory:
             self.assertTrue((role_dir / 'brain.db').is_file())
             self.assertEqual(memory.opening, [])
             self.assertEqual(memory.search_candidates('nothing is saved yet', 5), [])
@@ -231,7 +231,7 @@ class BrainInitializationTests(RoleFixture):
         (role_dir / 'capabilities.json').write_text('{}', encoding='utf-8')
         (role_dir / 'chat.jsonl').write_text('{"text": "old"}\n', encoding='utf-8')
         with self.assertRaises(UserError):
-            Memory(self.cfg, self.store, Budget(self.store), Mock())
+            Memory(self.cfg, self.store, Budget(self.store))
         self.assertFalse((role_dir / 'brain.db').exists())
 
     def test_corrupt_brain_is_not_replaced(self):
@@ -240,5 +240,5 @@ class BrainInitializationTests(RoleFixture):
         path = role_dir / 'brain.db'
         path.write_bytes(b'not sqlite')
         with self.assertRaises(UserError):
-            Memory(self.cfg, self.store, Budget(self.store), Mock())
+            Memory(self.cfg, self.store, Budget(self.store))
         self.assertEqual(path.read_bytes(), b'not sqlite')

@@ -170,7 +170,8 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.assertEqual('被拒绝', add_note(chat.profile, 'growth', newer)[1])
 
         page = persona_versions.save_peter_page(chat, {'action': 'restore_relationship', 'id': second['id']})
-        self.assertEqual([old], [r['text'] for r in page['learned']['relationship']['vetoed']])
+        self.assertEqual(page, {'ok': True})
+        self.assertEqual([old], [r['text'] for r in chat.profile.read()['relationship']['vetoed']])
         self.assertEqual([newer], [r['text'] for r in self.manifest(chat, 'relationship')['relationship']['entries']])
         self.assertEqual('被拒绝', add_note(chat.profile, 'facts', old)[1])
 

@@ -157,7 +157,7 @@ class FormationFlowTests(unittest.TestCase):
             self.assertEqual(self.native.invoke(tool, change)[1], '成功')
             self.native.invoke('hold', {'link_to': key, 'content': 'My own separate note.'})
             edit_message(self.chat, tool, 'Still in transit')
-            with Memory(self.chat.cfg, self.store, self.chat.budget, None) as reopened:
+            with Memory(self.chat.cfg, self.store, self.chat.budget) as reopened:
                 reply = NativeMemoryTools(reopened).invoke('read_memory', {'memory_id': key})[0]
                 self.assertIn('Order placed', reply)
                 self.assertIn('My own separate note.', reply)
@@ -348,7 +348,7 @@ class FormationFlowTests(unittest.TestCase):
             self.assertEqual(status, '成功', reply)
             self.assertIn('[chat:' + b + ']', self.native.invoke('memory_timeline', {'event_id': eid})[0])
             edit_message(self.chat, a, 'In transit')
-            with Memory(self.chat.cfg, self.store, self.chat.budget, None) as reopened:
+            with Memory(self.chat.cfg, self.store, self.chat.budget) as reopened:
                 again = NativeMemoryTools(reopened)
                 text = again.invoke('read_memory', {'memory_id': key})[0]
                 self.assertIn('Green label.', text)
@@ -519,7 +519,7 @@ class FormationFlowTests(unittest.TestCase):
                                       commit=False, ensure=False)
             brain_events.upsert_stage(db, {'event_id': 'other', 'stage_id': 'extra', 'state': 'committed', 'text': 'Extra.'},
                                       commit=False, ensure=False)
-        with Memory(self.chat.cfg, self.store, self.chat.budget, None) as reopened:
+        with Memory(self.chat.cfg, self.store, self.chat.budget) as reopened:
             tool = NativeMemoryTools(reopened)
             current = json.loads(tool.invoke('read_memory', {'memory_id': key})[0])
             self.assertIn('I am proud.', current['text'])
@@ -546,7 +546,7 @@ class FormationFlowTests(unittest.TestCase):
             self.assertEqual(self.native.invoke('hold', {'target_id': key, 'content': new, 'sources': ['chat:' + ref]})[1], '成功')
         self.native.invoke('hold', {'link_to': key, 'content': 'Free stickers.'})
         edit_message(self.chat, 'A', 'Waiting')
-        with Memory(self.chat.cfg, self.store, self.chat.budget, None) as reopened:
+        with Memory(self.chat.cfg, self.store, self.chat.budget) as reopened:
             body = reopened.content_for(key)
             self.assertIn('Waiting. Green.', body)
             self.assertNotIn('Arrived.', body)
@@ -624,7 +624,7 @@ class FormationFlowTests(unittest.TestCase):
         self.assertTrue(self.cons.run_once()['ok'])
         self.assertIn('[chat:arrival]', self.native.invoke('read_memory', {'memory_id': keys['Gift']})[0])
         edit_message(self.chat, 'arrival', 'Still waiting.')
-        with Memory(self.chat.cfg, self.store, self.chat.budget, None) as reopened:
+        with Memory(self.chat.cfg, self.store, self.chat.budget) as reopened:
             self.assertNotIn('arrived', reopened.content_for(keys['Gift']))
 
     def test_rephrased_fact_never_survives_its_source(self):
@@ -642,7 +642,7 @@ class FormationFlowTests(unittest.TestCase):
             self.assertIn('[chat:B]', text)
             self.assertNotIn('delivered', text)
             edit_message(self.chat, 'B', 'Corrected color: ' + field)
-            with Memory(self.chat.cfg, self.store, self.chat.budget, None) as reopened:
+            with Memory(self.chat.cfg, self.store, self.chat.budget) as reopened:
                 self.assertNotIn('delivered', reopened.content_for(key))
 
     def test_dream_can_recover_an_independent_source_after_a_mixed_rewrite_is_withdrawn(self):
@@ -689,7 +689,7 @@ class FormationFlowTests(unittest.TestCase):
         self.native.invoke('trace_mem', {'bucket_id': key, 'content': 'Delivered.', 'sources': ['chat:A']})
         self.native.invoke('hold', {'link_to': key, 'content': 'Blue.', 'sources': ['chat:B']})
         delete_messages(self.chat, ['A'])
-        with Memory(self.chat.cfg, self.store, self.chat.budget, None) as reopened:
+        with Memory(self.chat.cfg, self.store, self.chat.budget) as reopened:
             tool = NativeMemoryTools(reopened)
             current = json.loads(tool.invoke('read_memory', {'memory_id': key})[0])
             timeline = tool.invoke('memory_timeline', {'event_id': current['event_id']})[0]
@@ -776,15 +776,8 @@ class Stage1AcceptanceTests(unittest.TestCase):
         self.cfg = _make_cfg(self.root)
         self.now = datetime(2026, 12, 29, 15, 0, 0).astimezone()
         self.budget = Budget(self.store, clock=lambda: self.now.isoformat(timespec='seconds'))
-        self.model_calls = []
-
-        def spy_model(*args, **kwargs):
-            self.model_calls.append((args, kwargs))
-            raise AssertionError(f'Unexpected background/grouping/story LLM call: {args[:1]}')
-
-        self.spy_model = spy_model
-        self.memory = Memory(self.cfg, self.store, self.budget, self.spy_model)
-        self.native = NativeMemoryTools(self.memory, max_result_bytes=8192, model=self.spy_model)
+        self.memory = Memory(self.cfg, self.store, self.budget)
+        self.native = NativeMemoryTools(self.memory, max_result_bytes=8192)
         self.events = self.native.events
 
     def tearDown(self):
@@ -828,8 +821,8 @@ class Stage1AcceptanceTests(unittest.TestCase):
         self.assertIn('already saved', dup_reply)
 
         # Simulate leaving recent chat + restarting fresh Memory/NativeMemoryTools BEFORE Dream runs.
-        fresh_memory = Memory(self.cfg, self.store, self.budget, self.spy_model)
-        fresh_native = NativeMemoryTools(fresh_memory, max_result_bytes=8192, model=self.spy_model)
+        fresh_memory = Memory(self.cfg, self.store, self.budget)
+        fresh_native = NativeMemoryTools(fresh_memory, max_result_bytes=8192)
         fresh_exp = ExperienceMemory(
             self.cfg, self.store, self.budget, fresh_memory,
             load_experience_settings(self.cfg.memory['experience']),
@@ -871,8 +864,8 @@ class Stage1AcceptanceTests(unittest.TestCase):
             fresh_memory.__exit__(None, None, None)
 
         # Restart a third time BEFORE Dream runs: original memory immediately has BOTH purchase and arrival.
-        verify_memory = Memory(self.cfg, self.store, self.budget, self.spy_model)
-        verify_native = NativeMemoryTools(verify_memory, max_result_bytes=8192, model=self.spy_model)
+        verify_memory = Memory(self.cfg, self.store, self.budget)
+        verify_native = NativeMemoryTools(verify_memory, max_result_bytes=8192)
         try:
             body = verify_memory.content_for(mid)
             self.assertIn('下单了两张猫咪贴纸', body)
@@ -887,7 +880,7 @@ class Stage1AcceptanceTests(unittest.TestCase):
             self.assertIn('[chat:m-buy-1]', tl)
             self.assertIn('[chat:m-arr-1]', tl)
             # Zero background / grouping / story LLM calls throughout!
-            self.assertEqual(self.model_calls, [])
+            self.assertFalse(self.store.read('costs.jsonl'))
         finally:
             verify_memory.__exit__(None, None, None)
 
@@ -993,7 +986,7 @@ class Stage1AcceptanceTests(unittest.TestCase):
         ev_rec = self.events.event('e-20261229-inter1')
         self.assertIsNotNone(ev_rec)
         self.assertIn('中断前已落盘的阶段', self.memory.content_for(ev_rec['memory_id']))
-        self.assertEqual(self.model_calls, [])
+        self.assertFalse(self.store.read('costs.jsonl'))
 
 
 if __name__ == '__main__':

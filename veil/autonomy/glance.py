@@ -191,7 +191,6 @@ class GlanceController:
                 state.reset_claim()
             return
         started_at = now()
-        from veil.brain.recent_experiences import begin_glance, record_glance
         row = {'started_at': started_at, 'finished_at': None, 'decision': '', 'result': '搁置', 'result_reason': '', 'foreground': {}, 'tools': [], 'cost_cny': '0'}
         run_id, delivery, bg = 'glance:' + started_at, ExitStack(), None
         try:
@@ -204,11 +203,10 @@ class GlanceController:
                 approval=not_asked,
                 glance_steps=self.max_steps,
             ))
-            begin_glance(self.chat.store, self.chat.cfg, started_at)
+            self.chat.store.replace(self.last_path, {'activity': {'started_at': started_at, 'result': 'in progress'}})
             metadata, observed, error = self._observe()
             if metadata:
                 row['foreground'] = {k: metadata.get(k) for k in ('application', 'title', 'state')}
-                record_glance(self.chat.store, self.chat.cfg, row)
             if error:
                 row['result_reason'] = error
                 return
@@ -246,7 +244,6 @@ class GlanceController:
                 row.update(self.chat.budget.wake_receipts(self.chat.cfg.id, [run_id]).get(run_id, {}))
                 self.invalidate_budget_cache()
                 self.chat.store.replace(self.last_path, {'activity': row})
-                record_glance(self.chat.store, self.chat.cfg, row)
             finally:
                 delivery.close()
 
@@ -256,12 +253,9 @@ class GlanceController:
             enabled = self.platform_enabled and saved.get('enabled') is True
         except (FileNotFoundError, OSError, ValueError, UnicodeError, AttributeError):
             enabled = self.enabled()
-        from veil.brain.recent_experiences import glance_activity_outcome
-        try:
-            last = json.loads((self.chat.store.root / self.last_path).read_text(encoding='utf-8')).get('activity')
-        except (OSError, ValueError, UnicodeError, AttributeError):
-            last = None
-        if isinstance(last, dict) and last.get('started_at'):
+        from veil.brain.recent_experiences import glance_activity_outcome, last_glance
+        last = last_glance(self.chat.store, self.chat.cfg)
+        if last:
             run_id = 'glance:' + last['started_at']
             last.update(self.chat.budget.wake_receipts(self.chat.cfg.id, [run_id]).get(run_id, {}))
         next_at = self._next_at if not activity_paused(self.chat.cfg, 'glance') else None

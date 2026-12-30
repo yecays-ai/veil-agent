@@ -20,7 +20,7 @@ from veil.brain.profile_maintenance import (
     preserved_lan_text, set_paragraphs, text_entries,
 )
 from veil.brain.storage.brain_lock import write_lock
-from veil.brain.storage.brain_migrate import _legacy_profile_snapshot, append_profile_revision, profile_revisions
+from veil.brain.storage.brain_migrate import _legacy_profile_snapshot, profile_revisions
 from veil.brain.storage.primitives import json_fingerprint, norm_text as _norm_text
 from veil.core.agent_types import UserError, identity_fields, identity_text, preserve_identity_rows
 
@@ -278,13 +278,6 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
         projection['ongoing'] = '\n'.join(lines) or None
         return projection
 
-    def relationship_items(self):
-        try:
-            return self.read()['relationship']['items']
-        except UserError as exc:
-            self._log_error('relationship_items', exc)
-            return []
-
     # ---------- writing & consistency ----------
 
     def _commit_with_version(self, tool, before, data, *, sources=()):
@@ -298,10 +291,17 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     rel = data['relationship']
                     items = preserve_identity_rows(rel['items'], old.get('relationship', {}).get('items', []))
                     saved = {**data, 'relationship': {**rel, 'items': items}}
-                    change = {'time': _now(), 'tool': tool,
-                              'before': json.dumps(before, ensure_ascii=False) if before is not None else None,
-                              'after': json.dumps(data, ensure_ascii=False), **({'sources': sources} if sources else {})}
-                    append_profile_revision(db, json.dumps(saved, ensure_ascii=False), json.dumps(change, ensure_ascii=False))
+                    change = {'time': _now(), 'tool': tool}
+                    if sources:
+                        change['sources'] = sources
+                    # Older rows may have a different on-disk author or pre-upgrade shape.
+                    if before is not None and before != old:
+                        change['before'] = json.dumps(before, ensure_ascii=False)
+                    # The initial import independently proves user authorship on legacy restores.
+                    if tool == 'migrate' or saved != data:
+                        change['after'] = json.dumps(data, ensure_ascii=False)
+                    db.execute('INSERT INTO revisions(body, change) VALUES(?,?)',
+                               (json.dumps(saved, ensure_ascii=False), json.dumps(change, ensure_ascii=False)))
             except (OSError, sqlite3.Error, ValueError, TypeError, KeyError) as exc:
                 raise UserError(f'保存 {self.path.name} 及版本历史失败：{exc}。修改没有保存。') from exc
 
@@ -375,7 +375,16 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     _, history = _legacy_profile_snapshot(self._legacy_body, self.versions, self._journal)
                     return [json.loads(line) for line in reversed(history[-20:])]
                 with self._storage() as db:
-                    rows = [json.loads(r[0]) for r in db.execute('SELECT change FROM revisions WHERE change IS NOT NULL ORDER BY seq DESC LIMIT 20')]
+                    rows = []
+                    for change, body, previous in db.execute('''
+                        SELECT change,body,(SELECT body FROM revisions WHERE seq<r.seq AND body IS NOT NULL
+                                            ORDER BY seq DESC LIMIT 1)
+                        FROM revisions r WHERE change IS NOT NULL ORDER BY seq DESC LIMIT 20'''):
+                        row = json.loads(change)
+                        if body is not None:
+                            row.setdefault('before', previous)
+                            row.setdefault('after', body)
+                        rows.append(row)
                     db.rollback()
                     snapshots = [(row, side, json.loads(row[side])) for row in rows for side in ('before', 'after')
                                  if row.get(side) and 'citations' in row[side]]
@@ -646,14 +655,13 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                 self._commit_with_version('reverify_relationship', before, data)
             return {'changed': changed, 'items': [dict(i) for i in items if isinstance(i, dict)]}
 
-    def status(self, with_text=True):
+    def status(self):
         try:
             data = self.read()
         except UserError as exc:
             return {'available': False, 'error': str(exc), 'path': str(self.path), 'error_log': str(self.error_path),
                     'max_bytes': self.max_bytes, 'section_budgets': dict(self.section_budgets)}
         budgets = self.section_budget_status(data)
-        strip_text = lambda row, skip=(): {k: ('' if k == 'text' and not with_text else v) for k, v in row.items() if k not in skip}
         return {
             'available': True, 'error': '', 'path': str(self.path), 'max_bytes': self.max_bytes,
             'used_bytes': budgets['used_bytes'], 'section_budgets': dict(self.section_budgets), 'budgets': budgets,
@@ -661,17 +669,17 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             'updated_at': data.get('updated_at', ''),
             'sections': {
                 sec: {
-                    'text': data[sec]['text'] if with_text else '',
-                    'entries': text_entries(sec, data[sec]) if with_text else [],
-                    'lan_text': list(data[sec].get('lan_text') or []) if with_text else [],
+                    'text': data[sec]['text'],
+                    'entries': text_entries(sec, data[sec]),
+                    'lan_text': list(data[sec].get('lan_text') or []),
                     'bytes': budgets['sections'][sec]['used_bytes'],
                     **{k: budgets['sections'][sec][k] for k in ('max_bytes', 'remaining_bytes', 'over_bytes', 'degraded')},
                     'updated_at': data[sec].get('updated_at', ''),
                 } for sec in SECTIONS
             },
-            'ongoing': {'items': [strip_text(it) for it in data['ongoing']['items']],
+            'ongoing': {'items': data['ongoing']['items'],
                         'updated_at': data['ongoing'].get('updated_at', ''), **budgets['sections']['ongoing']},
-            'relationship': {'items': [strip_text(it, ('verification',)) for it in data['relationship']['items']],
+            'relationship': {'items': [{k: v for k, v in it.items() if k != 'verification'} for it in data['relationship']['items']],
                              'vetoed': list((data.get('relationship') or {}).get('vetoed') or []),
                              'updated_at': (data.get('relationship') or {}).get('updated_at', ''), **budgets['sections']['relationship']},
         }

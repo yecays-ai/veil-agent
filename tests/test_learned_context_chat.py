@@ -213,7 +213,7 @@ class LearnedContextChatTests(unittest.TestCase):
         chat = Chat(self.cfg, self.store, Budget(self.store), Mock(side_effect=model), output=lambda _: None)
         chat.send('What was our plan?', autonomy=autonomy)
         self.assertIn('changed since reading', receipts[-1])
-        self.assertEqual([], chat.profile.relationship_items())
+        self.assertEqual([], chat.profile.read()['relationship']['items'])
 
     def test_ordinary_chat_cannot_confirm_a_relationship_from_edited_search_result(self):
         self._assert_edited_source_from_chat_search_is_refused(exact=False, autonomy=False)
@@ -272,7 +272,7 @@ class LearnedContextChatTests(unittest.TestCase):
                     self.assertIn('changed since reading', receipts['partial'])
                 self.assertIn('Saved', receipts['corrected'])
                 self.assertEqual(chat.consolidation.status()['effective']['pending_chat'], 1)
-                self.assertEqual([(r['text'], r['status']) for r in chat.profile.relationship_items()],
+                self.assertEqual([(r['text'], r['status']) for r in chat.profile.read()['relationship']['items']],
                                  [('Saturday walks together.', 'confirmed')])
 
     def test_edited_and_recalled_messages_stop_confirming_previous_relationship_notes(self):
@@ -284,21 +284,21 @@ class LearnedContextChatTests(unittest.TestCase):
         agreement = '周末不要发长消息'
         add_note(chat.profile, 'relationship', agreement, status='confirmed', sources=['chat:first', 'chat:second'])
         chat_interactions.edit_message(chat, 'first', '周末买苹果')
-        item, = chat.profile.relationship_items()
+        item, = chat.profile.read()['relationship']['items']
         self.assertEqual((item['status'], item['missing_refs']), ('confirmed', ['chat:first']))
 
         # A temporarily unreadable evidence index cannot undo an already-observed edit.
         with patch.object(chat.profile, '_chat_user_index', return_value=None) as scan:
             chat.profile.reverify_relationship_evidence()
         scan.assert_called_once()
-        self.assertEqual(chat.profile.relationship_items()[0]['missing_refs'], ['chat:first'])
+        self.assertEqual(chat.profile.read()['relationship']['items'][0]['missing_refs'], ['chat:first'])
 
         # Rewording the note must not give its old citation a fresh start.
         revised = '周末消息简短些'
         result, state, _ = replace_note(chat.profile, 'relationship', agreement, revised, status='confirmed')
         self.assertEqual(state, '成功', result)
         chat_interactions.recall_message(chat, 'second')
-        self.assertEqual(chat.profile.relationship_items()[-1]['status'], 'uncertain')
+        self.assertEqual(chat.profile.read()['relationship']['items'][-1]['status'], 'uncertain')
         add_note(chat.profile, 'relationship', '周末买苹果', status='confirmed', sources=['chat:first'])
         reopened = self.chat()
         _, old, new = reopened.profile.reverify_relationship_evidence()['items']
@@ -316,7 +316,7 @@ class LearnedContextChatTests(unittest.TestCase):
         add_note(chat.profile, 'relationship', agreement, status='confirmed', sources=['chat:source1'])
         add_note(chat.profile, 'growth', 'Anger needs repair, not a report.')
         chat.profile.invoke('ongoing', {'action': 'add', 'text': 'Lan is angry and has not replied.'})
-        self.assertEqual(chat.profile.relationship_items()[0]['status'], 'confirmed')
+        self.assertEqual(chat.profile.read()['relationship']['items'][0]['status'], 'confirmed')
         (self.root / 'persona/test.md').write_text('A new persona', encoding='utf-8')
         chat.reload_persona()
         chat.send('早。')
@@ -328,7 +328,7 @@ class LearnedContextChatTests(unittest.TestCase):
 
         chat_interactions.delete_messages(chat, ['source1'])
         reopened = self.chat()
-        self.assertEqual(reopened.profile.relationship_items()[0]['status'], 'uncertain')
+        self.assertEqual(reopened.profile.read()['relationship']['items'][0]['status'], 'uncertain')
         reopened.send('还记得吗？')
         text = '\n'.join(row['content'] for row in self.prompts[-1][0] if row['role'] == 'system')
         self.assertIn('(not confirmed yet) ' + agreement, text)

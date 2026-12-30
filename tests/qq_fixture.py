@@ -234,9 +234,9 @@ class QQFixture(unittest.TestCase):
             from veil.brain.memory_native import NativeMemoryTools
             from veil.tools.tools_agent import FilesystemTools
 
-            memory = self.enterContext(Memory(cfg, self.store, budget, self.offline_model))
+            memory = self.enterContext(Memory(cfg, self.store, budget))
             files = FilesystemTools(self.root, cfg, self.store)
-            options = file_tool_options(files, NativeMemoryTools(memory, model=self.offline_model))
+            options = file_tool_options(files, NativeMemoryTools(memory))
         return Chat(cfg, self.store, budget, self.offline_model, memory, output=self.hub.output, **options)
 
     def restart_product(self):

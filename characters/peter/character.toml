@@ -35,8 +35,6 @@ output_cny_per_million = "16"
 
 [memory]
 enabled = true
-# Peter saves memories himself with the hold tool (ticket 007); "native" is the only mode.
-mode = "native"
 model = "BAAI/bge-m3"
 base_url = "https://api.siliconflow.cn/v1"
 # Official price checked 2026-10-19: https://siliconflow.cn/pricing
@@ -92,10 +90,8 @@ min_alarm_gap_minutes = 15
 # Ticket 133: no autonomous wakes 01:00-06:00 local time while Lan keeps this on (activity page switch).
 quiet_hours = "01:00-06:00"
 quiet_hours_enabled = true
-# Ticket 225: one wake stops after spending this much (or 60 tool steps, or 15 minutes); the daily pool is unchanged.
 max_tool_steps = 0 # Auto: use the existing wake budget.
-# Ticket 389: wake prompt keeps a short factual record of work spanning several wakes, plus files already
-# read and unchanged. It never asks Peter to continue. false removes both blocks.
+# Include paths and up to six recent activities instead of three.
 threads = true
 
 [glance]
@@ -107,13 +103,10 @@ max_steps = 4
 daily_budget_cny = "1"
 
 [profile]
-# Ticket 394: Learned Context replaces the single about-lan.md blob. The old file is kept as the
-# migration source; facts/growth/relationship/ongoing have independent byte budgets now (see
-# learned_context.SECTION_BUDGETS), and max_bytes below is only the legacy pre-migration cap.
+# The original Markdown and JSON files are migration sources for learned-context.sqlite3.
 file = "learned-context.json"
 learned = true
 legacy_file = "about-lan.md"
-max_bytes = 4000
 # Ticket 422: the small stable relationship base carried into every normal request. It is built from
 # the relationship items (confirmed / uncertain / outdated) in the same file, whole items only, and it
 # is never dropped silently: a part that no longer fits is recorded as degraded. To change these
@@ -121,7 +114,6 @@ max_bytes = 4000
 # [profile.relationship_base]
 # enabled = true
 # max_chars = 1700   # optional hard cap; omit to derive it from the configured storage budget
-# max_items = 8
 # A relationship item Peter saves only counts as current ("confirmed") when it cites a message Lan
 # actually sent (chat:<message_id>, verified against this role's chat log). A memory/event pointer alone
 # is kept as a trace but does not make it consensus; his own reading stays "uncertain". The exception is

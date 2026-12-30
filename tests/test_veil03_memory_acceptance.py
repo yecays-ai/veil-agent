@@ -17,7 +17,6 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
 
 from veil.brain import brain_p4_api
 from veil.brain.learned_context import LearnedContext
@@ -51,7 +50,7 @@ def _make_cfg(role_id='role_a', name='RoleA', *, events_enabled=False):
 
 
 def _offline_memory(store, cfg):
-    mem = Memory(cfg, store, Budget(store), Mock())
+    mem = Memory(cfg, store, Budget(store))
     mem.embedder = lambda: None  # strictly offline keyword fallback, zero network
     return mem
 

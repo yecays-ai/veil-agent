@@ -21,14 +21,14 @@ from veil.paths import atomic_write_bytes, snapshot_base64, sync_directory
 
 BUILTIN_PREFIX = 'builtin:'
 OPTIONAL_ROLES = ('delegate', 'image_gen', 'translation')
-ROLES = ('peter', 'autonomy', 'background', 'dream', 'glance', *OPTIONAL_ROLES)
+ROLES = ('peter', 'autonomy', 'dream', 'glance', *OPTIONAL_ROLES)
 GLANCE_DEFAULT_MODEL = 'grok-4.6'
 PROTOCOLS = ('openai', 'gemini_native')
 INPUT_MODALITIES = ('text', 'image', 'audio', 'pdf', 'video')
 PROTOCOL_FIELDS = ('requires_user_wake',)
 MODEL_CAPABILITIES = ('provider_output_tokens', 'reasoning_field', 'input_modalities', *PROTOCOL_FIELDS)
 FOLLOW_CHAT = 'follow-chat'
-ROLE_LABELS = {'peter': '聊天', 'autonomy': '自主活动', 'background': '记忆后台', 'dream': 'Dream',
+ROLE_LABELS = {'peter': '聊天', 'autonomy': '自主活动', 'dream': 'Dream',
                'glance': '瞄一眼', 'delegate': '委派任务', 'image_gen': '生图模型', 'translation': '翻译'}
 DEFAULT_DAILY, DEFAULT_MONTHLY, MAX_DAILY_CAP = Decimal('10'), Decimal('300'), Decimal(1000)
 DEFAULT_MAX_INPUT, MAX_OUTPUT_TOKENS = 32768, 2_000_000
@@ -216,8 +216,6 @@ def request_config(cfg, role, default, *, ceiling=False, chat_limit=True):
     mid = models._effective_id(data, role)
     if not (p := models._provider(data, mid)):
         raise SettingsError('请先在模型设置里选择可用的模型。')
-    if role == 'peter' and p.get('billing') == 'subscription':
-        return request_config(cfg, 'background', default, ceiling=ceiling, chat_limit=chat_limit)
     follow = role == 'dream' and models._selected(data, role) == FOLLOW_CHAT
     options = request_options_for(p, data, 'peter' if follow else role)
     if role == 'dream':
@@ -279,7 +277,12 @@ class ModelSettings:
         return self.path.read_bytes() if self.path.exists() else None
 
     def _load(self):
-        self.data = self._clean(self._read())
+        raw = self._read()
+        # Keep old selections for rollback without resolving them or exposing them as live routes.
+        retired = {key: raw[key].pop('background') for key in ('use', 'request_options', 'route_request_options')
+                   if isinstance(raw.get(key), dict) and 'background' in raw[key]}
+        self.data = self._clean(raw)
+        self._retired_background = retired
         self._source_bytes = self._current_bytes()
 
     def configuration_revision(self):
@@ -639,6 +642,8 @@ class ModelSettings:
             return self._selected(self.data, role)
 
     def _selected(self, data, role):
+        if role not in ROLES:
+            raise SettingsError('不认识的用途。')
         if role in data['use']:
             return data['use'][role]
         if role in OPTIONAL_ROLES:
@@ -745,7 +750,7 @@ class ModelSettings:
                            'key_set': ep_map.get(m['endpoint'], {}).get('key_set', False)} for m in self.data['models'])
             choice = self.startup_choice('peter')
             use = {r: self._selected(self.data, r) for r in ROLES}
-            use.update(peter=choice[0] if choice else None, background=self.primary_id('background'))
+            use['peter'] = choice[0] if choice else None
             notice = ''
             if choice is None:
                 notice = '还没有可用的聊天模型；请在模型设置里添加接口和模型。'
@@ -884,7 +889,10 @@ class ModelSettings:
             return choice or (None, None, None)
 
     def _write(self, data):
-        atomic_write_bytes(self.path, (json.dumps({**data, 'model_schema': 2}, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
+        saved = {**data, 'model_schema': 2}
+        for key, value in self._retired_background.items():
+            saved[key] = {**saved[key], 'background': value}
+        atomic_write_bytes(self.path, (json.dumps(saved, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
 
     def _write_env(self, new_keys, removed):
         from dotenv import set_key, unset_key

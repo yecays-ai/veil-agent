@@ -60,7 +60,7 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         self.activity = ActivityState(self.store.root / 'fake' / 'resident-state.json')
         self.activity.set(True)
         self.monitor = RuntimeMonitor(self.store, 'fake', self.activity.enabled)
-        self.memory = Memory(self.cfg, self.store, self.budget, Mock(),
+        self.memory = Memory(self.cfg, self.store, self.budget,
                              runtime_monitor=self.monitor)
         self.addCleanup(self.memory.__exit__, None, None, None)
 
@@ -150,7 +150,7 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         self.store.append('fake/memory/_agent/write-reconciliation.jsonl', {
             'operation_id': 'legacy-hold', 'status': 'submitted', 'fingerprint': self.memory.write_fingerprint(args),
         })
-        reopened = Memory(self.cfg, self.store, self.budget, Mock(), runtime_monitor=self.monitor)
+        reopened = Memory(self.cfg, self.store, self.budget, runtime_monitor=self.monitor)
         reopened.embedder = lambda: None
         self.addCleanup(reopened.__exit__, None, None, None)
         native = NativeMemoryTools(reopened, 500)

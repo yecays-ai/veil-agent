@@ -61,14 +61,6 @@ def ticket01_structure_violations(path, source):
                                 if (isinstance(attr, ast.Attribute) and attr.attr in {"output", "approval"}
                                         and isinstance(attr.value, ast.Name) and attr.value.id == "chat"):
                                     yield f"{path}:{sub.lineno}: background_turn must not replace chat.{attr.attr}"
-    if path == "veil/server/web_agent.py":
-        for node in tree.body:
-            if isinstance(node, ast.ClassDef) and node.name == "Hub":
-                for sub in ast.walk(node):
-                    if isinstance(sub, ast.Assign):
-                        for target in sub.targets:
-                            if (isinstance(target, ast.Attribute) and target.attr == "background_provider"):
-                                yield f"{path}:{sub.lineno}: Hub must not mutate chat.cfg.background_provider directly"
     if path not in {"veil/chat/processing.py", "veil/chat/interactions.py"}:
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and "message-processing.jsonl" in node.value:

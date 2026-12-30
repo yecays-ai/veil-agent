@@ -420,7 +420,7 @@ def _chat_completion_result(response, *, want_message, detail):
     return res + (choice.finish_reason,) if detail else res
 
 
-def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=None):
+def make_model(root, cfg, timeout=MODEL_TIMEOUT_SECONDS):
     import httpx
     from httpx import Client, ConnectError, ConnectTimeout
     from openai import APIConnectionError, OpenAI, RateLimitError
@@ -477,8 +477,8 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
 
     def _call(messages, *, json_output=False, max_tokens=None, thinking=None, detail=False,
               tools=None, message_output=False, request_timeout=None, _provider=None, _purpose=None):
-        raw_p = _provider if _provider is not None else provider if provider is not None else cfg.provider
-        role = _purpose or purpose or ('background' if provider is not None else 'peter')
+        raw_p = _provider if _provider is not None else cfg.provider
+        role = _purpose or 'peter'
         p, key, options = _snapshot(raw_p, role)
         duration = httpx.Timeout(timeout, read=None) if role == 'dream' else min(timeout, request_timeout or timeout)
         if p.get('protocol') == PLAN_PROTOCOL:

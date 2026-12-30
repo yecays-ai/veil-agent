@@ -89,11 +89,11 @@ def _validate_sources(raw):
 
 
 class NativeMemoryTools:
-    def __init__(self, memory, max_result_bytes=8192, model=None):
+    def __init__(self, memory, max_result_bytes=8192):
         self.memory, self.max_result_bytes = memory, max_result_bytes
-        self.lookup, self.model = MemoryLookup(memory), model if callable(model) else None
+        self.lookup = MemoryLookup(memory)
         self.autonomy_mode = False
-        self.events = memory.event_memory(self.model)
+        self.events = memory.event_memory()
         self.sidecar = memory.sidecar
         if self.events is not None:
             try:

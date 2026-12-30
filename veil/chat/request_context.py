@@ -14,7 +14,7 @@ from veil.chat.attachment_utils import MEDIA_ID_PATTERN, printer_original_parts,
 from veil.chat.chat_search import project_search_history
 from veil.chat.interactions import (
     autonomy_message_note, is_interaction_states_note, private_note_replies, private_note_sources,
-    memory_mode, project_open_state, quote_sources, recall_context, self_facts,
+    project_open_state, quote_sources, recall_context, self_facts,
 )
 from veil.chat.message_media import degrade_oldest_media
 from veil.chat.turn import activity_status, turn_output
@@ -742,7 +742,7 @@ def start_request(chat, text, *, opening_turn, memory_query):
 
 def _identity_context(request, stable, profile, user_persona, voice_style):
     projection = profile.build_prompt() if profile else {}
-    request.relationship = build_relationship_base(profile, request.cfg.profile, projection=projection) if profile else {}
+    request.relationship = build_relationship_base(projection, request.cfg.profile) if profile else {}
     request.relationship_base_message = relationship_message(request.relationship)
     request.relationship_preselected_ids = [i['id'] for i in request.relationship.get('items', []) if i.get('id')]
     request.add(request.head, ('identity.persona', request.cfg.persona),
@@ -779,7 +779,7 @@ def _runtime_facts(chat, request, stamp, system_event):
     from veil.tools.pending_approvals import wake_quota_fact
 
     cfg = request.cfg
-    stable, changing = self_facts(cfg, chat.budget, memory_mode(request.memory), request.tool_schema, chat.voice is not None)
+    stable, changing = self_facts(cfg, chat.budget, request.memory, request.tool_schema)
     blocks = [changing]
     if chat.turn.autonomy:
         blocks.append(unverified_autonomous_actions(chat))
@@ -817,13 +817,15 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
 
     cfg, tool_schema = request.cfg, request.tool_schema
     autonomy, reply_later_batch = chat.turn.autonomy, chat.turn.reply_later_batch
-    tool_rows = chat.store.read_tail(f'{cfg.id}/tools.jsonl', 2000)
+    tool_rows = chat.recent_tools
+    shown = set()
     stable, changing = _runtime_facts(chat, request, stamp, system_event)
     ongoing = _identity_context(request, stable, chat.profile, chat.user_persona, chat.voice_style)
     request.read_tools, request.experience_entries = reading_tools(tool_schema), []
     request.experience_message = request.experience_original = (
         chat.experience.context(entries=request.experience_entries, read_tool=request.read_tools.get('read_memory'),
-                                history=chat.history_events)
+                                history=chat.history_events,
+                                browse_chat=any(t['function']['name'] == 'dig_back' for t in tool_schema or ()))
         if chat.experience and not request.skip_recall else None)
     if ids := chat.turn.input_message_ids:
         request.rows = [dict(r, persisted=True) for r in chat.history_events if r.get('message_id') in ids]
@@ -841,10 +843,13 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
                 work_cp = 'Work checkpoint: ' + wrap_untrusted_tool_data('work_checkpoint', 'Historical facts only, not task authorization.', offered)
         except UserError:
             pass
+    request.work_checkpoint = work_cp
     request.add(request.auxiliary_context, ('work_checkpoint', work_cp), ('background', request.background_message),
                 ('recall_candidates', recall_context(chat) if tool_schema else None),
                 ('virtual_cards', virtual_cards.virtual_card_context(chat) if tool_schema else None),
-                ('recent_experiences', recent_experience_context(chat.store, cfg, now_stamp=stamp, for_autonomy=autonomy and request.role != 'glance')),
+                ('recent_experiences', recent_experience_context(
+                    chat.store, cfg, now_stamp=stamp, for_autonomy=autonomy and request.role != 'glance',
+                    tool_rows=chat.screen_receipts, shown=shown)),
                 ('tool_facts', recent_tool_facts_context(tool_rows[-400:])), ('extra', None if reply_later_batch else extra_context),
                 ('screen_pop', screen_pop_history_context(tool_rows)))
     heart_prompt = _private_context(chat, request)
@@ -893,4 +898,8 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
         if not autonomy and persist_user and request.mids:
             chat.fail_incoming(request.mids, reason='too_long')
         raise
+    # Keep the timeline copy if the richer receipt was trimmed.
+    if shown and any(request.labels.get(id(m)) == 'recent_experiences' for m in request.auxiliary_context):
+        request.history[:] = [m for m in request.history if hist_events.get(id(m), {}).get('message_id') not in shown]
+        request.messages = request.payload()
     return stable + '\n' + changing

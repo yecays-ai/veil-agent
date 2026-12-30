@@ -1,7 +1,6 @@
 """Chat window rollover preserves original history and direct retrieval."""
 import tempfile
 import unittest
-from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,14 +10,12 @@ from veil.chat import interactions as chat_interactions
 from veil.core.veil_agent import Budget, Chat, Store
 
 
-def _make_chat(root, *, history_rounds=4, chat_model=None, bg_model=None, daily_budget=100.0):
+def _make_chat(root, *, history_rounds=4, chat_model=None, daily_budget=100.0):
     cfg = write_character(
         root, name='Peter', persona='You are Peter.', input_tokens=12000, output_tokens=200,
         character=f'id = "test"\nuser_name = "Lan"\nhistory_rounds = {history_rounds}',
         config='[tools]\nenabled = true\nmax_steps = 4',
     )
-    if bg_model:
-        cfg = replace(cfg, background_provider=cfg.provider)
     store = Store(root / 'data')
     budget = Budget(store, daily_budget, daily_budget)
     chat_calls = []
@@ -29,7 +26,7 @@ def _make_chat(root, *, history_rounds=4, chat_model=None, bg_model=None, daily_
             return chat_model(len(chat_calls), messages, tools)
         return SimpleNamespace(content='Got it.', tool_calls=[]), 30, 10, 0, 'stop'
 
-    chat = Chat(cfg, store, budget, default_chat_model, background_model=bg_model, output=lambda *_: None)
+    chat = Chat(cfg, store, budget, default_chat_model, output=lambda *_: None)
     return chat, chat_calls
 
 
@@ -90,10 +87,7 @@ class ChatHistoryWindowTests(unittest.TestCase):
     def test_long_chat_no_summary_and_history_survives_restart(self):
         from veil.chat.chat_search import query_chat_history
         from veil.core.facts import wrap_untrusted_tool_data
-        def unexpected_bg(*args, **kwargs):
-            self.fail('Chat rollover must not request a background summary.')
-
-        chat, calls = _make_chat(self.root, history_rounds=80, bg_model=unexpected_bg)
+        chat, calls = _make_chat(self.root, history_rounds=80)
         _seed_rounds(chat, 81)
         original = chat.store.read_incremental(chat.path).copy()
         # Keep an old summary untouched; current chat must neither read nor inject it.
@@ -111,7 +105,7 @@ class ChatHistoryWindowTests(unittest.TestCase):
             chat.send('Fictional glance', autonomy=True, persist_user=False, system_event=True)
         self.assertEqual(len(calls), 4)
         self.assertTrue(all('OBSOLETE SUMMARY' not in str(c['messages']) for c in calls))
-        restarted, _ = _make_chat(self.root, history_rounds=80, bg_model=unexpected_bg)
+        restarted, _ = _make_chat(self.root, history_rounds=80)
         restarted.start_new_conversation()
         restarted.send('New conversation.')
         self.assertEqual(restarted.store.read_incremental(restarted.path)[:len(original)], original)

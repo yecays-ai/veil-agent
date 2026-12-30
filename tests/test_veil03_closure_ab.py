@@ -190,11 +190,11 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         chat = Chat(self.cfg, self.store, self.budget, Mock())
         hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'))
         self.addCleanup(chat.mcp_services.close)
-        provider = chat.cfg.background_provider.copy()
+        provider = chat.cfg.provider.copy()
         with patch('veil.server.web_agent.run_chat'), patch.object(chat, 'bind_channel_hooks', wraps=chat.bind_channel_hooks) as bind:
             serve_chat(chat, hub, acceptance=True)
         bind.assert_called_once()
-        self.assertEqual(chat.cfg.background_provider, provider)
+        self.assertEqual(chat.cfg.provider, provider)
         self.assertEqual(chat.claim_steer, hub.claim_steer)
         with self.assertRaises(TypeError):
             chat.bind_channel_hooks(output=hub.output, cfg=None)

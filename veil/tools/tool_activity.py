@@ -158,7 +158,7 @@ def display_call(cfg, row, *, history=False):
     return f'🔧 {character_name(cfg)} 用了 {name}{target}（{state}）{reason}'
 
 
-def visible_tool_timeline(rows, after):
+def visible_tool_timeline(rows, after, *, screen_receipts=None):
     """Only confirmed user-facing output, not internal tool traces."""
     events = {}
     cutoff = timeline_time(after)
@@ -171,6 +171,8 @@ def visible_tool_timeline(rows, after):
             if str(row.get('autonomy_run_id') or '').startswith('glance:'):
                 label = '瞄一眼 · ' + label
             original = row.get('screen_pop_text')
+            if screen_receipts is not None and original and not row.get('stale_glance'):
+                screen_receipts.append(row)
             content = f'{label}已显示' + (f'：{original}' if isinstance(original, str) and original else '。')
             private = ''
         elif row.get('print_proof_id') and recorded_tool_name(row) == 'mcp__printer__submit_print' and row.get('state') == '成功':

@@ -423,10 +423,10 @@ window.veilDesktop = new Proxy({
             'request_id': 'log-request', 'injected': ['fake-a'], 'budget_dropped': ['fake-b'], 'time': now(),
         })
         hub = Hub('Fixture', ActivityState(root / role / 'resident-state.json'), data_root=root)
-        hub.chat = SimpleNamespace(cfg=fixture.cfg, store=fixture.store, memory=fixture.memory, user_notices=notices,
-                                   experience=worker,
-                                   pending_approvals=SimpleNamespace(list=lambda: []),
-                                   path=chat_path, history_events=[])
+        hub.chat = fixtures.Chat(fixture.cfg, fixture.store, fixture.budget, None, memory=fixture.memory,
+                                 tools=fixture.tools, memory_tools=fixture.native, notices=notices)
+        hub.chat.experience = worker
+        self.addCleanup(hub.chat.mcp_services.close)
         desk = start_server(hub, 'fixture-token', 0)
         self.addCleanup(desk.server_close)
         self.addCleanup(desk.shutdown)
@@ -480,6 +480,20 @@ window.veilDesktop = new Proxy({
         expect(phone.get_by_role('tab', name='共同经历', selected=True)).to_be_visible()
         phone.get_by_role('tab', name='记忆档案').click()
         expect(phone).to_have_url(home + '&view=memory')
+        phone.goto(home + '&view=brain-home')
+        association = phone.get_by_role('switch', name='联想候选')
+        expect(association).to_be_checked()
+        association.click()
+        expect(association).not_to_be_checked()
+        phone.reload()
+        expect(association).not_to_be_checked()
+        engine, _, errors = self.open_page(browser, '', request=rpc, view='brain-home', detached=True)
+        desktop_switch = engine.get_by_role('switch', name='联想候选')
+        expect(desktop_switch).not_to_be_checked()
+        desktop_switch.click()
+        expect(desktop_switch).to_be_checked()
+        self.assertTrue(fixture.memory.association_status()['enabled'])
+        self.assertFalse(errors, errors)
         phone.goto(home + '&view=brain-recall')
         expect(phone.get_by_role('tab', name='召回链路', selected=True)).to_be_visible()
         phone.get_by_role('tab', name='健康检查').click()

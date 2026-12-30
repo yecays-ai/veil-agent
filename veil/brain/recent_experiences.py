@@ -3,7 +3,7 @@ import json
 from datetime import timedelta
 
 from veil import prompts
-from veil.brain.storage.primitives import aware_record_time, short_text
+from veil.brain.storage.primitives import aware_record_time, load_json_dict, short_text
 from veil.core.agent_types import UserError
 from veil.core.facts import activity_context, activity_deliveries, activity_note
 from veil.life.life_state import local_time_label
@@ -31,41 +31,17 @@ def _current_items(store, cfg, *, tolerant=False):
     return [it for it in items if isinstance(it, dict) and aware_record_time(it.get('time')) is not None]
 
 
-def _bounded(items):
-    ordered = sorted(items, key=lambda it: it['time'])
-    heart = [it for it in ordered if it.get('kind') == 'heart'][-1:]
-    items = [it for it in ordered if it.get('kind') != 'heart'][-MAX_ITEMS:]
-    while items and len(json.dumps([*items, *heart], ensure_ascii=False).encode('utf-8')) > MAX_CONTEXT_BYTES:
-        items = items[1:]
-    return [*items, *heart]
-
-
-def record_experience(store, cfg, item):
+def record_heart(store, cfg, note):
     with store.mutex:
-        items = _current_items(store, cfg)
-        run_id = item.get('activity_id') if item.get('kind') == 'screen_message' else None
-        if str(run_id or '').startswith('glance:') and not any(r.get('kind') == 'glance' and r.get('id') == run_id for r in items):
-            return
-        items = [old for old in items if old.get('id') != item['id']]
-        store.replace(f'{cfg.id}/recent-experiences.json', {'items': _bounded([*items, item])})
+        items = [old for old in _current_items(store, cfg) if old.get('kind') != 'heart']
+        store.replace(f'{cfg.id}/recent-experiences.json', {'items': [*items, {'kind': 'heart', **note}]})
 
 
-def record_screen_message(store, cfg, *, call_id, text, style, stamp, run_id=None):
-    record_experience(store, cfg, {'id': 'screen:' + call_id, 'kind': 'screen_message', 'time': stamp,
-                                   'call_id': call_id, 'style': style, 'text': text[:500],
-                                   'display_result': 'shown', 'activity_id': run_id})
-
-
-def begin_glance(store, cfg, started_at):
-    with store.mutex:
-        previous = _current_items(store, cfg, tolerant=True)
-        shown = [it for it in previous if it.get('kind') == 'screen_message' and it.get('display_result') == 'shown'
-                 and isinstance(it.get('text'), str) and it['text'].strip()]
-        store.replace(f'{cfg.id}/recent-experiences.json', {'items': [
-            *sorted(shown, key=lambda it: str(it.get('time') or ''))[-2:],
-            *(it for it in previous if it.get('kind') == 'heart'),
-            {'id': 'glance:' + started_at, 'kind': 'glance', 'time': started_at, 'result': 'in progress'},
-        ]})
+def last_glance(store, cfg):
+    row = load_json_dict(store.root / cfg.id / 'glance-last.json', {}).get('activity')
+    if (isinstance(row, dict) and aware_record_time(row.get('started_at'))
+            and isinstance(row.get('foreground', {}), dict) and isinstance(row.get('tools', []), list)):
+        return row
 
 
 def glance_activity_outcome(activity, cfg, store=None):
@@ -95,21 +71,20 @@ def glance_activity_outcome(activity, cfg, store=None):
     return {**activity, 'result_reason': reason}
 
 
-def record_glance(store, cfg, activity):
+def _glance_entry(activity, cfg):
     activity = glance_activity_outcome(activity, cfg)
-    entry = {
+    return {
         'id': 'glance:' + activity['started_at'], 'kind': 'glance', 'time': activity['started_at'],
         'foreground': {k: str(activity.get('foreground', {}).get(k) or '')[:200] for k in ('application', 'title')},
         'account': str(activity.get('note') or activity.get('decision') or '')[:600],
         'actions': [{k: str(a.get(k) or '')[:lim] for k, lim in (('tool', 80), ('path', 120), ('state', 40))}
                     for a in activity.get('tools', [])[:4] if isinstance(a, dict)],
         'result': activity.get('result', ''),
-        'result_reason': activity.get('result_reason', '')[:300] if activity.get('result_reason') != activity.get('decision') else '',
+        'result_reason': str(activity.get('result_reason') or '')[:300] if activity.get('result_reason') != activity.get('decision') else '',
         **({'visual_status': vs[:60]} if (vs := str(activity.get('visual_status') or '').strip()) else {}),
         **({'deferred_thought': activity['deferred_thought'][:500]}
            if isinstance(activity.get('deferred_thought'), str) and activity['deferred_thought'].strip() else {}),
     }
-    record_experience(store, cfg, entry)
 
 
 def _recent_autonomy_entries(store, cfg, *, now_stamp=None, limit=RECENT_AUTONOMY_LIMIT):
@@ -141,18 +116,28 @@ def _recent_autonomy_entries(store, cfg, *, now_stamp=None, limit=RECENT_AUTONOM
     return list(reversed(picked))
 
 
-def _attach_glance_causality(items, now_stamp=None):
-    screen_by_glance = {}
-    for it in items:
-        if it.get('kind') == 'screen_message' and it.get('activity_id'):
-            screen_by_glance.setdefault(it['activity_id'], []).append({
-                'style': it.get('style', ''), 'text': it.get('text', ''),
-                'when': local_time_label(it.get('time'), now_stamp),
-                'display_result': it.get('display_result', 'shown'),
-            })
-    return [{**it, **({'when': local_time_label(it['time'], now_stamp)} if it.get('time') else {}),
-             **({'said_because_of_glance': screen_by_glance[it['id']]}
-                if it.get('kind') == 'glance' and it.get('id') in screen_by_glance else {})} for it in items]
+def _screen_entries(rows, glance, now_stamp):
+    # Only the shell acknowledgement proves display. Older windows are never resurrected.
+    before, seen = 0, set()
+    for row in reversed(rows):
+        if row.get('screen_pop_event') != 'shown' or recorded_tool_name(row) != 'ambush_screen':
+            continue
+        call, text, stamp = row.get('call_id'), row.get('screen_pop_text'), row.get('time')
+        if not isinstance(call, str) or not call or call in seen or not isinstance(text, str) or not text or not aware_record_time(stamp):
+            continue
+        run = row.get('autonomy_run_id')
+        if row.get('stale_glance'):
+            continue
+        if glance and aware_record_time(stamp) < aware_record_time(glance['started_at']):
+            before += 1
+            if before > 2:
+                break
+        seen.add(call)
+        yield {'kind': 'screen_message', 'time': stamp, 'when': local_time_label(stamp, now_stamp),
+               'call_id': call, 'style': row.get('screen_pop_style'), 'text': text[:500],
+               'display_result': 'shown', 'activity_id': run}
+        if len(seen) >= MAX_ITEMS:
+            break
 
 
 def latest_heart_note(store, cfg, replies):
@@ -179,16 +164,22 @@ def heart_context(store, cfg, replies, cutoff):
     return note
 
 
-def recent_experience_context(store, cfg, *, now_stamp=None, for_autonomy=False):
-    with store.mutex:
-        glance_items = _bounded([it for it in _current_items(store, cfg, tolerant=True) if it.get('kind') != 'heart'])
-    combined = [*_attach_glance_causality(glance_items, now_stamp=now_stamp),
-                *([] if for_autonomy else _recent_autonomy_entries(store, cfg, now_stamp=now_stamp))]
+def recent_experience_context(store, cfg, *, now_stamp=None, for_autonomy=False, tool_rows=None, shown=None):
+    if tool_rows is None:
+        tool_rows = store.read_incremental(f'{cfg.id}/tools.jsonl')
+    glance = last_glance(store, cfg)
+    combined = list(_screen_entries(tool_rows, glance, now_stamp))
+    if glance:
+        combined.append(dict(_glance_entry(glance, cfg), when=local_time_label(glance['started_at'], now_stamp)))
+    if not for_autonomy:
+        combined.extend(_recent_autonomy_entries(store, cfg, now_stamp=now_stamp))
     if not combined:
         return None
     combined.sort(key=lambda it: str(it.get('time') or ''))
     while combined and len(json.dumps(combined, ensure_ascii=False).encode('utf-8')) > MAX_CONTEXT_BYTES - 1200:
         combined.pop(0)
+    if shown is not None:
+        shown.update('output:' + item['call_id'] for item in combined if item['kind'] == 'screen_message')
     return (prompts.text('memory.recent_experiences.frame').rstrip('\n') + '\nRecords: '
             + json.dumps(combined, ensure_ascii=False, separators=(',', ':'))) if combined else None
 

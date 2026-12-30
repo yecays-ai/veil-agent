@@ -1,4 +1,4 @@
-import { modelIcon, planBillingNotice, reasoningOptions } from "../modelCatalog";
+import { modelIcon, reasoningOptions } from "../modelCatalog";
 import type { SettingsView } from "./SettingsModelsTab";
 import {
   VEIL_BUTTON,
@@ -13,7 +13,6 @@ const ROLES = [
   ["peter", "聊天"],
   ["autonomy", "自主活动"],
   ["delegate", "子 Agent"],
-  ["background", "记忆后台"],
   ["dream", "Dream 认知整理"],
   ["glance", "瞄一眼"],
   ["image_gen", "生图"],
@@ -43,13 +42,11 @@ type Props = {
 
 export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, onError }: Props) {
   const { role, options, presetName } = state;
-  const chatSubscription = view.models.find((m) => m.id === view.use.peter)?.billing === "subscription";
   const selected = view.use[role];
   const effective = selected === "follow-chat" || (role === "delegate" && !selected) ? view.use.peter : selected;
   const plan = view.models.find((m) => m.id === effective)?.protocol === "chatgpt_plan";
   const dream = view.models.find((m) => m.id === view.use.dream);
   const dreamOptions = view.request_options?.dream || {};
-  const background = view.models.find((m) => m.id === view.use.background);
   const saveOptions = (values: Record<string, unknown>) => onSave({
     role_options: { role, model: effective || null, previous: view.request_options?.[role] || {}, values },
   });
@@ -81,9 +78,6 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
 
   return (
     <div className={`${VEIL_PANEL} space-y-4`} style={VEIL_PANEL_STYLE}>
-      <p className="text-xs leading-relaxed">
-        {chatSubscription ? planBillingNotice(background) : "已开启的日历自动记事按聊天模型计费。"}
-      </p>
       {ROLES.map(([id, label]) => (
         <div key={id} className="flex items-center justify-between gap-3">
           <span className="text-sm">{label}</span>

@@ -1,4 +1,5 @@
 """Assemble a chat session and route its turns."""
+from collections import deque
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 import json
@@ -58,7 +59,7 @@ def history_keep(total, limit):
 
 class Chat:
     def __init__(self, cfg, store, budget, model, memory=None, tools=None, approval=input, output=print,
-                 voice=None, runtime_monitor=None, background_model=None, *, files=None, memory_tools=None,
+                 voice=None, runtime_monitor=None, *, files=None, memory_tools=None,
                  windows=None, windows_interaction=None, display_tool=None, notices=None):
         from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint
         from veil.autonomy.long_tasks import LongTaskStore, PausedTasks
@@ -70,7 +71,7 @@ class Chat:
         from veil.tools.user_notices import UserNotices
 
         prompts.validate()
-        self.cfg, self.store, self.budget, self.model, self.background_model = cfg, store, budget, model, background_model
+        self.cfg, self.store, self.budget, self.model = cfg, store, budget, model
         self.turn, self.bg, self.model_router = TurnState(), None, ModelRouter(store, cfg.id, models=cfg.models)
         self.path, self.session_path = f'{cfg.id}/chat.jsonl', store.root / cfg.id / 'chat-session.json'
         self.outbox = AutonomyOutbox(self)
@@ -230,9 +231,13 @@ class Chat:
                                'total_rounds': total, 'kept_rounds': keep, 'dropped_rounds': len(dropped), 'dropped_since': oldest, 'cutoff': cutoff}
         history = [{**m, 'message_id': chat_interactions.message_id_for(m), 'origin': m.get('origin', 'reply')} for g in groups for m in g]
         history.extend(row for row in notices if not cutoff or timeline_time(row.get('time')) > timeline_time(cutoff))
+        from veil.brain.recent_experiences import MAX_ITEMS
+        tool_rows = self.store.read_incremental(f'{self.cfg.id}/tools.jsonl')
+        self.recent_tools = tool_rows[-2000:]
+        self.screen_receipts = deque(maxlen=MAX_ITEMS)
         self.history_events = sorted([
             *self.user_notices.with_history(history, after=cutoff), *self.pending_approvals.timeline(cutoff),
-            *visible_tool_timeline(self.store.read_incremental(f'{self.cfg.id}/tools.jsonl'), cutoff),
+            *visible_tool_timeline(tool_rows, cutoff, screen_receipts=self.screen_receipts),
         ], key=lambda r: timeline_time(r.get('time')))
         from veil.life.wallet import context_line
         interaction_events = chat_interactions.read_interactions(self)
@@ -417,7 +422,7 @@ class Chat:
 
     def sync_models(self, *, reload=False, acceptance_limits=None):
         if (models := getattr(self.cfg, 'models', None)) is None:
-            return None, None
+            return None
         if reload:
             models.reload()
         if self.budget is not None and getattr(self.budget, 'model_settings', None) is None and hasattr(self.budget, 'bind_model_settings'):
@@ -426,11 +431,7 @@ class Chat:
             with models.env_lock, models.lock:
                 if (after := models.startup_choice('peter')) is not None:
                     self.sync_chat_model(after)
-        view, bg = models.public(), models.startup_choice('background')
-        bg_running = bg[0] if bg else None
-        self.cfg.background_provider = bg[2] if bg else None
-        view.update(background_running=bg_running, background_restart=False)
-        return view, bg_running
+        return models.public()
 
     def send(self, text, *, autonomy=False, **kwargs):
         if self.wait_for_composer and not self.wait_for_composer():
@@ -548,8 +549,6 @@ class Chat:
             processing.finish_processing(self, failure=str(exc), request_id=request_id)
             self.history, self.rounds = self.recent()
             raise
-        if not autonomy:
-            self.investigation.confirm_work_injection()
         if autonomy and self.bg and self.bg.should_yield and self.bg.should_yield():
             self.turn.autonomy_interrupted = True
         if self.wait_for_composer and not self.wait_for_composer():
@@ -595,14 +594,12 @@ def load_chat_profile(root, store, character, *, acceptance_limits=None, **overr
 
 def prepare_chat(root, cfg, store, budget):
     client, model = make_model(root, cfg)
-    bg_client, bg_model = make_model(root, cfg, provider=cfg.background_provider, purpose='background')
     voice, use_memory = make_voice(root, cfg, store, budget), memory_available(cfg)
 
     @contextmanager
     def connect(**options):
         with ExitStack() as stack:
             stack.enter_context(client)
-            stack.enter_context(bg_client)
             from veil.integrations.web_tools import WebTools
             from veil.tools.tools_agent import FilesystemTools, open_tool_services
             from veil.tools.user_notices import UserNotices
@@ -612,12 +609,12 @@ def prepare_chat(root, cfg, store, budget):
             if use_memory:
                 from veil.brain.memory_agent import Memory
                 from veil.brain.memory_native import NativeMemoryTools
-                memory = stack.enter_context(Memory(cfg, store, budget, model, runtime_monitor=options.get('runtime_monitor')))
-                native = NativeMemoryTools(memory, cfg.tools['max_result_bytes'], model=model)
+                memory = stack.enter_context(Memory(cfg, store, budget, runtime_monitor=options.get('runtime_monitor')))
+                native = NativeMemoryTools(memory, cfg.tools['max_result_bytes'])
             tools, windows, interaction, display = open_tool_services(
                 stack, files, native, lambda path, config: WebTools(path, config, budget=budget),
                 lambda: getattr(notices, 'host_jobs', None), budget=budget)
-            yield (chat := Chat(cfg, store, budget, model, memory, tools, voice=voice, background_model=bg_model,
+            yield (chat := Chat(cfg, store, budget, model, memory, tools, voice=voice,
                                 files=files, memory_tools=native, windows=windows, windows_interaction=interaction,
                                 display_tool=display, notices=notices, **options))
             if memory is not None:
@@ -629,8 +626,7 @@ def prepare_chat(root, cfg, store, budget):
 
 def memory_available(cfg):
     missing_provider = (getattr(cfg, 'provider', None) or {}).get('missing')
-    missing_bg = (getattr(cfg, 'background_provider', None) or {}).get('missing')
-    return not (missing_provider or missing_bg) and bool((getattr(cfg, 'memory', None) or {}).get('enabled'))
+    return not missing_provider and bool((getattr(cfg, 'memory', None) or {}).get('enabled'))
 
 
 def make_voice(root, cfg, store, budget):

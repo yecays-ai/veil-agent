@@ -492,7 +492,7 @@ daily_budget_cny = "2"
         chat.attachment_discarder = self.hub._remove_unreferenced_media
         chat.turn.autonomy = chat.turn.heart_enabled = True
         args = {'file': 'note.md', 'text': 'Read this.<heart>private</heart>'}
-        with chat.background_turn('wake'), patch('veil.chat.reply_text.record_experience', side_effect=OSError('full')):
+        with chat.background_turn('wake'), patch('veil.chat.reply_text.record_heart', side_effect=OSError('full')):
             with self.assertRaisesRegex(OSError, 'full'):
                 bubbles.send_message(chat, args, 'r', 'one')
         self.assertFalse(self.store.read(chat.path))
@@ -661,7 +661,7 @@ daily_budget_cny = "2"
     def test_heart_storage_failure_is_not_reported_as_successful_quiet(self):
         self.activity.set(True)
         self.model.return_value = ('<heart>I keep wanting to sketch a ring of keys.</heart>', 100, 20, 0)
-        with patch('veil.chat.reply_text.record_experience', side_effect=OSError('disk is full')):
+        with patch('veil.chat.reply_text.record_heart', side_effect=OSError('disk is full')):
             self.controller.run()
         self.model.assert_called_once()
         self.assertEqual(self.controller.rows[-1]['result'], '失败')

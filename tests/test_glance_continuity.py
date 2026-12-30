@@ -10,8 +10,7 @@ from unittest.mock import Mock, call
 import test_chat
 from veil.core.agent_types import now
 from veil.autonomy.glance import GlanceController
-from veil.brain.recent_experiences import (begin_glance, record_glance, recent_experience_context,
-                                record_screen_message)
+from veil.brain.recent_experiences import recent_experience_context
 from veil.core.veil_agent import Chat, Store, ActivityState
 from veil.server.web_agent import Hub
 
@@ -42,7 +41,7 @@ class GlanceContinuityTests(unittest.TestCase):
 
     def shown_glance(self):
         started_at = now()
-        begin_glance(self.store, self.cfg, started_at)
+        self.store.replace('test/glance-last.json', {'activity': {'started_at': started_at}})
         hub, pop_id = self.shell(started_at)
         self.assertTrue(hub.record_screen_pop_event({
             'id': pop_id, 'event': 'shown', 'style': 'danmaku', 'total': 1}))
@@ -52,7 +51,7 @@ class GlanceContinuityTests(unittest.TestCase):
         self.assertEqual(len(visible), 1)
         self.assertIn('瞄一眼 · 弹幕已显示：Caught you', visible[0]['text'])
         self.assertTrue(visible[0]['time'])
-        record_glance(self.store, self.cfg, self.glance_row(started_at))
+        self.store.replace('test/glance-last.json', {'activity': self.glance_row(started_at)})
         return started_at
 
     def model_context(self):
@@ -69,12 +68,13 @@ class GlanceContinuityTests(unittest.TestCase):
             for fact in (stamp, 'Caught you browsing the fictional AI forum!',
                          'Fictional AI Forum', 'AI companions', 'danmaku dismissed/finished'):
                 self.assertIn(fact, context)
+            self.assertEqual(context.count('Caught you browsing'), 1)
             self.assertIn('"display_result":"shown"', context)
             self.assertIn('whether they were read is unknown', context)
             self.assertNotIn('No message text is stored here', context)
         self.assertNotIn('Caught you', json.dumps(self.store.read('test/chat.jsonl')))
-        self.assertNotIn('PRIVATE RAW WINDOW CONTENT',
-                         json.dumps(self.store.read('test/recent-experiences.json')))
+        self.assertFalse((self.store.root / 'test/recent-experiences.json').exists())
+        self.assertNotIn('PRIVATE RAW WINDOW CONTENT', context)
         tool_rows = self.store.read('test/tools.jsonl')
         self.assertEqual([row['screen_pop_text'] for row in tool_rows if row.get('screen_pop_text')],
                          ['Caught you browsing the fictional AI forum!'])
@@ -227,7 +227,7 @@ class GlanceContinuityTests(unittest.TestCase):
 
     def test_unconfirmed_cancelled_and_stale_display_callbacks_cannot_invent_text(self):
         stamp = now()
-        begin_glance(self.store, self.cfg, stamp)
+        self.store.replace('test/glance-last.json', {'activity': {'started_at': stamp}})
         hub, pop_id = self.shell(stamp, 'Not displayed')
         # Invalid acknowledgement and cancelled requests are never remembered as shown.
         self.assertFalse(hub.record_screen_pop_event({
@@ -236,7 +236,7 @@ class GlanceContinuityTests(unittest.TestCase):
         self.assertFalse(hub.record_screen_pop_event({
             'id': pop_id, 'event': 'shown', 'style': 'danmaku', 'total': 1}))
         self.assertNotIn('Not displayed', recent_experience_context(self.store, self.cfg))
-        begin_glance(self.store, self.cfg, '2099-01-01T00:00:00+08:00')
+        self.store.replace('test/glance-last.json', {'activity': {'started_at': '2099-01-01T00:00:00+08:00'}})
         hub.screen_pop.requests[pop_id]['failure'] = None
         hub.record_screen_pop_event({
             'id': pop_id, 'event': 'shown', 'style': 'danmaku', 'total': 1})
@@ -244,10 +244,11 @@ class GlanceContinuityTests(unittest.TestCase):
 
     def test_last_glance_has_no_clock_expiry_and_does_not_cross_roles(self):
         stamp = '2020-01-01T05:35:44+08:00'
-        begin_glance(self.store, self.cfg, stamp)
-        record_glance(self.store, self.cfg, self.glance_row(stamp))
-        record_screen_message(self.store, self.cfg, call_id='old-call', text='Old exact joke',
-                              style='danmaku', stamp=stamp, run_id='glance:' + stamp)
+        self.store.replace('test/glance-last.json', {'activity': {'started_at': stamp}})
+        self.store.replace('test/glance-last.json', {'activity': self.glance_row(stamp)})
+        self.store.append('test/tools.jsonl', {'tool': 'ambush_screen', 'call_id': 'old-call',
+                          'screen_pop_text': 'Old exact joke', 'screen_pop_style': 'danmaku',
+                          'time': stamp, 'autonomy_run_id': 'glance:' + stamp, 'screen_pop_event': 'shown'})
         self.assertIn('Old exact joke', recent_experience_context(self.store, self.cfg))
         self.assertIsNone(recent_experience_context(self.store, SimpleNamespace(id='other-role')))
         self.assertLess(len(recent_experience_context(self.store, self.cfg).encode('utf-8')), 18000)

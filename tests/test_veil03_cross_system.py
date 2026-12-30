@@ -79,7 +79,7 @@ class VeilThreeTicketCrossSystemTests(unittest.TestCase):
     def _build_role(self, role_id, name, ws, model):
         cfg = _cfg(role_id, name, ws)
         budget = Budget(self.store)
-        mem = Memory(cfg, self.store, budget, Mock())
+        mem = Memory(cfg, self.store, budget)
         mem.embedder = lambda: None
         files = tools_agent.FilesystemTools(self.root, cfg, self.store)
         native = NativeMemoryTools(mem)
@@ -121,7 +121,7 @@ class VeilThreeTicketCrossSystemTests(unittest.TestCase):
         secret_fact = 'HARBOR_BELL_1942'
         cfg_a = _cfg('role_a', 'RoleA', self.ws_a)
         budget_a = Budget(self.store)
-        mem_a = Memory(cfg_a, self.store, budget_a, Mock())
+        mem_a = Memory(cfg_a, self.store, budget_a)
         mem_a.embedder = lambda: None
         mid = mem_a.created_id(mem_a.call('hold', {
             'title': 'Harbor Evening', 'content': 'Initial harbor note.', 'importance': 8,
@@ -220,7 +220,7 @@ cfg = Character(
     tools={{'enabled': True, 'workspace': str(ws), 'max_steps': 5}},
 )
 budget = Budget(store)
-mem = Memory(cfg, store, budget, Mock())
+mem = Memory(cfg, store, budget)
 mem.embedder = lambda: None
 mid = mem.created_id(mem.call('hold', {{'title': 'LockNote', 'content': 'LOCKED_FACT_CRASH1', 'importance': 8}}))
 Sidecar(store, 'role_crash_1').set_locked(mid, True)
@@ -271,7 +271,7 @@ chat.send('Write target.txt now')
         restarted_store = Store(self.root / 'data')
         cfg = _cfg('role_crash_1', 'RoleCrash1', self.ws_a)
         budget2 = Budget(restarted_store)
-        mem2 = Memory(cfg, restarted_store, budget2, Mock())
+        mem2 = Memory(cfg, restarted_store, budget2)
         mem2.embedder = lambda: None
         files2 = tools_agent.FilesystemTools(self.root, cfg, restarted_store)
         native2 = NativeMemoryTools(mem2)
@@ -312,7 +312,7 @@ chat.send('Write target.txt now')
         })
         restarted_store2 = Store(self.root / 'data')
         step['n'] = 0
-        mem3 = Memory(cfg, restarted_store2, Budget(restarted_store2), Mock())
+        mem3 = Memory(cfg, restarted_store2, Budget(restarted_store2))
         mem3.embedder = lambda: None
         files3 = tools_agent.FilesystemTools(self.root, cfg, restarted_store2)
         opts3 = file_tool_options(files3, NativeMemoryTools(mem3), store=restarted_store2)
@@ -499,7 +499,7 @@ chat.send('Say two things please')
             self.fail(f'Required baseline commit {BASELINE_COMMIT} is missing from repository; cannot verify rollback.')
 
         cfg = _cfg('role_compat', 'RoleCompat', self.ws_a)
-        mem = Memory(cfg, self.store, Budget(self.store), Mock())
+        mem = Memory(cfg, self.store, Budget(self.store))
         mem.embedder = lambda: None
         mid = mem.created_id(mem.call('hold', {
             'title': 'Rollback Proof', 'content': 'Compatible body content.', 'importance': 8,

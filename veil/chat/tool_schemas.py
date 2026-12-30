@@ -188,6 +188,11 @@ def _available_schemas(chat, configurable, *, inventory=False):
     access = (dict(jobs=chat.user_notices, owner=True, task_control=True) if configurable
               else task_access(chat, chat.turn.autonomy))
     schemas = permitted_tools(chat.tools.tools if chat.tools else [], host_execution=host_on and access['task_control'])
+    if chat.turn.dream and not inventory:
+        schemas.extend([AUTONOMY_HISTORY, CHAT_SEARCH, THOUGHT_TOOL])
+        if chat.profile:
+            schemas.extend([PROFILE_MANIFEST, PROFILE_EDIT, ONGOING_TOOL])
+        return [s for s in schemas if s['function']['name'] in DREAM_TOOLS]
     if chat.task_tools_enabled:
         from veil.autonomy.long_tasks import TASK_UPDATE_TOOL
         from veil.tools.job_control import job_status_tool
@@ -264,7 +269,6 @@ def tool_schemas(chat, inventory=False, full=False):
     configurable = inventory or full
     schemas = _render_schemas(chat, _available_schemas(chat, configurable, inventory=inventory))
     if not inventory and chat.turn.dream:
-        schemas = [s for s in schemas if s['function']['name'] in DREAM_TOOLS]
         for i, schema in enumerate(schemas):
             if schema['function']['name'] in ('mem_shelf', 'my_log', 'dig_back'):
                 schema = deepcopy(schema)

@@ -998,23 +998,23 @@ def recall_context(chat):
     return 'Internal recall candidates for unsend. Keep IDs out of chat.\n' + lines
 
 
-def memory_mode(memory):
-    return 'native' if memory else False
-
-
-def self_facts(cfg, budget, memory=False, capabilities=None, voice=False):
+def self_facts(cfg, budget, memory=None, capabilities=()):
     """(stable, changing): stable prefix is cacheable; changing tail carries time and budget."""
     stamp = budget.clock()
     weekday = ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday')[datetime.fromisoformat(stamp).weekday()]
+    tools = {s['function']['name']: s['function'] for s in capabilities or ()}
+    voice = 'voice' in tools.get('bubble_up', {}).get('parameters', {}).get('properties', {})
+    memory_fact = 'You have no long-term memory; after restart you know only restored recent rounds. '
+    if memory:
+        memory_fact = identity_text('Long-term memory: {user_name} can read, edit and delete notes on the memory page. ', cfg)
+        if 'hold' in tools:
+            memory_fact += 'You decide what to save with hold, even without an explicit request. '
     stable = fill(identity_text(prompts.text('system.facts'), cfg), {
         'name': json.dumps(cfg.name, ensure_ascii=False), 'provider': json.dumps(cfg.provider_name, ensure_ascii=False),
         'model': json.dumps(cfg.provider['model'], ensure_ascii=False), 'rounds': str(cfg.history_rounds),
-        'memory': (identity_text('Long-term memory: you decide what to save and call the hold tool yourself (the user need not say '
-                                 '"remember"); relevant memories are also recalled automatically each turn; '
-                                 '{user_name} can read, edit and delete them on the memory page. ', cfg)
-                   if memory else 'You have no long-term memory; after restart you know only restored recent rounds. '),
+        'memory': memory_fact,
         'tools': '' if capabilities else 'There are no tools attached to this request. ',
-        'voice': 'You can speak in voice messages with bubble_up voice: true. ' if voice and capabilities else 'You have no voice. ',
+        'voice': 'You can speak in voice messages with bubble_up voice: true. ' if voice else 'You have no voice. ',
         'capabilities': '',
         'maintenance': '',
     })

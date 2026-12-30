@@ -267,7 +267,7 @@ class StrictEvidenceChainTests(ProfileFixture):
         self.assertEqual(live2[0]['evidence_state'], 'invalid')
         self.assertEqual(live2[0]['status'], 'uncertain')
         # A claim whose original evidence vanished remains an explicitly uncertain model input.
-        base = build_relationship_base(self.lc)
+        base = build_relationship_base(self.lc.build_prompt())
         self.assertIn('(not confirmed yet)', base['text'])
         self.assertIn('我更喜欢直接沟通', base['text'])
         self.assertEqual(base['items'][0]['status'], 'uncertain')
@@ -340,7 +340,7 @@ class ProductionPipelineAndCompressionTests(unittest.TestCase):
             {'id': 'locked1', 'text': long_rule, 'status': 'confirmed', 'locked': True},
             {'id': 'unc1', 'text': '她可能喜欢早睡', 'status': 'uncertain'},
         ])
-        chosen = select_relationship_base(lc.relationship_items(), max_chars=120)
+        chosen = select_relationship_base(lc.read()['relationship']['items'], max_chars=120)
         self.assertIn({'id': 'locked1', 'reason': 'space'}, chosen['dropped'])
         self.assertTrue(chosen['degraded'])
         self.assertNotIn('locked1', [item['id'] for item in chosen['items']])

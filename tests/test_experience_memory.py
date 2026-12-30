@@ -53,11 +53,10 @@ class ExperienceMemoryStage1Tests(unittest.TestCase):
             'fake', 'Peter', 'persona', 20, 1024, PROVIDER, 'fake',
             {'mode': 'native', 'events': {'enabled': True}},
         )
-        self.model = Mock(side_effect=AssertionError('Daytime experience model must never be called'))
-        self.memory = Memory(self.cfg, self.store, self.budget, self.model)
+        self.memory = Memory(self.cfg, self.store, self.budget)
         self.memory.embedder = lambda: None
         self.addCleanup(self.memory.__exit__, None, None, None)
-        self.native = NativeMemoryTools(self.memory, 8192, model=self.model)
+        self.native = NativeMemoryTools(self.memory, 8192)
         self.chat_path = 'fake/chat.jsonl'
         self.experience = ExperienceMemory(
             self.cfg, self.store, self.budget, self.memory, load_settings({'enabled': True, 'recent_days': 7, 'recent_chars': 2000}),
@@ -106,7 +105,7 @@ class ExperienceMemoryStage1Tests(unittest.TestCase):
         self.memory.stage_recall_attempt([ctx], 'recent', ctx, entries)
         self.memory.receive_recall('recent')
         self.assertTrue(self.memory.surfaced_versions[mid])
-        self.model.assert_not_called()
+        self.assertFalse(self.store.read('costs.jsonl'))
 
         # Archived memories are excluded from recent experience context.
         self.assertTrue(self.native.panel_archive(mid)[0])

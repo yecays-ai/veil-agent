@@ -38,8 +38,6 @@ class Character:
     glance: dict = None
     background: str = None
     voice_style: str = None
-    # None reuses the chat model.
-    background_provider: dict = None
     models: object = None
     context: dict = None
     persona_path: str = None
@@ -170,10 +168,7 @@ def _startup_models(root, character_id, cfg):
     else:
         _, provider_name, provider = peter_choice
     chat_output_limit, tools_output_limit = models.output_for(provider)
-    background_choice = models.startup_choice('background')
-    background_provider = (dict(MISSING_PROVIDER) if background_choice is None
-                           else background_choice[2])
-    return models, provider_name, provider, background_provider, chat_output_limit, tools_output_limit
+    return models, provider_name, provider, chat_output_limit, tools_output_limit
 
 
 def _enabled_table(table, name):
@@ -263,7 +258,7 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
     screen_pop = cfg.get('screen_pop')
     if screen_pop is not None:
         screen_pop = {'enabled': _enabled_table(screen_pop, 'screen_pop')}
-    if tools is None and ((cfg.get('memory') or {}).get('mode') == 'native'
+    if tools is None and ((cfg.get('memory') or {}).get('enabled')
                           or (windows_observation or {}).get('enabled')
                           or (windows_interaction or {}).get('enabled')
                           or (screen_pop or {}).get('enabled')):
@@ -290,7 +285,7 @@ def load_character(root, character_id):
         if not persona:
             raise UserError('人设文件为空，请填写后重开。')
         persona_versions.snapshot(persona_path)
-        (models, provider_name, provider, background_provider,
+        (models, provider_name, provider,
          chat_output_limit, tools_output_limit) = _startup_models(root, character_id, cfg)
         (tools, windows_observation, windows_interaction,
          screen_pop) = _tool_settings(root, cfg, character_id, tools_output_limit)
@@ -338,8 +333,8 @@ def load_character(root, character_id):
         if voice is not None and voice.get('provider') != 'minimax':
             raise ValueError('unsupported voice provider')
         memory = dict(cfg.get('memory') or {})
-        if memory.get('enabled', False):
-            memory.pop('ombre_port', None)
+        memory.pop('mode', None)
+        memory.pop('ombre_port', None)
         profile = cfg.get('profile')
         if profile is not None:
             raw_profile = profile
@@ -408,7 +403,7 @@ def load_character(root, character_id):
                          persona_path=str(persona_path),
                          background=str(background_path(persona_path)),
                          voice_style=str(voice_path(persona_path)),
-                         background_provider=background_provider, models=models, model_revision=models.revision,
+                         models=models, model_revision=models.revision,
                          context={'work_checkpoint': keep_checkpoint},
                          user_persona=user_persona, root=str(root), user_name=str(cfg.get('user_name') or '用户'))
     except UserError:

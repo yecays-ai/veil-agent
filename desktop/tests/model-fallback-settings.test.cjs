@@ -293,16 +293,15 @@ if (require.main === module) {
     await f.act(f.find((n) => n.props["aria-label"] === "删除预设 发散"));
     assert.deepEqual(sent.at(-1)[1], { presets: {} });
   });
-  test("subscription chat identifies the separately billed calendar route", async () => {
+  test("subscription chat offers Dream without the retired calendar worker", async () => {
     const { f } = await setup("desktop", (_, __, view) => ({
       ...view,
       use: { ...view.use, peter: "b", background: "a" },
       models: view.models.map((m) => m.id === "b" ? { ...m, protocol: "chatgpt_plan", billing: "subscription" } : m),
     }));
     await f.act(f.button("场景分配"));
-    await change(f, f.find((n) => n.type === "select" && n.props.value === "a"), "b");
-    assert.match(f.text(f.tree), /日历自动记事.*最近对话.*a · Fixture Relay.*单独计费/);
-    assert.doesNotMatch(f.text(f.tree), /经历整理|事件故事/);
+    assert.match(f.text(f.tree), /Dream 认知整理/);
+    assert.doesNotMatch(f.text(f.tree), /日历自动记事|记忆后台/);
   });
   test("conflict replaces stale model catalog before another write", async () => {
     const { f, sent } = await setup("desktop", (p, b, view, requests) => {

@@ -721,39 +721,35 @@ def query_library(db_path, *, exact_id='', q='', status='active', kind='all',
                     offset=0 if exact_id else offset, limit=1 if exact_id else limit, source='brain.db')
 
 
-def version_snapshots(conn, *, since=None, ids=None, limit=None):
+def version_snapshots(conn, *, since):
     """Pre-edit snapshots, newest first. Sequence breaks ties within one second."""
     cols = {row[1] for row in conn.execute('PRAGMA table_info(versions)')}
     key = 'version_id' if 'version_id' in cols else 'seq'
     text = 'content' if 'content' in cols else 'old_content'
     fields = 'fields_json' if 'fields_json' in cols else 'NULL'
-    if ids is None:
-        where, args = 'substr(time,1,10)>=?', (since,)
-    else:
-        where = ('rowid IN (SELECT v.rowid FROM json_each(?) m JOIN versions v ON v.rowid IN '
-                 '(SELECT rowid FROM versions WHERE memory_id=m.value ORDER BY rowid DESC LIMIT ?))')
-        args = (json.dumps(ids), limit)
-    for row in conn.execute(f"""SELECT {key} AS version_id,memory_id,time,operation_reason,{text} AS raw,{fields} AS tags
-                               FROM versions WHERE {where} ORDER BY rowid DESC""", args):
+    for row in conn.execute(f'''SELECT {key} AS version_id,memory_id,time,operation_reason,{text} AS raw,{fields} AS tags
+                               FROM versions WHERE substr(time,1,10)>=? ORDER BY rowid DESC''', (since,)):
         meta, body = parse_frontmatter(row['raw'] or '')
         event = next((k[6:] for k in _json(row['tags'], []) if k.startswith('event:')), '')
         yield {'id': row['version_id'], 'memory_id': row['memory_id'], 'time': row['time'],
                'reason': row['operation_reason'], 'title': meta.get('title') or meta.get('name'), 'body': body, 'event_id': event}
 
 
-def query_recent_activity(conn, tables, *, journal_limit=12, event_limit=6):
-    journal = [dict(r) for r in conn.execute('SELECT time, operation, memory_id, detail_json, status FROM write_journal ORDER BY seq DESC LIMIT ?', (int(journal_limit),))] if 'write_journal' in tables else []
-    ids = tuple(dict.fromkeys(jr['memory_id'] for jr in journal if jr['memory_id']))
-    mem_bodies = ({r['id']: dict(r) for r in conn.execute('SELECT id, title, body, why_remembered FROM memories WHERE id IN (SELECT value FROM json_each(?))', (json.dumps(ids),))}
-                  if ids and 'memories' in tables else {})
-    ver_history = {}
-    if ids and 'versions' in tables:
-        for version in version_snapshots(conn, ids=ids, limit=journal_limit + 1):
-            ver_history.setdefault(version['memory_id'], []).append(version)
-    event_ledger = ([dict(r) for r in conn.execute(
-        "SELECT at, kind, event_id, payload_json FROM event_ledger WHERE kind IN ('event-op','event-dream-report','event-update') ORDER BY id DESC LIMIT ?",
-        (int(event_limit),))] if 'event_ledger' in tables else [])
-    return journal, mem_bodies, ver_history, event_ledger
+def query_recent_activity(conn, tables):
+    journal, events = [], []
+    if 'write_journal' in tables:
+        fields, join = 'NULL AS title, NULL AS why_remembered', ''
+        if 'memories' in tables:
+            fields, join = 'm.title, m.why_remembered', 'LEFT JOIN memories m ON m.id=j.memory_id'
+        journal = conn.execute(f'''SELECT j.time, j.operation, j.memory_id, j.detail_json, {fields}
+                                  FROM write_journal j {join}
+                                  WHERE lower(trim(j.operation)) NOT IN ('noop','heartbeat','index_sync')
+                                  ORDER BY j.seq DESC LIMIT 6''').fetchall()
+    if 'event_ledger' in tables:
+        events = conn.execute('''SELECT at, kind, event_id, payload_json FROM event_ledger
+                                 WHERE kind IN ('event-op','event-dream-report','event-update')
+                                 ORDER BY id DESC LIMIT 6''').fetchall()
+    return journal, events
 
 
 # ---------- Dream read snapshot ----------

@@ -42,7 +42,7 @@ class WorkspaceRoutes:
             except SettingsError:
                 pass
         view = model_config_overview(role_id=cfg.id, settings=settings,
-                                     chat_model=chat_model, background_model=self.hub.background_running)
+                                     chat_model=chat_model)
         if getattr(cfg, 'memory', None) is not None:
             recall = recall_runtime_overview(cfg, getattr(self.hub.chat, 'memory', None))
             view['entries'].extend(recall['entries'])

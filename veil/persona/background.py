@@ -26,11 +26,6 @@ WEAK_WORDS = set(
 CJK_COMMON = ('怎么样 我觉得 今天 明天 事情 觉得 应该 可以 什么 怎么 我们 你们 他们 她们 这个 那个 这样 那样 现在 '
               '最近 已经 之前 以后 然后 还是 一下 时候 是否 喜欢 知道 长得 好吗 了吗 的吗').split()
 CJK_FUNCTIONS = re.compile('|'.join(sorted(CJK_COMMON, key=len, reverse=True)))
-EMPLOYMENT_EXIT = re.compile(
-    r'\b(?:resign(?:ed|ing)?|quit(?:ting)?|leav(?:e|ing)|left)\s+(?:from\s+)?'
-    r'(?:(?:my|your|our|their|his|her|the|a|an|this|that)\s+)?'
-    r'(?:(?!at\b|in\b|on\b|and\b|but\b|after\b|before\b|with\b|while\b)\w+\s+)?'
-    r'(?:job|work|employment|employer|firm|company|position|committees?)\b')
 
 
 def normalize(text):
@@ -41,21 +36,9 @@ def normalize_keyword(keyword):
     return re.sub(r'\s+', ' ', normalize(keyword)).strip()
 
 
-def parse_keywords(text):
-    seen, result = set(), []
-    for part in re.split(r'[,，、;；\n]+', text):
-        keyword = part.strip()
-        key = normalize_keyword(keyword)
-        if key and key not in seen:
-            seen.add(key)
-            result.append(keyword)
-    return result
-
-
 def terms(text):
     normalized = normalize(text)
     words = {word for word in WORD.findall(normalized) if len(word) >= 3 and word not in STOP_WORDS}
-    weak = set()
     for word in list(words):
         forms = [word]
         base = (word[:-3] if len(word) > 5 and word.endswith('ing')
@@ -68,53 +51,32 @@ def terms(text):
             forms.append('sleep')
         if word == 'taught':
             forms.append('teach')
-        if any(form in STOP_WORDS for form in forms):
-            words.discard(word)
-        else:
+        if STOP_WORDS.isdisjoint(forms) and WEAK_WORDS.isdisjoint(forms):
             words.update(forms)
-        if any(form in WEAK_WORDS for form in forms):
-            weak.update(forms)
-    words -= STOP_WORDS
+        else:
+            words.discard(word)
     # Separate function phrases before cutting pairs, so removing 觉得 cannot leave a spurious 我觉.
     runs = HAN.findall(CJK_FUNCTIONS.sub(' ', normalized))
     bigrams = {run[i - 1] + run[i] for run in runs for i in range(1, len(run))}
-    concepts = set()
-    if EMPLOYMENT_EXIT.search(normalized) or re.search('辞职|离职|离开工作', normalized):
-        concepts.add('employment-exit')
-    return {'words': words, 'weak': weak, 'bigrams': bigrams, 'runs': runs, 'concepts': concepts}
+    edges = {part for run in runs for part in (run[:2], run[-2:]) if len(part) == 2}
+    return words, bigrams, edges
 
 
 def match(query, other):
-    words = [word for word in query['words'] & other['words']
-             if word not in query['weak'] and word not in other['weak']]
-    pairs = query['bigrams'] & other['bigrams']
-    short = [pair for pair in pairs
-             if any(run.startswith(pair) or run.endswith(pair) for run in query['runs'])
-             and any(run.startswith(pair) or run.endswith(pair) for run in other['runs'])]
-    accepted = pairs if len(pairs) >= 2 else short
-    return ({'w:' + word for word in words} | {'c:' + pair for pair in accepted}
-            | {'s:' + concept for concept in query['concepts'] & other['concepts']})
-
-
-def text_matcher(query):
-    q = terms(query)
-    return lambda text: len(match(q, terms(text)))
+    words, pairs, edges = (a & b for a, b in zip(query, other))
+    return len(words) + len(pairs if len(pairs) >= 2 else edges)
 
 
 def parse_paragraph(raw):
     marked = bool(MARKER.match(raw))
     text = MARKER.sub('', raw, count=1) if marked else raw
-    keywords = []
-    for found in KEYWORD_LINE.finditer(text):
-        keywords += parse_keywords(found.group(1))
-    text = re.sub(r'\n{3,}', '\n\n', KEYWORD_LINE.sub('', text)).strip()
-    seen, limited = set(), []
-    for keyword in keywords:
-        key = normalize_keyword(keyword)
-        if key and len(key) <= LIMITS['keyword_characters'] and key not in seen:
-            seen.add(key)
-            limited.append(keyword)
-    return marked, text, limited[:LIMITS['keywords']]
+    keywords = {}
+    for line in KEYWORD_LINE.findall(text):
+        for part in re.split(r'[,，、;；]+', line):
+            key = normalize_keyword(part)
+            if key and len(key) <= LIMITS['keyword_characters']:
+                keywords.setdefault(key, part.strip())
+    return marked, KEYWORD_LINE.sub('', text).strip(), list(keywords.values())[:LIMITS['keywords']]
 
 
 def split_background(text):
@@ -168,14 +130,7 @@ def keyword_hit(haystack, keyword):
         return False
     if not LATIN_KEYWORD.match(needle):
         return needle in haystack
-    at = haystack.find(needle)
-    while at != -1:
-        before = haystack[at - 1] if at else ''
-        after = haystack[at + len(needle)] if at + len(needle) < len(haystack) else ''
-        if not before.isalnum() and not after.isalnum():
-            return True
-        at = haystack.find(needle, at + 1)
-    return False
+    return re.search(r'(?<![^\W_])' + re.escape(needle) + r'(?![^\W_])', haystack) is not None
 
 
 def select_background(retrievable, current, recent):
@@ -184,7 +139,7 @@ def select_background(retrievable, current, recent):
     if not retrievable:
         return [], 0
     now_text, recent_text = normalize(current), normalize(recent)
-    match_now, match_recent = text_matcher(current), text_matcher(recent)
+    current_terms, recent_terms = terms(current), terms(recent) if recent else None
     ranked, skipped_total = [], 0
     for paragraph in retrievable:
         chunks, skipped = chunk_paragraph(paragraph)
@@ -195,23 +150,19 @@ def select_background(retrievable, current, recent):
         recent_keywords = [k for k in paragraph['keywords'] if keyword_hit(recent_text, k)]
         keyword_band = 3 if now_keywords else 1 if recent_keywords else 0
         keywords = now_keywords or recent_keywords
-        own = []
+        hits = []
         for chunk in chunks:
-            now, before = match_now(chunk['text']), match_recent(chunk['text'])
-            band = 2 if now > 0 else 1 if before >= 2 else 0
-            own.append({'chunk': chunk, 'band': band, 'score': now * 2 + before, 'via': 'text', 'keywords': []})
-        hits = [item for item in own if item['band'] > 0]
-        if keyword_band == 0:
-            picked = hits
-        elif hits:
-            picked = [{**item, 'band': max(item['band'], keyword_band), 'keywords': keywords,
-                       'via': 'keyword+text' if keyword_band >= item['band'] else 'text'}
-                      for item in hits]
-        else:
-            # Keyword fallback: only the opening chunk, so a keyword never drags a whole long paragraph in.
-            picked = [{'chunk': chunks[0], 'band': keyword_band, 'score': 0, 'via': 'keyword', 'keywords': keywords}]
-        picked.sort(key=lambda item: (-item['band'], -item['score'], item['chunk']['order']))
-        ranked += picked[:LIMITS['chunks_per_paragraph']]
+            tokens = terms(chunk['text'])
+            now = match(current_terms, tokens)
+            before = match(recent_terms, tokens) if recent_terms else 0
+            band = 2 if now else 1 if before >= 2 else 0
+            if band:
+                hits.append({'chunk': chunk, 'band': max(band, keyword_band), 'score': now * 2 + before,
+                             'via': 'keyword+text' if keyword_band >= band else 'text', 'keywords': keywords})
+        if not hits and keyword_band:
+            hits.append({'chunk': chunks[0], 'band': keyword_band, 'score': 0, 'via': 'keyword', 'keywords': keywords})
+        hits.sort(key=lambda item: (-item['band'], -item['score']))
+        ranked.extend(hits[:LIMITS['chunks_per_paragraph']])
     ranked.sort(key=lambda item: (-item['band'], -item['score'], item['chunk']['order']))
     chosen, characters = [], 0
     for item in ranked:

@@ -38,21 +38,30 @@ def readable_chat_text(row, mid):
         return character_chat_text(row.get('content'), mid)
 
 
-def visible_chat(rows, start=0, *, ids=None):
-    for index in range(start, len(rows)):
+def visible_chat(rows, start=0, *, ids=None, outside=None, since=None):
+    indexes = range(len(rows) - 1, start - 1, -1) if since else range(start, len(rows))
+    for index in indexes:
         row = rows[index]
+        stamp = aware_record_time(row.get('time')) if since else None
+        if stamp and stamp < since:
+            break
+        if outside is not None and row.get('role') != 'user':
+            continue
         mid = message_id_for(row)
         # Pre-message_id archives cite the original id, not the later synthetic chat key.
         if ids is not None and not row.get('message_id') and row.get('id') in ids:
             mid = row['id']
         if ids is not None and mid not in ids:
             continue
+        if outside is not None and mid in outside:
+            continue
         content = readable_chat_text(row, mid)
-        stamp = aware_record_time(row.get('time'))
+        if not since:
+            stamp = aware_record_time(row.get('time'))
         if not isinstance(content, str) or not content.strip() or stamp is None:
             continue
         text = ' '.join(content.split())
-        item = {'position': index, 'id': mid, 'time': stamp, 'role': row['role'], 'text': text,
+        item = {'id': mid, 'time': stamp, 'role': row['role'], 'text': text,
                 'version': message_version(row['role'], text, row.get('edited_at')), 'edited_at': row.get('edited_at')}
         if row.get('autonomy_run_id'):
             origin = row.get('autonomy_origin')
@@ -201,27 +210,22 @@ def erase_experience_drafts(store, role, memory_id):
             atomic_write_bytes(path, data)
 
 
-def pending_chat(store, role, state, now, *, since=None):
-    """Share the same source window and version checks across Dream and its status views."""
+def _unreviewed(store, role, state, now, *, active=None, outside=None, since=None):
     rows = store.read_incremental(f'{role}/chat.jsonl')
     if not rows:
-        return [], set()
-    processed = state['processed_chat']
-    started_at = aware_record_time(state['chat_started_at']) or now
-    start = cursor(rows, store.read_incremental(f'{role}/{REVIEW_LEDGER}'), started_at)
-    if since:
-        end = len(rows)
-        while end > start:
-            if (stamp := aware_record_time(rows[end - 1].get('time'))) and stamp < since:
-                break
-            end -= 1
-        start = end
-    pending, active = [], set()
-    for item in visible_chat(rows, start):
-        active.add(item['id'])
-        if processed.get(item['id']) != item['version'][:16] and not contains_secret(item['text']):
-            pending.append(item)
-    return pending, active
+        return
+    started = aware_record_time(state['chat_started_at']) or now
+    start = cursor(rows, store.read_incremental(f'{role}/{REVIEW_LEDGER}'), started)
+    for item in visible_chat(rows, start, outside=outside, since=since):
+        if active is not None:
+            active.add(item['id'])
+        if state['processed_chat'].get(item['id']) != item['version'][:16] and not contains_secret(item['text']):
+            yield item
+
+
+def pending_chat(store, role, state, now):
+    active = set()
+    return list(_unreviewed(store, role, state, now, active=active)), active
 
 
 class ExperienceMemory:
@@ -246,18 +250,19 @@ class ExperienceMemory:
         clock = getattr(self.budget, 'clock', None)
         return aware_record_time(clock()) if callable(clock) else datetime.now().astimezone()
 
-    def pending_chat(self, *, since=None):
+    def pending_chat(self):
         if not self.enabled():
             return [], set()
         state = load_state(self.store.root / self.cfg.id / 'cognitive-consolidation-state.json')
-        return pending_chat(self.store, self.cfg.id, state, self._now(), since=since)
+        return pending_chat(self.store, self.cfg.id, state, self._now())
 
-    def context(self, *, entries=None, read_tool=None, history=()):
+    def context(self, *, entries=None, read_tool=None, history=(), browse_chat=True):
         if not self.enabled() or self.memory is None or not self.settings['recent_days']:
             return None
         try:
             from veil.brain.recall.recall_rotation import MEMORY_READ_PAGE_CHARS, bookends
-            cutoff = self._now() - timedelta(days=self.settings['recent_days'])
+            now = self._now()
+            cutoff = now - timedelta(days=self.settings['recent_days'])
             budget = int(self.settings['recent_chars'])
             with BrainRead(self.memory.brain_authority.db_path) as reader:
                 recent = reader.recent_active_memories(cutoff, limit=24)
@@ -288,11 +293,10 @@ class ExperienceMemory:
                 lines.append({'id': mid, 'body': body, 'line': line, 'revision': '' if truncated else card_revision(card)})
                 used += sep + len(line)
             # Older chat stays in the original, editable history. Only expose pointers outside the live window.
-            if used < budget:
+            if browse_chat and used < budget:
                 visible = {row.get('message_id') for row in history}
-                for item in reversed(self.pending_chat(since=cutoff)[0]):
-                    if item['id'] in visible or item['role'] != 'user':
-                        continue
+                state = load_state(self.store.root / self.cfg.id / 'cognitive-consolidation-state.json')
+                for item in _unreviewed(self.store, self.cfg.id, state, now, outside=visible, since=cutoff):
                     ref = 'chat:' + item['id']
                     line = f"- {item['time']:%m-%d %H:%M} [{ref}] (dig_back)"
                     if used + len(line) + 1 > budget:
@@ -307,13 +311,13 @@ class ExperienceMemory:
             logging.getLogger(__name__).warning('Experience context unavailable (%s)', type(exc).__name__)
             return None
 
-    def status(self):
-        pending_count = None
-        try:
-            pending, _ = self.pending_chat()
-            pending_count = len(pending)
-        except Exception as exc:
-            logging.getLogger(__name__).warning('Experience pending chat unavailable: %s', type(exc).__name__)
+    def status(self, *, pending_count=None):
+        if pending_count is None:
+            try:
+                pending, _ = self.pending_chat()
+                pending_count = len(pending)
+            except Exception as exc:
+                logging.getLogger(__name__).warning('Experience pending chat unavailable: %s', type(exc).__name__)
         return {
             'enabled': self.enabled(),
             'available': self.memory is not None and pending_count is not None,

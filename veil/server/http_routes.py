@@ -7,7 +7,6 @@ import threading
 
 from veil.brain import brain_health
 from veil.brain import brain_p4_api as brain
-from veil.brain.profile_maintenance import cognition_budget_for
 from veil.brain.recall import recall_reports
 from veil.core.agent_types import UserError, identity_text, user_name
 from veil.persona import persona_versions
@@ -312,7 +311,7 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
         try:
             if query == {'view': ['cognition']}:
                 profile = getattr(self.hub.chat, 'profile', None)
-                learned = profile.status(with_text=True) if profile else None
+                learned = profile.status() if profile else None
                 try:
                     versions = brain.learned_versions(self.hub)
                 except (UserError, OSError, AttributeError, TypeError, ValueError) as exc:
@@ -322,10 +321,7 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
                     'learned': learned, 'versions': versions,
                     'consolidation': brain.consolidation_status(self.hub),
                 })
-            data = persona_versions.peter_page(self.hub.chat)
-            if isinstance(data, dict) and isinstance(data.get('learned'), dict):
-                data['learned']['budget'] = cognition_budget_for(data['learned'])
-            return http_response(200, data)
+            return http_response(200, persona_versions.peter_page(self.hub.chat))
         except UserError as exc:
             return http_response(400, {'error': str(exc)})
         except OSError as exc:

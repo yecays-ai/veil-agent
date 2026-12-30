@@ -944,11 +944,11 @@ class G202ModelRoutingTests(unittest.TestCase):
         from veil.core.model_settings import request_config
         harness = FakeProviderHarness({})
         cfg, store, budget, chat, _ = self._make_chat(harness)
-        snapshot = request_config(cfg, 'background', 512)
+        snapshot = request_config(cfg, 'dream', 512)
         cfg.models.save({'limits': {'daily_cny': '9', 'monthly_cny': '300'}})
         with self.assertRaises(RequestNotSent):
             budget.request_model(snapshot, chat.model, [{'role': 'user', 'content': 'Synthetic background task'}],
-                                 category='fixture', accounting='fixture', role='background')
+                                 category='fixture', accounting='fixture', role='dream')
         self.assertEqual(harness.calls, [])
         self.assertEqual(budget.totals(), (Decimal(0), Decimal(0), Decimal(0)))
         self.assertEqual(store.read('costs.jsonl')[-1]['accounting'], 'request-not-sent')

@@ -84,8 +84,7 @@ def revise_memory(memory, memory_id, text, seen, *, events, via, reason, title='
 
 
 class Memory(RecallLifecycle):
-    def __init__(self, cfg, store, budget, model, *, runtime_monitor=None):
-        self.model = model
+    def __init__(self, cfg, store, budget, *, runtime_monitor=None):
         try:
             authority = attach_authority(cfg, store)
         except Exception as exc:
@@ -106,7 +105,7 @@ class Memory(RecallLifecycle):
         self._fingerprint_key = prepare_write_receipts(self)
         self._retire_legacy_shadow()
 
-    def event_memory(self, model=None):
+    def event_memory(self):
         config = self.cfg.memory or {}
         settings = config.get('events')
         explicit = isinstance(settings, dict)

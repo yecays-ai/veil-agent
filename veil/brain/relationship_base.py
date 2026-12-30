@@ -103,28 +103,18 @@ def select(items, *, notes='', max_chars=DEFAULT_MAX_CHARS):
         'stored_count': len(valid_rows),
         'active_count': len(active_ids),
         'active_items': active_ids,
-        'selected_count': len(kept),
         'chars': used,
         'degraded': full,
         'reason': 'space' if full else '',
     }
 
 
-def build(profile, profile_cfg=None, *, projection=None):
+def build(projection, profile_cfg=None):
     """Render this request's relationship base from the same snapshot as the other sections."""
     options = settings(profile_cfg)
-    if projection is None and hasattr(profile, 'build_prompt'):
-        projection = profile.build_prompt()
-    if projection is not None:
-        items = projection['relationship_items']
-        notes = projection['notes']
-        conflicts = projection['cross_section_conflicts']
-    else:
-        items = profile.relationship_items() if hasattr(profile, 'relationship_items') else []
-        notes = ''
-        conflicts = []
+    items, notes = projection['relationship_items'], projection['notes']
     chosen = select(items, notes=notes, max_chars=options['max_chars'] if options['enabled'] else 0)
-    chosen['cross_section_conflicts'] = conflicts
+    chosen['cross_section_conflicts'] = projection['cross_section_conflicts']
     chosen.update(text='', header='')
     if not options['enabled']:
         for row in chosen['dropped']:

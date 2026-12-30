@@ -12,14 +12,13 @@ class ConfigOverviewRouteTests(TestCase):
     def setUp(self):
         self.models = Mock()
         self.models.public.return_value = {
-            'use': {'peter': 'builtin:chat', 'background': 'builtin:next', 'dream': 'follow-chat'},
-            'use_explicit': {'peter': True, 'background': True},
+            'use': {'peter': 'builtin:chat', 'dream': 'follow-chat'},
+            'use_explicit': {'peter': True},
             'endpoints': [{'key_hint': 'fixture-secret-hint'}],
         }
         self.models.chosen.return_value = ('builtin:chat', 'Chat', {'model': 'fixture-chat'})
         hub = SimpleNamespace(chat=SimpleNamespace(cfg=SimpleNamespace(id='fixture', models=self.models,
-                                                                       provider={'model': 'fixture-chat'})),
-                              background_running='builtin:current')
+                                                                       provider={'model': 'fixture-chat'})))
         self.request = LocalRequestHandler.__new__(LocalRequestHandler)
         self.request.server = SimpleNamespace(hub=hub, token='fixture-token', gateway_token=None, server_address=('127.0.0.1', 65000))
         self.request.headers = {'Host': '127.0.0.1:65000', 'X-Token': 'fixture-token'}

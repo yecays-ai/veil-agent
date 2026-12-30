@@ -162,7 +162,7 @@ class StartupMigrationTests(unittest.TestCase):
         cfg = Character('peter', 'Peter', 'persona', 20, 1024, provider, 'peter',
                         {'model': 'fake-embedding', 'input_cny_per_million': '0',
                          'mode': 'native', 'events': {'enabled': False}})
-        memory = Memory(cfg, store, Budget(store), object())
+        memory = Memory(cfg, store, Budget(store))
         self.addCleanup(memory.__exit__, None, None, None)
         self.assertFalse((role_dir / 'stage-evidence.jsonl').exists())
         with closing(sqlite3.connect(str(db))) as connection:

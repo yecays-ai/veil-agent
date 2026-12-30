@@ -21,7 +21,7 @@ export type ReasoningEffort = "" | "none" | "minimal" | "low" | "medium" | "high
 export interface VeilModel {
   id: string;
   shortName: string;
-  billingNotice?: string;
+  subscription?: boolean;
   variant: string;
   provider: string;
   providerId?: string;
