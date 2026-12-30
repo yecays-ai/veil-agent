@@ -1,7 +1,6 @@
 """Apply event ownership, source and visibility changes in the caller's Brain transaction."""
 from __future__ import annotations
 
-import hashlib
 import json
 import uuid
 from datetime import datetime
@@ -12,6 +11,7 @@ from veil.brain.storage.primitives import (
     CLOSED_EMPTIED,
     CLOSED_FINISHED,
     event_edit_state,
+    event_title,
     is_finished,
     is_retired,
     record_time,
@@ -19,14 +19,6 @@ from veil.brain.storage.primitives import (
     render_stages,
     reopened,
 )
-
-
-def event_title(text):
-    text = ' '.join((text or '').split())
-    for idx, ch in enumerate(text):
-        if ch in '。！？.!?' and idx >= 4:
-            return text[:min(idx + 1, 100)]
-    return text[:60]
 
 
 def _refresh_event(db, event, *, close_empty=False, remaining_body=None, appended_stages=None, reason='事件阶段调整'):
@@ -76,49 +68,6 @@ def edit_state(db, event, *, all_panel_edits=False):
     return event_edit_state(brain_read.memory_edit_guards(db, [key]).get(key), event, all_panel_edits=all_panel_edits)
 
 
-def _resolve_or_promote_target(db, target_id):
-    if not target_id:
-        return None
-    direct = next(iter(brain_events.read_rows(db, 'events', target_id)), None)
-    if direct is not None:
-        return direct
-    linked = brain_read.linked_events(db, (target_id,)).get(target_id)
-    if linked:
-        return next(iter(brain_events.read_rows(db, 'events', linked[0])), None)
-    if not (seed := standalone_event(db, target_id)):
-        return None
-    event, stage, _ = seed
-    brain_events.upsert_event(db, event, commit=False, ensure=False)
-    brain_events.upsert_stage(db, stage, commit=False, ensure=False)
-    db.execute('INSERT OR IGNORE INTO event_sources(event_id,ord,memory_id,part) VALUES(?,?,?,?)',
-               (event['event_id'], 0, target_id, 'projection'))
-    return event
-
-
-def standalone_event(db, target_id):
-    """An old card's first stage is the original, while its current body includes later edits."""
-    guard = brain_read.memory_edit_guards(db, [target_id]).get(target_id)
-    if not guard or guard['is_deleted'] or guard['is_tombstone'] or guard['bucket'] == 'archive':
-        return None
-    if event_edit_state(guard, {}):
-        return None
-    row = db.execute('SELECT title, name, body, created, why_remembered FROM memories WHERE id=?', (target_id,)).fetchone()
-    if not row or not (row[2] or '').strip():
-        return None
-    title, name, current, created, why = row
-    body = brain_read.standalone_origin(db, target_id, current)
-    when = record_time(created) or datetime.now().astimezone()
-    at_iso = created or when.isoformat()
-    eid = f'e-{when:%Y%m%d}-{uuid.uuid4().hex[:12]}'
-    sid = 's-' + hashlib.sha1(f'{target_id}|{body}|{at_iso}'.encode('utf-8')).hexdigest()[:16]
-    stage = {'stage_id': sid, 'event_id': eid, 'state': 'committed', 'at': at_iso, 'occurred_at': at_iso,
-             'saved_at': at_iso, 'at_known': bool(record_time(created)), 'text': body, 'why': why or ''}
-    event = {'event_id': eid, 'memory_id': target_id, 'title': (title or name or event_title(body) or 'Event')[:100],
-             'status': 'open', 'story': None, 'updated_at': datetime.now().astimezone().isoformat(),
-             **brain_events.stage_summary([stage])}
-    return event, stage, current
-
-
 def replace_stage(body, stage, replacement=''):
     """Modify only an intact, unique paragraph of the current body."""
     padded = '\n\n' + body.strip() + '\n\n'
@@ -166,7 +115,7 @@ def regroup_stages(db, stage_ids, why, *, source_id=None, target_id=None, title=
     remaining = _without_stages(db, source, moved_stages)
     if remaining is None or (source.get('memory_id') and (not remaining) != empty):
         return None
-    target = _resolve_or_promote_target(db, target_id) if target_id else None
+    target = brain_writer.resolve_or_promote_target(db, target_id) if target_id else None
     if target_id and (not target or target.get('status') == 'merged' or target['event_id'] == source_id):
         return None
     if target and edit_state(db, target):

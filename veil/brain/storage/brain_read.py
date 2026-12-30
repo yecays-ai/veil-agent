@@ -8,18 +8,21 @@ from __future__ import annotations
 from collections import Counter
 from contextlib import nullcontext
 import json
+import hashlib
+import uuid
+from datetime import datetime
 from pathlib import Path
 import re
 import sqlite3
 
 from veil.brain.content_safety import contains_secret, redact_event_evidence_text
 from veil.brain.storage.brain_events import (
-    CHAT_STAGES, STAGE_EVIDENCE, chat_revisions, event_columns, read_event, read_ledger,
+    CHAT_STAGES, STAGE_EVIDENCE, chat_revisions, event_columns, read_event, read_ledger, stage_summary,
 )
 from veil.brain.storage.primitives import (
     ACTIVE_MEMORY_SQL, LOOKUP_TYPES, SOURCE_REF, aware_record_time,
-    current_event_sql, json_fingerprint, json_load as _json, memory_edit_revision, parse_frontmatter,
-    public_memory_visible, sha256_hex, table_fingerprints,
+    current_event_sql, event_edit_state, event_title, json_fingerprint, json_load as _json, memory_edit_revision, parse_frontmatter,
+    public_memory_visible, record_time, sha256_hex, table_fingerprints,
 )
 
 RAW_MARKDOWN_SQL = "CAST(raw_markdown AS TEXT) || body"
@@ -971,3 +974,27 @@ def memory_edit_guards(db, ids):
         "FROM memories m LEFT JOIN sidecar_state s ON s.memory_id=m.id "
         "WHERE m.id IN (SELECT value FROM json_each(?))", (json.dumps(list(ids)),))
     return {r[0]: dict(r) for r in rows}
+
+
+def standalone_event(db, target_id):
+    """An old card's first stage is the original, while its current body includes later edits."""
+    guard = memory_edit_guards(db, [target_id]).get(target_id)
+    if not guard or guard['is_deleted'] or guard['is_tombstone'] or guard['bucket'] == 'archive':
+        return None
+    if event_edit_state(guard, {}):
+        return None
+    row = db.execute('SELECT title, name, body, created, why_remembered FROM memories WHERE id=?', (target_id,)).fetchone()
+    if not row or not (row[2] or '').strip():
+        return None
+    title, name, current, created, why = row
+    body = standalone_origin(db, target_id, current)
+    when = record_time(created) or datetime.now().astimezone()
+    at_iso = created or when.isoformat()
+    eid = f'e-{when:%Y%m%d}-{uuid.uuid4().hex[:12]}'
+    sid = 's-' + hashlib.sha1(f'{target_id}|{body}|{at_iso}'.encode('utf-8')).hexdigest()[:16]
+    stage = {'stage_id': sid, 'event_id': eid, 'state': 'committed', 'at': at_iso, 'occurred_at': at_iso,
+             'saved_at': at_iso, 'at_known': bool(record_time(created)), 'text': body, 'why': why or ''}
+    event = {'event_id': eid, 'memory_id': target_id, 'title': (title or name or event_title(body) or 'Event')[:100],
+             'status': 'open', 'story': None, 'updated_at': datetime.now().astimezone().isoformat(),
+             **stage_summary([stage])}
+    return event, stage, current

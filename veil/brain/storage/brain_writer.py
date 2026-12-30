@@ -14,7 +14,7 @@ import time
 import uuid
 
 from veil.brain.storage import brain_events
-from veil.brain.storage.brain_read import effective_memory_body, header_value, raw_markdown, stage_reasons
+from veil.brain.storage.brain_read import effective_memory_body, header_value, linked_events, raw_markdown, stage_reasons, standalone_event
 from veil.brain.storage.primitives import (
     ACTIVE_MEMORY_SQL, DIGEST_TABLES, MERGED_MEMORY_LIMIT_BYTES, digest_matches, memory_edit_revision, parse_frontmatter, sha256_hex as _sha, split_frontmatter, table_fingerprints,
 )
@@ -680,3 +680,22 @@ def _set_link(connection, memory_id, target_id, *, present):
         _sidecar(connection, memory_id, 'link', {'memory_id': memory_id, 'kind': 'link', 'to': target_id})
     else:
         connection.execute('DELETE FROM relations' + where, args)
+
+
+def resolve_or_promote_target(db, target_id):
+    if not target_id:
+        return None
+    direct = next(iter(brain_events.read_rows(db, 'events', target_id)), None)
+    if direct is not None:
+        return direct
+    linked = linked_events(db, (target_id,)).get(target_id)
+    if linked:
+        return next(iter(brain_events.read_rows(db, 'events', linked[0])), None)
+    if not (seed := standalone_event(db, target_id)):
+        return None
+    event, stage, _ = seed
+    brain_events.upsert_event(db, event, commit=False, ensure=False)
+    brain_events.upsert_stage(db, stage, commit=False, ensure=False)
+    db.execute('INSERT OR IGNORE INTO event_sources(event_id,ord,memory_id,part) VALUES(?,?,?,?)',
+               (event['event_id'], 0, target_id, 'projection'))
+    return event

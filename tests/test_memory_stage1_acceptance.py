@@ -104,6 +104,29 @@ class FormationFlowTests(unittest.TestCase):
         self.assertEqual({stage['stage_id'] for stage in self.native.events.detail(
             self.native.events.event_for_memory(a))['stages']}, stage_ids)
 
+    def test_merge_event_into_standalone_preserves_its_stages_and_sources(self):
+        from test_memory import seed_brain_memory
+
+        self.env(None)
+        call = self.native.invoke
+        seed_brain_memory(self.memory, 'standalone', 'A note before the event.', title='Notebook')
+        self.store.append(self.chat.path, _msg_row('arrival', 'user', 'The parcel arrived.', datetime.now().astimezone()))
+        source = call('hold', {'title': 'Parcel', 'content': 'The parcel arrived.',
+                              'sources': ['chat:arrival']})[0].memory_receipt[0]
+        original_event = self.native.events.event_for_memory(source)
+        original_stage = self.native.events.stages(original_event)[0]['stage_id']
+        for mid in ('standalone', source):
+            self.assertEqual(call('read_memory', {'memory_id': mid})[1], '成功')
+        result, status, _ = call('trace_mem', {'bucket_id': 'standalone', 'merge_ids': [source],
+                                             'content': 'A note before the event. The parcel arrived.'})
+        self.assertEqual(status, '成功', result)
+        event_id = self.native.events.event_for_memory('standalone')
+        self.assertIn(original_stage, {s['stage_id'] for s in self.native.events.stages(event_id)})
+        self.assertEqual(len(self.native.events.stages(event_id)), 2)
+        self.assertIn('[chat:arrival]', call('read_memory', {'memory_id': 'standalone'})[0])
+        self.assertTrue(self.memory.is_archived(source))
+        self.assertTrue(any(v['body'] == 'A note before the event.' for v in self.native.panel_versions('standalone')))
+
     def test_merge_protects_user_edited_source_even_when_both_are_fully_read(self):
         self.env(None)
         call = self.native.invoke
@@ -230,7 +253,8 @@ class FormationFlowTests(unittest.TestCase):
         self.env(model)
         for n in 'AB':
             self.store.append(self.chat.path, _msg_row(n, 'user', 'Delivery ' + n, datetime.now().astimezone()))
-        result = self.cons.run_once(); self.assertTrue(result['ok'], result)
+        result = self.cons.run_once()
+        self.assertTrue(result['ok'], result)
         self.assertEqual(len(self.native.events.visible_events()), 2)
         edit_message(self.chat, 'A', 'In transit')
         delete_messages(self.chat, ['B'])
@@ -273,7 +297,8 @@ class FormationFlowTests(unittest.TestCase):
         stamp = datetime.fromisoformat('2026-12-28T16:00:00+08:00')
         self.store.append(self.chat.path, _msg_row('plans', 'user', 'New headphones and a baking plan.', stamp))
         self.native.invoke('hold', {'title': 'Headphones', 'content': 'New headphones.', 'sources': ['chat:plans']})
-        result = self.cons.run_once(); self.assertTrue(result['ok'], result)
+        result = self.cons.run_once()
+        self.assertTrue(result['ok'], result)
         self.assertEqual(self.cons.status()['effective']['pending_chat'], 0)
         self.assertEqual(len(self.native.events.visible_events()), 2)
         self.store.append(self.chat.path, _msg_row('later', 'user', 'First scones!', stamp + timedelta(weeks=3)))
@@ -364,11 +389,13 @@ class FormationFlowTests(unittest.TestCase):
         self.chat.profile.invoke('jot_about_lan', {'section': 'facts', 'ops': [{'op': 'add', 'text': 'She prefers orchids.'}]})
         self.store.append(self.chat.path, _msg_row('long', 'user', 'long message ' * 1400 + 'TAIL: for a friend. I prefer roses.',
                                                    datetime.fromisoformat('2026-12-28T10:00:00+08:00')))
-        result = self.cons.run_once(); self.assertTrue(result['ok'], result)
+        result = self.cons.run_once()
+        self.assertTrue(result['ok'], result)
         self.assertNotIn('TAIL', pages[0])
         self.cons._now = lambda: '2027-01-02T23:45:00+08:00'
         self.assertEqual(self.cons.status()['effective']['pending_chat'], 1)
-        result = self.cons.run_once(); self.assertTrue(result['ok'], result)
+        result = self.cons.run_once()
+        self.assertTrue(result['ok'], result)
         self.assertIn('TAIL', pages[-1])
         self.assertIn('Saved', receipts[-1])
         self.assertEqual(self.chat.profile.read()['facts']['text'], 'She prefers roses.')
@@ -404,7 +431,8 @@ class FormationFlowTests(unittest.TestCase):
         self.env(model)
         self.native.invoke('hold', {'title': 'Note', 'content': 'Opening ' * 40 + 'UNSEEN'})
         for pending in (1, 1, 0):
-            result = self.cons.run_once(); self.assertTrue(result['ok'], result)
+            result = self.cons.run_once()
+            self.assertTrue(result['ok'], result)
             self.assertEqual(self.cons.status()['effective']['pending_memories'], pending)
 
     def test_appending_after_an_excerpt_never_unlocks_an_unread_remainder(self):
@@ -712,7 +740,8 @@ class FormationFlowTests(unittest.TestCase):
             keys[title] = re.search(r'memory ([\w-]+)', reply)[1]
         self.store.append(self.chat.path, _msg_row('arrival', 'user', 'Arrived!', datetime.now().astimezone()))
         self.native.invoke('trace_mem', {'bucket_id': keys['Order'], 'content': 'The parcel arrived.', 'sources': ['chat:arrival']})
-        result = self.cons.run_once(); self.assertTrue(result['ok'], result)
+        result = self.cons.run_once()
+        self.assertTrue(result['ok'], result)
         self.assertIn('[chat:arrival]', self.native.invoke('read_memory', {'memory_id': keys['Gift']})[0])
         edit_message(self.chat, 'arrival', 'Still waiting.')
         with Memory(self.chat.cfg, self.store, self.chat.budget) as reopened:
@@ -765,7 +794,8 @@ class FormationFlowTests(unittest.TestCase):
         self.native.invoke('hold', {'link_to': key, 'content': 'Arrived.', 'sources': ['chat:A']})
         self.native.invoke('trace_mem', {'bucket_id': key, 'content': 'The blue ones she likes were delivered.', 'sources': ['chat:B']})
         edit_message(self.chat, 'A', 'Still in transit.')
-        result = self.cons.run_once(); self.assertTrue(result['ok'], result)
+        result = self.cons.run_once()
+        self.assertTrue(result['ok'], result)
         self.assertIn('Blue is her favorite.', self.memory.content_for(key))
         self.assertNotIn('delivered', self.memory.content_for(key))
 

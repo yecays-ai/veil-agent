@@ -524,8 +524,9 @@ class BrainAuthority:
                 brain_writer._check_expected_sha(conn, key, revision, story=effective, require_full=True)
             # Promote only when necessary to keep the source event stages in a real event.
             if not memory_story(conn, memory_id) and any(memory_story(conn, key) for key in sources):
-                from veil.brain.event_changes import _resolve_or_promote_target
-                _resolve_or_promote_target(conn, memory_id)
+                target = brain_writer.resolve_or_promote_target(conn, memory_id)
+                if not target or target.get('memory_id') != memory_id:
+                    raise ProjectionConflict('Cannot merge into this memory without preserving the event stages.')
         status, body_changed, changed = (
             self._apply_trace_changes(
                 conn, memory_id, args, current, changes, vector, model,

@@ -374,3 +374,11 @@ def digest_matches(connection, recorded):
     actual = (json.dumps(table_fingerprints(connection), sort_keys=True)
               if recorded.startswith('{') else canonical_digest(connection))
     return actual == recorded
+
+
+def event_title(text):
+    text = ' '.join((text or '').split())
+    for idx, ch in enumerate(text):
+        if ch in '。！？.!?' and idx >= 4:
+            return text[:min(idx + 1, 100)]
+    return text[:60]
