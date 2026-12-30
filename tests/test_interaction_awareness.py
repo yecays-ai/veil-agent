@@ -6,7 +6,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from threading import Barrier, BrokenBarrierError, local
+from threading import Barrier, BrokenBarrierError, Condition, local
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -221,7 +221,6 @@ class InteractionAwarenessTests(unittest.TestCase):
         chat.turn.regeneration_replaced_ids = {'old'}
         result = interaction.execute_message_interact(chat, '{"action":"favorite","message_id":"old","favorite":true}')
         self.assertIn('cannot be interacted with', result[0])
-        from threading import Condition
 
         from veil.server.chat_timeline import post_message_action
         hub = SimpleNamespace(chat=chat, cond=Condition())
@@ -240,7 +239,7 @@ class InteractionAwarenessTests(unittest.TestCase):
                'time': datetime.now(timezone.utc).isoformat(), 'media': {'kind': 'voice', 'id': 'v1'}}
         chat.store.append(chat.path, row)
         published = []
-        hub = SimpleNamespace(push=lambda kind, *args, **kwargs: published.append((kind, kwargs)))
+        hub = SimpleNamespace(cond=Condition(), push=lambda kind, *args, **kwargs: published.append((kind, kwargs)))
         chat.interaction_updated = lambda payload: publish_interaction_update(hub, chat, payload)
         for action in ('played_partial', 'played_partial', 'played_complete', 'transcript_viewed', 'transcript_viewed', 'played_complete'):
             record_voice_state(chat, 'voice', action)
@@ -271,6 +270,18 @@ class InteractionAwarenessTests(unittest.TestCase):
         publish_interaction_update(hub, chat, pending[0])
         updates = [e for e in hub.events if e['kind'] == 'message_updated']
         self.assertEqual(updates[-1]['reactions'], {'character': 'x', 'user': 'y'})
+        chat.store.append(chat.path, {'role': 'assistant', 'message_id': 'voice', 'content': 'fixture',
+                                      'time': stamp, 'media': {'kind': 'voice', 'id': 'v1'}})
+        pending.clear()
+        record_voice_state(chat, 'voice', 'played_complete')
+        record_voice_state(chat, 'voice', 'played_complete')
+        record_user_favorite_event(chat, 'voice', True)
+        record_user_favorite_event(chat, 'voice', False)
+        for payload in reversed(pending):
+            publish_interaction_update(hub, chat, payload)
+        states = [e for e in hub.events if e['kind'] == 'message_updated' and e.get('message_id') == 'voice']
+        self.assertEqual([e['voice_state']['play_count'] for e in states if 'voice_state' in e], [2, 2])
+        self.assertEqual([e['favorite'] for e in states if 'favorite' in e], [False, False])
 
     def test_incomplete_old_ledger_receipts_do_not_break_timeline(self):
         chat, _ = _make_chat(self.root)
@@ -757,7 +768,7 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertEqual([events[0]['listen_count'], events[1]['listen_count'], events[2]['read_count']], [1, 2, 1])
         from veil.server.chat_timeline import publish_interaction_update
         published = []
-        hub = SimpleNamespace(push=lambda kind, *args, **kwargs: published.append(kind))
+        hub = SimpleNamespace(cond=Condition(), push=lambda kind, *args, **kwargs: published.append(kind))
         for update in updates:
             publish_interaction_update(hub, chat, update)
         self.assertEqual(published, ['message_updated', 'interaction_activity'] * 3)

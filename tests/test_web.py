@@ -385,9 +385,14 @@ class WebTests(unittest.TestCase):
         self.store.append(chat.path, {'role': 'assistant', 'message_id': 'same-time',
                                       'content': 'Shared moment', 'time': stamp})
         restore_chat_timeline(self.hub, chat)
+        callback = chat.interaction_updated
+        pending = []
+        chat.interaction_updated = pending.append
         for kind, extra in [('favorite', {}), ('react', {'emoji': 'x'})]:
             interaction._append_event(chat, {'kind': kind, 'actor': 'user', 'at': stamp,
                                              'message_id': 'same-time', **extra})
+        for payload in reversed(pending):
+            callback(payload)
         notices = [e for e in self.hub.events if e['kind'] == 'interaction_activity']
         self.assertEqual(len(notices), 2)
         self.hub.busy = False
@@ -396,7 +401,20 @@ class WebTests(unittest.TestCase):
         self.assertEqual(set(removed['activity_texts']), {e['id'] for e in notices})
         self.assertTrue(all('message_id' not in e for e in notices))
         self.assertTrue(all('原消息已不可用' in e['text'] for e in notices))
-        self.assertNotEqual(notices[0]['text'], notices[1]['text'])
+        self.assertIn('贴了 x', notices[0]['text'])
+        self.assertIn('收藏', notices[1]['text'])
+        # A committed receipt may arrive at the UI after its source was removed.
+        self.store.append(chat.path, {'role': 'assistant', 'message_id': 'late-source',
+                                      'content': 'Another shared moment', 'time': stamp})
+        interaction.record_user_favorite_event(chat, 'late-source', True)
+        late = pending[-1]
+        self.assertEqual(self.call('/api/message/action', {'action': 'delete', 'message_id': 'late-source'})[0], 200)
+        callback(late)
+        last = self.hub.events[-1]
+        self.assertEqual(last['kind'], 'interaction_activity')
+        self.assertIsNone(last.get('message_id'))
+        self.assertIn('原消息已不可用', last['text'])
+        self.assertIn(last['text'], [e['content'] for e in interaction.model_interaction_timeline(chat)])
 
     def test_imported_old_favorite_is_state_only_and_can_be_removed(self):
         from veil.server.chat_timeline import restore_chat_timeline

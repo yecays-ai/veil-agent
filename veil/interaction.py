@@ -131,10 +131,25 @@ def relationship_action(chat, actor, body):
 
 def _append_event(chat, payload, *, offer_reply=False, emit=True):
     event = {**payload, 'at': payload.get('at') or now()}
+    if (mid := event.get('message_id')) and event['kind'] in MESSAGE_STATE_EVENTS | {'whisper_opened'}:
+        # The source may later be deleted. Record the actual visibility, not its text.
+        event['source_readable'] = is_shared_chat_message(find_chat_row(chat, mid))
     chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'interaction': event})
     if emit:
         publish_event(chat, event, offer_reply=offer_reply)
     return event
+
+
+def current_message_update(chat, kind, actor, mid):
+    state = project_message_states(chat, read_interactions(chat, message_id=mid)).get(mid, {})
+    if kind in ('react', 'unreact'):
+        return {'reactions': state.get('reactions', {})}
+    if kind in ('favorite', 'unfavorite'):
+        if actor == 'user':
+            return {'favorite': bool(state.get('favorite'))}
+        return {'character_favorite': bool(state.get('character_favorite')),
+                'character_favorite_note': state.get('character_favorite_note', '')}
+    return {'voice_state': state.get('voice' if actor == 'user' else 'character_voice', {})}
 
 
 def publish_event(chat, event, *, offer_reply=False):
@@ -143,21 +158,13 @@ def publish_event(chat, event, *, offer_reply=False):
         return
     kind, actor, mid = event['kind'], event.get('actor'), event.get('message_id')
     item = interaction_activity(chat, event, find_chat_row(chat, mid))
-    payload = {'kind': kind, 'message_id': mid, 'activity': item}
+    payload = {'kind': kind, 'actor': actor, 'message_id': mid, 'activity': item, 'receipt': event}
     if kind == 'relationship':
         payload['relationship'] = relationship_state(chat)
     elif mid and kind in MESSAGE_STATE_EVENTS:
-        state = project_message_states(chat, read_interactions(chat, message_id=mid))[mid]
+        payload.update(current_message_update(chat, kind, actor, mid))
         if kind in ('react', 'unreact'):
-            payload.update(reactions=state.get('reactions', {}), emoji=event.get('emoji'), offer_reply=offer_reply)
-        elif kind in ('favorite', 'unfavorite'):
-            if actor == 'user':
-                payload['favorite'] = state['favorite']
-            else:
-                payload.update(character_favorite=state['character_favorite'],
-                               character_favorite_note=state.get('character_favorite_note', ''))
-        else:
-            payload['voice_state'] = state['voice' if actor == 'user' else 'character_voice']
+            payload.update(emoji=event.get('emoji'), offer_reply=offer_reply)
         if actor == 'character':
             push = kind == 'favorite' or (kind == 'react' and (chat.turn.autonomy or _is_older_message(chat, mid)))
             payload['soft_notice'] = bool(item and push)
@@ -392,7 +399,8 @@ def recent_interaction_activity(chat, *, after='', exclude=None, interaction_eve
     if for_model:
         events = [ev for ev in events if not is_replaced_reply(chat, ev)
                   and (not ev.get('message_id') or
-                       ((source := rows.get(ev['message_id'])) is not None and character_can_read_chat(source)))]
+                       (character_can_read_chat(source) and not source.get('delivery_rejected')
+                        if (source := rows.get(ev['message_id'])) is not None else ev.get('source_readable') is True))]
     return [item for e in events if (item := interaction_activity(chat, e, rows.get(e.get('message_id'))))]
 
 

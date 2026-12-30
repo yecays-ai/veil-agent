@@ -42,6 +42,8 @@ $backup = "X:\VEIL-backups\VEIL-Agent-Backup-实际时间戳"
 
 备份创建、校验只检查文件完整性。恢复前会核对每个长期任务的最后状态；仍有非空 `pending_action` 时请先使用 [旧版本 322d299c](https://github.com/yecays-ai/veil-agent/tree/322d299cb4833794db0a34f1b7f4d14b020380fa) 离线核实未确认操作。仍含旧 `tool_events` 的任务或三元模型路由参数，先用 [旧版本 41d7e65b](https://github.com/yecays-ai/veil-agent/tree/41d7e65b791946e0cf0abf395bcbb3b1af46b89f) 在隔离副本中整理为现行进展与四元路由，再恢复；原始记录保留。现行任务的真实工具回执仍由统一账本保留。
 
+旧聊天收藏若仅留在 `chat.jsonl` 的 `favorite: true`，先在冷备隔离副本比对 `message-processing.jsonl` 的用户收藏/取消收藏事件。只为尚无用户收藏状态的可见消息补写一次 `favorite`（`actor=user`、原消息 ID、转换时间、`announce=false`）；不覆盖新状态或用户取消记录，不伪造旧收藏时刻，不修改聊天原文。确认 ID 集合一致后再恢复；如果已存事件集合一致，无需转换。
+
 ## 恢复被打断了怎么办
 
 症状：启动 Peter 时提示「检测到未完成的备份恢复」。这是保护：数据目录可能是半恢复状态，程序不会使用它。
