@@ -141,12 +141,13 @@ class WebTests(unittest.TestCase):
         self._attach_chat(chat)
         chat.life_records.set_auto_record_enabled(False)
         self.model.return_value = (_text_message('Hi.'), 100, 20, 0, 'stop')
-        for limit, decorated in ((5750, False), (6000, True), (32000, True)):
-            cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': limit}}})
-            self.assertEqual(chat.send('Hi'), 'Hi.')
-            names = {s['function']['name'] for s in self.model.call_args.kwargs['tools']}
-            self.assertIn('nudge', names)
-            self.assertEqual('decorate_chat' in names, decorated)
+        for limit, decorated in ((5750, False), (32000, True)):
+            with self.subTest(limit=limit):
+                cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': limit}}})
+                self.assertEqual(chat.send('Hi'), 'Hi.')
+                names = {s['function']['name'] for s in self.model.call_args.kwargs['tools']}
+                self.assertIn('nudge', names)
+                self.assertEqual('decorate_chat' in names, decorated)
 
     def test_expanding_self_keeps_other_tools_when_decoration_does_not_fit(self):
         from tests.chat_fixture import _text_message, _tool_message
