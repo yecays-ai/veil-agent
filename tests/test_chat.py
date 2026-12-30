@@ -1658,7 +1658,7 @@ class ChatTests(unittest.TestCase):
 
     def test_real_sdk_serialization_usage_and_no_retry_without_network(self):
         self.cfg.provider['thinking'] = 'disabled'
-        client, model, requests = _make_local_sdk_model(self.root, self.cfg, [('模拟回复', {})] * 4 + [500])
+        client, model, requests = _make_local_sdk_model(self.root, self.cfg, [('模拟回复', {})] * 3 + [500])
         with client:
             chat = Chat(self.cfg, self.store, self.budget, model)
             self.assertEqual(chat.send('中文输入'), '模拟回复')
@@ -1670,23 +1670,21 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(requests[0]['max_tokens'], 50)
             self.assertFalse(requests[0]['stream'])
             self.assertEqual(requests[0]['thinking'], {'type': 'disabled'})
-            model([{'role': 'user', 'content': 'Return JSON'}], json_output=True)
-            self.assertEqual(requests[1]['response_format'], {'type': 'json_object'})
             self.cfg.provider['thinking'] = 'enabled'
-            answer = model([{'role': 'user', 'content': 'Return JSON'}], json_output=True,
+            answer = model([{'role': 'user', 'content': 'Reply briefly'}],
                            max_tokens=777, thinking='disabled', detail=True)
-            self.assertEqual(requests[2]['max_tokens'], 777)
-            self.assertEqual(requests[2]['thinking'], {'type': 'disabled'})
+            self.assertEqual(requests[1]['max_tokens'], 777)
+            self.assertEqual(requests[1]['thinking'], {'type': 'disabled'})
             self.assertEqual((len(answer), answer[4]), (5, 'stop'))
             final = model([{'role': 'user', 'content': 'Finish without tools'}],
                           message_output=True, request_timeout=12)
             self.assertEqual(final[0].content, '模拟回复')
-            self.assertNotIn('tools', requests[3])
+            self.assertNotIn('tools', requests[2])
             with self.assertRaises(UserError) as result:
                 chat.send('not retried')
             self.assertNotIn('secret', str(result.exception))
         # Without a configured backup, a failed route is tried once.
-        self.assertEqual(len(requests), 5)
+        self.assertEqual(len(requests), 4)
 
     def test_real_sdk_accounts_cache_read_input_tokens_from_proxy(self):
         replies = [

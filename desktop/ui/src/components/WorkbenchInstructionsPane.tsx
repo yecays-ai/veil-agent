@@ -41,7 +41,6 @@ type Instruction = {
   note?: string;
   source?: string;
   text?: string;
-  kind: string;
   kind_label?: string;
   editable?: boolean;
   overridden?: boolean;

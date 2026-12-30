@@ -24,7 +24,6 @@ WEIGHTS = {
     'test_memory_ui': 12,
     'test_native_memory': 41,
     'test_p26_conversation_consistency': 19,
-    'test_p3_2_event_ledger': 20,
     'test_p6_s1_deterministic_fixes': 15,
     'test_p6_s2_hotfix_453': 13,
     'test_p6_s2_review_fixes': 36,

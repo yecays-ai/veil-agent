@@ -97,14 +97,9 @@ def time_separator(previous, current):
     if before is None or after is None:
         return ''
     minutes = (after - before).total_seconds() / 60
-    local_after = after.astimezone()
-    local_before = before.astimezone(local_after.tzinfo)
-    crossed_day = local_after.date() != local_before.date()
-    if minutes < TIME_SEPARATOR_MINUTES and not crossed_day:
+    if minutes <= 0 or (minutes < TIME_SEPARATOR_MINUTES and before.astimezone().date() == after.astimezone().date()):
         return ''
-    if crossed_day and minutes < 60:
-        return f'— next day ({_rough(minutes)} later) · {local_after.strftime("%a %Y-%m-%d %H:%M")} —'
-    return f'— {_rough(minutes)} later · {local_after.strftime("%a %Y-%m-%d %H:%M")} —'
+    return f'— {_rough(minutes)} later —'
 
 
 def _short(value, limit=80):

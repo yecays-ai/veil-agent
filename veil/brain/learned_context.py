@@ -88,12 +88,11 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
     # ---------- reading ----------
 
     def _storage(self, *, writing=False):
-        if not self.path.exists() and any(p.exists() for p in (
-            self.path.with_suffix('.json'), self.path.with_suffix('.json.pending'),
-            self.path.with_suffix('.versions.jsonl'), self.root / 'about-lan.md',
-        )):
+        legacy_paths = (self.path.with_suffix('.json'), self.path.with_suffix('.json.pending'),
+                        self.path.with_suffix('.versions.jsonl'), self.root / 'about-lan.md')
+        if not self.path.exists() and any(p.exists() for p in legacy_paths):
             raise UserError(f'只有早期档案文件，缺少 {self.path.name}。已保留原件，未创建空档案。')
-        return profile_revisions(self.path, VERSION, writing=writing)
+        return profile_revisions(self.path, VERSION, writing=writing, legacy_paths=legacy_paths)
 
     @staticmethod
     def _current(db):

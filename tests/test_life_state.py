@@ -263,8 +263,8 @@ class ChatPlacementTests(unittest.TestCase):
     def test_history_gap_is_shown_to_model_without_changing_log(self):
         chat = self.chat('2026-11-10T08:30:00+08:00')
         chat.send('我回来了')
-        self.assertIn('later ·', json.dumps(self.sent[-1], ensure_ascii=False))
-        self.assertNotIn('later ·', (Path(self.store.root) / 'fake' / 'chat.jsonl').read_text(encoding='utf-8'))
+        self.assertIn('later —', json.dumps(self.sent[-1], ensure_ascii=False))
+        self.assertNotIn('later —', (Path(self.store.root) / 'fake' / 'chat.jsonl').read_text(encoding='utf-8'))
 
     def test_current_message_renders_like_its_next_history_row(self):
         chat = self.chat('2026-11-12T06:00:00+08:00')
@@ -380,7 +380,7 @@ class ChatPlacementTests(unittest.TestCase):
         chat.send('刚才在忙')
         # The old absence stays in history as a boundary; the 10-minute follow-up adds no new one.
         self.assertIn('about 2 days later', json.dumps(self.sent[-1], ensure_ascii=False))
-        self.assertNotIn('later ·', self.sent[-1][-1]['content'])
+        self.assertNotIn('later —', self.sent[-1][-1]['content'])
 
     def test_cached_prefix_is_unchanged_by_the_note(self):
         chat = self.chat('2026-11-12T08:55:00+08:00')

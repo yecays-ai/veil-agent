@@ -454,11 +454,9 @@ window.veilDesktop = new Proxy({
             with response:
                 return {'ok':response.status<400,'status':response.status,'data':json.load(response)}
 
-        overview=rpc('/api/diagnostics/overview?failures=1')
+        overview=rpc('/api/diagnostics/overview?failures=1&hours=720')
         self.assertTrue(overview['ok'])
-        issues=rpc('/api/diagnostics/issues?failures=1&hours=720&module=tools')
-        self.assertTrue(issues['ok'])
-        packed=json.dumps(issues['data'],ensure_ascii=False)
+        packed=json.dumps(overview['data']['issues'],ensure_ascii=False)
         self.assertIn('Fictional read failure',packed)
         self.assertNotIn(target,packed)
         trace=rpc('/api/diagnostics/trace?request_id=log-request')
@@ -467,8 +465,7 @@ window.veilDesktop = new Proxy({
         report=rpc('/api/diagnostics/report?scope=overview&failures=1')
         self.assertIn('Fictional read failure',report['data']['text'])
         self.assertNotIn(target,report['data']['text'])
-        for path in ('/api/diagnostics/overview?failures=1','/api/diagnostics/issues?failures=1&hours=720'):
-            self.assertNotIn(target,json.dumps(rpc(path)['data']))
+        self.assertNotIn(target,json.dumps(overview['data']))
 
         home = phone.url
         phone.goto(home + '&view=memory')

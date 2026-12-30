@@ -135,9 +135,17 @@ def _format_activities(journal, events):
         detail = _json_load(row['detail_json'], {})
         label = _OP_LABELS.get((row['operation'] or '').strip().lower(), '记忆变更')
         title = detail.get('title') or row['title'] or row['memory_id'] or '记忆变更'
+        status = row['status']
+        if status not in ('saved', 'ready', 'pending'):
+            label, fallback = '写入未确认', '没有已保存的记忆回执'
+        else:
+            fallback = '已写入记忆库，向量索引待更新' if status == 'pending' else f'{label}已同步写入记忆库'
+        if status == 'pending':
+            title += ' (索引待更新)'
         activities.append({
             'time': row['time'] or '', 'title': f'{label} · {title}',
-            'detail': detail.get('reason') or (row['why_remembered'] or '').strip() or f'{label}已同步写入记忆库',
+            'detail': fallback if status not in ('saved', 'ready', 'pending') else (
+                detail.get('reason') or (row['why_remembered'] or '').strip() or fallback),
         })
     for row in events:
         payload = _json_load(row['payload_json'], {})

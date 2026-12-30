@@ -669,6 +669,33 @@ class MobileLanTest(TestCase):
             self.assertIn('chat', [row[1] for row in data['pwa']])
             browser.close()
 
+    def test_phone_background_migration_is_read_only_and_role_bound(self):
+        from base64 import b64encode
+        from io import BytesIO
+        from PIL import Image
+
+        with TemporaryDirectory() as folder, self.phone(folder) as (port, _):
+            route = '/api/mobile/background'
+            self.assertEqual(self.request(port, route, key=None)[0], 403)
+            conn = HTTPConnection('127.0.0.1', port, timeout=4)
+            try:
+                conn.request('GET', route, headers={'X-Token': KEY, 'X-Veil-Role': 'other'})
+                with conn.getresponse() as response:
+                    self.assertEqual(response.status, 409)
+                    response.read()
+            finally:
+                conn.close()
+            self.assertEqual(json.loads(self.request(port, route)[2]), {'dataUrl': None})
+            raw = BytesIO()
+            Image.new('RGB', (8, 8), 'blue').save(raw, 'JPEG')
+            path = Path(folder) / 'fixture' / 'mobile-chat-background.jpg'
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(raw.getvalue())
+            self.assertEqual(json.loads(self.request(port, route)[2]),
+                             {'dataUrl': 'data:image/jpeg;base64,' + b64encode(raw.getvalue()).decode()})
+            self.assertEqual(self.request(port, route, {'clear': True})[0], 404)
+            self.assertEqual(path.read_bytes(), raw.getvalue())
+
     def test_phone_install_and_push_share_notification_icon_without_changing_chat_avatar(self):
         with (TemporaryDirectory() as folder,
               patch('veil.server.mobile_assets.UI_DIST', Path(folder) / 'dist'),
@@ -727,6 +754,7 @@ class MobileLanTest(TestCase):
     def test_web_push_uses_paired_gateway_and_existing_notification_events(self):
         import base64
         from types import SimpleNamespace
+
         from veil.autonomy import phone_push
         from veil.core.agent_types import SavedBubble
         from veil.core.veil_agent import ActivityState

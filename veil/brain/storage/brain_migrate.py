@@ -1,10 +1,8 @@
-"""Commit and verify event ledgers before archiving their original bytes."""
+"""Initialize and upgrade the current SQLite stores."""
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
-import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -12,17 +10,18 @@ from veil.brain.storage import brain_events
 from veil.brain.storage import brain_writer
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.primitives import LOOKUP_TYPES, parse_frontmatter, sha256_hex
-from veil.paths import atomic_write_bytes
 
 
 @contextmanager
-def profile_revisions(path, profile_version, *, writing=False):
+def profile_revisions(path, profile_version, *, writing=False, legacy_paths=()):
     with closing(sqlite3.connect(path, timeout=30)) as db, db:
         version = db.execute('PRAGMA user_version').fetchone()[0]
         if writing or version == 0:
             db.execute('BEGIN IMMEDIATE')
             version = db.execute('PRAGMA user_version').fetchone()[0]
         if version == 0:
+            if any(p.exists() for p in legacy_paths):
+                raise ValueError(f'{path.name} 尚未初始化且存在早期档案，已保留原件，未创建空档案。')
             db.execute('CREATE TABLE revisions (seq INTEGER PRIMARY KEY, body TEXT, change TEXT)')
             empty = {
                 'version': profile_version, 'updated_at': '',
@@ -36,53 +35,6 @@ def profile_revisions(path, profile_version, *, writing=False):
         elif version != 1:
             raise ValueError(f'{path.name} 的数据库版本不受支持。')
         yield db
-
-def _archive_dir(role_dir):
-    return role_dir / 'archive' / ('pre-p3-2-event-ledgers-' + time.strftime('%Y%m%dT%H%M%S'))
-
-
-def _read_records(raw, name, *, state=False):
-    try:
-        text = raw.decode('utf-8')
-        records = [json.loads(text)] if state else [json.loads(line) for line in text.split('\n') if line.strip()]
-    except ValueError as exc:
-        raise RuntimeError(f'无法解析事件账本 {name}：{exc}') from exc
-    if any(not isinstance(row, dict) for row in records):
-        raise RuntimeError(f'事件账本 {name} 含有非对象行')
-    return records
-
-
-def _import_file(db, name, kind, raw, imported_at):
-    digest = sha256_hex(raw)
-    receipt = db.execute("SELECT sha256,row_count FROM event_ledger_imports WHERE source_file=? AND completed_at!=''",
-                         (name,)).fetchone()
-    if receipt:
-        if receipt[0] != digest:
-            raise RuntimeError(f'{name} 与此前已导入的文件不一致，不能覆盖现有记忆。'
-                               '请保留这份旧文件并移出角色目录，或从同一份完整备份恢复。')
-        return {'rows': receipt[1], 'sha256': digest, 'kind': kind}
-
-    rows = _read_records(raw, name, state=kind == 'event-state')
-    if kind == 'event-state':
-        brain_events.write_state(db, 'event-dream', rows[0])
-    elif kind in ('events', 'event-stages'):
-        for index, row in enumerate(rows):
-            if kind == 'events':
-                wrote = brain_events.upsert_event(db, row, commit=False, ensure=False)
-            else:
-                wrote = brain_events.upsert_stage(db, row, index, commit=False, ensure=False)
-            if not wrote:
-                raise RuntimeError(f'{name} 第 {index + 1} 行未写入 Brain')
-    else:
-        db.execute('DELETE FROM event_ledger WHERE source_file=?', (name,))
-        for index, row in enumerate(rows):
-            brain_events.append_ledger(db, kind, row, source_file=name, source_seq=index, ledger_seq=index)
-        if db.execute('SELECT COUNT(*) FROM event_ledger WHERE source_file=?', (name,)).fetchone()[0] != len(rows):
-            raise RuntimeError(f'事件账本 {name} 行数校验失败')
-    db.execute('INSERT OR REPLACE INTO event_ledger_imports(source_file,sha256,row_count,completed_at) VALUES(?,?,?,?)',
-               (name, digest, len(rows), imported_at))
-    return {'rows': len(rows), 'sha256': digest, 'kind': kind}
-
 
 def _compact_event_extensions(db):
     """Promote legacy values before retiring their proven duplicate copies."""
@@ -262,10 +214,10 @@ def compact_cards(connection):
         connection.execute('INSERT INTO meta(key,value) VALUES(?,?)', (key, '1'))
 
 
-def _promote_event_history(db, *, imported=False):
+def _promote_event_history(db):
     """Match an old timeline original to its exact card history once, not whenever Lan opens it."""
     marker = 'event_history_v1'
-    if not imported and db.execute('SELECT 1 FROM meta WHERE key=?', (marker,)).fetchone():
+    if db.execute('SELECT 1 FROM meta WHERE key=?', (marker,)).fetchone():
         return
 
     rows = db.execute("""SELECT l.id,l.event_id,l.source_file,l.payload_json,v.seq,v.fields_json,v.old_content
@@ -300,21 +252,17 @@ def _promote_event_history(db, *, imported=False):
     db.execute('INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)', (marker, '1'))
 
 
-def migrate_role(store, role, archive_root=None):
-    """Import the exact bytes archived, then retire the old live files."""
-
+def migrate_role(store, role):
     role_dir = Path(store.root) / role
     db_path = role_dir / 'brain.db'
     if not db_path.is_file():
-        return {'migrated_files': 0, 'rows': 0}
-    kinds = {'events.jsonl': 'events', 'event-stages.jsonl': 'event-stages',
-             **brain_events.EVENT_LEDGER_FILES, brain_events.EVENT_STATE_FILE: 'event-state'}
+        return
     with write_lock(store, role), closing(sqlite3.connect(db_path, timeout=30)) as db:
-        files = {name: path.read_bytes() for name in kinds if (path := role_dir / name).is_file()}
+        if any((role_dir / name).is_file() for name in brain_events.RETIRED_EVENT_FILES):
+            raise ValueError('检测到旧事件账本，未导入或删除。请使用已将事件迁入 Brain 的数据目录。')
         brain_writer.ensure_schema(db)
         reconcile_sidecar_state(db)
         compact_cards(db)
-        stamp = time.strftime('%Y-%m-%dT%H:%M:%S%z')
         with db:
             db.execute('BEGIN IMMEDIATE')
             db.execute("CREATE INDEX IF NOT EXISTS versions_memory_time ON versions(memory_id,time)")
@@ -325,8 +273,8 @@ def migrate_role(store, role, archive_root=None):
             _repair_legacy_visibility(db)
             if brain_writer.migrate_continuations(db):
                 brain_writer.apply_digest(db)
-            event_tables = {'event_ledger', 'event_ledger_imports', 'event_state'}
-            if (files or any(not columns.keys() <= brain_events._columns(db, table) for table, columns in
+            event_tables = {'event_ledger', 'event_state'}
+            if (any(not columns.keys() <= brain_events._columns(db, table) for table, columns in
                              (('events', brain_events.EVENT_COLUMNS), ('event_stages', brain_events.STAGE_COLUMNS)))
                     or not event_tables <= {row[0] for row in db.execute(
                         "SELECT name FROM sqlite_master WHERE type='table'")}):
@@ -334,28 +282,5 @@ def migrate_role(store, role, archive_root=None):
                 brain_events.ensure_schema(db, commit=False)
                 brain_writer.apply_digest(db)
             _compact_event_extensions(db)
-            manifest = {}
-            if files:
-                brain_writer.verify_trusted_digest(db)
-                manifest = {name: _import_file(db, name, kinds[name], raw, stamp) for name, raw in files.items()}
-                brain_writer.apply_digest(db)
-            _promote_event_history(db, imported='event-versions.jsonl' in files)
+            _promote_event_history(db)
             index_library_text(db)
-        if not manifest:
-            return {'migrated_files': 0, 'rows': 0}
-
-        archive = Path(archive_root) if archive_root else _archive_dir(role_dir)
-        total = sum(row['rows'] for row in manifest.values())
-        for name, raw in files.items():
-            target = archive / name
-            if target.exists():
-                os.chmod(target, 0o600)
-            atomic_write_bytes(target, raw, mode=0o444)
-        atomic_write_bytes(archive / 'manifest.json', json.dumps(
-            {'time': stamp, 'files': manifest, 'character_id': role, 'rows': total},
-            ensure_ascii=False, indent=1, sort_keys=True).encode('utf-8'))
-        for name, raw in files.items():
-            source = role_dir / name
-            if source.is_file() and source.read_bytes() == raw:
-                source.unlink()
-    return {'migrated_files': len(manifest), 'rows': total, 'archive': str(archive)}

@@ -103,14 +103,6 @@ const CHAT_GET = new Map([
       && validFailures(p) && optional(p, 'hours', /^[0-9]{1,3}$/)),
     DIAGNOSTIC_VIEWS,
   ]],
-  ['/api/diagnostics/issues', [
-    (p, keys) => onlyKeys('hours', 'module', 'limit', 'failures')(p, keys)
-      && validFailures(p)
-      && optional(p, 'hours', /^[0-9]{1,3}$/)
-      && optional(p, 'module', /^[a-z_]{1,24}$/)
-      && optional(p, 'limit', /^[0-9]{1,3}$/),
-    DIAGNOSTIC_VIEWS,
-  ]],
   ['/api/diagnostics/trace', [
     (p, keys) => keys.length === 1 && ['request_id', 'run_id', 'call_id'].includes(keys[0])
       && /^[A-Za-z0-9_:.+-]{1,120}$/.test(p.get(keys[0]) || ''),

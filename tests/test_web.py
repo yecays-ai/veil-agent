@@ -711,7 +711,7 @@ class WebTests(unittest.TestCase):
             record = bundle['steps'][0]
             self.assertTrue(record['sent'])
             self.assertEqual(record['blocks'][-1]['text'], str(index))
-            self.assertEqual(record['comparison']['changes'], ['未变', '变化'] if index else ['无上一轮'] * 2)
+            self.assertEqual(record['comparison']['request_id'], f'r{index-1}' if index else None)
         preflight = request_snapshots.build([], [], request_id='unsent', kind='chat', model='fake', sent=False)
         request_snapshots.save(self.store.root, 'test', preflight)
         self.assertFalse(self.call('/api/request-snapshot?id=unsent')[1]['steps'][0]['sent'])
@@ -3220,13 +3220,13 @@ class WebTests(unittest.TestCase):
             self.assertEqual(full['live_context']['turns'][0]['recall']['injected'], ['changed'])
             self.assertEqual(recall_reads(), 2)
 
-    def test_diagnostics_trace_uses_snapshot_reader_for_legacy_and_numbered_steps(self):
+    def test_diagnostics_trace_uses_only_requested_numbered_steps(self):
         from veil.system import request_snapshots
         self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self.hub.data_root = self.store.root
         folder = request_snapshots.folder(self.store.root, self.cfg.id)
         folder.mkdir(parents=True, exist_ok=True)
-        for name, row in [('request.v1.json', {'step': 1, 'blocks': []}),
+        for name, row in [('request.v1.01.json', {'step': 1, 'blocks': []}),
                           ('request.v1.0002.json', {'step': 2, 'sent': False, 'blocks': [{}]}),
                           ('request.v1.other.03.json', {'step': 3, 'blocks': []})]:
             (folder / name).write_text(json.dumps({**row, 'raw': 'not part of the summary'}), encoding='utf-8')

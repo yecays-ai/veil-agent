@@ -15,7 +15,7 @@ from veil.autonomy.glance import GlanceController
 from veil.brain.recent_experiences import recent_experience_context
 from veil.core.agent_types import RequestFailed
 from veil.core.veil_agent import ActivityState, Chat, Store
-from veil.life.life_state import local_time_label, time_separator
+from veil.life.life_state import local_time_label
 from veil.server.web_agent import Hub
 from veil.windows.windows_observer import (
     WindowsToolResult,
@@ -32,12 +32,12 @@ class P24TimeAndCrossDayTests(unittest.TestCase):
     def test_cross_midnight_under_one_hour_emits_separator(self):
         from datetime import datetime
         local_tz = datetime.now().astimezone().tzinfo
-        before = datetime(2026, 12, 1, 23, 50, tzinfo=local_tz).isoformat()
+        before = datetime(2026, 12, 1, 23, 55, tzinfo=local_tz).isoformat()
         after = datetime(2026, 12, 2, 0, 5, tzinfo=local_tz).isoformat()
-        sep = time_separator(before, after)
-        self.assertIn('next day', sep)
-        self.assertIn('2026-12-02', sep)
-        self.assertIn('00:05', sep)
+        from veil.chat.request_context import with_timeline
+        text = with_timeline('Hello', before, after)
+        self.assertIn('minutes later', text)
+        self.assertEqual(text.count('2026-12-02 00:05'), 1)
 
     def test_local_time_label_distinguishes_today_yesterday_and_utc(self):
         ref = '2026-12-02T19:30:00+08:00'

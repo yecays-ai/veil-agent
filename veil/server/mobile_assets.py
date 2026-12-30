@@ -66,6 +66,20 @@ class MobileAssets:
     def _mobile_icon_path(self):
         return self.server.data_dir / self.server.character / 'mobile-notification-icon.jpg'
 
+    # Read-only upgrade bridge. Retire after deployed phones have migrated this old file.
+    def _get_mobile_background(self):
+        path = self.server.data_dir / self.server.character / 'mobile-chat-background.jpg'
+        try:
+            with path.open('rb') as source:
+                raw = source.read(MAX_MOBILE_IMAGE_BYTES + 1)
+            if len(raw) > MAX_MOBILE_IMAGE_BYTES or (raw and not raw.startswith(b'\xff\xd8\xff')):
+                raise ValueError('invalid legacy background')
+        except FileNotFoundError:
+            raw = None
+        except (OSError, ValueError):
+            return http_response(500, {'error': 'background unavailable'})
+        return http_response(200, {'dataUrl': 'data:image/jpeg;base64,' + base64.b64encode(raw).decode() if raw else None})
+
     def _post_mobile_icon(self, body):
         from PIL import Image
         try:

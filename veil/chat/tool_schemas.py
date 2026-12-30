@@ -170,7 +170,7 @@ def task_access(chat, autonomy):
                 task_control=not autonomy and chat.host_turn.host_access())
 
 
-def _available_schemas(chat, configurable, *, inventory=False):
+def _available_schemas(chat, configurable):
     from veil.autonomy.thoughts import THOUGHT_TOOL
     from veil.chat.chat_appearance import TOOL as CHAT_APPEARANCE
     from veil.chat.chat_search import TOOL_SCHEMA as CHAT_SEARCH
@@ -184,11 +184,11 @@ def _available_schemas(chat, configurable, *, inventory=False):
     tcfg = chat.cfg.tools or {}
     tools_on = tcfg.get('enabled', True)
     host_on = tools_on and tcfg.get('host_execution') is True
-    autonomous = not inventory and chat.turn.autonomy
+    autonomous = not configurable and chat.turn.autonomy
     access = (dict(jobs=chat.user_notices, owner=True, task_control=True) if configurable
               else task_access(chat, chat.turn.autonomy))
     schemas = permitted_tools(chat.tools.tools if chat.tools else [], host_execution=host_on and access['task_control'])
-    if chat.turn.dream and not inventory:
+    if chat.turn.dream and not configurable:
         schemas.extend([AUTONOMY_HISTORY, CHAT_SEARCH, THOUGHT_TOOL])
         if chat.profile:
             schemas.extend([PROFILE_MANIFEST, PROFILE_EDIT, ONGOING_TOOL])
@@ -206,7 +206,7 @@ def _available_schemas(chat, configurable, *, inventory=False):
         ])
         if callable(getattr(chat, 'publish_timeline', None)) and (configurable or not chat.turn.omit_chat_decoration):
             schemas.append(CHAT_APPEARANCE)
-        if inventory or not chat.turn.force_reply:
+        if configurable or not chat.turn.force_reply:
             choices = (STAY_SILENT, REPLY_LATER) if not autonomous or chat.turn.reply_later_batch else (REPLY_LATER,)
             schemas.extend(with_text(s, f'chat.{s["function"]["name"]}') for s in choices)
         if chat.sticker_library is not None:
@@ -245,7 +245,7 @@ def _available_schemas(chat, configurable, *, inventory=False):
                         schema['function']['parameters']['properties']['care_ref'] = _p(
                             'string', description='Only for the due sleep reminder shown in this wake.')
     schemas.extend(connection_schemas(chat, configurable and host_on, start=not configurable))
-    if not chat.tool_mode or (not inventory and chat.bg and chat.bg.is_glance):
+    if not chat.tool_mode or (not configurable and chat.bg and chat.bg.is_glance):
         return schemas
     if tools_on and access['owner'] and not autonomous and getattr(chat.user_notices, 'subagents', None) is not None:
         schemas.append(subagent_schema())
@@ -263,12 +263,13 @@ DREAM_TOOLS = frozenset({
 })
 
 
-def tool_schemas(chat, inventory=False, full=False):
+def tool_schemas(chat, *, full=False):
     from veil.tools.tool_groups import grouped_schemas, offer_groups
 
-    configurable = inventory or full
-    schemas = _render_schemas(chat, _available_schemas(chat, configurable, inventory=inventory))
-    if not inventory and chat.turn.dream:
+    schemas = _render_schemas(chat, _available_schemas(chat, full))
+    if full:
+        return schemas
+    if chat.turn.dream:
         for i, schema in enumerate(schemas):
             if schema['function']['name'] in ('mem_shelf', 'my_log', 'dig_back'):
                 schema = deepcopy(schema)
@@ -278,13 +279,9 @@ def tool_schemas(chat, inventory=False, full=False):
                 if schema['function']['name'] == 'dig_back':
                     props['after'] = _p('string', description='With pending_only=true: resume after the previous page\'s next_after message ID.')
                 schemas[i] = schema
-    if chat.tool_groups and not configurable and not chat.turn.dream:
+    elif chat.tool_groups:
         groups, directories = grouped_schemas(schemas, chat.tool_groups, chat.mcp_services, autonomy=chat.turn.autonomy)
-        schemas = offer_groups(schemas, groups, directories, chat.turn.expanded_groups)
-    if inventory:
-        from veil.tools.tool_groups import inventory as tool_inventory
-        return tool_inventory(schemas, chat.tool_groups,
-                              services=chat.mcp_services, selected=chat.turn.expanded_groups)
+        return offer_groups(schemas, groups, directories, chat.turn.expanded_groups)
     return schemas
 
 

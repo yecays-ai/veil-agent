@@ -3,7 +3,7 @@
 ## 备份了什么
 
 - 项目里的 `data\`（聊天、费用账本、Brain 记忆与事件、授权、长期任务、workspace……）、`characters\`、`persona\`、`.env`。
-- 桌面版自己的设置：`%APPDATA%\VEIL Desktop\desktop.json`（窗口位置等）和你选的聊天背景图 `appearance-background.*`。
+- 桌面版自己的设置：`%APPDATA%\VEIL Desktop\desktop.json`（窗口位置和主题等）。当前聊天壁纸保存在浏览器本地存储里，不在这份备份中。
 - 不备份：`%APPDATA%\VEIL Desktop\attachments`（附件缓存，原件在 `data\<角色>\media`，已被备份）、`session-data`（浏览器缓存）、`.venv`、`.deps`、桌面 exe（都可重新生成）。
 - 不备份的运行残留：`data\web_service.json`、`data\` 与 `data\<角色>\` 下遗留的 `*.tmp`、锁文件和运行日志。已退役的角色反馈日志 `data/<角色>/experience-feedback.jsonl` 和旧小红书侧车的私有运行目录 `data/<角色>/xiaohongshu/` 不再备份或恢复，不改现有原件；工作区内同名用户文件保留。
 
@@ -41,6 +41,8 @@ $backup = "X:\VEIL-backups\VEIL-Agent-Backup-实际时间戳"
 旧整理工具 `desktop_tidy` 的独立恢复脚本已退役。若历史备份仍有 `desktop_tidy_runs.jsonl` 或旧整理回收目录，先在隔离副本中使用 [历史恢复工具](https://github.com/yecays-ai/veil-agent/blob/322d299cb4833794db0a34f1b7f4d14b020380fa/scripts/restore_legacy_tidy.py) 的 dry-run 核对，再决定恢复；保留原始记录和文件。
 
 备份创建、校验只检查文件完整性。恢复前会核对每个长期任务的最后状态；仍有非空 `pending_action` 时请先使用 [旧版本 322d299c](https://github.com/yecays-ai/veil-agent/tree/322d299cb4833794db0a34f1b7f4d14b020380fa) 离线核实未确认操作。仍含旧 `tool_events` 的任务或三元模型路由参数，先用 [旧版本 41d7e65b](https://github.com/yecays-ai/veil-agent/tree/41d7e65b791946e0cf0abf395bcbb3b1af46b89f) 在隔离副本中整理为现行进展与四元路由，再恢复；原始记录保留。现行任务的真实工具回执仍由统一账本保留。
+
+旧版 Dream 使用 `experience-memory.jsonl` 的 checkpoint 游标。停机冷备后，先在同一份隔离聊天副本上用旧版和现版核对待处理消息；仅将旧游标已越过而新扫描重新出现的消息 ID 和**当前版本指纹**一次性写入 `processed_chat`，确认待处理 ID 与版本完全一致后再升级。不要把仍待处理的消息标为完成，也不要修改原聊天账本。
 
 ## 恢复被打断了怎么办
 

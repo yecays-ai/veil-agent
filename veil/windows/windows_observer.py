@@ -76,7 +76,8 @@ def bounded_payload_json(payload, text, max_bytes):
         obs = bounded.get('observation')
         if isinstance(obs, dict):
             obs = bounded['observation'] = dict(obs)
-        for owner, key in ((obs, 'controls'), (bounded, 'controls'), (bounded, 'windows'), (bounded, 'applications'), (bounded, 'icons')):
+        for owner, key in ((obs, 'controls'), (bounded, 'controls'), (bounded, 'windows'), (bounded, 'applications'),
+                           (bounded, 'icons'), (bounded, 'snapshots')):
             if not owner or not (rows := owner.get(key)) or not isinstance(rows, list):
                 continue
             owner[key], owner['truncated'] = [], True
@@ -104,7 +105,7 @@ def bounded_payload_json(payload, text, max_bytes):
                 owner[key].append(row)
             compacted = not owner[key]
             if compacted:
-                compact = {k: rows[0][k] for k in ('window_id', 'control_id', 'app_id', 'icon_id', 'type') if k in rows[0]}
+                compact = {k: rows[0][k] for k in ('window_id', 'control_id', 'app_id', 'icon_id', 'snapshot_id', 'type') if k in rows[0]}
                 if compact:
                     owner[key].append(compact)
             owner['next_offset'] = start + len(owner[key]) if owner[key] and len(owner[key]) < len(rows) else None
