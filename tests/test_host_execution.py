@@ -680,6 +680,49 @@ class RealHostFileToolsTests(unittest.TestCase):
                 args['offset'] = int(match[1])
             self.assertCountEqual(names, [p.name for p in self.workspace.glob('*.txt')])
 
+    def test_batch_read_does_not_open_undelivered_paths(self):
+        first, second = self.workspace / 'first.txt', self.workspace / 'second.txt'
+        first.write_text('中文😀' * 2048, encoding='utf-8')
+        second.write_text('SECOND_UNIQUE', encoding='utf-8')
+        from veil.tools import host_files
+        with patch.object(host_files, '_open_regular_file', wraps=host_files._open_regular_file) as opened:
+            result, state, summary = invoke_host_file_tool(
+                self.workspace, 'read_multiple_files', {'paths': ['first.txt', 'second.txt']}, max_result_bytes=512)
+        self.assertEqual([call.args[0] for call in opened.call_args_list], [first])
+        self.assertEqual(state, '部分完成')
+        self.assertEqual(result.result_state, '已截断')
+        self.assertNotIn('SECOND_UNIQUE', result)
+        self.assertIn('unread: second.txt', result)
+        self.assertNotIn('共 513 字节', result)
+        self.assertIn('unread: second.txt', summary)
+        self.assertLessEqual(len(result.encode('utf-8')), 512)
+        self.assertEqual(invoke_host_file_tool(self.workspace, 'read_notes', {'path': 'second.txt'})[0], 'SECOND_UNIQUE')
+
+    def test_read_continuation_requires_matching_file_version(self):
+        target = self.workspace / 'page.txt'
+        first_text = ('中文😀\r\n' * 150) + 'END'
+        target.write_bytes(first_text.encode('utf-8-sig'))
+        args = {'path': 'page.txt'}
+        first, state, _ = invoke_host_file_tool(self.workspace, 'read_notes', args, max_result_bytes=256)
+        self.assertEqual(state, '成功')
+        start, end, offset, version = first.file_page
+        self.assertEqual((start, offset), (0, 0))
+        self.assertIn(f'version={version}', first)
+        received = first[:end]
+        while True:
+            piece, state, _ = invoke_host_file_tool(self.workspace, 'read_notes',
+                {**args, 'offset': len(received), 'version': version}, max_result_bytes=256)
+            self.assertEqual(state, '成功', piece)
+            received += piece[:piece.file_page[1]]
+            if not getattr(piece, 'result_state', None):
+                break
+        self.assertEqual(received, first_text)
+        target.write_bytes(('新版本😀\r\n' * 150).encode('utf-8-sig'))
+        refused, state, _ = invoke_host_file_tool(self.workspace, 'read_notes',
+            {**args, 'offset': end, 'version': version}, max_result_bytes=256)
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('restart the read', refused)
+
     def test_batch_read_with_no_files_read_returns_error(self):
         result = invoke_host_file_tool(self.workspace, 'read_multiple_files', {
             'paths': [str(self.external / 'missing.txt')],
@@ -1088,6 +1131,7 @@ enabled = true
             self.assertEqual(state, '成功')
             [page] = shorten_tool_results([{'role': 'tool', 'content': text}])
             body = page['content'].splitlines()[2]
+            self.assertIn(f'version={text.file_page[3]}', page['content'])
             self.assertIn(f'continue with offset={11 + len(body)}]', page['content'])
             self.assertTrue(page['content'].endswith('</untrusted_desktop_file>'))
         self.assertEqual({call.args[0] for call in folder.call_args_list}, set(folders))
@@ -1181,7 +1225,7 @@ enabled = true
         self.assertEqual(read(tail=2, offset=1)[0], '二行\r\n第三行')
         self.assertEqual(read(offset=65537)[0], '第二行\r\n第三行')
         result, state, _ = self.tools.invoke('read_notes', {'paths': [path.name] * 2})
-        self.assertEqual(state, '成功')
+        self.assertEqual(state, '部分完成')
         self.assertLessEqual(len(result.encode()), 8192)
         self.assertEqual(result.result_state, '已截断')
         stopped = Mock(side_effect=[False, True])

@@ -112,7 +112,7 @@ class WindowsFileScope:
             wrapped = type(result)(wrap_untrusted_tool_data('desktop_file', header, result))
             if page := getattr(result, 'file_page', None):
                 start = wrapped.index('>\n', len(header)) + 2
-                wrapped.file_page = (start, start + page[1], page[2])
+                wrapped.file_page = (start, start + page[1], *page[2:])
             result = wrapped
         return result, state, raw
 

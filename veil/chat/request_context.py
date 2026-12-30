@@ -49,14 +49,14 @@ RAW_MESSAGE_BATCH = re.compile(r'\A(?=[\s\S]*\[\s*message\s+1\s*\])(?=[\s\S]*\[\
 
 def _clip_tool_text(text, end, notice):
     if page := getattr(text, 'file_page', None):
-        start, stop, offset = page
+        start, stop, offset, version = page
         end = min(end, stop)
-        notice += f' [continue with offset={offset + max(0, end - start)}]'
+        notice += f' [version={version}; continue with offset={offset + max(0, end - start)}]'
         if end < start:
             return notice
         closing = text[text.rindex('\n'):] if start else ''
         clipped = TruncatedToolResult(text[:end] + notice + closing)
-        clipped.file_page = (start, end, offset)
+        clipped.file_page = (start, end, offset, version)
         return clipped
     if page := getattr(text, 'recall_page', None):
         # Use the tool's own boundaries. Body text can contain arbitrary IDs.

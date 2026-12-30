@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 from datetime import datetime, timezone
 import fnmatch
+import hashlib
 from io import BytesIO, TextIOWrapper
 import os
 from pathlib import Path
@@ -38,7 +39,7 @@ _ALLOWED_FILE_TOOL_KEYS = {
     'directory_tree': frozenset({'offset', 'path', 'excludePatterns'}),
     'search_files': frozenset({'offset', 'path', 'pattern', 'excludePatterns'}),
     'get_file_info': frozenset({'path'}),
-    'read_notes': frozenset({'path', 'head', 'tail', 'offset'}),
+    'read_notes': frozenset({'path', 'head', 'tail', 'offset', 'version'}),
     'read_multiple_files': frozenset({'paths'}),
     'shove_it': frozenset({'path', 'destination'}),
     'file_hash': frozenset({'path'}),
@@ -66,7 +67,8 @@ HOST_FILE_TOOLS = (
           'Read text, DOCX or PDF. Use paths alone for batch text. For one PNG/JPEG/GIF/WebP (up to 5 MB), use path and image=true.',
           {'path': {'type': 'string'}, 'paths': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1},
            'image': {'type': 'boolean'}, 'head': {'type': 'integer', 'minimum': 1}, 'tail': {'type': 'integer', 'minimum': 1},
-           'offset': {'type': 'integer', 'minimum': 0, 'description': 'Character offset in the selected text.'}}),
+           'offset': {'type': 'integer', 'minimum': 0, 'description': 'Character offset in the selected text.'},
+           'version': {'type': 'string', 'description': 'Pass the returned version and same head/tail when continuing a page; offset alone starts an independent read.'}}),
     local_tool('scribble',
           'Write (default), append, edit (dryRun previews), delete or mkdir. Move within the workspace without overwrite. Restore a workspace file with version from case_the_lab versions. Separate calls can share one turn. Journal appends outside owner tasks need approval.',
           {'operation': {'type': 'string', 'enum': list(WRITE_OPERATIONS)},
@@ -102,7 +104,7 @@ def host_file_operation(name, args):
         raise ArgumentError('Arguments must be a JSON object.')
     if name == 'read_notes' and 'paths' in args:
         if set(args) != {'paths'}:
-            raise ArgumentError('Use paths alone for batch reading; use path for head, tail or offset.')
+            raise ArgumentError('Use paths alone for batch reading; use path for head, tail, offset or version.')
         return 'read_multiple_files', args
     if name == 'read_notes' and 'image' in args:
         if type(args['image']) is not bool or (args['image'] and set(args) != {'image', 'path'}):
@@ -200,34 +202,28 @@ class TextPage(str):
     """File character offsets exclude the wrapper and the tool's own paging notice."""
 
 
-def _render_text_page(text, capacity, offset, *, more=False):
+def _render_text_page(text, capacity, offset, version, *, more=False):
     raw = text.encode('utf-8')
     if not more and len(raw) <= capacity:
         page = TextPage(text)
-        page.file_page = (0, len(text), offset)
+        page.file_page = (0, len(text), offset, version)
         return page
     marker = '已截断' if more else f'已截断，共 {len(raw)} 字节'
-    continuation = f'\n[{marker}; continue with offset='
+    continuation = f'\n[{marker}; version={version}; continue with offset='
     space = capacity - len(f'{continuation}{offset + len(text)}]'.encode('utf-8'))
     trimmed = raw[:max(0, space)].decode('utf-8', errors='ignore')
     if not trimmed:
-        raise ValueError('The tool result budget is too small to return a page.')
-    page = TruncatedToolResult(f'{trimmed}{continuation}{offset + len(trimmed)}]')
-    page.file_page = (0, len(trimmed), offset)
+        # A tiny legacy result budget cannot fit a versioned continuation.
+        # Keep a truthful truncation notice, without promising a resumable page.
+        notice = f'\n[{marker}]'
+        trimmed = raw[:max(0, capacity - len(notice.encode('utf-8')))].decode('utf-8', errors='ignore')
+        if not trimmed:
+            raise ValueError('The tool result budget is too small to return a page.')
+        page = TruncatedToolResult(trimmed + notice)
+    else:
+        page = TruncatedToolResult(f'{trimmed}{continuation}{offset + len(trimmed)}]')
+    page.file_page = (0, len(trimmed), offset, version)
     return page
-
-
-def _truncate_result(text, max_result_bytes, *, offset=None):
-    if offset is not None:
-        if type(offset) is not int or not 0 <= offset <= len(text):
-            raise ValueError(f'offset must be an integer from 0 to {len(text)}.')
-        return _render_text_page(text[offset:], max_result_bytes, offset)
-    raw = text.encode('utf-8')
-    if len(raw) <= max_result_bytes:
-        return text
-    suffix = f'\n[已截断，共 {len(raw)} 字节]'
-    space = max(0, max_result_bytes - len(suffix.encode('utf-8')))
-    return TruncatedToolResult(raw[:space].decode('utf-8', errors='ignore') + suffix)
 
 
 def _require_dir(target):
@@ -305,9 +301,17 @@ def _line_ends(reader, should_stop):
         yield pos
 
 
-def _read_single_text(target, offset, capacity, head=None, tail=None, scoped=False, should_stop=None):
+def _read_single_text(target, offset, capacity, head=None, tail=None, scoped=False, should_stop=None, expected=None):
+    try:
+        path_info = target.lstat()
+    except FileNotFoundError:
+        raise FileNotFoundError(f'File not found: {target}') from None
     handle, info = _open_regular_file(target, 'File')
     with handle:
+        identity = file_identity(path_info)
+        version = hashlib.sha256(repr((identity, head, tail)).encode()).hexdigest()[:16]
+        if expected is not None and expected != version:
+            raise ValueError('File or text selection changed; restart the read without an offset.')
         suffix = target.suffix.lower()
         if suffix in _DOCUMENT_SUFFIXES:
             raw = handle.read(MAX_DOCUMENT_BYTES + 1)
@@ -319,7 +323,10 @@ def _read_single_text(target, offset, capacity, head=None, tail=None, scoped=Fal
             if head or tail:
                 lines = text.splitlines(keepends=True)
                 text = ''.join(lines[:head] if head else lines[-tail:])
-            return _truncate_result(text, capacity, offset=offset)
+            if offset > len(text):
+                raise ValueError(f'offset must be an integer from 0 to {len(text)}.')
+            check_unchanged(target, path_info)
+            return _render_text_page(text[offset:], capacity, offset, version)
         if scoped and info.st_size > 512 * 1024:
             raise ValueError('Windows text file exceeds the read limit.')
         with TextIOWrapper(handle, encoding='utf-8-sig', newline='') as reader:
@@ -351,7 +358,8 @@ def _read_single_text(target, offset, capacity, head=None, tail=None, scoped=Fal
             if offset or head or tail:
                 _check_scan(should_stop)
             text = reader.read(capacity + 1 if length is None else min(capacity + 1, length - offset))
-    return _render_text_page(text, capacity, offset, more=len(text) > capacity)
+            check_unchanged(target, path_info)
+    return _render_text_page(text, capacity, offset, version, more=len(text) > capacity)
 
 
 def read_text_page(target, args, capacity, *, scoped=False, should_stop=None):
@@ -363,8 +371,11 @@ def read_text_page(target, args, capacity, *, scoped=False, should_stop=None):
     for label, value in (('head', head), ('tail', tail)):
         if value is not None and (type(value) is not int or value < 1):
             raise ValueError(f'{label} must be a positive integer.')
+    version = args.get('version')
+    if version is not None and (not isinstance(version, str) or not version):
+        raise ValueError('version must be the value returned with the page.')
     try:
-        return _read_single_text(target, offset, capacity, head, tail, scoped, should_stop)
+        return _read_single_text(target, offset, capacity, head, tail, scoped, should_stop, version)
     except UnicodeDecodeError as exc:
         raise ValueError('File is not valid UTF-8 text.') from exc
 
@@ -610,39 +621,74 @@ def _handle_read_multiple(workspace, args, max_result_bytes, resolve_path, shoul
     if not isinstance(paths, list) or not paths:
         return 'read_multiple_files requires a non-empty paths list.', '被拒绝', 'read_multiple_files'
     blocks, summaries, failures = [], [], []
-    space = max_result_bytes + 1
-    for item in paths:
+    used, next_index, partial, stopped = 0, 0, '', False
+    # Reserve the notice before reading the next file; no hidden reads after the
+    # result is full. A partial file keeps its own character offset and version.
+    def unread(index):
+        if index == len(paths):
+            return ''
+        label = str(paths[index]) if len(paths) == index + 1 else ''
+        if not label or len(label.encode('utf-8')) > 80:
+            label = f'{len(paths) - index} path(s) starting at item {index + 1}'
+        return f'\n[已截断; unread: {label}; read individually.]'
+
+    for index, item in enumerate(paths):
         if should_stop and should_stop():
-            blocks.insert(0, 'Stopped; the remaining files were not read.')
-            return _truncate_result('\n---\n'.join(blocks), max_result_bytes), '已停止', ', '.join(summaries)
+            stopped = True
+            break
+        header = ('\n---\n' if blocks else '') + f'{item}:\n'
+        room = max_result_bytes - used - len(header.encode('utf-8')) - len(unread(index + 1).encode('utf-8'))
+        if room <= 0:
+            break
         if read_item:
-            content, state, summary = read_item(item)
-            block = f'{item} ({state}):\n{content}'
+            content, state, summary = read_item(item, room)
         else:
             try:
                 target = resolve_path(workspace, item)
-                content = read_text_page(target, {}, max_result_bytes, should_stop=should_stop)
+                content = read_text_page(target, {}, room, should_stop=should_stop)
                 summary, state = workspace_relative_path(workspace, target), '成功'
-                block = f'{target}:\n{content}'
+            except _ScanStopped:
+                stopped = True
+                break
             except (OSError, ValueError) as exc:
-                block = f'{item}: Error - {exc}'
-                state = '出错'
-        if space > 0:
-            blocks.append(block[:space])
-            space -= len(block)
+                content, state = f'Error - {exc}', '出错'
+        if state == '已停止':
+            stopped = True
+            break
+        block = header + str(content)
+        if len(block.encode('utf-8')) > max_result_bytes - used - len(unread(index + 1).encode('utf-8')):
+            break
+        blocks.append(block)
+        used += len(block.encode('utf-8'))
+        next_index = index + 1
         if state == '成功':
+            if getattr(content, 'result_state', None) == '已截断':
+                partial = str(item)
+                break
             summaries.append(summary)
         else:
             failures.append((item, state))
 
-    state, summary = '成功', ', '.join(summaries)
+    notice = unread(next_index)
+    if stopped:
+        notice = '\n[Stopped; the remaining files were not read.]'
+    if len(notice.encode('utf-8')) > max_result_bytes - used:
+        notice = '\n[已截断; read remaining paths individually.]'
+    text = ''.join(blocks) + notice
+    if partial or notice:
+        text = TruncatedToolResult(text)
+    if len(text.encode('utf-8')) > max_result_bytes:
+        return 'Result capacity too small.', '被拒绝', 'read_multiple_files'
+    if stopped:
+        return text or 'Stopped before reading the remaining paths.', '已停止', ', '.join(summaries)
+    if partial or notice:
+        summary = ', '.join(summaries + ([f'partial: {partial}'] if partial else [])
+                            + ([f'unread: {paths[next_index]}' if next_index + 1 == len(paths) else f'{len(paths) - next_index} unread'] if notice else []))
+        return text, '部分完成' if blocks else '被拒绝', summary
     if failures:
-        state = '被拒绝' if all(s == '被拒绝' for _, s in failures) else '出错'
-        if summaries:
-            state = '部分完成'
-        summary = 'unread: ' + ', '.join(str(item) for item, _ in failures)
-        blocks.insert(0, f'{state} · {summary}')
-    return _truncate_result('\n---\n'.join(blocks), max_result_bytes), state, summary
+        state = '部分完成' if summaries else ('被拒绝' if all(s == '被拒绝' for _, s in failures) else '出错')
+        return text, state, 'unread: ' + ', '.join(str(item) for item, _ in failures)
+    return text, '成功', ', '.join(summaries)
 
 
 def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES,

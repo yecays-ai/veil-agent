@@ -378,7 +378,7 @@ class FilesystemTools:
             name, args = host_file_operation(name, args)
         except ValueError as exc:
             return str(exc), '被拒绝', name
-        if name == 'read_notes' and current_subagent_id():
+        if name in ('read_notes', 'read_multiple_files') and current_subagent_id():
             # Page at the recipient's byte limit so a later middle cut cannot skip text.
             max_bytes = min(max_bytes, SUBAGENT_RESULT_BYTES)
         if name in ('file_versions', 'restore_file'):
@@ -430,11 +430,11 @@ class FilesystemTools:
                     args = {**args, 'path': self.cfg.tools['persistent_append_file']}
                 return self._invoke_journal_guard(name, args, approval, should_stop=should_stop, direct_append=direct_append)
 
-        def read_item(path):
+        def read_item(path, room):
             if windows_path(path):
-                return self._invoke_windows_file('read_notes', {'path': path}, max_bytes, should_stop)
+                return self._invoke_windows_file('read_notes', {'path': path}, room, should_stop)
             return invoke_host_file_tool(self.workspace, 'read_notes', {'path': path},
-                                         max_result_bytes=max_bytes, resolve_path=path_for, should_stop=should_stop)
+                                         max_result_bytes=room, resolve_path=path_for, should_stop=should_stop)
 
         mixed = name == 'read_multiple_files' and isinstance(args.get('paths'), list) and any(map(windows_path, args['paths']))
         with getattr(self, 'workspace_operation_lock', None) or nullcontext():
