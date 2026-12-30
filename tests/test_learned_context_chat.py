@@ -319,12 +319,34 @@ class LearnedContextChatTests(unittest.TestCase):
         self.assertIn('(not confirmed yet) ' + normalized, system)
         self.assertEqual(system.count(normalized), 1)
 
+    def test_multiline_uncertain_block_is_not_promoted_inside_larger_notes(self):
+        chat = self.chat()
+        agreement = 'We agreed to call nightly.\nWe will also use video.'
+        self.assertEqual(add_note(chat.profile, 'relationship', agreement, status='uncertain')[1], '成功')
+        for section, note in (
+            ('facts', agreement + '\nLan enjoys coffee.'),
+            ('growth', 'Lan prefers tea.\n' + agreement + '\nLan likes painting.'),
+            ('facts', 'Lan has a cat.\n' + agreement),
+            ('growth', '- We agreed to call nightly.\n- We will also use video.\nLan reads books.'),
+        ):
+            self.assertEqual(add_note(chat.profile, section, note)[1], '成功')
+        chat.send('What did we agree on?')
+        normalized = ' '.join(agreement.split())
+        system = ' '.join(' '.join(row['content'].split()) for row in self.prompts[-1][0] if row['role'] == 'system')
+        self.assertIn('(not confirmed yet) ' + normalized, system)
+        self.assertEqual(system.count('We agreed to call nightly.'), 1)
+        self.assertEqual(system.count('We will also use video.'), 1)
+        for unrelated in ('Lan enjoys coffee.', 'Lan prefers tea.', 'Lan likes painting.',
+                          'Lan has a cat.', 'Lan reads books.'):
+            self.assertIn(unrelated, system)
+
     def test_multiline_manual_fact_takes_precedence_over_uncertain_duplicate(self):
         chat = self.chat()
         agreement = 'We agreed to call every night.\nWe will also use video.'
         self.assertEqual(add_note(chat.profile, 'relationship', agreement, status='uncertain')[1], '成功')
-        chat.profile.save_section('facts', agreement)
-        self.assertIn(agreement, chat.profile.read()['facts']['lan_text'])
+        owner_note = 'Lan enjoys coffee.\n' + agreement + '\nLan prefers tea.'
+        chat.profile.save_section('facts', owner_note)
+        self.assertIn(owner_note, chat.profile.read()['facts']['lan_text'])
         chat.send('Check our agreement.')
         normalized = ' '.join(agreement.split())
         system = ' '.join(' '.join(row['content'].split()) for row in self.prompts[-1][0] if row['role'] == 'system')

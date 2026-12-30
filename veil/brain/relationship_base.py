@@ -38,14 +38,30 @@ def paragraphs(text):
     return [part.strip() for part in re.split(r'\n[ \t]*\n', str(text or '')) if part.strip()]
 
 
-def note_line(line):
-    """One note line, normalized, without one markdown list marker."""
-    return _normal(_NOTE_MARKER.sub('', str(line).strip(), count=1))
+def note_text(text):
+    """Normalize whole lines, removing a markdown list marker from each."""
+    return _normal(' '.join(_NOTE_MARKER.sub('', line.strip(), count=1)
+                            for line in str(text or '').splitlines()))
+
+
+def matching_note_lines(lines, targets, *, key=note_text):
+    """Match complete contiguous lines only, never a substring of another claim."""
+    matched = set()
+    if not targets:
+        return matched
+    limit = max(map(len, targets))
+    for start in range(len(lines)):
+        for stop in range(start + 1, len(lines) + 1):
+            candidate = key('\n'.join(lines[start:stop]))
+            if len(candidate) > limit:
+                break
+            if candidate and candidate in targets:
+                matched.update(range(start, stop))
+    return matched
 
 
 def select(items, *, notes='', max_chars=DEFAULT_MAX_CHARS):
-    notes_lines = {note_line(unit) for part in paragraphs(notes)
-                   for unit in (part, *part.splitlines()) if unit.strip()}
+    notes_lines = [part.splitlines() for part in paragraphs(notes)]
     kept = []
     seen_text = set()
     dropped = []
@@ -70,7 +86,8 @@ def select(items, *, notes='', max_chars=DEFAULT_MAX_CHARS):
         if not text:
             note(item_id, 'empty')
             continue
-        if text in notes_lines or text in seen_text:
+        target = {note_text(item['text'])}
+        if text in seen_text or any(matching_note_lines(lines, target) for lines in notes_lines):
             note(item_id, 'duplicate')
             continue
         line = _UNCERTAIN_PREFIX + text if status == 'uncertain' else text
