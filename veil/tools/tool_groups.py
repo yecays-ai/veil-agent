@@ -53,10 +53,8 @@ BROWSER_ADVANCED = frozenset(('browser_hover', 'browser_upload', 'browser_evalua
                               'browser_console', 'browser_cdp', 'browser_handle_dialog', 'browser_close_tab'))
 TOOL_GROUPS = (
     'web', 'web_advanced', 'github', 'github_write', 'desktop_control', 'memory_admin',
-    'garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'other', 'lab', 'self', 'social',
+    'garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'other', 'lab', 'self',
 )
-# A role may still choose the combined social group instead of its parts.
-SOCIAL_PARTS = ('garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere')
 EXPAND_TOOL_NAME = 'expand_capability'
 SERVICE_GROUP_PREFIX = 'mcp_'
 # Definition bytes as sent: per-tool is advisory; always-on and group budgets retain their existing limits.
@@ -110,8 +108,6 @@ def effective_group(name, configured, *, autonomy=False, services=None):
         return None
     if _configured_group(group, configured):
         return group
-    if group in SOCIAL_PARTS and 'social' in configured:
-        return 'social'
     return None
 
 
@@ -173,10 +169,6 @@ def open_groups(args, groups, directories, expanded):
         return 'expand_capability needs a list of group names.', '被拒绝'
 
     missing = set(requested) - groups.keys()
-    if 'social' in missing:
-        requested = [*requested, *SOCIAL_PARTS]
-        if groups.keys() & SOCIAL_PARTS:
-            missing.remove('social')
     if not (opened := [g for g in dict.fromkeys(requested) if g and g in groups]):
         return 'No tools in those groups are currently available. Choose a group from the offered directory.', '被拒绝'
     catalog_groups = directories.intersection(opened)

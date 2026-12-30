@@ -869,7 +869,7 @@ enabled = true
 host_execution = true
 max_steps = 10
 max_result_bytes = 8192
-tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "self", "other"]
+tool_groups = ["github", "desktop_control", "memory_admin", "lab", "self", "other"]
 [desktop_file_read]
 enabled = true
 ''')
@@ -1626,7 +1626,7 @@ output_cny_per_million = "8"
 enabled = true
 host_execution = true
 max_steps = 6
-tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "self", "other"]
+tool_groups = ["github", "desktop_control", "memory_admin", "lab", "self", "other"]
 ''', encoding='utf-8')
         self.cfg = load_character(self.root, 'test')
         self.store = Store(self.root / 'data')

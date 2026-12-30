@@ -409,14 +409,14 @@ class PausedTasks:
                     earliest = until
         return (earliest or (now_dt + timedelta(seconds=RATE_LIMIT_COOLDOWN_BASE_SECONDS))).isoformat()
 
-    def save_paused_task(self, chat, *, role, autonomy, request_id, goal, input_text,
+    def save_paused_task(self, chat, *, request_id, goal, input_text,
                          failure_reason, failed_candidates=(),
                          cost_cny='0', task_id='', reply_route=None, reply_origin=None):
-        run_id = chat.bg.run_id if autonomy and chat.bg else None
+        run_id = chat.bg.run_id if chat.bg else None
         charges = self._charges(run_id)
         with self.store.mutex:
             state = read_routing_state(self.path)
-            if autonomy and chat.bg and chat.bg.stopped:
+            if chat.bg and chat.bg.stopped:
                 return None
             pending = self._records(state)
             existing = next((task for task in pending if task['request_id'] == str(request_id or '')
@@ -431,12 +431,12 @@ class PausedTasks:
                 'id': existing['id'] if same_task else uuid.uuid4().hex,
                 'created_at': existing['created_at'] if same_task else now_iso,
                 'updated_at': now_iso,
-                'role': role,
-                'autonomy': bool(autonomy),
+                'role': 'autonomy',
+                'autonomy': True,
                 'autonomy_run_id': run_id,
                 'autonomy_base_budget': (
                     str(max(Decimal(0), chat.bg.run_budget - chat.budget.current_grant()))
-                    if autonomy and chat.bg and chat.bg.run_budget is not None else None
+                    if chat.bg and chat.bg.run_budget is not None else None
                 ),
                 'request_id': str(request_id or ''),
                 'reply_route': reply_route, 'reply_origin': reply_origin,
@@ -446,7 +446,7 @@ class PausedTasks:
                 'cost_cny': str(cost_cny), **charges,
                 'failure_reason': _redact(failure_reason),
                 'failed_candidates': list(failed_candidates or ())[:10],
-                'resume_after': self._earliest_resume_after(chat, role, state),
+                'resume_after': self._earliest_resume_after(chat, 'autonomy', state),
                 'status': status,
                 'resume_attempts': attempts,
                 'max_resume_attempts': max_attempts,
@@ -461,14 +461,14 @@ class PausedTasks:
 
     @staticmethod
     def _records(state):
-        tasks = state.get('paused_tasks')
+        if state.get('paused_task'):
+            raise UserError('Old paused-task records require the previous VEIL version for recovery.')
+        tasks = state.setdefault('paused_tasks', [])
         if not isinstance(tasks, list):
-            old = state.pop('paused_task', None)
-            tasks = state['paused_tasks'] = [old] if isinstance(old, dict) else []
+            raise UserError('Paused-task records are unreadable.')
         return tasks
 
     def _save(self, state):
-        state.pop('paused_task', None)
         save_routing_state(self.path, state)
 
     @classmethod
@@ -679,8 +679,6 @@ class PausedTasks:
         task = {**task, **self._charges(task.get('autonomy_run_id'))}
         wake_id = task.get('autonomy_run_id')
         actions = wake_actions(self.store, self.character_id, wake_id) if wake_id else []
-        if not actions:
-            actions = activity_actions({'tools': task.get('completed_results')})
         return json.dumps({
             'resume_request_id': task.get('request_id') or '',
             'goal': task.get('goal') or '',
@@ -705,7 +703,7 @@ def record_paused_task(chat, exc, *, request_id, text):
     task_id = task['task_id'] if isinstance(task, dict) and task.get('status') == 'active' else ''
     goal = task['goal'] if task_id else ''
     return tasks.save_paused_task(
-        chat, role='autonomy', autonomy=True, request_id=request_id, goal=goal,
+        chat, request_id=request_id, goal=goal,
         input_text=text,
         failure_reason=str(exc), failed_candidates=getattr(exc, 'failed_candidates', ()),
         task_id=task_id,

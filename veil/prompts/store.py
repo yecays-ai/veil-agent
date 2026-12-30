@@ -1,7 +1,6 @@
 """Per-instruction overrides take precedence over repository defaults."""
 import hashlib
 import json
-import re
 import threading
 import uuid
 from pathlib import Path
@@ -12,51 +11,6 @@ from .registry import get
 
 MAX_BYTES = 40000
 BASE = '.base.json'
-
-_LEGACY_SEND_MESSAGE_PATTERNS = tuple(
-    re.compile(pattern, re.IGNORECASE)
-    for pattern in (
-        r'\bSend her a chat message\.(?=\s|$)',
-        r'\bWrite the way you actually text her:\s*one thought per message\.(?=\s|$)',
-        r'\bWhen a reply has more than one beat,\s*send them as separate messages in the same step instead of packing paragraphs into one\.(?=\s|$)',
-        r"\bIf you have several things to say,\s*send them as separate messages in the same step;\s*"
-        r"if it['’]s one thing,\s*send one;\s*don['’]t bundle everything into one block\.(?=\s|$)",
-        r"\bShort replies can be one message,\s*and sticker-only moments don't need text\.(?=\s|$)",
-        r"\bWhen you're done,\s*don't write text after your last message \(it isn't shown\)(?:,\s*or set done to true on that message and your turn ends there)?\.(?=\s|$)",
-        r"\bDon't write text after your last message \(it isn't shown\)\.(?=\s|$)",
-        r'\bSet done to true on (?:that|your final) message and your turn ends there\.(?=\s|$)',
-    )
-)
-
-
-def reconcile_legacy_override(entry_id, text, default_text):
-    """Remove retired delivery rules while preserving local customizations."""
-    if not isinstance(text, str) or not text.strip():
-        return default_text
-    if entry_id == 'chat.send_message':
-        updated = text
-        changed = False
-        for pattern in _LEGACY_SEND_MESSAGE_PATTERNS:
-            cleaned, count = pattern.subn('', updated)
-            if count:
-                updated = cleaned
-                changed = True
-        if not changed:
-            return text
-        lines = [re.sub(r' {2,}', ' ', line).strip() for line in updated.splitlines()]
-        remainder = re.sub(r'\n{3,}', '\n\n', '\n'.join(lines)).strip()
-        if not remainder:
-            return default_text
-        base = (default_text or '').rstrip()
-        if base and base not in remainder:
-            return f'{base}\n\n{remainder}'
-        return remainder
-    if entry_id == 'voice.frame':
-        for legacy in ('(one send_message call per line)',
-                       '(reply naturally; paragraphs become separate bubbles without calling send_message)'):
-            text = text.replace(legacy, '(in ordinary chat, paragraphs become separate bubbles)')
-    return text
-
 
 class PromptStore:
     def __init__(self, defaults_dir, overrides_dir, *, max_bytes=MAX_BYTES):
@@ -130,8 +84,6 @@ class PromptStore:
             return self.default(entry_id)
         if not value.strip():
             return self.default(entry_id)
-        if entry_id in ('chat.send_message', 'voice.frame'):
-            return reconcile_legacy_override(entry_id, value, self.default(entry_id))
         return value
 
     def status(self, entry_id):

@@ -1836,7 +1836,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                              path=f'note-{index}' + '文' * 150, state='成功', result_state='已截断', autonomy_run_id=wake_id))
             with budget.granted(grant):
                 chat.paused_tasks.save_paused_task(
-                    chat, role='autonomy', autonomy=True, request_id='original-request',
+                    chat, request_id='original-request',
                     goal='Finish the note', input_text='Finish the note',
                     failure_reason='retry after cooldown',
                 )
@@ -1890,7 +1890,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         goal = chat.long_tasks.read()
         with chat.background_turn('fixture-wake'):
             task = chat.paused_tasks.save_paused_task(
-                chat, role='autonomy', autonomy=True, request_id='original', goal=goal['goal'],
+                chat, request_id='original', goal=goal['goal'],
                 task_id=goal['task_id'], input_text=goal['goal'],
                 failure_reason='provider unavailable', failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
         chat.long_tasks.edit_from_desktop(goal['task_id'], {'state': 'paused'})
@@ -1940,10 +1940,15 @@ class G202ModelRoutingTests(unittest.TestCase):
         chat.history_events = store.read(chat.path)
 
         task = chat.paused_tasks.save_paused_task(
-            chat, role='peter', autonomy=False, request_id='original',
+            chat, request_id='original',
             goal='Please reply', input_text='Please reply',
             failure_reason='provider unavailable',
             failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
+        path = chat.paused_tasks.path
+        old = json.loads(path.read_text(encoding='utf-8'))
+        old['paused_tasks'][0].update(autonomy=False, role='peter')
+        path.write_text(json.dumps(old), encoding='utf-8')
+        task = old['paused_tasks'][0]
         self._advance(3600)
         claimed = chat.paused_tasks.claim_due_paused_task(chat)
         self.assertIsNone(claimed)

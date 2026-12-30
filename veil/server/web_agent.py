@@ -851,7 +851,7 @@ def main(argv=None):
     p.add_argument('--character', default='peter')
     p.add_argument('--port', type=int, default=0)
     for flag, kw in (
-        ('--no-browser', {'action': 'store_true'}), ('--config-root', {'default': ''}),
+        ('--config-root', {'default': ''}),
         ('--data-dir', {'default': ''}), ('--acceptance', {'action': 'store_true'}),
     ):
         p.add_argument(flag, help=argparse.SUPPRESS, **kw)

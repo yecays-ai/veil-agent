@@ -174,29 +174,12 @@ def _unique_id(base, taken, limit=32):
 
 
 def registry_config(path, initial_services, character_id):
-    """Load the saved registry and propose installed-service migrations without changing it."""
+    """Load the saved registry and propose current installed-service updates without changing it."""
     existed = path.exists()
     try:
         raw = json.loads(path.read_text(encoding='utf-8'))
     except FileNotFoundError:
         raw = {'enabled': False, 'services': []}
-    removed = False
-    if isinstance(raw, dict) and isinstance(raw.get('services'), list):
-        kept, off = [], set()
-        for row in raw['services']:
-            retired = row.get('adapter', row.get('id')) if isinstance(row, dict) and row.get('builtin') is True else None
-            if isinstance(row, dict) and row.get('managed') == 'playwright':
-                retired = CHROME_BRIDGE_SERVICE
-            elif retired is None or retired in BUILTIN_ADAPTERS:
-                kept.append(row)
-                continue
-            if row.get('enabled') is False:
-                off.add(retired)
-        removed = len(kept) != len(raw['services'])
-        raw['services'] = kept
-        if off:
-            initial_services = [{**s, 'enabled': False} if s.get('managed') in off else s
-                                for s in initial_services or ()]
     config = validate_config(raw)
     installed = {s.get('managed') for s in initial_services or ()}
     rows = {s['id']: s for s in config['services']
@@ -220,7 +203,7 @@ def registry_config(path, initial_services, character_id):
         rows[sid] = {**item, 'id': sid}
     services = list(rows.values())
     proposed = {'enabled': config['enabled'] or (not existed and any(r['enabled'] for r in services)),
-                'services': services} if removed or services != config['services'] else None
+                'services': services} if services != config['services'] else None
     return config, proposed
 
 

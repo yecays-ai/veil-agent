@@ -288,71 +288,20 @@ class ToolRowTests(unittest.TestCase):
                 prompts._tools = old
 
 class SendProtocolUnificationTests(unittest.TestCase):
-    def test_legacy_send_message_override_strips_retired_protocol_and_keeps_user_custom(self):
+    def test_current_send_and_voice_overrides_are_read_verbatim(self):
         with tempfile.TemporaryDirectory() as tmp:
             defaults = Path(tmp) / 'defaults'
             overrides = Path(tmp) / 'overrides'
             defaults.mkdir()
             overrides.mkdir()
-            (defaults / 'chat.send_message.md').write_text(
-                'Use only for side effects like capture_ref or stickers.', encoding='utf-8')
-            (overrides / 'chat.send_message.md').write_text(
-                "Send her a chat message. Write the way you actually text her: one thought per message.\n"
-                "When a reply has more than one beat, send them as separate messages in the same step instead of packing paragraphs into one.\n"
-                "Short replies can be one message, and sticker-only moments don't need text.\n"
-                "When you're done, don't write text after your last message (it isn't shown), or set done to true on that message and your turn ends there.\n\n"
-                "A transfer or a gift goes out as its own bubble.\nKeep replies concise and warm.",
-                encoding='utf-8',
-            )
             store = PromptStore(defaults, overrides)
-            merged = store.text('chat.send_message')
-            self.assertIn('Use only for side effects like capture_ref or stickers.', merged)
-            self.assertIn('A transfer or a gift goes out as its own bubble.', merged)
-            self.assertIn('Keep replies concise and warm.', merged)
-            self.assertNotIn('one thought per message', merged)
-            self.assertNotIn("it isn't shown", merged)
-
-    def test_local_legacy_send_override_preserves_style_but_not_old_delivery_rules(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            package_defaults = Path(__file__).resolve().parents[1] / 'veil' / 'prompts' / 'defaults'
-            override = root / 'chat.send_message.md'
-            original = (
-                "Send her a chat message. Write the way you actually text her: one thought per message — "
-                "a word, a sentence, a sticker, or a short ramble. If you have several things to say, "
-                "send them as separate messages in the same step; if it's one thing, send one; don't bundle "
-                "everything into one block. When you're done, don't write text after your last message "
-                "(it isn't shown), or set done to true on that message and your turn ends there.\n"
-                "Keep one thought per bubble."
-            )
-            override.write_text(original, encoding='utf-8')
-            store = PromptStore(package_defaults, root)
-            value = store.text('chat.send_message')
-            self.assertIn('In ordinary chat, write text replies directly', value)
-            self.assertIn('In autonomous turns, use this tool if you choose to send a chat message.', value)
-            self.assertIn('one thought per message', value)
-            self.assertIn('Keep one thought per bubble.', value)
-            self.assertNotIn('send them as separate messages', value)
-            self.assertNotIn("it isn't shown", value)
-            self.assertEqual(override.read_text(encoding='utf-8'), original)
-
-    def test_non_legacy_override_and_voice_frame_migration(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            defaults = Path(tmp) / 'defaults'
-            overrides = Path(tmp) / 'overrides'
-            defaults.mkdir()
-            overrides.mkdir()
-            (defaults / 'chat.send_message.md').write_text('Current default.', encoding='utf-8')
-            (defaults / 'voice.frame.md').write_text('Default frame.', encoding='utf-8')
-            (overrides / 'chat.send_message.md').write_text(
-                'Completely custom send note with no retired rules.', encoding='utf-8')
-            (overrides / 'voice.frame.md').write_text(
-                'Samples (one send_message call per line); custom note preserved.', encoding='utf-8')
-            store = PromptStore(defaults, overrides)
-            self.assertEqual(store.text('chat.send_message'), 'Completely custom send note with no retired rules.')
-            self.assertIn('in ordinary chat, paragraphs become separate bubbles',
-                          store.text('voice.frame'))
-            self.assertIn('custom note preserved.', store.text('voice.frame'))
+            for entry in ('chat.send_message', 'voice.frame'):
+                (defaults / (entry + '.md')).write_text('Current default.', encoding='utf-8')
+                text = 'Custom note.\nDo not replace this.'
+                path = overrides / (entry + '.md')
+                path.write_text(text, encoding='utf-8')
+                self.assertEqual(store.text(entry), text)
+                self.assertEqual(path.read_text(encoding='utf-8'), text)
 
 
 if __name__ == '__main__':

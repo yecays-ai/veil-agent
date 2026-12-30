@@ -206,17 +206,17 @@ test('detects the package layout and prefers the module launcher', async t => {
   for (const file of ['veil/server/web_launcher.py', 'veil/server/web_agent.py', '.venv/Scripts/python.exe'])
     await fs.writeFile(path.join(root, file), 'fake fixture');
   assert.equal(await validRoot(root), true);
-  assert.deepEqual(await launchArgs(root), ['-m', 'veil.server.web_launcher', '--no-browser']);
+  assert.deepEqual(await launchArgs(root), ['-m', 'veil.server.web_launcher']);
 });
 
-test('uses the legacy launcher for an old flat layout', async t => {
+test('old flat layout is not a supported Agent installation', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'veil-legacy-layout-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   await fs.mkdir(path.join(root, '.venv/Scripts'), { recursive: true });
   for (const file of ['web_launcher.py', 'web_agent.py', '.venv/Scripts/python.exe'])
     await fs.writeFile(path.join(root, file), 'fake fixture');
-  assert.equal(await validRoot(root), true);
-  assert.deepEqual(await launchArgs(root), [path.join(root, 'web_launcher.py'), '--no-browser']);
+  assert.equal(await validRoot(root), false);
+  await assert.rejects(connect(root, () => assert.fail('must not launch')), /setup.bat/);
 });
 
 test('reuses a ready authenticated service without launching or writing Agent data', async t => {
@@ -224,7 +224,8 @@ test('reuses a ready authenticated service without launching or writing Agent da
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   await fs.mkdir(path.join(root, 'data'));
   await fs.mkdir(path.join(root, '.venv/Scripts'), { recursive: true });
-  for (const file of ['web_launcher.py', 'web_agent.py', '.venv/Scripts/python.exe'])
+  await fs.mkdir(path.join(root, 'veil/server'), { recursive: true });
+  for (const file of ['veil/server/web_launcher.py', 'veil/server/web_agent.py', '.venv/Scripts/python.exe'])
     await fs.writeFile(path.join(root, file), 'fake fixture');
   const token = 'fictional_token_123456789';
   let ready = true, stopped = false, stopping = false;
@@ -273,12 +274,13 @@ test('explicit character choice persists as launch argument and a wrong role nev
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   await fs.mkdir(path.join(root, 'data'));
   await fs.mkdir(path.join(root, '.venv/Scripts'), { recursive: true });
-  for (const file of ['web_launcher.py', 'web_agent.py', '.venv/Scripts/python.exe'])
+  await fs.mkdir(path.join(root, 'veil/server'), { recursive: true });
+  for (const file of ['veil/server/web_launcher.py', 'veil/server/web_agent.py', '.venv/Scripts/python.exe'])
     await fs.writeFile(path.join(root, file), 'fake fixture');
   for (const role of ['ghost', 'nova', 'ignored']) await fs.mkdir(path.join(root, 'characters', role), {recursive:true});
   for (const role of ['ghost', 'nova']) await fs.writeFile(path.join(root, 'characters', role, 'character.toml'), 'name="fixture"');
   assert.deepEqual(await availableRoles(root), ['ghost','nova']);
-  assert.deepEqual(await launchArgs(root, 'nova'), [path.join(root, 'web_launcher.py'), '--no-browser', '--character', 'nova']);
+  assert.deepEqual(await launchArgs(root, 'nova'), ['-m', 'veil.server.web_launcher', '--character', 'nova']);
   let role='ghost', running=true, launches=[];
   const endpointFile=path.join(root,'data/web_service.json'), token='fake_role_token_123456789';
   const server=http.createServer((req,res)=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify({ready:running,stopped:!running,role_id:role}));});
@@ -300,7 +302,8 @@ test('acceptance data override never falls back to a normal launcher', async t =
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'veil-accept-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   await fs.mkdir(path.join(root, '.venv/Scripts'), { recursive: true });
-  for (const file of ['web_launcher.py', 'web_agent.py', '.venv/Scripts/python.exe'])
+  await fs.mkdir(path.join(root, 'veil/server'), { recursive: true });
+  for (const file of ['veil/server/web_launcher.py', 'veil/server/web_agent.py', '.venv/Scripts/python.exe'])
     await fs.writeFile(path.join(root, file), 'fake fixture');
   const previous = process.env.VEIL_AGENT_DATA;
   process.env.VEIL_AGENT_DATA = path.join(root, 'test-data');

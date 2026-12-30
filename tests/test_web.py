@@ -141,7 +141,7 @@ class WebTests(unittest.TestCase):
         self._attach_chat(chat)
         chat.life_records.set_auto_record_enabled(False)
         self.model.return_value = (_text_message('Hi.'), 100, 20, 0, 'stop')
-        for limit, decorated in ((6000, False), (32000, True)):
+        for limit, decorated in ((5750, False), (6000, True), (32000, True)):
             cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': limit}}})
             self.assertEqual(chat.send('Hi'), 'Hi.')
             names = {s['function']['name'] for s in self.model.call_args.kwargs['tools']}
@@ -2307,7 +2307,7 @@ class WebTests(unittest.TestCase):
         for wake in ('first', 'second'):
             with chat.background_turn(wake):
                 task = chat.paused_tasks.save_paused_task(
-                    chat, role='autonomy', autonomy=True, request_id=wake, goal=wake,
+                    chat, request_id=wake, goal=wake,
                     input_text=wake, failure_reason='offline')
                 ids.append(task['id'])
         self.assertTrue(self.call('/api/events')[1]['has_paused_tasks'])
@@ -3786,7 +3786,7 @@ class StartupErrorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             with patch.object(web_agent, 'ROOT', root):
-                self.assertEqual(web_agent.main(['--character', 'missing', '--no-browser']), 1)
+                self.assertEqual(web_agent.main(['--character', 'missing']), 1)
             error = root / 'data' / 'web_service_error.txt'
             self.assertTrue(error.read_text(encoding='utf-8').strip())
             with patch.object(web_launcher, 'STARTUP_ERROR', error):

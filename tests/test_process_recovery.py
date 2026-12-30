@@ -175,7 +175,7 @@ class ProcessRecoveryTests(unittest.TestCase):
                 with self.assertRaises(UserError) as caught:
                     Store(target / "data")
                 guidance = str(caught.exception)
-                for part in (str(safety), "backup_restore.py restore --backup", "--replace"):
+                for part in (str(safety), "-m veil.system.backup_restore restore --backup", "--replace"):
                     self.assertIn(part, guidance)
                 messages = []
                 _, second_safety = backup_restore.restore_backup(

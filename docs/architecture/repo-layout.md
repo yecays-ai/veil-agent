@@ -14,19 +14,9 @@
 | 安装、更新与恢复 | [安装与启动](../installation.md)、[冷备与恢复](../backup-and-restore.md)、[运维脚本](../../scripts/)、[系统维护](../../veil/system/) |
 | 测试与仓库体检 | [离线回归](../../tests/)、[桌面回归](../../desktop/tests/)、[CI 工作流](../../.github/workflows/)、[维护中心](../../maintenance/README.md) |
 
-## 根目录兼容入口
+## Python 命令入口
 
-这七个旧 Python 文件只做命令转发，仍用于旧桌面包、旧更新脚本和已保存命令；修改实现时应进入对应模块，不把逻辑放回兼容入口。
-
-| 根入口 | 实现 |
-| --- | --- |
-| `web_agent.py`、`web_launcher.py` | [本机服务](../../veil/server/) |
-| `veil_agent.py` | [聊天主循环](../../veil/core/veil_agent.py) |
-| `setup_fetch.py` | [文件工具安装](../../veil/integrations/setup_fetch.py) |
-| `backup_restore.py`、`data_repair.py` | [备份和数据修复](../../veil/system/) |
-| `veil_brain.py` | [Brain 诊断入口](../../veil/brain/storage/veil_brain.py) |
-
-回退到历史版本时使用 [离线回滚与重新打包](../installation.md#离线版本回滚与重新打包)，不要使用会拉取最新主线的普通更新脚本。
+Python 命令统一使用 `-m veil` 或对应 `veil.*` 模块，旧根目录转发文件不再维护。回退历史版本时使用 [离线回滚与重新打包](../installation.md#离线版本回滚与重新打包)，不要使用会拉取最新主线的普通更新脚本。
 
 ## 历史归档
 

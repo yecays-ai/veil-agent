@@ -402,23 +402,17 @@ tool_groups = [{groups}]
                 self.assertNotIn('样例相册'.encode(), data, path.name)
                 self.assertNotIn(b'synthetic_private_sleep_data', data, path.name)
 
-    def test_retired_desktop_group_does_not_break_upgraded_role(self):
+    def test_retired_tool_groups_are_rejected(self):
         from veil.core.agent_types import UserError
 
         root = Path(self.tmp.name)
         file = root / 'characters' / 'test' / 'character.toml'
-        old = file.read_text(encoding='utf-8').replace('tool_groups = [', 'tool_groups = ["desktop_files", "build", ')
-        file.write_text(old, encoding='utf-8')
-        self.assertEqual(load_character(root, 'test').tools['tool_groups'], PETER_GROUPS)
-        for legacy in ('"xiaohongshu"', '"xiaohongshu", "web"'):
-            with self.subTest(legacy=legacy):
-                migrated = old.replace('"web"', legacy)
-                file.write_text(migrated, encoding='utf-8')
-                self.assertEqual(load_character(root, 'test').tools['tool_groups'], PETER_GROUPS)
-
-        file.write_text(old.replace('desktop_files', 'unknown_group'), encoding='utf-8')
-        with self.assertRaises(UserError):
-            load_character(root, 'test')
+        current = file.read_text(encoding='utf-8')
+        for group in ('desktop_files', 'build', 'xiaohongshu', 'social', 'unknown_group'):
+            with self.subTest(group=group):
+                file.write_text(current.replace('tool_groups = [', f'tool_groups = ["{group}", '), encoding='utf-8')
+                with self.assertRaises(UserError):
+                    load_character(root, 'test')
 
     def names(self):
         return {item['function']['name'] for item in chat_tools.tool_schemas(self.chat)}
@@ -526,11 +520,11 @@ tool_groups = [{groups}]
         self.assertNotIn('mcp__nowhere__walk', names)
         self.assertNotIn('mcp__galatea_garden__nostos_status', names)
 
-    def test_old_habit_of_opening_social_opens_every_part(self):
+    def test_unoffered_social_group_does_not_open_tools(self):
         _, state, _ = chat_tools.expand_capability(self.chat, json.dumps({'groups': ['social']}))
-        self.assertEqual(state, '成功')
-        self.assertLessEqual({'mcp__galatea_garden__get_thread', 'mcp__galatea_garden__nostos_status',
-                              'mcp__nowhere__walk'}, self.names())
+        self.assertEqual(state, '被拒绝')
+        self.assertTrue({'mcp__galatea_garden__get_thread', 'mcp__galatea_garden__nostos_status',
+                         'mcp__nowhere__walk'}.isdisjoint(self.names()))
 
     def test_managed_github_is_grouped_by_provider_not_service_alias(self):
         custom = 'mcp__github__get_me'

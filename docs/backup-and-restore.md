@@ -15,7 +15,7 @@
 VEIL_BACKUP_DIR=X:\VEIL-backups
 ```
 
-手动备份：先退出 Peter，再运行 `.venv\Scripts\python.exe -m veil.system.backup_restore create --destination "X:\VEIL-backups"`（根目录 `backup_restore.py` 过渡兼容入口同样可用）。
+手动备份：先退出 Peter，再运行 `.venv\Scripts\python.exe -m veil.system.backup_restore create --destination "X:\VEIL-backups"`。
 
 > 如需在**不拉取最新 `main`** 的情况下将程序代码回退到某个历史提交并重新打包桌面版，请使用独立离线回滚脚本 `scripts\windows\rollback-version.cmd <目标提交>`（详见 `docs/installation.md`）。脚本会先检查未跟踪/被忽略文件与目标提交的路径冲突，默认不联网同步依赖；确需联网时显式加 `--allow-online-deps`。
 
@@ -33,8 +33,8 @@ VEIL_BACKUP_DIR=X:\VEIL-backups
 
 ```powershell
 $backup = "X:\VEIL-backups\VEIL-Agent-Backup-实际时间戳"
-.venv\Scripts\python.exe backup_restore.py verify --backup $backup
-.venv\Scripts\python.exe backup_restore.py restore --backup $backup --target "D:\VEIL-recovery" --replace
+.venv\Scripts\python.exe -m veil.system.backup_restore verify --backup $backup
+.venv\Scripts\python.exe -m veil.system.backup_restore restore --backup $backup --target "D:\VEIL-recovery" --replace
 ```
 
 - 桌面版设置只在「桌面版没有运行，并且当前位置还没有这些文件」时写回原位置；否则放进恢复目录所在文件夹里新建的 `restored-desktop-data-*` 文件夹，屏幕会写明；要使用就先完全关闭 VEIL，再手动复制进 `%APPDATA%\VEIL Desktop`。恢复不会覆盖正在使用的桌面配置。
@@ -55,7 +55,7 @@ $backup = "X:\VEIL-backups\VEIL-Agent-Backup-实际时间戳"
 
 ## 看看哪些东西在堆积
 
-`.venv\Scripts\python.exe backup_restore.py usage` 只统计数字，不删除任何东西：旧版留下的 `memory.backup-*`、遗留 `.tmp`、`*.before-restore-*` 安全副本、备份位置里的备份和中断留下的临时目录。
+`.venv\Scripts\python.exe -m veil.system.backup_restore usage` 只统计数字，不删除任何东西：旧版留下的 `memory.backup-*`、遗留 `.tmp`、`*.before-restore-*` 安全副本、备份位置里的备份和中断留下的临时目录。
 
 
 ### Brain 数据随整份冷备恢复

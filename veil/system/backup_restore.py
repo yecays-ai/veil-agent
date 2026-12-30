@@ -930,7 +930,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    # Keep the module entrypoint identical to the compatibility wrapper's BackupError types.
+    # Use canonical BackupError types shared with the ledger recovery module.
     from veil.system.backup_restore import main as backup_main
 
     raise SystemExit(backup_main())

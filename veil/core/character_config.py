@@ -216,8 +216,7 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
             'reply_later_max_pending': positive_int(tools.get('reply_later_max_pending', 3)),
             'reply_later_daily_wakes': positive_int(tools.get('reply_later_daily_wakes', 20)),
         }
-        groups = tuple('web' if group == 'xiaohongshu' else group for group in raw_tools.get('tool_groups', ())
-                       if group not in ('desktop_files', 'build'))
+        groups = tuple(raw_tools.get('tool_groups', ()))
         if any(not isinstance(item, str) or item not in TOOL_GROUPS for item in groups):
             raise ValueError('tools.tool_groups may only list: ' + ', '.join(TOOL_GROUPS))
         tools['tool_groups'] = tuple(dict.fromkeys(groups))
