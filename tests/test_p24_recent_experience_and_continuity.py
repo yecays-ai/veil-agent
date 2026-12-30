@@ -1,5 +1,6 @@
 from tests.chat_fixture import _model_script, _text_message, _tool_message
 from veil.chat.turn import BackgroundContext
+
 """P2-4: unified recent experience projection, visual glance, cross-day time, travel pack,
 budget-constrained multi-batch historical photos, and autonomy cleanup."""
 import base64
@@ -9,6 +10,7 @@ from dataclasses import replace
 from unittest.mock import Mock
 
 import test_chat
+
 from veil.autonomy.glance import GlanceController
 from veil.brain.recent_experiences import recent_experience_context
 from veil.core.agent_types import RequestFailed
@@ -47,7 +49,10 @@ class P24TimeAndCrossDayTests(unittest.TestCase):
 
 
     def test_history_rows_carry_one_absolute_minute_per_group(self):
-        from veil.chat.request_context import autonomy_message_facts, model_history_messages
+        from veil.chat.request_context import (
+            autonomy_message_facts,
+            model_history_messages,
+        )
         events = [
             {'role': 'user', 'content': '我要睡了', 'time': '2026-12-11T09:13:36+08:00', 'message_id': 'u1'},
             {'role': 'assistant', 'content': '晚安', 'time': '2026-12-11T09:13:54+08:00', 'message_id': 'a1'},
@@ -65,7 +70,10 @@ class P24TimeAndCrossDayTests(unittest.TestCase):
         self.assertEqual(contents[4], 'Hey, baby')  # old rows without a stored time stay untouched
 
     def test_ps_is_written_once_per_wake_with_the_fixed_silence_facts(self):
-        from veil.chat.request_context import autonomy_message_facts, model_history_messages
+        from veil.chat.request_context import (
+            autonomy_message_facts,
+            model_history_messages,
+        )
         rows = [
             {'role': 'user', 'content': 'bye', 'time': '2026-12-11T09:13:00+08:00', 'message_id': 'u1'},
             {'role': 'assistant', 'content': 'one', 'time': '2026-12-11T15:46:00+08:00',
@@ -302,8 +310,12 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
         }})
 
         ctx = recent_experience_context(self.store, self.cfg, now_stamp=now_dt.isoformat())
-        self.assertIn('Drink some water!', ctx)
-        self.assertIn(local_time_label(t1_pop, now_dt.isoformat()), ctx)
+        self.assertNotIn('Drink some water!', ctx)
+        from veil.interaction import visible_tool_timeline
+        receipts = visible_tool_timeline(self.store.read('test/tools.jsonl'), t1)
+        self.assertEqual(receipts[0]['time'], t1_pop)
+        self.assertIn('Drink some water!', receipts[0]['content'])
+        self.assertEqual(visible_tool_timeline(self.store.read('test/tools.jsonl'), t2), [])
         self.assertNotIn('Old Secret Tab', ctx)
         self.assertNotIn('Saw old tab content.', ctx)
 
@@ -357,7 +369,8 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
                 system = '\n'.join(str(m.get('content')) for m in messages if m['role'] == 'system')
                 self.assertIn('Take a break!', system)
                 self.assertEqual(system.count('Take a break!'), 1)
-                self.assertIn('"activity_id":"glance:' + glance_ts + '"', system)
+                self.assertIn('Chat timeline:', system)
+                self.assertIn(local_time_label(pop_ts, include_seconds=True), system)
                 if autonomy and not glance:
                     self.assertNotIn('Autonomous garden check.', system)
                 else:

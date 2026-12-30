@@ -3,7 +3,7 @@ from contextlib import contextmanager, nullcontext
 from threading import Condition, RLock
 
 from veil.chat.delivery import discard_message, save_message
-from veil.chat.interactions import is_private_note_reply
+from veil.chat.message_actions import is_private_note_reply
 from veil.chat.turn import turn_output
 from veil.core.agent_types import ChatOutput, UserError
 from veil.tools.recorded_tools import recorded_tool_name

@@ -21,7 +21,7 @@ from veil.brain.memory_native import NativeMemoryTools
 from veil.brain.memory_tool_protocol import turn_provenance
 from veil.brain.storage import brain_events, brain_read, brain_writer
 from veil.brain.storage.brain_lock import write_lock
-from veil.chat.interactions import delete_messages, edit_message
+from veil.chat.message_actions import delete_messages, edit_message
 from veil.core.veil_agent import Budget, Store
 
 

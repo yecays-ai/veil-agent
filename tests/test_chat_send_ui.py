@@ -3,21 +3,21 @@ import base64
 import json
 import os
 import re
+import unittest
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import replace
 from io import BytesIO
+from mimetypes import guess_type
 from pathlib import Path
 from threading import Event, Thread
-from urllib.parse import urlsplit
-from mimetypes import guess_type
-import unittest
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 import test_web as web
 from test_mobile_lan import serve
+
 from tests.chat_fixture import _text_message, _tool_message
 from veil.server.mobile_gateway import create_server
-
 
 ROOT = Path(__file__).resolve().parents[1]
 RENDERER = ROOT / "desktop/ui/dist"
@@ -648,7 +648,7 @@ class ChatSendUITests(unittest.TestCase):
             self.assertEqual([r['title'] for r in request('/api/life')['data']['records']], ['Fictional note'])
 
     def test_wallet_on_phone_and_desktop(self):
-        from veil.life.virtual_cards import create_virtual_card, act_on_virtual_card
+        from veil.life.virtual_cards import act_on_virtual_card, create_virtual_card
 
         fixture, token, request = self.paired_chat(name="Mira", user_name="River")
         fixture._attach_chat(fixture.hub.chat)
@@ -714,7 +714,7 @@ class ChatSendUITests(unittest.TestCase):
             self.assertEqual(account_balance(), 8816)
             fr.get_by_label('金额',exact=True).fill('10.50')
             fr.get_by_label('名称',exact=True).fill('Corrected lunch')
-            with patch('veil.chat.interactions._append_event', side_effect=OSError), self.assertLogs('veil.life.bookkeeping'):
+            with patch('veil.interaction._append_event', side_effect=OSError), self.assertLogs('veil.life.bookkeeping'):
                 fr.get_by_role('button',name='保存',exact=True).click()
                 expect(fr.get_by_role('dialog', name='账单详情')).to_be_hidden()
                 expect(fr.get_by_role('status')).to_contain_text('账本已保存')
@@ -899,7 +899,7 @@ class ChatSendUITests(unittest.TestCase):
             expect(phone.locator('[data-chat-draft]')).to_have_value('phone draft')
 
     def test_gift_receipts_on_phone_and_desktop(self):
-        from veil.life.virtual_cards import create_virtual_card, card_action
+        from veil.life.virtual_cards import card_action, create_virtual_card
         from veil.server.chat_timeline import bubble_fields
 
         fixture, token, request = self.paired_chat()
@@ -1572,7 +1572,7 @@ class ChatSendUITests(unittest.TestCase):
                 self.assertTrue(fixture.wait(lambda: any(row.get('content') == 'next draft edited'
                     for row in fixture.store.read('test/chat.jsonl'))))
                 if mobile:
-                    from veil.chat.interactions import execute_message_interact
+                    from veil.interaction import execute_message_interact
                     execute_message_interact(fixture.hub.chat, json.dumps({
                         'action': 'favorite', 'message_id': first, 'favorite': True,
                         'note': 'A fictional favorite reason.',

@@ -1,21 +1,24 @@
 """Runtime tool execution: built-in routing, MCP invocation, profile edits, subagents, and tracing."""
 import base64
+import json
+import sys
 from contextlib import nullcontext
 from dataclasses import replace
-import json
 from pathlib import Path
-import sys
 
-from veil.chat import bubbles, interactions, reply_text
-from veil.chat import reply_cadence as chat_cadence, tool_schemas as chat_tools
-from veil.chat.interactions import RecallRejected, execute_message_interact
+from veil.chat import bubbles, message_actions, reply_text
+from veil.chat import reply_cadence as chat_cadence
+from veil.chat import tool_schemas as chat_tools
+from veil.chat.message_actions import RecallRejected
 from veil.chat.turn import turn_approval
 from veil.core.agent_types import ToolRejected, UserError, _ToolExecution, now
 from veil.core.facts import decode_tool_arguments, wrap_untrusted_tool_data
 from veil.core.model_settings import request_output_capacity
 from veil.integrations.mcp_local import change_local
+from veil.interaction import execute_message_interact
 from veil.life import virtual_cards
-from veil.tools import approvals, pending_approvals as approval_requests, tool_failures
+from veil.tools import approvals, tool_failures
+from veil.tools import pending_approvals as approval_requests
 from veil.tools.tool_activity import private_browser_tool
 
 _UNSET_TOOL_SCHEMAS = object()
@@ -202,8 +205,8 @@ def _dispatch_builtin(chat, name, args, request_id, tool_call_id, autonomy, offe
         if not isinstance(mid := args.get('message_id'), str):
             return 'This recall request is not available.', '被拒绝', name
         try:
-            from veil.chat.interactions import recall_message
-            interactions.publish_own_recall(chat, recall_message(chat, mid, 'assistant'))
+            from veil.chat.message_actions import recall_message
+            message_actions.publish_own_recall(chat, recall_message(chat, mid, 'assistant'))
             return 'Message withdrawn.', '成功', name
         except RecallRejected as exc:
             return f'Not withdrawn: {exc} The message stays as it is.', '被拒绝', name

@@ -10,6 +10,7 @@
 | 记忆与 Dream | [记忆工具](../../veil/brain/memory_native.py)、[读写与版本](../../veil/brain/storage/)、[召回](../../veil/brain/recall/)、[Dream](../../veil/brain/cognitive_consolidation.py) |
 | 生活、日历与账本 | [生活模块](../../veil/life/)、[账本前端](../../desktop/bookkeeping/) |
 | 权限与实机工具 | [工具分组和审批](../../veil/tools/)、[Windows 入口](../../veil/windows/)、[外部集成](../../veil/integrations/) |
+| 交互感知、行为状态与通知 | [交互事件与时间线](../../veil/interaction.py)，[聊天消息处理](../../veil/chat/processing.py)，[消息修改与撤回](../../veil/chat/message_actions.py) |
 | Electron、HTTP 与手机 | [桌面壳](../../desktop/main.cjs)、[本机服务](../../veil/server/)、[电脑与手机共享组件](../../desktop/ui/src/)、[手机主页外壳](../../desktop/ui/phone/) |
 | 安装、更新与恢复 | [安装与启动](../installation.md)、[冷备与恢复](../backup-and-restore.md)、[运维脚本](../../scripts/)、[系统维护](../../veil/system/) |
 | 测试与仓库体检 | [离线回归](../../tests/)、[桌面回归](../../desktop/tests/)、[CI 工作流](../../.github/workflows/)、[维护中心](../../maintenance/README.md) |

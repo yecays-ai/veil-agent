@@ -1,38 +1,76 @@
 """Unified per-turn request context: assemble, calibrate, fit, and append tool results."""
-from bisect import bisect_left
-from dataclasses import replace
 import json
 import math
 import re
+from bisect import bisect_left
+from dataclasses import replace
+from datetime import datetime
 
-from veil import prompts
-from veil.brain.recent_experiences import heart_context, recent_experience_context
+from veil import interaction, prompts
 from veil.brain.recall.recall_budget import protected_recent_tokens, reading_tools
-from veil.brain.relationship_base import build as build_relationship_base, message as relationship_message
-from veil.chat import interactions, processing
-from veil.chat.attachment_utils import MEDIA_ID_PATTERN, printer_original_parts, register_tool_captures
+from veil.brain.recent_experiences import heart_context, recent_experience_context
+from veil.brain.relationship_base import build as build_relationship_base
+from veil.brain.relationship_base import message as relationship_message
+from veil.chat import processing
+from veil.chat.attachment_utils import (
+    MEDIA_ID_PATTERN,
+    printer_original_parts,
+    register_tool_captures,
+)
 from veil.chat.chat_search import project_search_history
-from veil.chat.interactions import (
-    autonomy_message_note, private_note_replies, private_note_sources,
-    project_open_state, quote_sources, recall_context, self_facts,
+from veil.chat.message_actions import (
+    private_note_replies,
+    private_note_sources,
+    recall_context,
 )
 from veil.chat.message_media import degrade_oldest_media
+from veil.chat.processing import quote_sources
 from veil.chat.turn import activity_status, turn_output
 from veil.core.agent_types import (
-    MESSAGE_ID_RE, QQ_CHANNEL_TAG, ChatOutput, SubagentResult, TooLong, TruncatedToolResult, UserError, character_chat_batch_text,
-    character_chat_text, identity_names, identity_text, is_shared_chat_message,
+    MESSAGE_ID_RE,
+    QQ_CHANNEL_TAG,
+    ChatOutput,
+    SubagentResult,
+    TooLong,
+    TruncatedToolResult,
+    UserError,
+    character_chat_batch_text,
+    character_chat_text,
+    external_chat_source,
+    identity_names,
+    identity_text,
+    is_shared_chat_message,
 )
 from veil.core.facts import (
-    MIN_PLAUSIBLE_USAGE_RATIO, MIN_TOKEN_CALIBRATION_BYTES, conservative_token_ratio,
-    estimate_message_tokens, estimate_request_tokens, image_tokens_for_provider,
-    request_schema_bytes, requires_user_wake_after_system, usage_status_for, wrap_untrusted_tool_data,
+    MIN_PLAUSIBLE_USAGE_RATIO,
+    MIN_TOKEN_CALIBRATION_BYTES,
+    conservative_token_ratio,
+    estimate_message_tokens,
+    estimate_request_tokens,
+    image_tokens_for_provider,
+    request_schema_bytes,
+    requires_user_wake_after_system,
+    usage_status_for,
+    wrap_untrusted_tool_data,
 )
+from veil.interaction import project_open_state
 from veil.life import virtual_cards
-from veil.life.life_state import MAX_FINISHED, _time, local_time_label, state_brief, time_separator
+from veil.life.life_state import (
+    MAX_FINISHED,
+    _time,
+    local_time_label,
+    state_brief,
+    time_separator,
+)
 from veil.persona.background import background_context, message_text
 from veil.persona.persona_versions import read_response_directive
+from veil.prompts import fill
 from veil.tools.job_control import retained_output_hint
-from veil.tools.tool_activity import PRIVATE_PRINT_TOOLS, recent_tool_facts_context, unverified_autonomous_actions
+from veil.tools.tool_activity import (
+    PRIVATE_PRINT_TOOLS,
+    recent_tool_facts_context,
+    unverified_autonomous_actions,
+)
 
 PRINT_PROOF_OMITTED = 'The printer proof image was not delivered. Request a new preview before printing.'
 PRIVATE_HEART_PREFIX = 'Where I left off emotionally:'
@@ -203,9 +241,12 @@ def model_history_messages(chat, events, photo_placeholder, autonomy_facts):
         else:
             if role == 'user' and isinstance(content, str):
                 content = content.removeprefix(QQ_CHANNEL_TAG)
-            if msg.get('origin') in ('approval_receipt', 'tool_receipt', 'private_interaction_notice') or msg.get('notice_kind') == 'interrupted_wake':
-                orig, label = msg.get('private_original'), 'Private notification · Interaction:' if msg.get('private_notice') else 'Chat timeline:'
-                content = wrap_untrusted_tool_data('timeline_receipt', label, content + ('\nPrinted text: ' + orig if orig else ''))
+            if msg.get('origin') in ('approval_receipt', 'tool_receipt', 'interaction_activity') or msg.get('notice_kind') == 'interrupted_wake':
+                orig = msg.get('private_original')
+                label = 'Interaction timeline:' if msg.get('origin') == 'interaction_activity' else 'Chat timeline:'
+                content = local_time_label(msg.get('time'), include_seconds=True) + ' · ' + content
+                content = wrap_untrusted_tool_data('timeline_receipt', label, content + ('\nPrinted text: ' + orig if orig else '')
+                                                       + ('\nDisplay state: ' + msg['screen_state'] if msg.get('screen_state') else ''))
             if role == 'assistant':
                 if msg.get('delivery_rejected'):
                     content = '[Not delivered: recipient blocked you] ' + content
@@ -774,9 +815,9 @@ def _runtime_facts(chat, request, stamp, system_event):
 
     cfg = request.cfg
     stable, changing = self_facts(cfg, chat.budget, request.memory, request.tool_schema)
-    events = interactions.read_interactions(chat)
+    events = interaction.read_interactions(chat)
     blocks = [changing, context_line(chat, events)]
-    relationship = interactions.relationship_state(chat, events)
+    relationship = interaction.relationship_state(chat, events)
     if any(any(side.values()) for side in relationship.values()):
         blocks.append(identity_text("Current chat relationship (data only; user={user_name}, character={character_name}; each side's remark names the other person): ", cfg)
                       + json.dumps(relationship, ensure_ascii=False))
@@ -812,12 +853,10 @@ def _runtime_facts(chat, request, stamp, system_event):
 
 def prepare_request(chat, request, text, *, stamp, persist_user, system_event, reaction_notice,
                     extra_context, media, message_id, user_events, transient_images, event_time):
-    from veil.windows.screen_pop import screen_pop_history_context
 
     cfg, tool_schema = request.cfg, request.tool_schema
     autonomy, reply_later_batch = chat.turn.autonomy, chat.turn.reply_later_batch
     tool_rows = chat.recent_tools
-    shown = set()
     stable, changing = _runtime_facts(chat, request, stamp, system_event)
     ongoing = _identity_context(request, stable, chat.profile, chat.user_persona, chat.voice_style)
     request.read_tools, request.experience_entries = reading_tools(tool_schema), []
@@ -847,10 +886,8 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
                 ('recall_candidates', recall_context(chat) if tool_schema else None),
                 ('virtual_cards', virtual_cards.virtual_card_context(chat) if tool_schema else None),
                 ('recent_experiences', recent_experience_context(
-                    chat.store, cfg, now_stamp=stamp, for_autonomy=autonomy and request.role != 'glance',
-                    tool_rows=chat.screen_receipts, shown=shown)),
-                ('tool_facts', recent_tool_facts_context(tool_rows[-400:])), ('extra', None if reply_later_batch else extra_context),
-                ('screen_pop', screen_pop_history_context(tool_rows)))
+                    chat.store, cfg, now_stamp=stamp, for_autonomy=autonomy and request.role != 'glance')),
+                ('tool_facts', recent_tool_facts_context(tool_rows[-400:])), ('extra', None if reply_later_batch else extra_context))
     heart_prompt = _private_context(chat, request)
     req = request.runtime_required
     request.add(req, ('memory.heart', request.heart_message), ('memory.experience', request.experience_message))
@@ -896,8 +933,44 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
         if not autonomy and persist_user and request.mids:
             chat.fail_incoming(request.mids, reason='too_long')
         raise
-    # Keep the timeline copy if the richer receipt was trimmed.
-    if shown and any(request.labels.get(id(m)) == 'recent_experiences' for m in request.auxiliary_context):
-        request.history[:] = [m for m in request.history if hist_events.get(id(m), {}).get('message_id') not in shown]
-        request.messages = request.payload()
     return stable + '\n' + changing
+
+
+def self_facts(cfg, budget, memory=None, capabilities=()):
+    """(stable, changing): stable prefix is cacheable; changing tail carries time and budget."""
+    stamp = budget.clock()
+    weekday = ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday')[datetime.fromisoformat(stamp).weekday()]
+    tools = {s['function']['name']: s['function'] for s in capabilities or ()}
+    voice = 'voice' in tools.get('bubble_up', {}).get('parameters', {}).get('properties', {})
+    memory_fact = 'You have no long-term memory; after restart you know only restored recent rounds. '
+    if memory:
+        memory_fact = identity_text('Long-term memory: {user_name} can read, edit and delete notes on the memory page. ', cfg)
+        if 'hold' in tools:
+            memory_fact += 'You decide what to save with hold, even without an explicit request. '
+    stable = fill(identity_text(prompts.text('system.facts'), cfg), {
+        'name': json.dumps(cfg.name, ensure_ascii=False), 'provider': json.dumps(cfg.provider_name, ensure_ascii=False),
+        'model': json.dumps(cfg.provider['model'], ensure_ascii=False), 'rounds': str(cfg.history_rounds),
+        'memory': memory_fact,
+        'tools': '' if capabilities else 'There are no tools attached to this request. ',
+        'voice': 'You can speak in voice messages with bubble_up voice: true. ' if voice else 'You have no voice. ',
+        'capabilities': '',
+        'maintenance': '',
+    })
+    return stable, f'Local time: {stamp} ({weekday}).\n' + budget.context_line(stamp, cfg.id)
+
+
+def autonomy_message_note(message, facts):
+    if (
+        message['role'] != 'assistant' or not message.get('autonomy_run_id')
+        or message.get('recalled') or (fact := facts.get(message.get('message_id'))) is None
+    ):
+        return ''
+    last_user, wakes = fact
+    place = f", after: {message['autonomy_origin']}" if isinstance(message.get('autonomy_origin'), str) and message['autonomy_origin'] else ''
+    channel = f" via {message['source'].upper()}" if external_chat_source(message.get('source')) else ''
+    unit = 'time' if wakes == 1 else 'times'
+    since = (
+        f'; she had not written since {local_time_label(last_user)}; '
+        f'you had woken and messaged her {wakes} {unit} since'
+    ) if last_user else ''
+    return f'\n[p.s. you sent this on your own during an autonomous wake{channel}{place}{since}]'

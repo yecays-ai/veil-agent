@@ -3,7 +3,7 @@ import re
 from collections import Counter
 
 from veil.brain.recent_experiences import record_heart
-from veil.chat import interactions
+from veil.chat import message_actions
 from veil.chat.turn import turn_output
 from veil.core.agent_types import ChatOutput, RequestFailed, UserError, now
 
@@ -76,7 +76,7 @@ def split_bubbles(text, tools, *, sent=()):
 
 def manage_thought(chat, arguments):
     if chat.turn.thought_sources is None:
-        chat.turn.thought_sources = interactions.private_note_sources(chat)
+        chat.turn.thought_sources = message_actions.private_note_sources(chat)
     source = None if chat.turn.autonomy else chat.turn.request_id
     if source:
         chat.turn.thought_sources.add(source)
@@ -127,7 +127,7 @@ def commit_private_note(chat, request_id, message_ids):
             note = dict(chat.turn.private_note or {})
             if chat.turn.created_idea:
                 note['thought_source'] = request_id
-            if interactions.attach_private_note(chat, request_id, message_ids, note):
+            if message_actions.attach_private_note(chat, request_id, message_ids, note):
                 chat.turn.created_idea = False
                 chat.turn.recorded_heart = note.get('heart_note')
     except (OSError, UserError) as exc:

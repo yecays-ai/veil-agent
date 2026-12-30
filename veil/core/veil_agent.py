@@ -1,37 +1,62 @@
 """Assemble a chat session and route its turns."""
-from collections import deque
-from contextlib import ExitStack, contextmanager
-from dataclasses import replace
 import json
-from pathlib import Path
 import threading
 import uuid
+from contextlib import ExitStack, contextmanager
+from dataclasses import replace
+from pathlib import Path
 
-from veil import prompts
+from veil import interaction, prompts
 from veil.autonomy import long_tasks
-from veil.chat import (
-    delivery as chat_delivery, interactions as chat_interactions, processing,
-    reply_cadence as chat_cadence, tool_schemas as chat_tools,
-)
+from veil.chat import delivery as chat_delivery
+from veil.chat import message_actions, processing
+from veil.chat import reply_cadence as chat_cadence
+from veil.chat import tool_schemas as chat_tools
 from veil.chat.autonomy_messages import AutonomyOutbox
-from veil.chat.interactions import private_interaction_notices, self_facts as self_facts
 from veil.chat.message_media import MessageMedia, compact_media
 from veil.chat.request_context import (
-    autonomy_message_facts, model_history_messages, prepare_request, start_request,
+    autonomy_message_facts,
+    model_history_messages,
+    prepare_request,
+    start_request,
 )
-from veil.chat.turn import TurnState, background_turn
-from veil.chat.session import pending_deletion_context as pending_deletion_context, run_chat as run_chat
+from veil.chat.request_context import self_facts as self_facts
+from veil.chat.session import pending_deletion_context as pending_deletion_context
+from veil.chat.session import run_chat as run_chat
 from veil.chat.tool_turn import ToolTurn
+from veil.chat.turn import TurnState, background_turn
+from veil.core import agent_types
 from veil.core.agent_types import (
-    AUTONOMY_WAKE as AUTONOMY_WAKE, BudgetExceeded, ChatOutput as ChatOutput, EmptyReplyError,
-    LifeNotice, RequestFailed, RequestNotSent, TooLong, UserError, external_chat_source,
-    character_can_read_chat, character_chat_batch_text, identity_text, now, timeline_time,
+    AUTONOMY_WAKE as AUTONOMY_WAKE,
 )
-from veil.core.budget import ActivityState as ActivityState, Budget as Budget
-from veil.core.character_config import Character as Character, load_character as load_character
+from veil.core.agent_types import (
+    BudgetExceeded,
+    EmptyReplyError,
+    LifeNotice,
+    RequestFailed,
+    RequestNotSent,
+    TooLong,
+    UserError,
+    character_chat_batch_text,
+    external_chat_source,
+    identity_text,
+    now,
+    timeline_time,
+)
+from veil.core.agent_types import (
+    ChatOutput as ChatOutput,
+)
+from veil.core.budget import ActivityState as ActivityState
+from veil.core.budget import Budget as Budget
+from veil.core.character_config import Character as Character
+from veil.core.character_config import load_character as load_character
 from veil.core.facts import (
     estimate_message_tokens as estimate_message_tokens,
+)
+from veil.core.facts import (
     estimate_request_tokens as estimate_request_tokens,
+)
+from veil.core.facts import (
     request_byte_size as request_byte_size,
 )
 from veil.core.model_client import make_model as make_model
@@ -42,7 +67,6 @@ from veil.persona import persona_versions
 from veil.persona.background import append_context_log, request_kind
 from veil.persona.voice_style import VoiceStyle
 from veil.system.ledger_recovery import Store as Store
-from veil.tools.tool_activity import visible_tool_timeline
 
 _CHANNEL_HOOKS = frozenset({
     'message_receipt_output', 'sticker_library', 'claim_steer', 'steer_pending', 'screen_pop_handler',
@@ -118,7 +142,7 @@ class Chat:
             if self.memory is not None:
                 self.memory.reverify_relationship_evidence = self.profile.reverify_relationship_evidence
                 if getattr(self.memory, 'recovered_chat_changes', False):
-                    chat_interactions._recheck_evidence(self, (), True)
+                    message_actions._recheck_evidence(self, (), True)
         if getattr(cfg, 'user_persona', None) and getattr(cfg, 'persona_path', None):
             from veil.persona.user_persona import UserPersona
             self.user_persona = UserPersona(Path(cfg.persona_path).parent, cfg.user_persona, cfg=cfg)
@@ -127,7 +151,7 @@ class Chat:
             self.pending_replacements.update(mid for row in store.read_incremental(self.path)
                                              for mid in row.get('replaced_message_ids', ()))
         if self.pending_replacements:
-            chat_interactions.retire_changed_sources(self, replaced=self.pending_replacements)
+            message_actions.retire_changed_sources(self, replaced=self.pending_replacements)
         exp_cfg = (getattr(cfg, 'memory', None) or {}).get('experience')
         if exp_cfg is not None and self.memory is not None and hasattr(self.memory, 'event_memory'):
             from veil.brain.experience_memory import ExperienceMemory, load_settings
@@ -220,7 +244,7 @@ class Chat:
                 events = ledger['rows'] + extra if ledger else []
                 if start > len(events):
                     raise UserError('新对话状态无法读取，已停止；请保留 data 文件夹。')
-                groups = chat_interactions.conversation_groups(events, start, notices=notices, ledger=None if extra else ledger)
+                groups = processing.conversation_groups(events, start, notices=notices, ledger=None if extra else ledger)
         except (KeyError, ValueError, TypeError) as exc:
             raise UserError('聊天记录无法读取，已停止；请保留 data 文件夹。') from exc
         total, keep = len(groups), history_keep(len(groups), self.cfg.history_rounds)
@@ -229,25 +253,15 @@ class Chat:
         cutoff = groups[0][0].get('time', '') if dropped else (state.get('started_at') or (events[start - 1].get('time', '') if start else ''))
         self.history_window = {'session_start': state.get('started_at') or (events[start - 1].get('time') if start else ''),
                                'total_rounds': total, 'kept_rounds': keep, 'dropped_rounds': len(dropped), 'dropped_since': oldest, 'cutoff': cutoff}
-        history = [{**m, 'message_id': chat_interactions.message_id_for(m), 'origin': m.get('origin', 'reply')} for g in groups for m in g]
+        history = [{**m, 'message_id': agent_types.message_id_for(m), 'origin': m.get('origin', 'reply')} for g in groups for m in g]
         history.extend(row for row in notices if not cutoff or timeline_time(row.get('time')) > timeline_time(cutoff))
-        from veil.brain.recent_experiences import MAX_ITEMS
         tool_rows = self.store.read_incremental(f'{self.cfg.id}/tools.jsonl')
         self.recent_tools = tool_rows[-2000:]
-        self.screen_receipts = deque(maxlen=MAX_ITEMS)
-        self.history_events = sorted([
-            *self.user_notices.with_history(history, after=cutoff), *self.pending_approvals.timeline(cutoff),
-            *visible_tool_timeline(tool_rows, cutoff, screen_receipts=self.screen_receipts),
-        ], key=lambda r: timeline_time(r.get('time')))
-        interaction_events = chat_interactions.read_interactions(self)
-        self.model_history_events = sorted([
-            *(r for r in self.history_events if not r.get('notice_pending') and character_can_read_chat(r)),
-            *private_interaction_notices(self, after=cutoff, exclude=reaction_notice, chat_events=events,
-                                         interaction_events=interaction_events),
-        ], key=lambda r: timeline_time(r.get('time')))
+        self.history_events, self.model_history_events = interaction.project_chat_timeline(
+            self, history, cutoff, tool_rows, chat_events=events, reaction_notice=reaction_notice)
         model_history = model_history_messages(
             self, self.model_history_events, identity_text('[{user_name} sent a photo]', self.cfg),
-            autonomy_facts=autonomy_message_facts(events[start:], id_for=chat_interactions.message_id_for)
+            autonomy_facts=autonomy_message_facts(events[start:], id_for=agent_types.message_id_for)
             if any(m.get('autonomy_run_id') for m in self.model_history_events) else {})
         return model_history, sum(any(m['role'] == 'assistant' for m in g) for g in groups)
 
@@ -436,7 +450,7 @@ class Chat:
             if is_glance or (not autonomy and not kwargs.get('system_event')):
                 stack.enter_context(self.pending_approvals.grant_for_turn(self.budget, 'glance' if is_glance else 'chat'))
             if self.pending_replacements:
-                chat_interactions.retire_changed_sources(self, replaced=self.pending_replacements)
+                message_actions.retire_changed_sources(self, replaced=self.pending_replacements)
             hidden = self.pending_replacements.union(r['message_id'] for r in kwargs.get('replaced_replies') or ())
             if hidden and (omit := getattr(self.memory, 'without_chat_drafts', None)):
                 stack.enter_context(omit(hidden))

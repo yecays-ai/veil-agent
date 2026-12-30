@@ -8,13 +8,12 @@ from functools import partial
 from itertools import count
 from os.path import commonprefix
 
-from veil import prompts
+from veil import interaction, prompts
 from veil.brain.content_safety import (
     contains_secret,
     redact_text,
     safe_tool_activity_detail,
 )
-from veil.chat import interactions as chat_interactions
 from veil.chat import processing, reply_text
 from veil.chat import tool_schemas as chat_tools
 from veil.chat.attachment_utils import voice_recording
@@ -307,7 +306,7 @@ class ToolTurn:
                 autonomy=self.turn.autonomy, tool_turn=self.tools_enabled, precomputed_tokens=estimated, reservation=hold,
                 previous_usage=(self.context.measured_tokens, self.context.measured_bytes),
                 prepare_step=self._prepare_model_step,
-                voice_listener=partial(chat_interactions.record_character_voice_listen, self.chat))
+                voice_listener=partial(interaction.record_character_voice_listen, self.chat))
         except TooLong:
             self._log_step_context(self.offered, step, estimated, sent=False, usage_status='preflight',
                                    last_actual_input_tokens=self.context.measured_tokens, last_actual_input_bytes=self.context.measured_bytes,

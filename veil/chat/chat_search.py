@@ -1,21 +1,37 @@
 """Search saved chat and tool history beyond the current model context."""
-from datetime import datetime
 import json
-from hashlib import sha256
 import re
+from datetime import datetime
+from hashlib import sha256
 
 from veil.brain.content_safety import safe_tool_activity_detail
 from veil.brain.learned_evidence import message_version
 from veil.chat.attachment_utils import CaptureToolResult
-from veil.chat.interactions import (
-    MESSAGE_ID_RE, chat_rows, find_chat_row, is_replaced_reply, project_message_states, record_character_chat_review, record_whisper_opened,
+from veil.chat.processing import chat_rows, find_chat_row, is_replaced_reply
+from veil.core.agent_types import (
+    MESSAGE_ID_RE,
+    UserError,
+    character_can_read_chat,
+    character_chat_text,
+    is_shared_chat_message,
+    user_name,
+    whisper_payload,
 )
-from veil.core.agent_types import UserError, character_can_read_chat, character_chat_text, is_shared_chat_message, user_name, whisper_payload
 from veil.core.facts import text_page
+from veil.interaction import (
+    project_message_states,
+    record_character_chat_review,
+    record_whisper_opened,
+)
 from veil.tools.recorded_tools import recorded_tool_name
 from veil.tools.tool_facts import (
-    DEFAULT_RESULT_BYTES, RESULT_VISIBILITY, _clip_result, classify_tool_fact_row, strip_link_credentials,
-    tool_fact_rows, tool_fact_status,
+    DEFAULT_RESULT_BYTES,
+    RESULT_VISIBILITY,
+    _clip_result,
+    classify_tool_fact_row,
+    strip_link_credentials,
+    tool_fact_rows,
+    tool_fact_status,
 )
 
 CONTEXT_EACH_SIDE, MAX_EXCERPTS, MAX_KEYWORDS, BROWSE_MESSAGES, MESSAGE_CHARS, NEIGHBOUR_WINDOW = 2, 5, 6, 30, 200, 3

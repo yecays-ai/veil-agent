@@ -1,44 +1,63 @@
 """Local browser front end for the same chat loop the terminal uses."""
-from concurrent.futures import Future
-from contextlib import nullcontext
 import argparse
 import bisect
-from collections import OrderedDict
-from decimal import Decimal
 import logging
-from pathlib import Path
 import secrets
 import sys
 import threading
 import time
+from collections import OrderedDict
+from concurrent.futures import Future
+from contextlib import nullcontext
+from decimal import Decimal
+from pathlib import Path
 
+from veil import interaction
 from veil.autonomy import phone_push
 from veil.autonomy.autonomy import AutonomyController, BackgroundRunState
 from veil.autonomy.glance import GlanceController
-from veil.chat import interactions as chat_interactions, tool_schemas as chat_tools
-from veil.chat.attachment_utils import MEDIA_ID_PATTERN, MediaFiles, media_ids as _media_ids
+from veil.chat import message_actions, processing
+from veil.chat import tool_schemas as chat_tools
+from veil.chat.attachment_utils import MEDIA_ID_PATTERN, MediaFiles
+from veil.chat.attachment_utils import media_ids as _media_ids
 from veil.chat.message_media import compact_media
 from veil.chat.processing import latest_read_message_id
 from veil.chat.session import is_chat_command, run_chat
-from veil.core.agent_types import RequestNotSent, SavedBubble, UserError, external_chat_source, identity_names, now
+from veil.core.agent_types import (
+    RequestNotSent,
+    SavedBubble,
+    UserError,
+    external_chat_source,
+    identity_names,
+    now,
+)
 from veil.core.budget import ActivityState
 from veil.core.model_settings import SettingsConflict
 from veil.core.veil_agent import load_chat_profile, prepare_chat
+from veil.interaction import visible_tool_timeline
 from veil.paths import PROJECT_ROOT as ROOT
 from veil.server import activity_view, settings_notices
 from veil.server.chat_timeline import (
-    MEDIA_WARNING, ChatAction, bubble_fields, project_timeline_quotes, queue_request_reply, restore_chat_timeline,
-)
-from veil.server.input_coordinator import (
-    ChatInput as ChatInput,
-    InputCoordinator as InputCoordinator,
-    SubmissionReceipt,
+    MEDIA_WARNING,
+    ChatAction,
+    bubble_fields,
+    project_timeline_quotes,
+    queue_request_reply,
+    restore_chat_timeline,
 )
 from veil.server.http_transport import Listener
+from veil.server.input_coordinator import (
+    ChatInput as ChatInput,
+)
+from veil.server.input_coordinator import (
+    InputCoordinator as InputCoordinator,
+)
+from veil.server.input_coordinator import (
+    SubmissionReceipt,
+)
 from veil.server.local_http import LocalRequestHandler, clear_endpoint, save_endpoint
 from veil.system.ledger_recovery import Store
 from veil.tools import user_notices
-from veil.tools.tool_activity import visible_tool_timeline
 from veil.tools.tool_facts import append_tool_receipt
 from veil.windows.screen_pop import ScreenPop
 
@@ -294,7 +313,7 @@ class Hub:
                 try:
                     if self.chat:
                         with self.chat.store.mutex:
-                            chat_interactions.retire_submissions(self.chat, voice_draft=media_id)
+                            message_actions.retire_submissions(self.chat, voice_draft=media_id)
                 finally:
                     self.media.discard(media_id)
         except (OSError, UserError):
@@ -471,7 +490,7 @@ class Hub:
         if command and (media_id is not None or after_media is not None):
             return SubmissionReceipt('media_command')
         inputs = self.input_coordinator
-        digest = chat_interactions.submission_digest(text, media_ids, reply_to)
+        digest = processing.submission_digest(text, media_ids, reply_to)
         item = ChatInput(text, None, message_id=request_id, persisted=self.chat is not None, source=source,
                          after_media=after_media, reply_to=reply_to)
         with inputs.admission(item, digest) as rejected:
@@ -479,7 +498,7 @@ class Hub:
                 return SubmissionReceipt(rejected)
             chat, external = self.chat, external_chat_source(source)
             received = received or now()
-            if reply_to and (command or not chat or not chat_interactions.quote_sources(chat, [{'reply_to': reply_to}])):
+            if reply_to and (command or not chat or not processing.quote_sources(chat, [{'reply_to': reply_to}])):
                 return SubmissionReceipt('quote')
             media, blocked = None, False
             try:
@@ -488,7 +507,7 @@ class Hub:
                     return SubmissionReceipt('media')
                 local = item.persisted and not external
                 with chat.store.mutex if local else nullcontext():
-                    blocked = local and not command and chat_interactions.relationship_state(chat)['character']['blocked']
+                    blocked = local and not command and interaction.relationship_state(chat)['character']['blocked']
                     if blocked:
                         row = {'role': 'user', 'content': text, 'message_id': request_id, 'request_id': request_id,
                                'source': source, 'time': received, 'delivery_rejected': 'blocked', 'submission_digest': digest.hex(),
@@ -565,9 +584,9 @@ class Hub:
         if not notices:
             return {}
         changes = {}
-        for item in chat_interactions.read_interactions(self.chat):
+        for item in interaction.read_interactions(self.chat):
             if item.get('message_id') == mid and (notice := notices.get(item['at'])):
-                if activity := chat_interactions.interaction_activity(self.chat, item, row):
+                if activity := interaction.interaction_activity(self.chat, item, row):
                     changes[notice['id']] = notice['text'] = activity['text']
         return {'activity_texts': changes}
 
@@ -749,7 +768,7 @@ def _restore_chat(chat, hub):
     incoming, settled = chat.recover_uncommitted_incoming(history)
     inputs.restore_receipts(settled, hub.media.info)
     unsent = [{**row, 'delivery_rejected': 'unsent'} for row, state in settled
-              if state == 'failed' and chat_interactions.local_text_submission(row)
+              if state == 'failed' and message_actions.local_text_submission(row)
               and not is_chat_command(row['content']) and row.get('time', '') >= chat.history_window['cutoff']]
     restore_chat_timeline(hub, chat, unsent=unsent)
     tracked_voice = {m['id'] for row in history if isinstance(m := row.get('media'), dict) and m.get('kind') == 'voice'}
@@ -760,13 +779,13 @@ def _restore_chat(chat, hub):
             native = row.get('native_audio') and not row.get('stopped') and chat.accepts_voice_audio(media)
             if not external_chat_source(source) and (info.get('delivery_error') or not (native or (info.get('transcript') or '').strip())):
                 hub.finish_media_submission(False, row['content'], media, mid, source)
-                inputs.accept(mid, chat_interactions.receipt_digest(row))
+                inputs.accept(mid, processing.receipt_digest(row))
                 continue
             tracked_voice.add(media['id'])
         item = ChatInput(row.get('content') or '', media, message_id=mid, persisted=True, source=source,
                          after_media=row.get('after_media'), reply_to=row.get('reply_to'))
         item.stopped = row.get('stopped', False)
-        hub._enqueue(item, media, row.get('time'), chat_interactions.receipt_digest(row))
+        hub._enqueue(item, media, row.get('time'), processing.receipt_digest(row))
     hub.media.discard_unsent_voice(tracked_voice)
 
 

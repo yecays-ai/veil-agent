@@ -1,20 +1,17 @@
-from tests.chat_fixture import write_character
-from veil.chat import bubbles
-from veil.chat import processing
-from veil.chat import tool_dispatch as chat_dispatch
-from veil.chat import interactions as chat_interactions
 import json
-from pathlib import Path
-from types import SimpleNamespace
 import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests.chat_fixture import write_character
 from tests.timeline_support import without_time
 from veil.brain.content_safety import safe_tool_activity_detail
-from veil.chat.chat_search import search_tool_history
-from veil.tools.tool_activity import recent_tool_facts_context, tool_activity_facts
+from veil.chat import bubbles, message_actions, processing
+from veil.chat import tool_dispatch as chat_dispatch
 from veil.chat.attachment_utils import CapturePayload, CaptureToolResult
+from veil.chat.chat_search import search_tool_history
 from veil.chat.stickers import StickerLibrary
 from veil.core.veil_agent import (
     Budget,
@@ -22,7 +19,7 @@ from veil.core.veil_agent import (
     Store,
 )
 from veil.server.web_agent import Hub
-
+from veil.tools.tool_activity import recent_tool_facts_context, tool_activity_facts
 
 FAKE_PNG = (
     b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01'
@@ -126,7 +123,9 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
 
     def test_printer_proof_stays_private_and_only_submit_gets_a_chat_receipt(self):
         import base64
+
         from mcp.types import ImageContent
+
         from veil.chat.attachment_utils import printer_image_result
 
         preview = 'mcp__printer__preview_note'
@@ -179,7 +178,12 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
 
     def test_recent_print_original_is_private_and_rolls_with_chat(self):
         import base64
-        from veil.chat.request_context import first_exchange_end, fit_messages, project_recent_print
+
+        from veil.chat.request_context import (
+            first_exchange_end,
+            fit_messages,
+            project_recent_print,
+        )
         from veil.core.facts import wrap_untrusted_tool_data
 
         proof = 'a' * 32
@@ -505,6 +509,7 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
     def test_web_search_follows_its_chat_turn_and_can_be_found_after_rollout(self):
         from contextlib import ExitStack
         from dataclasses import replace
+
         from veil.integrations.web_tools import WebTools
         from veil.tools.tools_agent import FilesystemTools, open_tool_services
 
@@ -569,7 +574,7 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
         self.assertTrue(callable(stopped))
 
     def test_saved_web_results_are_searchable_by_old_and_current_tool_name(self):
-        from veil.chat.chat_search import search_chat, saved_web_searches
+        from veil.chat.chat_search import saved_web_searches, search_chat
         rows = [{'role': 'assistant', 'content': 'A previous answer.', 'request_id': 'r'}]
         receipt = {'tool': 'web_search', 'request_id': 'r', 'state': '成功',
                    'detail': 'Untrusted web search results (fixture):\n1. A source'}
@@ -738,7 +743,7 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
 
         # Recall clears capture_source & attachments and hub cleanup deletes media file.
         hub.chat = reopened
-        recalled = chat_interactions.recall_message(reopened, att_row['message_id'], role='assistant')
+        recalled = message_actions.recall_message(reopened, att_row['message_id'], role='assistant')
         self.assertEqual(recalled['attachments'][0]['id'], att_row['attachments'][0]['id'])
         hub._remove_unreferenced_media([recalled.get('media'), *(recalled.get('attachments') or [])])
         self.assertFalse(saved_file.exists())

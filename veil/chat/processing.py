@@ -1,14 +1,19 @@
 """Bind input batches to their persistent receipts, including supplements, retries and regeneration."""
+import hashlib
 import uuid
+from datetime import datetime
 
-from veil.chat import interactions
+from veil.chat.attachment_utils import media_ids
 from veil.chat.message_media import compact_media
 from veil.core.agent_types import (
+    MESSAGE_ID_RE,
     ChatOutput,
     UserError,
     identity_text,
     is_shared_chat_message,
+    message_id_for,
     now,
+    whisper_payload,
 )
 from veil.system.ledger_recovery import saving
 
@@ -127,7 +132,7 @@ def record_processing(chat, batch_id, state, *, message_ids=None, request_id=Non
         record['reason'] = str(reason)[:500]
     if read_message_id:
         record['read_message_id'] = read_message_id
-    chat.store.append(f'{chat.cfg.id}/{interactions.PROCESSING_LOG}', record)
+    chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', record)
     if state == 'pending' and receipt_message_id:
         publish_message_receipt(chat, 'message_processing', receipt_message_id)
     elif read_message_id:
@@ -181,7 +186,7 @@ def publish_message_receipt(chat, kind, message_id):
 
 def processing_batches(chat, records=None):
     latest = {}
-    for row in interactions.processing_records(chat, records):
+    for row in processing_records(chat, records):
         if batch := row.get('batch_id'):
             latest.setdefault(batch, {}).update(row)
     # A held reply may reach disk before or after the wake closes its input batch.
@@ -249,7 +254,7 @@ def unresolved_chat_notice(chat, batches):
         return None
     if row['state'] == 'failed':
         return rid, row.get('reason') or '上一轮未完成回复。'
-    has_reply = any(interactions.answers(m, latest) for m in chat.history_events)
+    has_reply = any(answers(m, latest) for m in chat.history_events)
     if has_reply:
         return rid, '上一轮生成时服务中断，已发出的消息保留。'
     return rid, '上一轮回复在生成中被中断，没有完成。'
@@ -266,7 +271,7 @@ def latest_reply_message_id(chat):
 def latest_reply_group(rows, pending_ids=()):
     # A single request can answer another group after an interruption.
     for latest in reversed(rows):
-        if interactions.replaceable_reply(latest):
+        if replaceable_reply(latest):
             break
         if (latest.get('role') == 'user' and latest.get('message_id') not in pending_ids
                 and not latest.get('recalled') and not latest.get('virtual_card') and not latest.get('virtual_card_event')):
@@ -275,7 +280,7 @@ def latest_reply_group(rows, pending_ids=()):
         return []
     if not latest.get('request_id') or latest.get('autonomy_run_id'):
         return []
-    return [r for r in rows if r.get('request_id') == latest['request_id'] and interactions.replaceable_reply(r)
+    return [r for r in rows if r.get('request_id') == latest['request_id'] and replaceable_reply(r)
             and (r.get('input_message_ids') or []) == (latest.get('input_message_ids') or [])]
 
 
@@ -300,10 +305,10 @@ def _regeneration_inputs(rows, reply, batch):
 def prepare_regeneration(chat, message_id, *, batch_id=None):
     if not any(r.get('message_id') == message_id for r in chat.history_events):
         raise UserError('这条消息不在当前对话中，请重新打开菜单后再试。')
-    rows = interactions.chat_rows(chat, start=chat.session_start)
+    rows = chat_rows(chat, start=chat.session_start)
     selected = next((r for r in reversed(rows) if r['message_id'] == message_id), None)
     rid = selected and selected.get('request_id')
-    if not isinstance(rid, str) or not rid or not interactions.replaceable_reply(selected):
+    if not isinstance(rid, str) or not rid or not replaceable_reply(selected):
         raise UserError(identity_text('这条 {character_name} 回复无法重新生成。', chat.cfg))
     if selected.get('autonomy_run_id'):
         raise UserError(identity_text('{character_name} 自己主动发的消息无法重新生成。', chat.cfg))
@@ -317,3 +322,137 @@ def prepare_regeneration(chat, message_id, *, batch_id=None):
         raise UserError('找不到这轮回复对应的上下文。')
     return dict(text='\n'.join(r['content'] for r in inputs), persist_user=False, user_events=inputs,
                 regeneration_parent_message_id=parent, replaced_replies=replies, retry_batch=batch)
+
+
+PROCESSING_LOG = 'message-processing.jsonl'
+
+
+def _clean_message_id(value):
+    mid = value.strip().removeprefix('chat:') if isinstance(value, str) else ''
+    return mid if MESSAGE_ID_RE.fullmatch(mid) else ''
+
+
+def _parse_iso(stamp):
+    try:
+        return datetime.fromisoformat(stamp.replace('Z', '+00:00')) if isinstance(stamp, str) and stamp else None
+    except ValueError:
+        return None
+
+
+def _is_voice_row(row):
+    media = row.get('media') if isinstance(row, dict) else None
+    return isinstance(media, dict) and (media.get('kind') == 'voice' or str(media.get('mime') or '').startswith('audio/'))
+
+
+def submission_digest(text, ids, reply_to=None):
+    payload = text.encode('utf-8') + b'\0' + ','.join(ids).encode()
+    if reply_to:
+        payload += b'\0' + reply_to.encode()
+    return hashlib.sha256(payload).digest()
+
+
+def receipt_digest(row, media_info=None):
+    digest = row.get('submission_digest')
+    if not digest and media_info and 'state' not in row and row.get('media'):
+        # Legacy media can predate the journal. Only its own upload proves the original text.
+        info = media_info(row['media'].get('id')) or {}
+        if info.get('request_id') == row['message_id']:
+            digest = info.get('submission_digest')
+    if digest:
+        return bytes.fromhex(digest)
+    return submission_digest(row.get('content') or '', media_ids(row.get('media')), row.get('reply_to'))
+
+
+def chat_event(row):
+    # Old printer receipts live in chat.jsonl. Derive the ID before changing their display role.
+    event = {**row, 'message_id': message_id_for(row)}
+    if row.get('print_receipt'):
+        event.update(role='system', origin='tool_receipt')
+    return event
+
+
+def conversation_groups(events, start, *, notices=None, ledger=None):
+    # Ledger state is discarded on rewrite. Only append-only sessions may reuse groups.
+    previous = ledger.pop('conversation', None) if ledger is not None else None
+    cursor, groups = start, []
+    if previous and previous[0] == start:
+        _, cursor, groups, prior_notices = previous
+        notices.extend(prior_notices)
+        if groups and cursor < len(events):
+            groups[-1] = groups[-1].copy()
+    for row in events[cursor:]:
+        if row.get('deleted'):
+            continue
+        role = row['role']
+        if role not in ('user', 'assistant') or not isinstance(row['content'], str):
+            raise ValueError('invalid chat record')
+        if row.get('print_receipt'):
+            if notices is not None:
+                notices.append(chat_event(row))
+            continue
+        if (role == 'user' and not row.get('delivery_rejected')) or not groups:
+            groups.append([])
+        groups[-1].append(row)
+    if ledger is not None:
+        ledger['conversation'] = start, len(events), groups, notices
+        return groups.copy()
+    return groups
+
+
+def chat_rows(chat, *, start=0):
+    rows = chat.store.read_incremental(chat.path)
+    return [chat_event(row) for row in (rows[start:] if start else rows)]
+
+
+def quote_sources(chat, rows):
+    """Resolve only the quoted messages. Never store a copy of the original text."""
+    refs = {r['reply_to'] for r in rows if r.get('reply_to')}
+    sources = {}
+    if refs:
+        for row in reversed(chat.store.read_incremental(chat.path)):
+            if row.get('role') not in ('user', 'assistant') or not is_shared_chat_message(row):
+                continue
+            mid = message_id_for(row)
+            if mid not in refs or is_replaced_reply(chat, row):
+                continue
+            content = row.get('content', '')
+            if card := whisper_payload(content):
+                hint = card.get('hint')
+                content = hint if isinstance(hint, str) and hint else '悄悄话'
+            sources[mid] = (row['role'], content[:200])
+            refs.remove(mid)
+            if not refs:
+                break
+    return sources
+
+
+def find_chat_row(chat, message_id):
+    if not (message_id := _clean_message_id(message_id)):
+        return None
+    return next((chat_event(row) for row in reversed(chat.store.read_incremental(chat.path))
+                 if not row.get('deleted') and message_id_for(row) == message_id), None)
+
+
+def processing_records(chat, records=None):
+    return chat.store.read_incremental(f'{chat.cfg.id}/{PROCESSING_LOG}') if records is None else records
+
+
+def replaceable_reply(row):
+    return (row.get('role') == 'assistant' and is_shared_chat_message(row)
+            and not any(row.get(k) for k in ('print_receipt', 'virtual_card', 'virtual_card_event')))
+
+
+def is_replaced_reply(chat, row):
+    return bool(chat.turn.regeneration_parent_message_id and row.get('message_id') in chat.turn.regeneration_replaced_ids)
+
+
+def current_assistant_reply(chat, row):
+    return row.get('role') == 'assistant' and not row.get('recalled') and not is_replaced_reply(chat, row)
+
+
+def answers(reply, row):
+    if reply.get('role') != 'assistant' or reply.get('print_receipt'):
+        return False
+    if ids := reply.get('input_message_ids'):
+        return row['message_id'] in ids
+    return bool(row.get('request_id') and reply.get('request_id') == row['request_id'])

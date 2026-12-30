@@ -1,9 +1,3 @@
-from tests.chat_fixture import write_character
-from veil.chat import bubbles
-from veil.life import virtual_cards
-from veil.chat.turn import BackgroundContext
-from veil.chat import tool_schemas as chat_tools
-from veil.chat import interactions as chat_interactions
 import json
 import tempfile
 import unittest
@@ -12,10 +6,21 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from veil.core.veil_agent import Chat, Budget, Store, UserError
+from tests.chat_fixture import write_character
+from veil import interaction
+from veil.chat import bubbles, message_actions
+from veil.chat import tool_schemas as chat_tools
 from veil.chat.tool_schemas import send_message_schema
-from veil.life import wallet
-from veil.life.virtual_cards import VirtualCardError, normalize_amount, normalize_gift, normalize_icon, normalize_note
+from veil.chat.turn import BackgroundContext
+from veil.core.veil_agent import Budget, Chat, Store, UserError
+from veil.life import virtual_cards, wallet
+from veil.life.virtual_cards import (
+    VirtualCardError,
+    normalize_amount,
+    normalize_gift,
+    normalize_icon,
+    normalize_note,
+)
 
 
 class VirtualCardRuleTests(unittest.TestCase):
@@ -72,13 +77,13 @@ class VirtualCardChatTests(unittest.TestCase):
         self.assertIn('card_action', names)
 
     def test_blocked_card_cannot_enter_character_prompt_or_be_received(self):
-        chat_interactions.relationship_action(self.chat, 'character', {'action': 'block', 'blocked': True})
+        interaction.relationship_action(self.chat, 'character', {'action': 'block', 'blocked': True})
         row, created = virtual_cards.create_virtual_card(self.chat, 'user', 'gift', {'content': 'hidden gift'})
         self.assertTrue(created)
         self.assertEqual(row['delivery_rejected'], 'blocked')
         self.assertIn('hidden gift', str(self.rows()))
         self.assertIsNone(virtual_cards.virtual_card_context(self.chat))
-        chat_interactions.relationship_action(self.chat, 'character', {'action': 'block', 'blocked': False})
+        interaction.relationship_action(self.chat, 'character', {'action': 'block', 'blocked': False})
         self.assertIsNone(virtual_cards.virtual_card_context(self.chat))
         with self.assertRaises(VirtualCardError):
             virtual_cards.act_on_virtual_card(self.chat, 'character', row['message_id'], 'accept')
@@ -164,7 +169,7 @@ class VirtualCardChatTests(unittest.TestCase):
             virtual_cards.act_on_virtual_card(self.chat, 'user', card['message_id'], 'receive')
         self.assertEqual(wallet.snapshot(self.chat)['pocket_cents'], 10)
         self.assertEqual(len(wallet.snapshot(self.chat)['transactions']), 3)
-        self.assertTrue(any('余额不足' in i['text'] for i in chat_interactions.recent_interaction_activity(self.chat,include_character=True)))
+        self.assertTrue(any('余额不足' in i['text'] for i in interaction.recent_interaction_activity(self.chat)))
 
     def test_peter_sends_a_card_and_lan_is_the_only_one_who_can_answer(self):
         rejected, state, _ = bubbles.send_message(self.chat, json.dumps({
@@ -202,10 +207,10 @@ class VirtualCardChatTests(unittest.TestCase):
         self.assertIn('已收下', self.rows()[0]['content'])
 
         with self.assertRaises(UserError) as caught:
-            chat_interactions.edit_message(self.chat, gift['message_id'], '改掉这张卡片')
+            message_actions.edit_message(self.chat, gift['message_id'], '改掉这张卡片')
         self.assertIn('虚拟卡片不能编辑', str(caught.exception))
         with self.assertRaises(UserError):
-            chat_interactions.edit_message(self.chat, event['message_id'], '改掉结果')
+            message_actions.edit_message(self.chat, event['message_id'], '改掉结果')
 
     def test_autonomy_holds_text_and_cards_in_one_delivery_order(self):
         self.chat.turn.autonomy = True
@@ -245,7 +250,7 @@ class VirtualCardChatTests(unittest.TestCase):
         self.assertEqual(len(self.rows()), 1)
 
         fresh, _ = virtual_cards.create_virtual_card(self.chat, 'user', 'gift', {'content': '先撤回'})
-        chat_interactions.recall_message(self.chat, fresh['message_id'])
+        message_actions.recall_message(self.chat, fresh['message_id'])
         stored = next(item for item in self.rows() if item['message_id'] == fresh['message_id'])
         self.assertIsNone(stored['virtual_card'])
         self.assertEqual(stored['content'], '[Message recalled]')

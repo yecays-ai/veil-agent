@@ -1,16 +1,18 @@
 """End-to-end tests for unified bidirectional interaction awareness (from the character's perspective)."""
-from tests.chat_fixture import write_character
-from veil.chat import interactions as chat_interactions
-from datetime import datetime, timedelta, timezone
 import json
 import re
-from pathlib import Path
 import tempfile
-from types import SimpleNamespace
 import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
 
-from veil.chat.interactions import (
-    private_interaction_notices,
+from tests.chat_fixture import write_character
+from veil import interaction
+from veil.chat import processing
+from veil.core.veil_agent import Budget, Chat, Store
+from veil.interaction import (
+    model_interaction_timeline,
     project_message_states,
     project_open_state,
     record_typing_cancelled,
@@ -18,7 +20,6 @@ from veil.chat.interactions import (
     record_user_reaction,
     record_voice_state,
 )
-from veil.core.veil_agent import Budget, Chat, Store
 from veil.server.mobile_gateway import valid_message_action
 
 
@@ -47,6 +48,56 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+
+    def test_each_committed_interaction_drives_one_state_and_notification(self):
+        chat, _ = _make_chat(self.root)
+        seen = []
+        chat.interaction_updated = seen.append
+        stamp = datetime.now(timezone.utc).isoformat()
+        chat.store.append(chat.path, {'role': 'user', 'message_id': 'u1', 'content': 'Fixture chat', 'time': stamp})
+        original = (chat.store.root / chat.path).read_bytes()
+        def nudge(action, **args):
+            return interaction.execute_message_interact(chat, json.dumps({'action': action, 'message_id': 'u1', **args}))
+        record_user_reaction(chat, 'u1', '❤️')
+        nudge('react', emoji='😭')
+        nudge('react', emoji='😭')  # no new event on no-op
+        interaction.record_user_favorite_event(chat, 'u1', True)
+        interaction.record_user_favorite_event(chat, 'u1', True)
+        nudge('favorite', favorite=True, note='first')
+        nudge('favorite', favorite=True, note='new')  # state change, not a second favorite notice
+        self.assertEqual(len(interaction.read_interactions(chat)), 5)
+        self.assertEqual(len(seen), 5)
+        self.assertEqual(seen[1]['reactions'], {'user': '❤️', 'character': '😭'})
+        self.assertTrue(seen[2]['favorite'])
+        self.assertIsNone(seen[-1]['activity'])
+        state = project_message_states(chat)['u1']
+        self.assertTrue(state['favorite'])
+        self.assertEqual(state['character_favorite_note'], 'new')
+        self.assertEqual((chat.store.root / chat.path).read_bytes(), original)
+        self.assertEqual(len(interaction.recent_interaction_activity(chat)), 4)
+        visible = interaction.recent_interaction_activity(chat)
+        model = model_interaction_timeline(chat)
+        self.assertEqual([row['time'] for row in visible], [row['time'] for row in model])
+
+    def test_unreadable_source_and_trimmed_message_do_not_surface_state(self):
+        chat, _ = _make_chat(self.root)
+        stamp = datetime.now(timezone.utc).isoformat()
+        hidden = {'role': 'user', 'message_id': 'blocked', 'content': 'PRIVATE MARKER', 'time': stamp, 'delivery_rejected': True}
+        visible = {'role': 'user', 'message_id': 'plain', 'content': 'Visible text', 'time': stamp}
+        for row in (hidden, visible):
+            chat.store.append(chat.path, row)
+            chat.store.append(f'{chat.cfg.id}/{processing.PROCESSING_LOG}', {'interaction': {
+                'actor': 'character', 'kind': 'react', 'message_id': row['message_id'], 'emoji': '😭', 'at': stamp}})
+        model = model_interaction_timeline(chat)
+        self.assertNotIn('PRIVATE MARKER', str(model))
+        history = [{'role': 'user', 'content': 'Visible text'}]
+        project_open_state(chat, history, [visible])
+        self.assertIn('Reaction by Peter at ', history[0]['content'])
+        from veil.chat.request_context import fit_messages
+        fit_messages(history, 0, len(history), lambda: False, cfg=lambda _: False, ratio=1,
+                     image_tokens=1024, history_allowance=0, auxiliary=[])
+        self.assertEqual(history, [])
+        self.assertEqual(model_interaction_timeline(chat, after=stamp), [])
 
     def test_wallet_owner_can_edit_or_delete_and_debt_counts_toward_goal(self):
         from veil.core.agent_types import UserError
@@ -121,8 +172,8 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertEqual(len(events), 7)
         self.assertIn('First allowance', events[0]['text'])
         self.assertTrue(all(event['kind'] == 'user_activity' for event in events))
-        self.assertEqual(len(chat_interactions.recent_interaction_activity(chat, include_character=True)), 7)
-        self.assertIn('First allowance', str(private_interaction_notices(chat)))
+        self.assertEqual(len(interaction.recent_interaction_activity(chat)), 7)
+        self.assertIn('First allowance', str(model_interaction_timeline(chat)))
         self.assertIn('pocket ¥0.28', context_line(chat))
         self.assertIn('use pocket to see history', context_line(chat))
         self.assertNotIn('use wallet to see history', context_line(chat))
@@ -206,11 +257,11 @@ class InteractionAwarenessTests(unittest.TestCase):
 
         chat.history, chat.rounds = chat.recent()
         # Private notices must never appear in user-visible history_events.
-        self.assertFalse(any(row.get('private_notice') for row in chat.history_events))
+        self.assertFalse(any(row.get('origin') == 'interaction_activity' for row in chat.history_events))
         # Private notices appear in model_history_events with the old voice excerpt and chat:id.
-        private_rows = [row for row in chat.model_history_events if row.get('private_notice')]
+        private_rows = [row for row in chat.model_history_events if row.get('origin') == 'interaction_activity']
         self.assertEqual(len(private_rows), 4)  # Three user voice actions and the visible character chat review.
-        visible = chat_interactions.recent_interaction_activity(chat, after=chat.history_window['cutoff'], include_character=True)
+        visible = interaction.recent_interaction_activity(chat, after=chat.history_window['cutoff'])
         self.assertEqual([row['time'] for row in private_rows], [row['time'] for row in visible])
         self.assertIn('又听了一遍 Peter 的语音', '\n'.join(row['content'] for row in private_rows))
         self.assertIn('Goodnight, sleep well.', '\n'.join(row['content'] for row in private_rows))
@@ -230,7 +281,7 @@ class InteractionAwarenessTests(unittest.TestCase):
                 'origin': 'reply', 'time': (t + timedelta(minutes=1)).isoformat(),
             })
         chat.history, chat.rounds = chat.recent()
-        self.assertEqual([row for row in chat.model_history_events if row.get('private_notice')], [])
+        self.assertEqual([row for row in chat.model_history_events if row.get('origin') == 'interaction_activity'], [])
         # Raw state remains queryable.
         self.assertEqual(project_message_states(chat)['a_voice']['voice']['play_count'], 2)
 
@@ -283,7 +334,7 @@ class InteractionAwarenessTests(unittest.TestCase):
             row = {'role': 'user', 'content': body, 'message_id': mid, 'time': datetime.now(timezone.utc).isoformat()}
             chat.store.append(chat.path, row)
             chat.send(body, message_id=mid, user_events=[{**row, 'persisted': True}])
-        chat_interactions.favorite_message(chat, 'owner-only', True)
+        interaction.record_user_favorite_event(chat, 'owner-only', True)
         chat.send('Here is a new topic', message_id='later')
         chat.send('What did you bookmark before?', message_id='reopen')
 
@@ -357,7 +408,10 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertNotIn('read_message_id', receipt)
 
         # Favorites update the badge and announce only a new favorite in the chat UI.
-        from veil.chat.interactions import execute_message_interact, record_character_chat_review
+        from veil.interaction import (
+            execute_message_interact,
+            record_character_chat_review,
+        )
         res_fav, state_fav, _ = execute_message_interact(
             chat, json.dumps({'action': 'favorite', 'message_id': 'chat:u_photo', 'favorite': True}))
         self.assertEqual(state_fav, '成功')
@@ -426,7 +480,7 @@ class InteractionAwarenessTests(unittest.TestCase):
         chat.store.incremental_state = counted_read
         chat.recent()
         self.assertEqual(chat_reads, 1)
-        self.assertTrue(any(r.get('origin') == 'private_interaction_notice' for r in chat.model_history_events))
+        self.assertTrue(any(r.get('origin') == 'interaction_activity' for r in chat.model_history_events))
 
     def test_voice_history_search_uses_persisted_transcript_and_marks_explicit_replay(self):
         from veil.chat.chat_search import ChatHistoryResult, query_chat_history
@@ -458,15 +512,15 @@ class InteractionAwarenessTests(unittest.TestCase):
 
         updates = []
         chat.interaction_updated = updates.append
-        self.assertEqual(chat_interactions.record_character_voice_listen(
+        self.assertEqual(interaction.record_character_voice_listen(
             chat, 'voice-send-media-1', 'media-1', 'request-1', 'tool-7', replay=True), 1)
-        self.assertFalse(chat_interactions.record_character_voice_listen(
+        self.assertFalse(interaction.record_character_voice_listen(
             chat, 'voice-send-media-1', 'media-1', 'request-1', 'tool-7', replay=True))
-        self.assertEqual(chat_interactions.record_character_voice_listen(
+        self.assertEqual(interaction.record_character_voice_listen(
             chat, 'voice-send-media-1', 'media-1', 'request-2', 'input', replay=False), 2)
-        self.assertEqual(chat_interactions.record_character_voice_listen(
+        self.assertEqual(interaction.record_character_voice_listen(
             chat, 'voice-send-media-1', 'media-1', 'request-3', 'input', transcript=True), 1)
-        events = chat_interactions.read_interactions(chat)[-3:]
+        events = interaction.read_interactions(chat)[-3:]
         self.assertEqual([e['kind'] for e in events], ['voice_replayed', 'voice_listened', 'voice_transcript_read'])
         self.assertEqual([events[0]['listen_count'], events[1]['listen_count'], events[2]['read_count']], [1, 2, 1])
         from veil.server.chat_timeline import publish_interaction_update
@@ -482,7 +536,7 @@ class InteractionAwarenessTests(unittest.TestCase):
         from dataclasses import replace
         chat.cfg = replace(chat.cfg, name='Ghost', user_name='Mira')
         self.assertIn('Ghost 又听了一遍 Mira 的语音',
-                      chat_interactions.interaction_activity(chat, chat_interactions.read_interactions(chat)[-3])['text'])
+                      interaction.interaction_activity(chat, interaction.read_interactions(chat)[-3])['text'])
         self.assertNotIn('[voice message]', updates[0]['activity']['text'])
 
     def test_temporary_css_is_scoped_and_only_a_real_user_clear_notifies(self):
@@ -505,14 +559,14 @@ class InteractionAwarenessTests(unittest.TestCase):
                 self.assertEqual(invoke(chat, {'css': bad})[1], '被拒绝')
                 self.assertEqual(current(chat), saved)
         self.assertFalse(valid_message_action({'action': 'clear_chat_css', 'expires_at': True}))
-        self.assertTrue(chat_interactions.clear_chat_css(chat, saved['expires_at']))
-        self.assertFalse(chat_interactions.clear_chat_css(chat, saved['expires_at']))
+        self.assertTrue(interaction.clear_chat_css(chat, saved['expires_at']))
+        self.assertFalse(interaction.clear_chat_css(chat, saved['expires_at']))
         self.assertIsNone(current(chat))
         invoke(chat, {'css': css})
         self.assertEqual(invoke(chat, {'css': ''})[1], '成功')
         self.assertIsNone(current(chat))
-        self.assertEqual(str(private_interaction_notices(chat)).count('Lan 清空了你的临时 CSS'), 1)
-        self.assertNotIn('text-shadow', str(chat_interactions.read_interactions(chat)))
+        self.assertEqual(str(model_interaction_timeline(chat)).count('Lan 清空了 Peter 的临时 CSS'), 1)
+        self.assertNotIn('text-shadow', str(interaction.read_interactions(chat)))
 
     def test_user_reaction_toggle_favorite_typing_cancel_and_mobile_gateway_validation(self):
         chat, _ = _make_chat(self.root)
@@ -530,17 +584,17 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertTrue(record_typing_cancelled(chat))
         self.assertFalse(record_typing_cancelled(chat))  # cooldown prevents spam
 
-        notices = private_interaction_notices(chat)
+        notices = model_interaction_timeline(chat)
         self.assertEqual(len(notices), 5)
         self.assertEqual([row['time'] for row in notices], sorted(row['time'] for row in notices))
-        self.assertEqual(len(private_interaction_notices(chat, after=notices[-1]['time'])), 0)
+        self.assertEqual(len(model_interaction_timeline(chat, after=notices[-1]['time'])), 0)
 
         # Current reaction state is attached to the original message, not a new user message.
         events = [{'role': 'assistant', 'message_id': 'a1', 'content': 'Hello there', 'media': {'kind': 'voice', 'mime': 'audio/mpeg'}}]
         record_user_reaction(chat, 'a1', '❤️')
-        chat.store.append(f'{chat.cfg.id}/{chat_interactions.PROCESSING_LOG}', {'interaction': {
+        chat.store.append(f'{chat.cfg.id}/{processing.PROCESSING_LOG}', {'interaction': {
             'kind': 'react', 'actor': 'character', 'message_id': 'a1', 'emoji': '😭', 'at': '2026-12-30T15:33:35+00:00'}})
-        events.append({'role': 'system', 'origin': 'private_interaction_notice', 'content': 'Synthetic'})
+        events.append({'role': 'system', 'origin': 'interaction_activity', 'content': 'Synthetic'})
         history = [{'role': 'assistant', 'content': 'Hello there'}, {'role': 'system', 'content': 'Synthetic'}]
         project_open_state(chat, history, events)
         self.assertIn('Hello there', history[0]['content'])

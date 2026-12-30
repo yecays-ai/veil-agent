@@ -7,7 +7,6 @@ from collections import defaultdict
 from importlib.util import resolve_name
 from pathlib import PurePosixPath
 
-
 FILE_LIMIT = 1200
 PYTHON_FUNCTION_LIMIT = 250
 
@@ -61,7 +60,7 @@ def ticket01_structure_violations(path, source):
                                 if (isinstance(attr, ast.Attribute) and attr.attr in {"output", "approval"}
                                         and isinstance(attr.value, ast.Name) and attr.value.id == "chat"):
                                     yield f"{path}:{sub.lineno}: background_turn must not replace chat.{attr.attr}"
-    if path not in {"veil/chat/processing.py", "veil/chat/interactions.py"}:
+    if path != "veil/chat/processing.py":
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and "message-processing.jsonl" in node.value:
                 yield f"{path}: only veil/chat message modules may access message-processing.jsonl"

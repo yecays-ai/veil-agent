@@ -1,13 +1,13 @@
-from veil.chat import tool_dispatch as chat_dispatch, tool_schemas as chat_tools
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from veil.chat import tool_dispatch as chat_dispatch
+from veil.chat import tool_schemas as chat_tools
+from veil.chat.request_context import model_tool_result, raw_tool_call_text_format
+from veil.core.veil_agent import Budget, Character, Chat, Store
 from veil.tools.recorded_tools import recorded_tool_name
 from veil.tools.tool_access import LOCAL_TOOL_POLICIES, tool_policy
-from veil.chat.request_context import raw_tool_call_text_format
-from veil.chat.request_context import model_tool_result
-from veil.core.veil_agent import Budget, Chat, Character, Store
 
 
 class ToolNameTests(unittest.TestCase):
@@ -53,6 +53,7 @@ class ToolNameTests(unittest.TestCase):
     def test_real_name_dispatch_and_permission_revocation_share_the_directory(self):
         import tempfile
         from pathlib import Path
+
         from veil.tools.tool_access import ToolBinding, ToolDirectory
 
         with tempfile.TemporaryDirectory() as folder:
@@ -118,12 +119,13 @@ class ToolNameTests(unittest.TestCase):
         self.assertIsNone(raw_tool_call_text_format('Peter mentioned bubble_up casually.'))
 
     def test_old_side_effect_receipt_blocks_new_real_name_after_restart(self):
+        import json
         import tempfile
         from pathlib import Path
+
         from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint
-        from veil.tools.tool_facts import replay_receipt
         from veil.core.facts import tool_arguments_hash
-        import json
+        from veil.tools.tool_facts import replay_receipt
         with tempfile.TemporaryDirectory() as directory:
             store = Store(Path(directory) / 'data')
             checkpoint = InvestigationCheckpoint(store, 'fixture')
@@ -137,7 +139,8 @@ class ToolNameTests(unittest.TestCase):
             self.assertIsNone(reopened.resume_guard('scribble', {**args, 'content': 'different'}))
 
     def test_old_receipts_project_once_with_current_name_and_keep_visible_screen_text(self):
-        from veil.tools.tool_activity import recent_tool_facts_context, visible_tool_timeline
+        from veil.interaction import visible_tool_timeline
+        from veil.tools.tool_activity import recent_tool_facts_context
         rows = [
             {'tool': 'send_message', 'path': 'send_message', 'state': '成功'},
             {'tool': 'read_the_notes', 'canonical_name': 'read_text_file', 'path': 'read_text_file', 'state': '成功'},
@@ -150,10 +153,11 @@ class ToolNameTests(unittest.TestCase):
         self.assertNotIn('read_text_file', facts)
         self.assertNotIn('send_message', facts)
         self.assertNotIn('bubble_up', facts)
+        self.assertNotIn('ambush_screen', facts)
         self.assertIn('fictional message', visible_tool_timeline(rows, '2026-01-01T00:00:00+00:00')[0]['content'])
 
     def test_historical_activity_projects_current_name_without_mutating_receipt(self):
-        from veil.core.facts import activity_view, _activity_summary
+        from veil.core.facts import _activity_summary, activity_view
         row = {'started_at': '2026-01-01T00:00:00+00:00', 'decision': '', 'reason': '',
                'result': '完成', 'result_reason': '', 'current_focus': '', 'next_step': '',
                'lab_files_changed': [], 'tools': [

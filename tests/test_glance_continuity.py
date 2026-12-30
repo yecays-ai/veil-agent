@@ -1,4 +1,5 @@
 from veil.chat.turn import BackgroundContext
+
 """Exercise shell-confirmed text -> persisted glance -> repeated/reopened chat requests."""
 import json
 import time
@@ -8,10 +9,11 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call
 
 import test_chat
-from veil.core.agent_types import now
+
 from veil.autonomy.glance import GlanceController
 from veil.brain.recent_experiences import recent_experience_context
-from veil.core.veil_agent import Chat, Store, ActivityState
+from veil.core.agent_types import now
+from veil.core.veil_agent import ActivityState, Chat, Store
 from veil.server.web_agent import Hub
 
 
@@ -69,7 +71,7 @@ class GlanceContinuityTests(unittest.TestCase):
                          'Fictional AI Forum', 'AI companions', 'danmaku dismissed/finished'):
                 self.assertIn(fact, context)
             self.assertEqual(context.count('Caught you browsing'), 1)
-            self.assertIn('"display_result":"shown"', context)
+            self.assertIn('Display state:', context)
             self.assertIn('whether they were read is unknown', context)
             self.assertNotIn('No message text is stored here', context)
         self.assertNotIn('Caught you', json.dumps(self.store.read('test/chat.jsonl')))
@@ -81,9 +83,10 @@ class GlanceContinuityTests(unittest.TestCase):
         self.assertNotIn('PRIVATE RAW WINDOW CONTENT', json.dumps(tool_rows))
 
     def test_confirmed_danmaku_popup_and_saved_messages_each_notify_once(self):
+        from unittest.mock import patch
+
         from veil.autonomy import phone_push
         from veil.core.agent_types import SavedBubble
-        from unittest.mock import patch
 
         stamp = now()
         hub, pop_id = self.shell(stamp)
@@ -126,7 +129,7 @@ class GlanceContinuityTests(unittest.TestCase):
             # Old window observation must already be gone before any new observation/model call,
             # while the last shown screen message (text & time) stays retained across failed/blocked glances.
             context = recent_experience_context(self.store, cfg)
-            self.assertIn('Caught you browsing the fictional AI forum!', context)
+            self.assertNotIn('Caught you browsing the fictional AI forum!', context)
             self.assertNotIn('Fictional AI Forum', context)
             self.assertNotIn('AI companions', context)
             return None, None, 'Observation unavailable.'
@@ -249,7 +252,11 @@ class GlanceContinuityTests(unittest.TestCase):
         self.store.append('test/tools.jsonl', {'tool': 'ambush_screen', 'call_id': 'old-call',
                           'screen_pop_text': 'Old exact joke', 'screen_pop_style': 'danmaku',
                           'time': stamp, 'autonomy_run_id': 'glance:' + stamp, 'screen_pop_event': 'shown'})
-        self.assertIn('Old exact joke', recent_experience_context(self.store, self.cfg))
+        self.assertNotIn('Old exact joke', recent_experience_context(self.store, self.cfg))
+        from veil.interaction import visible_tool_timeline
+        rows = self.store.read('test/tools.jsonl')
+        self.assertIn('Old exact joke', visible_tool_timeline(rows, '')[0]['content'])
+        self.assertEqual(visible_tool_timeline(rows, '2021-01-01T00:00:00+08:00'), [])
         self.assertIsNone(recent_experience_context(self.store, SimpleNamespace(id='other-role')))
         self.assertLess(len(recent_experience_context(self.store, self.cfg).encode('utf-8')), 18000)
 

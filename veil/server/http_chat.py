@@ -17,10 +17,10 @@ from veil.chat.attachment_utils import (
     MEDIA_ID_PATTERN,
     VOICE_MIME,
 )
-from veil.chat.interactions import record_typing_cancelled
 from veil.chat.stickers import StickerError, parse_sticker_text
 from veil.core.agent_types import UserError, whisper_payload
 from veil.core.model_settings import SettingsError
+from veil.interaction import record_typing_cancelled
 from veil.phone_activity import activity_revision
 from veil.server import chat_timeline
 from veil.server.chat_translation import translate_bubble

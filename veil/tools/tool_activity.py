@@ -4,16 +4,20 @@ import re
 
 from veil import prompts
 from veil.brain.content_safety import safe_tool_activity_detail
-from veil.core.agent_types import character_name, timeline_time
+from veil.core.agent_types import character_name
 from veil.core.facts import mcp_result_object, requests_write_confirmation
 from veil.integrations.mcp_local import CHROME_BRIDGE_SERVICE
 from veil.life.life_state import local_time_label
-from veil.tools.recorded_tools import recorded_tool_name, recorded_target
+from veil.tools.recorded_tools import recorded_target, recorded_tool_name
 from veil.tools.tool_facts import (
-    FILE_OVERWRITES, RESULT_VISIBILITY, classify_tool_fact_row, strip_link_credentials, tool_display_state,
-    tool_fact_rows, unresolved_autonomous_actions,
+    FILE_OVERWRITES,
+    RESULT_VISIBILITY,
+    classify_tool_fact_row,
+    strip_link_credentials,
+    tool_display_state,
+    tool_fact_rows,
+    unresolved_autonomous_actions,
 )
-
 
 PRIVATE_PRINT_TOOLS = frozenset('mcp__printer__' + n for n in ('preview_note', 'preview_image', 'read_print'))
 PRIVATE_BROWSER_RESULT = '[Private browser contents omitted]'
@@ -158,45 +162,6 @@ def display_call(cfg, row, *, history=False):
     return f'🔧 {character_name(cfg)} 用了 {name}{target}（{state}）{reason}'
 
 
-def visible_tool_timeline(rows, after, *, screen_receipts=None):
-    """Only confirmed user-facing output, not internal tool traces."""
-    events = {}
-    cutoff = timeline_time(after)
-    for row in rows:
-        stamp, call = row.get('time', ''), row.get('call_id')
-        if not call:
-            continue
-        if recorded_tool_name(row) == 'ambush_screen' and row.get('screen_pop_event') == 'shown':
-            label = '弹幕' if row.get('screen_pop_style') == 'danmaku' else '弹窗'
-            if str(row.get('autonomy_run_id') or '').startswith('glance:'):
-                label = '瞄一眼 · ' + label
-            original = row.get('screen_pop_text')
-            if screen_receipts is not None and original and not row.get('stale_glance'):
-                screen_receipts.append(row)
-            content = f'{label}已显示' + (f'：{original}' if isinstance(original, str) and original else '。')
-            private = ''
-        elif row.get('print_proof_id') and recorded_tool_name(row) == 'mcp__printer__submit_print' and row.get('state') == '成功':
-            content, private = '🖨️ 已提交一次打印。', ''
-        elif recorded_tool_name(row) == 'mcp__printer__print_note' and row.get('state') == '成功':
-            _, marker, private = str(row.get('detail') or '').partition('纸条原文：')
-            if not marker or not private.strip():
-                continue
-            content = '🖨️ 已提交一次打印。'
-        else:
-            continue
-        if timeline_time(stamp) <= cutoff:
-            continue
-        events[call] = {'role': 'system', 'origin': 'tool_receipt', 'time': stamp,
-                        'message_id': 'output:' + call, 'content': content,
-                        'private_original': private.strip()[:2000]}
-        if proof := row.get('print_proof_id'):
-            events[call].update(print_receipt=True, print_proof_id=proof)
-    originals = [key for key, row in events.items() if row['private_original']]
-    for key in originals[:-2]:
-        events[key]['private_original'] = ''
-    return list(events.values())
-
-
 def recent_tool_facts_context(tool_rows, *, limit=12, max_chars=1800):
     """Project concise, program-confirmed facts from tools.jsonl for chat and autonomy turns."""
     facts, total = [], 0
@@ -207,6 +172,8 @@ def recent_tool_facts_context(tool_rows, *, limit=12, max_chars=1800):
         if not action or action in _TOOL_FACTS_ALWAYS_SKIP:
             continue
         confirmed_tag, status = classify_tool_fact_row(row, orphaned=orphaned)
+        if status == 'succeeded' and action in ('nudge', 'ambush_screen'):
+            continue  # Visible interaction receipts already own these outcomes.
         if action == 'bubble_up' or row.get('path') == 'bubble_up':
             # Chat and the wake record own delivery. A queued receipt describes only the instant of the call.
             if status == 'succeeded' or row.get('state') == '已暂缓':
