@@ -1,7 +1,7 @@
 """Single-delivery notices for settings and background work."""
 import json
 from veil.tools.host_turn import execution_task, host_work_scope
-from veil.chat import delivery, reply_cadence
+from veil.chat import delivery, interactions, reply_cadence
 from veil.core.agent_types import ChatOutput, LifeNotice, RequestFailed, TooLong
 import threading
 import uuid
@@ -343,6 +343,12 @@ def deliver(chat, payload, output):
     else:
         notice, ids, *details = payload
         reaction = details[0] if details else None
+        if reaction:
+            mid, _, emoji = reaction
+            events = interactions.read_interactions(chat, message_id=mid)
+            state = interactions.project_message_states(chat, events).get(mid, {})
+            if state.get('reactions', {}).get('user') != emoji:
+                return
     delivered = False
     try:
         if ids and notice is None:
@@ -384,10 +390,19 @@ def deliver(chat, payload, output):
 
 
 def daily_due(chat, due, output):
+    # Completing a task during this wake is expected. Only refresh the list before sending it to the model.
+    try:
+        pending = [r['title'] for r in chat.life_records.pending_daily(due['day'], due['ids'])]
+    except (OSError, ValueError, TypeError):
+        if notice := calendar_read_error(chat):
+            output(notice)
+        return
+    if not pending:
+        return
     try:
         reply = chat.send('The calendar daily to-do reminder became due.', persist_user=False,
                           extra_context=(f"The unfinished daily to-dos belong to {due['day']}: "
-                                         + '; '.join(due['pending']) + '. '
+                                         + '; '.join(pending) + '. '
                                          + f"Diary for that day is diary/{due['day']}.md. "
                                          + 'Complete these for that date, even after midnight. '
                                          + identity_text('You may decide whether to send {user_name} a message.', chat.cfg)))
@@ -403,6 +418,10 @@ def daily_due(chat, due, output):
     ):
         return
     if failure:
+        try:
+            chat.life_records.fail_daily_reminder(due['day'])
+        except (OSError, UserError) as exc:
+            output(str(exc))
         output(str(failure))
     elif reply:
         delivery.emit_reply_bubbles(chat, output)
@@ -446,9 +465,14 @@ def calendar_due(chat, due, output):
     if due['outcome'] == 'missed':
         output(LifeNotice(f"错过的提醒：{due['time']} {due['title']}", due['id']))
     else:
+        def still_current():
+            current = chat.life_records.current_due_reminder(due)
+            return current is not None and current['title'] == due['title']
+
         try:
             reply = chat.send(f"A calendar reminder became due: {due['title']}, {due['date']} {due['time']}.",
                               persist_user=False, force_reply=True,
+                              reply_current=still_current,
                               extra_context=(f"Written by {due['created_by']}; remind {due['remind_before']} minutes "
                                              f"before; late by {due['late_minutes']} minutes."))
         except (TooLong, RequestFailed, UserError):

@@ -2,7 +2,7 @@
 import uuid
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 
 @dataclass
@@ -21,6 +21,7 @@ class TurnState:
     read_message_id: str | None = None
     reply_route: Any = None
     reply_origin: str | None = None
+    reply_current: Callable[[], bool] | None = None
     persisted: bool = False
     delivery_rejected: bool = False
     autonomy_reply_delivered: bool = False

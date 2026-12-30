@@ -151,9 +151,8 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                             raise RequestNotSent('本轮已停止，消息已保留。')
                         ctxs = (
                             pending_deletion_context(chat), chat_cadence.pending_reply_later_context(chat),
-                            getattr(chat, 'pending_calendar_context', None), chat.life_records.claim_daily_hint(),
+                            calendar_agreements.take_notice(), chat.life_records.claim_daily_hint(),
                         )
-                        chat.pending_calendar_context = None
                         reply = chat.send(text, extra_context='\n\n'.join(filter(None, ctxs)), media=media,
                                           message_id=message_id, user_events=user_events, on_input_committed=complete)
                     except RequestNotSent as exc:

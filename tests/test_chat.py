@@ -1086,6 +1086,53 @@ class ChatTests(unittest.TestCase):
                 day, _, pending = budget.totals()
                 self.assertEqual((day, pending), (expected * index, Decimal('0')))
 
+    def test_daily_wake_can_finish_work_then_send_text_or_bubble(self):
+        from veil.tools.user_notices import daily_due
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
+        for bubble in (False, True):
+            with self.subTest(bubble=bubble):
+                store = Store(self.root / f'daily-{bubble}')
+                outputs = []
+                chat = Chat(cfg, store, Budget(store), self.model, output=outputs.append)
+                records = chat.life_records
+                with patch('veil.life.life_records.now', return_value='2026-12-01T23:30:00+08:00'):
+                    task = records.write(dict(kind='note', title='Diary', repeat='daily'), 'user')
+                    records.write(dict(kind='note', title='Other', repeat='daily'), 'user')
+                    due = records.claim_daily_reminder()
+                text = 'Diary is done.'
+                finish = _tool_message(('tick', 'life_record', dict(action='update', id=task['id'],
+                                                                    date=due['day'], state='completed')))
+                reply = _tool_message(('msg', 'bubble_up', dict(text=text, done=True))) if bubble else _text_message(text)
+                chat.model, seen = _model_script(finish, reply)
+                stamp = '2026-12-02T00:05:00+08:00' if bubble else '2026-12-01T23:51:00+08:00'
+                with patch('veil.life.life_records.now', return_value=stamp):
+                    daily_due(chat, due, outputs.append)
+                    self.assertIn('Diary', str(seen[0][0]))
+                    self.assertEqual(records.daily_checks()['days'][due['day']][task['id']]['state'], 'completed')
+                    self.assertEqual([r['content'] for r in store.read(chat.path) if r['role'] == 'assistant'], [text])
+                    self.assertIn(text, str(outputs))
+                    self.assertIsNone(records.claim_daily_hint())
+
+    def test_calendar_reminder_survives_a_note_edit_during_generation(self):
+        from veil.tools.user_notices import calendar_due
+
+        records = self.chat.life_records
+        with patch('veil.life.life_records.now', return_value='2026-12-01T19:00:00+08:00'):
+            event = records.write(dict(kind='event', title='Movie', time='20:00', remind=True), 'user')
+        due = records.claim_due_reminder(datetime.fromisoformat('2026-12-01T20:00:00+08:00'))
+
+        def add_note(messages, **kwargs):
+            with patch('veil.life.life_records.now', return_value='2026-12-01T20:00:08+08:00'):
+                records.write(dict(id=event['id'], content='Row five'), 'user')
+            return 'Bring popcorn!', 20, 5, 0
+
+        self.chat.model = add_note
+        outputs = []
+        calendar_due(self.chat, due, outputs.append)
+        self.assertIn('Bring popcorn!', str(outputs))
+        self.assertEqual(self.store.read(self.chat.path)[-1]['content'], 'Bring popcorn!')
+
     def test_cancelled_calendar_reminder_is_not_sent_when_cancelled_during_generation(self):
         outputs = []
         store = Store(self.root / 'calendar-reminder-race')
@@ -1096,17 +1143,17 @@ class ChatTests(unittest.TestCase):
         due = chat.life_records.claim_due_reminder(datetime(2026, 11, 25, 20, 0, tzinfo=timezone.utc))
         self.assertIsNotNone(due)
 
-        def cancel_during_generation(text, **kwargs):
-            self.assertIn('Movie, 2026-11-25 20:00', text)
-            self.assertFalse(kwargs['persist_user'])
+        def cancel_during_generation(messages, **kwargs):
+            self.assertIn('Movie, 2026-11-25 20:00', str(messages))
             chat.life_records.write({'id': event['id'], 'state': 'cancelled'}, 'Lan')
-            return 'fictional calendar reminder'
+            return 'fictional calendar reminder', 20, 5, 0
 
-        chat.send = Mock(side_effect=cancel_during_generation)
+        chat.model = Mock(side_effect=cancel_during_generation)
         run_chat(chat, Mock(side_effect=[
             SimpleNamespace(action='calendar_reminder_due', payload=due), '/quit']),
             outputs.append, drop=lambda: None, start_notes=False)
-        self.assertEqual(chat.send.call_count, 1)
+        chat.model.assert_called_once()
+        self.assertNotIn('fictional calendar reminder', str(store.read(chat.path)))
         self.assertFalse(any('fictional calendar reminder' in str(item) or '日历提醒' in str(item)
                              for item in outputs))
 

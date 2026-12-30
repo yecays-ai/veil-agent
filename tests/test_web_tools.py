@@ -38,6 +38,16 @@ class PublicUrlTests(unittest.TestCase):
 
 class WebToolsTests(unittest.TestCase):
 
+    def test_waiting_fetch_can_stop_during_reconnect(self):
+        worker = Mock()
+        _, _, tools, factory = self.make_tools(worker=worker)
+        stopped = Mock(side_effect=[False, True, True])
+        with tools._fetch_lock:
+            _, state, _ = tools.invoke('skim_page', {'url': 'https://example.com/'}, should_stop=stopped)
+        self.assertEqual(state, '已停止')
+        worker.call.assert_not_called()
+        self.assertEqual(factory.call_count, 1)
+
     def test_windows_fetch_uses_consoleless_python(self):
         with tempfile.TemporaryDirectory() as temp:
             scripts = Path(temp) / '.deps' / 'fetch' / 'venv' / 'Scripts'

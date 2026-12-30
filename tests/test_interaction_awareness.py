@@ -243,16 +243,17 @@ class InteractionAwarenessTests(unittest.TestCase):
                 prompt = '\n'.join(str(m['content']) for m in messages)
                 ref = re.search(r'Current user message IDs in order[^\n]+?(chat:[\w-]+)', prompt).group(1)
                 bookmarked.append(ref)
-                name, args = 'nudge', {'action': 'favorite', 'message_id': ref, 'favorite': True}
+                name, args = 'nudge', {'action': 'favorite', 'message_id': ref, 'favorite': True, 'note': 'lantern'}
             elif index == 5:
                 self.assertNotIn(original, [m.get('content') for m in messages])
                 name = 'dig_back'
                 self.assertIn('favorites_only', available[name]['parameters']['properties'])
-                args = {'favorites_only': True}
+                args = {'favorites_only': True, 'keywords': ['lantern']}
             elif index in (6, 7):
                 name = 'dig_back'
                 result = [m['content'] for m in messages if m['role'] == 'tool'][-1]
                 queried.append(result)
+                self.assertIn('[Your bookmark note] lantern', result)
                 if index == 6:
                     self.assertIn('The umbrella is teal. Meet by the clock.', result)
                     self.assertNotIn('Lan saved this decoy', result)

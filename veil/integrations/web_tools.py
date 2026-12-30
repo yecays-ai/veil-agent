@@ -383,13 +383,18 @@ class WebTools:
             return self._bounded_output('Result capacity is too small for webpage text.'), '出错', summary
         max_length = max(1, available // 4)
         try:
-            with self._fetch_lock:
+            while not self._fetch_lock.acquire(timeout=0.1):
+                if should_stop and should_stop():
+                    return self._bounded_output('Web request stopped.'), '已停止', summary
+            try:
                 worker = self.fetch_worker
                 if worker is None:
                     return self._bounded_output('Webpage reading is closed.'), '被拒绝', summary
                 # Cancelling an in-flight read closes stdio. Only a new request may reconnect.
                 if worker.closing.is_set() is True:
                     worker = self.fetch_worker = self._start_fetch(should_stop)
+            finally:
+                self._fetch_lock.release()
             content = worker.call('fetch', {
                 'url': url, 'max_length': max_length, 'start_index': start_index}, should_stop=should_stop)
         except Exception as exc:
