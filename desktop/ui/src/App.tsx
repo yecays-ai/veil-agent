@@ -484,8 +484,8 @@ export default function App() {
         onOpenVault={() => nav("memory-vault")}
       />
     ),
-    profile: profileRoleId ? <LiveProfileView key={`character:${profileRoleId}`} member="character" {...profileProps} /> : null,
-    "my-profile": profileRoleId ? <LiveProfileView key={`user:${profileRoleId}`} member="user" {...profileProps} /> : null,
+    profile: profileRoleId ? <LiveProfileView key={`character:${profileRoleId}`} member="character" {...profileProps} /> : <div className="flex-1" />,
+    "my-profile": profileRoleId ? <LiveProfileView key={`user:${profileRoleId}`} member="user" {...profileProps} /> : <div className="flex-1" />,
     ledger: (
       <BookkeepingView
         theme={theme}

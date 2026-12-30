@@ -10,8 +10,16 @@ const { createScreenPopHost } = require('./screen-pop-host.cjs');
 const { createVoiceWake } = require('./voice-wake.cjs');
 
 function characterName(){return agentEndpoint?.character_name||agentEndpoint?.name||'角色'}
-function publishIdentity(){tray?.setToolTip('VEIL · '+characterName())}
-let chat, tray, connecting = false, quitting = false, agentEndpoint, saveTimer, saveChain = Promise.resolve();
+function publishIdentity(){
+  if (!tray) return;
+  tray.setToolTip(agentEndpoint ? 'VEIL · '+characterName() : 'VEIL · 未连接');
+  const icon = agentEndpoint?.role_id === 'peter' ? 'pep.png' : 'veil.png';
+  if (trayIcon !== icon) {
+    tray.setImage(nativeImage.createFromPath(path.join(__dirname, 'assets', icon)).resize({ width: 16, height: 16 }));
+    trayIcon = icon;
+  }
+}
+let chat, tray, trayIcon, connecting = false, roleSwitching = false, quitting = false, agentEndpoint, saveTimer, saveChain = Promise.resolve();
 const detachedWindows = new Map(), mergingViews = new Set();
 let quitFlushStarted = false;
 const VIEW_NAMES = new Set([
@@ -147,7 +155,7 @@ async function pickRole(root, currentRole) {
 async function chooseCharacter() {
   if (connecting || quitting) return false;
   connecting = true;
-  let selected = null, switching = false;
+  let selected = null;
   try {
     const root = agentRoot() || await selectRoot();
     if (!root) return false;
@@ -155,24 +163,25 @@ async function chooseCharacter() {
     selected = await pickRole(root, live?.role_id || settings.roleId);
     if (!selected) return false;
     if (live?.role_id === selected && agentEndpoint?.url === live.url && chat && !chat.isDestroyed()) return true;
-    switching = true;
+    roleSwitching = true;
     voiceWake.stop(); screenPop.stopPolling();
     await screenPop.flush();
     if (live && live.role_id !== selected) {
       await endpointRequest('/api/exit', 'POST', {}, false, live);
       await waitForEndpointRemoval(root, live);
     }
-    settings.roleId = selected;
-    await save();
+    agentEndpoint = null; publishIdentity(); refreshTrayMenu();
     for (const win of detachedWindows.values()) if (!win.isDestroyed()) win.destroy();
     if (chat && !chat.isDestroyed()) chat.destroy();
-    agentEndpoint = null;
+    settings.roleId = selected;
+    await save();
   } catch (error) {
     dialog.showErrorBox('VEIL · 无法切换角色', error.message);
     selected = null;
   } finally {
     connecting = false;
-    if (switching) {
+    if (roleSwitching) {
+      roleSwitching = false;
       if (selected && !quitting) await showChat();
       if (!quitting) screenPop.startPolling();
     }
@@ -304,15 +313,19 @@ ipcMain.handle('chat:request', async (event, pathname, body, timeoutMs) => {
     return { ok: false, status: 403, data: { error: '请求未允许。' } };
   if (body && (typeof body !== 'object' || Array.isArray(body)))
     return { ok: false, status: 400, data: { error: '无效请求。' } };
+  const endpoint = agentEndpoint;
+  if (roleSwitching || !endpoint) return { ok: false, status: roleSwitching ? 409 : 503, data: { error: '角色切换中或尚未连接。' } };
   try {
-    const token = new URL(agentEndpoint.url).searchParams.get('t');
-    const response = await fetch(`${agentEndpoint.origin}${pathname}`, {
+    const token = new URL(endpoint.url).searchParams.get('t');
+    const response = await fetch(`${endpoint.origin}${pathname}`, {
       method: body ? 'POST' : 'GET', redirect: 'error',
-      headers: { 'X-Token': token, ...(body ? { 'Content-Type': 'application/json', ...(['/api/send','/api/composing'].includes(pathname) ? { Origin: agentEndpoint.origin } : {}) } : {}) },
+      headers: { 'X-Token': token, ...(body ? { 'Content-Type': 'application/json', ...(['/api/send','/api/composing'].includes(pathname) ? { Origin: endpoint.origin } : {}) } : {}) },
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(Math.max(1000, Math.min(120000, Number(timeoutMs) || 30000)))
     });
     const data = await response.json().catch(() => ({}));
+    if (roleSwitching || agentEndpoint?.url !== endpoint.url || agentEndpoint?.role_id !== endpoint.role_id || !fromChatPage(event))
+      return { ok: false, status: 409, data: { error: '角色已切换，请重新操作。' } };
     return { ok: response.ok, status: response.status, data };
   } catch (error) { return { ok: false, status: 0, data: { error: error.message || 'Agent 连接中断。' } }; }
 });
@@ -613,7 +626,8 @@ function refreshTrayMenu() {
   ]));
 }
 function createTray() {
-  tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'assets/pep.png')).resize({ width: 16, height: 16 }));
+  trayIcon = 'veil.png';
+  tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'assets', trayIcon)).resize({ width: 16, height: 16 }));
   refreshTrayMenu();
   tray.on('click', showChat);
   publishIdentity();

@@ -356,7 +356,7 @@ test('chat IPC scopes memory and maintenance actions to their supported windows'
   let handler;
   const forwarded = [];
   const context = {
-    URL, AbortSignal, allowedChatRequest,
+    URL, AbortSignal, allowedChatRequest, roleSwitching: false,
     ipcMain: { handle: (_name, fn) => { handler = fn; } },
     detachedViewFromEvent: event => event.view,
     fromChatPage: event => event.trusted,
@@ -411,6 +411,11 @@ test('chat IPC scopes memory and maintenance actions to their supported windows'
   assert.equal((await handler({ view: 'context', trusted: true }, '/api/memory/event/move', { id: 's', to: 'e' })).status, 403);
   assert.equal((await handler({ trusted: false }, '/api/memory/read?id=m')).status, 403);
   assert.equal(forwarded.length, count);
+  context.roleSwitching = true;
+  assert.equal((await handler({ trusted: true }, '/api/health')).status, 409);
+  context.roleSwitching = false; context.agentEndpoint = null;
+  assert.equal((await handler({ trusted: true }, '/api/health')).status, 503);
+  assert.equal(forwarded.length, count);
 });
 
 test('a detached button opens the correct target in its own window or in the main window', () => {
@@ -451,7 +456,7 @@ test('desktop chat and composing requests carry the same authenticated origin', 
   let handle;
   vm.runInNewContext(source.slice(start,end), {ipcMain:{handle:(_name,fn)=>{handle=fn}},
     detachedViewFromEvent:()=>null,fromChatPage:()=>true,allowedChatRequest:()=>true,
-    agentEndpoint:{origin,url:origin+'/?t=fixture'},URL,AbortSignal,
+    agentEndpoint:{origin,url:origin+'/?t=fixture'},roleSwitching:false,URL,AbortSignal,
     fetch:async(_url,opts)=>{headers.push(opts.headers);return {ok:true,status:200,json:async()=>({})}}});
   for (const endpoint of ['/api/send','/api/composing']) await handle({},endpoint,{fixture:true});
   assert.deepEqual(headers.map(h=>h.Origin),[origin,origin]);
