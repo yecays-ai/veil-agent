@@ -734,12 +734,15 @@ class ChatSendUITests(unittest.TestCase):
             expect(balance).to_contain_text('100.50')
             account=next(a for a in request('/api/bookkeeping')['data']['accounts'] if a['name']=='Test cash')
             fr.get_by_role('button',name='记一笔').click()
+            page.set_viewport_size({'width': 320, 'height': 700})
+            expect(fr.get_by_role('button', name='退格删除')).to_be_in_viewport(ratio=1)
             fr.get_by_placeholder('写一句备注或名称...').fill('Lunch fixture')
             fr.get_by_label('支付账户').select_option(account['id'])
             for key in ['1','2','.','3','4']:
                 fr.get_by_role('button',name=key,exact=True).click()
             fr.get_by_role('button',name='确定',exact=True).click()
             expect(fr.get_by_text('本月支出',exact=False).first).to_be_visible()
+            page.set_viewport_size({'width': 430, 'height': 932})
             self.assertEqual(account_balance(),8816)
             fr.get_by_role('button',name='流水',exact=True).click()
             fr.get_by_text('Lunch fixture',exact=True).click()
@@ -1418,6 +1421,24 @@ class ChatSendUITests(unittest.TestCase):
                 red,green,blue=saved.getpixel((256,256))
                 self.assertGreater(red,200)
                 self.assertLess(blue,50)
+
+    def test_phone_bilingual_messages_fit_between_header_and_composer(self):
+        fixture, token, _ = self.paired_chat()
+        for i in range(8):
+            fixture.hub.push("assistant", f"Did you save me a seat? {i}", message_id=f"seat-{i}", history=True)
+        with chat_browser(fixture, token) as (browser, port, expect):
+            page = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+            page.route("**/api/chat/translate*", lambda route: route.fulfill(json={"translation": "给我留座了吗？"}))
+            page.add_init_script("localStorage.setItem('veil.chat.translation', '1')")
+            page.goto(f"http://127.0.0.1:{port}/mobile/?t={token}&view=chat")
+            translations = page.get_by_text("给我留座了吗？", exact=True)
+            expect(translations).to_have_count(8)
+            first = page.get_by_text("Did you save me a seat? 0", exact=True)
+            expect(first).to_be_in_viewport(ratio=1)
+            self.assertGreaterEqual(first.bounding_box()["y"], page.locator(".veil-chat-header-name").bounding_box()["y"] +
+                                    page.locator(".veil-chat-header-name").bounding_box()["height"])
+            self.assertLess(translations.last.bounding_box()["y"] + translations.last.bounding_box()["height"],
+                            page.locator("[data-chat-draft]").bounding_box()["y"])
 
     def test_phone_chat_appearance_restored_and_applied(self):
         from PIL import Image

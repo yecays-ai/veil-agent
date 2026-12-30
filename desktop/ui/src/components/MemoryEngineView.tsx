@@ -576,14 +576,14 @@ export function MemoryEngineView({
                 <option value="hit">实际命中</option>
                 <option value="miss">未命中</option>
               </select>
-              <MemoryButton><Search size={14} /></MemoryButton>
+              <MemoryButton aria-label="搜索召回记录"><Search size={14} /></MemoryButton>
             </form>
             <MemorySplitPane
               mobile={mode === "mobile"}
               selected={!!turn}
               className="flex gap-4 min-h-0"
               onBack={() => setTurn(null)}
-              emptyText="选择一轮对话"
+              emptyText={turns.length ? "选择一轮对话" : undefined}
               list={
                 <>
                   {turns.map((t) => (
