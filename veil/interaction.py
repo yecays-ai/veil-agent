@@ -401,21 +401,26 @@ def _interaction_source(chat, mid):
 def record_user_reaction(chat, message_id, emoji):
     if not (mid := _clean_message_id(message_id)):
         raise UserError('无效的消息标识。')
-    row = _interaction_source(chat, mid)
-    if not row:
-        raise UserError('这条消息无法添加表情回应。')
-    cleaned, events = _clean_emoji(emoji), read_interactions(chat, message_id=mid)
-    reactions = project_message_states(chat, events).get(mid, {}).get('reactions', {})
-    current = reactions.get('user', '')
-    if not cleaned or cleaned == current:
-        if current:
-            _append_event(chat, {'kind': 'unreact', 'actor': 'user', 'message_id': mid, 'emoji': current})
+    cleaned = _clean_emoji(emoji)
+    with chat.store.mutex:
+        row = _interaction_source(chat, mid)
+        if not row:
+            raise UserError('这条消息无法添加表情回应。')
+        events = read_interactions(chat, message_id=mid)
+        reactions = project_message_states(chat, events).get(mid, {}).get('reactions', {})
+        current = reactions.get('user', '')
+        offer_reply = False
+        if not cleaned or cleaned == current:
+            if not current:
+                return reactions
+            event = _append_event(chat, {'kind': 'unreact', 'actor': 'user', 'message_id': mid, 'emoji': current}, emit=False)
             reactions.pop('user', None)
-    else:
-        prior = any(e['kind'] == 'react' and e.get('actor') == 'user' for e in events)
-        _append_event(chat, {'kind': 'react', 'actor': 'user', 'message_id': mid, 'emoji': cleaned},
-                      offer_reply=row['role'] == 'assistant' and not current and not prior)
-        reactions['user'] = cleaned
+        else:
+            prior = any(e['kind'] == 'react' and e.get('actor') == 'user' for e in events)
+            event = _append_event(chat, {'kind': 'react', 'actor': 'user', 'message_id': mid, 'emoji': cleaned}, emit=False)
+            offer_reply = row['role'] == 'assistant' and not current and not prior
+            reactions['user'] = cleaned
+    publish_event(chat, event, offer_reply=offer_reply)
     return reactions
 
 
@@ -435,42 +440,48 @@ def record_user_favorite_event(chat, message_id, favorite):
 def record_voice_state(chat, message_id, state):
     if not (mid := _clean_message_id(message_id)) or state not in VOICE_STATES:
         raise UserError('无效的语音状态。')
-    if not _is_voice_row(row := _interaction_source(chat, mid)) or row['role'] != 'assistant':
-        raise UserError('找不到对应的语音消息。')
-    message = project_message_states(chat, read_interactions(chat, message_id=mid)).get(mid, {})
-    voice = message.get('voice', {})
-    event = {'actor': 'user', 'message_id': mid}
-    if state == 'transcript_viewed':
-        if voice.get('transcript_viewed'):
-            return voice
-        event['kind'] = 'voice_transcript'
-    else:
-        if state == 'played_partial' and voice.get('play_state') in ('partial', 'complete'):
-            return voice
-        event.update(kind='voice_replayed' if voice.get('play_state') == 'complete' else 'voice_played', state=state)
-    return _apply_voice_receipt(message, _append_event(chat, event))
+    with chat.store.mutex:
+        if not _is_voice_row(row := _interaction_source(chat, mid)) or row['role'] != 'assistant':
+            raise UserError('找不到对应的语音消息。')
+        message = project_message_states(chat, read_interactions(chat, message_id=mid)).get(mid, {})
+        voice = message.get('voice', {})
+        event = {'actor': 'user', 'message_id': mid}
+        if state == 'transcript_viewed':
+            if voice.get('transcript_viewed'):
+                return voice
+            event['kind'] = 'voice_transcript'
+        else:
+            if state == 'played_partial' and voice.get('play_state') in ('partial', 'complete'):
+                return voice
+            event.update(kind='voice_replayed' if voice.get('play_state') == 'complete' else 'voice_played', state=state)
+        event = _append_event(chat, event, emit=False)
+        voice = _apply_voice_receipt(message, event)
+    publish_event(chat, event)
+    return voice
 
 
 def record_character_voice_listen(chat, message_id, media_id, request_id, tool_call_id, *, replay=False, transcript=False):
     mid, media_id = _clean_message_id(message_id), str(media_id or '')
     if not mid or not MESSAGE_ID_RE.fullmatch(media_id) or not all(isinstance(v, str) and v for v in (request_id, tool_call_id)):
         return False
-    row = _interaction_source(chat, mid)
-    if not _is_voice_row(row) or row['role'] != 'user' or not character_can_read_chat(row) or row['media'].get('id') != media_id:
-        return False
-    kind = 'voice_transcript_read' if transcript else 'voice_replayed' if replay else 'voice_listened'
-    events = [e for e in read_interactions(chat, message_id=mid) if e.get('actor') == 'character']
-    if any(e['kind'] == kind and e.get('request_id') == request_id and e.get('tool_call_id') == tool_call_id for e in events):
-        return False
-    field = 'read_count' if transcript else 'listen_count'
-    kinds = ('voice_transcript_read',) if transcript else ('voice_listened', 'voice_replayed')
-    count = 1 + sum(e['kind'] in kinds for e in events)
-    event = {'kind': kind, 'actor': 'character', 'message_id': mid,
-             'request_id': request_id, 'tool_call_id': tool_call_id, field: count}
-    try:
-        _append_event(chat, event)
-    except (OSError, UserError):
-        return False
+    with chat.store.mutex:
+        row = _interaction_source(chat, mid)
+        if not _is_voice_row(row) or row['role'] != 'user' or not character_can_read_chat(row) or row['media'].get('id') != media_id:
+            return False
+        kind = 'voice_transcript_read' if transcript else 'voice_replayed' if replay else 'voice_listened'
+        events = [e for e in read_interactions(chat, message_id=mid) if e.get('actor') == 'character']
+        if any(e['kind'] == kind and e.get('request_id') == request_id and e.get('tool_call_id') == tool_call_id for e in events):
+            return False
+        field = 'read_count' if transcript else 'listen_count'
+        kinds = ('voice_transcript_read',) if transcript else ('voice_listened', 'voice_replayed')
+        count = 1 + sum(e['kind'] in kinds for e in events)
+        event = {'kind': kind, 'actor': 'character', 'message_id': mid,
+                 'request_id': request_id, 'tool_call_id': tool_call_id, field: count}
+        try:
+            event = _append_event(chat, event, emit=False)
+        except (OSError, UserError):
+            return False
+    publish_event(chat, event)
     return count
 
 
@@ -528,37 +539,45 @@ def execute_message_interact(chat, raw_arguments):
         return json.dumps(state, ensure_ascii=False), '成功', 'nudge'
     if action not in ('react', 'favorite') or not mid:
         return 'Provide action ("react" or "favorite") and a valid message_id.', '被拒绝', 'nudge'
-    row = _interaction_source(chat, mid)
-    if not row or not character_can_read_chat(row):
-        return 'That message could not be found or cannot be interacted with.', '被拒绝', 'nudge'
-    st = project_message_states(chat, read_interactions(chat, message_id=mid)).get(mid, {})
-    if action == 'react':
-        try:
-            emoji = _clean_emoji(args.get('emoji'))
-        except UserError:
-            return 'Invalid emoji for reaction.', '被拒绝', 'nudge'
-        current = st.get('reactions', {}).get('character', '')
-        if not emoji:
-            if not current:
-                return 'You had no reaction on that message.', '成功', 'nudge'
-            _append_event(chat, {'kind': 'unreact', 'actor': 'character', 'message_id': mid, 'emoji': current})
-            return f'Removed your {current} reaction from chat:{mid}.', '成功', 'nudge'
-        if current != emoji:
-            _append_event(chat, {'kind': 'react', 'actor': 'character', 'message_id': mid, 'emoji': emoji})
+    event = None
+    with chat.store.mutex:
+        row = _interaction_source(chat, mid)
+        if not row or not character_can_read_chat(row):
+            return 'That message could not be found or cannot be interacted with.', '被拒绝', 'nudge'
+        st = project_message_states(chat, read_interactions(chat, message_id=mid)).get(mid, {})
+        if action == 'react':
+            try:
+                emoji = _clean_emoji(args.get('emoji'))
+            except UserError:
+                return 'Invalid emoji for reaction.', '被拒绝', 'nudge'
+            current = st.get('reactions', {}).get('character', '')
+            if not emoji:
+                if not current:
+                    return 'You had no reaction on that message.', '成功', 'nudge'
+                event = _append_event(chat, {'kind': 'unreact', 'actor': 'character', 'message_id': mid, 'emoji': current}, emit=False)
+                result = f'Removed your {current} reaction from chat:{mid}.'
+            else:
+                if current != emoji:
+                    event = _append_event(chat, {'kind': 'react', 'actor': 'character', 'message_id': mid, 'emoji': emoji}, emit=False)
+                result = f'Reacted {emoji} to chat:{mid}.'
+        else:
+            if type(fav := args.get('favorite')) is not bool:
+                return 'action="favorite" requires boolean favorite (true or false).', '被拒绝', 'nudge'
+            if 'note' in args and (not isinstance(args['note'], str) or len(args['note']) > 500):
+                return 'Favorite note must be text up to 500 characters.', '被拒绝', 'nudge'
+            note = args['note'].strip() if 'note' in args else None
+            was_favorite = bool(st.get('character_favorite'))
+            if was_favorite == fav and (not fav or note is None or note == st.get('character_favorite_note', '')):
+                return f'Favorite state is already set for chat:{mid}.', '成功', 'nudge'
+            kind = 'favorite' if fav else 'unfavorite'
+            event = _append_event(chat, {'kind': kind, 'actor': 'character', 'message_id': mid, 'announce': fav and not was_favorite,
+                                         **({'note': note} if fav and note is not None else {})}, emit=False)
+            result = f'Favorited chat:{mid}.' if fav else f'Removed chat:{mid} from your favorites.'
+    if event is not None:
+        publish_event(chat, event)
+    if action == 'react' and emoji:
         chat.turn.interaction_reply_ids.add(mid)
-        return f'Reacted {emoji} to chat:{mid}.', '成功', 'nudge'
-    if type(fav := args.get('favorite')) is not bool:
-        return 'action="favorite" requires boolean favorite (true or false).', '被拒绝', 'nudge'
-    if 'note' in args and (not isinstance(args['note'], str) or len(args['note']) > 500):
-        return 'Favorite note must be text up to 500 characters.', '被拒绝', 'nudge'
-    note = args['note'].strip() if 'note' in args else None
-    was_favorite = bool(st.get('character_favorite'))
-    if was_favorite == fav and (not fav or note is None or note == st.get('character_favorite_note', '')):
-        return f'Favorite state is already set for chat:{mid}.', '成功', 'nudge'
-    kind = 'favorite' if fav else 'unfavorite'
-    _append_event(chat, {'kind': kind, 'actor': 'character', 'message_id': mid, 'announce': fav and not was_favorite,
-                         **({'note': note} if fav and note is not None else {})})
-    return (f'Favorited chat:{mid}.' if fav else f'Removed chat:{mid} from your favorites.'), '成功', 'nudge'
+    return result, '成功', 'nudge'
 
 
 def read_receipts(chat, records=None):
