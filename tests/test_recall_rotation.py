@@ -268,7 +268,9 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
 
     def test_a_stage_deleted_on_the_memory_page_is_not_listed(self):
         memory = self.story(recall={'association_enabled': False})
-        memory._mark_delete_retry('story_b')
+        from veil.brain.storage import brain_writer
+        with closing(brain_writer.connect_write(memory.brain_authority.db_path)) as db:
+            brain_writer.confirm_delete_pending(db, 'story_b')
         text, _ = self.recall(memory, 'domino stacked')
         self.assertNotIn('The letter', text)
         self.assertIn('Waking up to the spiral', text)     # the other stage is still there

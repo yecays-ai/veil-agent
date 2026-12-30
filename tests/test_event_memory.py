@@ -28,7 +28,7 @@ from veil.brain.storage.brain_events import (
     ordered_stages,
     stage_summary,
 )
-from veil.brain.storage.brain_read import read_dream_memories
+from veil.brain.storage.brain_read import merge_chat_ids, read_dream_memories
 from veil.brain.storage.brain_writer import save_sidecar
 from veil.core.veil_agent import Budget, Chat, Store
 from veil.tools.tools_agent import FilesystemTools, mount_tools
@@ -544,13 +544,13 @@ class EventMemoryTests(EventFixture):
         response = ApiRoutes._get_memory_event(handler, {'id': [new]})
         code, detail = response.status_code, json.loads(response.body)
         self.assertEqual((code, detail['linked_memories'][0]['memory_id']), (200, moved['memory_id']))
-        self.assertNotIn('chat:blue-ring', read_dream_memories(dbpath, old['memory_id'])[0]['chat_refs'])
+        self.assertNotIn('blue-ring', merge_chat_ids(dbpath, [old['memory_id']]))
         with closing(brain_writer.connect_write(dbpath)) as db:
             brain_writer.hard_delete(db, old['memory_id'])
             self.assertFalse(db.execute("SELECT 1 FROM event_ledger WHERE stage_id='gone-from-old-import'").fetchone())
         dream = read_dream_memories(dbpath, moved['memory_id'])[0]
         self.assertEqual(dream['why_remembered'], note)
-        self.assertIn('chat:blue-ring', dream['chat_refs'])
+        self.assertIn('blue-ring', merge_chat_ids(dbpath, [moved['memory_id']]))
         self.assertTrue(any(x['message_id'] == 'blue-ring' for x in events.detail(new)['stages'][0]['evidence']))
         with closing(brain_writer.connect_write(dbpath)) as db:
             brain_writer.hard_delete(db, moved['memory_id'])

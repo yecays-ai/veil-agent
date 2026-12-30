@@ -29,7 +29,7 @@ def fixture_event_append(memory, name, row):
     events = EventMemory(memory)
     if name in ('events', 'event-stages'):
         write = brain_events.upsert_event if name == 'events' else brain_events.upsert_stage
-        memory.brain_authority.write_event_rows(lambda db: write(db, row, commit=False, ensure=False))
+        memory.brain_authority.write_event_rows(lambda db: write(db, row))
     else:
         events.append_ledger(name, row)
 
@@ -589,7 +589,8 @@ class MemoryToolGuardTests(Fixture):
         self.assertTrue(self.memory.refresh_visibility('mem001'))
         self.assertFalse(self.memory.is_archived('mem001'))
         self.assertIn('old memory body', self.call('memory_history', {'memory_id': 'mem001'})[0])
-        self.memory._mark_delete_retry('mem001')
+        with closing(brain_writer.connect_write(self.memory.brain_authority.db_path)) as db:
+            brain_writer.confirm_delete_pending(db, 'mem001')
         text, state, _ = self.call('memory_history', {'memory_id': 'mem001'})
         self.assertEqual(state, '被拒绝', text)
         self.assertNotIn('old memory body', text)
@@ -716,56 +717,22 @@ class MemoryToolGuardTests(Fixture):
         self.assertEqual(state, '成功', reply)
         self.assertEqual(len(fixture_memory_ids(reopened)), count + 1)
 
-    def test_legacy_unconfirmed_stays_blocked_even_if_similar_body_exists_and_upgrade_restarts(self):
-        store = self.memory.store
-        args = {'content': 'same unsent text', 'title': 'Old intent'}
-        self.memory.call('hold', {**args, 'title': 'Unrelated op'})
-        source = store.root / 'fake/memory/_agent/write-reconciliation.jsonl'
-        store.append('fake/memory/_agent/write-reconciliation.jsonl', {
-            'operation_id': 'old-unknown', 'fingerprint': self.memory.write_fingerprint(args), 'status': 'submitted'})
-        # Reproduce an actual pre-upgrade database: only the file holds the old role's HMAC key.
-        source.with_suffix('.key').write_bytes(self.memory._fingerprint_key)
-        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db, db:
-            db.execute("DELETE FROM meta WHERE key='write_fingerprint_key'")
-        original = source.read_bytes()
-        with patch.object(Path, 'rename', side_effect=OSError('crash before archiving')):
-            with self.assertRaises(OSError):
-                Memory(self.cfg, store, self.memory.budget, Mock())
-        self.assertEqual(source.read_bytes(), original)
-        reopened = Memory(self.cfg, store, self.memory.budget, Mock())
-        self.addCleanup(reopened.__exit__, None, None, None)
-        reopened.embedder = lambda: None
-        result, state, _ = NativeMemoryTools(reopened, 500).invoke('hold', args)
-        self.assertEqual(state, '出错', result)
-        self.assertIn('not sent again', result)
-        self.assertEqual(reopened._fingerprint_key, self.memory._fingerprint_key)
-        # A body-only legacy claim must also block a now-atomic hold(link_to) without creating a copy.
-        native = NativeMemoryTools(reopened, 500)
-        self.assertEqual(native.invoke('read_memory', {'memory_id': 'mem001'})[1], '成功')
-        linked, state, _ = native.invoke('hold', {**args, 'link_to': 'mem001'})
-        self.assertEqual(state, '出错', linked)
-        self.assertFalse(source.exists())
-        self.assertEqual(next(source.parent.glob('*.pre-sqlite')).read_bytes(), original)
-        with closing(sqlite3.connect(reopened.brain_authority.db_path)) as db:
-            detail = db.execute("SELECT detail_json FROM write_journal WHERE operation='legacy_claim'").fetchone()[0]
-            self.assertNotIn(args['content'], detail)
-            self.assertNotIn(args['title'], detail)
-            self.assertEqual(db.execute("SELECT count(*) FROM write_journal WHERE operation='legacy_claim'").fetchone()[0], 1)
-            self.assertEqual(db.execute('SELECT count(*) FROM memories WHERE body=?', (args['content'],)).fetchone()[0], 1)
-
     def test_legacy_trace_receipt_uses_the_original_arguments_and_does_not_reapply_patch(self):
         path = self.memory.brain_authority.db_path
-        ledger = 'fake/memory/_agent/write-reconciliation.jsonl'
         for key in ('committed', 'unconfirmed'):
             _seed_brain_md(self.memory, key, 'A')
-            args = {'bucket_id': key, 'old_str': 'A', 'new_str': 'AA'}
-            original_args = {**args, 'delete': False, 'edit_reason': '', 'archive_raw': True}
-            self.store.append(ledger, {'operation_id': key, 'status': 'submitted',
-                                       'fingerprint': self.memory.write_fingerprint(original_args)})
         with closing(sqlite3.connect(path)) as db, brain_writer._write_tx(db):
             brain_writer.apply_update_memory(db, 'committed', {'body': 'AA'}, archive_raw=True)
-            db.execute("UPDATE write_journal SET detail_json=json_set(detail_json,'$.operation_id','committed') "
-                       "WHERE memory_id='committed' AND operation='update'")
+            for key in ('committed', 'unconfirmed'):
+                original_args = {'bucket_id': key, 'old_str': 'A', 'new_str': 'AA',
+                                 'delete': False, 'edit_reason': '', 'archive_raw': True}
+                detail = {'operation_id': key, 'pending_fingerprint': self.memory.write_fingerprint(original_args)}
+                if key == 'committed':
+                    detail['reply'] = '已更新→committed'
+                    db.execute("UPDATE write_journal SET detail_json=? WHERE memory_id='committed' AND operation='update'",
+                               (json.dumps(detail),))
+                else:
+                    brain_writer._journal(db, 'legacy_claim', None, detail, 'unconfirmed')
         # An identical body without proof must not be treated as completion either.
         _seed_brain_md(self.memory, 'unconfirmed', 'AA')
         reopened = Memory(self.cfg, self.store, self.memory.budget, Mock())
@@ -827,25 +794,18 @@ class MemoryToolGuardTests(Fixture):
         self.assertEqual(approvals_asked, [])
         self.assertEqual(embedder_calls, [])
 
-    def test_old_exact_commit_receipt_recovers_the_same_id_but_is_private_to_its_role(self):
-        args = {'title': 'Role-only', 'content': 'identical text'}
-        key = self.memory.created_id(self.memory.call('hold', args))
-        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
-            operation = db.execute("SELECT json_extract(detail_json,'$.operation_id') FROM write_journal "
-                                   "WHERE operation='create' AND memory_id=?", (key,)).fetchone()[0]
-        self.memory.store.append('fake/memory/_agent/write-reconciliation.jsonl', {
-            'operation_id': operation, 'fingerprint': self.memory.write_fingerprint(args), 'status': 'submitted'})
-        reopened = Memory(self.cfg, self.memory.store, self.memory.budget, Mock())
-        self.addCleanup(reopened.__exit__, None, None, None)
-        reopened.embedder = lambda: None
-        self.assertEqual(reopened.created_id(reopened.call('hold', args)), key)
+    def test_write_receipts_are_private_to_their_role(self):
         from copy import copy
+        args = {'title': 'Role-only', 'content': 'identical text'}
+        with patch.object(self.memory.brain_authority, 'acknowledge', side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                self.memory.call('hold', args)
         other = copy(self.cfg)
         other.id = 'other'
         separate = Memory(other, self.memory.store, self.memory.budget, Mock())
         self.addCleanup(separate.__exit__, None, None, None)
         separate.embedder = lambda: None
-        self.assertNotEqual(separate.write_fingerprint(args), reopened.write_fingerprint(args))
+        self.assertNotEqual(separate.write_fingerprint(args), self.memory.write_fingerprint(args))
         separate.call('hold', args)
         with closing(sqlite3.connect(separate.brain_authority.db_path)) as db:
             self.assertEqual(db.execute('SELECT count(*) FROM memories WHERE body=?', (args['content'],)).fetchone()[0], 1)

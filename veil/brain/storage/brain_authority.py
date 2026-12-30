@@ -24,6 +24,7 @@ from veil.brain.storage.brain_read import (
 from veil.brain.storage.primitives import ACTIVE_MEMORY_SQL, SCHEMA, card_revision, direct_source_key, event_edit_state, recall_visible
 
 
+LEGACY_MEMORY_FILES = {'memory/_agent/state.jsonl', 'memory/_agent/write-reconciliation.jsonl'}
 dream_writes = ContextVar('dream_writes', default=None)
 
 
@@ -37,7 +38,7 @@ def _check_erased_source(db, source_key):
 def _record_dream_write(db, key):
     # Use this transaction's version, never a later panel edit.
     if key and (writes := dream_writes.get()) is not None:
-        for card in read_dream_memories(db, key, metadata_only=True):
+        for card in read_dream_memories(db, key):
             writes[key] = card['fingerprint']
 
 
@@ -138,6 +139,9 @@ def initialize(path):
 def prepare_brain_database(store, role):
     db_path = Path(store.root) / role / 'brain.db'
     with write_lock(store, role):
+        for name in brain_events.LEGACY_EVENT_FILES | LEGACY_MEMORY_FILES:
+            if (db_path.parent / name).is_file():
+                raise BrainDatabaseProblem(f'发现旧记忆账本 {name}，请先用 64483bb1 版在副本中完成迁移。')
         if db_path.is_file():
             _validate_existing(db_path)
             return str(db_path)
@@ -191,7 +195,7 @@ def _sync_event_metadata(conn, event_id, title, body_changed, stamp, panel_edit)
         brain_events.use_current_body(event)
         if panel_edit:
             event['story_source'] = 'panel'
-    return brain_events.upsert_event(conn, event, commit=False, ensure=False)
+    return brain_events.upsert_event(conn, event)
 
 
 def trace_changes(args):
@@ -476,9 +480,9 @@ class BrainAuthority:
             if body:
                 event = event.copy()
                 brain_events.use_current_body(event)
-            brain_events.upsert_event(conn, event, commit=False, ensure=False)
+            brain_events.upsert_event(conn, event)
             for item in (*stages, *([stage] if stage is not None else ())):
-                brain_events.upsert_stage(conn, item, commit=False, ensure=False)
+                brain_events.upsert_stage(conn, item)
                 if memory_id:
                     conn.execute('INSERT OR IGNORE INTO event_sources(event_id,ord,memory_id,part) VALUES(?,?,?,?)', (event['event_id'], 0, memory_id, 'projection'))
                     if ((link := item.get('related_memory_id')) and link != memory_id
@@ -520,7 +524,7 @@ class BrainAuthority:
                 if brain_events.has_unfinished_stages(conn, [old_id]):
                     raise ProjectionConflict('merge source has an unfinished stage')
                 moved = brain_events.relocate_stages(conn, old_id, event_id)
-                brain_events.upsert_event(conn, {**payload, 'status': 'merged', 'merged_from': event_id}, commit=False, ensure=False)
+                brain_events.upsert_event(conn, {**payload, 'status': 'merged', 'merged_from': event_id})
                 brain_events.append_ledger(conn, 'event-op', {'at': brain_writer.now(), 'op': 'merge', 'from': old_id, 'into': event_id, 'stages': moved})
             brain_writer.apply_merge_into(conn, src_id, target_id, 'event merge')
         stages = brain_events.read_rows(conn, 'event-stages', event_id, stage_scope='committed')
@@ -537,14 +541,13 @@ def attach_authority(cfg, store):
 
 def prepare_write_receipts(memory):
     authority = memory.brain_authority
-    source = Path(memory.store.root) / memory.cfg.id / 'memory/_agent/write-reconciliation.jsonl'
     monitor = memory.runtime_monitor
     fault_id = (getattr(monitor, 'current', {}) or {}).get('operation_id') if monitor else None
     with write_lock(memory.store, memory.cfg.id), closing(brain_writer.connect_write(authority.db_path)) as db:
         with db:
             if (key := db.execute("SELECT value FROM meta WHERE key='write_fingerprint_key'").fetchone()) is None:
-                old_key = source.with_suffix('.key')
-                if old_key.exists() or source.exists():
+                old_key = authority.db_path.parent / 'memory/_agent/write-reconciliation.key'
+                if old_key.exists():
                     secret = old_key.read_bytes()
                     if len(secret) != 32:
                         raise ValueError('invalid legacy write reconciliation key')
@@ -555,28 +558,6 @@ def prepare_write_receipts(memory):
                 secret = bytes.fromhex(key[0])
             db.execute("CREATE INDEX IF NOT EXISTS pending_write_fingerprint ON write_journal("
                        "json_extract(detail_json,'$.pending_fingerprint')) WHERE json_extract(detail_json,'$.pending_fingerprint') IS NOT NULL")
-            if source.is_file():
-                pending = {}
-                for line in source.read_text(encoding='utf-8').splitlines():
-                    if not line.strip():
-                        continue
-                    row = json.loads(line)
-                    if row['status'] == 'submitted':
-                        pending[row['operation_id']] = row['fingerprint']
-                    elif row['status'] in ('confirmed', 'not_submitted'):
-                        pending.pop(row['operation_id'], None)
-                for op_id, fp in pending.items():
-                    old = db.execute("SELECT seq, operation, memory_id, status FROM write_journal WHERE json_extract(detail_json,'$.operation_id')=? "
-                                     "AND operation IN ('create','update','legacy_claim') LIMIT 1", (op_id,)).fetchone()
-                    if not old:
-                        brain_writer._journal(db, 'legacy_claim', None, {'operation_id': op_id, 'pending_fingerprint': fp}, 'unconfirmed')
-                    elif old[1] != 'legacy_claim':
-                        prefix = '新建→' if old[1] == 'create' else '已更新→'
-                        notice = authority._pending_notice('saved_index_pending' if old[3] == 'pending' else 'saved')
-                        db.execute("UPDATE write_journal SET detail_json=json_set(detail_json,'$.pending_fingerprint',?,'$.reply',?) WHERE seq=?",
-                                   (fp, prefix + old[2] + notice, old[0]))
-        if source.is_file():
-            source.rename(source.with_name(f'{source.name}.{time.time_ns()}.pre-sqlite'))
         if fault_id and db.execute("SELECT 1 FROM write_journal WHERE operation!='legacy_claim' AND json_extract(detail_json,'$.operation_id')=? LIMIT 1", (fault_id,)).fetchone():
             monitor.observe_memory({'code': 'memory_operation_verified', 'operation_id': fault_id})
     return secret

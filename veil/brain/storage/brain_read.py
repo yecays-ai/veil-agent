@@ -721,39 +721,33 @@ def query_library(db_path, *, exact_id='', q='', status='active', kind='all',
                     offset=0 if exact_id else offset, limit=1 if exact_id else limit, source='brain.db')
 
 
-def version_snapshots(conn, *, since=None, ids=None, limit=None):
+def version_snapshots(conn, *, since):
     """Pre-edit snapshots, newest first. Sequence breaks ties within one second."""
     cols = {row[1] for row in conn.execute('PRAGMA table_info(versions)')}
     key = 'version_id' if 'version_id' in cols else 'seq'
     text = 'content' if 'content' in cols else 'old_content'
     fields = 'fields_json' if 'fields_json' in cols else 'NULL'
-    if ids is None:
-        where, args = 'substr(time,1,10)>=?', (since,)
-    else:
-        where = ('rowid IN (SELECT v.rowid FROM json_each(?) m JOIN versions v ON v.rowid IN '
-                 '(SELECT rowid FROM versions WHERE memory_id=m.value ORDER BY rowid DESC LIMIT ?))')
-        args = (json.dumps(ids), limit)
     for row in conn.execute(f"""SELECT {key} AS version_id,memory_id,time,operation_reason,{text} AS raw,{fields} AS tags
-                               FROM versions WHERE {where} ORDER BY rowid DESC""", args):
+                               FROM versions WHERE substr(time,1,10)>=? ORDER BY rowid DESC""", (since,)):
         meta, body = parse_frontmatter(row['raw'] or '')
         event = next((k[6:] for k in _json(row['tags'], []) if k.startswith('event:')), '')
         yield {'id': row['version_id'], 'memory_id': row['memory_id'], 'time': row['time'],
                'reason': row['operation_reason'], 'title': meta.get('title') or meta.get('name'), 'body': body, 'event_id': event}
 
 
-def query_recent_activity(conn, tables, *, journal_limit=12, event_limit=6):
-    journal = [dict(r) for r in conn.execute('SELECT time, operation, memory_id, detail_json, status FROM write_journal ORDER BY seq DESC LIMIT ?', (int(journal_limit),))] if 'write_journal' in tables else []
-    ids = tuple(dict.fromkeys(jr['memory_id'] for jr in journal if jr['memory_id']))
-    mem_bodies = ({r['id']: dict(r) for r in conn.execute('SELECT id, title, body, why_remembered FROM memories WHERE id IN (SELECT value FROM json_each(?))', (json.dumps(ids),))}
-                  if ids and 'memories' in tables else {})
-    ver_history = {}
-    if ids and 'versions' in tables:
-        for version in version_snapshots(conn, ids=ids, limit=journal_limit + 1):
-            ver_history.setdefault(version['memory_id'], []).append(version)
-    event_ledger = ([dict(r) for r in conn.execute(
-        "SELECT at, kind, event_id, payload_json FROM event_ledger WHERE kind IN ('event-op','event-dream-report','event-update') ORDER BY id DESC LIMIT ?",
-        (int(event_limit),))] if 'event_ledger' in tables else [])
-    return journal, mem_bodies, ver_history, event_ledger
+def query_recent_activity(conn, tables):
+    journal = list(conn.execute(
+        'SELECT time,operation,memory_id,detail_json FROM write_journal ORDER BY seq DESC LIMIT 12'
+    )) if 'write_journal' in tables else []
+    ids = [row['memory_id'] for row in journal if row['memory_id']]
+    cards = {r['id']: dict(r) for r in conn.execute(
+        'SELECT id,title,why_remembered FROM memories WHERE id IN (SELECT value FROM json_each(?))',
+        (json.dumps(ids),))} if ids and 'memories' in tables else {}
+    events = list(conn.execute(
+        "SELECT at,kind,event_id,payload_json FROM event_ledger "
+        "WHERE kind IN ('event-op','event-dream-report','event-update') ORDER BY id DESC LIMIT 6"
+    )) if 'event_ledger' in tables else []
+    return journal, cards, events
 
 
 # ---------- Dream read snapshot ----------
@@ -764,7 +758,21 @@ def dream_version_fields(card, *, body_hash=None, updated_at=None):
             card['importance'], int(card['pinned']), card['event_id'], card['stage_count'], updated_at]
 
 
-def read_dream_memories(db, memory_id=None, *, metadata_only=False):
+def _dream_selection(ids):
+    scope = ' IN (SELECT value FROM json_each(:ids))' if ids is not None else ''
+    return f"""WITH picked AS (
+        SELECT memory_id,event_id,
+            row_number() OVER (PARTITION BY memory_id ORDER BY julianday(last_at) DESC,event_id) AS n
+        FROM events WHERE memory_id IS NOT NULL AND status IS NOT 'merged' AND status IS NOT 'closed'
+            {'AND memory_id' + scope if scope else ''}
+    ), selected AS (
+        SELECT m.id,e.event_id FROM memories m LEFT JOIN picked e ON e.memory_id=m.id AND e.n=1
+        WHERE {ACTIVE_MEMORY_SQL} {'AND m.id' + scope if scope else ''}
+            AND (e.event_id IS NOT NULL OR NOT EXISTS(SELECT 1 FROM events WHERE memory_id=m.id AND status='closed'))
+    )""", {'ids': json.dumps(list(ids))} if scope else {}
+
+
+def read_dream_memories(db, memory_id=None):
     writing = isinstance(db, sqlite3.Connection)
     if not writing and (db is None or not db.is_file()):
         return []
@@ -773,34 +781,22 @@ def read_dream_memories(db, memory_id=None, *, metadata_only=False):
         if not writing:
             conn.execute('BEGIN')
         ids = [memory_id] if isinstance(memory_id, str) else memory_id
-        args = {'ids': json.dumps(list(ids))} if ids is not None else {}
-        scope = ' IN (SELECT value FROM json_each(:ids))'
+        selection, args = _dream_selection(ids)
         cursor = conn.cursor()
         cursor.row_factory = sqlite3.Row
-        rows = cursor.execute(f"""
-            WITH picked AS (
-                SELECT memory_id,event_id,updated_at,status,story,payload_json,
-                   row_number() OVER (PARTITION BY memory_id ORDER BY julianday(last_at) DESC,event_id) AS n
-                FROM events WHERE memory_id IS NOT NULL AND status IS NOT 'merged' AND status IS NOT 'closed'{' AND memory_id' + scope if args else ''}
-            ), stages AS (
-                SELECT event_id,COUNT(*) AS n FROM event_stages WHERE state='committed'{' AND event_id IN (SELECT event_id FROM picked WHERE n=1)' if args else ''} GROUP BY event_id
-            )
+        rows = cursor.execute(selection + """
             SELECT m.id,m.title,m.body,e.story,e.payload_json AS event_payload,
                 m.body_sha256,m.created,m.importance,m.pinned,m.meaning,m.why_remembered,
-                e.event_id,e.status AS event_status,e.updated_at AS event_updated_at,sc.n AS stage_count,s.locked
-            FROM memories m LEFT JOIN picked e ON e.memory_id=m.id AND e.n=1
-            LEFT JOIN stages sc ON sc.event_id=e.event_id LEFT JOIN sidecar_state s ON s.memory_id=m.id
-            WHERE {ACTIVE_MEMORY_SQL}
-                AND (e.event_id IS NOT NULL OR NOT EXISTS(SELECT 1 FROM events WHERE memory_id=m.id AND status='closed')){' AND m.id' + scope if args else ''}
+                e.event_id,e.status AS event_status,e.updated_at AS event_updated_at,s.locked,
+                (SELECT COUNT(*) FROM event_stages WHERE event_id=e.event_id AND state='committed') AS stage_count
+            FROM selected d JOIN memories m ON m.id=d.id LEFT JOIN events e ON e.event_id=d.event_id
+            LEFT JOIN sidecar_state s ON s.memory_id=m.id
             ORDER BY m.created DESC,m.id DESC""", args).fetchall()
         if not rows:
             return []
         event_ids = [r['event_id'] for r in rows if r['event_id']]
         uncovered = _uncovered_for_events(conn, ((r['event_id'], r['event_payload']) for r in rows if r['event_id']))
         reasons = stage_reasons(conn, event_ids)
-        if not metadata_only:
-            revisions = chat_revisions(conn, event_ids, cards=[r['id'] for r in rows if not r['event_id']])
-            user_chat_refs = _dream_chat_evidence(conn, revisions, [r['id'] for r in rows], event_ids)
         memories = []
         for row in rows:
             mid, ev_id = row['id'], row['event_id'] or ''
@@ -814,17 +810,7 @@ def read_dream_memories(db, memory_id=None, *, metadata_only=False):
             card['fingerprint'] = json_fingerprint(version)[:16]
             card['title'] = card['title'] or mid
             card['read_revision'] = memory_edit_revision(effective_body, row['title'], row['why_remembered'])
-            if metadata_only:
-                # Never build chat quotes, event candidate graphs or full bodies for scheduling.
-                card['sensitive'] = contains_secret(card, effective_body, row['story'])
-            else:
-                # Real merge transactions still reverify their source evidence.
-                revision = revisions.get(ev_id or ('memory', mid), {})
-                quotes = ({} if revision else user_chat_refs.get(mid, {})) | user_chat_refs.get('ev:' + ev_id, {})
-                revision_refs = ['chat:' + cid for cid in (revision.get('source') or {}).get('message_ids', []) if isinstance(cid, str)]
-                quotes = dict.fromkeys(revision_refs) | quotes
-                card.update(chat_refs=sorted(quotes), chat_quotes=quotes, revision_at=revision.get('at'),
-                            body=effective_body, event_story=row['story'] or '')
+            card['sensitive'] = contains_secret(card, effective_body, row['story'])
             memories.append(card)
         return memories
 
@@ -844,28 +830,29 @@ def user_stage_citations(rows, revisions, moved=None):
             yield event, memory, stage, cid, item
 
 
-def _dream_chat_evidence(db, revisions, memory_ids, event_ids):
-    refs = {}
-    # A busy recent event must not evict another event's evidence from a batch.
-    cards = json.dumps(memory_ids)
-    stage_sql = f"""SELECT event_id,memory_id,stage_id,payload_json,id FROM {STAGE_EVIDENCE}
-        WHERE memory_id IN (SELECT value FROM json_each(?)) OR event_id IN (SELECT value FROM json_each(?))
-        ORDER BY ledger_seq DESC,id DESC"""
-    rows = db.execute(stage_sql, (cards, json.dumps(event_ids)))
-    for event, memory, stage, cid, proof in user_stage_citations(rows, revisions):
-        text = proof.get('text')
-        ref = f'chat:{cid}'
-        if memory:
-            refs.setdefault(memory, {}).setdefault(ref, text)
-        if event:
-            refs.setdefault('ev:' + event, {}).setdefault(ref, text)
-    sql = "SELECT memory_id,ref FROM sources WHERE kind='chat' AND (status IS NULL OR status IN ('', 'active', 'verified'))"
-    for memory, raw_ref in db.execute(sql + " AND memory_id IN (SELECT value FROM json_each(?))", (cards,)):
-        raw_ref = str(raw_ref or '').strip()
-        ref = raw_ref if raw_ref.startswith('chat:') else f'chat:{raw_ref}'
-        if raw_ref and SOURCE_REF.fullmatch(ref):
-            refs.setdefault(memory, {}).setdefault(ref, None)
-    return refs
+def merge_chat_ids(db, memory_ids):
+    """Only inherit citations from the current revision and its subsequent stages."""
+    with BrainRead(db) as reader:
+        conn = reader.connection
+        conn.execute('BEGIN')
+        selection, args = _dream_selection(memory_ids)
+        cards = conn.execute(selection + ' SELECT id,event_id FROM selected', args).fetchall()
+        events = {r['event_id'] for r in cards if r['event_id']}
+        revisions = chat_revisions(conn, events, cards=[r['id'] for r in cards if not r['event_id']])
+        originals = {r['id'] for r in cards if (r['event_id'] or ('memory', r['id'])) not in revisions}
+        refs = {cid for rev in revisions.values() for cid in rev['source'].get('message_ids', ()) if isinstance(cid, str)}
+        ids = json.dumps(list(originals))
+        rows = conn.execute(f"""SELECT event_id,memory_id,stage_id,payload_json,id FROM {STAGE_EVIDENCE}
+            WHERE memory_id IN (SELECT value FROM json_each(?)) OR event_id IN (SELECT value FROM json_each(?))""",
+            (ids, json.dumps(list(events))))
+        refs.update(cid for _, _, _, cid, _ in user_stage_citations(rows, revisions))
+        for raw, in conn.execute("""SELECT ref FROM sources WHERE kind='chat'
+                AND (status IS NULL OR status IN ('', 'active', 'verified'))
+                AND memory_id IN (SELECT value FROM json_each(?))""", (ids,)):
+            cid = str(raw or '').strip().removeprefix('chat:')
+            if SOURCE_REF.fullmatch('chat:' + cid):
+                refs.add(cid)
+        return refs
 
 
 def memory_edit_guards(db, ids):

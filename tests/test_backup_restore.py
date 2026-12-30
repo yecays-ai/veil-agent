@@ -60,6 +60,21 @@ class BackupFixture:
 
 
 class ColdBackupTests(BackupFixture, unittest.TestCase):
+    def test_old_memory_files_can_be_backed_up_but_cannot_replace_current_data(self):
+        for name in ('state.jsonl', 'write-reconciliation.jsonl'):
+            with self.subTest(name=name):
+                source = self.source / "data/fixture/memory/_agent" / name
+                source.write_bytes(b'{"status":"submitted"}')
+                backup = self._create()
+                backup_restore.verify_backup(backup)
+                self._write_files(self.target, {"keep.txt": b"unchanged"})
+                confirm = mock.Mock(return_value="RESTORE")
+                with self.assertRaisesRegex(backup_restore.BackupError, "64483bb1"):
+                    backup_restore.restore_backup(backup, self.target, replace=True, confirm=confirm, desktop_dir=None)
+                confirm.assert_not_called()
+                self.assertEqual((self.target / "keep.txt").read_bytes(), b"unchanged")
+                source.unlink()
+
     def test_cold_roundtrip_keeps_local_state_and_qq_receipts_not_runtime_files(self):
         samples = {
             "qq-account.json": b'{"account":"1001","owner":"1200","ws_token":"fiction"}',

@@ -128,48 +128,31 @@ class P4P5BrainRoutesTest(TestCase):
         with patch.object(brain_read, 'connect_readonly', side_effect=traced):
             yield queries
 
-    def test_overview_and_library_serve_real_db_use_previous_version_without_mutation(self):
+    def test_overview_reads_summaries_only_and_day_details_keep_version_diff(self):
         lib = self.library('q=%E6%97%A7%E4%B9%A6%E5%BA%97&status=locked')
         self.assertEqual(1, lib['filtered'])
         self.assertEqual('m1', lib['items'][0]['memory_id'])
         self.assertEqual(1, lib['items'][0]['version_count'])
         self.assertEqual(self.before_db_bytes, self.db_path.read_bytes())
-        with closing(sqlite3.connect(self.db_path)) as conn:
-            current = conn.execute("SELECT body FROM memories WHERE id = 'm1'").fetchone()[0]
-            conn.execute(
-                "INSERT INTO versions(memory_id, time, operation_reason, old_content, old_sha256)"
-                " VALUES ('m1', '2026-11-25T16:00:00+08:00', 'current snapshot', ?, 'fixture')",
-                (current,),
-            )
-            conn.execute("INSERT INTO write_journal(time, operation, memory_id, detail_json, status) "
-                         "VALUES('2026-11-25', 'edit', 'm2', ?, 'ok')", (json.dumps({'content': 'new'}),))
-            conn.executemany("INSERT INTO versions(memory_id, time, old_content) VALUES('m2', '2026-11-25', ?)",
-                             [('first',), ('previous',), ('new',)])
-            conn.execute("INSERT INTO memories(id, bucket, pinned, vector_state) VALUES ('old', 'archive', 1, 'pending')")
-            conn.execute("INSERT INTO memories(id, is_deleted, pinned, vector_state) VALUES ('gone', 1, 1, 'pending')")
-            conn.execute("INSERT INTO tombstones(memory_id) VALUES ('removed')")
-            conn.commit()
-        before = self.db_path.read_bytes()
-        overview = self.get('/api/brain/overview')
-        activity = next(row for row in overview['activities'] if row['memory_id'] == 'm1')
-        other = next(row for row in overview['activities'] if row['memory_id'] == 'm2')
-        self.assertEqual(other['diff'][-2:], ['-previous', '+new'])
-        self.assertEqual(activity['content'], current)
-        self.assertEqual(activity['diff'][-2:], ['-旧版内容', f'+{current}'])
-        self.assertEqual(self.db_path.read_bytes(), before)
+        with self.library_reads() as queries:
+            overview = self.get('/api/brain/overview')
+        self.assertFalse(any('old_content' in q or 'body' in q for q in queries), queries)
+        activity, = overview['activities']
+        self.assertIn('雨天旧书店', activity['title'])
+        self.assertEqual('共同避雨的下午', activity['detail'])
+        day = self.get('/api/brain/day-changes?date=2026-11-25')
+        edit = next(row for row in day['changes'] if row['kind'] == 'updated')
+        self.assertIn('-旧版内容', edit['diff'])
+        self.assertIn('+雨天一起去旧书店', edit['diff'][-1])
+        self.assertEqual(self.before_db_bytes, self.db_path.read_bytes())
         self.assertEqual(4, len(overview['layers']))
         standalone = self.get('/api/brain/growth?range=7d')
         summary = standalone['summary']
         self.assertEqual({'days', 'summary'}, set(standalone))
         self.assertEqual(overview['counts'], dict(
-            active=1, pinned=1, archived=1, tombstones=1, pending_vector=1,
-            events_total=1, events_pending_story=1, events_pending_review=0,
-            week_added=summary['actual_added'], week_updated=summary['actual_updated'],
-            by_bucket={'dynamic': 1}, by_type={'memory': 1},
+            active=1, events_total=1, week_added=summary['actual_added'], week_updated=summary['actual_updated'],
         ))
         self.assertEqual(standalone['days'], overview['growth']['days'])
-        self.assertEqual(len(overview['trends']['7d']), 7)
-        self.assertEqual(len(overview['trends']['30d']), 4)
         self.assertEqual({k: v for k, v in standalone['summary'].items() if k != 'last_updated_at'},
                          {k: v for k, v in overview['growth']['summary'].items() if k != 'last_updated_at'})
 
@@ -179,10 +162,8 @@ class P4P5BrainRoutesTest(TestCase):
             db.execute('ALTER TABLE events DROP COLUMN payload_json')
         before = self.db_path.read_bytes()
         overview = self.get('/api/brain/overview')
-        self.assertEqual(1, overview['counts']['pinned'])
-        self.assertEqual(0, overview['counts']['pending_vector'])
         self.assertEqual(1, overview['counts']['events_total'])
-        self.assertEqual(0, overview['counts']['events_pending_story'])
+        self.assertTrue(next(layer for layer in overview['layers'] if layer['id'] == 'vector')['ready'])
         self.assertEqual(before, self.db_path.read_bytes())
 
     def test_missing_store_profile_and_paused_services_are_not_reported_as_running(self):
@@ -191,7 +172,7 @@ class P4P5BrainRoutesTest(TestCase):
         chat.profile = None
         chat.experience.status = lambda: {'enabled': True, 'available': False}
         overview = self.get('/api/brain/overview')
-        for layer in overview['layers'] + overview['recall_association']['controls']:
+        for layer in overview['layers']:
             self.assertFalse(layer['running'] or layer['ready'] or layer['tone'] == 'good', layer)
 
     def test_cognition_view_reads_profile_history_once_without_loading_persona(self):
@@ -622,7 +603,11 @@ class P4P5BrainRoutesTest(TestCase):
                 }
             (requests / f'req_{i:03d}.0.json').write_text(json.dumps(row, indent=2), encoding='utf-8')
 
-        payload = self.get('/api/brain/recall-turns?page=1&limit=20')
+        with patch.object(recall_reports, 'read_observations', wraps=recall_reports.read_observations) as reads:
+            payload = self.get('/api/brain/recall-turns?page=1&limit=20')
+        self.assertFalse(any(call.args[0].name == 'costs.jsonl' for call in reads.call_args_list))
+        self.assertEqual(payload['items'][1]['injected'][0]['title'], 'bookshop')
+        self.assertEqual(payload['items'][1]['dropped_candidates'][0]['title'], 'park')
         self.assertEqual(121, payload['total'])
         self.assertEqual('req_1', payload['items'][0]['request_id'])
         self.assertEqual('req_119', payload['items'][1]['request_id'])

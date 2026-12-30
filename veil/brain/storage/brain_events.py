@@ -15,17 +15,11 @@ from veil.brain.storage.primitives import (
 
 SCHEMA_VERSION = 5
 
-# Ledger paths map to SQLite. Preserve row order and intentional duplicates.
-EVENT_LEDGER_FILES = {
-    'stage-evidence.jsonl': 'stage-evidence',
-    'event-versions.jsonl': 'event-version',
-    'event-review.jsonl': 'event-review',
-    'event-ops.jsonl': 'event-op',
-    'event-projections.jsonl': 'event-projection',
-    'event-revisions.jsonl': 'event-revision',
-    'event-dream-report.jsonl': 'event-dream-report',
+LEGACY_EVENT_FILES = {
+    'events.jsonl', 'event-stages.jsonl', 'stage-evidence.jsonl', 'event-versions.jsonl',
+    'event-review.jsonl', 'event-ops.jsonl', 'event-projections.jsonl', 'event-revisions.jsonl',
+    'event-dream-report.jsonl', 'event-dream.json',
 }
-EVENT_STATE_FILE = 'event-dream.json'
 EVENT_LEDGER_SCHEMA = """
 CREATE TABLE IF NOT EXISTS event_ledger(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -41,9 +35,6 @@ CREATE INDEX IF NOT EXISTS event_ledger_kind
     ON event_ledger(kind, ledger_seq, id);
 CREATE INDEX IF NOT EXISTS event_ledger_event ON event_ledger(event_id);
 CREATE INDEX IF NOT EXISTS event_ledger_stage ON event_ledger(stage_id) WHERE kind='stage-evidence';
-CREATE TABLE IF NOT EXISTS event_ledger_imports(
-    source_file TEXT PRIMARY KEY, sha256 TEXT NOT NULL,
-    row_count INTEGER NOT NULL, completed_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS event_state(
     key TEXT PRIMARY KEY, payload_json TEXT NOT NULL, updated_at TEXT);
 """
@@ -136,17 +127,14 @@ def _native_row(keys, values, payload, *, required=()):
     return payload
 
 
-def append_ledger(connection, kind, row, *, source_file='__live__', source_seq=None,
-                  ledger_seq=None):
-    """Retain imported rows verbatim; live stage citations store their owner only in columns."""
+def append_ledger(connection, kind, row):
     stage_id = row.get('stage_id')
-    payload = (row if source_seq is not None or kind != 'stage-evidence' or not stage_id
-               else {k: v for k, v in row.items() if k != 'stage_id'})
+    payload = ({k: v for k, v in row.items() if k != 'stage_id'}
+               if kind == 'stage-evidence' and stage_id else row)
     connection.execute(
-        'INSERT INTO event_ledger(ledger_seq,kind,source_file,source_seq,at,event_id,stage_id,memory_id,payload_json) '
-        'VALUES(COALESCE(?,(SELECT COALESCE(MAX(ledger_seq),-1)+1 FROM event_ledger WHERE kind=?)),?,?,?,?,?,?,?,?)',
-        (ledger_seq, kind, kind, source_file, source_seq, row.get('at') or row.get('time'),
-         row.get('event_id'), stage_id, row.get('memory_id'), _as_json(payload)))
+        'INSERT INTO event_ledger(ledger_seq,kind,source_file,at,event_id,stage_id,memory_id,payload_json) '
+        "VALUES((SELECT COALESCE(MAX(ledger_seq),-1)+1 FROM event_ledger WHERE kind=?),?,'__live__',?,?,?,?,?)",
+        (kind, kind, row.get('at') or row.get('time'), row.get('event_id'), stage_id, row.get('memory_id'), _as_json(payload)))
 
 
 def chat_revisions(connection, event_ids, *, cards=(), event_payload=True):
@@ -376,9 +364,7 @@ def use_current_body(event):
     event['story'] = None
 
 
-def upsert_event(connection, row, *, commit=True, ensure=True):
-    if ensure:
-        ensure_schema(connection)
+def upsert_event(connection, row):
     event_id = str(row.get('event_id') or '').strip()
     if not event_id:
         return
@@ -390,14 +376,10 @@ def upsert_event(connection, row, *, commit=True, ensure=True):
     write = connection.execute(f"INSERT INTO events({columns}) VALUES({','.join('?' for _ in values)}) "
                        "ON CONFLICT(event_id) DO UPDATE SET "
                        + ','.join(f'{k}=excluded.{k}' for k in columns.split(',')[1:]), values)
-    if commit:
-        connection.commit()
     return write.rowcount == 1
 
 
-def upsert_stage(connection, row, index=None, *, commit=True, ensure=True):
-    if ensure:
-        ensure_schema(connection)
+def upsert_stage(connection, row):
     stage_id = str(row.get('stage_id') or '').strip()
     event_id = str(row.get('event_id') or '').strip()
     if not stage_id or not event_id:
@@ -406,16 +388,14 @@ def upsert_stage(connection, row, index=None, *, commit=True, ensure=True):
     keys = _STAGE_KEYS if link and connection.execute('SELECT 1 FROM memories WHERE id=? AND NOT is_deleted AND NOT is_tombstone', (link,)).fetchone() else (*_STAGE_KEYS, 'related_memory_id')
     write = connection.execute(
         'INSERT INTO event_stages(stage_id, event_id, at, state, text, facts_json, ord, payload_json) '
-        'VALUES(?,?,?,?,?,?,COALESCE(?,(SELECT ord FROM event_stages WHERE stage_id=?), '
+        'VALUES(?,?,?,?,?,?,COALESCE((SELECT ord FROM event_stages WHERE stage_id=?), '
         '(SELECT COALESCE(MAX(ord),-1)+1 FROM event_stages)),?) '
         'ON CONFLICT(stage_id) DO UPDATE SET event_id=excluded.event_id, '
         'at=excluded.at, state=excluded.state, text=excluded.text, '
         'facts_json=excluded.facts_json, ord=excluded.ord, payload_json=excluded.payload_json',
         (stage_id, event_id, row.get('at'), row.get('state'), row.get('text'),
-         _as_json(row.get('facts')), index, stage_id,
+         _as_json(row.get('facts')), stage_id,
          _as_json({k: v for k, v in row.items() if k not in keys})))
-    if commit:
-        connection.commit()
     return write.rowcount == 1
 
 

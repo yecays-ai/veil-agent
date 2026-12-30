@@ -113,7 +113,11 @@ class VeilBrainTests(unittest.TestCase):
 
     def test_legacy_upgrade_reads_each_canonical_table_once_without_changing_its_proof(self):
         with closing(sqlite3.connect(self.db)) as db:
+            db.execute("CREATE TABLE event_ledger_imports(source_file TEXT PRIMARY KEY, sha256 TEXT, row_count INTEGER, completed_at TEXT)")
+            db.execute("INSERT INTO event_ledger_imports VALUES('events.jsonl','fiction',1,'2026-11-25')")
             legacy = veil_brain.canonical_digest(db)
+            db.execute("UPDATE meta SET value=? WHERE key='digest'", (legacy,))
+            db.commit()
             expected = veil_brain.table_fingerprints(db)
         with patch.object(primitives, '_digest_table', wraps=primitives._digest_table) as stream:
             with closing(brain_writer.connect_write(self.db)) as db:

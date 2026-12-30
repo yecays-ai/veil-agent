@@ -203,7 +203,7 @@ class CognitiveConsolidator:
         return pending_chat(self.store, self.cfg.id, state, _parse_dt(self._now()))
 
     def _pending_materials(self, state, *, counts_only=False):
-        memories = read_dream_memories(self._db_path, metadata_only=True)
+        memories = read_dream_memories(self._db_path)
         wakes = self._read_activities()
         pending_chat, active_chat_ids = self._pending_chat(state)
         proc_mem = state.get('processed_memories') or {}

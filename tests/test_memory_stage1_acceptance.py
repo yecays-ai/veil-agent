@@ -515,10 +515,8 @@ class FormationFlowTests(unittest.TestCase):
         key = re.search(r'memory ([\w-]+)', reply)[1]
         self.native.invoke('hold', {'target_id': key, 'content': 'Posted. I am proud.'})
         with closing(brain_writer.connect_write(self.memory.brain_authority.db_path)) as db, brain_writer._write_tx(db):
-            brain_events.upsert_event(db, {'event_id': 'other', 'memory_id': key, 'status': 'open', 'stage_count': 2},
-                                      commit=False, ensure=False)
-            brain_events.upsert_stage(db, {'event_id': 'other', 'stage_id': 'extra', 'state': 'committed', 'text': 'Extra.'},
-                                      commit=False, ensure=False)
+            brain_events.upsert_event(db, {'event_id': 'other', 'memory_id': key, 'status': 'open', 'stage_count': 2})
+            brain_events.upsert_stage(db, {'event_id': 'other', 'stage_id': 'extra', 'state': 'committed', 'text': 'Extra.'})
         with Memory(self.chat.cfg, self.store, self.chat.budget, None) as reopened:
             tool = NativeMemoryTools(reopened)
             current = json.loads(tool.invoke('read_memory', {'memory_id': key})[0])
@@ -906,11 +904,11 @@ class Stage1AcceptanceTests(unittest.TestCase):
                     'at': self.now.isoformat(), 'saved_at': self.now.isoformat(), 'at_known': True,
                     'text': '旧阶段二：未合并的新进展。',
                 }
-                brain_events.upsert_stage(db, s2, commit=False, ensure=False)
+                brain_events.upsert_stage(db, s2)
                 brain_events.upsert_event(db, {
                     **ev, 'story': '旧阶段一：出发。', 'story_pending': True, 'dirty': True,
                     'story_coverage': [s1['stage_id']], 'stage_count': 2,
-                }, commit=False, ensure=False)
+                })
 
         # Legacy unconsolidated stage MUST be immediately readable everywhere (zero LLM rebuild)!
         self.assertIn('旧阶段二：未合并的新进展', self.memory.content_for(mid_legacy))
@@ -985,7 +983,7 @@ class Stage1AcceptanceTests(unittest.TestCase):
                     'text': '中断前已落盘的阶段。',
                     'event_row': {'event_id': 'e-20261229-inter1', 'title': '中断恢复事件', 'status': 'open'},
                 }
-                brain_events.upsert_stage(db, draft, commit=False, ensure=False)
+                brain_events.upsert_stage(db, draft)
         recovered = self.events.recover_interrupted()
         self.assertGreaterEqual(recovered, 1)
         # Running recovery again on restart creates ZERO duplicates!

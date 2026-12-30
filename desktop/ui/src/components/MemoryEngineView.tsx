@@ -18,7 +18,7 @@ import {
 import { HairlineSwitch, useAsyncTask } from "./uiPrimitives";
 import { MemoryGrowthPanel, type Growth } from "./MemoryGrowthPanel";
 
-type Counts = { active?: number; archived?: number; events_total?: number; week_added?: number; week_updated?: number };
+type Counts = { active?: number; events_total?: number; week_added?: number; week_updated?: number };
 type Layer = {
   id: string;
   name: string;
@@ -35,7 +35,7 @@ type Overview = {
   layers?: Layer[];
   growth?: Growth | null;
   health_summary?: { warn_count?: number; error_count?: number; status_label?: string };
-  activities?: { title?: string; time?: string; source?: string; detail?: string }[];
+  activities?: { title?: string; time?: string; detail?: string }[];
 };
 type Turn = {
   request_id: string;
@@ -44,7 +44,6 @@ type Turn = {
   model?: string;
   purpose_label?: string;
   purpose?: string;
-  cost_cny?: number;
   recall_evidence_state?: string;
   tokens?: { estimated?: number; actual_input?: number; actual_output?: number; cache_hit?: number; cache_hit_rate?: number; memory_tokens?: number };
   recall_chain?: { key: string; label: string; state: string; count?: number }[];

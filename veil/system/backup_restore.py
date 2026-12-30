@@ -340,9 +340,8 @@ def _safe_manifest_path(value):
 
 
 def verify_backup(backup):
-    from veil.brain.storage.brain_events import EVENT_LEDGER_FILES, EVENT_STATE_FILE
+    from veil.brain.storage.brain_events import LEGACY_EVENT_FILES
 
-    legacy_events = {"events.jsonl", "event-stages.jsonl", EVENT_STATE_FILE, *EVENT_LEDGER_FILES}
     backup = Path(backup).expanduser()
     if backup.is_symlink():
         raise BackupError("备份目录不能是符号链接。")
@@ -391,7 +390,7 @@ def verify_backup(backup):
         if not isinstance(entry, dict):
             raise BackupError("备份文件清单格式损坏。")
         path = _safe_manifest_path(entry.get("path"))
-        if len(path.parts) == 4 and path.parts[1].casefold() == "data" and path.name.casefold() in legacy_events:
+        if len(path.parts) == 4 and path.parts[1].casefold() == "data" and path.name.casefold() in LEGACY_EVENT_FILES:
             raise BackupError("不支持仍含旧事件账本的数据布局；请使用事件已迁入 Brain 的备份。")
         if path.as_posix() in expected_files:
             raise BackupError("备份清单含重复文件。")
@@ -626,6 +625,11 @@ def _restore_inputs(backup, target):
                          and not _entry_is_excluded(entry["path"].removeprefix("payload/"))]
     manifest["directories"] = [path for path in full_manifest["directories"] if path != desktop_prefix
                                and not _entry_is_excluded(path.removeprefix("payload/"))]
+    from veil.brain.storage.brain_authority import LEGACY_MEMORY_FILES
+    for entry in manifest["files"]:
+        parts = PurePosixPath(entry["path"]).parts
+        if parts[1].casefold() == "data" and "/".join(parts[3:]).casefold() in LEGACY_MEMORY_FILES:
+            raise BackupError("备份含旧记忆账本，请先用 64483bb1 版在副本中完成迁移。")
     backup = Path(backup).expanduser().resolve()
     target = Path(target).expanduser()
     if target.is_symlink():

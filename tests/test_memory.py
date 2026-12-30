@@ -12,7 +12,7 @@ from test_recall_rotation import seed_brain_rows
 
 from veil.brain.memory_agent import Memory, memory_dir
 from veil.brain.memory_native import NativeMemoryTools
-from veil.brain.storage import brain_writer
+from veil.brain.storage import brain_events, brain_writer
 from veil.brain.storage.brain_migrate import migrate_role
 from veil.core.veil_agent import Budget, Character, Chat, Store, UserError
 
@@ -59,6 +59,23 @@ class MemoryTests(unittest.TestCase):
         memory.embedder = lambda: None
         self.addCleanup(memory.__exit__, None, None, None)
         return memory
+
+    def test_old_memory_ledgers_stop_startup_without_modifying_either_copy(self):
+        role = self.store.root / self.cfg.id
+        key = self.save()
+        database = role / 'brain.db'
+        before = database.read_bytes()
+        for name in (*brain_events.LEGACY_EVENT_FILES, 'memory/_agent/state.jsonl', 'memory/_agent/write-reconciliation.jsonl'):
+            with self.subTest(name=name):
+                source = role / name
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_bytes(b'{"event_id":"old","story":"older text"}')
+                with self.assertRaisesRegex(UserError, name + '.*64483bb1'):
+                    self.open()
+                self.assertEqual(database.read_bytes(), before)
+                self.assertEqual(source.read_bytes(), b'{"event_id":"old","story":"older text"}')
+                source.unlink()
+        self.assertTrue(self.open().refresh_visibility(key))
 
     def save(self, content='Fictional memory body', title='Fictional memory'):
         args = {'content': content, 'title': title}
@@ -152,31 +169,6 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(next(r['items'] for r in self.store.read(ledger) if r.get('source_key') == 'y'),
                          [dict(id=other, ref='b', draft='keep this')])
 
-    def test_memories_deleted_before_erase_existed_are_erased_once_on_start(self):
-        key = self.save('old secret')
-        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
-            db.execute("UPDATE memories SET is_deleted=1 WHERE id=?", (key,))
-            brain_writer.refresh_digest(db)
-        self.store.replace('fake/memory/_agent/state.jsonl',
-                           {'state': {'entries': {key: {'hidden': True, 'deleted': True}}}})
-        archived = self.save('archived not deleted')
-        self.memory.call('trace_mem', {'bucket_id': archived, 'archive': True})
-        reopened = self.open()
-        self.assertIsNone(self._brain_row(reopened, key))
-        self.assertIsNotNone(self._brain_row(reopened, archived))
-        self.assertIn('彻底抹掉 1 条', ' '.join(reopened.notices()))
-        self.assertEqual(self.open().notices(), [])
-
-    def test_replayed_legacy_delete_does_not_resurrect_the_pending_marker(self):
-        key = self.save('fictional already erased')
-        self.assertTrue(NativeMemoryTools(self.memory).panel_delete(key)[0])
-        self.store.replace('fake/memory/_agent/state.jsonl',
-                           {'state': {'entries': {key: {'hidden': True, 'deleted': True}}}})
-        reopened = self.open()
-        self.assertTrue(reopened.deleted_for(key))
-        self.assertFalse(reopened._brain_read(lambda reader: reader.confirmed_delete_pending(key)))
-        self.assertEqual(reopened.notices(), [])
-
     def test_failed_delete_stays_private_until_retry_here_or_after_restart(self):
         kept, immediate, later = [self.save(label) for label in ('kept body', 'immediate retry', 'later retry')]
         with patch('veil.brain.storage.brain_writer.hard_delete', side_effect=RuntimeError('fictional failure')):
@@ -203,15 +195,6 @@ class MemoryTests(unittest.TestCase):
         self.assertIn(key, self.memory.command('/memory'))
         self.assertNotIn('/forget', self.memory.command('/memory'))
         self.assertTrue(self.memory.refresh_visibility(key))
-
-    def test_legacy_shadow_is_not_rebuilt_after_restart_or_new_save(self):
-        key = self.save()
-        path = 'fake/memory/_agent/state.jsonl'
-        self.store.replace(path, {'state': {'entries': {}, 'cursor': 4}})
-        reopened = self.open()
-        self.assertIn(key, reopened.command('/memory'))
-        self.save()
-        self.assertFalse((self.store.root / path).exists())
 
     def test_delete_confirm_without_asking_first_only_shows_the_memory(self):
         key = self.save()

@@ -1,6 +1,6 @@
 """Read-only Brain history from a consistent SQLite snapshot."""
 import difflib
-from collections import Counter, defaultdict
+from collections import Counter
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta
 
@@ -40,7 +40,7 @@ _ALIASES = dict(restore='restored', unarchive='restored', archive='archived', ar
                 merge='archived', delete='deleted', hard_delete='deleted', tombstone='deleted')
 _FAILED = {'failed', 'error', 'aborted', 'rolled_back', 'pending', 'rejected'}
 _MAINTENANCE = {'maintenance', 'dream', 'noop', 'heartbeat', 'index_sync'}
-_COUNTS = ('added', 'updated', 'archived', 'restored', 'deleted', 'other_state', 'events_created', 'events_updated')
+_COUNTS = ('added', 'updated', 'archived', 'restored', 'deleted', 'events_created', 'events_updated')
 
 
 def _movement(op, info):
@@ -104,17 +104,6 @@ def _event_updates(db, bounds, fields):
                              " AND kind IN ('event-op','event-update')"))
 
 
-def growth_window(growth, limit=None):
-    """Project a shorter interval without repeating the full memory and journal reads."""
-    days = growth['days'] if limit is None else growth['days'][-limit:]
-    summary = {**growth['summary'], 'from_date': days[0]['date'], 'to_date': days[-1]['date']}
-    for key in _COUNTS[:5]:
-        summary[f'actual_{key}'] = sum(row[key] for row in days)
-    for key in ('events_created', 'events_updated', 'net_growth'):
-        summary[key] = sum(row[key] for row in days)
-    return {'summary': summary, 'days': days}
-
-
 def _growth_statistics(con, tables, range_key, from_date='', to_date=''):
     today = datetime.now().date()
     lo, hi = _bounds(range_key, from_date, to_date, today)
@@ -123,12 +112,10 @@ def _growth_statistics(con, tables, range_key, from_date='', to_date=''):
     for i in range((hi - lo).days + 1):
         day = lo + timedelta(days=i)
         key = day.strftime('%Y-%m-%d')
-        stats[day] = dict(date=key, label='今天' if day == today else key[5:].replace('-', '/'),
-                         **dict.fromkeys(_COUNTS, 0), net_growth=0, cumulative=0, cumulative_created=0, by_type={})
+        stats[day] = dict(date=key, **dict.fromkeys(_COUNTS, 0))
     stamp = datetime.now().isoformat(timespec='seconds')
-    counts, kinds, buckets = Counter(), Counter(), Counter()
-    day_kinds = defaultdict(Counter)
-    pre_delta = pre_created = unlogged = 0
+    counts = Counter()
+    unlogged = 0
     history = set()
 
     if 'write_journal' in tables:
@@ -142,40 +129,25 @@ def _growth_statistics(con, tables, range_key, from_date='', to_date=''):
             moves = _movement(op, row['detail_json'])
             if moves and row['memory_id']:
                 history.add(row['memory_id'])
-            for change in moves:
-                if day < lo:
-                    pre_delta += 1 if change == 'restored' else -1
-                elif day in stats:
+            if day in stats:
+                for change in moves:
                     stats[day][change] += 1
-            if op == 'state' and not moves and day in stats:
-                stats[day]['other_state'] += 1
     if 'memories' in tables:
         columns = _columns(con, 'memories')
-        pin = 'pinned IS TRUE' if 'pinned' in columns else '0'
         vector = 'vector_state' if 'vector_state' in columns else 'NULL'
-        rows = con.execute(f'SELECT id,created,type,bucket,is_tombstone,is_deleted,{pin},{vector} FROM memories')
-        for key, time, kind, bucket, tombstone, deleted, pinned, vector_state in rows:
+        rows = con.execute(f'SELECT id,created,bucket,is_tombstone,is_deleted,{vector} FROM memories')
+        for key, time, bucket, tombstone, deleted, vector_state in rows:
             status = 'deleted' if tombstone or deleted else 'archived' if bucket == 'archive' else 'active'
             counts[status] += 1
-            kind = kind or 'memory'
             if status == 'active':
-                kinds[kind] += 1
-                buckets[bucket or 'dynamic'] += 1
-                counts['pinned'] += pinned
                 counts['pending_vector'] += (vector_state or 'ready') != 'ready'
             elif key not in history:
                 unlogged += 1
-            day = _day(time)
-            if day and day < lo:
-                pre_created += 1
-            elif day in stats:
+            if (day := _day(time)) in stats:
                 stats[day]['added'] += 1
-                day_kinds[day][kind] += 1
     if 'events' in tables:
-        for _, time, event in _events(con, tables):
+        for _, time, _ in _events(con, tables):
             counts['events'] += 1
-            counts['events_pending_story'] += bool(event.get('story_pending'))
-            counts['events_pending_review'] += bool(event.get('pending_review'))
             if (day := _day(time)) in stats:
                 stats[day]['events_created'] += 1
     if 'versions' in tables:
@@ -187,35 +159,32 @@ def _growth_statistics(con, tables, range_key, from_date='', to_date=''):
             if (day := _day(time)) in stats:
                 stats[day]['events_updated'] += 1
 
-    stock, total = pre_created + pre_delta - unlogged, pre_created
-    for day, row in stats.items():
-        net = row['added'] + row['restored'] - row['archived'] - row['deleted']
-        stock, total = stock + net, total + row['added']
-        row.update(net_growth=net, cumulative=max(0, stock), cumulative_created=max(0, total),
-                   by_type=dict(day_kinds[day]))
     days = list(stats.values())
+    for row in days:
+        row['net_growth'] = row['added'] + row['restored'] - row['archived'] - row['deleted']
     summary = dict(total_created=counts['active'] + counts['archived'] + counts['deleted'],
                    **{f'total_{k}': counts[k] for k in ('active', 'archived', 'deleted', 'events')},
                    history_incomplete=bool(unlogged),
                    history_incomplete_reason=(
                        f'有 {unlogged} 条历史归档或删除记忆缺少写入账本流水，无法精确重建其状态变更时间'
-                       if unlogged else ''), by_type=dict(kinds), by_bucket=dict(buckets),
+                       if unlogged else ''), from_date=bounds[0], to_date=bounds[1],
                    last_updated_at=stamp)
+    for key in _COUNTS[:5]:
+        summary[f'actual_{key}'] = sum(row[key] for row in days)
+    for key in ('events_created', 'events_updated', 'net_growth'):
+        summary[key] = sum(row[key] for row in days)
     return counts, {'summary': summary, 'days': days}
 
 
 def overview_data(db):
     with _snapshot(db) as (con, tables):
-        counts, growth = _growth_statistics(con, tables, '30d')
-        if 'tombstones' in tables:
-            counts['tombstones'] = con.execute('SELECT COUNT(*) FROM tombstones').fetchone()[0]
+        counts, growth = _growth_statistics(con, tables, '7d')
         return counts, query_recent_activity(con, tables), growth
 
 
 def growth_report_data(db, range_key, from_date, to_date, include_details=False):
     with _snapshot(db) as snapshot:
-        _, growth = _growth_statistics(*snapshot, range_key, from_date, to_date)
-        history = growth_window(growth)
+        _, history = _growth_statistics(*snapshot, range_key, from_date, to_date)
         if not include_details:
             return history, []
         summary = history['summary']

@@ -376,14 +376,14 @@ window.veilDesktop = new Proxy({
         self.assertFalse(errors, errors)
 
     def test_phone_and_desktop_show_actual_failures_and_keep_trace_and_health(self):
-        from veil.core.agent_types import now
+        from playwright.sync_api import expect
+
         from veil.brain.brain_health import load_health_settings, load_latest_report
-        from veil.brain.experience_memory import ExperienceMemory, load_settings
-        from veil.brain.storage.brain_migrate import migrate_role
+        from veil.core.agent_types import now
+        from veil.core.veil_agent import Chat
         from veil.server.mobile_gateway import create_server
         from veil.server.web_agent import start_server
         from veil.tools.user_notices import UserNotices
-        from playwright.sync_api import expect
 
         browser = self.start_browser()
         fixture = fixtures.EventMemoryTests()
@@ -392,13 +392,7 @@ window.veilDesktop = new Proxy({
         root, role = fixture.store.root, fixture.cfg.id
         notices = UserNotices(root, role)
         notices.maintenance_transition([('fixture', 'warning', 'Fictional receipt needs review.')])
-        chat_path = f'{role}/chat.jsonl'
-        fixture.store.append(f'{role}/experience-memory.jsonl', {'kind': 'manual-review', 'source_key': 'fixture-draft',
-            'time': now(), 'items': [{'ref': 'fixture-ref', 'kind': 'entry', 'title': 'Fictional draft',
-                                      'draft': 'Fictional review content'}]})
-        migrate_role(fixture.store, role)
-        worker = ExperienceMemory(SimpleNamespace(id=role), fixture.store, SimpleNamespace(clock=now), None, load_settings({}))
-        notices.maintenance_transition([('experience_review', 'review', 'One fictional draft needs review.')])
+        fixture.save('Fictional receipt in memory.', title='Fictional notebook')
         target = 'Lab/' + 'a' * 150 + '.txt'
         fixture.store.append(f'{role}/tools.jsonl', {
             'tool': 'append_file', 'path': target, 'state': '结果未确认', 'side_effect': True,
@@ -423,10 +417,9 @@ window.veilDesktop = new Proxy({
             'request_id': 'log-request', 'injected': ['fake-a'], 'budget_dropped': ['fake-b'], 'time': now(),
         })
         hub = Hub('Fixture', ActivityState(root / role / 'resident-state.json'), data_root=root)
-        hub.chat = SimpleNamespace(cfg=fixture.cfg, store=fixture.store, memory=fixture.memory, user_notices=notices,
-                                   experience=worker,
-                                   pending_approvals=SimpleNamespace(list=lambda: []),
-                                   path=chat_path, history_events=[])
+        hub.chat = Chat(fixture.cfg, fixture.store, fixture.budget, fixture.model, fixture.memory,
+                        fixture.tools, memory_tools=fixture.native, notices=notices)
+        hub.memory_tools = fixture.native
         desk = start_server(hub, 'fixture-token', 0)
         self.addCleanup(desk.server_close)
         self.addCleanup(desk.shutdown)
@@ -482,6 +475,12 @@ window.veilDesktop = new Proxy({
         expect(phone).to_have_url(home + '&view=memory')
         phone.goto(home + '&view=brain-recall')
         expect(phone.get_by_role('tab', name='召回链路', selected=True)).to_be_visible()
+        phone.get_by_role('button', name='对话轮次').first.click()
+        expect(phone.get_by_text('fake-a', exact=True)).to_be_visible()
+        phone.get_by_role('button', name='查看完整报告').click()
+        expect(phone.get_by_text('最终注入记忆：fake-a', exact=False)).to_be_visible()
+        phone.goto(home + '&view=brain-home')
+        expect(phone.get_by_text('Fictional notebook', exact=False).first).to_be_visible()
         phone.get_by_role('tab', name='健康检查').click()
         expect(phone).to_have_url(home + '&view=brain-health')
         phone.reload()

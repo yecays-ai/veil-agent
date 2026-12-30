@@ -435,9 +435,8 @@ class EventMemory:
     def _merged_source(self, memory_ids, source):
         """A merge inherits the verified citations even if the caller also supplies a turn ID."""
         source = dict(source or {})
-        refs = set(source.get('message_ids', ()))
-        for card in brain_read.read_dream_memories(self.db_path, memory_ids):
-            refs.update(ref[5:] for ref in card['chat_refs'] if ref.startswith('chat:'))
+        refs = brain_read.merge_chat_ids(self.db_path, memory_ids)
+        refs.update(source.get('message_ids', ()))
         if refs:
             rows = self.store.read_incremental(f'{self.cfg.id}/chat.jsonl')
             versions = {r['id']: r['version'] for r in visible_chat(rows, ids=refs)}

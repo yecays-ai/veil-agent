@@ -4,11 +4,12 @@ The owning event can supply its current narrative. A unique imported fragment ke
 and can also show the clearly labelled, visible reviewed event. Competing or archived owners never
 lend their narrative to the fragment.
 """
-import json
 import unittest
 from unittest.mock import patch
 
 from test_recall_rotation import RecallMemoryFixture
+
+from veil.brain.storage import brain_events
 
 STORY_V1 = ('The kiln fired twice. The first glaze ran, the second one held. V1STORYMARK and the end.')
 STORY_V2 = ('A different telling about the same evening. V2STORYMARK and nothing else.')
@@ -24,16 +25,12 @@ ROWS = {
 
 class EventSourceRecallTests(RecallMemoryFixture, unittest.TestCase):
     def memory(self, rows=None, events=None, recall=None):
-        self.write_events(events if events is not None else [self.event('V1', 'frag')])
-        return self.open_memory(dict(rows or ROWS), recall=recall or {
+        memory = self.open_memory(dict(rows or ROWS), recall=recall or {
             'cooldown_turns': 0, 'association_enabled': False,
         })
-
-    def write_events(self, rows):
-        path = self.store.root / 'fake' / 'events.jsonl'
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(''.join(json.dumps(row, ensure_ascii=False) + '\n' for row in rows),
-                        encoding='utf-8')
+        for row in events if events is not None else [self.event('V1', 'frag')]:
+            memory.brain_authority.write_event_rows(lambda db: brain_events.upsert_event(db, row))
+        return memory
 
     @staticmethod
     def event(event_id, *sources, story=STORY_V1, story_source='final-import'):

@@ -210,7 +210,7 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
             db.execute('BEGIN IMMEDIATE')
             for i in range(5):
                 brain_events.upsert_stage(db, {'stage_id': f'long-{i}', 'event_id': 'star-night', 'text': stage_text,
-                    'state': 'committed', 'at': '2026-10-12T10:00:00'}, i, commit=False, ensure=False)
+                    'state': 'committed', 'at': '2026-10-12T10:00:00'})
             brain_writer.apply_digest(db)
 
         def respond(messages, **kwargs):

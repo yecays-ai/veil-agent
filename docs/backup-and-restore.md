@@ -56,6 +56,6 @@ $backup = "X:\VEIL-backups\VEIL-Agent-Backup-实际时间戳"
 
 ### Brain 数据随整份冷备恢复
 
-冷备包含每个角色的 Brain 数据库。已有目标的 SQLite 永久删除标记会在安装备份前应用，避免快照复活已删除的内容。全新目标没有更新的删除依据，恢复只知道备份当时的状态。仍含未迁移旧事件账本的布局不再支持；使用当前事件已迁入 Brain 的冷备。
+冷备包含每个角色的 Brain 数据库。已有目标的 SQLite 永久删除标记会在安装备份前应用，避免快照复活已删除的内容。全新目标没有更新的删除依据，恢复只知道备份当时的状态。仍含未迁移旧事件账本的布局不再支持；使用当前事件已迁入 Brain 的冷备。旧 memory/_agent/state.jsonl 和 write-reconciliation.jsonl 可冷备、校验，恢复前会拦截。启动时发现上述旧账本也会停止。仅有旧文件时，先保留完整原件，用 [64483bb1 版](https://github.com/yecays-ai/veil-agent/tree/64483bb1) 在隔离副本中完成迁移，核对后再制作冷备。
 
 旧单库和 bundle 不属于冷备格式。单库仍可用 Brain 的只读 check / inspect 查看与核验；不要把单个旧库覆盖到角色目录。
