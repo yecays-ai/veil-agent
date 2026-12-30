@@ -592,9 +592,14 @@ class MemoryToolGuardTests(Fixture):
 
     def test_foreground_delete_uses_only_approval_for_the_target(self):
         _seed_brain_md(self.memory, 'mem001', self.raw.replace('title: Old title', 'title: safe to delete'))
-        args = {'bucket_id': 'mem001', 'delete': True, 'delete_reason': 'not useful', 'content': 'unrelated edit'}
+        args = {'bucket_id': 'mem001', 'delete': True, 'delete_reason': 'not useful'}
         with patch.object(self.memory.brain_authority, 'call', wraps=self.memory.brain_authority.call) as trace:
             decline, approval = Mock(return_value='n'), Mock(return_value='y')
+            mixed, status, _ = self.call('trace_mem', {**args, 'content': 'unrelated edit'}, approval)
+            self.assertEqual(status, '被拒绝', mixed)
+            self.assertIn('separately', mixed)
+            approval.assert_not_called()
+            self.assertEqual(self.memory.content_for('mem001').strip(), 'old memory body')
             for callback, expected in ((None, 'could not collect approval'), (decline, '用户 did not approve the deletion')):
                 reply, state, _ = self.call('trace_mem', args, callback)
                 self.assertEqual(state, '被拒绝', reply)
