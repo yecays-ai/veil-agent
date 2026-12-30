@@ -292,12 +292,8 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
         archiveRevision={timeline.archiveRevision}
         pendingApprovalId={snapshot?.pending}
         onAnswerApproval={async (id, answer) => {
-          try {
-            await api("/api/approve", { id, answer });
-            setSnapshot(old => old?.pending === id ? {...old, pending: null} : old);
-          } catch (e) {
-            fail(e);
-          }
+          await api("/api/approve", { id, answer });
+          setSnapshot(old => old?.pending === id ? {...old, pending: null} : old);
         }}
         onQuoteMessage={(message) => { ++locateSeq.current; setQuote({ ...message, selection: Symbol(), content: previewChatText(message.content) }); setArchiveContext(null); setJumpTo(null); }}
         onReactMessage={(id, emoji) => void action("react", id, emoji)}
