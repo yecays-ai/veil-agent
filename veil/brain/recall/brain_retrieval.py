@@ -1,16 +1,16 @@
 """Retrieve memory candidates from the local Brain index."""
 from __future__ import annotations
 
+from datetime import date
+from decimal import Decimal
+from functools import lru_cache
 import math
+from operator import mul
+from pathlib import Path
 import re
 import sqlite3
 import threading
 import time
-from datetime import date
-from decimal import Decimal
-from functools import lru_cache
-from operator import mul
-from pathlib import Path
 
 from veil.brain.storage.brain_read import BrainRead
 from veil.brain.storage.primitives import sha256_hex
@@ -78,35 +78,30 @@ def tokenize(text, *, stopwords_enabled=False):
 
 
 def match_terms(query):
-    terms = [
-        token for token in tokenize(query, stopwords_enabled=True)
-        if token not in ENGLISH_STOPWORDS
-    ]
+    # Treat contractions as their base word, not as fragments such as "didn" or "s".
+    query = re.sub(r"(?i)(?:\b(?:ca|wo|sha))?n['’]t\b|['’](?:s|re|ve|ll|d|m)\b", '', query)
+    terms = [token for token in tokenize(query, stopwords_enabled=True) if token not in ENGLISH_STOPWORDS]
     return sorted(dict.fromkeys(terms), key=len, reverse=True)
 
 
-def _is_topic_anchored(query, keyword_scores, result):
-    """Return True when the current turn names a topic matched in `result`."""
-    if not keyword_scores:
-        return False
-    if query.isascii():
-        anchors = {
-            token for token in tokenize(query)
-            if token not in ENGLISH_STOPWORDS and len(token) > 1
-        }
-    else:
+def _topic_terms(query, clues):
+    terms = {word for word in clues if word.isascii() and len(word) > 1}
+    if re.search(r'[\u4e00-\u9fff]', query):
         from jieba.posseg import cut
-        anchors = {
-            word.casefold()
-            for word, tag in cut(query, HMM=False)
-            if (tag.startswith('n') or tag == 'eng')
-            and word not in CHINESE_STOPWORDS
-            and word.casefold() not in ENGLISH_STOPWORDS
-        }
-    if not anchors:
-        return False
-    texts = [(row['title'] + '\n' + row['body']).casefold() for row in result]
-    return any(word in text for text in texts for word in anchors)
+        terms.update(word for word, tag in cut(query, HMM=False)
+                     if tag.startswith('n') and word not in CHINESE_STOPWORDS)
+    return terms
+
+
+def _matches_topic(terms, result):
+    # Latin tokens must match words: "end" is not an anchor for "weekend".
+    latin = {word for word in terms if word.isascii()}
+    other = terms - latin
+    for row in result:
+        text = (row['title'] + '\n' + row['body']).casefold()
+        if any(word in text for word in other) or (latin and latin.intersection(re.findall(r'[a-z0-9_]+', text))):
+            return True
+    return False
 
 
 class BrainIndex:
@@ -337,10 +332,18 @@ class BrainIndex:
             if key in content
         ]
         # Previous dialogue may supply a follow-up anchor without altering current ranking.
-        if previous and bm25 and not _is_topic_anchored(query, keyword_scores, result):
-            prior = self._keyword_scores(bm25, all_rows, match_terms(previous), allowed)
-            if prior:
-                diag['previous_candidate'] = max(prior, key=prior.get)
+        if previous and bm25:
+            clues = match_terms(query)
+            anchors = _topic_terms(query, clues)
+            if not (keyword_scores and _matches_topic(anchors, result)):
+                prior = self._keyword_scores(bm25, all_rows, match_terms(previous), allowed)
+                if prior:
+                    prior_id = diag['previous_candidate'] = max(prior, key=prior.get)
+                    competing = not keyword_scores and any(
+                        vector_scores.get(row['id'], 0) > vector_scores.get(prior_id, 0) for row in result)
+                    # A new clue (including a vector-only action like "take off") is not a confirmed continuation.
+                    weak = anchors or (competing and clues)
+                    diag['previous_kind'] = 'suggestion' if weak else 'followup'
 
         diag.update(
             count=len(result),

@@ -1,15 +1,11 @@
 """Recall across tool steps, history trimming and chat restarts."""
 import re
-import unittest
 from types import SimpleNamespace
+import unittest
 from unittest.mock import Mock
 
-from test_recall_budget_419 import (
-    CAT_STAGES,
-    ChatAssemblyFixture,
-    message_text,
-    native_chat_tools,
-)
+from test_recall_budget_419 import CAT_STAGES, ChatAssemblyFixture, message_text, native_chat_tools
+
 
 from tests.chat_fixture import _text_message, _tool_message
 from veil.brain.memory_native import NativeMemoryTools
@@ -396,6 +392,15 @@ class RealChatRestartSequenceTests(ChatAssemblyFixture, unittest.TestCase):
         self.assertEqual(whale_item['source'], 'followup')
         self.assertTrue(whale_item['complete'])
 
+        from veil.server.chat_timeline import message_memory
+
+        chat.send('why?')
+        self.assertEqual(memory.last_recall_debug['retrieval'].get('previous_candidate'), 'whale')
+        self.assertIn(long_tail, message_text(model.call_args.args[0]))
+        reply = next(row for row in reversed(chat.store.read(chat.path)) if row.get('role') == 'assistant')
+        _, labels = message_memory(SimpleNamespace(chat=chat), reply['message_id'])
+        self.assertEqual(labels['whale'], '追问延续')
+
         chat.send('ceramic blue whale')
         chat.send('when does my passport expire?')
         self.assertNotIn('previous_candidate', memory.last_recall_debug['retrieval'])
@@ -426,3 +431,15 @@ class RealChatRestartSequenceTests(ChatAssemblyFixture, unittest.TestCase):
         self.assertEqual(whale_item['source'], 'followup')
         self.assertTrue(whale_item['complete'])
 
+    def test_english_punctuation_and_substrings_do_not_hide_the_prior_topic(self):
+        self.rows = {
+            'whale': {'title': 'Ceramic blue whale', 'content': 'A quiet library.'},
+            'noise': {'title': 'Kitchen notes', 'content': "My friend didn't use the hall cup this weekend."},
+        }
+        chat, _, memory = self.build(10000)
+        for query in ("what’s next?", "why didn't it?", "how did it end?", "tell me all about it", "what came up?"):
+            with self.subTest(query=query):
+                chat.send('ceramic blue whale')
+                chat.send(query)
+                self.assertEqual(memory.last_recall_debug['retrieval'].get('previous_candidate'), 'whale')
+                self.assertIn('whale', chat.turn.memory_refs)

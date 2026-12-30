@@ -1,5 +1,7 @@
 """Ticket 357: every tool is registered in one table, rarely used ones are opened on demand, and the text carried
 on every request has a ceiling. Fictional tools and a fake model only."""
+from tests.chat_fixture import _call, _text_message, tool_response, write_character
+from veil.chat import tool_schemas as chat_tools
 import importlib
 import json
 import tempfile
@@ -9,16 +11,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tests.chat_fixture import _call, _text_message, tool_response, write_character
-from veil.chat import tool_schemas as chat_tools
+from veil.tools.tool_groups import ALWAYS_ON, BUDGET, GROUP_TOOL_NAMES, group_of, inventory
 from veil.core.veil_agent import Budget, Chat, Store, load_character
-from veil.tools.tool_groups import (
-    ALWAYS_ON,
-    BUDGET,
-    GROUP_TOOL_NAMES,
-    group_of,
-    inventory,
-)
 
 PETER_GROUPS = ('web', 'github', 'desktop_control', 'memory_admin', 'lab', 'self',
                 'garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'other')
@@ -104,12 +98,11 @@ class BudgetTests(unittest.TestCase):
         by_tool = {row['tool']: row for row in report['rows']}
         self.assertEqual(by_tool['hold']['name'], 'hold')
         self.assertIsNone(by_tool['hold']['group'])
-        self.assertIsNone(by_tool['trace_mem']['group'])
+        self.assertEqual(by_tool['trace_mem']['group'], 'memory_admin')
         self.assertIsNone(by_tool['memory_timeline']['group'])
         self.assertEqual(by_tool['mem_shelf']['group'], 'memory_admin')
         expected_always = (
             by_tool['hold']['bytes']
-            + by_tool['trace_mem']['bytes']
             + by_tool['memory_timeline']['bytes']
             + by_tool['expand_capability']['bytes']
         )
@@ -523,11 +516,11 @@ tool_groups = [{groups}]
         schemas = chat_tools.tool_schemas(self.chat)
         names = self.names()
         self.assertLessEqual(
-            {'read_notes', 'hold', 'trace_mem', 'memory_timeline', 'bubble_up', 'expand_capability'},
+            {'read_notes', 'hold', 'memory_timeline', 'bubble_up', 'expand_capability'},
             names,
         )
         self.assertIn('memory_timeline', reading_tools(schemas))
-        for hidden in ('herd_window', 'mem_shelf', 'mcp__galatea_garden__get_thread',
+        for hidden in ('herd_window', 'trace_mem', 'mem_shelf', 'mcp__galatea_garden__get_thread',
                        'mcp__nowhere__walk', 'mcp__weather__today'):
             self.assertNotIn(hidden, names)
         expand = next(item for item in schemas if item['function']['name'] == 'expand_capability')
@@ -535,7 +528,7 @@ tool_groups = [{groups}]
         self.assertLessEqual({'memory_admin', 'garden_forum', 'garden_play', 'nowhere',
                               'mcp_weather'}, set(enum))
         self.assertIn('swap_brain', expand['function']['description'])
-        self.assertIn('memory_admin (mem_shelf)', expand['function']['description'])
+        self.assertIn('trace_mem', expand['function']['description'])
         self.assertIn('mem_shelf', chat_tools.expand_capability(self.chat, {'groups': ['memory_admin']})[0])
         self.assertIn('mem_shelf', self.names())
         self.assertIn('mcp_weather (mcp__weather__today)', expand['function']['description'])

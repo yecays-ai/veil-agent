@@ -75,8 +75,8 @@ def glance_activity_outcome(activity, cfg, store=None):
     # Older custom names were saved in the glance summary without a canonical name.
     # The original tool ledger can identify them, but only within this exact glance.
     if store and activity.get('started_at') and result in ('失败', '搁置', '部分完成'):
-        from veil.tools.tool_facts import tool_fact_rows
         from veil.tools.tool_groups import group_of
+        from veil.tools.tool_facts import tool_fact_rows
         unknown = {name for name in delivered if name and group_of(name) == 'other'}
         if unknown:
             run_id = 'glance:' + activity['started_at']

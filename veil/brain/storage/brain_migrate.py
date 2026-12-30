@@ -9,7 +9,8 @@ import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from veil.brain.storage import brain_events, brain_writer
+from veil.brain.storage import brain_events
+from veil.brain.storage import brain_writer
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.primitives import LOOKUP_TYPES, parse_frontmatter, sha256_hex
 from veil.paths import atomic_write_bytes

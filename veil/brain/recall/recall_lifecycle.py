@@ -203,8 +203,7 @@ class RecallLifecycle:
         debug.update(meta)
         return rows
 
-    def _select_cards(self, reader, query, normal, opening, sample, config, *, followups=()):
-        extra = [*followups, *sample]
+    def _select_cards(self, reader, query, normal, opening, extra, config):
         ids = set(normal).union(opening, extra)
         terms = brain_retrieval.match_terms(query)
         reader.connection.execute('BEGIN')
@@ -261,7 +260,7 @@ class RecallLifecycle:
                 row['content'][-600:]
                 for row in reversed(recent or ())
                 if row.get('role') == 'user' and not row.get('recalled')
-                and isinstance(row.get('content'), str) and row['content'].strip()
+                and isinstance(row.get('content'), str) and brain_retrieval.match_terms(row['content'][-600:])
             ), '')
         candidates = [
             r['id'] for r in self.search_candidates(
@@ -270,37 +269,36 @@ class RecallLifecycle:
         ]
         debug = self.last_recall_debug
         enabled = chat and recall_cfg['association_enabled'] and self._recall_enabled()
-        followups = []
-        sample = []
+        extra = []
         prior = debug['retrieval'].get('previous_candidate')
         if prior:
             if prior not in candidates and prior not in opening and prior not in self.replacing_ids:
-                followups = [prior]
+                extra = [prior]
         elif enabled:
             try:
                 excluded = set(candidates).union(opening, self.replacing_ids)
-                sample = self.recall_index.association_candidate(self.rng, excluded)
+                extra = self.recall_index.association_candidate(self.rng, excluded)
             except (OSError, sqlite3.Error, ValueError, ImportError) as exc:
                 self.retrieval_failure('natural_association', exc)
-        debug['association'].update(mode='main_model' if enabled else 'disabled', sampled=sample)
+        debug['association'].update(mode='main_model' if enabled else 'disabled', sampled=[] if prior else extra)
         try:
             with BrainRead(self.brain_authority.db_path) as reader:
                 normal, cards = self._select_cards(
-                    reader, query, candidates, opening, sample, recall_cfg, followups=followups,
+                    reader, query, candidates, opening, extra, recall_cfg,
                 )
         except (sqlite3.Error, OSError, ValueError, RuntimeError) as exc:
             self.retrieval_failure('recall_visibility', exc)
             normal, cards = [], {}
             debug.update(candidate_ids=candidates, hidden=[{'id': k, 'reason': 'unavailable'} for k in candidates])
-        if prior in followups and prior in cards:
+        if prior in extra and prior in cards:
             cards[prior]['matches'] = brain_retrieval.match_terms(previous)
         self._blocks, dropped = select_blocks(
             normal,
             {k: v for k, v in opening.items() if k in cards},
             cards,
             recall_cfg,
-            suggestions=sample,
-            followups=followups,
+            suggestions=extra,
+            followups=extra if debug['retrieval'].get('previous_kind') == 'followup' else (),
             wake=wake,
         )
         debug['dropped'].extend(dropped)
@@ -334,7 +332,7 @@ class RecallLifecycle:
                     'paragraphs': it.get('paragraphs'), 'not_shown': bool(it.get('not_shown')), 'read_id': it['id'],
                     'event': it.get('event_id') or '', 'story': not it.get('not_shown') and bool(
                         it.get('primary_story') or it.get('related'))} for it in items],
-            relevant_recall=[it['id'] for it in recall_items if it.get('kind') in ('search', 'context', 'relevant')],
+            relevant_recall=[it['id'] for it in recall_items if it.get('kind') in ('search', 'context', 'relevant', 'followup')],
             lifecycle={'delivered': False, 'rolled_back': False, 'received': list(receipt['seen'])}, budget=plan,
         )
         return list(messages.values())

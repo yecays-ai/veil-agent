@@ -4,9 +4,7 @@ import time
 from collections import Counter
 
 from veil.brain.storage.brain_events import STAGE_EVIDENCE
-from veil.brain.storage.primitives import json_load as _json_load
-from veil.brain.storage.primitives import record_wall_time as _parse_dt
-from veil.brain.storage.primitives import sha256_hex
+from veil.brain.storage.primitives import json_load as _json_load, record_wall_time as _parse_dt, sha256_hex
 
 ORPHAN_SAMPLE_LIMIT = 15
 

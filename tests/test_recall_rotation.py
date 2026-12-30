@@ -117,7 +117,7 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
     def test_previous_topic_never_boosts_a_weaker_vector_above_the_current_hit(self):
         from unittest.mock import patch
 
-        memory = self.memory({'rose': {'content': '玫瑰花 开了吗 玫瑰'}, 'flight': {'content': '关西航空票务'}},
+        memory = self.memory({'rose': {'content': '玫瑰花 开了吗 玫瑰。' * 80}, 'flight': {'content': '关西航空票务'}},
                              recall={'association_enabled': False})
         recent = [{'role': 'user', 'content': '玫瑰花开了吗？'}]
         query = '帮我估算一下下个月去大阪的往返机票价格。'
@@ -125,9 +125,17 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
             memory.context(query, recent=recent, include_opening=False)
             self.assertEqual(memory.last_context_refs, ['flight', 'rose'])
             memory.retrieval_settings['candidate_k'] = 1
-            memory.context(query, recent=recent, include_opening=False)
+            sent = memory.context(query, recent=recent, include_opening=False)
+            self.assertIn('(Possible association)', sent[0]['content'])
+            self.assertFalse(next(item for item in memory.last_recall_debug['items'] if item['id'] == 'rose')['complete'])
+            self.assertEqual(memory.last_recall_debug['association']['sampled'], [])
             self.assertEqual(memory.last_recall_debug['relevant_recall'], ['flight'])
             self.assertEqual(memory.last_context_kinds['rose'], 'suggestion')
+            memory.context('准备起飞', recent=recent, include_opening=False)
+            self.assertEqual(memory.last_context_kinds, {'flight': 'search', 'rose': 'suggestion'})
+            self.assertFalse(next(item for item in memory.last_recall_debug['items'] if item['id'] == 'rose')['complete'])
+            memory.finish_recall(read_tools={})
+            self.assertFalse(next(item for item in memory.last_recall_debug['items'] if item['id'] == 'rose')['complete'])
         memory.context(query, recent=recent, include_opening=False)
         self.assertEqual(memory.last_context_kinds, {'rose': 'suggestion'})
         self.assertFalse(memory.last_recall_debug['relevant_recall'])

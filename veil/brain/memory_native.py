@@ -3,57 +3,29 @@
 The model decides what is worth keeping; Brain SQLite stores memories, versions and events.
 The role can request deletion. The user decides.
 """
+from contextlib import closing
 import logging
 import re
 import unicodedata
 import uuid
-from contextlib import closing
 
 from veil.brain.experience_memory import chat_source_version, visible_chat
 from veil.brain.memory_agent import record_memory, revise_memory
 from veil.brain.memory_lookup import MemoryLookup, bound_memory_result, date_bound
 from veil.brain.memory_tool_protocol import (
-    CONTENT_LIMIT,
-    HOLD,
-    MEMORY_CATALOG,
-    MEMORY_HISTORY,
-    MEMORY_READ,
-    MEMORY_TIMELINE,
-    MERGED_MEMORY_LIMIT_BYTES,
-    NATIVE_TOOLS,
-    PINNED_LIMIT,
-    SEARCH,
-    TITLE_LIMIT,
-    TRACE,
-    WHY_LIMIT,
-    MemoryToolResult,
-    turn_provenance,
+    CONTENT_LIMIT, HOLD, MEMORY_CATALOG, MEMORY_HISTORY, MEMORY_READ, MEMORY_TIMELINE,
+    MERGED_MEMORY_LIMIT_BYTES, NATIVE_TOOLS, PINNED_LIMIT, SEARCH, TITLE_LIMIT, TRACE, WHY_LIMIT,
+    MemoryToolResult, turn_provenance,
 )
 from veil.brain.recall.brain_retrieval import match_terms
 from veil.brain.recall.recall_budget import excerpt
 from veil.brain.storage.brain_authority import (
-    AmbiguousMemoryPassage,
-    EditedMemoryBody,
-    ProjectionLocked,
-    UnconfirmedWrite,
-    trace_changes,
+    AmbiguousMemoryPassage, EditedMemoryBody, ProjectionLocked, UnconfirmedWrite, trace_changes,
 )
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import BrainRead, effective_memory_body
-from veil.brain.storage.brain_writer import (
-    MemoryCapacityError,
-    WriteConflict,
-    connect_write,
-    save_delete_request,
-)
-from veil.brain.storage.primitives import (
-    archived_card,
-    card_revision,
-    event_clock_time,
-    normalize_paragraphs,
-    parse_frontmatter,
-    recall_visible,
-)
+from veil.brain.storage.brain_writer import MemoryCapacityError, WriteConflict, connect_write, save_delete_request
+from veil.brain.storage.primitives import archived_card, card_revision, event_clock_time, normalize_paragraphs, parse_frontmatter, recall_visible
 from veil.core.agent_types import identity_text
 from veil.core.facts import visible_activity
 from veil.tools import approvals

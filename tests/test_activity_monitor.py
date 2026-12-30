@@ -72,6 +72,10 @@ class ActivityMonitorTests(unittest.TestCase):
         item = tool_activity_snapshot(self.hub)[0][0]
         self.assertEqual(item['source'], '自主活动')
         self.assertEqual(item['category'], 'memory')
+        self.store.append('test/tools.jsonl', {'request_id': 'r3', 'call_id': 'timeline', 'tool': 'memory_timeline',
+                                                'state': '成功', 'time': '2026-10-25T12:02:00+00:00'})
+        items, _ = tool_activity_snapshot(self.hub)
+        self.assertEqual(next(row['category'] for row in items if row['call_id'] == 'timeline'), 'memory')
 
     def test_only_confirmed_nowhere_saves_record_the_submitted_quote(self):
         def metadata(tool, state='成功', saved=True, text='A fictional quote'):

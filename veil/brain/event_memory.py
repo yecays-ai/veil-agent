@@ -9,46 +9,20 @@ from datetime import datetime, timedelta
 
 from veil.brain.content_safety import redact_event_evidence_text
 from veil.brain.event_changes import (
-    close_event_tx,
-    event_title,
-    recover_stage_owner,
-    regroup_stages,
-    repair_duplicate_events,
-    replace_stage,
-    standalone_event,
-    withdraw_chat_drafts,
+    close_event_tx, event_title, recover_stage_owner, regroup_stages,
+    repair_duplicate_events, replace_stage, standalone_event, withdraw_chat_drafts,
 )
-from veil.brain.experience_memory import (
-    chat_source_guard,
-    chat_source_version,
-    stale_chat_drafts,
-    visible_chat,
-)
+from veil.brain.experience_memory import chat_source_guard, chat_source_version, stale_chat_drafts, visible_chat
 from veil.brain.learned_evidence import LearnedEvidence, current_chat_evidence
 from veil.brain.memory_tool_protocol import MemoryToolResult, is_memory_tool_record
 from veil.brain.storage import brain_events, brain_read
 from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
 from veil.brain.storage.brain_lock import event_write_lock
-from veil.brain.storage.brain_read import (
-    BrainRead,
-    effective_memory_body,
-    linked_events,
-)
+from veil.brain.storage.brain_read import BrainRead, effective_memory_body, linked_events
 from veil.brain.storage.brain_writer import WriteConflict
 from veil.brain.storage.primitives import (
-    card_revision,
-    direct_source_key,
-    event_clock_time,
-    event_edit_state,
-    is_finished,
-    is_retired,
-    json_fingerprint,
-    normalize_paragraphs,
-    public_memory_visible,
-    record_time,
-    render_stage,
-    render_stages,
-    reopened,
+    card_revision, event_clock_time, event_edit_state, is_finished, is_retired, normalize_paragraphs, public_memory_visible,
+    direct_source_key, json_fingerprint, record_time, render_stage, render_stages, reopened,
 )
 from veil.core.agent_types import UserError
 from veil.core.facts import activity_deliveries

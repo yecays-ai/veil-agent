@@ -5,11 +5,12 @@ learning, events, API, or runtime modules.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import hashlib
 import json
-import re
-from datetime import datetime, timezone
 from pathlib import Path
+import re
+
 
 # ---------- JSON, hashing & frontmatter ----------
 

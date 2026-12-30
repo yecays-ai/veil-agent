@@ -18,30 +18,15 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from veil.brain.health_checks import (
-    _check,
-    _check_distribution,
-    _check_duplicates,
-    _check_events,
-    _check_integrity,
-    _check_memory_links,
-    _check_retrieval_index,
-    _deadline_reached,
-    _exact_duplicate_groups,
-    _guard,
-    _memory_vector_issues,
-    _ScanTimeout,
+    _ScanTimeout, _check, _check_distribution, _check_duplicates, _check_events,
+    _check_integrity, _check_memory_links, _check_retrieval_index,
+    _deadline_reached, _exact_duplicate_groups, _guard, _memory_vector_issues,
 )
 from veil.brain.storage.brain_read import (
-    RAW_MARKDOWN_SQL,
-    continuation_targets,
-    event_bodies,
-    resolved_event_body,
+    RAW_MARKDOWN_SQL, connect_readonly as _ro_connect,
+    continuation_targets, event_bodies, resolved_event_body,
 )
-from veil.brain.storage.brain_read import (
-    connect_readonly as _ro_connect,
-)
-from veil.brain.storage.primitives import load_json_dict as _read_json_dict
-from veil.brain.storage.primitives import record_wall_time as _parse_dt
+from veil.brain.storage.primitives import load_json_dict as _read_json_dict, record_wall_time as _parse_dt
 from veil.core.facts import reportable_cache_tokens
 from veil.paths import atomic_write_bytes
 from veil.system.diagnostic_report import _parse_time, read_observations
@@ -387,7 +372,8 @@ def _scan_runtime_logs(checks, rdir, deadline, *, range_requested, from_date, to
         obj=obj,
         basis=f"统计窗口 {window_from or '全部'}..{window_to or '最新'}；日志保留窗口，不是完整生命周期",
         source='role runtime jsonl',
-        confidence='高可信（真实日志计数；旧 schema 无原因的行单独标为不可考）',
+        confidence=('高可信（真实日志计数；旧 schema 无原因的行单独标为不可考）' if judge_groups.get('unattributed')
+                    else '高可信（真实日志计数）'),
         evidences=evidences,
         scope='range' if range_requested else 'current+retained-history',
         runtime=runtime_identity(),

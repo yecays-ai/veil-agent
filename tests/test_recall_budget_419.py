@@ -80,6 +80,16 @@ class MemoryLevelFixture(RecallMemoryFixture):
 
 
 class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
+    def test_live_followup_fits_before_an_unpinned_opening(self):
+        memory = self.memory({'whale': {'content': 'ceramic blue whale ' * 10},
+                              'garden': {'content': 'garden rose ' * 20}},
+                             recall={'association_enabled': False})
+        memory.opening = [{'id': 'garden', 'title': 'Garden'}]
+        memory.context('and then?', recent=[{'role': 'user', 'content': 'ceramic blue whale'}], defer=True)
+        memory.finish_recall(space=190)
+        self.assertEqual(memory.last_context_kinds.get('whale'), 'followup')
+        self.assertNotIn('garden', memory.last_context_refs)
+
     def test_unbroken_middle_match_survives_both_budgets(self):
         memory = self.memory({'long': {'content': '前' * 1100 + ' 她选了振袖 ' + '后' * 1100}})
         memory.context('振袖', include_opening=False, defer=True)
@@ -224,7 +234,8 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
         text = out[-1]['content']
         self.assertIn('We met the stray cat', text)                 # the beginning
         self.assertIn('The cat now lives with us', text)            # the result / ending
-        self.assertIn('memory_timeline', text)                      # the rest is reachable by event id
+        self.assertIn('Stages and sources: memory_timeline', text)
+        self.assertNotIn('to read the complete record', text)
 
     def test_an_ending_only_question_still_finds_the_event(self):
         """Acceptance 2: the question names only the last fact, not the title."""

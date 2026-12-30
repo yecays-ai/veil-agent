@@ -147,17 +147,14 @@ def select_blocks(normal, opening, cards, recall_cfg, *, suggestions, wake, foll
         for index, key in enumerate(entries):
             text, event_id, related = resolved(key)
             kind = search_kind if group == 'recall' else 'opening'
-            source = kind
             pinned = key in pinned_keys
             limit = recall_cfg['excerpt_chars']
             if key in followup_keys:
-                kind = 'suggestion'
-                source = 'followup'
+                kind = 'followup'
             elif key in suggestion_keys:
                 text = '(Possible association) ' + text
                 limit = min(limit or CARD_CHARS, CARD_CHARS)
                 kind = 'suggestion'
-                source = 'suggestion'
             priority = 0 if pinned else (10 if group == 'recall' else 500) + index
             directory = [
                 (mid, str(row['created'] or ''), str(row['title'] or row['name'] or ''))
@@ -170,7 +167,7 @@ def select_blocks(normal, opening, cards, recall_cfg, *, suggestions, wake, foll
                 'group': group,
                 'text': text,
                 'priority': priority,
-                'source': source,
+                'source': kind,
                 'event_id': event_id,
                 'limit': limit,
                 'matches': cards[key].get('matches', ()),

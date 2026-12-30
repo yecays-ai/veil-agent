@@ -1,20 +1,15 @@
 """Resolve the chat and Brain evidence behind Learned Context."""
+from contextlib import closing
 import json
 import sqlite3
 import time
-from contextlib import closing
 
 from veil.brain.memory_tool_protocol import turn_provenance
 from veil.brain.storage.brain_events import STAGE_EVIDENCE, chat_revisions
 from veil.brain.storage.brain_read import connect_readonly, user_stage_citations
 from veil.brain.storage.primitives import ACTIVE_MEMORY_SQL, SOURCE_REF, sha256_hex
 from veil.core.agent_types import (
-    UserError,
-    character_chat_text,
-    is_shared_chat_message,
-    message_id_for,
-    timeline_time,
-    whisper_payload,
+    UserError, character_chat_text, is_shared_chat_message, message_id_for, timeline_time, whisper_payload,
 )
 from veil.core.facts import visible_activity
 

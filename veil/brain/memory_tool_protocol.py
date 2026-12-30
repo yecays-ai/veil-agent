@@ -3,9 +3,7 @@ from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import NamedTuple
 
-from veil.brain.storage.primitives import (
-    MERGED_MEMORY_LIMIT_BYTES as MERGED_MEMORY_LIMIT_BYTES,
-)
+from veil.brain.storage.primitives import MERGED_MEMORY_LIMIT_BYTES as MERGED_MEMORY_LIMIT_BYTES
 
 PINNED_LIMIT = 8
 CONTENT_LIMIT, TITLE_LIMIT, WHY_LIMIT = 1500, 100, 500

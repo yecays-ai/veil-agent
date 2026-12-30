@@ -1,7 +1,7 @@
 """Fit recalled memories into the shared request budget."""
+from bisect import bisect_right
 import math
 import re
-from bisect import bisect_right
 
 from veil.brain.recall.recall_rotation import bookends, sentence_parts
 from veil.core.facts import estimate_message_tokens, message_request_bytes
@@ -107,12 +107,15 @@ def project(block, tools, fits=None):
     header, _, body = block['text'].partition('\n')
     related, directory = block.get('related', ''), block.get('directory', '')
     pointer = read_pointer(block['id'], block.get('event_id'), tools) if 'limit' in block else block.get('pointer', '')
-    limit = block.get('limit') if pointer and not block.get('pinned') else None
+    can_excerpt = pointer or block.get('kind') == 'suggestion'
+    limit = block.get('limit') if can_excerpt and not block.get('pinned') else None
     full = body + ('\n\n' + related if related else '')
     suffix = ' '.join(filter(None, (pointer, directory)))
     if fits is None and (not limit or len(full) <= limit):
-        linked = directory or (block.get('event_id') and 'memory_timeline' in tools)
-        return dict(block, text='\n'.join(filter(None, (header, full, suffix if linked else ''))))
+        timeline = tools.get('memory_timeline')
+        event = block.get('event_id')
+        hint = f'(Stages and sources: {timeline} with event_id "{event}".)' if timeline and event else ''
+        return dict(block, text='\n'.join(filter(None, (header, full, hint, directory))))
 
     def render(part):
         return '\n'.join(filter(None, (header, part, suffix)))

@@ -3,17 +3,16 @@
 Peter reads the manifest when he decides to tidy; it is never injected into every request.
 The manifest reports facts, permissions, provenance and capacity, never a "mergeable" score.
 """
+from collections import Counter
+from copy import deepcopy
 import hashlib
 import json
 import re
 import uuid
-from collections import Counter
-from copy import deepcopy
 
 from veil.brain.learned_evidence import ALL_SECTIONS, SECTIONS, SOURCE_RANK
 from veil.brain.memory_tool_protocol import turn_provenance
-from veil.brain.storage.primitives import json_fingerprint
-from veil.brain.storage.primitives import norm_text as _norm_text
+from veil.brain.storage.primitives import json_fingerprint, norm_text as _norm_text
 from veil.core.agent_types import UserError, identity_text, now, user_name
 
 EDIT_SECTIONS = ('facts', 'growth', 'relationship')

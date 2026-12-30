@@ -7,30 +7,17 @@ committed). A hard delete keeps only a minimal tombstone, never the body or quot
 from __future__ import annotations
 
 import array
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import sqlite3
 import time
 import uuid
-from contextlib import closing, contextmanager
 
 from veil.brain.storage import brain_events
-from veil.brain.storage.brain_read import (
-    effective_memory_body,
-    header_value,
-    raw_markdown,
-)
+from veil.brain.storage.brain_read import effective_memory_body, header_value, raw_markdown
 from veil.brain.storage.primitives import (
-    ACTIVE_MEMORY_SQL,
-    DIGEST_TABLES,
-    MERGED_MEMORY_LIMIT_BYTES,
-    digest_matches,
-    memory_edit_revision,
-    split_frontmatter,
-    table_fingerprints,
-)
-from veil.brain.storage.primitives import (
-    sha256_hex as _sha,
+    ACTIVE_MEMORY_SQL, DIGEST_TABLES, MERGED_MEMORY_LIMIT_BYTES, digest_matches, memory_edit_revision, sha256_hex as _sha, split_frontmatter, table_fingerprints,
 )
 
 SCHEMA_ADDITIONS = ("ALTER TABLE memories ADD COLUMN vector_state TEXT NOT NULL DEFAULT 'ready'",)
