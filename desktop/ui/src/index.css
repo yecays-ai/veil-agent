@@ -444,7 +444,8 @@ html.mobile .font-editorial {
 }
 
 .chat-bubble-content code{font:12px Consolas,monospace;background:color-mix(in srgb,currentColor 8%,transparent);padding:1px 4px;border-radius:4px}
-.chat-bubble-content pre{margin:6px 0;padding:8px;background:color-mix(in srgb,currentColor 5%,transparent);border-radius:8px;overflow:auto;white-space:pre}
+.chat-bubble-content,.veil-bubble-translation{overflow-wrap:anywhere}
+.chat-bubble-content pre{margin:6px 0;padding:8px;background:color-mix(in srgb,currentColor 5%,transparent);border-radius:8px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 .chat-bubble-content pre code{background:none;padding:0}
 
 @keyframes veil-pop-in {

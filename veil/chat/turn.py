@@ -167,6 +167,7 @@ class BackgroundContext:
     should_yield: Any = None
     glance_steps: Any = None
     run_budget: Any = None
+    wake_source: str | None = None
     turn: Any = None
     stopped: bool = False
 

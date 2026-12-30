@@ -17,7 +17,7 @@ import { ChatSearchModal } from "./ChatSearchModal";
 import { useChatScroll } from "./useChatScroll";
 import { useReadReceipts } from "./useReadReceipts";
 import { useBubbleTranslations } from "./useBubbleTranslations";
-import { ApprovalButtons } from "./PendingApprovals";
+import { ApprovalButtons, ApprovalChatCard } from "./PendingApprovals";
 
 function selectable(message: ChatMessage) {
   return isConversationMessage(message) && !message.pending && !message.pendingVoice;
@@ -31,7 +31,7 @@ function findLastMessage(messages: ChatMessage[], predicate: (m: ChatMessage) =>
 interface ChatStageProps extends ChatHeaderProps {
   messages: ChatMessage[];
   arrivalReady: boolean;
-  approvalSlot?: React.ReactNode;
+  renderApprovalCards?: (messageId?: string) => React.ReactNode;
   onOpenLifeRecord: (id: string) => void;
   onUndoCalendar: (id: string) => void;
   showTranslation: boolean;
@@ -132,25 +132,20 @@ function ApprovalMessage({msg, pendingApprovalId, onAnswerApproval}:
   const id = msg.approvalId;
   if (id === undefined) return null;
   return (
-    <article data-message-id={msg.id} data-push-event={msg.timelineId} className="veil-card-strong mx-auto my-3 w-full max-w-[460px] rounded-[20px] p-4">
-      <p className="text-sm whitespace-pre-wrap">{msg.content}</p>
-      <div className="mt-3 flex justify-end gap-2">
-        {id === pendingApprovalId ? (
-          <ApprovalButtons label="同意" disabled={answering} onAnswer={accept => {
+    <div data-message-id={msg.id} data-push-event={msg.timelineId} className="my-3 pl-11 min-w-0">
+      <ApprovalChatCard prompt={msg.content} caption={id === pendingApprovalId ? "待确认" : "审批已结束"}>
+        {id === pendingApprovalId && <ApprovalButtons label="同意" disabled={answering} onAnswer={accept => {
             setAnswering(true);
             void onAnswerApproval(id, accept ? "y" : "n").finally(() => setAnswering(false));
-          }} />
-        ) : (
-          <span className="text-xs text-ink-muted">审批已结束</span>
-        )}
-      </div>
-    </article>
+          }} />}
+      </ApprovalChatCard>
+    </div>
   );
 }
 
 export function ChatStage(props: ChatStageProps) {
   const {
-    messages, arrivalReady, approvalSlot, showTranslation, isPeterTyping, searchOpen,
+    messages, arrivalReady, renderApprovalCards, showTranslation, isPeterTyping, searchOpen,
     onToggleSearch, archiveRevision, onToggleBookmark, onQuoteMessage, onReactMessage,
     onDeleteMessage, onRecallMessage, onRegenerateMessage, onRevealWhisper, jumpToMessageId, onLocateArchive,
     onClearJumpToMessage, searchInitialDateKey, compactMobile = false,
@@ -265,8 +260,6 @@ export function ChatStage(props: ChatStageProps) {
       <ChatHeader {...props} />
 
       <div className="veil-chat-header-extras">
-      {approvalSlot}
-
       {selectMode && (
         <div className="px-4 sm:px-8 pb-2 shrink-0">
           <div className="veil-card-strong max-w-[820px] mx-auto px-3 py-2 rounded-2xl flex flex-wrap gap-2 items-center justify-between text-[12.5px]">
@@ -327,6 +320,19 @@ export function ChatStage(props: ChatStageProps) {
                 </div>
               );
 
+            if (msg.id.startsWith("approval:")) {
+              if (msg.id.endsWith(":request")) {
+                const cards = renderApprovalCards?.(msg.id);
+                return <div key={msg.id} data-message-id={msg.id} data-push-event={msg.timelineId}>
+                  {cards || <div className="my-3 pl-11 min-w-0"><ApprovalChatCard prompt={msg.content} caption="申请记录" /></div>}
+                </div>;
+              }
+              if (msg.id.endsWith(":decision") || msg.id.endsWith(":revoked"))
+                return <div key={msg.id} data-message-id={msg.id} data-push-event={msg.timelineId} className="self-end max-w-[85%] my-2 flex flex-col items-end">
+                  <div className="veil-bubble-user rounded-[20px] rounded-br-[6px] px-4 py-2.5 text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{msg.content}</div>
+                  <span className="font-mono-num text-[11px] text-ink-faint mt-1">{msg.timestamp}</span>
+                </div>;
+            }
             if (msg.approvalId !== undefined)
               return <ApprovalMessage key={msg.id} msg={msg} pendingApprovalId={props.pendingApprovalId}
                 onAnswerApproval={props.onAnswerApproval} />;
@@ -507,6 +513,7 @@ export function ChatStage(props: ChatStageProps) {
               </div>
             </div>
           )}
+          {renderApprovalCards?.()}
           <div className="h-2" />
         </div>
       </div>

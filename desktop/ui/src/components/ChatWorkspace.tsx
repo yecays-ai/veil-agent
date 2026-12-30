@@ -56,7 +56,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
     intent, onNavigate, setError, fail, displayName, userName, isEditingMobileDraft } = props;
   const { messages, setMessages, snapshot, setSnapshot, together, balance, queuedReplies,
     flushReplies, relationship, setRelationship } = timeline;
-  const { approvals, approvalError, decideApproval } = pendingApprovals;
+  const { approvals, approvalError, refreshApprovals, decideApproval } = pendingApprovals;
   const [revealedWhispers, setRevealedWhispers] = useState<Set<string>>(() => new Set());
   const [searchDate, setSearchDate] = useState<string | null>(null);
   const [archiveContext, setArchiveContext] = useState<ChatMessage[] | null>(null);
@@ -108,6 +108,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
     composerPresence,
   });
   signals.current = { canonical: delivery.acknowledge, error: fail, archive: (events) => {
+    if (events.some((e) => e.message_id?.startsWith("approval:"))) void refreshApprovals();
     if (events.some((e) => e.kind === "reset")) {
       ++locateSeq.current;
       setQuote(null);
@@ -267,11 +268,15 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
         arrivalReady={!!snapshot && !archiveContext}
         onOpenLifeRecord={props.onOpenLifeRecord}
         onUndoCalendar={(id) => void api("/api/life", { undo_auto: id }).catch(fail)}
-        approvalSlot={
-          !archiveContext ? (
-            <PendingApprovalCards approvals={approvals} error={approvalError} onDecide={decideApproval} target={approvalTarget} />
-          ) : undefined
-        }
+        renderApprovalCards={archiveContext ? undefined : (messageId) => {
+          const items = approvals.filter((approval) => {
+            const requestId = `approval:${approval.id}:request`;
+            return messageId ? messageId === requestId : !visibleMessages.some((m) => m.id === requestId);
+          });
+          if (messageId && !items.length) return null;
+          return <PendingApprovalCards approvals={items} error={messageId ? undefined : approvalError}
+            onDecide={decideApproval} target={items.some((item) => item.id === approvalTarget) ? approvalTarget : undefined} inline />;
+        }}
         jumpToMessageId={jumpTo}
         onClearJumpToMessage={() => setJumpTo(null)}
         onLocateArchive={locateMessage}

@@ -130,7 +130,8 @@ class ActivityState:
 
     @staticmethod
     def wake_count(rows, day):
-        return sum(1 for row in rows if str(row.get('started_at', '')).startswith(day))
+        return sum(1 for row in rows if str(row.get('started_at', '')).startswith(day)
+                   and row.get('wake_source') != 'garden')
 
     def wake_budget(self, cfg, budget, *, stamp=None, totals=None):
         settings, stamp = self.autonomy_settings(cfg), stamp or budget.clock()
