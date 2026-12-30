@@ -40,7 +40,7 @@ type Memory = {
   recalled?: number;
   peter_after_lan?: boolean;
 };
-type Version = { index: number; time?: string; reason?: string; body?: string; restorable?: boolean };
+type Version = { index: number; time?: string; reason?: string; body?: string; why_remembered?: string; restorable?: boolean };
 type VaultTab = "archive" | "memories" | "events" | "cognition";
 
 const PAGE_SIZE = 30;
@@ -496,11 +496,12 @@ export function MemoryVaultView({
                               <details key={v.index} className="rounded-2xl p-3 veil-card-strong text-ink">
                                 <summary className="text-xs cursor-pointer">{format(v.time)} · {v.reason || "编辑"}</summary>
                                 <p className="whitespace-pre-wrap text-sm mt-2">{v.body}</p>
+                                {v.why_remembered && <p className="whitespace-pre-wrap text-xs mt-2 text-ink-muted">为什么记住：{v.why_remembered}</p>}
                                 {v.restorable !== false && (
                                   <MemoryButton
                                     className="mt-2"
                                     disabled={busy || !!selected.archived}
-                                    onClick={() => void write("restore-version", { index: v.index, expected_sha256: selected.edit_revision || selected.sha256 }, "恢复此版本的正文和已有标题？“为什么记住”会保留当前内容。")}
+                                    onClick={() => void write("restore-version", { index: v.index, expected_sha256: selected.edit_revision || selected.sha256 }, "恢复此版本的正文、标题和“为什么记住”？")}
                                   >
                                     恢复此版本
                                   </MemoryButton>

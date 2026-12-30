@@ -197,15 +197,15 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
 
         self.chat(provider).send('garden roses')
         key, = shown
-        stale = {'target_id': key, 'content': 'The roses are still out in the garden.'}
+        stale = {'bucket_id': key, 'content': 'The roses are still out in the garden.'}
         for _ in range(2):
-            self.assertNotEqual(tools.invoke('hold', stale)[1], '成功')
+            self.assertNotEqual(tools.invoke('trace_mem', stale)[1], '成功')
         read = {'memory_id': key}
         self.assertIn('indoors', tools.invoke('read_memory', read)[0])
         self.assertTrue(tools.panel_edit(key, {'content': 'The roses moved to the balcony.'})[0])
-        self.assertNotEqual(tools.invoke('hold', stale)[1], '成功')
+        self.assertNotEqual(tools.invoke('trace_mem', stale)[1], '成功')
         self.assertIn('balcony', tools.invoke('read_memory', read)[0])
-        self.assertEqual(tools.invoke('hold', {'target_id': key, 'content': 'Roses on the balcony.'})[1], '成功')
+        self.assertEqual(tools.invoke('trace_mem', {'bucket_id': key, 'content': 'Roses on the balcony.'})[1], '成功')
         self.assertIn('Roses on the balcony.', tools.invoke('read_memory', read)[0])
 
     def test_panel_edit_reaches_the_actual_chat_request_and_only_then_grants_access(self):

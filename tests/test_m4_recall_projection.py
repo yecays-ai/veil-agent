@@ -132,7 +132,7 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
                     self.assertLess(len(old['text']), len(pages[0]['text']))
                     self.assertEqual(old['next_offset'], len(old['text']))
                     self.assertEqual((page['offset'], page['version']), (pages[0]['next_offset'], pages[0]['version']))
-                    call = ('rewrite', 'hold', {'target_id': page['memory_id'], 'content': 'Replace what I saw.'})
+                    call = ('rewrite', 'trace_mem', {'bucket_id': page['memory_id'], 'content': 'Replace what I saw.'})
                 case 'rewrite':
                     self.assertEqual(memory.surfaced_versions['observatory'].spans, ((0, pages[-1]['next_offset']),))
                     self.assertIn('partly read', last)
@@ -153,7 +153,7 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
         chat.cfg.memory['recall']['enabled'] = False
         native, chat.tools = native_chat_tools(memory)
         self.assertEqual(native.invoke('read_memory', {'memory_id': 'observatory'})[1], '成功')
-        update = native.invoke('hold', {'target_id': 'observatory', 'content': 'Current understanding.'})
+        update = native.invoke('trace_mem', {'bucket_id': 'observatory', 'content': 'Current understanding.'})
         self.assertEqual(update[1], '成功', update)
         full = json.loads(native.invoke('memory_history', {'memory_id': 'observatory'})[0])
         self.assertIsNone(full['next_offset'])
@@ -186,10 +186,10 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
                     self.assertEqual(old['next_offset'], len(old['text']))
                     self.assertEqual((page['offset'], page['version']), (pages[0]['next_offset'], pages[0]['version']))
                     self.assertEqual(''.join(p['text'] for p in pages), full['text'][:page['next_offset']])
-                    call = ('rewrite', 'hold', {'target_id': page['memory_id'], 'content': 'Do not write this.'})
+                    call = ('rewrite', 'trace_mem', {'bucket_id': page['memory_id'], 'content': 'Do not write this.'})
                 case 'rewrite':
                     self.assertNotIn('observatory', memory.surfaced_versions)
-                    self.assertIn('memory you were shown', last)
+                    self.assertIn('Read it again', last)
                     return _text_message('Done.'), 100, 10, 0
             return _tool_message(call), {2: 8800, 3: 9950}.get(model.call_count, 6200), 20, 0
 
@@ -260,7 +260,7 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
                     self.assertIn('memory:observatory', last)
                     self.assertEqual(re.search(r'next_offset: (\d+)$', last).group(1), '0')
                     mid = re.search(r'^memory:(.+)$', last, flags=re.M).group(1)
-                    call = ('rewrite', 'hold', {'target_id': mid, 'content': 'Incomplete replacement.'})
+                    call = ('rewrite', 'trace_mem', {'bucket_id': mid, 'content': 'Incomplete replacement.'})
                 case 'rewrite':
                     self.assertIn('partly read', last)
                     self.assertEqual(memory.surfaced_versions['observatory'], '')

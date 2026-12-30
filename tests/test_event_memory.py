@@ -86,18 +86,18 @@ class EventMemoryTests(EventFixture):
         saved, state, _ = self.save('Lan likes jasmine milk tea.', title='Tea')
         self.assertEqual(state, '成功', saved)
         key = saved.memory_receipt[0]
-        args = {'target_id': key, 'content': 'Lan used to like jasmine milk tea. Now she prefers unsweetened oolong.'}
+        args = {'bucket_id': key, 'content': 'Lan used to like jasmine milk tea. Now she prefers unsweetened oolong.'}
         path = self.memory.brain_authority.db_path
         with closing(sqlite3.connect(path)) as db:
             db.execute("CREATE TRIGGER block_revision BEFORE UPDATE OF body ON memories "
                        "BEGIN SELECT RAISE(ABORT,'private detail'); END")
-            reply, state, _ = self.native.invoke('hold', args)
+            reply, state, _ = self.native.invoke('trace_mem', args)
             self.assertEqual(state, '出错', reply)
             self.assertIn('nothing was written', reply)
             self.assertNotIn('private detail', reply)
             db.execute('DROP TRIGGER block_revision')
         row = self.store.read_incremental(self.memory.diagnostics)[-1]
-        self.assertEqual((row['tool'], row['error_type']), ('hold', 'IntegrityError'))
+        self.assertEqual((row['tool'], row['error_type']), ('trace_mem', 'IntegrityError'))
         self.assertTrue(row['location'].startswith('veil.'))
         self.assertNotIn('private detail', str(row))
         self.assertNotIn('oolong', str(row))
@@ -106,7 +106,7 @@ class EventMemoryTests(EventFixture):
         self.assertEqual(state, '成功', old)
         self.assertIn('Lan likes jasmine milk tea.', old)
         self.assertNotIn('oolong', old)
-        reply, state, _ = self.native.invoke('hold', args)
+        reply, state, _ = self.native.invoke('trace_mem', args)
         self.assertEqual(state, '成功', reply)
         self.open_memory(self.budget)
         self.assertIn(args['content'], self.native.invoke('read_memory', read)[0])
@@ -128,7 +128,7 @@ class EventMemoryTests(EventFixture):
             self.assertNotIn('rejected text', str(evidence))
 
     def test_chat_follows_timeline_evidence_to_the_complete_original(self):
-        self.cfg.tools['max_result_bytes'] = 8192
+        self.cfg.tools.update(max_result_bytes=8192, max_steps=6, tool_groups=['memory_admin'])
         tail = 'The spare key is in the blue envelope, not the tin.'
         message = 'A long update about the observatory. ' * 16 + tail
         path = f'{self.cfg.id}/chat.jsonl'
@@ -150,9 +150,13 @@ class EventMemoryTests(EventFixture):
                 self.assertFalse(any(tail in m['content'] for m in messages if isinstance(m.get('content'), str)))
                 name, args = 'recall', {'query': 'observatory'}
             elif len(results) == 1:
-                event_id = re.search(r'memory_timeline event_id: ([\w-]+)', results[-1]).group(1)
-                name, args = 'memory_timeline', {'event_id': event_id}
+                self.assertNotIn('memory_timeline', offered)
+                self.assertIn('memory_admin', results[-1])
+                name, args = 'expand_capability', {'groups': ['memory_admin']}
             elif len(results) == 2:
+                event_id = re.search(r'event_id: ([\w-]+)', results[0]).group(1)
+                name, args = 'memory_timeline', {'event_id': event_id}
+            elif len(results) == 3:
                 self.assertNotIn(tail, results[-1])
                 ref = re.search(r'evidence \(chat; outer sender: user[^\n]*\[(chat:[^\]]+)\]', results[-1]).group(1)
                 name, args = 'dig_back', {'message_id': ref}
@@ -172,7 +176,7 @@ class EventMemoryTests(EventFixture):
         chat.tools = self.tools
         chat.opening_pending = False
         chat.send('Where exactly did I say the observatory spare key was?')
-        self.assertEqual(['recall', 'memory_timeline', 'dig_back'], called)
+        self.assertEqual(['recall', 'expand_capability', 'memory_timeline', 'dig_back'], called)
         self.assertIn(tail, [row['content'] for row in self.base_store.read(path) if row['role'] == 'assistant'])
         eid, = self.events.events()
         self.base_store.update_record(path, 0, {'content': 'Changed plans.'})
@@ -228,47 +232,34 @@ class EventMemoryTests(EventFixture):
         self.native._search({'query': 'Lantern'})
         self.assertEqual(self.native.invoke('trace_mem', {'bucket_id': mid, 'title': 'Sunrise'})[1], '成功')
         self.assertEqual(self.events.detail(saved['event_id'])['title'], 'Sunrise')
-        result, state, _ = self.native.invoke('hold', {'target_id': mid, 'content': 'Another dawn.', 'why_remembered': 'New reason'})
+        result, state, _ = self.native.invoke('trace_mem', {'bucket_id': mid, 'content': 'Another dawn.', 'why_remembered': 'New reason'})
         self.assertEqual(state, '成功', result)
         row = self.memory._brain_read(lambda r: r.memory(mid))
         self.assertEqual((row['title'], row['why_remembered']), ('Sunrise', 'New reason'))
 
     def test_event_rewrite_rechecks_the_revision_after_the_tool_read(self):
-        for tool in ('trace_mem', 'hold'):
-            with self.subTest(tool=tool):
-                body, title = f'A lantern at dawn for {tool}.', f'Lantern {tool}'
-                saved = self.events.record(body, title, why='Old reason')
-                mid = saved['memory_id']
-                self.assertEqual(self.native.invoke('read_memory', {'memory_id': mid})[1], '成功')
-                before = self.memory._brain_read(lambda reader: reader.memory(mid))
-                revise = self.events.revise
+        saved = self.events.record('A lantern at dawn.', 'Lantern', why='Old reason')
+        mid = saved['memory_id']
+        self.assertEqual(self.native.invoke('read_memory', {'memory_id': mid})[1], '成功')
+        before = self.memory._brain_read(lambda reader: reader.memory(mid))
+        original_call = self.memory.brain_authority.call
+        raced = []
 
-                def competing_edit(*args, **kwargs):
-                    reply, state, _ = self.native.invoke('trace_mem', {
-                        'bucket_id': mid, 'why_remembered': f'Newer reason {tool}'})
-                    self.assertEqual(state, '成功', reply)
-                    return revise(*args, **kwargs)
+        def racing_call(name, call_args, **kw):
+            if name == 'trace_mem' and not raced:
+                raced.append(True)
+                reply, status, _ = self.native.invoke('trace_mem', {'bucket_id': mid, 'why_remembered': 'Newer reason'})
+                self.assertEqual(status, '成功', reply)
+            return original_call(name, call_args, **kw)
 
-                args = {('bucket_id' if tool == 'trace_mem' else 'target_id'): mid,
-                        'content': 'Stale body', 'title': 'Stale title'}
-                if tool == 'hold':
-                    args['why_remembered'] = 'Stale reason'
-                    with patch.object(self.events, 'revise', side_effect=competing_edit):
-                        result, state, _ = self.native.invoke(tool, args)
-                else:
-                    orig_call = self.memory.brain_authority.call
-                    did_race = [False]
-                    def racing_call(name, call_args, **kw):
-                        if name == 'trace_mem' and not did_race[0]:
-                            did_race[0] = True
-                            competing_edit()
-                        return orig_call(name, call_args, **kw)
-                    with patch.object(self.memory.brain_authority, 'call', side_effect=racing_call):
-                        result, state, _ = self.native.invoke(tool, args)
-                self.assertNotEqual(state, '成功', result)
-                row = self.memory._brain_read(lambda reader: reader.memory(mid))
-                self.assertEqual((row['body'], row['title'], row['why_remembered']),
-                                 (before['body'], before['title'], f'Newer reason {tool}'))
+        with patch.object(self.memory.brain_authority, 'call', side_effect=racing_call):
+            reply, status, _ = self.native.invoke('trace_mem', {'bucket_id': mid,
+                'content': 'Stale body', 'title': 'Stale title'})
+        self.assertEqual(raced, [True])
+        self.assertNotEqual(status, '成功', reply)
+        row = self.memory._brain_read(lambda reader: reader.memory(mid))
+        self.assertEqual((row['body'], row['title'], row['why_remembered']),
+                         (before['body'], before['title'], 'Newer reason'))
 
     def test_reason_only_panel_edit_wins_even_during_embedding(self):
         saved = self.events.record('Lantern at dawn.', 'Lantern', why='Old reason')
@@ -280,9 +271,9 @@ class EventMemoryTests(EventFixture):
             edits.append(self.native.panel_edit(mid, {'why_remembered': 'My own reason.'})[0])
 
         with patch.object(self.memory, 'embedder', return_value=edit):
-            result = self.native.invoke('hold', {'target_id': mid, 'content': 'Another dawn.', 'why_remembered': 'Stale reason.'})
+            result = self.native.invoke('trace_mem', {'bucket_id': mid, 'content': 'Another dawn.', 'why_remembered': 'Stale reason.'})
         self.assertEqual(edits, [True])
-        self.assertEqual(result[1], '被拒绝', result)
+        self.assertNotEqual(result[1], '成功', result)
         self.assertEqual(self.native.invoke('trace_mem', {'bucket_id': mid, 'why_remembered': 'Stale reason.'})[1], '被拒绝')
         row = self.memory._brain_read(lambda reader: reader.memory(mid))
         self.assertEqual((row['body'], row['why_remembered']), ('Lantern at dawn.', 'My own reason.'))
@@ -412,7 +403,7 @@ class EventMemoryTests(EventFixture):
         self.assertEqual(state, '成功', res)
         self.assertEqual(len(self.events.stages(eid)), 2)
         self.assertIn('The sky cleared up.', self.memory.content_for(mid))
-        res2, state2, _ = self.native.invoke('hold', {'target_id': mid, 'content': 'Rewritten clean summary.'})
+        res2, state2, _ = self.native.invoke('trace_mem', {'bucket_id': mid, 'content': 'Rewritten clean summary.'})
         self.assertEqual(state2, '成功', res2)
         self.assertEqual(self.memory.content_for(mid), 'Rewritten clean summary.')
         self.assertEqual(len(self.events.stages(eid)), 2)
@@ -443,11 +434,9 @@ class EventMemoryTests(EventFixture):
         self.assertEqual(len(self.events.event_map(self.rows())), 1)
 
         # Direct revision updates body without adding a stage.
-        self.assertEqual(
-            self.events.revise(event_id, '整理后的完整故事：争执、meh、第二天那张纸。',
-                               seen=self.memory.content_for(key), source_key='story-rewrite'),
-            'revised',
-        )
+        self.assertEqual(self.native.invoke('read_memory', {'memory_id': key})[1], '成功')
+        self.assertEqual(self.native.invoke('trace_mem', {'bucket_id': key,
+            'content': '整理后的完整故事：争执、meh、第二天那张纸。'})[1], '成功')
         self.assertEqual(len(self.events.stages(event_id)), 3)
 
         # Restart preserves single-body revision and stages.
@@ -462,7 +451,8 @@ class EventMemoryTests(EventFixture):
         self.assertIsNone(self.events.split_event(event_id, [stages[-1]['stage_id']]))
         self.assertEqual(self.memory.content_for(key), '整理后的完整故事：争执、meh、第二天那张纸。')
         revised = '\n\n'.join([stages[0]['text'], 'Corrected middle paragraph.', stages[-1]['text']])
-        self.assertEqual(self.events.revise(event_id, revised), 'revised')
+        self.assertEqual(self.native.invoke('read_memory', {'memory_id': key})[1], '成功')
+        self.assertEqual(self.native.invoke('trace_mem', {'bucket_id': key, 'content': revised})[1], '成功')
         new_id = self.events.split_event(event_id, [stages[-1]['stage_id']], 'The next morning')
         self.assertIsNotNone(new_id)
         self.assertEqual(len(self.events.stages(event_id)), 2)

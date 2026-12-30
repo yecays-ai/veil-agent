@@ -125,17 +125,16 @@ def stage_reason_sql(connection, event_id):
     if not {'state', 'ord', 'payload_json'} <= {r[1] for r in connection.execute('PRAGMA table_info(event_stages)')}:
         return 'NULL'
 
-    def stage_why(raw):
-        p = _json(raw, {})
-        why = p.get('why') if isinstance(p, dict) else None
-        return why.strip() if isinstance(why, str) else ''
-
-    connection.create_function('stage_why', 1, stage_why, deterministic=True)
+    # SQL-only: this query is also used during an active write transaction.
+    # Registering a Python function again while a cursor is still open fails.
+    why = ("CASE WHEN json_valid(payload_json) THEN CASE WHEN json_type(payload_json,'$.why')='text' "
+           "THEN trim(json_extract(payload_json,'$.why'),char(9,10,11,12,13,28,29,30,31,32,133,160,"
+           "5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)) END END")
     cleared = ("AND NOT EXISTS (SELECT 1 FROM events e WHERE e.event_id=event_stages.event_id "
                "AND json_valid(e.payload_json) AND json_extract(e.payload_json,'$.why_cleared')) "
                if any(r[1] == 'payload_json' for r in connection.execute('PRAGMA table_info(events)')) else '')
-    return (f"(SELECT stage_why(payload_json) FROM event_stages WHERE event_id={event_id} AND state='committed' {cleared}"
-            "AND stage_why(payload_json) NOT IN ('','经历整理','经历整理：按后来的变化重写') ORDER BY ord,stage_id LIMIT 1)")
+    return (f"(SELECT {why} FROM event_stages WHERE event_id={event_id} AND state='committed' {cleared}"
+            f"AND ({why}) NOT IN ('','经历整理','经历整理：按后来的变化重写') ORDER BY ord,stage_id LIMIT 1)")
 
 
 def nearby_continuations():

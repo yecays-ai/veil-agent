@@ -39,7 +39,7 @@ class ContinuationTests(Fixture):
         self.assertEqual(status, '成功', receipt)
         search, _, _ = self.native.invoke('recall', {'query': 'Tide'})
         mid = search.split('[Memory ID: ')[1].split(' |')[0]
-        eid = search.split('memory_timeline event_id: ')[1].split(']')[0]
+        eid = search.split('event_id: ')[1].split()[0]
         for i in range(2, 11):
             receipt, status, _ = self.save(f'Walk {i}.', link_to=mid)
             self.assertEqual(status, '成功', receipt)

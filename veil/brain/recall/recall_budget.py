@@ -47,8 +47,12 @@ def split(space, history_need, memory_need, protected, auxiliary_need=0):
 
 
 def reading_tools(schemas):
-    offered = {t.get('function', {}).get('name') for t in schemas or ()}
-    return {n: n for n in ('read_memory', 'memory_timeline') if n in offered}
+    offered = {t.get('function', {}).get('name'): t.get('function', {}) for t in schemas or ()}
+    tools = {n: n for n in ('read_memory', 'memory_timeline') if n in offered}
+    groups = offered.get('expand_capability', {}).get('parameters', {}).get('properties', {}).get('groups', {}).get('items', {}).get('enum', ())
+    if 'memory_timeline' not in tools and 'memory_admin' in groups:
+        tools['memory_timeline'] = 'expand memory_admin, then memory_timeline'
+    return tools
 
 
 def read_pointer(key, event_id, tools):

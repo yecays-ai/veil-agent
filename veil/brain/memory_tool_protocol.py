@@ -21,21 +21,12 @@ HOLD = SimpleNamespace(
                 'type': 'string',
                 'description': (
                     'First-person memory text noting when it happened (e.g. 11-16). '
-                    'With link_to appends progress; with target_id rewrites the whole body.'
+                    'With link_to appends progress.'
                 ),
             },
             'title': {
                 'type': 'string',
-                'description': 'Short title; required for a new memory, optional with link_to or target_id.',
-            },
-            'target_id': {
-                'type': 'string',
-                'description': 'Shown memory ID of the same event to rewrite whole (for small edits use trace_mem old_str/new_str).',
-            },
-            'merge_ids': {
-                'type': 'array',
-                'items': {'type': 'string'},
-                'description': 'With target_id: duplicate shown memories to archive (restorable by user).',
+                'description': 'Short title; required for a new memory, optional with link_to.',
             },
             'link_to': {
                 'type': 'string',
@@ -64,11 +55,9 @@ HOLD = SimpleNamespace(
         },
     },
     description=(
-        'Save a new memory or append progress (link_to) when YOU judge it worth keeping; the user need not say "remember". '
-        'Worth keeping: shared experiences, decisions and why, relationship shifts, your own changes of mind, and talk about '
-        'your memory/abilities/upgrades. Not memories: small talk, game logs, to-dos (use life_record), status reports, or transcripts. '
-        'Write in first person. Use target_id to rewrite a whole memory; use trace_mem for targeted edits (old_str/new_str), '
-        'renaming, pinning, archiving, stage regrouping, closing events, or deletion requests. Only say you remembered if this succeeded.'
+        'Save first-person experiences or append progress whenever you judge them worth keeping: shared moments, decisions and why, '
+        'relationship shifts, changes of mind or abilities. Not small talk, game logs, status reports, transcripts or to-dos (life_record). '
+        'Edit existing memories via trace_mem; say saved only when confirmed.'
     ),
 )
 
@@ -117,7 +106,7 @@ TRACE = SimpleNamespace(
             'move_stage': {'type': 'string', 'description': 'Stage ID from memory_timeline to move (use with move_to).'},
             'move_to': {'type': 'string', 'description': 'Target shown memory_id or event_id for move_stage.'},
             'split_stages': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Stage IDs to split into a new standalone memory.'},
-            'merge_into': {'type': 'string', 'description': 'Alone: archive this duplicate without changing the target. Use hold(target_id, merge_ids) to combine text.'},
+            'merge_ids': {'type': 'array', 'items': {'type': 'string'}, 'description': 'With content: merge these fully read memories into bucket_id, preserving sources and archiving duplicates.'},
             'archive': {'type': 'boolean', 'description': 'Move to archive (restorable).'},
             'restore': {'type': 'boolean', 'description': 'Bring an archived memory back to active recall.'},
             'close_event': {'type': 'boolean', 'description': 'Close a finished event (alone, with edit_reason; reopens on new stages).'},
@@ -126,10 +115,8 @@ TRACE = SimpleNamespace(
         },
     },
     description=(
-        'Edit or manage an existing memory by exact bucket_id (never guess an ID). '
-        'For new later progress on the same thing, use hold(link_to=...) instead. '
-        'Supports targeted patch (old_str/new_str), full body replace (content), title/why/importance/pinned updates, '
-        'timeline regrouping (move_stage+move_to or split_stages), merge_into/archive/restore, close_event, and delete requests.'
+        'Edit or manage an existing memory by exact ID. Read the complete current version before replacing its body, '
+        'changing title/why, or merging. For later progress, use hold(link_to) instead.'
     ),
 )
 
@@ -162,7 +149,7 @@ _PAGE_SCHEMA = {
                        'version': {'type': 'string'}}}
 _PAGE_HINT = 'Use limit to choose a reading range. Pass next_offset as offset (Unicode characters) and version to continue or use another offset in the same version. Restart if version changes.'
 MEMORY_READ = SimpleNamespace(name='read_memory', inputSchema=_PAGE_SCHEMA, description=(
-    'Read a visible memory by memory_id. Use its event_id with memory_timeline for stages and provenance. ' + _PAGE_HINT))
+    'Read a visible memory by memory_id. For stages and provenance, use its event_id with memory_timeline (expand memory_admin if needed). ' + _PAGE_HINT))
 MEMORY_HISTORY = SimpleNamespace(name='memory_history', inputSchema=_PAGE_SCHEMA, description=(
     'Read older versions of a visible memory by memory_id, newest first. ' + _PAGE_HINT))
 

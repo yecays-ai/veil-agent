@@ -108,12 +108,12 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
         memory.receive_recall('long')
         native = NativeMemoryTools(memory)
         self.assertIn('long', memory.surfaced_versions)
-        update = {'target_id': 'long', 'content': 'Only the preview'}
-        self.assertEqual(native.invoke('hold', update)[1], '被拒绝')
+        update = {'bucket_id': 'long', 'content': 'Only the preview'}
+        self.assertEqual(native.invoke('trace_mem', update)[1], '被拒绝')
         full = memory.finish_recall(space=3000, request_id='full')
         memory.stage_recall_attempt(full, 'full')
         memory.receive_recall('full')
-        self.assertEqual(native.invoke('hold', update)[1], '成功')
+        self.assertEqual(native.invoke('trace_mem', update)[1], '成功')
 
     def test_chinese_particle_hit_does_not_hide_previous_turn_clue(self):
         memory = self.memory({'whale': {'content': '陶瓷蓝鲸托起了一座小小图书馆。'},

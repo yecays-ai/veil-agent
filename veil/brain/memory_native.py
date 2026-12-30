@@ -10,7 +10,7 @@ import unicodedata
 import uuid
 
 from veil.brain.experience_memory import chat_source_version, visible_chat
-from veil.brain.memory_agent import record_memory, revise_memory
+from veil.brain.memory_agent import record_memory
 from veil.brain.memory_lookup import MemoryLookup, bound_memory_result, date_bound
 from veil.brain.memory_tool_protocol import (
     CONTENT_LIMIT, HOLD, MEMORY_CATALOG, MEMORY_HISTORY, MEMORY_READ, MEMORY_TIMELINE,
@@ -20,12 +20,12 @@ from veil.brain.memory_tool_protocol import (
 from veil.brain.recall.brain_retrieval import match_terms, recall_text
 from veil.brain.recall.recall_budget import excerpt
 from veil.brain.storage.brain_authority import (
-    AmbiguousMemoryPassage, EditedMemoryBody, ProjectionLocked, UnconfirmedWrite, trace_changes,
+    AmbiguousMemoryPassage, EditedMemoryBody, ProjectionConflict, ProjectionLocked, UnconfirmedWrite, trace_changes,
 )
 from veil.brain.storage.brain_lock import write_lock
-from veil.brain.storage.brain_read import BrainRead, effective_memory_body
+from veil.brain.storage.brain_read import BrainRead, effective_memory_body, read_dream_memories
 from veil.brain.storage.brain_writer import MemoryCapacityError, WriteConflict, connect_write, save_delete_request
-from veil.brain.storage.primitives import archived_card, card_revision, event_clock_time, normalize_paragraphs, parse_frontmatter, recall_visible
+from veil.brain.storage.primitives import archived_card, card_revision, event_clock_time, parse_frontmatter, recall_visible
 from veil.core.agent_types import identity_text
 from veil.core.facts import visible_activity
 from veil.tools import approvals
@@ -34,11 +34,16 @@ RETIRED_DELETE_FIELDS = ('hard_delete', 'deletion_request_id', 'deletion_decisio
 _SOURCE_REF = re.compile(r'^(chat|autonomy):([A-Za-z0-9_.:+-]{1,120})$')
 
 
-def _merge_provenance(memory, explicit_sources):
+def _merge_provenance(memory, explicit_sources, merge_ids=()):
     """Combine live turn provenance with optional explicit chat:/autonomy: source refs."""
     base = turn_provenance.get()
     out = dict(base) if isinstance(base, dict) else {}
-    refs = [raw.split(':', 1) for raw in explicit_sources or ()]
+    refs = [tuple(raw.split(':', 1)) for raw in explicit_sources or ()]
+    if merge_ids:
+        # Merged memories inherit verified citations, even when their source is not today's turn.
+        refs = sorted(set(refs) | {('chat', ref[5:]) for card in read_dream_memories(
+            memory.brain_authority.db_path, merge_ids) for ref in card['chat_refs'] if ref.startswith('chat:')}
+                    | {('chat', key) for key in out.get('message_ids', ())})
     kinds = [out['kind']] if out.get('kind') else []
     activities = {key for kind, key in refs if kind == 'autonomy'}
     live = out.get('activity_id', '').removeprefix('autonomy:')
@@ -123,7 +128,7 @@ class NativeMemoryTools:
 
     def preview_summary(self, name, args):
         if isinstance(args, dict):
-            if isinstance(target_id := args.get('target_id') or args.get('link_to'), str):
+            if isinstance(target_id := args.get('bucket_id') or args.get('link_to'), str):
                 return self.memory.title_for(target_id) or target_id
             if isinstance(title := args.get('title'), str) and title:
                 return str(title)[:40]
@@ -143,17 +148,11 @@ class NativeMemoryTools:
             if name == 'trace_mem':
                 return self._trace(args, approval, should_stop=should_stop)
             return 'This tool is not authorized for the current role. Choose an available tool; permissions cannot be bypassed.', '被拒绝', self.preview_summary(name, args)
-        except (MemoryCapacityError, ProjectionLocked) as exc:
+        except (MemoryCapacityError, ProjectionConflict, ProjectionLocked) as exc:
             return str(exc), '被拒绝', self.preview_summary(name, args)
         except UnconfirmedWrite as exc:
             return str(exc), '出错', self.preview_summary(name, args)
-        except Exception as exc:
-            if name == 'hold' and isinstance(args, dict) and args.get('target_id') is not None:
-                kind = getattr(exc, 'memory_failure_type', None) or self.memory.tool_failure(name, exc)
-                status = ('nothing was written' if getattr(exc, 'not_sent', False) is True
-                          else 'write unconfirmed')
-                return (f'Memory rewrite failed ({kind}): {status}. Read the target before retrying.',
-                        '出错', 'hold')
+        except Exception:
             return 'The memory tool failed. Check the current memory state before retrying.', '出错', self.preview_summary(name, args)
 
     def _visible_id(self, memory_id, *, include_archive=False):
@@ -188,6 +187,7 @@ class NativeMemoryTools:
             meta, body = parse_frontmatter(row['old_content'])
             out.append({'index': index, 'time': row.get('time', ''), 'reason': row.get('operation_reason') or '',
                         'title': meta.get('title') or meta.get('name') or '', 'body': body,
+                        **({'why_remembered': meta.get('why_remembered') or ''} if meta else {}),
                         'restorable': True})
         if compare:
             from veil.brain.brain_growth import compute_line_diff
@@ -206,6 +206,7 @@ class NativeMemoryTools:
                 if not any(parse_frontmatter(r['old_content'])[1] == chosen['body'] for r in reader.versions(memory_id)):
                     return False, '找不到对应的历史原文，没有恢复。'
         args = {'bucket_id': memory_id, 'content': chosen['body'], '_restoring': True,
+                **({'why_remembered': chosen['why_remembered']} if 'why_remembered' in chosen else {}),
                 **({'title': chosen['title']} if chosen['title'] else {}),
                 **({'expected_sha256': expected_sha256} if expected_sha256 else {}),
                 'edit_reason': identity_text('{user_name} restored an earlier version on the memory page.', self.memory.cfg)}
@@ -391,8 +392,10 @@ class NativeMemoryTools:
             return None, ('The target memory could not be read, so it was not changed.', '被拒绝', summary)
         old_str, new_str = args.get('old_str'), args.get('new_str')
         patch = isinstance(old_str, str) and bool(old_str) and isinstance(new_str, str)
-        if (old_str or new_str) and (not patch or args.get('content')):
+        if ('old_str' in args or 'new_str' in args) and (not patch or 'content' in args):
             return None, ('Use either content or one old_str/new_str pair, never both.', '被拒绝', summary)
+        if 'content' in args and (not isinstance(args['content'], str) or not args['content'].strip()):
+            return None, ('New content must be non-empty text.', '被拒绝', summary)
         submitted = new_str if patch else args.get('content')
         if isinstance(submitted, str) and (too_long := self._too_long(submitted.strip())):
             msg = (
@@ -411,9 +414,13 @@ class NativeMemoryTools:
         pin, args = self._normalize_pinned(args)
         if error := self._priority_error(pin, args.get('importance'), edit_reason, memory_id):
             return None, (error, '被拒绝', summary)
-        merge = args.get('merge_into')
-        if merge and (not isinstance(merge, str) or merge not in self.memory.surfaced_versions):
-            return None, ('Choose a shown active memory as the merge target.', '被拒绝', summary)
+        merge = args.get('merge_ids', [])
+        if (not isinstance(merge, list) or any(not isinstance(k, str) or not k or k == memory_id for k in merge)
+                or len(set(merge)) != len(merge)):
+            return None, ('merge_ids must contain distinct source memory IDs, not the target.', '被拒绝', summary)
+        if merge and (not isinstance(args.get('content'), str) or not args['content'].strip() or patch
+                      or args.get('archive') or args.get('restore')):
+            return None, ('Merging requires the combined content; do not combine it with a patch, archive or restore.', '被拒绝', summary)
         editing = patch or bool(merge or args.get('content')) or 'title' in args or 'why_remembered' in args
         revision = self.memory.surfaced_versions.get(memory_id) if editing else None
         current_revision = card_revision(card) if editing else None
@@ -421,23 +428,39 @@ class NativeMemoryTools:
         # A unique exact passage can be corrected without replacing the unread remainder.
         excerpt_patch = patch and not merge and getattr(revision, 'revision', None) == current_revision
         if editing and not fully_read and not (excerpt_patch and 'title' not in args and 'why_remembered' not in args):
-            return None, ('This memory changed or has not been read. Read it again before editing.', '被拒绝', summary)
-        provenance = _merge_provenance(self.memory, explicit_sources)
+            return None, ('This memory changed, was not read, or was only partly read. Read it again before editing.', '被拒绝', summary)
         trace_args = {**args, **({'expected_sha256': current_revision} if editing else {})}
-        if editing and provenance:
+        if merge:
+            cards = {key: self._effective_card(key) for key in merge}
+            versions = {key: self.memory.surfaced_versions.get(key) for key in merge}
+            if any(not recall_visible(cards[key]) or key in self.memory.replacing_ids
+                   or card_revision(cards[key]) != versions[key] for key in cards):
+                return None, ('Read the full current version of every source memory before merging.', '被拒绝', summary)
+            trace_args['_seen_revisions'] = {memory_id: current_revision, **versions}
+        provenance = _merge_provenance(self.memory, explicit_sources, [memory_id, *merge] if merge else ())
+        if editing and (provenance or merge):
+            provenance = provenance or {}
             trace_args['_source_versions'] = provenance.pop('versions', None)
-            trace_args['_revision'] = {'source': provenance}
+            trace_args['_revision'] = {'source': provenance, **({'merged': True} if merge else {})}
             if patch or not args.get('content'):
                 trace_args['_revision']['patch'] = True
         return (trace_args, args, patch, merge, fully_read, old, old_str, new_str), None
 
     def _trace(self, args, approval, *, should_stop=None):
+        args = {k: v for k, v in args.items() if not k.startswith('_')}
         validated, err = self._validate_trace_target(args)
         if err is not None:
             return err
         memory_id, card, summary, delete, edit_reason, explicit_sources = validated
-        if 'merge_into' in args and (not args['merge_into'] or set(args) - {'bucket_id', 'merge_into', 'edit_reason'}):
-            return 'Use merge_into alone to archive a duplicate. To combine text use hold(target_id, merge_ids, content).', '被拒绝', summary
+        if 'merge_into' in args or 'target_id' in args:
+            return 'Use trace_mem(bucket_id, merge_ids, content) to merge complete memories.', '被拒绝', summary
+        special = [name for name in ('delete', 'move_stage', 'split_stages', 'close_event') if args.get(name)]
+        other = ('content', 'old_str', 'new_str', 'why_remembered', 'pinned', 'importance', 'archive', 'restore', 'merge_ids')
+        if len(special) > 1 or (special and (any(k in args for k in other) or
+                                          ('title' in args and special != ['split_stages']))):
+            return 'Use deletion, stage movement, splitting or closure separately from other edits.', '被拒绝', summary
+        if args.get('archive') and args.get('restore'):
+            return 'Choose archive or restore, not both.', '被拒绝', summary
         if delete:
             reason = args.get('delete_reason', '')
             if not isinstance(reason, str) or not reason.strip() or len(reason) > WHY_LIMIT:
@@ -457,7 +480,9 @@ class NativeMemoryTools:
             return err
         trace_args, normalized_args, patch, merge, fully_read, old, old_str, new_str = prepared
         result = self._apply_trace(trace_args, summary, by_lan=False)
-        if result[1] == '成功' and fully_read and not merge:
+        if result[1] == '成功' and fully_read:
+            for key in merge:
+                self.memory.surfaced_versions.pop(key, None)
             updated = {**card, **trace_changes(normalized_args)}
             if patch:
                 updated['body'] = old.replace(old_str, new_str, 1)
@@ -465,7 +490,7 @@ class NativeMemoryTools:
         return result
 
     def _close_event(self, card, memory_id, args, summary, edit_reason):
-        others = ('content', 'old_str', 'new_str', 'title', 'why_remembered', 'pinned', 'importance', 'archive', 'restore', 'merge_into')
+        others = ('content', 'old_str', 'new_str', 'title', 'why_remembered', 'pinned', 'importance', 'archive', 'restore', 'merge_ids')
         if any(args.get(k) not in (None, False, '') for k in others):
             return 'Use close_event on its own without other changes; nothing was changed.', '被拒绝', summary
         if not edit_reason.strip():
@@ -487,7 +512,7 @@ class NativeMemoryTools:
         memory_id, edit_reason = args['bucket_id'], args.get('edit_reason', '')
         expected_sha = args.get('expected_sha256') if isinstance(args.get('expected_sha256'), str) else ''
         excluded = (*RETIRED_DELETE_FIELDS, 'edit_reason', 'delete', 'expected_sha256',
-                    'sources', 'move_stage', 'move_to', 'split_stages')
+                    'sources', 'move_stage', 'move_to', 'split_stages', 'merge_ids')
         safe_args = {k: v for k, v in args.items() if not k.startswith('_') and k not in excluded}
         safe_args.update({
             'delete': False,
@@ -499,7 +524,7 @@ class NativeMemoryTools:
             safe_args['_restoring'] = True
         if expected_sha:
             safe_args['expected_sha256'] = expected_sha
-        for key in ('_revision', '_source_versions'):
+        for key in ('_revision', '_source_versions', '_seen_revisions'):
             if isinstance(args.get(key), dict):
                 safe_args[key] = args[key]
         try:
@@ -507,13 +532,13 @@ class NativeMemoryTools:
             result = self.memory.call('trace_mem', safe_args, via='edit' if edited else None)
         except WriteConflict:
             return '这段记忆在你编辑期间已被更新，请刷新核对后再保存（你的草稿仍保留）。', '冲突', summary
-        except (AmbiguousMemoryPassage, MemoryCapacityError, ProjectionLocked) as exc:
+        except (AmbiguousMemoryPassage, MemoryCapacityError, ProjectionConflict, ProjectionLocked) as exc:
             return str(exc), '被拒绝', summary
         except UnconfirmedWrite as exc:
             return str(exc), '出错', summary
         except Exception as exc:
             msg = ('The memory update failed; nothing was written.' if getattr(exc, 'not_sent', False)
-                   else 'The memory update was not confirmed. Check this memory before retrying.')
+                   else 'The memory update is unconfirmed. Check this memory before retrying.')
             return msg, '出错', summary
         version_note = (
             ' Complete memory before the change (including metadata) has been saved.'
@@ -521,7 +546,7 @@ class NativeMemoryTools:
         )
         feedback = f'{result}{version_note}\nReason for this operation: {edit_reason.strip() or "not provided"}.'
         bounded = bound_memory_result(feedback, self.max_result_bytes)
-        if isinstance(result, EditedMemoryBody) and not any(safe_args.get(k) for k in ('merge_into', 'archive', 'restore')):
+        if (isinstance(result, EditedMemoryBody) or args.get('merge_ids')) and not any(safe_args.get(k) for k in ('archive', 'restore')):
             bounded = MemoryToolResult(bounded, memory_id, edited=True)
         return bounded, '成功', summary + ('（旧版本已留档）' if version_note else '')
 
@@ -613,17 +638,14 @@ class NativeMemoryTools:
     def _validate_hold_args(self, args, summary):
         content = args.get('content')
         title = args.get('title')
-        target_id = args.get('target_id')
         link_to = args.get('link_to')
         why = args.get('why_remembered', '')
-        needs_title = target_id is None and link_to is None
+        needs_title = link_to is None
+        if 'target_id' in args or 'merge_ids' in args or 'merge_into' in args:
+            return None, ('Use trace_mem to edit or merge existing memories.', '被拒绝', summary)
         if (not isinstance(content, str) or not content.strip() or not isinstance(why, str)
                 or (needs_title and (not isinstance(title, str) or not title.strip()))):
-            return None, ('To create a memory, provide content and title. To update one, provide content.', '被拒绝', summary)
-        if target_id is None and args.get('merge_ids'):
-            return None, ('Retrieved memories can be merged only when target_id is explicitly specified.', '被拒绝', summary)
-        if target_id is not None and link_to is not None:
-            return None, ('Use target_id to rewrite the same event, or link_to to append new progress to it; not both.', '被拒绝', summary)
+            return None, ('To create a memory, provide content and title. To append progress, provide content and link_to.', '被拒绝', summary)
         if too_long := self._too_long(content.strip()):
             msg = (f'The memory is {too_long[0]} characters; the most this model can write in one answer is about {too_long[1]}. '
                    'Save it as a shorter whole memory, or split it into stages with link_to. Nothing was saved.')
@@ -634,7 +656,7 @@ class NativeMemoryTools:
         if src_err:
             return None, (src_err, '被拒绝', summary)
         return {
-            'content': content, 'title': title, 'target_id': target_id,
+            'content': content, 'title': title,
             'link_to': link_to, 'why': why, 'explicit_sources': explicit_sources,
         }, None
 
@@ -671,12 +693,8 @@ class NativeMemoryTools:
         parsed, error = self._validate_hold_args(args, summary)
         if error is not None:
             return error
-        target_id, link_to = parsed['target_id'], parsed['link_to']
+        link_to = parsed['link_to']
         importance, pinned = args.get('importance'), args.get('pinned')
-        if target_id is not None:
-            if importance is not None or pinned is not None:
-                return 'importance and pinned apply only to a new memory. Change an existing one with trace_mem.', '被拒绝', summary
-            return self._rewrite(args, summary, explicit_sources=parsed['explicit_sources'])
         if error := self._priority_error(pinned, importance, parsed['why']):
             return error, '被拒绝', summary
         if link_to is not None and (not isinstance(link_to, str) or link_to not in self.memory.surfaced_versions
@@ -697,69 +715,6 @@ class NativeMemoryTools:
         source = _merge_provenance(self.memory, parsed['explicit_sources'])
         saved = record_memory(self.memory, fields, events=self.events, via='hold', source=source)
         return self._format_hold_result(saved, fields, link_to, summary)
-
-    def _rewrite(self, args, summary, *, explicit_sources=None):
-        target_id = args.get('target_id')
-        content = args['content'].strip()
-        why = args.get('why_remembered', '')
-        title = args.get('title')
-        merge_ids = args.get('merge_ids', [])
-        if not isinstance(merge_ids, list) or any(not isinstance(k, str) for k in merge_ids) or len(set(merge_ids)) != len(merge_ids):
-            return 'merge_ids must be a list of distinct IDs of memories you were shown. Search again and use only those IDs.', '被拒绝', summary
-        seen = self.memory.surfaced_versions.copy()
-        if not isinstance(target_id, str) or target_id not in seen:
-            return 'target_id must be a memory you were shown. Search again and use its ID.', '被拒绝', summary
-        source_ids = [k for k in merge_ids if k != target_id]
-        ids = [target_id, *source_ids]
-        cards = self.memory.visible_records(ids, with_story=True)
-        if any(k not in seen for k in source_ids) or len(cards) != len(ids):
-            return 'Use only memories you were shown and can still read. Search again before retrying.', '被拒绝', summary
-        if locked := [key for key in ids if cards[key]['locked']]:
-            refusal = (identity_text('{user_name} locked ', self.memory.cfg) + ', '.join(locked)
-                       + ' on the memory page, so you cannot change, merge or archive it. Save what is new as a separate memory with link_to instead.')
-            return refusal, '被拒绝', summary
-        if any(card_revision(cards[key]) != seen[key] for key in ids):
-            return 'Memory changed or was partly read. Read the full current version before rewriting or merging.', '被拒绝', summary
-        sources = {key: cards[key]['body'] for key in source_ids}
-        provenance = _merge_provenance(self.memory, explicit_sources)
-        try:
-            reason, event_id, receipt = revise_memory(
-                self.memory, target_id, content, cards[target_id]['body'], events=self.events, via='rewrite',
-                reason='hold(target_id) 重写', title=title.strip()[:TITLE_LIMIT] if isinstance(title, str) else '',
-                why=why.strip(), sources=sources, source=provenance, archive_raw=True,
-                expected_revisions={key: seen[key] for key in ids})
-        except WriteConflict as exc:
-            subject = 'The target' if exc.args == (target_id,) else 'A source memory'
-            return f'{subject} changed after search. Nothing was updated; search again before retrying.', '出错', summary
-        if reason == 'unchanged':
-            return 'This is already exactly what the memory says; nothing was written.', '成功', f'已存在：{summary}'
-        if reason != 'revised':
-            msgs = {
-                'closed': 'This experience is closed or merged; nothing was rewritten.',
-                'empty': 'content must not be empty; nothing was rewritten.',
-                'conflict': 'The target changed after search, so it was not updated. Run recall again before retrying.',
-                'merge_blocked': 'A memory selected for merging is closed, merged, or edited by {user_name}; nothing was updated.',
-            }
-            fallback = 'This experience was changed by {user_name} or is locked; nothing was rewritten.'
-            return identity_text(msgs.get(reason, fallback), self.memory.cfg), '被拒绝', summary
-        with self.memory.mutex:
-            for key in source_ids:
-                self.memory.surfaced_versions.pop(key, None)
-        card = {**cards[target_id], 'body': normalize_paragraphs(content) if event_id else content}
-        if isinstance(title, str) and title.strip():
-            card['title'] = title.strip()[:TITLE_LIMIT]
-        if why.strip():
-            card['why_remembered'] = why.strip()
-        self.memory.mark_surfaced({target_id: card_revision(card)})
-        if event_id:
-            dup_note = f' Archived duplicates: {", ".join(sources)}.' if sources else ''
-            return MemoryToolResult(f'Memory {target_id} rewritten (event {event_id}).{dup_note}', target_id, edited=True), '成功', summary
-        result = (identity_text('The memory was rewritten; its previous version was archived and {user_name} can restore it.', self.memory.cfg)
-                  if isinstance(receipt, EditedMemoryBody) else 'The requested changes were saved.')
-        if source_ids:
-            result += f' Archived as copies of it: {", ".join(source_ids)}.'
-        dup_label = f'；归档 {len(source_ids)} 条重复' if source_ids else ''
-        return MemoryToolResult(result, target_id, edited=True), '成功', f'重写：{summary}（{target_id}）{dup_label}'
 
     def _validate_search_args(self, args):
         query = args.get('query')
@@ -872,7 +827,7 @@ class NativeMemoryTools:
                 continue
             title = rows[key]['title'] or rows[key]['name'] or '标题未登记'
             event_id = rows[key].get('event_id') if self.events else None
-            timeline = f' | memory_timeline event_id: {event_id}' if event_id else ''
+            timeline = f' | event_id: {event_id} (memory_admin)' if event_id else ''
             header = f'[Memory ID: {key} | Title: {title}{timeline}]'
             rendered.append((pos, key, header, recall_text(rows[key])))
         if not rendered:

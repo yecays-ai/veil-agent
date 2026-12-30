@@ -263,12 +263,12 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         self.assertNotEqual(first['event_id'], second['event_id'])
         self.assertFalse(second['index_pending'])
         self.assertEqual(self.query("SELECT count(*) FROM memories WHERE vector_state='ready'"), [(2,)])
-        result = events.revise(
-            second['event_id'], 'Rain made the ride home feel quiet.',
-            seen=self.memory.content_for(second['memory_id']),
-            why='tidy',
-        )
-        self.assertEqual(result, 'revised')
+        from veil.brain.memory_native import NativeMemoryTools
+        native = NativeMemoryTools(self.memory)
+        self.assertEqual(native.invoke('read_memory', {'memory_id': second['memory_id']})[1], '成功')
+        result = native.invoke('trace_mem', {'bucket_id': second['memory_id'],
+            'content': 'Rain made the ride home feel quiet.', 'edit_reason': 'tidy'})
+        self.assertEqual(result[1], '成功', result)
         self.assertEqual([c.args[0] for c in send.call_args_list], [
             'Biked home in the rain.',  # no grouping model: keyword candidates incur no embedding charge
             'The teal whale print.', 'Rain made the ride home feel quiet.'])  # backlog, revised projection

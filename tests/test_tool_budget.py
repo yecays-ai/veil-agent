@@ -105,11 +105,10 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(by_tool['hold']['name'], 'hold')
         self.assertIsNone(by_tool['hold']['group'])
         self.assertEqual(by_tool['trace_mem']['group'], 'memory_admin')
-        self.assertIsNone(by_tool['memory_timeline']['group'])
+        self.assertEqual(by_tool['memory_timeline']['group'], 'memory_admin')
         self.assertEqual(by_tool['mem_shelf']['group'], 'memory_admin')
         expected_always = (
             by_tool['hold']['bytes']
-            + by_tool['memory_timeline']['bytes']
             + by_tool['expand_capability']['bytes']
         )
         self.assertEqual(report['always_on_bytes'], expected_always)
@@ -516,17 +515,20 @@ tool_groups = [{groups}]
         schemas = chat_tools.tool_schemas(self.chat)
         names = self.names()
         self.assertLessEqual(
-            {'read_notes', 'hold', 'memory_timeline', 'bubble_up', 'expand_capability'},
+            {'read_notes', 'hold', 'bubble_up', 'expand_capability'},
             names,
         )
-        self.assertIn('memory_timeline', reading_tools(schemas))
-        for hidden in ('herd_window', 'trace_mem', 'mem_shelf', 'mcp__galatea_garden__get_thread',
+        self.assertNotIn('memory_timeline', names)
+        self.assertEqual(reading_tools(schemas)['memory_timeline'], 'expand memory_admin, then memory_timeline')
+        for hidden in ('herd_window', 'trace_mem', 'mem_shelf', 'memory_timeline', 'mcp__galatea_garden__get_thread',
                        'mcp__nowhere__walk', 'mcp__weather__today'):
             self.assertNotIn(hidden, names)
         expand = next(item for item in schemas if item['function']['name'] == 'expand_capability')
         enum = expand['function']['parameters']['properties']['groups']['items']['enum']
         self.assertLessEqual({'memory_admin', 'garden_forum', 'garden_play', 'nowhere',
                               'mcp_weather'}, set(enum))
+        chat_tools.expand_capability(self.chat, json.dumps({'groups': ['memory_admin']}))
+        self.assertIn('memory_timeline', reading_tools(chat_tools.tool_schemas(self.chat)))
         self.assertIn('swap_brain', expand['function']['description'])
         self.assertIn('trace_mem', expand['function']['description'])
         self.assertIn('mem_shelf', chat_tools.expand_capability(self.chat, {'groups': ['memory_admin']})[0])

@@ -14,9 +14,9 @@ import time
 import uuid
 
 from veil.brain.storage import brain_events
-from veil.brain.storage.brain_read import effective_memory_body, header_value, raw_markdown
+from veil.brain.storage.brain_read import effective_memory_body, header_value, raw_markdown, stage_reasons
 from veil.brain.storage.primitives import (
-    ACTIVE_MEMORY_SQL, DIGEST_TABLES, MERGED_MEMORY_LIMIT_BYTES, digest_matches, memory_edit_revision, sha256_hex as _sha, split_frontmatter, table_fingerprints,
+    ACTIVE_MEMORY_SQL, DIGEST_TABLES, MERGED_MEMORY_LIMIT_BYTES, digest_matches, memory_edit_revision, parse_frontmatter, sha256_hex as _sha, split_frontmatter, table_fingerprints,
 )
 
 SCHEMA_ADDITIONS = ("ALTER TABLE memories ADD COLUMN vector_state TEXT NOT NULL DEFAULT 'ready'",)
@@ -287,7 +287,7 @@ def apply_create_memory(connection, record, *, vector=None, state='pending', emb
 
 
 def apply_update_memory(connection, memory_id, changes, *, vector=None, state=None, operation_reason='',
-                        archive_raw=False, embedder_model='', event_id='', restoring=False):
+                        archive_raw=False, embedder_model='', event_id='', restoring=False, force_version=False):
     cursor = connection.cursor()
     cursor.row_factory = sqlite3.Row
     row = cursor.execute('SELECT id,title,type,created,importance,pinned,why_remembered,meaning,body,raw_markdown,vector_state '
@@ -313,7 +313,7 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
     rejected = ''
     if body_changed:
         vector, eff_state, rejected = _vector_compat(connection, vector, eff_state, embedder_model)
-    if not changes:
+    if not changes and not force_version:
         return {
             'status': 'saved' if old_state == 'ready' else 'saved_index_pending',
             'memory_id': memory_id,
@@ -326,6 +326,9 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
     if event_id:
         fields.append(f'event:{event_id}')
     archived_old = (raw_markdown(row) or old_body) if archive_raw or previous != old_body else old_body
+    reason = row['why_remembered'] or (stage_reasons(connection, [event_id]).get(event_id, '') if event_id else '')
+    if reason != (parse_frontmatter(archived_old)[0].get('why_remembered') or ''):
+        archived_old = _with_metadata(raw_markdown(row) or archived_old, {'why_remembered': reason})
     snapshots = [archived_old]
     if previous != old_body:
         fields.append('story')
@@ -379,17 +382,15 @@ def _store_vector(connection, memory_id, body_sha, values):
 
 
 def _check_expected_sha(connection, memory_id, expected_sha256, *, story=None, require_full=False):
-    if not expected_sha256 and not require_full:
+    if require_full and not (isinstance(expected_sha256, str) and expected_sha256.startswith('v2:')):
+        raise WriteConflict(memory_id)
+    if not expected_sha256:
         return
     row = connection.execute('SELECT body, body_sha256, title, why_remembered FROM memories WHERE id=?', (memory_id,)).fetchone()
     current = None
     if row is not None:
         projection, stored_sha, title, why = row
         body = story or projection or ''
-        if require_full and body != projection and not expected_sha256.startswith('v2:'):
-            raise WriteConflict(memory_id)
-        if not expected_sha256:
-            return
         current = (memory_edit_revision(body, title, why) if expected_sha256.startswith('v2:')
                    else (stored_sha if body == projection and stored_sha else _sha(body)))
     if current != expected_sha256:

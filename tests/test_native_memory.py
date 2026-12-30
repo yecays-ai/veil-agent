@@ -270,7 +270,7 @@ class NativeMemoryTests(Fixture):
         self.assertEqual(state, '成功', result)
         for args in ({'title': 'x', 'content': '  '}, {'title': '', 'content': 'a'},
                      {'title': 'x', 'content': 'a' * (limit + 1)}, {'content': 'no title'}):
-            result, state, _ = self.tools.invoke('hold', args)
+            result, state, _ = self.tools.invoke('trace_mem', args)
             self.assertEqual(state, '被拒绝', args)
         self.assertEqual(self.memory_count(), before + 1)
 
@@ -287,7 +287,7 @@ class NativeMemoryTests(Fixture):
         self.assertIn('lamp memory', text)
         self.assertIn(f'Memory ID: {key}', text)
         self.assertIn('Title: a', text)
-        self.tools.invoke('hold', {'target_id': key, 'content': 'lamp memory: it was a gift from her sister.'})
+        self.tools.invoke('trace_mem', {'bucket_id': key, 'content': 'lamp memory: it was a gift from her sister.'})
         self.assertEqual(self.memory_count(), 1)
         self.assertEqual(self.memory.content_for(key), 'lamp memory: it was a gift from her sister.')
         self.assertIn('确认请输入', self.memory.command(f'/delete {key}'))
@@ -296,7 +296,7 @@ class NativeMemoryTests(Fixture):
         text, _, _ = self.tools.invoke('recall', {'query': 'lamp'})
         self.assertEqual(text, 'No relevant memories were found.')
         self.assertTrue(self.memory.deleted_for(key))
-        self.assertEqual(self.tools.invoke('hold', {'target_id': key, 'content': 'More.'})[1], '被拒绝')
+        self.assertEqual(self.tools.invoke('trace_mem', {'bucket_id': key, 'content': 'More.'})[1], '被拒绝')
         self.tools.invoke('hold', {'title': 'b', 'content': 'long ' * 110})
         self.tools.invoke('hold', {'title': 'c', 'content': 'long ' * 110 + 'again'})
         text, _, _ = self.tools.invoke('recall', {'query': 'long'})
@@ -322,24 +322,24 @@ class NativeMemoryTests(Fixture):
         excerpt = native.invoke('recall', {'query': 'garden', 'limit': 2})[0]
         self.assertIn('第一次看见花。', excerpt)
         self.assertIn(key, self.memory.surfaced_versions)
-        rewrite = {'target_id': key, 'content': 'This would replace the unseen ending.'}
-        self.assertEqual(native.invoke('hold', rewrite)[1], '被拒绝')
+        rewrite = {'bucket_id': key, 'content': 'This would replace the unseen ending.'}
+        self.assertEqual(native.invoke('trace_mem', rewrite)[1], '被拒绝')
         trace = {'bucket_id': key, 'content': 'short replacement'}
         self.assertEqual(native.invoke('trace_mem', trace)[1], '被拒绝')
         native.invoke('trace_mem', {'bucket_id': key, 'importance': 6})
-        self.assertEqual(native.invoke('hold', rewrite)[1], '被拒绝')
-        merge = {'bucket_id': key, 'merge_into': 'a-002'}
+        self.assertEqual(native.invoke('trace_mem', rewrite)[1], '被拒绝')
+        merge = {'bucket_id': key, 'merge_ids': ['a-002'], 'content': 'combined'}
         self.assertEqual(native.invoke('trace_mem', merge)[1], '被拒绝')
         self.assertIn(entries[key], self.memory.content_for(key))
         # A versioned page can correct the exact passage without replacing unseen text.
         native.max_result_bytes = 9000
         self.assertIn('第一次看见花。', native.invoke('read_memory', {'memory_id': key, 'limit': 200})[0])
         self.assertEqual(native.invoke('trace_mem', {'bucket_id': key, 'old_str': '第一次看见花。', 'new_str': '第二次看见花。'})[1], '成功')
-        self.assertEqual(native.invoke('hold', rewrite)[1], '被拒绝')
+        self.assertEqual(native.invoke('trace_mem', rewrite)[1], '被拒绝')
         page = json.loads(native.invoke('read_memory', {'memory_id': key, 'limit': 32})[0])
         self.assertTrue(native.panel_edit(key, {'title': 'Changed locally'})[0])
         self.assertEqual(native.invoke('read_memory', {'memory_id': key, 'offset': 32, 'version': page['version']})[1], '被拒绝')
-        self.assertEqual(native.invoke('hold', rewrite)[1], '被拒绝')
+        self.assertEqual(native.invoke('trace_mem', rewrite)[1], '被拒绝')
         self.assertIn('第二次看见花。', self.memory.content_for(key))
 
     def test_unversioned_excerpt_cannot_edit_the_same_words_in_lans_later_quote(self):
@@ -365,15 +365,15 @@ class NativeMemoryTests(Fixture):
         args = {'version': first['version']}
         start_tail = len(body) - 30
         page(offset=start_tail, **args)
-        rewrite = {'target_id': key, 'content': 'A faithful revision.'}
-        self.assertEqual(self.native.invoke('hold', rewrite)[1], '被拒绝')
+        rewrite = {'bucket_id': key, 'content': 'A faithful revision.'}
+        self.assertEqual(self.native.invoke('trace_mem', rewrite)[1], '被拒绝')
         page(offset=first['next_offset'], limit=start_tail-first['next_offset'], **args)
-        self.assertEqual(self.native.invoke('hold', rewrite)[1], '成功')
+        self.assertEqual(self.native.invoke('trace_mem', rewrite)[1], '成功')
         self.assertIn(body.strip(), self.native.invoke('memory_history', {'memory_id': key})[0])
 
     def test_search_header_without_text_cannot_unlock_a_revision(self):
         native, _ = self._two_search_hits_with_timeline()
-        header = '[Memory ID: a-001 | Title: 花园 a-001 | memory_timeline event_id: event-new-long]'
+        header = '[Memory ID: a-001 | Title: 花园 a-001 | event_id: event-new-long (memory_admin)]'
         native.max_result_bytes = len((header + '\n\n[已截断]\nnext_offset: 1').encode())
         text, state, _ = native.invoke('recall', {'query': 'garden'})
         self.assertEqual(state, '成功')
@@ -385,8 +385,8 @@ class NativeMemoryTests(Fixture):
         native, entries = self._two_search_hits_with_timeline()
         text, state, _ = native.invoke('recall', {'query': 'garden'})
         self.assertEqual(state, '成功')
-        self.assertIn('memory_timeline event_id: event-new-long]', text)
-        self.assertIn('memory_timeline event_id: event-old-visit]', text)
+        self.assertIn('event_id: event-new-long (memory_admin)]', text)
+        self.assertIn('event_id: event-old-visit (memory_admin)]', text)
         self.assertIn(entries['a-002'], text)
         self.assertIn('[已截断]', text)
         self.assertLessEqual(len(text.encode('utf-8')), native.max_result_bytes)
@@ -499,8 +499,7 @@ class MemoryToolGuardTests(Fixture):
             self.assertEqual(self.call('read_memory', {'memory_id': key})[1], '成功')
         original_call = self.memory.call
 
-        for tool, change in [('hold', {'target_id': target, 'content': 'Merged draft', 'merge_ids': [source]}),
-                             ('trace_mem', {'bucket_id': source, 'merge_into': target})]:
+        for tool, change in [('trace_mem', {'bucket_id': target, 'content': 'Merged draft', 'merge_ids': [source]})]:
             self.call('read_memory', {'memory_id': source})
             def edit_before_write(name, args, **kwargs):
                 if name == 'trace_mem' and not args.get('_panel_edit'):
@@ -574,7 +573,7 @@ class MemoryToolGuardTests(Fixture):
         self.assertTrue(self.memory.is_archived('mem001'))
         for tool, args in (
             ('trace_mem', {'bucket_id': 'mem001', 'content': 'hidden write'}),
-            ('hold', {'target_id': 'mem001', 'content': 'hidden write'}),
+            ('trace_mem', {'bucket_id': 'mem001', 'content': 'hidden write'}),
             ('read_memory', {'memory_id': 'mem001'}), ('memory_history', {'memory_id': 'mem001'}),
         ):
             text, state, _ = self.call(tool, args)
@@ -808,7 +807,7 @@ class MemoryToolGuardTests(Fixture):
         native = self.native
         original_call = self.memory.call
         cases = ({'content': 'Peter correction'}, {'title': 'Peter title', '_panel_edit': True},
-                 {'importance': 9}, {'archive': True}, {'merge_into': 'merge-target'})
+                 {'importance': 9}, {'archive': True}, {'merge_ids': ['merge-target'], 'content': 'combined'})
         _seed_brain_md(self.memory, 'merge-target', 'target')
         self.assertEqual(self.call('read_memory', {'memory_id': 'merge-target'})[1], '成功')
         for changes in cases:
@@ -920,7 +919,7 @@ class MemoryToolGuardTests(Fixture):
         self.assertEqual(self.native.sidecar.get(saved)['links'], ['mem001'])
 
     def test_native_rewrite_and_merge_rollback_together(self):
-        args = {'target_id': 'mem001', 'title': 'combined', 'content': 'combined body',
+        args = {'bucket_id': 'mem001', 'title': 'combined', 'content': 'combined body',
                 'merge_ids': ['copy1', 'copy2']}
         for key in args['merge_ids']:
             _seed_brain_md(self.memory, key, f'copy {key}')
@@ -930,7 +929,7 @@ class MemoryToolGuardTests(Fixture):
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("CREATE TRIGGER reject_second BEFORE UPDATE ON memories WHEN NEW.id='copy2' "
                        "AND NEW.bucket='archive' BEGIN SELECT RAISE(ABORT,'second copy failed'); END")
-        reply, state, _ = self.call('hold', args)
+        reply, state, _ = self.call('trace_mem', args)
         self.assertEqual(state, '出错')
         self.assertIn('nothing was written', reply)
         self.assertNotIn('second copy failed', reply)
@@ -939,22 +938,23 @@ class MemoryToolGuardTests(Fixture):
             self.assertEqual(db.execute("SELECT count(*) FROM versions WHERE memory_id='mem001'").fetchone()[0], 0)
             self.assertNotEqual(db.execute("SELECT body FROM memories WHERE id='mem001'").fetchone()[0], 'combined body')
             db.execute('DROP TRIGGER reject_second')
-        reply, state, _ = self.call('hold', args)
+        reply, state, _ = self.call('trace_mem', args)
         self.assertEqual(state, '成功', reply)
-        self.assertIn('copy2', reply)
+        self.assertTrue(self.memory.is_archived('copy2'))
+        self.assertTrue(self.memory.is_archived('copy1'))
 
     def test_rewrite_lost_receipt_requires_readback(self):
         result, state, _ = self.call('recall', {'query': 'old memory body'})
         self.assertEqual(state, '成功', result)
         key = result.split('Memory ID: ')[1].split(' |')[0]
-        args = {'target_id': key, 'content': 'Corrected tea preference'}
+        args = {'bucket_id': key, 'content': 'Corrected tea preference'}
         with patch.object(self.memory.brain_authority, 'acknowledge', side_effect=OSError('private path')):
-            reply, state, _ = self.call('hold', args)
+            reply, state, _ = self.call('trace_mem', args)
         self.assertEqual(state, '出错')
         self.assertIn('unconfirmed', reply)
         self.assertNotIn('private path', reply)
         self.assertIn(args['content'], self.call('read_memory', {'memory_id': key})[0])
-        self.assertEqual(self.call('hold', args)[1], '成功')
+        self.assertEqual(self.call('trace_mem', args)[1], '成功')
         self.assertEqual(len(self.memory._brain_read(lambda r: r.versions(key))), 1)
 
     def test_hold_target_archives_complete_markdown_before_rewrite(self):
@@ -963,21 +963,21 @@ class MemoryToolGuardTests(Fixture):
         _seed_brain_md(self.memory, 'mem001', original)
         self.assertEqual(self.call('read_memory', {'memory_id': 'mem001'})[1], '成功')
 
-        result, state, _ = self.call('hold', {'target_id': 'mem001', 'content': 'added detail',
+        result, state, _ = self.call('trace_mem', {'bucket_id': 'mem001', 'content': 'added detail',
                                                'why_remembered': 'the event matters'})
 
         self.assertEqual(state, '成功')
-        self.assertIn('previous version was archived', result)
+        self.assertIn('Complete memory before the change', result)
         versions = self.memory._brain_read(lambda r: r.versions('mem001'))
         self.assertEqual(len(versions), 1)
         self.assertEqual(versions[0]['old_content'], original)
-        self.assertEqual(versions[0]['operation_reason'], 'hold(target_id) 重写')
+        self.assertEqual(versions[0]['operation_reason'], 'trace')
         self.assertEqual(versions[0]['why_remembered'], 'the event matters')
         self.assertEqual(self.memory.content_for('mem001'), 'added detail')
         history, history_state, _ = self.call('memory_history', {'memory_id': 'mem001'})
         self.assertEqual(history_state, '成功')
         self.assertIn('old meaning metadata', history)
-        self.assertIn('Reason for this operation: hold(target_id) 重写', history)
+        self.assertIn('Reason for this operation: trace', history)
         self.assertIn('Why this memory matters (why_remembered): the event matters', history)
 
     def test_recall_uses_local_hits_on_embedding_timeout_and_requires_a_fresh_read_after_conflict(self):
@@ -989,25 +989,25 @@ class MemoryToolGuardTests(Fixture):
         client.embed.assert_called_once()
         key = text.split('Memory ID: ')[1].split(' |')[0]
         self.assertTrue(self.native.panel_edit(key, {'content': 'Revised memory'})[0])
-        stale = {'target_id': key, 'content': 'Old draft'}
+        stale = {'bucket_id': key, 'content': 'Old draft'}
         for _ in range(2):
-            self.assertNotEqual(self.call('hold', stale)[1], '成功')
+            self.assertNotEqual(self.call('trace_mem', stale)[1], '成功')
         self.assertIn('Revised memory', self.call('read_memory', {'memory_id': key})[0])
 
     def test_hold_target_requires_either_recall_or_a_successful_read(self):
         for key in ('mem001', 'readable'):
             if key == 'readable':
                 _seed_brain_md(self.memory, key, self.raw.replace('mem001', key))
-            args = {'target_id': key, 'content': 'added detail'}
-            rejected, state, _ = self.call('hold', args)
+            args = {'bucket_id': key, 'content': 'added detail'}
+            rejected, state, _ = self.call('trace_mem', args)
             self.assertEqual(state, '被拒绝', rejected)
-            self.assertIn('you were shown', rejected)
+            self.assertIn('Read it again', rejected)
             self.assertEqual(self.memory.content_for(key).strip(), 'old memory body')
             if key == 'mem001':
                 self.assertEqual(self.call('recall', {'query': 'old memory body'})[1], '成功')
             else:
                 self.assertEqual(self.call('read_memory', {'memory_id': key})[1], '成功')
-            self.assertEqual(self.call('hold', args)[1], '成功')
+            self.assertEqual(self.call('trace_mem', args)[1], '成功')
             self.assertEqual(self.memory.content_for(key), 'added detail')
             self.assertEqual(len(self.memory._brain_read(lambda r: r.versions(key))), 1)
 

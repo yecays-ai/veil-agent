@@ -21,7 +21,7 @@ from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import (
     BrainRead, effective_memory_body, linked_events, memory_edit_guards, memory_story, read_dream_memories,
 )
-from veil.brain.storage.primitives import ACTIVE_MEMORY_SQL, SCHEMA, card_revision, direct_source_key, event_edit_state, recall_visible
+from veil.brain.storage.primitives import ACTIVE_MEMORY_SQL, SCHEMA, card_revision, direct_source_key, event_edit_state, is_finished, recall_visible, reopened
 
 dream_writes = ContextVar('dream_writes', default=None)
 
@@ -196,6 +196,9 @@ def _sync_event_metadata(conn, event_id, changes, stamp, panel_edit):
         if panel_edit:
             event['title_source'] = 'panel'
     if body_changed:
+        if not panel_edit and is_finished(event):
+            event = reopened(event)
+        event['last_story_at'] = stamp
         brain_events.use_current_body(event)
         if panel_edit:
             event['story_source'] = 'panel'
@@ -285,7 +288,6 @@ class BrainAuthority:
             not isinstance(body, str)
             or not body
             or (current and current['body'] == body and not args.get('_force_body_sync'))
-            or bool(args.get('merge_into'))
         )
         return args, body, ((None, None) if skip_embed else None)
 
@@ -417,10 +419,13 @@ class BrainAuthority:
             revision.setdefault('source_key', direct_source_key(revision.get('source'), changes['body']))
         _check_erased_source(conn, revision.get('source_key'))
         if event:
+            refs = {'revision_id': revision['revision_id']}
+            if 'title' in changes:
+                refs['title_source'] = revision['revision_id']
             conn.execute(
                 "UPDATE events SET story_source='tidy',"
-                "payload_json=json_set(COALESCE(payload_json,'{}'),'$.revision_id',?) WHERE event_id=?",
-                (revision['revision_id'], event[0]),
+                "payload_json=json_patch(COALESCE(payload_json,'{}'),?) WHERE event_id=?",
+                (json.dumps(refs), event[0]),
             )
         brain_events.append_ledger(conn, 'event-revision', {
             **revision,
@@ -432,7 +437,7 @@ class BrainAuthority:
         })
 
     def _apply_trace_changes(self, conn, memory_id, args, current, changes, vector, model, *, panel_edit, archive, restore):
-        status, body_changed = 'saved', False
+        status, body_changed, changed = 'saved', False, False
         event = memory_story(conn, memory_id) if panel_edit or changes.keys() & {'title', 'why_remembered', 'body'} else None
         if event and not panel_edit:
             event_row = brain_events.read_rows(conn, 'events', event[0])[0]
@@ -458,11 +463,13 @@ class BrainAuthority:
                 operation_reason=args.get('edit_reason') or 'trace',
                 archive_raw=bool(args.get('archive_raw')),
                 restoring=panel_edit and args.get('_restoring', False),
+                force_version=bool(args.get('_seen_revisions')),
                 event_id=event[0] if event else '',
                 embedder_model=model,
             )
-            status, body_changed = res['status'], res.get('body_changed', False)
-            if (body_changed or res.get('changed')) and (revision := args.get('_revision')):
+            status, body_changed, changed = res['status'], res.get('body_changed', False), res.get('changed', False)
+            revision = args.get('_revision') or ({'source': {}} if event and (body_changed or 'title' in changes) and not panel_edit else None)
+            if changed and revision:
                 self._record_trace_revision(conn, memory_id, event, changes, res, revision)
         if archive:
             brain_writer.apply_set_state(conn, memory_id, archived=True)
@@ -475,10 +482,10 @@ class BrainAuthority:
                 raise ProjectionLocked('原消息已变更，这份自动整理的旧稿已失效，不能恢复为活跃记忆。')
             brain_writer.apply_set_state(conn, memory_id, archived=False)
         stamp = datetime.now().astimezone().isoformat()
-        event_changed = event and _sync_event_metadata(conn, event[0], changes, stamp, panel_edit)
+        event_changed = event and changed and _sync_event_metadata(conn, event[0], changes, stamp, panel_edit)
         if panel_edit and (body_changed or event_changed or 'why_remembered' in changes or (not event and changes)):
             brain_writer.apply_sidecar(conn, {'memory_id': memory_id, 'kind': 'lan_edit', 'time': stamp})
-        return status, body_changed
+        return status, body_changed, changed or archive or restore
 
     @staticmethod
     def _merge_events(conn, cards, target, sources):
@@ -498,46 +505,46 @@ class BrainAuthority:
         memory_id = args.get('bucket_id')
         if not isinstance(memory_id, str) or not memory_id:
             raise LocalWriteNotSent('missing bucket_id')
-        merge_into = args.get('merge_into')
+        if 'merge_into' in args or 'target_id' in args:
+            raise LocalWriteNotSent('Use the target and merge_ids with combined content.')
         changes = trace_changes(args)
         panel_edit = bool(args.get('_panel_edit'))
         archive, restore = args.get('archive') in (1, True), args.get('restore') in (1, True)
-        seen_bodies = args.get('_seen_bodies') or {}
         seen_revisions = args.get('_seen_revisions') or {}
-        ids = {memory_id, *seen_bodies}
-        if isinstance(merge_into, str) and merge_into:
-            ids.add(merge_into)
-        current = memory_edit_guards(conn, ids)
+        sources = seen_revisions.keys() - {memory_id}
+        current = memory_edit_guards(conn, {memory_id, *sources})
         if not panel_edit and any(row['locked'] for row in current.values()):
             raise ProjectionLocked('This memory was locked on the memory page; nothing was changed.')
-        if isinstance(merge_into, str) and merge_into:
-            if memory_id == merge_into or changes or archive or restore:
-                raise ProjectionLocked('Archive a duplicate alone into a different memory.')
-            self._merge_events(conn, current, merge_into, [memory_id])
-            effective = effective_memory_body(conn, memory_id, current[memory_id]['body'])
-            brain_writer._check_expected_sha(conn, memory_id, args.get('expected_sha256') or '', story=effective)
-            brain_writer.apply_merge_into(conn, memory_id, merge_into, 'tool merge')
-            return f'已归档→{memory_id}', False, memory_id
-        sources = seen_bodies.keys() - {memory_id}
         if sources:
-            self._merge_events(conn, current, memory_id, sources)
-        for src, seen in seen_bodies.items():
-            if not recall_visible(current.get(src)):
-                raise brain_writer.WriteConflict(src)
-            if src in seen_revisions:
-                brain_writer._check_expected_sha(conn, src, seen_revisions[src])
-            elif current[src]['body'] != seen:
-                raise brain_writer.WriteConflict(src)
-        status, body_changed = (
+            if memory_id not in seen_revisions or not changes.get('body') or archive or restore or panel_edit:
+                raise LocalWriteNotSent('Merge needs complete versions of target and sources, with combined content.')
+            merge_events = self._merge_events(conn, current, memory_id, sources)
+            for key, revision in seen_revisions.items():
+                effective = effective_memory_body(conn, key, current[key]['body'])
+                brain_writer._check_expected_sha(conn, key, revision, story=effective, require_full=True)
+            # Promote only when necessary to keep the source event stages in a real event.
+            if not memory_story(conn, memory_id) and any(memory_story(conn, key) for key in sources):
+                from veil.brain.event_changes import _resolve_or_promote_target
+                _resolve_or_promote_target(conn, memory_id)
+        status, body_changed, changed = (
             self._apply_trace_changes(
                 conn, memory_id, args, current, changes, vector, model,
                 panel_edit=panel_edit, archive=archive, restore=restore,
             )
-            if (changes or archive or restore) else ('saved', False)
+            if (changes or archive or restore) else ('saved', False, False)
         )
-        for src in sources:
-            brain_writer.apply_merge_into(conn, src, memory_id, 'hold merge')
-        reply = f'已更新→{memory_id}{self._pending_notice(status)}'
+        if sources:
+            if event_ref := memory_story(conn, memory_id):
+                event = brain_events.read_rows(conn, 'events', event_ref[0])[0]
+                self._apply_event_merge(conn, event, sources, merge_events)
+                brain_events.upsert_event(conn, event, commit=False, ensure=False)
+            else:
+                for src in sources:
+                    brain_writer.apply_merge_into(conn, src, memory_id, 'memory merge')
+        reply = (f'已更新→{memory_id}{self._pending_notice(status)}' if changed or sources
+                 else f'Memory {memory_id} is unchanged; nothing was written.')
+        if sources:
+            reply += f' Merged and archived {len(sources)} source memories.'
         return (EditedMemoryBody(reply) if body_changed else reply), status == 'saved' and vector[1] == 'ready', memory_id
 
     def write_event_rows(self, write):
@@ -545,7 +552,7 @@ class BrainAuthority:
             return write(db)
 
     @staticmethod
-    def _verify_bundle_preconditions(conn, event, stage, memory_id, seen_event, seen_body, body, expected_revisions):
+    def _verify_bundle_preconditions(conn, event, stage, memory_id, seen_event, seen_body, body):
         if seen_event is not ... and next(iter(brain_events.read_rows(conn, 'events', event['event_id'])), None) != seen_event:
             raise ProjectionConflict('event changed concurrently')
         if stage:
@@ -556,10 +563,6 @@ class BrainAuthority:
             ).fetchone()
             if already:
                 raise ProjectionConflict('stage already resolved')
-        for key, revision in (expected_revisions or {}).items():
-            row = conn.execute('SELECT body,bucket FROM memories WHERE id=?', (key,)).fetchone()
-            eff = effective_memory_body(conn, key, row[0], archived=row[1] == 'archive') if row else None
-            brain_writer._check_expected_sha(conn, key, revision, story=eff if row and eff != row[0] else None)
         target = memory_edit_guards(conn, (memory_id,)).get(memory_id) if memory_id else None
         reviewed = seen_event if isinstance(seen_event, dict) else {}
         if memory_id and event_edit_state(target, reviewed):
@@ -617,11 +620,9 @@ class BrainAuthority:
         operation_reason='经历记忆更新',
         ledger_rows=(),
         seen_body=None,
-        merge_sources=None,
         seen_event=...,
         archive_raw=True,
         if_current=None,
-        expected_revisions=None,
     ):
         embed = method if callable(method := getattr(embedder, 'embed', None)) else embedder
         memory_id, result, versions = event.get('memory_id'), None, None
@@ -636,15 +637,13 @@ class BrainAuthority:
                 brain_events.retire_pending(conn, [stage['stage_id']])
                 return None
             target, live = self._verify_bundle_preconditions(
-                conn, event, stage, memory_id, seen_event, seen_body, body, expected_revisions,
+                conn, event, stage, memory_id, seen_event, seen_body, body,
             )
             if body is not None and str(body).strip():
                 event, memory_id, result, versions = self._write_bundle_body(
                     conn, event, memory_id, target, live, body, title, why_remembered,
                     importance, pinned, vector, state, embed_model, operation_reason, archive_raw,
                 )
-            if merge_sources:
-                self._apply_event_merge(conn, event, merge_sources)
             if body:
                 event = event.copy()
                 brain_events.use_current_body(event)
@@ -662,10 +661,6 @@ class BrainAuthority:
                     ).fetchone():
                         brain_writer._set_link(conn, memory_id, link, present=True)
             for kind, row in ledger_rows:
-                if kind == 'event-revision':
-                    row = {**row, 'version_seq': (result or {}).get('version_seq')}
-                    row.setdefault('source_key', direct_source_key(row.get('source'), body))
-                    _check_erased_source(conn, row['source_key'])
                 brain_events.append_ledger(conn, kind, row)
             _record_dream_write(conn, memory_id)
         if embed is not None and (result or {}).get('vector_state') == 'ready':
@@ -680,13 +675,9 @@ class BrainAuthority:
         }
 
     @staticmethod
-    def _apply_event_merge(conn, event, merge_sources):
+    def _apply_event_merge(conn, event, sources, events):
         target_id, event_id = event['memory_id'], event['event_id']
-        snapshot = memory_edit_guards(conn, [target_id, *merge_sources])
-        events = BrainAuthority._merge_events(conn, snapshot, target_id, merge_sources)
-        for src_id, seen in merge_sources.items():
-            if effective_memory_body(conn, src_id, snapshot[src_id]['body']) != seen:
-                raise ProjectionConflict('merge source changed concurrently')
+        for src_id in sources:
             if src_id in events:
                 old_id = events[src_id][0]
                 payload = brain_events.read_rows(conn, 'events', old_id)[0]
