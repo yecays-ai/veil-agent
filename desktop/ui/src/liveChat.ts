@@ -343,8 +343,13 @@ export const isSubmission = (e: TimelineEvent) => e.kind === "user" || e.kind ==
 
 export const changesQuote = (e: TimelineEvent) => e.edited || e.kind === "message_removed" || e.kind === "message_recalled";
 
+// The ledger records microseconds; Date.parse alone rounds them to milliseconds.
+function timelineInstant(value?: string): number {
+  return Date.parse(value ?? "") * 1000 + Number((value?.match(/\.\d{3}(\d{1,3})/)?.[1] ?? "").padEnd(3, "0"));
+}
+
 export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]): ChatMessage[] {
-  const rows = new Map(previous.map((m) => [m.id, m]));
+  let rows = new Map(previous.map((m) => [m.id, m]));
   for (const e of events) {
     const interaction = e.kind === "interaction_activity";
     const id = (!interaction && e.message_id) || "event-" + e.id;
@@ -495,7 +500,20 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
       };
     if (id.startsWith("phone-screen-") && msg.media?.kind === "image") msg.content = "";
     applyCard(msg, e);
-    rows.set(id, e.recalled ? recalledMessage(msg) : msg);
+    const projected = e.recalled ? recalledMessage(msg) : msg;
+    if (interaction && !old) {
+      // Receipts can arrive out of commit order. Insert only the notice by its actual time;
+      // leave draft admission, regular bubbles and tool trace order unchanged.
+      const entries = [...rows];
+      const at = timelineInstant(e.time);
+      const before = entries.findIndex(([, row]) => !row.pending && timelineInstant(row.sentAt) > at);
+      if (before >= 0) {
+        entries.splice(before, 0, [id, projected]);
+        rows = new Map(entries);
+        continue;
+      }
+    }
+    rows.set(id, projected);
   }
   return [...rows.values()];
 }

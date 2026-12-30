@@ -27,3 +27,20 @@ test('retired sources leave readable notices without a dead link', () => {
     assert.equal(row.content, 'Saved');
   }
 });
+
+// Publishing occurs after the commit lock, so an earlier receipt can arrive last.
+test('late interaction receipt is inserted by ledger time without reordering other bubbles', () => {
+  const initial = [event(1, 'assistant', {message_id: 'm', text: 'hello'})];
+  const earlier = event(4, 'interaction_activity', {message_id: 'm', time: '2026-12-24T10:00:01.001100Z', text:'Favorited'});
+  const later = event(2, 'interaction_activity', {message_id: 'm', time: '2026-12-24T10:00:01.001900Z', text:'Reacted'});
+  const ordinary = event(3, 'user', {message_id: 'next', time:'2026-12-24T10:00:02Z', text:'next'});
+  const trace = event(5, 'trace', {trace:'tool', request_id:'req', text:'tool'});
+  const pending = event(6, 'media_pending', {message_id:'draft', request_id:'draft', time:'2026-12-24T10:00:03Z', media:{id:'v',kind:'voice'}});
+  const restore = projectEvents([], [...initial, earlier, later, ordinary, trace, pending]);
+  const live = projectEvents(projectEvents([], [...initial, later, ordinary, trace, pending]), [earlier]);
+  const batched = projectEvents([], [...initial, later, ordinary, trace, pending, earlier]);
+  assert.deepEqual(live.map(r => r.id), restore.map(r => r.id));
+  assert.deepEqual(batched.map(r => r.id), restore.map(r => r.id));
+  assert.equal(live.find(r => r.id === 'draft').pending, true);
+  assert.equal(live.find(r => r.id === 'event-5').reasoningSteps.length, 1);
+});
