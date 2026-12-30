@@ -443,6 +443,16 @@ def verify_backup(backup):
             sha256_file(path), entry["sha256"]
         ):
             raise BackupError(f"备份文件完整性校验失败：{PurePosixPath(entry['path']).name}")
+    # Old task snapshots may contain unverified effects absent from the tool ledger.
+    # Refuse before restore can replace the target; resolve them with the pinned old version.
+    for path in (*payload.glob("data/*/long-task.json"), *payload.glob("data/*/long-task-history.jsonl")):
+        try:
+            rows = ([json.loads(path.read_text(encoding="utf-8"))] if path.suffix == ".json"
+                    else [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()])
+        except (OSError, ValueError) as exc:
+            raise BackupError("Long-task backup is unreadable; restore stopped.") from exc
+        if any(isinstance(row, dict) and row.get("pending_action") is not None for row in rows):
+            raise BackupError("Legacy pending task actions require recovery with VEIL 322d299c before restore.")
     _validate_character_files(payload)
     return manifest
 

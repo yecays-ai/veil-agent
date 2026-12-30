@@ -157,60 +157,36 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual([row['text'] for row in archive], ['Step 0 done.', 'Step 1 done.'])
         self.assertEqual(archive[0]['task_id'], task_id)
 
-    def test_historical_pending_write_keeps_id_and_blocks_current_dispatch(self):
-        from veil.tools.tool_facts import action_replay_guard
-        task_id = self.create()
+    def test_unmigrated_pending_task_refuses_startup_without_altering_data(self):
+        self.create()
         task = self.tasks.read()
-        pending = {'tool': 'write_file', 'target': 'lab/old.txt', 'started_at': task['created_at'],
-                   'state': '结果未知', 'verified_in_step': 1}
-        task['pending_action'] = pending
+        task['pending_action'] = {'tool': 'write_file', 'target': 'lab/old.txt',
+                                  'started_at': task['created_at']}
+        self.tasks.path.write_text(json.dumps(task), encoding='utf-8')
+        before = self.tasks.path.read_bytes()
+        with self.assertRaisesRegex(UserError, '322d299c'):
+            LongTaskStore(self.store, 'peter')
+        self.assertEqual(self.tasks.path.read_bytes(), before)
+
+    def test_unmigrated_archived_pending_task_refuses_startup(self):
+        self.create()
+        old = {**self.tasks.read(), 'task_id': 'old', 'pending_action': {'tool': 'append_file'}}
+        self.store.append('peter/long-task-history.jsonl', old)
+        archive = self.store.root / 'peter/long-task-history.jsonl'
+        before = archive.read_bytes()
+        with self.assertRaisesRegex(UserError, '322d299c'):
+            LongTaskStore(self.store, 'peter')
+        self.assertEqual(archive.read_bytes(), before)
+
+    def test_old_null_pending_marker_and_current_tasks_keep_working(self):
+        task_id = self.create()
+        task = {**self.tasks.read(), 'pending_action': None}
         self.tasks.path.write_text(json.dumps(task), encoding='utf-8')
         reopened = LongTaskStore(self.store, 'peter')
-        view = json.loads(reopened.status_text())['pending_action']
-        self.assertEqual(view['tool'], 'scribble')
-        self.assertEqual(view['operation_id'], reopened._operation_id(task_id, pending))
-        guard = action_replay_guard(self.store, 'peter', reopened, autonomy=True, task_id=task_id,
-                                    prior_request_id=None, parent_request_id=None, parent_message_id=None)
-        args = {'path': 'lab/old.txt', 'content': 'fictional'}
-        self.assertIn('unknown outcome', guard('scribble', args, args['path']))
-        self.assertIsNone(guard('scribble', {**args, 'path': 'lab/new.txt'}, 'lab/new.txt'))
-
-    def test_legacy_unknown_append_blocks_only_its_target_without_restoring_authority(self):
-        task_id = self.create()
-        legacy = self.tasks.read()
-        legacy['pending_action'] = {
-            'tool': 'append_file', 'target': 'lab/old.txt', 'started_at': legacy['created_at'],
-            'state': '结果未知', 'verified_in_step': 1,
-        }
-        self.tasks.path.write_text(json.dumps(legacy), encoding='utf-8')
-        reopened = LongTaskStore(self.store, 'peter')
-        from veil.autonomy.long_tasks import TASK_UPDATE_TOOL as update
-        from veil.tools.job_control import job_status_tool
-        status = job_status_tool(owner=True)
-        self.assertEqual(status.inputSchema['properties']['action']['enum'], ['status', 'detail', 'history'])
         self.assertEqual(reopened.invoke('quest_check', {'action': 'status'})[1], '成功')
-        update_properties = update.inputSchema['properties']
-        self.assertTrue({'resolve_pending', 'pending_operation_id'}.isdisjoint(update_properties))
-        pending = json.loads(reopened.status_text())['pending_action']
-
-        self.assertIn('unknown outcome', reopened.legacy_replay_refusal('append_file', 'lab/old.txt'))
-        self.assertIsNone(reopened.legacy_replay_refusal('append_file', 'lab/new.txt'))
-        self.assertIsNone(reopened.legacy_replay_refusal('read_notes', 'lab/old.txt'))
-        _, state, _ = reopened.invoke('quest_update', {
-            'action': 'update', 'task_id': task_id, 'resolve_pending': True,
-            'pending_operation_id': pending['operation_id'],
-        })
-        self.assertEqual(state, '被拒绝')
-        _, state, _ = reopened.invoke('quest_update', {
-            'action': 'update', 'task_id': task_id, 'status': 'blocked',
-        })
-        self.assertEqual(state, '成功')
-        self.assertIn('unknown outcome', reopened.legacy_replay_refusal('append_file', 'lab/old.txt'))
-        self.assertEqual(reopened.invoke('quest_update', {
-            'action': 'create', 'title': 'Different target', 'goal': 'Write a new fixture.'})[1], '成功')
-        self.assertNotEqual(reopened.read()['task_id'], task_id)
-        self.assertIn('unknown outcome', reopened.legacy_replay_refusal('append_file', 'lab/old.txt'))
-        self.assertIsNone(reopened.legacy_replay_refusal('append_file', 'lab/new.txt'))
+        self.assertNotIn('pending_action', json.loads(reopened.status_text()))
+        self.assertEqual(reopened.invoke('quest_update', {'action': 'update', 'task_id': task_id,
+                         'status': 'completed', 'progress_update': 'Result confirmed'})[1], '成功')
 
     def tool_character(self):
         return write_character(self.store.root.parent, role='peter', input_tokens=32768, output_tokens=80,
@@ -239,7 +215,7 @@ max_result_bytes = 4096
 
         saved = chat.long_tasks.read()
         self.assertEqual(result, 'Memory updated.')
-        self.assertIsNone(saved['pending_action'])
+        self.assertIsNone(saved.get('pending_action'))
         from veil.core.facts import stable_hash
 
         receipts = [row for row in self.store.read('peter/tools.jsonl')
@@ -284,7 +260,7 @@ max_result_bytes = 4096
         self.assertEqual((workspace / 'checkpoint.txt').read_text(encoding='utf-8'), 'FICTIONAL_EFFECT')
         # Ticket 152: the write returned success before the provider failed, so it is recorded
         # as done and the next run can finish the task without a read-back.
-        self.assertIsNone(chat.long_tasks.read()['pending_action'])
+        self.assertIsNone(chat.long_tasks.read().get('pending_action'))
         writes = [row for row in self.store.read('peter/tools.jsonl')
                   if row.get('tool') == 'scribble' and row.get('state') == '成功']
         self.assertEqual(len(writes), 1)
@@ -301,7 +277,7 @@ max_result_bytes = 4096
         self.assertEqual(saved['status'], 'completed')
         self.assertEqual([row['text'] for row in saved['progress']], progress)
         self.assertEqual(saved['completion_evidence'], evidence)
-        self.assertIsNone(saved['pending_action'])
+        self.assertIsNone(saved.get('pending_action'))
         self.assertEqual([row for row in self.store.read('peter/tools.jsonl')
                           if row.get('tool') == 'scribble' and row.get('state') == '成功'], writes)
         reopened = LongTaskStore(self.store, 'peter')
@@ -327,7 +303,6 @@ max_result_bytes = 4096
         life = desktop_records(SimpleNamespace(long_tasks=archive, life_records=LifeRecords(self.store, 'peter')))
         old = next(row for row in life['records'] if row['id'] == 'long-task:' + ref['task_id'])
         self.assertEqual(old['progress'][-1]['text'], evidence)
-        self.assertIsNone(reopened.legacy_replay_refusal('append_file', 'lab/new-note.md'))
 
 if __name__ == '__main__':
     unittest.main()

@@ -155,8 +155,7 @@ class RuntimeMonitor:
         if long_tasks is not None:
             try:
                 task = long_tasks.read()
-                task_state = ('verification_required' if task and task.get('pending_action')
-                              else task.get('status', 'idle') if task else 'idle')
+                task_state = task.get('status', 'idle') if task else 'idle'
             except Exception:
                 task_state = 'unavailable'
         files = tools

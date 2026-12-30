@@ -118,7 +118,7 @@ class InvestigationCheckpoint:
         if recorded and recorded.get('request_id') != parent_request:
             recorded = None
         receipt_guard = action_replay_guard(
-            self.store, self.character_id, self.long_tasks, autonomy=autonomy, task_id=task_id,
+            self.store, self.character_id, autonomy=autonomy, task_id=task_id,
             prior_request_id=retry_of_request_id, parent_request_id=parent_request,
             parent_message_id=regeneration_parent_message_id if parent else None,
             resumed_receipts=resumed_receipts)

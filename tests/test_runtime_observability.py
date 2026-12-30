@@ -119,83 +119,18 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertNotIn('FICTIONAL_MEMORY_BODY', json.dumps(row))
         self.assertNotIn('FICTIONAL_KEY', json.dumps(row))
 
-    def test_archived_legacy_unknown_append_respects_historical_receipt(self):
-        from veil.autonomy.long_tasks import LongTaskStore
-        from veil.core.agent_types import UserError
-        from veil.life.life_records import LifeRecords
-        from veil.life.life_state import state_brief
-
-        tasks = LongTaskStore(self.store, 'fixture')
-        tasks.invoke('quest_update', {'action': 'create', 'title': 'Before', 'goal': 'Append once'})
-        old = tasks.read()
-        target = self.root / 'journal.txt'
-        target.write_text('already present', encoding='utf-8')
-        old['pending_action'] = {'tool': 'append_file', 'target': str(target),
-                                 'started_at': old['created_at'], 'verified_in_step': 0}
-        tasks.path.write_text(json.dumps(old), encoding='utf-8')
-        pending = json.loads(tasks.status_text())['pending_action']
-        claim = {'action': 'update', 'task_id': old['task_id'],
-                 'resolve_pending': True, 'pending_operation_id': pending['operation_id']}
-        self.assertEqual(tasks.invoke('quest_update', claim)[1], '被拒绝')
-        tasks.invoke('quest_update', {'action': 'update', 'task_id': old['task_id'], 'status': 'blocked'})
-        next_task = {'action': 'create', 'title': 'After', 'goal': 'A different task'}
-        with patch('veil.paths.os.replace', side_effect=OSError('synthetic save failure')):
-            with self.assertRaises(UserError):
-                tasks.invoke('quest_update', next_task)
-        self.assertEqual(tasks.read()['task_id'], old['task_id'])
-
-        hub = Hub('Fixture', self.activity, media_root=self.root / 'media', data_root=self.store.root)
-        hub.chat = SimpleNamespace(cfg=SimpleNamespace(id='fixture'), store=self.store, long_tasks=tasks,
-                                   life_records=LifeRecords(self.store, 'fixture'),
-                                   user_notices=UserNotices(self.store.root, 'fixture'),
-                                   budget=SimpleNamespace(store=self.store), runtime_monitor=self.monitor)
-        request = self._start_fixture_http(hub)
-
-        archived_id = 'long-task:' + old['task_id']
-        request('/api/life', {'id': archived_id, 'title': 'Edited before retry', 'content': 'Edited goal'})
-        self.assertEqual(tasks.invoke('quest_update', next_task)[1], '成功')
-        self.store.append('fixture/long-task-history.jsonl', {
-            'task_id': 'pre-status', 'title': 'Previously done', 'updated_at': old['updated_at'],
-        })
-        life = request('/api/life')['records']
-        archived = [row for row in life if row['id'] == archived_id]
-        completed = next(row for row in life if row['id'] == 'long-task:pre-status')
-        self.assertEqual((completed['state'], completed['completed_at']),
-                         ('completed', old['updated_at']))
-        self.assertEqual(len(archived), 1)
-        self.assertEqual((archived[0]['title'], archived[0]['content'], archived[0]['state']),
-                         ('Edited before retry', 'Edited goal', 'blocked'))
-        self.assertTrue(archived[0]['read_only'])
-        self.assertNotIn('completed_at', archived[0])
-        prompt = state_brief(tasks.read(), tasks.history(), (), now()[:10])
-        self.assertIn('Edited before retry', prompt)
-        self.assertIn('blocked', prompt)
-        self.assertNotIn('Before', prompt)
-
-        guard = InvestigationCheckpoint(self.store, 'fixture', tasks).tool_replay_guard(
-            autonomy=False, checkpoint_resuming=False, history_events=[],
-            regeneration_parent_message_id=None, retry_of_request_id=None)
-        args = {'operation': 'append', 'path': str(target), 'content': 'fresh authorised content'}
-        self.assertIn('unknown outcome', guard('scribble', args, True, str(target)))
+    def test_recent_autonomous_unknown_receipts_remain_visible(self):
+        from veil.tools.tool_facts import unresolved_autonomous_actions
         for number in range(21):
             self.store.append('fixture/tools.jsonl', {
                 'request_id': f'wake-{number}', 'call_id': f'call-{number}',
                 'tool': 'append_file', 'state': '结果未知', 'time': now(),
                 'path': 'other.txt', 'side_effect': True, 'autonomy_run_id': f'autonomy-{number}',
             })
-        receipts = request('/api/diagnostics/overview')['unverified_actions']
-        legacy = [row for row in receipts if row['request_id'].startswith('legacy-long-task:')]
-        self.assertEqual(len(legacy), 1)
-        self.assertEqual([row['call_id'] for row in receipts if row not in legacy],
+        receipts = list(unresolved_autonomous_actions(self.store, 'fixture', recent_limit=20))
+        self.assertEqual([row['call_id'] for row in receipts],
                          [f'call-{number}' for number in range(1, 21)])
-        self.store.append('fixture/tools.jsonl', {**legacy[0], 'state': '已核实执行',
-                          'fact_status': 'verified_executed', 'verified_by': 'user', 'time': now()})
-        remaining = request('/api/diagnostics/overview')['unverified_actions']
-        self.assertEqual(len(remaining), 20)
-        self.assertFalse(any(row['request_id'] == legacy[0]['request_id'] for row in remaining))
-        self.assertIsNone(guard('scribble', args, True, str(target)))
-        self.assertEqual(target.read_text(encoding='utf-8'), 'already present')
-        self.assertNotEqual(tasks.read()['task_id'], old['task_id'])
+
     def test_maintenance_and_unknown_tool_receipts_survive_restart(self):
         def make_hub():
             hub = Hub('Fixture', self.activity, media_root=self.root / 'media', data_root=self.store.root)

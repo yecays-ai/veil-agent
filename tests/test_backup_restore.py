@@ -350,6 +350,27 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         with self.assertRaisesRegex(backup_restore.BackupError, "不受当前程序支持"):
             backup_restore.verify_backup(backup)
 
+    def test_current_and_null_task_snapshots_remain_restorable(self):
+        files = {"data/fixture/long-task.json": b'{"task_id":"new"}',
+                 "data/fixture/long-task-history.jsonl": b'{"task_id":"old","pending_action":null}\n'}
+        self._write_files(self.source, files)
+        backup = self._create()
+        backup_restore.restore_backup(backup, self.target, desktop_dir=None)
+        for relative, content in files.items():
+            self.assertEqual((self.target / relative).read_bytes(), content)
+
+    def test_legacy_pending_task_backup_rejected_before_replacing_target(self):
+        self._write_files(self.source, {
+            "data/fixture/long-task-history.jsonl": b'{"task_id":"old","pending_action":{"tool":"append_file"}}\n',
+        })
+        # Simulate an old-format backup with valid manifest hashes.
+        with mock.patch.object(backup_restore, "verify_backup"):
+            backup = self._create()
+        self._write_files(self.target, {"keep.txt": b"unchanged"})
+        with self.assertRaisesRegex(backup_restore.BackupError, "322d299c"):
+            backup_restore.restore_backup(backup, self.target, replace=True, desktop_dir=None)
+        self.assertEqual((self.target / "keep.txt").read_bytes(), b"unchanged")
+
     def test_manifest_symlink_is_rejected(self):
         backup = self._create()
         manifest = backup / backup_restore.MANIFEST_NAME

@@ -13,7 +13,7 @@ from veil.core.facts import (
     tool_fact_rows, tool_fact_status as tool_fact_status,
 )
 from veil.paths import path_key
-from veil.tools.host_files import host_file_operation, normalized_edits, resolve_host_path, workspace_relative_path, windows_path
+from veil.tools.host_files import normalized_edits, resolve_host_path, workspace_relative_path, windows_path
 from veil.tools.job_control import is_live_job_poll
 from veil.tools.recorded_tools import normalized_target, previous_action, recorded_tool_name, recorded_target
 from veil.tools.tool_access import (
@@ -107,10 +107,7 @@ def _verification_view(row):
             'target': safe_tool_activity_detail(row.get('tool_target') or row.get('path') or '', limit=180)}
 
 
-def unresolved_autonomous_actions(store, character, active_run=None, *, recent_limit=None, long_tasks=None):
-    if long_tasks is not None:
-        for row in long_tasks.legacy_unknown_actions():
-            yield _verification_view({**row, 'path': row['target']})
+def unresolved_autonomous_actions(store, character, active_run=None, *, recent_limit=None):
     current = (_verification_view(row) for row, uncertain in autonomous_action_receipts(store, character)
                if uncertain and row.get('request_id') and row.get('call_id') and row.get('autonomy_run_id') != active_run)
     yield from current if recent_limit is None else deque(current, maxlen=recent_limit)
@@ -313,7 +310,7 @@ def _autonomous_replay(store, character, name, row):
     return f'An earlier operation on {target} is unverified. Check its receipt and do not replay.'
 
 
-def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prior_request_id,
+def action_replay_guard(store, character, *, autonomy, task_id, prior_request_id,
                         parent_request_id, parent_message_id, resumed_receipts=()):
     """Use one interpretation of persisted receipts at retries, fallbacks and restarts."""
     ledger = f'{character}/tools.jsonl'
@@ -331,13 +328,6 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
     previous_finished = timeline_time(recent.get('finished_at'))
 
     def guard(name, arguments, target, *, hashes=None, current=(), switched_at=0):
-        if long_tasks and target:
-            try:
-                legacy_name, _ = host_file_operation(name, arguments)
-            except ValueError:
-                legacy_name = name
-            if refusal := long_tasks.legacy_replay_refusal(legacy_name, target):
-                return refusal
         hashes = hashes or receipt_hashes(name, arguments)
         target_hash = _target_hash(target)
         overwrite = is_file_overwrite(name, arguments)

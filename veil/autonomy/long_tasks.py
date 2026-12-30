@@ -1,6 +1,6 @@
 """Single, role-local durable long task state for autonomous activities."""
 from veil.paths import atomic_write_bytes
-from veil.tools.recorded_tools import normalized_target, recorded_tool_name
+from veil.tools.recorded_tools import recorded_tool_name
 from datetime import datetime, timedelta
 from decimal import Decimal
 import hashlib
@@ -59,6 +59,9 @@ class LongTaskStore:
         self.character_id = character_id
         self.path = Path(store.root) / character_id / 'long-task.json'
         self.revision = 0
+        self._read_file()
+        if any(row.get('pending_action') is not None for row in self._archived_tasks().values()):
+            raise UserError('Legacy pending task actions require recovery with VEIL 322d299c before startup.')
 
     def handles(self, name):
         return name in ('quest_check', 'quest_update')
@@ -74,11 +77,10 @@ class LongTaskStore:
             return None
         except (ValueError, UnicodeError) as exc:
             raise UserError('Long-task state is corrupted and processing stopped. Keep the data folder intact.') from exc
+        if isinstance(value, dict) and value.get('pending_action') is not None:
+            raise UserError('Legacy pending task actions require recovery with VEIL 322d299c before startup.')
         if not self._valid(value):
             raise UserError('Long-task state is incomplete and processing stopped. Keep the data folder intact.')
-        pending = value['pending_action']
-        if pending and self._legacy_receipt_key(value, pending) in self._legacy_verified_keys():
-            value['pending_action'] = None
         return value
 
     @staticmethod
@@ -87,7 +89,7 @@ class LongTaskStore:
             return False
         fields = ('task_id', 'title', 'goal', 'status', 'next_step', 'waiting_for', 'created_at', 'updated_at')
         if (not all(isinstance(value.get(key), str) for key in fields)
-                or value['status'] not in TASK_STATUS or 'pending_action' not in value
+                or value['status'] not in TASK_STATUS or value.get('pending_action') is not None
                 or not isinstance(value.get('completion_evidence', ''), str)):
             return False
         for key, keys, limit in (('progress', ('time', 'text'), MAX_PROGRESS_ITEMS),
@@ -96,14 +98,6 @@ class LongTaskStore:
             if not isinstance(items, list) or len(items) > limit:
                 return False
             if not all(isinstance(item, dict) and all(isinstance(item.get(k), str) for k in keys) for item in items):
-                return False
-        if (pending := value['pending_action']) is not None:
-            if (not isinstance(pending, dict)
-                    or not all(isinstance(pending.get(key), str)
-                               for key in ('started_at', 'tool', 'target'))
-                    or not all(isinstance(pending.get(key, ''), str)
-                               for key in ('operation_id', 'normalized_target', 'verified_by', 'verified_sha256', 'state'))
-                    or ((step := pending.get('verified_in_step')) is not None and (type(step) is not int or step < 0))):
                 return False
         try:
             datetime.fromisoformat(value['created_at'])
@@ -141,7 +135,6 @@ class LongTaskStore:
     def _summary(self, task, *, detail=False):
         summary = {key: task[key] for key in ('task_id', 'title', 'goal', 'status', 'next_step',
                                                'waiting_for', 'created_at', 'updated_at')}
-        summary['pending_action'] = self._pending_view(task['pending_action'], task['task_id'])
         summary['completion_evidence'] = task.get('completion_evidence', '')
         summary['progress'] = self._full_progress(task) if detail else task['progress'][-3:]
         events = task['tool_events'] if detail else task['tool_events'][-4:]
@@ -165,22 +158,6 @@ class LongTaskStore:
         if event.get('evidence', '').startswith('工具返回状态：'):
             event['evidence'] = event['evidence'].replace('工具返回状态：', 'Tool returned state: ', 1)
         return event
-
-    @staticmethod
-    def _operation_id(task_id, pending):
-        operation_id = pending.get('operation_id')
-        if operation_id:
-            return operation_id
-        legacy = '\\x1f'.join((task_id, pending['started_at'], pending['tool'], pending['target']))
-        return hashlib.sha256(legacy.encode('utf-8')).hexdigest()[:32]
-
-    @staticmethod
-    def _pending_view(pending, task_id):
-        if not pending:
-            return None
-        result = {key: pending[key] for key in ('started_at', 'tool', 'target', 'state') if key in pending}
-        result['operation_id'] = LongTaskStore._operation_id(task_id, pending)
-        return LongTaskStore._model_event(result)
 
     def _archived_tasks(self):
         return self._latest_tasks(self.store.read_incremental(f'{self.character_id}/long-task-history.jsonl'))
@@ -287,13 +264,6 @@ class LongTaskStore:
                     if not rows or (rows[-1].get('task_id'), rows[-1].get('number')) != (task['task_id'], number):
                         self.store.append(path, {'task_id': task['task_id'], 'title': task['title'], 'number': number, **oldest})
                 items.append({'time': now(), 'text': progress.strip()})
-        if status == 'blocked' and task['pending_action'] and task['status'] != 'blocked':
-            pending = task['pending_action']
-            task['tool_events'].append({'time': now(),
-                'operation_id': self._operation_id(task['task_id'], pending),
-                'tool': pending['tool'], 'target': pending['target'], 'state': '无法核实，已阻塞',
-                'evidence': identity_text('{character_name} marked the task blocked because this operation could not be verified.', None)})
-            task['tool_events'] = task['tool_events'][-MAX_TOOL_EVENTS:]
         if status is not None:
             task['status'] = status
 
@@ -306,12 +276,12 @@ class LongTaskStore:
             title, goal = args.get('title'), args.get('goal')
             if not self._valid_text(title, 120) or not self._valid_text(goal, 2000):
                 raise ValueError('Create requires a title (1–120 characters) and goal (1–2,000 characters).')
-            if existing and existing['status'] != 'completed' and not (existing['status'] == 'blocked' and existing['pending_action']):
+            if existing and existing['status'] != 'completed':
                 return (f"An unfinished task already exists ({existing['task_id']}: {existing['title']}, "
                         f"status: {existing['status']}); it cannot be replaced.", '被拒绝', existing['title'])
             task = {'task_id': uuid.uuid4().hex, 'title': title.strip(), 'goal': goal.strip(),
                     'status': 'active', 'progress': [], 'next_step': '', 'waiting_for': '',
-                    'tool_events': [], 'pending_action': None, 'completion_evidence': '', 'created_at': now()}
+                    'tool_events': [], 'completion_evidence': '', 'created_at': now()}
         else:
             task = existing
             if not task or task['task_id'] != args.get('task_id'):
@@ -324,8 +294,6 @@ class LongTaskStore:
         if status == 'completed':
             if not progress:
                 raise ValueError('To mark the task complete, include verifiable final-result evidence in this progress_update.')
-            if task['pending_action']:
-                raise ValueError('The task cannot be marked complete while an operation remains unverified.')
         for key in args.keys() & {'next_step', 'waiting_for'}:
             if not isinstance(args[key], str) or len(args[key]) > 500:
                 raise ValueError(f'{key} must be 500 characters or fewer.')
@@ -363,17 +331,6 @@ class LongTaskStore:
         return fallback
 
     @staticmethod
-    def _legacy_receipt_key(record, pending):
-        task_id = record['task_id']
-        return 'legacy-long-task:' + task_id, LongTaskStore._operation_id(task_id, pending)
-
-    def _legacy_verified_keys(self):
-        return {(row.get('request_id'), row.get('call_id'))
-                for row in self.store.read_incremental(f'{self.character_id}/tools.jsonl')
-                if isinstance(row, dict) and row.get('verified_by') == 'user'
-                and str(row.get('request_id') or '').startswith('legacy-long-task:')}
-
-    @staticmethod
     def _latest_tasks(rows):
         snapshots = {}
         for row in rows:
@@ -395,41 +352,13 @@ class LongTaskStore:
                 return list(snapshots.values())[-limit:]
             scan *= 2
 
-    def legacy_unknown_actions(self):
-        """Project unresolved historical receipts from live and archived tasks."""
-        task = self.read()
-        history = [record for record in self.history()
-                   if not task or record['task_id'] != task['task_id']]
-        pending_actions = [(record, record['pending_action']) for record in [task, *history]
-                           if isinstance(record, dict) and record.get('pending_action')]
-        if not pending_actions:
-            return
-        verified = self._legacy_verified_keys()
-        for record, pending in pending_actions:
-            request_id, call_id = self._legacy_receipt_key(record, pending)
-            if (request_id, call_id) not in verified:
-                yield {'request_id': request_id, 'call_id': call_id, 'time': pending['started_at'],
-                       'tool': recorded_tool_name(pending), 'target': pending['target'],
-                       'target_key': pending.get('normalized_target') or normalized_target(pending['target'])}
-
-    def legacy_replay_refusal(self, name, target):
-        """A historical unknown receipt blocks only its operation, not new work."""
-        normalized = normalized_target(target)
-        if any(item['tool'] == name and item['target_key'] == normalized
-               for item in self.legacy_unknown_actions()):
-            return 'A prior operation on this target has an unknown outcome. Verify it without repeating it.'
-        return None
-
     def summary(self):
         task = self.read()
         if not task:
             return None
         last = task['progress'][-1]['text'] if task['progress'] else identity_text('尚无经 {character_name} 确认的阶段成果。', None)
-        pending = task['pending_action']
         if task['status'] == 'completed':
             last = task.get('completion_evidence') or last
-        elif pending:
-            last = f"待核实操作：{recorded_tool_name(pending)}（{pending['target']}）"
         elif task['tool_events']:
             event = task['tool_events'][-1]
             if event['state'] == '经检查确认':

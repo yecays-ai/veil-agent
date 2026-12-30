@@ -194,23 +194,6 @@ class InvestigationCheckpointTests(unittest.TestCase):
                 self.record_wake_receipt(tool, args, '结果未确认', minute=40)
                 self.assertIn('do not replay', self.wake_guard()(tool, args, True))
 
-    def test_existing_workspace_move_uses_destination_for_legacy_receipt_guard(self):
-        from veil.autonomy.long_tasks import LongTaskStore
-
-        tasks = LongTaskStore(self.store, 'test')
-        tasks.invoke('quest_update', {'action': 'create', 'title': 'Test', 'goal': 'Move once'})
-        task = tasks.read()
-        task['pending_action'] = {'tool': 'shove_it', 'target': 'lab/old.txt',
-                                  'started_at': task['created_at']}
-        tasks.path.write_text(json.dumps(task), encoding='utf8')
-        checkpoint = InvestigationCheckpoint(self.store, 'test', tasks)
-        guard = checkpoint.tool_replay_guard(autonomy=True, checkpoint_resuming=False, history_events=[],
-            regeneration_parent_message_id=None, retry_of_request_id=None)
-        for destination, should_block in [('lab/old.txt', True), ('lab/new.txt', False)]:
-            args = {'operation': 'move', 'path': 'lab/from.txt', 'destination': destination}
-            target = tasks.checkpoint_target('scribble', args, 'shove_it')
-            self.assertEqual(bool(guard('scribble', args, True, target)), should_block)
-
     def test_retry_can_reobserve_window_but_cannot_repeat_write(self):
         for name in ('eye_window', 'scribble'):
             args = {'window_id': 'w-1'} if name == 'eye_window' else {}
