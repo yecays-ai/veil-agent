@@ -385,8 +385,11 @@ class ToolFirstDreamTests(unittest.TestCase):
                  'max_input_tokens': 20000, 'max_output_tokens': 8192,
                  'input_cny_per_million': '2', 'output_cny_per_million': '8'},
             ],
-            'use': {'chat': 'm111111', 'dream': 'm222222'},
-            'request_options': {'dream': {'reasoning_effort': 'high'}},
+            'use': {'peter': 'm111111', 'dream': 'm222222'},
+            'route_request_options': {'dream': {
+                json.dumps(['VEIL_KEY_E111111', 'https://example.invalid/v1', 'dream-model', 'openai'],
+                           separators=(',', ':')): {'reasoning_effort': 'high'},
+            }},
         }
         mode = {'kind': 'truncate'}
         started = threading.Event()
