@@ -236,7 +236,14 @@ def _offer_reaction_reply(hub, payload):
 def publish_interaction_update(hub, chat, payload):
     fields = {key: payload[key] for key in ('has_heart', 'voice_state', 'reactions', 'favorite',
                                              'character_favorite', 'character_favorite_note') if key in payload}
-    if fields:
+    if 'reactions' in fields:
+        # Both sides update one reaction map. Read the committed map while publishing it.
+        with hub.cond:
+            mid = payload['message_id']
+            fields['reactions'] = interaction.project_message_states(
+                chat, interaction.read_interactions(chat, message_id=mid)).get(mid, {}).get('reactions', {})
+            hub.push('message_updated', '', message_id=mid, **fields)
+    elif fields:
         hub.push('message_updated', '', message_id=payload['message_id'], **fields)
     if activity := payload.get('activity'):
         eid = hub.push('interaction_activity', **activity)

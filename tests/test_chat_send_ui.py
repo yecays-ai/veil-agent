@@ -431,7 +431,7 @@ class ChatSendUITests(unittest.TestCase):
                 expect(phone.locator('[data-chat-backdrop]')).to_have_count(0)
                 self.assertIsNone(request('/api/events?after=0&compact=1')['data']['chat_appearance'])
             turn('again', {'css': css})
-            self.assertNotIn('清空了你的临时 CSS', str(fixture.model.call_args.args[0]))
+            self.assertNotIn(f'Lan 清空了 {chat.cfg.name} 的临时 CSS', str(fixture.model.call_args.args[0]))
             self.assertEqual(request('/api/message/action', {
                 'action': 'clear_chat_css', 'expires_at': original['expires_at']})['status'], 409)
             phone.get_by_role('button', name='聊天设置').click()
@@ -441,7 +441,7 @@ class ChatSendUITests(unittest.TestCase):
                 expect(page.get_by_role('button', name='一键恢复', exact=True)).to_have_count(0)
             expect(desktop.get_by_role('textbox', name='聊天专属 CSS')).to_have_value(user_css)
             self.assertIn('(none)', turn('after-clear', {}))
-            self.assertEqual(str(fixture.model.call_args.args[0]).count('Lan 清空了你的临时 CSS'), 1)
+            self.assertEqual(str(fixture.model.call_args.args[0]).count(f'Lan 清空了 {chat.cfg.name} 的临时 CSS'), 1)
             events = request('/api/events?after=0')['data']['events']
             notices = [e['text'] for e in events if e['kind'] == 'interaction_activity' and '临时 CSS' in e['text']]
             self.assertEqual(notices, [f'Lan 清空了 {chat.cfg.name} 的临时 CSS'])

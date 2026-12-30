@@ -255,6 +255,58 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertIn('Voice listened to 2 times', history[0]['content'])
         self.assertIn('transcript viewed by Lan', history[0]['content'])
 
+    def test_late_reaction_publication_cannot_overwrite_other_side(self):
+        from veil.server.chat_timeline import publish_interaction_update
+        from veil.server.web_agent import Hub
+        chat, _ = _make_chat(self.root)
+        stamp = datetime.now(timezone.utc).isoformat()
+        chat.store.append(chat.path, {'role': 'user', 'message_id': 'shared', 'content': 'fixture', 'time': stamp})
+        hub = Hub('Test', None)
+        pending = []
+        chat.interaction_updated = pending.append
+        interaction.execute_message_interact(chat, '{"action":"react","message_id":"shared","emoji":"x"}')
+        record_user_reaction(chat, 'shared', 'y')
+        # The newer publication wins the condition lock before the earlier callback.
+        publish_interaction_update(hub, chat, pending[1])
+        publish_interaction_update(hub, chat, pending[0])
+        updates = [e for e in hub.events if e['kind'] == 'message_updated']
+        self.assertEqual(updates[-1]['reactions'], {'character': 'x', 'user': 'y'})
+
+    def test_incomplete_old_ledger_receipts_do_not_break_timeline(self):
+        chat, _ = _make_chat(self.root)
+        stamp = datetime.now(timezone.utc).isoformat()
+        for payload in (
+            {'kind': 'bookkeeping', 'action': 'obsolete', 'amount_cents': 100},
+            {'kind': 'bookkeeping', 'action': 'add_transaction', 'amount_cents': 100},
+            {'kind': 'wallet', 'action': 'obsolete', 'amount_cents': 100},
+            {'kind': 'wallet_transfer_failed', 'amount_cents': 100},
+            {'kind': 'wallet', 'action': 'expense', 'amount_cents': 100},
+        ):
+            chat.store.append(f'{chat.cfg.id}/{processing.PROCESSING_LOG}', {'interaction': {
+                **payload, 'actor': 'user', 'at': stamp}})
+        activities = interaction.recent_interaction_activity(chat)
+        self.assertEqual(len(activities), 1)
+        self.assertIn('1.00', activities[0]['text'])
+        self.assertNotIn('None', activities[0]['text'])
+        self.assertEqual(len(model_interaction_timeline(chat)), 1)
+
+    def test_rejected_interaction_cannot_become_visible_after_source_removed(self):
+        from veil.core.agent_types import UserError
+        chat, _ = _make_chat(self.root)
+        stamp = datetime.now(timezone.utc).isoformat()
+        row = {'role': 'user', 'message_id': 'rejected', 'content': 'PRIVATE',
+               'time': stamp, 'delivery_rejected': 'blocked'}
+        chat.store.append(chat.path, row)
+        for action in (lambda: record_user_reaction(chat, 'rejected', 'x'),
+                       lambda: record_user_favorite_event(chat, 'rejected', True)):
+            with self.assertRaises(UserError):
+                action()
+        chat.store.append(f'{chat.cfg.id}/{processing.PROCESSING_LOG}', {'interaction': {
+            'actor': 'character', 'kind': 'react', 'message_id': 'rejected', 'emoji': 'x', 'at': stamp}})
+        self.assertEqual(model_interaction_timeline(chat), [])
+        self.assertEqual(model_interaction_timeline(chat, chat_events=[]), [])
+        self.assertEqual(len(interaction.recent_interaction_activity(chat, chat_events=[])), 1)
+
     def test_unreadable_source_and_trimmed_message_do_not_surface_state(self):
         chat, _ = _make_chat(self.root)
         stamp = datetime.now(timezone.utc).isoformat()

@@ -203,7 +203,8 @@ def project_message_states(chat, events=None, *, targets=None):
         elif kind in ('favorite', 'unfavorite') and actor in ('user', 'character'):
             field = 'favorite' if actor == 'user' else 'character_favorite'
             if kind == 'favorite':
-                st.setdefault(field + '_at', ev['at'])
+                if actor != 'user' or ev.get('announce') is not False:
+                    st.setdefault(field + '_at', ev['at'])
                 if actor == 'character' and 'note' in ev:
                     st['character_favorite_note'] = ev['note']
             else:
@@ -242,7 +243,8 @@ def message_state_text(chat, row, state, reaction_notice=None):
         notes.append(f'Reaction by {name} at {local_time_label(stamp, include_seconds=True)}: {emoji}')
     for field, name in (('favorite', reader), ('character_favorite', character)):
         if state.get(field):
-            notes.append(f"Favorited by {name} at {local_time_label(state[field + '_at'], include_seconds=True)}")
+            stamp = state.get(field + '_at')
+            notes.append(f"Favorited by {name}" + (f" at {local_time_label(stamp, include_seconds=True)}" if stamp else ''))
     return '; '.join(notes)
 
 
@@ -300,18 +302,27 @@ def _voice_activity(chat, event, row, character):
 
 def _ledger_activity(cfg, actor, event):
     if event['kind'] == 'wallet_transfer_failed':
+        if type(event.get('available_cents')) is not int:
+            return None
         return f"{cfg.name} 转账失败：余额不足（¥{Decimal(event['available_cents']) / 100:.2f}）"
-    amount = f"¥{Decimal(event['amount_cents']) / 100:.2f}"
+    cents, action = event.get('amount_cents'), event.get('action')
+    if type(cents) is not int or not isinstance(action, str):
+        return None
+    amount = f"¥{Decimal(cents) / 100:.2f}"
     if event['kind'] == 'bookkeeping':
+        action = {'add_transaction': '记录', 'edit_transaction': '修改', 'delete_transaction': '删除'}.get(action)
+        if not action or event.get('memberId') not in ('lan', 'peter') or event.get('type') not in ('income', 'expense') or not isinstance(event.get('title'), str):
+            return None
         member = cfg.name if event['memberId'] == 'peter' else user_name(cfg)
-        action = {'add_transaction': '记录', 'edit_transaction': '修改', 'delete_transaction': '删除'}[event['action']]
         direction = '收入' if event['type'] == 'income' else '支出'
         owner = f" {member} 的" if actor != member else "一笔"
         return f"{actor} {action}了{owner}{direction} {amount}：{event['title']}"
     action = {'reward': '奖励', 'fine': '罚款', 'save': '存入储蓄罐', 'withdraw': '取出储蓄', 'goal': '设置储蓄目标',
               'gift': '赠送', 'expense': '支出', 'owe': '记下欠款', 'owed': '记下应收',
-              'edit': '修改钱包记录', 'delete': '删除钱包记录'}.get(event['action'])
-    return f"{actor} {action} {amount}（零花钱账户）" + (f"：{event['reason']}" if event['reason'] else '')
+              'edit': '修改钱包记录', 'delete': '删除钱包记录'}.get(action)
+    if not action:
+        return None
+    return f"{actor} {action} {amount}（零花钱账户）" + (f"：{event['reason']}" if event.get('reason') else '')
 
 
 def _message_activity(event, row, actor, other):
@@ -319,7 +330,8 @@ def _message_activity(event, row, actor, other):
     character = event.get('actor') == 'character'
     if kind == 'chat_review' and character and event.get('announce'):
         return f'{actor} 正在回顾过去的聊天' + (f'（{event["period"]}）' if event.get('period') else '')
-    if character and (kind in ('unreact', 'unfavorite') or (kind == 'favorite' and not event.get('announce'))):
+    if (character and (kind in ('unreact', 'unfavorite') or (kind == 'favorite' and not event.get('announce')))) or (
+            kind == 'favorite' and event.get('announce') is False):
         return None
     owner = _message_owner(row, other, character)
     action = {'react': f'给{owner}消息贴了 {event.get("emoji", "")}', 'unreact': f'取消了在{owner}消息上的表情',
@@ -379,7 +391,8 @@ def recent_interaction_activity(chat, *, after='', exclude=None, interaction_eve
         rows = {mid: r for r in source if not r.get('deleted') and (mid := message_id_for(r)) in targets}
     if for_model:
         events = [ev for ev in events if not is_replaced_reply(chat, ev)
-                  and character_can_read_chat(rows.get(ev.get('message_id')) or {})]
+                  and (not ev.get('message_id') or
+                       ((source := rows.get(ev['message_id'])) is not None and character_can_read_chat(source)))]
     return [item for e in events if (item := interaction_activity(chat, e, rows.get(e.get('message_id'))))]
 
 
@@ -394,7 +407,7 @@ def model_interaction_timeline(chat, *, after='', exclude=None, chat_events=None
 
 def _interaction_source(chat, mid):
     row = find_chat_row(chat, mid)
-    if row and row.get('role') in ('user', 'assistant') and not row.get('recalled') and not is_replaced_reply(chat, row):
+    if is_shared_chat_message(row) and row.get('role') in ('user', 'assistant') and not is_replaced_reply(chat, row):
         return row
 
 
@@ -426,9 +439,9 @@ def record_user_reaction(chat, message_id, emoji):
 
 def record_user_favorite_event(chat, message_id, favorite):
     mid = _clean_message_id(message_id)
-    if not _interaction_source(chat, mid) or type(favorite) is not bool:
-        raise UserError('Invalid message or favorite state.')
     with chat.store.mutex:
+        if not _interaction_source(chat, mid) or type(favorite) is not bool:
+            raise UserError('Invalid message or favorite state.')
         current = project_message_states(chat, read_interactions(chat, message_id=mid)).get(mid, {}).get('favorite', False)
         if current == favorite:
             return favorite

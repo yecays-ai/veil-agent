@@ -398,6 +398,32 @@ class WebTests(unittest.TestCase):
         self.assertTrue(all('原消息已不可用' in e['text'] for e in notices))
         self.assertNotEqual(notices[0]['text'], notices[1]['text'])
 
+    def test_imported_old_favorite_is_state_only_and_can_be_removed(self):
+        from veil.server.chat_timeline import restore_chat_timeline
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        self.hub.chat, self.hub.ready = chat, True
+        stamp = datetime.now(timezone.utc).isoformat()
+        row = {'role': 'assistant', 'message_id': 'old-star', 'content': 'Old favorite',
+               'time': stamp, 'favorite': True}
+        self.store.append(chat.path, row)
+        # A staged one-time import adds the existing state, not a newly performed action.
+        interaction._append_event(chat, {'kind': 'favorite', 'message_id': 'old-star',
+                                         'actor': 'user', 'announce': False, 'at': stamp})
+        chat.history, chat.rounds = chat.recent()
+        restore_chat_timeline(self.hub, chat)
+        self.assertTrue(next(e for e in self.hub.events if e.get('message_id') == 'old-star')['favorite'])
+        self.assertEqual(self.call('/api/chat/search?favorites=1')[1]['items'][0]['id'], 'old-star')
+        self.assertEqual(self.call('/api/chat/together')[1]['keepsakes'][0]['id'], 'old-star')
+        state = interaction.project_message_states(chat)['old-star']
+        self.assertEqual(interaction.message_state_text(chat, row, state), 'Favorited by Lan')
+        self.assertEqual(interaction.model_interaction_timeline(chat), [])
+        self.hub.busy = False
+        self.assertEqual(self.call('/api/message/action', {'action': 'favorite', 'message_id': 'old-star',
+                                                           'favorite': False})[0], 200)
+        self.assertFalse(interaction.project_message_states(chat)['old-star']['favorite'])
+        self.assertEqual(self.call('/api/chat/search?favorites=1')[1]['items'], [])
+        self.assertEqual(self.call('/api/chat/together')[1]['keepsakes'], [])
+
     def test_character_favorite_optional_note_is_projected_live_and_in_archive(self):
         from veil.server.chat_timeline import restore_chat_timeline
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
