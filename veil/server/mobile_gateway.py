@@ -37,7 +37,7 @@ GET = STRICT_QUERIES | {
     '/api/brain/recall-turns', '/api/brain/recall-report',
     '/api/brain/health/archive', '/api/brain/health', '/api/brain/health/export',
     '/api/instructions', '/api/budget/summary', '/api/mcp', '/api/mobile/nowhere',
-    '/api/diagnostics/overview', '/api/diagnostics/issues',
+    '/api/diagnostics/overview',
     '/api/diagnostics/trace', '/api/diagnostics/report',
 }
 PAGE_WRITES = {
@@ -218,6 +218,11 @@ class MobileGateway(MobileAssets, HTTPTransport):
                     except (ValueError, KeyError, TypeError):
                         return http_response(400, {'error': '网页通知订阅格式不正确。'})
                 return await anyio.to_thread.run_sync(handler._mobile_push, body)
+
+            if not post and raw_path == '/api/mobile/background':
+                if denied := handler._denial(handler.headers.get('X-Token')):
+                    return denied
+                return await anyio.to_thread.run_sync(handler._get_mobile_background)
 
             if post and raw_path == '/api/mobile/notification-icon':
                 if denied := handler._denial(handler.headers.get('X-Token')):

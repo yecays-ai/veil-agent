@@ -146,7 +146,9 @@ class Chat:
 
     @property
     def tool_inventory_snapshot(self):
-        return chat_tools.tool_schemas(self, inventory=True)
+        from veil.tools.tool_groups import inventory
+        return inventory(chat_tools.tool_schemas(self, full=True), self.tool_groups,
+                         services=self.mcp_services, selected=self.turn.expanded_groups)
 
     def claim_due_reply_later(self):
         return chat_cadence.claim_due_reply_later(self)

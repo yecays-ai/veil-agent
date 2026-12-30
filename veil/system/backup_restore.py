@@ -25,7 +25,7 @@ from veil.paths import atomic_write_bytes
 FORMAT_VERSION = 1
 DATA_LAYOUT_VERSION = 1
 PAYLOAD_ROOTS = ("data", "characters", "persona", ".env")
-# Only window settings and the chat background need restoring outside the project.
+# Old backups may contain wallpaper files. New desktops store wallpaper in browser storage.
 DESKTOP_COMPONENT = "desktop-data"
 DESKTOP_FILES = ("desktop.json",) + tuple(
     "appearance-background" + extension for extension in (".png", ".jpg", ".jpeg", ".webp")
@@ -64,17 +64,10 @@ def default_desktop_dir():
 def _desktop_files(desktop_dir):
     if desktop_dir is None:
         return []
-    desktop_dir = Path(desktop_dir)
-    found = []
-    for name in DESKTOP_FILES:
-        path = desktop_dir / name
-        if path.is_symlink():
-            raise BackupError(f"桌面端数据文件是符号链接，已停止：{name}")
-        if path.exists():
-            if not path.is_file():
-                raise BackupError(f"桌面端数据项类型不正确：{name}")
-            found.append(name)
-    return found
+    path = Path(desktop_dir) / 'desktop.json'
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise BackupError('桌面端设置不是普通文件，已停止：desktop.json')
+    return [path.name] if path.is_file() else []
 
 
 def _desktop_app_running():
@@ -340,9 +333,8 @@ def _safe_manifest_path(value):
 
 
 def verify_backup(backup):
-    from veil.brain.storage.brain_events import EVENT_LEDGER_FILES, EVENT_STATE_FILE
+    from veil.brain.storage.brain_events import RETIRED_EVENT_FILES
 
-    legacy_events = {"events.jsonl", "event-stages.jsonl", EVENT_STATE_FILE, *EVENT_LEDGER_FILES}
     backup = Path(backup).expanduser()
     if backup.is_symlink():
         raise BackupError("备份目录不能是符号链接。")
@@ -391,7 +383,7 @@ def verify_backup(backup):
         if not isinstance(entry, dict):
             raise BackupError("备份文件清单格式损坏。")
         path = _safe_manifest_path(entry.get("path"))
-        if len(path.parts) == 4 and path.parts[1].casefold() == "data" and path.name.casefold() in legacy_events:
+        if len(path.parts) == 4 and path.parts[1].casefold() == "data" and path.name.casefold() in RETIRED_EVENT_FILES:
             raise BackupError("不支持仍含旧事件账本的数据布局；请使用事件已迁入 Brain 的备份。")
         if path.as_posix() in expected_files:
             raise BackupError("备份清单含重复文件。")
@@ -555,10 +547,10 @@ def _restore_desktop(backup, names, live_dir, side_parent, running, notice):
         notice(f"桌面端设置没有恢复（{exc}）；备份里的 payload/{DESKTOP_COMPONENT}/ 完好，可手动复制。")
         return None
     if use_live:
-        notice(f"桌面端设置和背景图已恢复到：{destination}")
+        notice(f"桌面端设置已恢复到：{destination}")
     else:
         notice(
-            f"{reason}，为避免覆盖正在使用的桌面配置，桌面端设置和背景图没有写入当前位置，"
+            f"{reason}，为避免覆盖正在使用的桌面配置，桌面端设置没有写入当前位置，"
             f"已放在：{destination}。要使用它们：先完全关闭 VEIL，再把里面的文件复制到 "
             f"{live_dir if live_dir else '%APPDATA%/VEIL Desktop'}。"
         )

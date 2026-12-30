@@ -220,7 +220,7 @@ def inventory(schemas, configured, *, services=None, selected=()):
     for group, entries in groups.items():
         for name, schema in entries.items():
             size = schema_bytes(schema)
-            rows.append({'name': name, 'tool': name, 'bytes': size, 'group': group})
+            rows.append({'name': name, 'bytes': size, 'group': group})
             if group is None:
                 always_on += size
             elif group not in directories or name in selected:
@@ -231,5 +231,5 @@ def inventory(schemas, configured, *, services=None, selected=()):
     over.extend({'kind': 'group', 'group': group, 'bytes': size, 'limit': BUDGET['group']}
                 for group, size in sorted(group_bytes.items()) if size > BUDGET['group'])
     rows.sort(key=lambda row: (row['group'] is not None, row['group'] or '', -row['bytes']))
-    return {'rows': rows, 'always_on_bytes': always_on, 'group_bytes': group_bytes, 'budget': dict(BUDGET),
+    return {'rows': rows, 'always_on_bytes': always_on, 'budget': dict(BUDGET),
             'over': over}

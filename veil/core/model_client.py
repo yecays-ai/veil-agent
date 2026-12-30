@@ -163,15 +163,13 @@ def _gemini_contents(messages):
     return sys_parts, contents
 
 
-def _build_gemini_payload(messages, *, max_tokens, json_output, tools, options, thinking_disabled):
+def _build_gemini_payload(messages, *, max_tokens, tools, options, thinking_disabled):
     sys_parts, contents = _gemini_contents(messages)
     gen = {'maxOutputTokens': max_tokens}
     if 'temperature' in options:
         gen['temperature'] = options['temperature']
     if 'top_p' in options:
         gen['topP'] = options['top_p']
-    if json_output:
-        gen['responseMimeType'] = 'application/json'
     if thinking_disabled:
         gen['thinkingConfig'] = {'thinkingBudget': 0}
     elif isinstance(tc := (options.get('extra_body') or {}).get('thinkingConfig'), dict):
@@ -343,10 +341,8 @@ def _plan_input(messages, tools):
     return items
 
 
-def _call_plan(client, model, messages, tools, options, *, want_message, detail, json_output=False):
+def _call_plan(client, model, messages, tools, options, *, want_message, detail):
     req = {'model': model, 'input': _plan_input(messages, tools), 'store': False, 'stream': True}
-    if json_output:
-        req['text'] = {'format': {'type': 'json_object'}}
     if effort := options.get('reasoning_effort'):
         req['reasoning'] = {'effort': effort}
     with client.responses.create(**req) as stream:
@@ -379,7 +375,7 @@ def connection_not_sent(exc):
     return isinstance(exc, APIConnectionError) and isinstance(exc.__cause__, (ConnectError, ConnectTimeout))
 
 
-def _chat_completion_payload(provider, messages, tools, options, max_tokens, disabled, json_output):
+def _chat_completion_payload(provider, messages, tools, options, max_tokens, disabled):
     request = {'model': provider['model'], 'messages': messages, 'stream': False}
     for key in ('temperature', 'top_p', 'reasoning_effort'):
         if key in options:
@@ -401,8 +397,6 @@ def _chat_completion_payload(provider, messages, tools, options, max_tokens, dis
         request['extra_body'] = body
     if options.get('extra_headers'):
         request['extra_headers'] = dict(options['extra_headers'])
-    if json_output:
-        request['response_format'] = {'type': 'json_object'}
     if tools is not None:
         request['tools'] = tools
     return request
@@ -459,9 +453,9 @@ def make_model(root, cfg, timeout=MODEL_TIMEOUT_SECONDS):
                 http_pools[base_url] = connection_pool(timeout)
             return http_pools[base_url]
 
-    def _call_gemini(p, key, messages, *, max_tokens, json_output, tools, options, thinking_disabled, message_output, detail, request_timeout):
+    def _call_gemini(p, key, messages, *, max_tokens, tools, options, thinking_disabled, message_output, detail, request_timeout):
         url = gemini_endpoint_url(p['base_url'], p['model'])
-        payload = _build_gemini_payload(messages, max_tokens=max_tokens, json_output=json_output,
+        payload = _build_gemini_payload(messages, max_tokens=max_tokens,
                                         tools=tools, options=options, thinking_disabled=thinking_disabled)
         headers = {'Content-Type': 'application/json', 'x-goog-api-key': key, 'Authorization': f'Bearer {key}',
                    **(options.get('extra_headers') or {})}
@@ -475,7 +469,7 @@ def make_model(root, cfg, timeout=MODEL_TIMEOUT_SECONDS):
             raise ProviderHTTPError(resp.status_code, resp.text[:400], response=resp)
         return _parse_gemini_response(resp.json(), want_message=tools is not None or message_output, detail=detail)
 
-    def _call(messages, *, json_output=False, max_tokens=None, thinking=None, detail=False,
+    def _call(messages, *, max_tokens=None, thinking=None, detail=False,
               tools=None, message_output=False, request_timeout=None, _provider=None, _purpose=None):
         raw_p = _provider if _provider is not None else cfg.provider
         role = _purpose or 'peter'
@@ -490,7 +484,7 @@ def make_model(root, cfg, timeout=MODEL_TIMEOUT_SECONDS):
                 with OpenAI(api_key=access_token(root), base_url=PLAN_URL, max_retries=0, timeout=duration,
                             http_client=Client(timeout=duration, follow_redirects=False)) as client:
                     return _call_plan(client, p['model'], messages, tools, options,
-                                      want_message=tools is not None or message_output, detail=detail, json_output=json_output)
+                                      want_message=tools is not None or message_output, detail=detail)
             except PlanError as exc:
                 raise RequestNotSent(str(exc)) from exc
             except RateLimitError as exc:
@@ -515,13 +509,13 @@ def make_model(root, cfg, timeout=MODEL_TIMEOUT_SECONDS):
         cap, _ = output_capacity(p, {'request_options': {role: options}}, role, tools is not None)
         req_tokens = min(req_tokens, cap) if cap else req_tokens
         if p.get('protocol') == 'gemini_native':
-            return _call_gemini(p, key, messages, max_tokens=req_tokens, json_output=json_output, tools=tools,
+            return _call_gemini(p, key, messages, max_tokens=req_tokens, tools=tools,
                                 options=options, thinking_disabled=disabled, message_output=message_output,
                                 detail=detail, request_timeout=duration)
         client = client_for(p, key=key)
         if duration != timeout:
             client = client.with_options(timeout=duration)
-        request = _chat_completion_payload(p, messages, tools, options, req_tokens, disabled, json_output)
+        request = _chat_completion_payload(p, messages, tools, options, req_tokens, disabled)
         try:
             response = client.chat.completions.create(**request)
         except APIConnectionError as exc:

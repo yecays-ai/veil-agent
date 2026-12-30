@@ -15,10 +15,9 @@
 
 请求时：有覆盖用覆盖，没有就用默认。整条替换，不留版本。
 
-## 两种登记条目
+## 登记范围
 
-- `text`：文本，可在「指令」页直接改；`editable=False` 的只读（协议、安全）。
-- `marker`：每轮由程序生成的数据（时间、召回的记忆、上次活动），没有固定原文，只显示。
+只登记有固定原文的指令，包括只能查看的协议和安全文本。时间、召回和活动等动态内容在实际请求快照中查看。
 
 人设、背景、说话样例、他记的你、你的设置**不登记在这里**：它们各有自己的页面。
 
@@ -35,7 +34,7 @@
 - 默认文本随 git 更新；你的修改在 `persona/instructions/`（不进仓库，`update-main` 不碰），所以更新不会覆盖。
 - 如果某条默认后来也改了，页面会给它标「默认已更新」，并写明你那一版仍在用。
   想改用新默认，在指令页重置该项。
-- 页面顶部会显示「你改过 N 条」，以及其中多少条的默认已更新。
+- 页面顶部会显示「你改过 N 条」，并可筛选已修改条目。
 
 ## 防写死
 
@@ -50,11 +49,11 @@
 ## 确实需要新增固定指令时
 
 1. 在 `veil/prompts/defaults/` 新建 `<分类>.<名字>.md`，写默认文本；需要动态值就写 `{name}` 占位符。
-2. 在 `veil/prompts/registry.py` 的 `ENTRIES` 里加一条 `_text(...)`（分类、中文名、注入位置、上限）。
+2. 在 `veil/prompts/registry.py` 的 `ENTRIES` 里加一条 `Entry(...)`（分类、中文名、注入位置、上限）。
 3. 代码里把原来的字符串换成 `prompts.text('<编号>')`；动态部分用 `prompts.fill(template, values)`。
 4. 跑 `python -m unittest discover -s tests -p "test_prompt_registry.py"`。
 
 ## 分类
 
-identity 人格与身份 / voice 说话方式 / background 背景资料 / memory 记忆 /
+identity 人格与身份 / voice 说话方式 / memory 记忆 /
 autonomy 自主活动 / tools 工具 / system 系统与安全 / runtime 运行时

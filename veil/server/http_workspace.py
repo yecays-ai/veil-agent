@@ -280,21 +280,6 @@ class WorkspaceRoutes:
         except OSError as exc:
             return http_response(500, {'error': f'保存失败：{exc}'})
 
-    def _desktop_icons(self, body=None):
-        from veil.windows.desktop_icons import DesktopIconsError
-
-        interaction = getattr(self.hub.chat, 'windows_interaction', None)
-        if interaction is None or interaction.desktop_icons_manager is None:
-            return http_response(503, {'error': '桌面图标服务尚未就绪。'})
-        manager = interaction.desktop_icons_manager
-        try:
-            if body is None:
-                return http_response(200, {'snapshots': manager.list_snapshots(limit=10)})
-            result = manager.restore_snapshot(snapshot_id=body.get('snapshot_id'))
-            return http_response(200, {'ok': result['status'] == 'success', 'result': result})
-        except (DesktopIconsError, UserError, ValueError, OSError) as exc:
-            return http_response(400, {'error': str(exc)})
-
     def _post_exit(self, _body):
         state = self.hub.request_stop()
         active = state in {'accepted', 'stopping'}

@@ -20,9 +20,9 @@ function openAssets() {
   return database;
 }
 
-async function readAsset<T = string | null>(id: string) {
+export async function readAsset<T = string | null>(id: string) {
   const db = await openAssets();
-  return new Promise<{ value?: T } | undefined>((resolve, reject) => {
+  return new Promise<{ value?: T; blob?: Blob } | undefined>((resolve, reject) => {
     const req = db.transaction("assets").objectStore("assets").get(id);
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -84,7 +84,7 @@ export async function savePresetList<T>(presets: T) {
   return writeAssets({ "phone:theme-presets": presets });
 }
 
-async function writeAssets(values: Record<string, unknown>) {
+export async function writeAssets(values: Record<string, unknown>, onlyMissing = false) {
   try {
     const db = await openAssets();
     await new Promise<void>((resolve, reject) => {
@@ -92,7 +92,13 @@ async function writeAssets(values: Record<string, unknown>) {
       tx.oncomplete = () => resolve();
       tx.onabort = tx.onerror = () => reject(tx.error);
       const store = tx.objectStore("assets");
-      for (const [id, value] of Object.entries(values)) store.put({ id, value });
+      for (const [id, value] of Object.entries(values)) {
+        if (!onlyMissing) store.put({ id, value });
+        else {
+          const req = store.get(id);
+          req.onsuccess = () => { if (!req.result) store.put({ id, value }); };
+        }
+      }
     });
   } catch {
     throw Error("图片未保存，请检查浏览器的可用存储空间后重试。");

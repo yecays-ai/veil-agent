@@ -62,7 +62,7 @@ class Hub:
         self.life_path = self.data_root / 'life-records.json'
         self.started_at, self.last_interaction, self.next_calendar_poll = time.time(), time.monotonic() - 1200, 0.0
         self.chat = self.memory_tools = self.acceptance_limits = self.pending = self.autonomy = self.glance = None
-        self.last_client_seen = self.models_view = self.deferred_outputs = None
+        self.models_view = self.deferred_outputs = None
         self.events, self.last_event_id = [], 0
         self.busy, self.stopping, self.stopped, self.ready, self.models_reload_pending = True, False, False, False, False
         self.message_action_busy = False

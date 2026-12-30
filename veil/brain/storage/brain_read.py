@@ -741,7 +741,7 @@ def query_recent_activity(conn, tables):
         fields, join = 'NULL AS title, NULL AS why_remembered', ''
         if 'memories' in tables:
             fields, join = 'm.title, m.why_remembered', 'LEFT JOIN memories m ON m.id=j.memory_id'
-        journal = conn.execute(f'''SELECT j.time, j.operation, j.memory_id, j.detail_json, {fields}
+        journal = conn.execute(f'''SELECT j.time, j.operation, j.memory_id, j.detail_json, j.status, {fields}
                                   FROM write_journal j {join}
                                   WHERE lower(trim(j.operation)) NOT IN ('noop','heartbeat','index_sync')
                                   ORDER BY j.seq DESC LIMIT 6''').fetchall()

@@ -1,6 +1,6 @@
-import { WIDGETS, WIDGET_SPAN, GRID_ROWS, GRID_COLS, DOCK_MAX, type DesktopState, type LayoutPresetId, type ThemeId, type BuiltinAppId } from "./types";
+import { WIDGETS, WIDGET_SPAN, GRID_ROWS, GRID_COLS, DOCK_MAX, type GridItemPosition, type WidgetInstance, type DesktopState, type LayoutPresetId, type ThemeId, type BuiltinAppId } from "./types";
 import { APP_REGISTRY, isFolderId } from "./apps";
-import { imageSource, readPhoto, readPresetList, savePresetList, type Slot } from "../lib/image-upload";
+import { imageSource, readAsset, writeAssets, readPhoto, readPresetList, savePresetList, type Slot } from "../lib/image-upload";
 
 const PRESETS: Record<LayoutPresetId, Omit<DesktopState, "theme" | "preset" | "pageCount" | "folders">> = {
   minimal: {
@@ -55,6 +55,41 @@ const PRESETS: Record<LayoutPresetId, Omit<DesktopState, "theme" | "preset" | "p
 export function createPreset(preset: LayoutPresetId, theme: ThemeId = "mist"): DesktopState {
   const base = PRESETS[preset];
   return { theme, preset, pageCount: 2, widgets: [...base.widgets], icons: [...base.icons], dock: [...base.dock], folders: {} };
+}
+
+function importLegacyLayout(defaultTheme: ThemeId, old: any, exact = false): DesktopState {
+  const next = createPreset("minimal", defaultTheme);
+  if (!old) return next;
+  const oldDefault = ["appearance", "characters", "activity", "settings", "memory", "mcp", "favorites", "brain", "diagnostics"];
+  const expected = oldDefault.map((id, index) => `${id}:1:${3 + Math.floor(index / 4)}:${1 + index % 4}`).sort().join("|");
+  const key = (row: { id: string; page: number; row: number; col: number }) =>
+     `${row.id}:${row.page}:${row.row}:${row.col}`;
+  if (
+    Array.isArray(old.iconLayout) && Array.isArray(old.dockLayout) && Array.isArray(old.widgets) &&
+    (
+      exact || old.iconLayout.map(key).sort().join("|") !== expected ||
+      old.dockLayout.join("|") !== "messages|bookkeeping|life|profile" ||
+      old.widgets.length !== 1 || old.widgets[0]?.id !== "here-there-default" ||
+      key(old.widgets[0]) !== "here-there-default:1:1:1" ||
+      old.widgets[0].size !== "4x2" || old.pageCount !== 2
+    )
+  ) {
+    next.icons = old.iconLayout
+      .filter((i: GridItemPosition) => Object.hasOwn(APP_REGISTRY, i.id))
+      .map((i: GridItemPosition) => ({ ...i, page: i.page - 1 }));
+    next.dock = old.dockLayout.filter((id: BuiltinAppId) => Object.hasOwn(APP_REGISTRY, id)).slice(0, DOCK_MAX);
+    next.widgets = old.widgets
+      .filter((w: { type: string }) => w.type === "here-there" || w.type === "clock")
+      .map(({ id, type, size, page, row, col }: WidgetInstance & { type: string }) => ({
+        id, kind: type === "here-there" ? "couple-days" : "clock-minimal", size, page: page - 1, row, col,
+      }));
+    next.pageCount = Math.max(1, Math.min(8, Number(old.pageCount) || 2));
+  }
+  if (typeof old.profile?.wallpaper?.blur === "number") next.wallpaperBlur = Math.max(0, Math.min(24, old.profile.wallpaper.blur));
+  if (typeof old.profile?.wallpaper?.opacity === "number") next.wallpaperScrim = Math.max(0, Math.min(85, Math.round(100 * (1 - old.profile.wallpaper.opacity))));
+  if (old.profile?.wallpaper?.fit === "contain") next.wallpaperFit = "contain";
+  if (old.profile) next.legacyDecoration = legacyDecoration(old.profile);
+  return next;
 }
 
 const slots: Slot[] = ["wallpaper", "polaroid", ...Object.keys(APP_REGISTRY).map(id => "icon:" + id as Slot)];
@@ -162,6 +197,90 @@ function validateSnapshot(value: unknown): ThemeSnapshot {
     safePhotos[slot] = source;
   }
   return { layout, photos: safePhotos };
+}
+
+// One-time upgrade before the homepage can read or write the v2 stores.
+const layoutKey = "veil.phone.desktop.layout.v2";
+const migratedKey = "veil.phone.appearance.migrated.v2";
+async function legacyPhoto(value: unknown) {
+  if (typeof value !== "string" || !/^appearance-asset:[a-f0-9]{64}$/.test(value)) return imageSource(value);
+  const blob = (await readAsset(value.slice(17)))?.blob;
+  if (!blob) return null;
+  const source = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+  return imageSource(source);
+}
+async function upgradeDecoration(layout: DesktopState, profile: unknown) {
+  const dock = record(layout.legacyDecoration?.dock);
+  if (Object.keys(dock).length) dock.image = await legacyPhoto(record(record(profile).dock).image);
+}
+
+export async function migratePhoneAppearance(theme: ThemeId) {
+  if (localStorage.getItem(migratedKey)) return;
+  const parse = (raw: string | null) => { try { return record(JSON.parse(raw ?? "null")); } catch { return {}; } };
+  const rawLayout = localStorage.getItem(layoutKey);
+  const layout = parse(rawLayout), legacy = parse(localStorage.getItem("companion-phone.appearance.v1"));
+  const current = record(legacy.current), profile = record(current.profile);
+  const wallpaper = localStorage.getItem("veil.phone.desktop.wallpaper.v1");
+  const polaroid = localStorage.getItem("veil.phone.polaroid.photo.v1");
+  const values: Record<string, unknown> = {};
+  async function missingPhoto(slot: Slot, source: unknown) {
+    const id = "phone:" + slot;
+    if (source == null || await readAsset(id)) return;
+    const photo = await legacyPhoto(source);
+    if (photo || source === "") values[id] = photo;
+  }
+  // The old separate key takes priority; an empty string explicitly cleared wallpaper.
+  if ((wallpaper !== null || record(profile.wallpaper).source) && !await readAsset("phone:wallpaper"))
+    await missingPhoto("wallpaper", wallpaper === "" ? "" : await legacyPhoto(wallpaper) ?? record(profile.wallpaper).source);
+  await missingPhoto("polaroid", polaroid);
+  for (const [id, source] of Object.entries(record(rawLayout !== null ? layout.iconImages : profile.icons))) {
+    if (knownApp(id)) await missingPhoto(`icon:${id}`, source);
+  }
+  if (Array.isArray(legacy.presets) && !await readAsset("phone:theme-presets")) {
+    const presets: NamedPreset[] = [];
+    for (const value of legacy.presets.slice(0, 10)) {
+      const p = record(value), old = record(p.snapshot), oldProfile = record(old.profile);
+      if (oldProfile.version !== 1 || !Array.isArray(old.iconLayout) || !Array.isArray(old.widgets) || !Array.isArray(old.dockLayout)) continue;
+      let oldLayout: DesktopState;
+      try { oldLayout = validateLayout(importLegacyLayout(theme, old, true)); } catch { continue; }
+      await upgradeDecoration(oldLayout, oldProfile);
+      const photos = {} as ThemeSnapshot["photos"];
+      let complete = true;
+      for (const slot of slots) {
+        const source = slot === "wallpaper" ? record(oldProfile.wallpaper).source :
+          slot === "polaroid" ? null : record(oldProfile.icons)[slot.slice(5)];
+        photos[slot] = await legacyPhoto(source);
+        if (source && !photos[slot]) complete = false;
+      }
+      if (!complete) continue; // Leave damaged original presets intact instead of fabricating missing images.
+      presets.push({ id: typeof p.id === "string" ? p.id : crypto.randomUUID(), name: String(p.name || "旧主题").slice(0, 60),
+        snapshot: { layout: oldLayout, photos } });
+    }
+    if (presets.length || legacy.presets.length === 0) values["phone:theme-presets"] = presets;
+  }
+  let nextLayout: DesktopState | undefined;
+  if (rawLayout === null && legacy.current) {
+    try { nextLayout = validateLayout(importLegacyLayout(theme, current)); } catch { /* Invalid layouts remain in the original storage. */ }
+    if (nextLayout) await upgradeDecoration(nextLayout, profile);
+  }
+  const dockSource = record(record(layout.legacyDecoration).dock).image;
+  const dockPhoto = typeof dockSource === "string" && dockSource.startsWith("appearance-asset:") ? await legacyPhoto(dockSource) : null;
+  if (Object.keys(values).length) await writeAssets(values, true);
+  const latestRaw = localStorage.getItem(layoutKey);
+  if (nextLayout && latestRaw === null) localStorage.setItem(layoutKey, JSON.stringify(nextLayout));
+  else if (dockPhoto && latestRaw !== null) {
+    const latest = parse(latestRaw), dock = record(record(latest.legacyDecoration).dock);
+    if (dock.image === dockSource) {
+      dock.image = dockPhoto; // Only convert the same reference; preserve any concurrent edits.
+      localStorage.setItem(layoutKey, JSON.stringify(latest));
+    }
+  }
+  localStorage.setItem(migratedKey, "1");
 }
 
 export async function captureTheme(layout: DesktopState): Promise<ThemeSnapshot> {

@@ -31,7 +31,11 @@ const McpToolsView = lazy(() => import("./components/McpToolsView").then((m) => 
 const LiveProfileView = lazy(() => import("./components/CompanionProfileView").then((m) => ({ default: m.LiveProfileView })));
 const LiveLifeRecordsView = lazy(() => import("./components/LifeRecordsView").then((m) => ({ default: m.LiveLifeRecordsView })));
 const PhoneActivity = lazy(() => import("./components/PhoneActivity"));
-const PhoneHomeShell = lazy(() => import("../phone/PhoneHomeShell").then((m) => ({ default: m.PhoneHomeShell })));
+const PhoneHomeShell = lazy(async () => {
+  const { migratePhoneAppearance } = await import("../phone/model/presets");
+  await migratePhoneAppearance(initialTheme());
+  return { default: (await import("../phone/PhoneHomeShell")).PhoneHomeShell };
+});
 
 const phone = location.pathname.startsWith("/mobile") ? installMobileTransport() : null;
 const params = new URLSearchParams(location.search);
@@ -236,6 +240,12 @@ function useAppearance() {
     };
     void bridge.getVisualTheme?.().then(applyTheme);
     void bridge.getAvatar().then(setAvatar).catch(() => {});
+    // The current key (including an explicit empty value) also records successful migration.
+    if (phone && localStorage.getItem("veil.desktop.wallpaper") === null)
+      void bridge.request("/api/mobile/background").then(response => {
+        if (response.ok && (response.data.dataUrl === null || typeof response.data.dataUrl === "string") &&
+            localStorage.getItem("veil.desktop.wallpaper") === null) updateWallpaper(response.data.dataUrl);
+      }).catch(() => {});
     const appearanceChanged = (event: StorageEvent) => { if (event.key === APPEARANCE_KEY) setAppearance(loadAppearance()); };
     window.addEventListener("storage", appearanceChanged);
     const offTheme = bridge.onThemeChanged?.(applyTheme);

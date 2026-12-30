@@ -387,9 +387,8 @@ class PausedTasks:
 
     def save_paused_task(self, chat, *, request_id, goal, input_text,
                          failure_reason, failed_candidates=(),
-                         cost_cny='0', task_id='', reply_route=None, reply_origin=None):
+                         task_id='', reply_route=None, reply_origin=None):
         run_id = chat.bg.run_id if chat.bg else None
-        charges = self._charges(run_id)
         with self.store.mutex:
             state = read_routing_state(self.path)
             if chat.bg and chat.bg.stopped:
@@ -419,7 +418,6 @@ class PausedTasks:
                 'task_id': str(task_id or ''),
                 'goal': str(goal or ''),
                 'input_text': str(input_text or ''),
-                'cost_cny': str(cost_cny), **charges,
                 'failure_reason': _redact(failure_reason),
                 'failed_candidates': list(failed_candidates or ())[:10],
                 'resume_after': self._earliest_resume_after(chat, 'autonomy', state),
@@ -487,7 +485,6 @@ class PausedTasks:
 
     def _finish_claim(self, claimed, completed, failure=None, *, suspended=False):
         task_id = claimed['id']
-        charges = self._charges(claimed.get('autonomy_run_id'))
         with self.store.mutex:
             state = read_routing_state(self.path)
             task = self._find(state, task_id)
@@ -495,7 +492,6 @@ class PausedTasks:
                 self._claimed_task_id = None
             if not task or task['status'] != 'resuming':
                 return task
-            task.update(charges)
             if suspended:
                 task.update(status='waiting', resume_attempts=max(0, task['resume_attempts'] - 1))
                 self._save(state)
@@ -579,7 +575,7 @@ class PausedTasks:
             task['updated_at'] = now_dt.isoformat()
             self._save(state)
             self._claimed_task_id = task['id']
-        return {**task, **self._charges(task.get('autonomy_run_id'))}
+        return task
 
     def resume(self, chat, task, output, runner, publish_receipt):
         task_id = task.get('id')
