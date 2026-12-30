@@ -95,23 +95,25 @@ daily_budget_cny = "2"
         self.assertEqual(signal(token='invalid')[0], 403)
         self.assertEqual(signal(reason='unknown')[0], 400)
         from docs.examples.garden_wake_inject import deliver
-        from veil.server.http_transport import http_response
-        from veil.server.local_http import LocalRequestHandler, save_endpoint
+        from veil.server.local_http import save_endpoint
 
         endpoint = self.root / 'synthetic-endpoint.json'
-        save_endpoint(endpoint, server.server_address[1], 'synthetic-wake-token')
         envelope = {'version': 1, 'type': 'garden_wake', 'reason': 'game_turn_required',
                     'message': 'untrusted remote text must not reach the model'}
-        # This branch predates the role identity field; remove temporary health fixture after #780 merges.
-        with patch.dict(LocalRequestHandler.GET_ROUTES, {'/api/health': lambda _h, _q: http_response(200, {
-                'role_id': 'test', 'ready': True, 'stopped': False})}):
-            with self.assertRaises(ValueError):
-                deliver(endpoint, 'other', envelope)
-            with self.assertRaises(ValueError):
-                deliver(endpoint, '', envelope)
-            with self.assertRaises(ValueError):
-                deliver(endpoint, 'test', {**envelope, 'reason': 'unknown'})
+        save_endpoint(endpoint, server.server_address[1], 'synthetic-wake-token', role_id='other')
+        with self.assertRaises(ValueError):
+            deliver(endpoint, 'other', envelope)  # stale endpoint metadata; actual health identifies test
+        save_endpoint(endpoint, server.server_address[1], 'invalid', role_id='test')
+        with self.assertRaises(ValueError):
             deliver(endpoint, 'test', envelope)
+        save_endpoint(endpoint, server.server_address[1], 'synthetic-wake-token', role_id='test')
+        with self.assertRaises(ValueError):
+            deliver(endpoint, 'other', envelope)
+        with self.assertRaises(ValueError):
+            deliver(endpoint, '', envelope)
+        with self.assertRaises(ValueError):
+            deliver(endpoint, 'test', {**envelope, 'reason': 'unknown'})
+        deliver(endpoint, 'test', envelope)
         self.assertTrue(self.controller.garden_wake_pending)
         self.assertTrue(self.hub.stop_turn('all'))
         self.assertEqual(signal(), (202, {'accepted': True, 'coalesced': False}))

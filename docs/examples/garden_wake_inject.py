@@ -14,6 +14,8 @@ def deliver(endpoint_file, role_id, event):
             or not isinstance(event.get('message'), str)):
         raise ValueError('Unsupported Garden wake envelope.')
     endpoint = json.loads(Path(endpoint_file).read_text(encoding='utf-8'))
+    if endpoint.get('role_id') != role_id:
+        raise ValueError('The local endpoint belongs to a different role.')
     port, token = endpoint['port'], endpoint['token']
     if type(port) is not int or not 0 < port < 65536 or not isinstance(token, str) or not token:
         raise ValueError('Invalid local VEIL endpoint.')
@@ -23,7 +25,7 @@ def deliver(endpoint_file, role_id, event):
         conn.request('GET', '/api/health', headers=headers)
         response = conn.getresponse()
         health = json.loads(response.read(8192))
-        if response.status != 200 or health.get('role_id') != role_id or not health.get('ready') or health.get('stopped'):
+        if response.status != 200 or health.get('role_id') != role_id or not health.get('ready') or health.get('stopping') or health.get('stopped'):
             raise ValueError('The selected VEIL role is not ready.')
         conn.request('POST', '/api/garden/wake', body=json.dumps({'role_id': role_id, 'reason': event['reason']}), headers=headers)
         response = conn.getresponse()
