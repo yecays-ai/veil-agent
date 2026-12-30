@@ -166,7 +166,6 @@ export function SettingsAppearanceTab(props: AppearanceProps & { configOverview:
                   <span className="text-[13.5px] font-semibold text-ink">{card.cardName}</span>
                   <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: card.accent }} />
                 </div>
-                <p className="text-[11.5px] mt-0.5 text-ink-muted">{card.desc}</p>
               </button>
             );
           })}

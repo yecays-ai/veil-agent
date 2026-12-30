@@ -147,7 +147,7 @@ export const WalletPage: React.FC<WalletPageProps> = (props) => {
               <MinimalSpiderMark className="w-6 h-6 text-ledger-ink" />
             </div>
 
-            <div className="mt-3 text-[11.5px] text-ledger-ink-muted">总余额 · 口袋里的零花钱</div>
+            <div className="mt-3 text-[11.5px] text-ledger-ink-muted">零花钱余额</div>
             <div className="mt-1 font-serif-num text-[38px] leading-[1.08] font-semibold tracking-[-0.02em] text-ledger-ink">
               {formatSignedCurrency(peterWalletState.pocketBalance)}
             </div>
@@ -275,7 +275,7 @@ export const WalletPage: React.FC<WalletPageProps> = (props) => {
               <SilkHeartMark className="w-5 h-5 text-[#C8645E]" />
             </div>
 
-            <div className="mt-3 text-[11.5px] text-ledger-ink-muted">总余额 · 名下账户汇总</div>
+            <div className="mt-3 text-[11.5px] text-ledger-ink-muted">账户总余额</div>
             <div className="mt-1 font-serif-num text-[38px] leading-[1.08] font-semibold tracking-[-0.02em] text-ledger-ink">
               {formatSignedCurrency(props.lanWallet.balance)}
             </div>

@@ -44,9 +44,7 @@ function RecordWidget({ vinyl }: { vinyl: boolean }) {
       <button type="button" aria-label="黑胶动画" aria-pressed={playing} className="widget-card-inner widget-surface wf-vinyl" onClick={toggle}>
         <div className={`wf-vinyl-arm ${playing ? "playing" : ""}`} />
         <div className={`wf-vinyl-disc ${playing ? "playing" : ""}`}><div className="wf-vinyl-hole" /></div>
-        <div className="text-[10.5px] font-semibold" style={{ color: "var(--veil-ink-secondary)" }}>
-          {playing ? "正在旋转 · 轻触暂停" : "已暂停 · 轻触旋转"}
-        </div>
+        {!playing && <span className="text-[10.5px] text-ink-secondary">已暂停</span>}
       </button>
     );
   }
@@ -173,13 +171,12 @@ export function WidgetCard({ kind, summary }: { kind: WidgetKind; summary: LiveP
         <div className="widget-card-inner wf-receipt-shell flex">
           <div className="wf-receipt-paper relative size-full flex flex-col justify-between">
             <div>
-              <div className="flex justify-between text-[9px] opacity-65"><span>VEIL LEDGER</span><span>LIVE</span></div>
+              <div className="flex justify-between text-[9px] opacity-65"><span>VEIL LEDGER</span>{summary.balanceYuan === null && <span>待连接</span>}</div>
               <hr className="wf-receipt-dash border-0" />
               <div className="text-[18px] font-bold tracking-[-0.03em] my-0.5">{formattedBalance}</div>
             </div>
             <div className="flex flex-col gap-[2.5px] text-[10px]">
-              <div className="flex justify-between"><span>零花余额</span><span>{summary.balanceYuan !== null ? "已同步" : "待连接"}</span></div>
-              <div className="flex justify-between opacity-65"><span>轻点查看账本</span><span>↗</span></div>
+              <div className="flex justify-between"><span>零花余额</span><span>↗</span></div>
               <hr className="wf-receipt-dash border-0" />
               <div className="wf-barcode h-4 w-full mt-1" aria-hidden="true" />
             </div>

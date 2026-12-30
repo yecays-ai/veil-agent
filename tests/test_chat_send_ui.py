@@ -564,12 +564,13 @@ class ChatSendUITests(unittest.TestCase):
         fixture.model.return_value = (_text_message('Received'), 100, 20, 0)
         with chat_browser(fixture, token) as (browser, port, expect):
             desk = desktop_page(browser, request)
-            phone = browser.new_page(is_mobile=True, has_touch=True)
+            phone = browser.new_page(viewport={"width": 320, "height": 700}, is_mobile=True, has_touch=True)
             open_phone_chat(phone, port, token)
             phone.get_by_role('button', name='查找聊天记录').click()
             search = phone.get_by_role('dialog', name='查找聊天记录')
             search.locator('input').first.fill('Mango')
             expect(search).to_contain_text('没有找到匹配的记录')
+            expect(search.get_by_role("button", name="关闭查找")).to_be_in_viewport(ratio=1)
             draft = desk.locator('[data-chat-draft]')
             draft.fill('Mango')
             draft.press('Enter')
@@ -579,6 +580,40 @@ class ChatSendUITests(unittest.TestCase):
             expect(search.get_by_text('Mango', exact=True)).to_be_visible()
             search.get_by_text('Mango', exact=True).click()
             expect(phone.get_by_text('Mango', exact=True)).to_be_visible()
+
+    def test_life_board_folds_completed_and_completes_live_deadline(self):
+        from datetime import date, timedelta
+        fixture, token, request = self.paired_chat()
+        records = fixture.hub.chat.life_records
+        due = (date.today() - timedelta(days=6)).isoformat()
+        records.write({"kind": "deadline", "title": "Finished commission", "date": due, "state": "completed"}, "user")
+        records.write({"kind": "plan", "title": "Finished character plan", "date": due, "state": "completed"}, "character")
+        title = "CurrentCommissionWithALongUnbrokenProjectName"
+        records.write({"kind": "deadline", "title": title, "date": due}, "user")
+        with chat_browser(fixture, token) as (browser, port, expect):
+            desk = desktop_page(browser, request, '?view=life')
+            phone = browser.new_page(viewport={"width": 320, "height": 720}, is_mobile=True, has_touch=True)
+            phone.goto(f"http://127.0.0.1:{port}/mobile/?t={token}&view=life")
+            phone.get_by_role("tab", name="计划与票根").click()
+            for page in (desk, phone):
+                expect(page.get_by_text("已完成与历史（2）", exact=True)).to_be_visible()
+                expect(page.get_by_text("Finished commission", exact=True)).not_to_be_visible()
+                expect(page.get_by_text("Finished character plan", exact=True)).not_to_be_visible()
+                heading = page.get_by_role("heading", name=title)
+                expect(heading).to_be_visible()
+                self.assertTrue(heading.evaluate("el => el.scrollWidth <= el.clientWidth"))
+                expect(page.get_by_text("已逾期", exact=True)).to_be_visible()
+            ticket = phone.locator("article").filter(has_text=title)
+            ticket.get_by_role("button", name="标记完成").click()
+            expect(phone.get_by_text("已完成与历史（3）", exact=True)).to_be_visible()
+            expect(phone.get_by_text(title, exact=True)).not_to_be_visible()
+            phone.get_by_text("已完成与历史（3）", exact=True).click()
+            expect(phone.get_by_text("Finished commission", exact=True)).to_be_visible()
+            expect(phone.get_by_text("Finished character plan", exact=True)).to_be_visible()
+            expect(phone.get_by_text(title, exact=True)).to_be_visible()
+            expect(phone.get_by_text("已逾期", exact=True)).to_have_count(0)
+            self.assertTrue(any(row["title"] == title and row["state"] == "completed"
+                                for row in request("/api/life")["data"]["records"]))
 
     def test_open_calendar_sees_character_writes_and_rejects_stale_form(self):
         from datetime import date
@@ -699,12 +734,15 @@ class ChatSendUITests(unittest.TestCase):
             expect(balance).to_contain_text('100.50')
             account=next(a for a in request('/api/bookkeeping')['data']['accounts'] if a['name']=='Test cash')
             fr.get_by_role('button',name='记一笔').click()
+            page.set_viewport_size({'width': 320, 'height': 700})
+            expect(fr.get_by_role('button', name='退格删除')).to_be_in_viewport(ratio=1)
             fr.get_by_placeholder('写一句备注或名称...').fill('Lunch fixture')
             fr.get_by_label('支付账户').select_option(account['id'])
             for key in ['1','2','.','3','4']:
                 fr.get_by_role('button',name=key,exact=True).click()
             fr.get_by_role('button',name='确定',exact=True).click()
             expect(fr.get_by_text('本月支出',exact=False).first).to_be_visible()
+            page.set_viewport_size({'width': 430, 'height': 932})
             self.assertEqual(account_balance(),8816)
             fr.get_by_role('button',name='流水',exact=True).click()
             fr.get_by_text('Lunch fixture',exact=True).click()
@@ -1383,6 +1421,24 @@ class ChatSendUITests(unittest.TestCase):
                 red,green,blue=saved.getpixel((256,256))
                 self.assertGreater(red,200)
                 self.assertLess(blue,50)
+
+    def test_phone_bilingual_messages_fit_between_header_and_composer(self):
+        fixture, token, _ = self.paired_chat()
+        for i in range(8):
+            fixture.hub.push("assistant", f"Did you save me a seat? {i}", message_id=f"seat-{i}", history=True)
+        with chat_browser(fixture, token) as (browser, port, expect):
+            page = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+            page.route("**/api/chat/translate*", lambda route: route.fulfill(json={"translation": "给我留座了吗？"}))
+            page.add_init_script("localStorage.setItem('veil.chat.translation', '1')")
+            page.goto(f"http://127.0.0.1:{port}/mobile/?t={token}&view=chat")
+            translations = page.get_by_text("给我留座了吗？", exact=True)
+            expect(translations).to_have_count(8)
+            first = page.get_by_text("Did you save me a seat? 0", exact=True)
+            expect(first).to_be_in_viewport(ratio=1)
+            self.assertGreaterEqual(first.bounding_box()["y"], page.locator(".veil-chat-header-name").bounding_box()["y"] +
+                                    page.locator(".veil-chat-header-name").bounding_box()["height"])
+            self.assertLess(translations.last.bounding_box()["y"] + translations.last.bounding_box()["height"],
+                            page.locator("[data-chat-draft]").bounding_box()["y"])
 
     def test_phone_chat_appearance_restored_and_applied(self):
         from PIL import Image

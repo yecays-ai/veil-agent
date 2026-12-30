@@ -104,14 +104,14 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
   return (
     <div className="px-4 pt-1.5 pb-6 space-y-3.5">
       <div className="warm-card rounded-[20px] px-3.5 py-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="inline-flex items-center gap-1">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-1 whitespace-nowrap">
             {arrow(-1)}
             <span className="text-[13.5px] font-semibold text-ledger-ink tabular-nums px-1">{label}</span>
             {arrow(1)}
           </div>
 
-          <div className="flex items-baseline gap-3 text-[11px] tabular-nums">
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[11px] tabular-nums whitespace-nowrap">
             <span className="text-ledger-ink-muted">
               支{' '}
               <span className="font-serif-num text-[13px] font-semibold text-ledger-ink">
@@ -127,7 +127,7 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
           </div>
         </div>
 
-        <div className="mt-3 pt-2.5 border-t border-ledger-surface-muted flex items-center justify-between gap-2">
+        <div className="mt-3 pt-2.5 border-t border-ledger-surface-muted flex flex-wrap items-center justify-between gap-2">
           <Segmented label="按成员筛选" value={filter.member} options={[{id:'all',label:'两人'},{id:'lan',label:names.lan},{id:'peter',label:names.peter}]} onChange={(member)=>onChangeFilter({...filter,member})}/>
           <div className="flex items-center gap-1.5">
             <Segmented label="按收支筛选" buttonClass="px-2 py-1 text-[11px] rounded-[8px]" value={filter.type}

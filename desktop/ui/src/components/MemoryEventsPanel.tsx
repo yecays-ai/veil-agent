@@ -113,7 +113,7 @@ export function MemoryEventsPanel(props: {
         selected={!!story}
         scroll
         onBack={() => { if (canLeave()) { detail.cancel(); setStory(null); setStageIds([]); setStageTarget(""); } }}
-        emptyText="选择一段经历"
+        emptyText={visible.length ? "选择一段经历" : undefined}
         list={
           <>
             {loading && <p className="text-xs text-ink-muted">读取中…</p>}
@@ -133,7 +133,7 @@ export function MemoryEventsPanel(props: {
                 </span>
               </button>
             ))}
-            {!loading && !stories.length && !error && <p className="text-sm text-ink-muted">暂无共同经历</p>}
+            {!loading && !visible.length && !error && <p className="text-sm text-ink-muted">{stories.length ? "没有找到经历" : "暂无共同经历"}</p>}
           </>
         }
       >

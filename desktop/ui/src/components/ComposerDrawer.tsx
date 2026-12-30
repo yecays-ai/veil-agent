@@ -300,8 +300,7 @@ export function ComposerDrawer({
                   style={{ backgroundColor: "var(--veil-surface-strong)", border: "1px dashed var(--veil-border-strong)" }}
                 >
                   <Upload className="w-5 h-5 text-accent" />
-                  <span className="text-[13px] font-medium">选择本地图片、视频或 PDF</span>
-                  <span className="text-[11.5px] text-ink-muted">支持多选上传</span>
+                  <span className="text-[13px] font-medium">选择图片、视频或 PDF（可多选）</span>
                 </button>
               </div>
             </>

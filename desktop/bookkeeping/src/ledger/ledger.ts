@@ -66,7 +66,6 @@ export const CARD_BACKGROUND_PRESETS: CardBackgroundPreset[] = [
   {
     id: 'silk-dusk',
     name: '雾蓝黄昏',
-    subtitle: '微光海岸线',
     kind: 'image',
     imageUrl: silkDusk,
     gradientClass: 'from-[#364954] via-[#405561] to-[#26343D]',
@@ -74,7 +73,6 @@ export const CARD_BACKGROUND_PRESETS: CardBackgroundPreset[] = [
   {
     id: 'midtown-night',
     name: '中城天台',
-    subtitle: '雨后纽约夜色',
     kind: 'image',
     imageUrl: midtownNight,
     gradientClass: 'from-[#22344D] via-[#2B3D57] to-[#1A2434]',
@@ -82,7 +80,6 @@ export const CARD_BACKGROUND_PRESETS: CardBackgroundPreset[] = [
   {
     id: 'crimson-silk',
     name: '蛛丝绯绸',
-    subtitle: '暗红哑光丝纹',
     kind: 'image',
     imageUrl: crimsonSilk,
     gradientClass: 'from-[#5A262D] via-[#451D23] to-[#291115]',
@@ -90,21 +87,18 @@ export const CARD_BACKGROUND_PRESETS: CardBackgroundPreset[] = [
   {
     id: 'warm-espresso',
     name: '暖栗拿铁',
-    subtitle: '温柔可可纸感',
     kind: 'gradient',
     gradientClass: 'from-[#57483F] via-[#473B34] to-[#342B26]',
   },
   {
     id: 'midnight-web',
     name: '晚风暮红',
-    subtitle: '蓝红微光渐变',
     kind: 'gradient',
     gradientClass: 'from-[#2D445E] via-[#443C54] to-[#69393E]',
   },
   {
     id: 'sage-mist',
     name: '冬日桉叶',
-    subtitle: '静谧鼠尾草绿',
     kind: 'gradient',
     gradientClass: 'from-[#425B54] via-[#354B45] to-[#263733]',
   },
