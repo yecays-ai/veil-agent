@@ -144,6 +144,30 @@ class ChatSendUITests(unittest.TestCase):
 
         return fixture, token, request
 
+    def test_phone_new_conversation_can_queue_while_replying(self):
+        fixture, token, _ = self.paired_chat()
+        chat = fixture.hub.chat
+        fixture._attach_chat(chat)
+        fixture.hub.busy = True
+        with chat_browser(fixture, token) as (browser, port, expect):
+            phone = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+            open_phone_chat(phone, port, token)
+            phone.get_by_role('button', name='聊天设置').tap()
+            new_chat = phone.get_by_role('button', name='新对话', exact=True)
+            expect(new_chat).to_be_enabled(timeout=3000)
+            new_chat.tap()
+            confirm = phone.get_by_role('alertdialog', name='新对话')
+            expect(confirm).to_be_visible()
+            expect(confirm.get_by_role('button', name='开始')).to_be_enabled()
+            with phone.expect_response(lambda response: '/api/send' in response.url) as receipt:
+                confirm.get_by_role('button', name='开始').tap()
+            self.assertEqual(receipt.value.status, 200)
+            self.assertEqual(str(fixture.hub.input_coordinator.peek_head()), '/new')
+            self.assertFalse(any(e['kind'] == 'reset' for e in fixture.hub.events))
+            fixture._run_one_chat_input(chat)
+            self.assertTrue(any(e['kind'] == 'reset' for e in fixture.hub.events))
+            fixture.model.assert_not_called()
+
     def test_band_setup_scans_only_on_request_and_requires_confirmation(self):
         fixture, token, _ = self.paired_chat()
         band = dict(name='HUAWEI Band 9', target='fixture-band')

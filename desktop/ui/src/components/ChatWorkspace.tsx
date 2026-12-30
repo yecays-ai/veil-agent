@@ -239,7 +239,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
     [pageMessages, stickers, stickerCatalog.history, revealedWhispers, showInteraction],
   );
 
-  const newConversationDisabled = !snapshot?.ready || snapshot.stopped || chatOccupied || sending;
+  const newConversationDisabled = !snapshot?.ready || snapshot.stopped || snapshot.message_action_busy || sending;
   const latestUser = messages.filter((m) => m.sender === "user" && isConversationMessage(m)).at(-1);
   const typing =
     (replying || queuedReplies > 0) &&
@@ -351,7 +351,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
       </ModalShell>
       <ModalShell open={confirmNew} onClose={() => setConfirmNew(false)} ariaLabel="新对话" maxWidth="max-w-[320px]" zIndex="z-[90]" role="alertdialog">
         <h2 className="text-base font-medium">开启新对话？</h2>
-        <p className="mt-2 text-sm text-ink-muted">历史聊天会保留，只重置当前对话上下文。</p>
+        <p className="mt-2 text-sm text-ink-muted">{replying ? "当前回复结束后开启新对话，历史聊天会保留。" : "历史聊天会保留，只重置当前对话上下文。"}</p>
         <div className="flex justify-end gap-2 mt-4">
           <button type="button" onClick={() => setConfirmNew(false)} className="px-4 py-2 rounded-full text-sm">取消</button>
           <button type="button" disabled={newConversationDisabled} onClick={() => { if (newConversationDisabled || lock.current) return; setConfirmNew(false); setChatSettingsOpen(false); void delivery.send("/new"); }} className="px-4 py-2 rounded-full text-sm bg-accent-soft text-accent">开始</button>
