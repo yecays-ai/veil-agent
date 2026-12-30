@@ -582,13 +582,11 @@ class AutonomyController:
 
     def status(self):
         next_at, next_reason = self._next_wake_details()
-        history = _activity_history(self.chat, self.rows[-20:])
-        last = history[-1] if history else None
         return {
             'next_wake_at': next_at.isoformat() if next_at else None,
             'next_wake_reason': '当前没有已排定的唤醒时间。' if next_at is None and next_reason is None else next_reason,
-            'last_result': (f"{last['result']}：{last['result_reason']}" if last else '')[:180],
-            'last_activity': last, 'activity_history': history, 'activity_stats': daily_activity_stats(self.rows),
+            'activity_history': _activity_history(self.chat, self.rows[-20:]),
+            'activity_stats': daily_activity_stats(self.rows),
             'autonomy_busy': self.active, 'wakes_today': self._eligible_count(), 'daily_max_runs': self.daily_max_runs,
             'quiet_hours': self.quiet_text() or None, 'quiet_enabled': self.quiet_enabled(), 'rhythm': self.rhythm_text(),
             'scheduled_wakes': [{'id': a['alarm_id'], 'at': a['at'], 'note': a['reason']} for a in self._pending_alarms()],

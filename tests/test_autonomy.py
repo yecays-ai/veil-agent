@@ -453,14 +453,14 @@ daily_budget_cny = "2"
         else:
             controller.run()
             self.assertFalse(self.store.read(chat.path))
-            self.assertEqual(controller.status()['last_activity']['result'], '搁置')
+            self.assertEqual(controller.status()['activity_history'][-1]['result'], '搁置')
             self.hub.input_coordinator.set_composing(False)
             self.hub._flush_autonomy_messages()
         self.hub._flush_autonomy_messages()
         store = Store(self.store.root)
         self.assertEqual(len(store.read(chat.path)), 1)
         restarted = AutonomyController(Chat(cfg, store, self.budget, self.model), self.hub)
-        last = restarted.status()['last_activity']
+        last = restarted.status()['activity_history'][-1]
         self.assertEqual(last['tools'][0]['state'], '成功')
         self.assertEqual(last['result'], '被打断' if interrupted else '已结束')
         self.assertNotIn('awaiting_delivery', last)
@@ -917,7 +917,7 @@ daily_budget_cny = "2"
         with self.chat.background_turn(run_id):
             request, amount = self.budget.reserve(self.cfg)
             self.budget.mark_dispatched(request)
-        pending = self.controller.status()['last_activity']
+        pending = self.controller.status()['activity_history'][-1]
         self.assertEqual(Decimal(pending['pending_cny']), amount)
         self.assertEqual(pending['cost_cny'], original['cost_cny'])
         self.assertIn('待结', activity_command(self.chat, self.controller))
@@ -1689,13 +1689,11 @@ daily_budget_cny = "2"
     def test_interrupted_write_is_blocked_in_next_actual_wake(self):
         from test_tools import ToolLoopTests
 
-        from veil.system.runtime_monitor import RuntimeMonitor
 
         helper = ToolLoopTests()
         controller, model, tools = self.progress_chat(RuntimeError('fictional provider interruption'))
         chat = controller.chat
         chat.cfg.provider['max_input_tokens'] = 12_000
-        chat.runtime_monitor = RuntimeMonitor(self.store, self.cfg.id, self.activity.enabled)
         tools.preview_summary.side_effect = lambda name, args: args['path']
         lab = self.root / 'lab'
         lab.mkdir()
@@ -1711,7 +1709,6 @@ daily_budget_cny = "2"
         tools.invoke.side_effect = apply_write
         controller.run()
         self.assertTrue(self.activity.enabled())
-        self.assertEqual(chat.runtime_monitor.snapshot()['code'], 'side_effect_result_unknown')
         self.assertTrue(any(row['state'] == '结果未知' for row in self.store.read('test/tools.jsonl')))
         same = helper.tool_call('scribble',
             '{"operation":"append","path":"lab/progress.md","content":"fixture"}', 'new-id')
@@ -1754,10 +1751,10 @@ daily_budget_cny = "2"
             {'tool': 'pulse', 'path': 'pulse', 'state': '出错'}],
             lab_files_changed=['lab/progress.md', 'lab/progress.md'])
         original = self.store.read('test/autonomy.jsonl')
-        shown = self.controller.status()['last_activity']
+        shown = self.controller.status()['activity_history'][-1]
         self.assertEqual(shown['result'], '完成')
         self.assertTrue(any(t['state'] == '出错' for t in shown['tools']))
-        self.assertNotIn('本次决定结束', self.controller.status()['last_result'])
+        self.assertNotIn('本次决定结束', shown['result_reason'])
         self.assertEqual(shown['lab_files_changed'], ['lab/progress.md'])
         self.assertEqual(self.store.read('test/autonomy.jsonl'), original)
 
@@ -1842,7 +1839,7 @@ daily_budget_cny = "2"
         controller, _, tools = self.progress_chat((final, 100, 20, 0))
         tools.invoke.return_value = ('Approval timed out.', '已暂缓', 'lab/progress.md')
         controller.run()
-        row = controller.status()['last_activity']
+        row = controller.status()['activity_history'][-1]
         self.assertEqual(row['result'], '已结束')
         self.assertEqual(row['tools'][0]['state'], '已暂缓')
 
@@ -1997,7 +1994,7 @@ daily_budget_cny = "2"
         store = Store(self.store.root)
         restarted = Chat(cfg, store, Budget(store), model, tools=_directory(tools), output=lambda _: None)
         recovered = AutonomyController(restarted, self.hub)
-        self.assertEqual(recovered.status()['last_activity']['result'], '被打断')
+        self.assertEqual(recovered.status()['activity_history'][-1]['result'], '被打断')
         self.assertIn('lab/progress.md', recovered._context())
         self.assertEqual(recovered.rows[-1]['lab_files_changed'], ['lab/progress.md'])
         receipt = recovered.rows[-1]['tools'][-1]

@@ -484,15 +484,11 @@ class S2MaintenanceClosureTests(Base):
         self.assertEqual(offline['autonomy']['state'], 'error')
         self.assertEqual(offline['mcp']['state'], 'unknown')
         self.assertEqual(offline['desktop']['state'], 'unknown')
-        self.assertIn('model', offline['autonomy']['depends_on'])
-        self.assertEqual(offline['autonomy']['upstream_issues'], [])
-
-        # Upstream error in model propagates into autonomy's upstream_issues.
         write_rows(diagnostics.provider_path(self.root, self.role), [
             {'time': iso(5), 'model': 'm', 'status': 503, 'type': 'X', 'detail': 'down'}])
         with_err = {m['id']: m for m in overview(self.root, self.role)['modules']}
         self.assertEqual(with_err['model']['state'], 'error')
-        self.assertTrue(with_err['autonomy']['upstream_issues'])
+        self.assertEqual(with_err['autonomy'], offline['autonomy'])
 
         fake_mcp = SimpleNamespace(
             errors={}, error_times={}, recovered={'garden': {'attempts': 2, 'wall_at': iso(1)}},

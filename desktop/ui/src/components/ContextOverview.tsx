@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api } from "../liveChat";
-import { MemoryButton, muted, surface } from "./MemoryUi";
+import { MemoryButton } from "./MemoryUi";
 import { useAsyncTask } from "./uiPrimitives";
 
 type Turn = {
@@ -79,22 +79,21 @@ export function ContextOverview({ read, readOnly }: { read: () => Promise<LiveCo
 
   return (
     <details
-      className="rounded-[16px] px-4 py-2.5 mb-3 text-sm"
-      style={surface}
+      className="rounded-[16px] px-4 py-2.5 mb-3 text-sm veil-card-strong text-ink"
       onToggle={(e) => { if (e.currentTarget.open && !data && !busy) void refresh(); }}
     >
       <summary className="cursor-pointer font-medium">当前上下文</summary>
       <div className="max-h-[50vh] overflow-y-auto veil-scroll mt-3 space-y-3">
         <MemoryButton type="button" disabled={busy} onClick={() => void refresh()}>刷新</MemoryButton>
-        {error && <p role="alert" style={{ color: "var(--veil-danger)" }}>{error}</p>}
-        {busy && !data && <p style={muted}>读取中…</p>}
+        {error && <p role="alert" className="text-danger">{error}</p>}
+        {busy && !data && <p className="text-ink-muted">读取中…</p>}
         {data && (
           <>
             {checkpoint && (
-              <section className="rounded-xl p-3" style={surface}>
+              <section className="rounded-xl p-3 veil-card-strong text-ink">
                 <div className="flex justify-between items-center gap-2">
                   <strong>工作断点</strong>
-                  <span style={muted}>{STATUS_LABEL[checkpoint.status] || checkpoint.status}</span>
+                  <span className="text-ink-muted">{STATUS_LABEL[checkpoint.status] || checkpoint.status}</span>
                 </div>
                 <p className="mt-2 whitespace-pre-wrap">{checkpoint.goal || "目标待确认"}</p>
                 {([
@@ -107,7 +106,7 @@ export function ContextOverview({ read, readOnly }: { read: () => Promise<LiveCo
                       <details key={key} className="mt-1">
                         <summary>{label} · {checkpoint[key]!.length}</summary>
                         {checkpoint[key]!.map((r, i) => (
-                          <div key={i} style={muted}>{[r.tool, r.path, r.state].filter(Boolean).join(" · ")}</div>
+                          <div key={i} className="text-ink-muted">{[r.tool, r.path, r.state].filter(Boolean).join(" · ")}</div>
                         ))}
                       </details>
                     ),
@@ -121,9 +120,9 @@ export function ContextOverview({ read, readOnly }: { read: () => Promise<LiveCo
 
             <section>
               <strong>最近请求</strong>
-              {!(data.turns || []).length && <p style={muted}>暂无记录</p>}
+              {!(data.turns || []).length && <p className="text-ink-muted">暂无记录</p>}
               {(data.turns || []).map((turn, i) => (
-                <details key={i} className="mt-2 rounded-xl p-3" style={surface}>
+                <details key={i} className="mt-2 rounded-xl p-3 veil-card-strong text-ink">
                   <summary className="cursor-pointer">
                     {[
                       turn.time?.slice(0, 19).replace("T", " "),
@@ -136,8 +135,8 @@ export function ContextOverview({ read, readOnly }: { read: () => Promise<LiveCo
                   <p className="mt-2">
                     原文 {turn.history_rounds ?? "?"}{turn.history_total_rounds != null ? "/" + turn.history_total_rounds : ""} 轮 · 背景 {turn.background_count ?? "?"} 段 · 记忆 {turn.memory_count ?? "?"} 条
                   </p>
-                  {!!turn.history_dropped_rounds && <p style={muted}>未带入 {turn.history_dropped_rounds} 轮</p>}
-                  {turn.trim_note && <p style={muted}>{turn.trim_note}</p>}
+                  {!!turn.history_dropped_rounds && <p className="text-ink-muted">未带入 {turn.history_dropped_rounds} 轮</p>}
+                  {turn.trim_note && <p className="text-ink-muted">{turn.trim_note}</p>}
                   {!!turn.tools?.length && <p>工具：{turn.tools.map((t) => t.tool + (t.state ? ` (${t.state})` : "")).join("、")}</p>}
                   {turn.recall != null && (
                     <details>
@@ -152,18 +151,18 @@ export function ContextOverview({ read, readOnly }: { read: () => Promise<LiveCo
             {inventory && (
               <section>
                 <strong>工具上下文</strong>
-                <p style={muted}>
+                <p className="text-ink-muted">
                   常驻 {kb(inventory.always_on_bytes)}{inventory.budget?.always_on != null ? " / " + kb(inventory.budget.always_on) : ""} · 最近 {inventory.recent_call_total ?? "?"} 次调用
                 </p>
                 {inventory.over?.map((r, i) => (
-                  <p key={i} style={{ color: "var(--veil-danger)" }}>{r.group || r.kind} 超出预算：{kb(r.bytes)} / {kb(r.limit)}</p>
+                  <p key={i} className="text-danger">{r.group || r.kind} 超出预算：{kb(r.bytes)} / {kb(r.limit)}</p>
                 ))}
                 {[...groups].map(([group, rows]) => (
                   <details key={group} className="mt-2">
                     <summary>{group} · {rows.length} 个</summary>
                     <ul>
                       {rows.map((r) => (
-                        <li key={r.name} style={muted}>{r.name} · {kb(r.bytes)}{r.recent_calls ? " ×" + r.recent_calls : ""}</li>
+                        <li key={r.name} className="text-ink-muted">{r.name} · {kb(r.bytes)}{r.recent_calls ? " ×" + r.recent_calls : ""}</li>
                       ))}
                     </ul>
                   </details>
@@ -172,7 +171,7 @@ export function ContextOverview({ read, readOnly }: { read: () => Promise<LiveCo
             )}
 
             {voice?.available && (
-              <section className="rounded-xl p-3" style={surface}>
+              <section className="rounded-xl p-3 veil-card-strong text-ink">
                 <div className="flex items-center justify-between gap-2">
                   <strong>说话方式</strong>
                   {!readOnly ? (
@@ -181,10 +180,10 @@ export function ContextOverview({ read, readOnly }: { read: () => Promise<LiveCo
                       {voice.enabled ? "开启" : "关闭"}
                     </label>
                   ) : (
-                    <span style={muted}>{voice.enabled ? "开启" : "关闭"}</span>
+                    <span className="text-ink-muted">{voice.enabled ? "开启" : "关闭"}</span>
                   )}
                 </div>
-                <p className="my-2 text-xs" style={muted}>{voice.samples ?? "?"} 段样例 · {voice.characters ?? "?"} / {voice.limit ?? "?"} 字</p>
+                <p className="my-2 text-xs text-ink-muted">{voice.samples ?? "?"} 段样例 · {voice.characters ?? "?"} / {voice.limit ?? "?"} 字</p>
                 <textarea
                   aria-label="说话方式正文"
                   value={draft ?? voice.text ?? ""}

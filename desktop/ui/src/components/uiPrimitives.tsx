@@ -6,8 +6,7 @@ export const errorMessage = (e: unknown, fallback = "") =>
 
 export const VEIL_PANEL = "rounded-[22px] p-4";
 export const VEIL_PANEL_STYLE = { backgroundColor: "var(--veil-surface-strong)", border: "1px solid var(--veil-border)" };
-export const VEIL_INPUT = "w-full rounded-xl px-3 py-2 text-sm bg-transparent outline-none";
-export const VEIL_INPUT_STYLE = { backgroundColor: "var(--veil-shell-solid)", border: "1px solid var(--veil-border)", color: "var(--veil-ink)" };
+export const VEIL_INPUT = "w-full rounded-xl px-3 py-2 text-sm bg-shell-solid border border-border text-ink outline-none";
 export const VEIL_BUTTON = "rounded-full px-3 py-1.5 text-xs cursor-pointer disabled:opacity-40";
 export const VEIL_ACCENT_STYLE = { backgroundColor: "var(--veil-accent)", color: "var(--veil-accent-ink)" };
 export const VEIL_MUTED = { color: "var(--veil-ink-muted)" };
@@ -113,14 +112,12 @@ export function HairlineSwitch({
   checked,
   onChange,
   ariaLabel,
-  danger = false,
   disabled = false,
   stopPropagation = false,
 }: {
   checked: boolean;
   onChange: () => void;
   ariaLabel: string;
-  danger?: boolean;
   disabled?: boolean;
   stopPropagation?: boolean;
 }) {
@@ -137,7 +134,7 @@ export function HairlineSwitch({
       }}
       className="relative w-10 h-[22px] rounded-full transition-colors duration-200 cursor-pointer shrink-0 disabled:opacity-40 veil-focus-ring focus-visible:ring-2 focus-visible:outline-none"
       style={{
-        backgroundColor: checked ? (danger ? "var(--veil-danger)" : "var(--veil-accent)") : "var(--veil-border-strong)",
+        backgroundColor: checked ? "var(--veil-accent)" : "var(--veil-border-strong)",
       }}
     >
       <span
@@ -172,7 +169,6 @@ export function draftField<T>(
     <Field key={String(key)} label={label} plain={plain}>
       <input
         className={VEIL_INPUT}
-        style={VEIL_INPUT_STYLE}
         value={String(draft[key] ?? "")}
         onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
         {...props}
@@ -193,7 +189,6 @@ export function selectField<T>(
     <Field label={label} plain={plain}>
       <select
         className={VEIL_INPUT}
-        style={VEIL_INPUT_STYLE}
         value={String(draft[key] ?? "")}
         onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
       >
@@ -207,14 +202,7 @@ export function selectField<T>(
   );
 }
 
-export function CatalogForm({
-  title,
-  busy,
-  onClose,
-  onSubmit,
-  extraActions,
-  children,
-}: {
+export function CatalogForm(props: {
   title: string;
   busy: boolean;
   onClose: () => void;
@@ -223,20 +211,20 @@ export function CatalogForm({
   children: ReactNode;
 }) {
   return (
-    <form onSubmit={onSubmit} className="space-y-3">
+    <form onSubmit={props.onSubmit} className="space-y-3">
       <div className="flex justify-between">
-        <h2 className="font-medium">{title}</h2>
-        <button type="button" onClick={onClose} aria-label="关闭">
+        <h2 className="font-medium">{props.title}</h2>
+        <button type="button" onClick={props.onClose} aria-label="关闭">
           <X size={17} />
         </button>
       </div>
-      {children}
+      {props.children}
       <div className="flex justify-end gap-2">
-        {extraActions}
-        <button type="button" className={VEIL_BUTTON} onClick={onClose}>
+        {props.extraActions}
+        <button type="button" className={VEIL_BUTTON} onClick={props.onClose}>
           取消
         </button>
-        <button className={VEIL_BUTTON} disabled={busy} style={VEIL_ACCENT_STYLE}>
+        <button className={VEIL_BUTTON + " bg-accent text-accent-ink"} disabled={props.busy}>
           保存
         </button>
       </div>
@@ -244,15 +232,21 @@ export function CatalogForm({
   );
 }
 
-export function UnderlineTabs<T extends string>({
-  tabs,
-  active,
-  onSelect,
-  disabled,
-  className,
-  ariaLabel,
-  paddedHeader = false,
-}: {
+export function Segments<T extends string>({items, value, onChange, className}: {
+  items: readonly (readonly [T, string])[];
+  value: T;
+  onChange: (next: T) => void;
+  className: string;
+}) {
+  return items.map(([id, label]) => (
+    <button key={id} type="button" role="tab" aria-selected={value === id} onClick={() => onChange(id)}
+      className={className + " font-medium cursor-pointer transition-all text-ink-muted aria-selected:text-ink aria-selected:bg-surface-strong aria-selected:shadow-[var(--veil-shadow-bubble)]"}>
+      {label}
+    </button>
+  ));
+}
+
+export function UnderlineTabs<T extends string>(props: {
   tabs: readonly (readonly [T, string])[];
   active: T;
   onSelect: (id: T) => void;
@@ -261,20 +255,21 @@ export function UnderlineTabs<T extends string>({
   ariaLabel?: string;
   paddedHeader?: boolean;
 }) {
+  const { paddedHeader = false } = props;
   const size = paddedHeader ? "pb-1 text-[14px]" : "pb-2.5 text-[13.5px] disabled:opacity-40";
   const underline = paddedHeader ? "-bottom-[17px]" : "bottom-0";
   return (
-    <nav className={className} role="tablist" aria-label={ariaLabel}>
-      {tabs.map(([id, label]) => {
-        const selected = active === id;
+    <nav className={props.className} role="tablist" aria-label={props.ariaLabel}>
+      {props.tabs.map(([id, label]) => {
+        const selected = props.active === id;
         return (
           <button
             key={id}
             type="button"
             role="tab"
             aria-selected={selected}
-            disabled={disabled}
-            onClick={() => onSelect(id)}
+            disabled={props.disabled}
+            onClick={() => props.onSelect(id)}
             className={`relative whitespace-nowrap cursor-pointer transition-colors ${size}`}
             style={{
               color: selected ? "var(--veil-ink)" : "var(--veil-ink-muted)",

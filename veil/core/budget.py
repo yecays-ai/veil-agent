@@ -241,12 +241,6 @@ class Budget:
         grant = getattr(self.local, 'grant', None)
         return grant.amount if grant and grant.day == (stamp or self.clock())[:10] else Decimal(0)
 
-    def daily_limit(self):
-        return self._effective_limits()[0]
-
-    def monthly_limit(self):
-        return self._effective_limits()[1]
-
     @synchronized
     def headroom(self):
         stamp = self.clock()
@@ -458,11 +452,6 @@ class Budget:
         return reserve, request_id in ledger.settles
 
     @synchronized
-    def reservation_period(self, request_id):
-        row, _ = self._lookup_reservation(request_id)
-        return row['period']
-
-    @synchronized
     def matching_hold(self, request_id, cfg=None):
         if request_id:
             row, settled = self._lookup_reservation(request_id)
@@ -664,20 +653,13 @@ class Budget:
             highest = ratio if highest is None else max(highest, ratio)
         return highest
 
-    def fit_background(self, cfg, messages, category, category_daily=None, *, input_tokens=None, context_window=None, tools=None):
+    def request_model(self, cfg, model, messages, *, category, accounting, role='peter', **options):
         _, window = native_token_limits(cfg.provider)
-        room = None
-        if category_daily is not None and (cap := category_daily() if callable(category_daily) else category_daily) is not None:
-            room = Decimal(str(cap)) - sum(self.category_totals(cfg.id, category=category))
-        tokens, in_tok = self.fit_request(cfg, cfg.max_output_tokens, messages=messages, tools=tools,
-                                          context_window=window or context_window, remaining_cny=room, estimated_input_tokens=input_tokens)
+        tokens, in_tok = self.fit_request(cfg, cfg.max_output_tokens, messages=messages, tools=None, context_window=window)
         if tokens < 1:
             raise BudgetExceeded('后台请求超过模型窗口或可用预算，未发送。')
-        return replace(cfg, max_output_tokens=tokens), in_tok
-
-    def request_model(self, cfg, model, messages, *, category, accounting, category_daily=None, role='peter', context_window=None, **options):
-        cfg, in_tok = self.fit_background(cfg, messages, category, category_daily, context_window=context_window)
-        req_id, _ = self.reserve(cfg, estimated_input_tokens=in_tok, category=category, accounting=accounting, category_daily=category_daily)
+        cfg = replace(cfg, max_output_tokens=tokens)
+        req_id, _ = self.reserve(cfg, estimated_input_tokens=in_tok, category=category, accounting=accounting)
         return self.dispatch_reserved_model(req_id, cfg, model, messages, accounting=accounting, role=role, **options)[0]
 
     def dispatch_reserved_model(self, request_id, cfg, model, messages, *, accounting, role='peter', category=None,
@@ -798,7 +780,6 @@ class Budget:
             'periods': periods, 'pending': pending,
             'category_caps': caps, 'category_spend': spend,
             'ledger_unverified': ledger_recovery.is_unverified(self.store.root),
-            'model_summary': budget_reporting.model_display(run, stamp),
             'breakdown': budget_reporting.breakdown(run, stamp),
         }
 

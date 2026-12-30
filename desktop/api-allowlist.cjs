@@ -35,7 +35,7 @@ const CHAT_GET = new Map([
     return /^[0-9]+$/.test(p.get('after')) && (
       order === 'after'
       || (order === 'after,compact' && p.get('compact') === '1')
-      || (order === 'after,context' && ['none', 'voice'].includes(p.get('context')))
+      || (order === 'after,context' && p.get('context') === 'none')
     );
   }, EVENT_VIEWS]],
   ['/api/health', [noQuery, MAIN_ONLY]],
@@ -106,7 +106,8 @@ const CHAT_GET = new Map([
     SNAPSHOT_VIEWS,
   ]],
   ['/api/diagnostics/overview', [
-    (p, keys) => noQuery(p, keys) || (keys.length === 1 && p.get('failures') === '1'),
+    (p, keys) => noQuery(p, keys) || (onlyKeys('failures', 'hours')(p, keys) && p.get('failures') === '1'
+      && validFailures(p) && optional(p, 'hours', /^[0-9]{1,3}$/)),
     DIAGNOSTIC_VIEWS,
   ]],
   ['/api/diagnostics/issues', [
@@ -159,7 +160,6 @@ const CHAT_POST = new Map([
   ...posts(['/api/models/use', '/api/models/fetch', '/api/windows-apps'], SETTINGS_VIEWS),
   ...posts(['/api/models', '/api/budget/category'], BUDGET_VIEWS),
   ...posts(['/api/exit'], ['more']),
-  ...posts(['/api/experience-memory'], [...MEMORY_VIEWS, ...BUDGET_VIEWS]),
   ...posts(['/api/pending-approvals'], ['activity', ...CONFIG_VIEWS]),
   ...posts(['/api/instructions'], CONFIG_VIEWS),
   ...posts(['/api/mcp'], ['mcp', ...CONFIG_VIEWS]),

@@ -4,8 +4,6 @@ import {
   format as stamp,
   MemoryButton,
   MemoryMarkdownReport,
-  muted,
-  surface,
   useMemoryRequest,
 } from "./MemoryUi";
 
@@ -90,14 +88,14 @@ export function MemoryGrowthPanel({ initialGrowth }: { initialGrowth?: Growth | 
 
       {range === "custom" && (
         <div className="flex flex-wrap gap-2 mt-3">
-          <input type="date" aria-label="增长开始日期" className={field} style={surface} value={growthFrom} onChange={(e) => setGrowthFrom(e.target.value)} />
-          <input type="date" aria-label="增长结束日期" className={field} style={surface} value={growthTo} onChange={(e) => setGrowthTo(e.target.value)} />
+          <input type="date" aria-label="增长开始日期" className={field + " veil-card-strong text-ink"} value={growthFrom} onChange={(e) => setGrowthFrom(e.target.value)} />
+          <input type="date" aria-label="增长结束日期" className={field + " veil-card-strong text-ink"} value={growthTo} onChange={(e) => setGrowthTo(e.target.value)} />
           <MemoryButton onClick={() => void loadGrowth("custom")}>查看范围</MemoryButton>
         </div>
       )}
 
       {currentGrowth?.summary?.history_incomplete && (
-        <p className="text-xs mt-2" role="status" style={muted}>
+        <p className="text-xs mt-2 text-ink-muted" role="status">
           历史记录不完整：{currentGrowth.summary.history_incomplete_reason || "部分变化无法精确重建"}
         </p>
       )}
@@ -168,7 +166,7 @@ export function MemoryGrowthPanel({ initialGrowth }: { initialGrowth?: Growth | 
                 <span className="font-mono-num text-[13.5px] font-semibold">{dayDetails.date}</span>
                 <span className="text-[12px] text-ink-muted">实际变更{dayDetails.changes?.length ? ` · ${dayDetails.changes.length} 条` : ""}</span>
               </div>
-              <button type="button" onClick={() => setDayDetails(null)} className="px-2.5 py-1 rounded-full text-[11.5px] cursor-pointer hover:bg-black/[0.04]" style={muted}>
+              <button type="button" onClick={() => setDayDetails(null)} className="px-2.5 py-1 rounded-full text-[11.5px] cursor-pointer hover:bg-black/[0.04] text-ink-muted">
                 收起
               </button>
             </div>

@@ -67,16 +67,7 @@ function transferStatus(transfer: TransferPayload, peterName: string) {
   return transfer.direction === "to-peter" ? `${peterName} 已收下` : "你已收下";
 }
 
-function TransactionCardShell({
-  settled = false,
-  icon,
-  title,
-  subtitle,
-  footerLeft,
-  footerRight,
-  approvalId,
-  onClick,
-}: {
+function TransactionCardShell(props: {
   settled?: boolean;
   icon: React.ReactNode;
   title: React.ReactNode;
@@ -86,11 +77,12 @@ function TransactionCardShell({
   approvalId?: string;
   onClick: () => void;
 }) {
+  const { settled = false } = props;
   return (
     <button
       type="button"
-      onClick={onClick}
-      data-approval-id={approvalId}
+      onClick={props.onClick}
+      data-approval-id={props.approvalId}
       data-settled={settled || undefined}
       className="group/card veil-transaction-card veil-focus-ring text-left max-w-full w-[252px] sm:w-[268px] rounded-[20px] overflow-hidden transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.985] cursor-pointer focus-visible:outline-none focus-visible:ring-2"
     >
@@ -103,17 +95,17 @@ function TransactionCardShell({
           />
         )}
         <div className="veil-transaction-icon w-10 h-10 rounded-full flex items-center justify-center shrink-0">
-          {icon}
+          {props.icon}
         </div>
         <div className="min-w-0 flex-1">
-          {title}
-          <div className="text-[12px] truncate mt-0.5 text-ink-secondary">{subtitle}</div>
+          {props.title}
+          <div className="text-[12px] truncate mt-0.5 text-ink-secondary">{props.subtitle}</div>
         </div>
       </div>
       <div className="veil-transaction-footer px-4 py-1.5 flex items-center justify-between text-[11px]">
-        <span>{footerLeft}</span>
+        <span>{props.footerLeft}</span>
         <span className="flex items-center gap-0.5 opacity-90">
-          <span>{footerRight}</span>
+          <span>{props.footerRight}</span>
           <ChevronRight className="w-3 h-3 transition-transform group-hover/card:translate-x-0.5" />
         </span>
       </div>
@@ -482,8 +474,7 @@ export function GiftRevealModal(props: ReceiptProps) {
     <ReceiptDialog gift onClose={onClose}>
       <div className="pt-2 flex flex-col items-center">
         <div
-          className="w-20 h-20 rounded-[24px] flex items-center justify-center text-[38px] leading-none transition-transform duration-300 select-none"
-          style={{ backgroundColor: "var(--veil-accent-soft)", border: "1px solid var(--veil-border)" }}
+          className="w-20 h-20 rounded-[24px] flex items-center justify-center text-[38px] leading-none transition-transform duration-300 select-none bg-accent-soft border border-border"
         >
           {gift.emoji || "🎁"}
         </div>

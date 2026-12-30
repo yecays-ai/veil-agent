@@ -344,7 +344,7 @@ test('Peter page API is allowed for the main and detached window', async () => {
   assert.equal(allowed('/api/chat/search?kind=invalid', 'GET'), false);
   assert.equal(allowed('/api/chat/search?sender=invalid', 'GET'), false);
   assert.equal(allowed('/api/events?after=0&context=none', 'GET', 'activity'), true);
-  assert.equal(allowed('/api/events?after=0&context=voice', 'GET', 'context'), true);
+  assert.equal(allowed('/api/events?after=0&context=voice', 'GET', 'context'), false);
   assert.equal(allowed('/api/events?context=voice&after=0', 'GET'), false);
   assert.equal(allowed('/api/events?after=0&context=full', 'GET'), false);
   assert.equal(allowed('/api/events?after=0&context=none&compact=1', 'GET'), false);
@@ -397,12 +397,16 @@ test('chat IPC scopes memory and maintenance actions to their supported windows'
     assert.equal((await handler(diagnostics, '/api/diagnostics/' + retired, {})).status, 403);
   for (const route of [
     '/api/diagnostics/overview?failures=1',
+    '/api/diagnostics/overview?failures=1&hours=24',
     '/api/diagnostics/issues?failures=1&hours=72&limit=120&module=tools',
     '/api/diagnostics/report?scope=issue&failures=1&id=known-fixture&hours=72',
     '/api/diagnostics/report?scope=overview&failures=1&hours=72',
   ]) assert.equal((await handler(diagnostics, route)).status, 200);
   for (const route of [
     '/api/diagnostics/overview?failures=0',
+    '/api/diagnostics/overview?failures=1&hours=1000',
+    '/api/diagnostics/overview?failures=1&failures=1',
+    '/api/diagnostics/overview?hours=24',
     '/api/diagnostics/issues?failures=1&failures=1',
     '/api/diagnostics/report?scope=overview&failures=0',
     '/api/diagnostics/report?scope=issue&failures=1&id=known-fixture&extra=x',

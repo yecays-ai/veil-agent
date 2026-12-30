@@ -25,7 +25,6 @@ from veil.brain.storage import brain_authority, brain_writer
 from veil.core.agent_types import RequestFailed, RequestNotSent
 from veil.core.veil_agent import (ActivityState, Budget, Chat, Character, Store)
 from veil.life.lab_preview import LabPreviewResult
-from veil.system.runtime_monitor import RuntimeMonitor
 
 
 def create_brain(store, role='fake'):
@@ -59,16 +58,14 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         self.budget = Budget(self.store)
         self.activity = ActivityState(self.store.root / 'fake' / 'resident-state.json')
         self.activity.set(True)
-        self.monitor = RuntimeMonitor(self.store, 'fake', self.activity.enabled)
-        self.memory = Memory(self.cfg, self.store, self.budget,
-                             runtime_monitor=self.monitor)
+        self.memory = Memory(self.cfg, self.store, self.budget)
         self.addCleanup(self.memory.__exit__, None, None, None)
 
     def test_empty_local_write_is_not_sent_and_keeps_autonomy(self):
         with self.assertRaises(brain_authority.LocalWriteNotSent):
             self.memory.call('hold', {'content': ''})
         self.assertTrue(self.activity.enabled())
-        self.assertEqual(self.monitor.snapshot()['code'], 'memory_operation_not_sent')
+        self.assertTrue(self.store.read(self.memory.diagnostics)[-1]['not_sent'])
 
     def test_panel_title_edit_during_embedding_is_a_verified_no_write(self):
         from veil.brain.memory_native import NativeMemoryTools
@@ -84,8 +81,7 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         self.embedding_sender(response=edit_title)
         with self.assertRaises(brain_writer.WriteConflict):
             self.memory.call('trace_mem', {'bucket_id': key, 'content': 'Peter rewrite', 'title': 'Peter title'})
-        self.assertEqual(self.monitor.snapshot()['code'], 'memory_operation_not_sent')
-        self.assertEqual(self.monitor.snapshot()['classification'], 'safe_to_retry')
+        self.assertTrue(self.store.read(self.memory.diagnostics)[-1]['not_sent'])
         self.assertEqual(self.query('SELECT body,title FROM memories'), [('Original body', 'Lan edited this')])
 
     def test_linked_hold_rolls_back_body_and_receipt_together(self):
@@ -97,7 +93,7 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         args = {'content': 'later memory', 'link_to': key}
         with self.assertRaises(sqlite3.IntegrityError):
             self.memory.call('hold', args)
-        self.assertEqual(self.monitor.snapshot()['classification'], 'safe_to_retry')
+        self.assertTrue(self.store.read(self.memory.diagnostics)[-1]['not_sent'])
         with closing(sqlite3.connect(path)) as db, db:
             self.assertEqual(db.execute('SELECT body FROM memories').fetchall(), [('earlier memory',)])
             self.assertEqual(db.execute('SELECT COUNT(*) FROM write_journal').fetchone()[0], 1)
@@ -129,14 +125,21 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         brain_writer._rolled_back(connection, error)
         self.assertFalse(getattr(error, 'not_sent', False))
 
-    def test_lost_commit_ack_recovers_exact_result_and_only_original_monitor_fault(self):
+    def test_lost_commit_ack_recovers_exact_result_and_verifies_only_original_receipt(self):
         args = {'content': 'commit was durable', 'title': 'Lost acknowledgment'}
         with patch.object(self.memory.brain_authority, 'acknowledge', side_effect=OSError('unavailable')):
             with self.assertRaises(OSError):
                 self.memory.call('hold', args)
-        self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
+        from veil.system.diagnostics import recent_issues
+        self.memory.tool_failure('hold', OSError('fictional-unrelated'), 'a' * 32)
+        self.memory.tool_failure('recall', OSError('fictional-read'))
         reply = self.memory.call('hold', args)
-        self.assertEqual(self.monitor.snapshot()['code'], 'memory_operation_verified')
+        issues = [r for r in recent_issues(self.store.root, 'fake') if r['kind'] == 'memory_tool']
+        self.assertEqual(len(issues), 3)
+        self.assertEqual(sum(r['recovery'] == 'confirmed' for r in issues), 1)
+        self.assertTrue(any('写入结果未确认' in r['detail'] for r in issues))
+        self.assertNotIn('fictional-unrelated', str(issues))
+        self.assertFalse((self.store.root / 'fake/runtime-status.json').exists())
         with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
             rows = db.execute('SELECT id FROM memories').fetchall()
             self.assertEqual(rows, [(self.memory.created_id(reply),)])
@@ -150,7 +153,7 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         self.store.append('fake/memory/_agent/write-reconciliation.jsonl', {
             'operation_id': 'legacy-hold', 'status': 'submitted', 'fingerprint': self.memory.write_fingerprint(args),
         })
-        reopened = Memory(self.cfg, self.store, self.budget, runtime_monitor=self.monitor)
+        reopened = Memory(self.cfg, self.store, self.budget)
         reopened.embedder = lambda: None
         self.addCleanup(reopened.__exit__, None, None, None)
         native = NativeMemoryTools(reopened, 500)
@@ -160,20 +163,6 @@ class MemoryFailureClassificationTests(unittest.TestCase):
                 reply, _, _ = native.invoke('hold', {**args, **links, 'interpretation': 'fictional meaning'})
                 self.assertIn('earlier save is unconfirmed', reply)
                 self.assertEqual(self.query('SELECT id FROM memories'), [(previous,)])
-
-    def test_verified_event_clears_only_the_unknown_write_state(self):
-        self.monitor.observe_memory({'code': 'memory_operation_failed', 'tool': 'hold',
-                                     'error_code': 'unknown', 'operation_id': 'original'})
-        self.assertTrue(self.activity.enabled())
-        self.monitor.observe_memory({'code': 'retry_succeeded', 'stage': 'mcp_verified',
-                                     'tool': 'hold'})
-        self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
-        self.monitor.observe_memory({'code': 'memory_operation_verified', 'operation_id': 'other'})
-        self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
-        self.monitor.observe_memory({'code': 'memory_operation_verified', 'operation_id': 'original'})
-        status = self.monitor.snapshot()
-        self.assertEqual((status['classification'], status['code']),
-                         ('safe_recovery', 'memory_operation_verified'))
 
     def embedding_sender(self, *, tokens=17, error=None, response=None):
         send = Mock(return_value=[1.0, 0.0], side_effect=error or response)

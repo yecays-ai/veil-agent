@@ -75,8 +75,6 @@ class Hub:
         self._approval_answer = None
         self.screen_pop = ScreenPop(lambda: self.stopping or self.stopped)
         self.emitted_error_requests = OrderedDict()
-        self.capability_record, self.current_capabilities = (lambda: None), (lambda: 'Current capabilities are not available.')
-        self.runtime_status = lambda: {'state': 'healthy', 'classification': 'healthy', 'message': '运行正常。'}
         self.activity_transition = lambda enabled: self.activity.set(enabled)
         self.media = MediaFiles(media_root)
 
@@ -719,26 +717,16 @@ class Hub:
         if compact:
             return data
         tools = activity_view.tool_activity_snapshot(self)
-        lock = getattr(getattr(getattr(self.chat, 'cfg', None), 'models', None), 'lock', None)
-        if lock is not None and not lock.acquire(blocking=False):
-            caps = getattr(self, '_current_capabilities_cache', None)
-        else:
-            try:
-                caps = self._current_capabilities_cache = self.current_capabilities()
-            finally:
-                if lock is not None:
-                    lock.release()
-        data.update(settings_notices.chat_status(self))
+        paused = getattr(self.chat, 'paused_tasks', None)
+        data['has_paused_tasks'] = bool(paused and paused.has_paused_tasks())
         for ctrl in (self.autonomy, self.glance):
             if ctrl:
                 data.update(ctrl.status())
-        data.update(name=self.name, activity_enabled=self.activity.enabled(), current_capabilities=caps,
-                    capability_record=self.capability_record(), tool_activity=tools[0], models=self.models_view,
+        data.update(name=self.name, activity_enabled=self.activity.enabled(), tool_activity=tools[0],
+                    models=self.models_view,
                     **identity_names(getattr(self.chat, 'cfg', None)))
         if context == 'full':
             data['live_context'] = activity_view.live_context(self, tools)
-        elif context == 'voice':
-            data['voice_style'] = activity_view.voice_style_view(self.chat)
         return data
 
 
@@ -803,16 +791,13 @@ def serve_chat(chat, hub, acceptance=False):
         hub.game_manager = LabGames(files.workspace, hub.game_port, files.lab.name)
         attach_game_tool(chat.tools, hub.game_manager)
     settings_notices.connect_approval_timeline(hub, chat, hub.publish_removed)
-    settings_notices.start_maintenance(hub)
+    from veil.brain.brain_health import start_health_scheduler
+    start_health_scheduler(hub)
     _restore_chat(chat, hub)
     hub.autonomy, hub.glance = (None, None) if acceptance else (AutonomyController(chat, hub), GlanceController(chat, hub))
     if hub.autonomy is not None:
         hub.autonomy.glance = hub.glance
-    hub.capability_record = lambda: chat_tools.capability_history_record(chat)
     hub.activity_transition = lambda enabled: chat_tools.set_activity_enabled(chat, hub.activity, enabled)
-    hub.current_capabilities = lambda: chat_tools.current_capability_snapshot(chat)
-    if chat.runtime_monitor:
-        hub.runtime_status = lambda: chat.runtime_monitor.snapshot(chat.long_tasks, chat.files)
     from veil.integrations.qq_adapter import bind_qq
     hub.input_coordinator.release_admission()
     bind_qq(hub, chat)
@@ -875,8 +860,6 @@ def main(argv=None):
             connect, use_memory = prepare_chat(config_root, cfg, store, budget)
             activity = ActivityState(store.root / cfg.id / 'resident-state.json')
             from veil.chat.stickers import StickerLibrary
-            from veil.system.runtime_monitor import RuntimeMonitor
-            runtime_monitor = RuntimeMonitor(store, cfg.id, activity.enabled)
             hub = Hub(cfg.name, activity, media_root=store.root / cfg.id / 'media', data_root=data_dir, config_root=config_root, starting=True)
             if cfg.memory and cfg.memory.get('enabled') and not use_memory:
                 hub.push('notice', '尚未选择聊天模型，长期记忆暂未启动。请在设置里选择模型后重启。')
@@ -888,7 +871,7 @@ def main(argv=None):
             save_endpoint(endpoint_path, server.server_address[1], token, server.gateway_token, role_id=cfg.id)
             failed = False
             try:
-                with connect(approval=hub.approval, output=hub.output, runtime_monitor=runtime_monitor) as chat:
+                with connect(approval=hub.approval, output=hub.output) as chat:
                     hub.memory_tools = chat.memory_tools
                     serve_chat(chat, hub, acceptance=args.acceptance)
             except UserError as exc:

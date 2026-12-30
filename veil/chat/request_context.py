@@ -29,7 +29,7 @@ from veil.core.facts import (
 )
 from veil.life import virtual_cards
 from veil.life.life_state import MAX_FINISHED, _time, local_time_label, state_brief, time_separator
-from veil.persona.background import background_context, context_chars
+from veil.persona.background import background_context, message_text
 from veil.persona.persona_versions import read_response_directive
 from veil.tools.job_control import retained_output_hint
 from veil.tools.tool_activity import PRIVATE_PRINT_TOOLS, recent_tool_facts_context, unverified_autonomous_actions
@@ -467,19 +467,15 @@ class TurnContext:
         while self.relationship.get('items') and self.bound(required=True) > self.limit:
             self.relationship['dropped'].append({'id': self.relationship['items'].pop().get('id'), 'reason': 'budget'})
             self.relationship['text'] = '\n'.join([*(i['line'] for i in self.relationship['items']), 'More in profile_sheet.'])
-            self.relationship.update(
-                degraded=True, reason='budget', chars=len(self.relationship['text']),
-                dropped_total=self.relationship['dropped_total'] + 1,
-            )
             if self.relationship['items']:
                 self.relationship_base_message['content'] = self.relationship['header'] + '\n' + self.relationship['text']
             else:
                 self.head.remove(self.relationship_base_message)
                 self.relationship_base_message = None
         history_count, self.history = len(history), history
-        history_allowance = auxiliary_allowance = self.memory_space = None
+        history_allowance = auxiliary_allowance = None
         if self.defer_recall:
-            self.memory_space = space = max(0, self.limit - self.bound(required=True))
+            space = max(0, self.limit - self.bound(required=True))
             self.recalled_memories = self.memory.finish_recall(
                 space=space, history_tokens=estimate_message_tokens(self.history, self.calibration, image_tokens=self.image_tokens),
                 protected_tokens=protected_recent_tokens(model_events, self.calibration),
@@ -527,11 +523,14 @@ class TurnContext:
         self.labels.setdefault(id(self.user), 'user')
         self.messages = self.payload()
 
-    def diagnostic_modules(self, runtime_context, counts):
-        res = [{'label': self.labels.get(id(m), ''), 'chars': context_chars([m])} for m in runtime_context if not is_private_heart(m)]
+    def diagnostic_modules(self):
+        kept = {id(m) for m in self.messages}
+        public = [m for m in (*self.auxiliary_context, *self.runtime_required) if id(m) in kept and not is_private_heart(m)]
+        modules = [{'label': self.labels.get(id(m), ''), 'chars': len(message_text(m.get('content')))} for m in public]
         if self.heart_projection != 'off':
-            res.append({'label': 'memory.heart', 'chars': counts.get('memory.heart', 0), 'projection': self.heart_projection})
-        return res
+            chars = len(self.heart_message['content']) if id(self.heart_message) in kept else 0
+            modules.append({'label': 'memory.heart', 'chars': chars, 'projection': self.heart_projection})
+        return modules
 
     def add_quote_targets(self, messages, rows, index=None):
         ids = [row['message_id'] for row in rows if row.get('message_id')
@@ -744,7 +743,6 @@ def _identity_context(request, stable, profile, user_persona, voice_style):
     projection = profile.build_prompt() if profile else {}
     request.relationship = build_relationship_base(projection, request.cfg.profile) if profile else {}
     request.relationship_base_message = relationship_message(request.relationship)
-    request.relationship_preselected_ids = [i['id'] for i in request.relationship.get('items', []) if i.get('id')]
     request.add(request.head, ('identity.persona', request.cfg.persona),
                 ('identity.user', user_persona.context() if user_persona else None),
                 ('voice.frame', voice_style.context() if voice_style else None),

@@ -84,7 +84,7 @@ def revise_memory(memory, memory_id, text, seen, *, events, via, reason, title='
 
 
 class Memory(RecallLifecycle):
-    def __init__(self, cfg, store, budget, *, runtime_monitor=None):
+    def __init__(self, cfg, store, budget):
         try:
             authority = attach_authority(cfg, store)
         except Exception as exc:
@@ -94,7 +94,6 @@ class Memory(RecallLifecycle):
         except Exception as exc:
             raise UserError('事件附账本迁移失败，已停止；原文件仍保留：%s' % exc) from exc
         self.sidecar = Sidecar(store, cfg.id)
-        self.runtime_monitor = runtime_monitor
         memory_dir(store.root, cfg.id)
         self.delete_asked = None
         self.reverify_relationship_evidence = None
@@ -170,8 +169,6 @@ class Memory(RecallLifecycle):
             if via == 'rewrite':
                 exc.memory_failure_type = kind
             raise
-        if self.runtime_monitor is not None:
-            self.runtime_monitor.observe_memory({'code': 'memory_operation_verified', 'operation_id': op_id})
         return MemoryToolResult(receipt.reply, receipt.memory_id) if name == 'hold' else receipt.reply
 
     def title_for(self, memory_id):
@@ -209,16 +206,12 @@ class Memory(RecallLifecycle):
                 module = frame.f_globals.get('__name__', '')
                 if module.startswith('veil.'):
                     fields['location'] = f'{module}:{line}'
-        error_type, error_code = self._log_failure('memory_tool_failed', exc, tool=tool, **fields)
-        if self.runtime_monitor and tool in {'hold', 'trace_mem', 'recall'}:
-            try:
-                self.runtime_monitor.observe_memory({
-                    'code': 'memory_operation_not_sent' if getattr(exc, 'not_sent', False) is True else 'memory_operation_failed',
-                    'tool': tool, 'error_code': error_code or 'unknown', 'operation_id': operation_id,
-                })
-            except Exception:
-                pass
-        return error_type
+        if tool in ('hold', 'trace_mem'):
+            if getattr(exc, 'not_sent', False) is True:
+                fields['not_sent'] = True
+            elif isinstance(operation_id, str) and len(operation_id) == 32 and all(c in '0123456789abcdef' for c in operation_id):
+                fields['operation_id'] = operation_id
+        return self._log_failure('memory_tool_failed', exc, tool=tool, **fields)[0]
 
     @staticmethod
     def created_id(reply):

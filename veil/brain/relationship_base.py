@@ -39,28 +39,16 @@ def _note_line(line):
     return _normal(_NOTE_MARKER.sub('', str(line).strip(), count=1))
 
 
-def _line(item):
-    text = _normal(item.get('text'))
-    if item.get('status') == 'uncertain':
-        return _UNCERTAIN_PREFIX + text
-    return text
-
-
 def select(items, *, notes='', max_chars=DEFAULT_MAX_CHARS):
     notes_lines = {_note_line(line) for line in str(notes or '').splitlines() if line.strip()}
     kept = []
     seen_text = set()
     dropped = []
-    dropped_total = 0
     full = False
     used = 0
     valid_rows = [row for row in items if isinstance(row, dict)]
-    active_ids = []
 
     def note(item_id, reason):
-        nonlocal dropped_total, full
-        dropped_total += 1
-        full |= reason == 'space'
         if len(dropped) < DROP_LIST_LIMIT:
             dropped.append({'id': item_id, 'reason': reason})
 
@@ -77,57 +65,35 @@ def select(items, *, notes='', max_chars=DEFAULT_MAX_CHARS):
         if not text:
             note(item_id, 'empty')
             continue
-        active_ids.append(item_id)
         if text in notes_lines or text in seen_text:
             note(item_id, 'duplicate')
             continue
-        line = _line(item)
+        line = _UNCERTAIN_PREFIX + text if status == 'uncertain' else text
         cost = len(line) + bool(kept)
         if used + cost > max_chars:
+            full = True
             note(item_id, 'space')
             continue
-        kept.append({
-            'id': item_id, 'status': status,
-            'source': item.get('source'), 'locked': bool(item.get('locked')),
-            'stale_ref': bool(item.get('stale_ref')),
-            'chars': len(line), 'line': line,
-        })
+        kept.append({'id': item_id, 'status': status, 'line': line})
         seen_text.add(text)
         used += cost
 
-    return {
-        'items': kept,
-        'dropped': dropped,
-        'dropped_more': dropped_total - len(dropped),
-        'dropped_total': dropped_total,
-        'stored_count': len(valid_rows),
-        'active_count': len(active_ids),
-        'active_items': active_ids,
-        'chars': used,
-        'degraded': full,
-        'reason': 'space' if full else '',
-    }
+    return {'items': kept, 'dropped': dropped, 'degraded': full}
 
 
 def build(projection, profile_cfg=None):
     """Render this request's relationship base from the same snapshot as the other sections."""
     options = settings(profile_cfg)
     items, notes = projection['relationship_items'], projection['notes']
-    chosen = select(items, notes=notes, max_chars=options['max_chars'] if options['enabled'] else 0)
-    chosen['cross_section_conflicts'] = projection['cross_section_conflicts']
-    chosen.update(text='', header='')
     if not options['enabled']:
-        for row in chosen['dropped']:
-            if row['reason'] in ('space', 'duplicate'):
-                row['reason'] = 'disabled'
-        chosen.update(degraded=False, reason='disabled')
-    elif chosen['items'] or chosen['degraded']:
+        return {'items': [], 'reason': 'disabled'}
+    chosen = select(items, notes=notes, max_chars=options['max_chars'])
+    chosen['cross_section_conflicts'] = projection['cross_section_conflicts']
+    if chosen['items'] or chosen['degraded']:
         chosen['header'] = prompts.text('memory.relationship_base.header')
         chosen['text'] = '\n'.join(item['line'] for item in chosen['items'])
         if chosen['degraded']:
             chosen['text'] += '\nMore in profile_sheet(section="relationship").'
-    elif not chosen['reason']:
-        chosen['reason'] = 'nothing_current' if items else 'no_items'
     return chosen
 
 

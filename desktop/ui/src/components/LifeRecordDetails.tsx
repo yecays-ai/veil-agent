@@ -1,38 +1,15 @@
 import { useState } from "react";
 import { api } from "../liveChat";
-import type { Row, Life } from "./lifeRecordsModel";
-import { labels, recurring, dayDifference, today, stateLabels, surface, input, followupLabel, todoDone, todoCanToggle, todoToggleBody } from "./lifeRecordsModel";
+import type { Row } from "./lifeRecordsModel";
+import type { LifeView } from "./LifeRecordsView";
+import { labels, recurring, dayDifference, editAllowed, stateLabels, input, followupLabel, todoDone, todoCanToggle, todoToggleBody } from "./lifeRecordsModel";
 
-export function LifeRecordDetails({
-  row,
-  selected,
-  dayChecks,
-  data,
-  filter,
-  peterName,
-  busy,
-  writer,
-  editAllowed,
-  open,
-  action,
-}: {
-  row: Row;
-  selected: string;
-  dayChecks: NonNullable<Life["daily_checks"]>["days"][string];
-  data: Life | null;
-  filter: string;
-  peterName: string;
-  busy: boolean;
-  writer: (actor?: string) => string;
-  editAllowed: (row: Row) => boolean;
-  open: (row?: Row) => void;
-  action: (payload: Record<string, unknown>) => Promise<boolean>;
-}) {
+export function LifeRecordDetails({row, selected, dayChecks, data, filter, peterName, busy, writer, openForm, action, todayKey}:
+  LifeView["details"] & {row: Row}) {
   const [detail, setDetail] = useState<{ id: string; updated_at?: string; progress?: Row["progress"] | null }>();
   const task = row.source === "long_task_update";
   const archive = task && detail?.id === row.id && detail.updated_at === row.updated_at ? detail : undefined;
   const progress = archive?.progress ?? row.progress;
-  const todayKey = today();
   const isRec = recurring(row);
   const check = dayChecks[row.id];
   const done = todoDone(row, selected, todayKey, check);
@@ -63,7 +40,7 @@ export function LifeRecordDetails({
         <span className="text-xs text-accent">
           {labels[row.kind]} · {writer(row.created_by || row.owner)}
         </span>
-        {editAllowed(row) && <button className="text-xs cursor-pointer" onClick={() => open(row)}>编辑</button>}
+        {editAllowed(row) && <button className="text-xs cursor-pointer" onClick={() => openForm(row)}>编辑</button>}
       </div>
       <h3 className="mt-1 text-[13px] font-medium">{row.title}</h3>
       <p className="mt-1 text-xs text-ink-muted">
@@ -113,7 +90,7 @@ export function LifeRecordDetails({
                   void action({ id: row.id, state: "completed", expected_revision: row.revision, progress_update: progress || undefined });
                 }}
               >
-                <input name="evidence" maxLength={500} className={input} style={surface} placeholder="完成结果（选填）" />
+                <input name="evidence" maxLength={500} className={input + " veil-card-strong text-ink"} placeholder="完成结果（选填）" />
                 <button type="submit" disabled={busy}>确认</button>
               </form>
             </details>

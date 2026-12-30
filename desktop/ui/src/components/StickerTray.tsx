@@ -146,7 +146,7 @@ export function StickerTray({ send }: { send: (sticker: StickerPayload) => void 
                     onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
                     onBlur={(e) => rename(e.currentTarget, pack.name, "rename_pack", pack.id)}
                   />
-                  <button className={BTN} disabled={busy} style={{ color: "var(--veil-danger)" }} onClick={() => remove("delete_pack", pack.id)}>
+                  <button className={BTN + " text-danger"} disabled={busy} onClick={() => remove("delete_pack", pack.id)}>
                     {pendingDelete === `delete_pack:${pack.id}` ? `确认删除 ${pack.stickers.length} 张？` : "删除图集"}
                   </button>
                 </div>

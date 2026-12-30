@@ -2,7 +2,7 @@ import { useMemberNames } from '../ledger/memberNames';
 import { useState, type FormEvent } from 'react';
 import {ChevronDown, Minus, Plus, SlidersHorizontal} from 'lucide-react';
 import { WarmCategoryIcon } from './HandDrawnIcons';
-import {BottomSheet, SheetClose, sheetPanelClass} from './BottomSheet';
+import {BottomSheet, SheetHeader, sheetPanelClass} from './BottomSheet';
 import { request } from '../ledger/backend';
 
 type Money = string | number;
@@ -44,7 +44,7 @@ export type BudgetSummary = {
     glance_max_steps: number;
   };
 };
-type Draft = Record<string, string | boolean>;
+type Draft = Record<string, string>;
 const categoryNames: Record<string, string> = {
   chat: '日常聊天',
   image_gen: '生图',
@@ -84,22 +84,20 @@ const submitClass =
   'h-9 rounded-[12px] px-3 bg-ledger-ink text-ledger-surface-strong text-[12px] font-medium active:scale-[.99] transition-all disabled:opacity-50';
 const optionClass = 'h-7 px-2.5 rounded-[9px] text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors';
 type Field = { key: string; label: string; min: number; max: number; step: number; unit?: string };
-function ModuleEditor({name, base, fields, help, endpoint, body, onRefresh}: {
+function ModuleEditor({name, base, fields, help, onRefresh}: {
   name: string;
   base: Draft;
   fields: Field[];
   help?: string;
-  endpoint: string;
-  body: (changes: Draft, previous: Draft) => unknown;
   onRefresh: () => Promise<unknown>;
 }) {
-  const [draft, setDraft] = useState<Record<string, {value: string | boolean; previous: string | boolean}>>({});
+  const [draft, setDraft] = useState<Record<string, {value: string; previous: string}>>({});
   const [saving, setSaving] = useState(false);
   const [note, setNote] = useState('');
   const edits = Object.entries(draft).filter(([key, edit]) => edit.value !== base[key]);
   const conflict = edits.find(([key, edit]) => edit.previous !== base[key])?.[0];
   const value = (key: string) => draft[key]?.value ?? base[key];
-  const set = (key: string, value: string | boolean) => {
+  const set = (key: string, value: string) => {
     const next = {...draft};
     if (value === base[key]) delete next[key];
     else next[key] = {value, previous: draft[key]?.previous ?? base[key]};
@@ -124,7 +122,7 @@ function ModuleEditor({name, base, fields, help, endpoint, body, onRefresh}: {
     const changes = Object.fromEntries(edits.map(([key, edit]) => [key, edit.value]));
     setSaving(true);
     try {
-      await request(endpoint, body(changes, base));
+      await request(endpoint, {limits: changes, previous_limits: base});
       try {
         await onRefresh();
         setDraft({});
@@ -141,16 +139,7 @@ function ModuleEditor({name, base, fields, help, endpoint, body, onRefresh}: {
   };
   return (
     <form onSubmit={save} className="py-3 space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <h4 className="text-[12.5px] font-medium">{name}</h4>
-        {'enabled' in base && (
-          <label className="text-[11px] flex items-center gap-1">
-            <input type="checkbox" checked={Boolean(value('enabled'))} disabled={saving}
-              onChange={e => set('enabled', e.target.checked)} />
-            启用
-          </label>
-        )}
-      </div>
+      <h4 className="text-[12.5px] font-medium">{name}</h4>
       <div className="grid grid-flow-col auto-cols-fr gap-2">
         {fields.map((f) => (
           <div key={f.key} className={fieldClass}>
@@ -159,7 +148,7 @@ function ModuleEditor({name, base, fields, help, endpoint, body, onRefresh}: {
               {stepButton(f, -1)}
               <input id={endpoint + '-' + f.key} type="number" required disabled={saving}
                 min={f.min} max={f.max} step={f.step === 1 ? 1 : 'any'}
-                value={String(value(f.key) ?? '')} onChange={e => set(f.key, e.target.value)}
+                value={value(f.key) ?? ''} onChange={e => set(f.key, e.target.value)}
                 className="min-w-0 w-full bg-transparent text-center text-[11.5px] font-semibold tabular-nums" />
               {stepButton(f, 1)}
             </div>
@@ -174,7 +163,7 @@ function ModuleEditor({name, base, fields, help, endpoint, body, onRefresh}: {
         </button>
         {conflict ? (
           <button type="button" className="text-[11px] text-ledger-ink underline" onClick={() => set(conflict, base[conflict])}>
-            {fields.find(f => f.key === conflict)?.label || '启用状态'}已在另一端修改，载入最新值
+            {fields.find(f => f.key === conflict)?.label || conflict}已在另一端修改，载入最新值
           </button>
         ) : <small role="status" className="text-[11px] text-ledger-ink-muted">{note}</small>}
       </div>
@@ -185,7 +174,7 @@ const quota = (key: string, label: string, max = 1000): Field => ({ key, label, 
 const count = (key: string, label: string, max: number, unit = '次'): Field => ({ key, label, min: 1, max, step: 1, unit });
 
 type BudgetProps = { data: BudgetSummary; onRefresh: () => Promise<unknown> };
-const categoryLimits = (limits: Draft, previous_limits: Draft) => ({limits, previous_limits});
+const endpoint = '/api/budget/category';
 
 function ModuleBudgets({ data, onRefresh }: BudgetProps) {
   const [modulesOpen, setModulesOpen] = useState(false);
@@ -221,8 +210,6 @@ function ModuleBudgets({ data, onRefresh }: BudgetProps) {
             help={activity.wake_active ? '本次结束后更新剩余次数与额度。' :
               `今日还可醒来 ${activity.remaining_runs} 次，下一轮工具预算约 ¥${formatCost(activity.next_run_budget_cny)}。` +
               (activity.max_tool_steps === 0 ? '按预算运行' : `最多 ${activity.max_tool_steps} 步`)}
-            endpoint="/api/budget/category"
-            body={categoryLimits}
             onRefresh={onRefresh}
           />
         )}
@@ -232,8 +219,6 @@ function ModuleBudgets({ data, onRefresh }: BudgetProps) {
             base={{ glance: String(glance) }}
             fields={[quota('glance', '日额度')]}
             help={activity ? '最多 ' + activity.glance_max_steps + ' 步' : ''}
-            endpoint="/api/budget/category"
-            body={categoryLimits}
             onRefresh={onRefresh}
           />
         )}
@@ -363,14 +348,9 @@ function LimitSheet({ data, onRefresh, onClose }: BudgetProps & { onClose: () =>
   return (
     <BottomSheet label="调整 API 每日与每月上限" onClose={close}>
       <form onSubmit={handleSaveLimits} className={sheetPanelClass}>
-        <div className="w-9 h-1 rounded-full bg-ledger-border mx-auto mb-3.5" />
-        <div className="flex items-start justify-between gap-3 mb-4">
-          <div>
-            <h3 className="text-[16px] font-semibold">调整 API 消费上限</h3>
-            <p className="mt-0.5 text-[11.5px] text-ledger-ink-muted">基础上限，不包含临时提额</p>
-          </div>
-          <SheetClose onClose={close} />
-        </div>
+        <SheetHeader title={'调整 API 消费上限'} onClose={close}>
+          基础上限，不包含临时提额
+        </SheetHeader>
         <div className="space-y-3">
           {(['daily_cny', 'monthly_cny'] as const).map(key => (
             <label key={key} className="block rounded-[16px] bg-ledger-shell-solid border border-ledger-border px-4 py-2.5">

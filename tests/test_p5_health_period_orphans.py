@@ -447,25 +447,6 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         )
         self.assertEqual(self.check(warn_report, 'H-9')['severity'], 'warn')
 
-    def test_maintenance_callback_runs_even_when_periodic_scan_is_skipped(self):
-        from types import SimpleNamespace
-        from unittest.mock import Mock, patch
-
-        hub = SimpleNamespace(stopped=False)
-        tick = Mock(return_value=(0.0, False))
-
-        def after_tick(observed):
-            self.assertIs(hub, observed)
-            hub.stopped = True
-
-        with patch.object(brain_health, '_run_health_scheduler_tick', tick), \
-                patch.object(brain_health.time, 'sleep'), \
-                patch.object(brain_health.threading, 'Thread',
-                             side_effect=lambda *, target, **_kwargs: SimpleNamespace(start=target)):
-            brain_health.start_health_scheduler(hub, after_tick=after_tick)
-        tick.assert_called_once_with(hub, 0.0)
-        self.assertTrue(hub.stopped)
-
     def test_scheduler_tick_persists_error_and_ok_status(self):
         from types import SimpleNamespace
         from unittest.mock import patch

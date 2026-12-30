@@ -1,24 +1,14 @@
 """Workspace settings, spending, personal accounts and desktop integrations."""
 
-import logging
-import sqlite3
 from decimal import Decimal
 
-from veil.brain.consolidation_state import load_persisted as load_cons_persisted
 from veil.core.agent_types import UserError, format_cny, identity_text
-from veil.core.config_registry import (
-    consolidation_config_overview,
-    model_config_overview,
-    recall_runtime_overview,
-)
+from veil.core.config_registry import config_overview
 from veil.core.model_settings import SettingsConflict, SettingsError
 from veil.life import bookkeeping, life_records, wallet
 from veil.prompts import instructions
 from veil.server import settings_notices
 from veil.server.http_transport import http_response
-
-logger = logging.getLogger('veil.server.http_routes')
-
 
 class WorkspaceRoutes:
     def _get_config_overview(self, url, query):
@@ -27,37 +17,7 @@ class WorkspaceRoutes:
         cfg = getattr(self.hub.chat, 'cfg', None)
         if not getattr(cfg, 'id', None):
             return http_response(503, {'error': '角色配置尚未就绪。'})
-        models = getattr(cfg, 'models', None)
-        try:
-            settings = models.public() if models is not None else None
-        except SettingsError:
-            settings = None
-        chat_model = None
-        if models is not None:
-            try:
-                selected = models.chosen('peter')
-                if (isinstance(selected, tuple) and len(selected) >= 3
-                        and selected[2] == cfg.provider):
-                    chat_model = selected[0]
-            except SettingsError:
-                pass
-        view = model_config_overview(role_id=cfg.id, settings=settings,
-                                     chat_model=chat_model)
-        if getattr(cfg, 'memory', None) is not None:
-            recall = recall_runtime_overview(cfg, getattr(self.hub.chat, 'memory', None))
-            view['entries'].extend(recall['entries'])
-        cons = getattr(self.hub.chat, 'consolidation', None)
-        if cons is not None:
-            try:
-                persisted_cons = load_cons_persisted(getattr(self.hub.chat, 'store', None), cfg.id)
-                runtime_cons = cons.settings()
-                cons_view = consolidation_config_overview(
-                    role_id=cfg.id, persisted=persisted_cons, runtime=runtime_cons,
-                )
-                view['entries'].extend(cons_view.get('entries') or [])
-            except (OSError, UserError, ValueError, sqlite3.Error):
-                logger.exception('Cannot read consolidation settings')
-        return http_response(200, view)
+        return http_response(200, config_overview(self.hub.chat))
 
     def _post_garden_wake(self, body):
         if set(body) != {'role_id', 'reason'} or body.get('reason') != 'game_turn_required':
@@ -181,7 +141,6 @@ class WorkspaceRoutes:
             'pending_cny': format_cny(snapshot['pending']), 'ledger_unverified': snapshot['ledger_unverified'],
             'categories': [{'id': key, **amounts(*paid), 'limit_cny': format_cny(caps[key]) if key in caps else None}
                            for key, paid in snapshot['category_spend'].items()],
-            'model_summary': snapshot['model_summary'],
             'breakdown': [{**row, **amounts(row['spent_cny'], row['pending_cny'])} for row in snapshot['breakdown']],
             'autonomy_limits': {
                 'daily_max_runs': autonomy_limits['daily_max_runs'],
@@ -324,7 +283,7 @@ class WorkspaceRoutes:
         from veil.windows.desktop_icons import DesktopIconsError
 
         interaction = getattr(self.hub.chat, 'windows_interaction', None)
-        if interaction is None:
+        if interaction is None or interaction.desktop_icons_manager is None:
             return http_response(503, {'error': '桌面图标服务尚未就绪。'})
         manager = interaction.desktop_icons_manager
         try:

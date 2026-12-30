@@ -24,7 +24,6 @@ export type Row = {
   source?: string;
   created_at?: string;
   updated_at?: string;
-  updated_by?: string;
   completed_at?: string;
   mood?: string;
   auto_recorded?: boolean;

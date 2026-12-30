@@ -13,38 +13,31 @@ interface FolderModalProps {
   onExtractApp: (appId: BuiltinAppId) => void;
 }
 
-export function FolderModal({
-  folder,
-  iconImages,
-  editMode,
-  onClose,
-  onRename,
-  onOpenApp,
-  onExtractApp,
-}: FolderModalProps) {
+export function FolderModal(props: FolderModalProps) {
+  const { editMode } = props;
   return (
     <div
-      className="folder-overlay"
+      className="folder-overlay absolute inset-0 z-60 flex flex-col items-center justify-center gap-4.5 p-6 touch-none overscroll-none"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) props.onClose();
       }}
     >
       <input
-        className="folder-title-input"
-        value={folder.name}
+        className="folder-title-input appearance-none border-0 bg-transparent text-white text-[20px] font-semibold text-center py-1 px-3 rounded-xl"
+        value={props.folder.name}
         maxLength={20}
         readOnly={!editMode}
-        onChange={(e) => onRename(e.target.value)}
+        onChange={(e) => props.onRename(e.target.value)}
         aria-label="文件夹名称"
       />
 
-      <div className="folder-panel">
-        {folder.apps.map((appId) => {
+      <div className="folder-panel py-6 px-5 border border-border grid justify-items-center">
+        {props.folder.apps.map((appId) => {
           const app = APP_REGISTRY[appId];
           return (
             <div key={appId} className="relative">
-              <button type="button" className="app-tile" disabled={editMode} onClick={() => { onClose(); onOpenApp(appId); }}>
-                <AppIconGraphic id={appId} source={iconImages?.[appId]} />
+              <button type="button" className="app-tile" disabled={editMode} onClick={() => { props.onClose(); props.onOpenApp(appId); }}>
+                <AppIconGraphic id={appId} source={props.iconImages?.[appId]} />
                 <span className="app-icon-label">{app.name}</span>
               </button>
               {editMode && (
@@ -52,7 +45,7 @@ export function FolderModal({
                   type="button"
                   className="widget-remove-btn"
                   title="移出文件夹"
-                  onClick={(e) => { e.stopPropagation(); onExtractApp(appId); }}
+                  onClick={(e) => { e.stopPropagation(); props.onExtractApp(appId); }}
                 >
                   <ArrowUpRight size={12} />
                 </button>

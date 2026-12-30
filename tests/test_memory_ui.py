@@ -391,14 +391,12 @@ window.veilDesktop = new Proxy({
         self.addCleanup(fixture.doCleanups)
         root, role = fixture.store.root, fixture.cfg.id
         notices = UserNotices(root, role)
-        notices.maintenance_transition([('fixture', 'warning', 'Fictional receipt needs review.')])
         chat_path = f'{role}/chat.jsonl'
         fixture.store.append(f'{role}/experience-memory.jsonl', {'kind': 'manual-review', 'source_key': 'fixture-draft',
             'time': now(), 'items': [{'ref': 'fixture-ref', 'kind': 'entry', 'title': 'Fictional draft',
                                       'draft': 'Fictional review content'}]})
         migrate_role(fixture.store, role)
         worker = ExperienceMemory(SimpleNamespace(id=role), fixture.store, SimpleNamespace(clock=now), None, load_settings({}))
-        notices.maintenance_transition([('experience_review', 'review', 'One fictional draft needs review.')])
         target = 'Lab/' + 'a' * 150 + '.txt'
         fixture.store.append(f'{role}/tools.jsonl', {
             'tool': 'append_file', 'path': target, 'state': '结果未确认', 'side_effect': True,
@@ -512,7 +510,6 @@ window.veilDesktop = new Proxy({
         issue.get_by_role('button',name='查看这一轮').click()
         expect(issue.get_by_text('3.25',exact=False)).to_be_visible()
         self.assertFalse(errors,errors)
-        self.assertFalse(next(row for row in notices.maintenance_items() if row['source']=='fixture').get('handled_at'))
         self.assertEqual(fixture.store.read(f'{role}/tools.jsonl')[0]['state'],'结果未确认')
 
         health, _, errors = self.open_page(browser, '', request=rpc, view='brain-health', detached=True)

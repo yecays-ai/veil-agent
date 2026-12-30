@@ -154,7 +154,7 @@ def load_latest_report(root, role_id, from_date='', to_date=''):
 
 
 def health_report_state(settings, report, scheduler, now):
-    """Classify the same persisted report for Diagnostics and maintenance notices."""
+    """Classify the persisted report for Diagnostics."""
     scanned_at = _parse_time((report or {}).get('scanned_at'))
     scheduler = scheduler or {}
     failed_at = _parse_time(scheduler.get('time')) if scheduler.get('status') == 'error' else None
@@ -742,16 +742,14 @@ def _run_health_scheduler_tick(hub, last_run_at=0.0):
     return time.time(), status['status'] == 'ok'
 
 
-def start_health_scheduler(hub, *, interval_seconds=600, after_tick=None):
-    """Run the existing health and maintenance cadence without a model wake."""
+def start_health_scheduler(hub, *, interval_seconds=600):
+    """Run local health checks without a model wake."""
     def _loop():
         last_run_at = 0.0
         while not getattr(hub, 'stopped', False):
             time.sleep(interval_seconds)
             if not getattr(hub, 'stopped', False):
                 last_run_at, _ = _run_health_scheduler_tick(hub, last_run_at)
-                if after_tick:
-                    after_tick(hub)
     thread = threading.Thread(target=_loop, name='veil-p5-health', daemon=True)
     thread.start()
     return thread

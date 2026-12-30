@@ -8,7 +8,7 @@ import { RequestReplyStarIcon, SendSoftIcon, TranslateSoftIcon } from "./icons/V
 import { prepareChatFile } from "./LiveMedia";
 import { ComposerDrawer, type DrawerProps, type TrayTab } from "./ComposerDrawer";
 import type { useChatDraft } from "../useChatDelivery";
-import { errorMessage, VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
+import { errorMessage, VEIL_ACCENT_STYLE } from "./uiPrimitives";
 
 interface ChatComposerProps extends DrawerProps {
   draft: ReturnType<typeof useChatDraft>;
@@ -341,8 +341,7 @@ export function ChatComposer(props: ChatComposerProps) {
             type="button"
             onPointerDown={keepDraftFocus}
             onClick={() => setQuote(null)}
-            className={(compactMobile ? "w-7 h-7" : "w-6 h-6 hover:bg-black/5") + " rounded-full flex items-center justify-center shrink-0 cursor-pointer"}
-            style={VEIL_MUTED}
+            className={(compactMobile ? "w-7 h-7" : "w-6 h-6 hover:bg-black/5") + " rounded-full flex items-center justify-center shrink-0 cursor-pointer" + " text-ink-muted"}
             aria-label="取消引用"
           >
             <X className="w-3.5 h-3.5" />

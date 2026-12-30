@@ -226,9 +226,8 @@ class UserNoticeTests(NoticeFixture):
 
     def test_upgrade_hides_old_maintenance_without_removing_actionable_state(self):
         notices = self.chat.user_notices
-        notices.maintenance_transition([('experience_review', [8, 7], '有记忆需要检查')])
-        data = read_items(notices.path)
-        item = data['maintenance']['experience_review']
+        item = {'id': 'old', 'text': '有记忆需要检查', 'at': datetime.now().astimezone().isoformat()}
+        data = {'version': 1, 'items': [], 'maintenance': {'experience_review': item}}
         data['items'].append({
             'id': item['id'], 'kind': 'maintenance', 'state': 'pending', 'wake_attempted': True,
             'text': item['text'], 'timeline': {
@@ -239,7 +238,8 @@ class UserNoticeTests(NoticeFixture):
         restored = UserNotices(self.store.root, self.cfg.id)
         self.assertEqual(restored.with_history([]), [])
         self.assertEqual(restored.chat_context(), '')
-        self.assertEqual(restored.maintenance_items()[0]['id'], item['id'])
+        restored.add('New setting')
+        self.assertEqual(read_items(notices.path)['maintenance'], data['maintenance'])
 
     def test_bad_notice_file_is_not_overwritten_by_a_new_notice(self):
         notices = UserNotices(self.store.root, self.cfg.id)
@@ -255,7 +255,7 @@ class UserNoticeTests(NoticeFixture):
         for state in ('old list', [1], {'health': 'bad row'}):
             with self.subTest(state=state):
                 write_items(notices.path, {'version': 1, 'items': [], 'maintenance': state})
-                self.assertIn('runtime_status', self.hub.snapshot(0))
+                self.assertIn('has_paused_tasks', self.hub.snapshot(0))
                 self.assertEqual(notices.with_history([]), [])
 
     def test_startup_console_line_hidden_without_hiding_real_notices(self):
@@ -629,17 +629,6 @@ class UserNoticesUnitTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.notices = UserNotices(Path(self.temp.name), 'test')
-
-    def test_maintenance_observations_publish_once_and_unchanged_batches_do_not_write(self):
-        changes = [('experience_review', 'pending', 'A pending write'), ('mcp:fixture', 'error', 'Disconnected')]
-        with patch('veil.tools.user_notices.write_items', wraps=write_items) as write:
-            self.notices.maintenance_transition(changes)
-            self.assertEqual(1, write.call_count)
-            self.notices.maintenance_transition(changes)
-            self.assertEqual(1, write.call_count)
-        self.assertEqual({item['source'] for item in self.notices.maintenance_items()}, {'experience_review', 'mcp:fixture'})
-        self.notices.maintenance_transition([('experience_review', '', ''), ('mcp:fixture', '', '')])
-        self.assertEqual([], self.notices.maintenance_items())
 
     def test_window_is_fixed_and_next_batch_cannot_leak(self):
         start = datetime.now().astimezone()

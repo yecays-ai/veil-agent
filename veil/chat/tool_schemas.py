@@ -314,11 +314,8 @@ def current_request_tool_schemas(chat):
     return tool_schemas(chat) if chat.tool_mode and (chat.cfg.tools or {}).get('max_steps', 1) != 1 else []
 
 
-def current_capability_snapshot(chat, schemas=None):
+def current_capability_snapshot(chat, schemas):
     from veil.tools.tool_access import capability_policy_label, tool_policy
-    if schemas is None:
-        active = chat._active_capability_schemas
-        schemas = active if active is not None else current_request_tool_schemas(chat)
     groups = {}
     for schema in schemas:
         name = schema['function']['name']

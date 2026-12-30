@@ -723,8 +723,7 @@ class ModelSettings:
             env = self._env_values()
             endpoints = [{'id': e['id'], 'name': e['name'], 'base_url': e['base_url'],
                           **({'auth': PLAN_PROTOCOL} if e.get('auth') == PLAN_PROTOCOL else {}),
-                          'key_set': self._key_available({'protocol': e.get('auth'), 'api_key_env': e['key_env']}, env),
-                          'key_hint': ('…' + k[-4:]) if len(k := (env.get(e['key_env']) or '').strip()) >= 8 and e.get('auth') != PLAN_PROTOCOL else ''}
+                          'key_set': self._key_available({'protocol': e.get('auth'), 'api_key_env': e['key_env']}, env)}
                          for e in self.data['endpoints']]
             models = []
             for name, base in self.builtins.items():
@@ -755,7 +754,6 @@ class ModelSettings:
                     'use_explicit': {r: r in self.data['use'] for r in ROLES}, 'migration_notice': notice,
                     'request_options': self._public_options(self.data), 'presets': self.data['presets'],
                     'builtin_overrides': self.data['builtin_overrides'], 'output_limits': self.effective_output_limits(),
-                    'output_ceiling': MAX_OUTPUT_TOKENS, 'output_limit_overrides': dict(self.data['output_limits']),
                     'authorized_models': list(self.data['authorized_models']),
                     'limits': self._public_limits()}
 

@@ -8,7 +8,6 @@ import {
   HairlineSwitch,
   VEIL_BUTTON,
   VEIL_PANEL,
-  VEIL_PANEL_STYLE,
   useAsyncTask,
 } from "./uiPrimitives";
 
@@ -79,7 +78,7 @@ function WindowsAppsCard() {
   );
   const headings = { builtin: "内置软件", apps: "已允许", candidates: "当前可添加" };
   return (
-    <section className={VEIL_PANEL} style={VEIL_PANEL_STYLE} aria-label="可操作的软件">
+    <section className={VEIL_PANEL + " veil-card-strong"} aria-label="可操作的软件">
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-sm font-medium">可操作的软件</h2>
         {button(list ? "刷新软件列表" : "查看软件列表", () => load())}
@@ -115,22 +114,13 @@ export type AppearanceProps = {
   onChangeWallpaper?: (dataUrl: string | null) => void;
 };
 
-export function SettingsAppearanceTab({
-  theme = "parchment",
-  phonePush,
-  onPhonePush,
-  onSelectTheme,
-  appearance,
-  onChangeAppearance,
-  wallpaperUrl,
-  onChangeWallpaper,
-  configOverview,
-}: AppearanceProps & { configOverview: ConfigOverviewState }) {
+export function SettingsAppearanceTab(props: AppearanceProps & { configOverview: ConfigOverviewState }) {
+  const { theme = "parchment", phonePush, configOverview } = props;
   return (
     <div className="space-y-5">
       {phonePush === undefined && <WindowsAppsCard />}
       {phonePush && (
-        <div className={`${VEIL_PANEL} flex items-center justify-between gap-3`} style={VEIL_PANEL_STYLE}>
+        <div className={`${VEIL_PANEL} flex items-center justify-between gap-3 veil-card-strong`}>
           <div>
             <h2 className="text-sm font-medium">手机通知</h2>
             {phonePush.message && <p className="text-xs mt-1 text-ink-muted">{phonePush.message}</p>}
@@ -139,12 +129,12 @@ export function SettingsAppearanceTab({
             checked={phonePush.enabled}
             disabled={phonePush.busy || !phonePush.available}
             ariaLabel="手机通知"
-            onChange={() => onPhonePush?.(!phonePush.enabled)}
+            onChange={() => props.onPhonePush?.(!phonePush.enabled)}
           />
         </div>
       )}
 
-      <section className={`${VEIL_PANEL} space-y-4`} style={VEIL_PANEL_STYLE}>
+      <section className={`${VEIL_PANEL} space-y-4 veil-card-strong`}>
         <div>
           <h2 className="text-[14.5px] font-semibold">主题风格</h2>
         </div>
@@ -156,7 +146,7 @@ export function SettingsAppearanceTab({
                 key={card.id}
                 type="button"
                 aria-pressed={active}
-                onClick={() => onSelectTheme?.(card.id)}
+                onClick={() => props.onSelectTheme?.(card.id)}
                 className="text-left rounded-[20px] p-3.5 transition-all cursor-pointer veil-press"
                 style={{ backgroundColor: "var(--veil-surface)", border: active ? "2px solid var(--veil-accent)" : "1px solid var(--veil-border)" }}
               >
@@ -183,24 +173,23 @@ export function SettingsAppearanceTab({
         </div>
       </section>
 
-      {appearance && onChangeAppearance && (
+      {props.appearance && props.onChangeAppearance && (
         <AppearanceControls
-          appearance={appearance}
-          onChangeAppearance={onChangeAppearance}
-          wallpaperUrl={wallpaperUrl ?? null}
-          onChangeWallpaper={onChangeWallpaper}
+          appearance={props.appearance}
+          onChangeAppearance={props.onChangeAppearance}
+          wallpaperUrl={props.wallpaperUrl ?? null}
+          onChangeWallpaper={props.onChangeWallpaper}
         />
       )}
 
-      <section className={`${VEIL_PANEL} space-y-3`} style={VEIL_PANEL_STYLE}>
+      <section className={`${VEIL_PANEL} space-y-3 veil-card-strong`}>
         <div className="flex items-center justify-between gap-3">
           <div>
             <h2 className="text-[14.5px] font-semibold">配置总览</h2>
           </div>
           <button
             type="button"
-            className={VEIL_BUTTON}
-            style={VEIL_PANEL_STYLE}
+            className={VEIL_BUTTON + " veil-card-strong"}
             disabled={configOverview.busy}
             onClick={configOverview.onLoad}
           >

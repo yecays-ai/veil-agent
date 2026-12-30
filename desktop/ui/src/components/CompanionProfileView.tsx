@@ -52,25 +52,12 @@ function ProfileAction({
   return <button type="button" className={ACTION_CLASS} style={ACTION_STYLES[variant]} {...props} />;
 }
 
-export function LiveProfileView({
-  member = "character",
-  roleId,
-  userName,
-  peterName,
-  peterAvatarUrl,
-  daysTogether = 0,
-  streakDays = 0,
-  streakLitToday = false,
-  onAvatarChange,
-  relationship,
-  onOpenChat,
-  onOpenFavorites,
-  onOpenMemoryCognition,
-}: LiveProfileProps & { member?: "user" | "character" }) {
+export function LiveProfileView(props: LiveProfileProps & { member?: "user" | "character" }) {
+  const { member = "character", daysTogether = 0, streakDays = 0, streakLitToday = false, relationship } = props;
   const [page, setPage] = useState<PersonaPage | null>(null);
-  const [localAvatar, setLocalAvatar] = useState(peterAvatarUrl);
-  useEffect(() => setLocalAvatar(peterAvatarUrl), [peterAvatarUrl]);
-  const roleSuffix = roleId === "peter" ? "" : `:${roleId}`;
+  const [localAvatar, setLocalAvatar] = useState(props.peterAvatarUrl);
+  useEffect(() => setLocalAvatar(props.peterAvatarUrl), [props.peterAvatarUrl]);
+  const roleSuffix = props.roleId === "peter" ? "" : `:${props.roleId}`;
   const [userAvatar, setUserAvatar] = useStoredString(`veil.profile.user.avatar${roleSuffix}`);
   const [coverPhoto, setCoverPhoto] = useStoredString(`veil.profile.cover.${member}${roleSuffix}`);
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
@@ -100,9 +87,9 @@ export function LiveProfileView({
   const side = relationship?.[member];
   const canChangeAvatar = member === "user" || !!window.veilDesktop.saveAvatar;
   const canResetAvatar = member === "user" ? !!userAvatar : !!localAvatar && !!window.veilDesktop.clearAvatar;
-  const name = member === "user" ? userName : peterName;
+  const name = member === "user" ? props.userName : props.peterName;
   const displayName = member === "character" ? relationship?.user.remark || name : name;
-  const otherName = member === "user" ? peterName : userName;
+  const otherName = member === "user" ? props.peterName : props.userName;
 
   const begin = (kind: EditKind, value: string) => {
     setDraft(value);
@@ -143,7 +130,7 @@ export function LiveProfileView({
       if (!window.veilDesktop.saveAvatar) throw Error("当前窗口暂不支持修改头像");
       await window.veilDesktop.saveAvatar(data);
       setLocalAvatar(data);
-      onAvatarChange?.(data);
+      props.onAvatarChange?.(data);
     }});
   }
 
@@ -155,7 +142,7 @@ export function LiveProfileView({
       }
       if (!(await window.veilDesktop.clearAvatar?.())) throw Error("头像没有恢复");
       setLocalAvatar(null);
-      onAvatarChange?.(null);
+      props.onAvatarChange?.(null);
     });
   }
 
@@ -320,8 +307,8 @@ export function LiveProfileView({
               {canResetAvatar && (
                 <ProfileAction disabled={task.busy} onClick={resetAvatar}>恢复默认</ProfileAction>
               )}
-              {member === "character" && onOpenChat && <ProfileAction variant="accent" onClick={onOpenChat}>发消息</ProfileAction>}
-              {member === "user" && onOpenFavorites && <ProfileAction onClick={onOpenFavorites}>收藏</ProfileAction>}
+              {member === "character" && props.onOpenChat && <ProfileAction variant="accent" onClick={props.onOpenChat}>发消息</ProfileAction>}
+              {member === "user" && props.onOpenFavorites && <ProfileAction onClick={props.onOpenFavorites}>收藏</ProfileAction>}
             </div>
           </div>
 
@@ -373,7 +360,7 @@ export function LiveProfileView({
                   </div>
                 </section>
               )}
-              {onOpenMemoryCognition && <ProfileAction onClick={onOpenMemoryCognition}>记忆与认知</ProfileAction>}
+              {props.onOpenMemoryCognition && <ProfileAction onClick={props.onOpenMemoryCognition}>记忆与认知</ProfileAction>}
             </>
           )}
 

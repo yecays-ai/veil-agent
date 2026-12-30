@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { api } from "../liveChat";
-import { UnderlineTabs, VEIL_BUTTON, VEIL_PANEL_STYLE, useAsyncTask } from "./uiPrimitives";
+import { UnderlineTabs, VEIL_BUTTON, useAsyncTask } from "./uiPrimitives";
 import {
   SettingsModelsTab,
   pickEndpoint,
@@ -95,7 +95,7 @@ export function UnifiedSettingsView({ roleId, characterName, ...appearance }: Ap
             <div className="flex items-baseline gap-3 flex-wrap">
               <h1 className="font-editorial text-[28px] leading-none font-medium tracking-tight">统一配置</h1>
               <span className="text-xs text-ink-muted">角色：{characterName}{roleId ? ` (${roleId})` : ""}</span>
-              {window.veilDesktop?.chooseCharacter ? <button type="button" className={VEIL_BUTTON} style={VEIL_PANEL_STYLE} onClick={() => void window.veilDesktop?.chooseCharacter?.()}>切换角色</button> :
+              {window.veilDesktop?.chooseCharacter ? <button type="button" className={VEIL_BUTTON + " veil-card-strong"} onClick={() => void window.veilDesktop?.chooseCharacter?.()}>切换角色</button> :
                 <span className="text-xs text-ink-muted">手机连接绑定当前角色，切换后请重新打开对应角色的连接。</span>}
               {view && (
                 <span className="font-mono-num text-[12px] text-ink-faint">
@@ -103,7 +103,7 @@ export function UnifiedSettingsView({ roleId, characterName, ...appearance }: Ap
                 </span>
               )}
             </div>
-            <button type="button" className={VEIL_BUTTON} style={VEIL_PANEL_STYLE} disabled={busy} onClick={() => void load()} aria-label="刷新设置">
+            <button type="button" className={VEIL_BUTTON + " veil-card-strong"} disabled={busy} onClick={() => void load()} aria-label="刷新设置">
               <RefreshCw size={16} />
             </button>
           </div>

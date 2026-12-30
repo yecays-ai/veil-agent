@@ -47,7 +47,7 @@ PAGE_WRITES = {
     '/api/memory/event/split', '/api/memory/event/move',
     '/api/brain/health/archive', '/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle',
     '/api/brain/consolidation/settings', '/api/brain/consolidation/run',
-    '/api/budget/category', '/api/models', '/api/models/fetch', '/api/experience-memory', '/api/work-checkpoint',
+    '/api/budget/category', '/api/models', '/api/models/fetch', '/api/work-checkpoint',
     '/api/activity', '/api/glance', '/api/quiet-hours', '/api/mcp',
 }
 POST = PAGE_WRITES | {

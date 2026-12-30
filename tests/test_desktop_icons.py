@@ -6,11 +6,31 @@ from veil.windows.desktop_icons import (
     DesktopIconsManager,
     DesktopIconsPaused,
     DisplayMetrics,
-    FakeDesktopIconsBackend,
     generate_icon_id,
     validate_layout_plan,
 )
 from veil.core.veil_agent import Store
+
+
+class FakeDesktopIconsBackend:
+    def __init__(self, icons, metrics, obstructions=()):
+        self.icons = {icon.icon_id: icon for icon in icons}
+        self.metrics, self.obstructions = metrics, obstructions
+
+    def get_metrics(self):
+        return self.metrics
+
+    def get_icons(self):
+        return [DesktopIcon(**icon.to_dict()) for icon in self.icons.values()]
+
+    def display_obstructions(self):
+        return self.obstructions
+
+    def set_icon_positions(self, moves):
+        moves = [move for move in moves if move[0] in self.icons]
+        for key, x, y in moves:
+            self.icons[key].x, self.icons[key].y = x, y
+        return {key: (x, y) for key, x, y in moves}
 
 
 class DesktopIconsCoreTests(unittest.TestCase):
@@ -179,7 +199,10 @@ class DesktopIconsCoreTests(unittest.TestCase):
 class DesktopIconsObstructionTests(unittest.TestCase):
     def test_organizer_overlay_is_reported_not_claimed_as_verified(self):
         with tempfile.TemporaryDirectory() as tmp:
-            backend = FakeDesktopIconsBackend(obstructions=['检测到桌面整理软件正在运行：desktopmgr.exe。'])
+            backend = FakeDesktopIconsBackend(
+                [DesktopIcon('icon_calculator_shortcut', '计算器', 'shortcut', 20, 20)],
+                DisplayMetrics((1920, 1080), [dict(left=0, top=0, right=1920, bottom=1080)]),
+                obstructions=['检测到桌面整理软件正在运行：desktopmgr.exe。'])
             manager = DesktopIconsManager(store=Store(tmp), character_id='peter', backend=backend)
             result = manager.arrange_icons([{'icon_id': 'icon_calculator_shortcut', 'x': 500, 'y': 100}])
         self.assertFalse(result['verified'])

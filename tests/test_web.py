@@ -896,16 +896,11 @@ class WebTests(unittest.TestCase):
         models = SimpleNamespace(lock=threading.RLock(), env_lock=threading.RLock())
         cfg = SimpleNamespace(id='test', models=models)
         tool_schemas = Mock(side_effect=AssertionError('the polling thread must not build the tool list'))
-        def capabilities():
-            with models.lock:
-                return 'fresh capabilities'
         self.hub.chat = SimpleNamespace(cfg=cfg, store=self.store, short_term_notes=None,
                                         tool_schemas=tool_schemas,
                                         tool_inventory_snapshot={'rows': [{'name': 'listed', 'tool': 'listed'}]})
         self.hub.busy = False
         self.hub.ready = True
-        self.hub._current_capabilities_cache = 'cached capabilities'
-        self.hub.current_capabilities = capabilities
         refresh = Mock()
         self.hub.refresh_models = refresh
         held, release = threading.Event(), threading.Event()
@@ -924,14 +919,13 @@ class WebTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual([row['name'] for row in body['live_context']['tool_inventory']['rows']], ['listed'])
             tool_schemas.assert_not_called()
-            self.assertEqual(body['current_capabilities'], 'cached capabilities')
+            self.assertNotIn('current_capabilities', body)
             refresh.assert_not_called()
         finally:
             release.set()
             request.join(5)
         status, body = self.call('/api/events?after=1')
         self.assertEqual(status, 200)
-        self.assertEqual(body['current_capabilities'], 'fresh capabilities')
         refresh.assert_called_once_with(reload=True)
 
     def test_lab_attachment_survives_restart_and_is_served_as_safe_content(self):
@@ -2265,7 +2259,7 @@ class WebTests(unittest.TestCase):
         self.assertLess(estimated, 5000)
         self.assertGreaterEqual(estimate_request_tokens(messages, calibration=0.24), 4096)
 
-    def test_panel_shows_current_capabilities_without_adding_them_to_chat(self):
+    def test_poll_does_not_duplicate_the_inventory_or_insert_it_into_chat(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
         def fake_loop(actual_chat, **_kwargs):
             actual_chat.send('fictional capability question')
@@ -2273,7 +2267,10 @@ class WebTests(unittest.TestCase):
             serve_chat(chat, self.hub)
         model_messages = self.model.call_args.args[0]
         self.assertFalse(any(item['content'].startswith('CURRENT CAPABILITIES') for item in model_messages))
-        self.assertEqual(self.hub.snapshot(0)['current_capabilities'], chat_tools.current_capability_snapshot(chat))
+        with patch.object(chat_tools, 'current_capability_snapshot', side_effect=AssertionError):
+            snapshot = self.hub.snapshot(0)
+        self.assertTrue({'runtime_status', 'capability_record', 'current_capabilities'}.isdisjoint(snapshot))
+        self.assertIn('tool_inventory', snapshot['live_context'])
 
     def test_chat_append_failure_releases_photo_output_buffer_and_stops_service(self):
         hub = self.hub
@@ -3165,12 +3162,10 @@ class WebTests(unittest.TestCase):
                 self.assertIn('activity_enabled', chat)
                 self.assertIn('active_background_jobs', chat)
                 self.assertIn('tool_activity', chat)
-                phone_settings = self.call('/api/events?after=0&context=voice')[1]
-                self.assertEqual(phone_settings['voice_style']['text'], 'Fixture voice style')
-                self.assertNotIn('live_context', phone_settings)
             self.assertEqual(recall_reads(), 0)
             for _ in range(2):
                 full = self.call('/api/events?after=0')[1]
+                self.assertEqual(full['live_context']['voice_style']['text'], 'Fixture voice style')
                 self.assertEqual(full['live_context']['turns'][0]['recall']['injected'], ['old'])
             self.assertEqual(recall_reads(), 1)
             self.store.append(recall_path, {'request_id': 'turn-a', 'injected': ['changed']})

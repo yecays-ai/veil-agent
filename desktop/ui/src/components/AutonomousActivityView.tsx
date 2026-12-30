@@ -7,7 +7,6 @@ import { PendingApprovalCards, type Approval } from "./PendingApprovals";
 import {
   HairlineSwitch,
   VEIL_ACCENT_STYLE,
-  VEIL_MUTED,
   formatShortTime,
   useAsyncTask,
 } from "./uiPrimitives";
@@ -15,8 +14,6 @@ import {
 type ToolActivity = {
   call_id: string;
   request_id?: string;
-  canonical_tool?: string;
-  autonomy_run_id?: string;
   tool: string;
   tool_input?: string;
   detail?: string;
@@ -163,16 +160,8 @@ function ExpandablePre({
   );
 }
 
-export function AutonomousActivityView({
-  mode,
-  snapshot,
-  detached = false,
-  approvals = [],
-  approvalError,
-  onRefreshApprovals,
-  onDecideApproval,
-  onBackMobile,
-}: Props) {
+export function AutonomousActivityView(props: Props) {
+  const { snapshot, detached = false, approvals = [] } = props;
   const [filter, setFilter] = useState("all");
   const [selected, setSelected] = useState<string | null>(null);
   const [mobileTab, setMobileTab] = useState<"timeline" | "terminal">("timeline");
@@ -201,18 +190,18 @@ export function AutonomousActivityView({
   const change = (path: string, body: unknown) =>
     task.run(async () => {
       await api(path, body);
-      onRefreshApprovals();
+      props.onRefreshApprovals();
     });
 
   const choose = (row: ToolActivity) => {
     setSelected(activityKey(row));
-    if (mode === "mobile") setMobileTab("terminal");
+    if (props.mode === "mobile") setMobileTab("terminal");
   };
 
   const refresh = () => {
     setSelected(null);
     setFrozenRows(null);
-    onRefreshApprovals();
+    props.onRefreshApprovals();
   };
 
   const toggleExpand = (key: string) => setExpandedTerminal((s) => ({ ...s, [key]: !s[key] }));
@@ -229,7 +218,7 @@ export function AutonomousActivityView({
     snapshot?.busy || snapshot?.autonomy_busy || snapshot?.has_paused_tasks ||
     (snapshot?.active_background_jobs || 0) > 0 || (snapshot?.active_subagents || 0) > 0
   );
-  const compact = mode === "mobile";
+  const compact = props.mode === "mobile";
   const toggleList = toggleRows.map(([label, path, enabled, detail]) => (
     <div
       key={path}
@@ -237,8 +226,8 @@ export function AutonomousActivityView({
       style={compact ? { borderColor: "var(--veil-hairline)" } : { borderBottom: "1px solid var(--veil-hairline)" }}
     >
       <div className={`min-w-0 flex items-baseline ${compact ? "gap-2" : "gap-3"}`}>
-        <span className={`${compact ? "text-[13.5px]" : "text-[14px]"} font-medium`} style={{ color: "var(--veil-ink)" }}>{label}</span>
-        {detail && <span className={`${compact ? "text-[11.5px]" : "text-[12px]"} truncate`} style={VEIL_MUTED}>{detail}</span>}
+        <span className={`${compact ? "text-[13.5px]" : "text-[14px]"} font-medium text-ink`}>{label}</span>
+        {detail && <span className={`${compact ? "text-[11.5px]" : "text-[12px]"} truncate text-ink-muted`}>{detail}</span>}
       </div>
       <HairlineSwitch
         checked={!!enabled}
@@ -249,6 +238,22 @@ export function AutonomousActivityView({
     </div>
   ));
 
+  const stopButton = canStop && (
+    <button type="button" disabled={task.busy} onClick={() => void change("/api/stop", {scope: "all"})}
+      className={compact ? "inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer bg-white/18" : pillButton + " text-danger"}>
+      <Square size={compact ? 10 : 12} className={compact ? undefined : "inline mr-1"} />
+      全部停止
+    </button>
+  );
+  const filters = FILTERS.map(([key, label]) => (
+    <button type="button" key={key} onClick={() => setFilter(key)} aria-pressed={filter === key}
+      className={compact
+        ? "flex-1 min-w-fit px-1 h-7 rounded-full text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors border border-border bg-surface-strong text-ink-secondary aria-pressed:border-transparent aria-pressed:bg-accent aria-pressed:text-accent-ink"
+        : "pb-1 text-[13px] whitespace-nowrap cursor-pointer text-ink-muted aria-pressed:text-ink aria-pressed:font-semibold"}>
+      {label}
+    </button>
+  ));
+
   const rhythm = !compact && (
     <section aria-label="自主活动设置">
       {toggleList}
@@ -257,18 +262,7 @@ export function AutonomousActivityView({
           {serviceStateText}
           {snapshot?.wakes_today != null && snapshot.daily_max_runs != null && ` · ${snapshot.wakes_today}/${snapshot.daily_max_runs}`}
         </span>
-        {canStop && (
-          <button
-            type="button"
-            className={pillButton}
-            style={{ color: "var(--veil-danger)" }}
-            disabled={task.busy}
-            onClick={() => void change("/api/stop", { scope: "all" })}
-          >
-            <Square size={12} className="inline mr-1" />
-            全部停止
-          </button>
-        )}
+        {stopButton}
       </div>
     </section>
   );
@@ -364,20 +358,7 @@ export function AutonomousActivityView({
     <section className="flex flex-col min-h-0 flex-1" aria-label="近期轨迹">
       <div className="flex items-center justify-between gap-4 pb-3 shrink-0 border-b border-hairline">
         <div className="flex gap-4 overflow-x-auto veil-no-scrollbar">
-          {FILTERS.map(([key, label]) => (
-            <button
-              type="button"
-              key={key}
-              onClick={() => setFilter(key)}
-              className="pb-1 text-[13px] whitespace-nowrap cursor-pointer"
-              style={{
-                color: filter === key ? "var(--veil-ink)" : "var(--veil-ink-muted)",
-                fontWeight: filter === key ? 600 : 400,
-              }}
-            >
-              {label}
-            </button>
-          ))}
+          {filters}
         </div>
         <span className="text-[12px] shrink-0 text-ink-faint">{visible.length}</span>
       </div>
@@ -414,28 +395,26 @@ export function AutonomousActivityView({
     </section>
   );
 
-  const mobileGroups = useMemo(() => {
-    if (!compact) return [];
-    const todayIso = messageStamp(new Date()).dateKey;
-    const map = new Map<string, { dayKey: string; label: string; isToday: boolean; items: ToolActivity[] }>();
+  function groupByDay() {
+    const today = messageStamp(new Date()).dateKey;
+    const groups = new Map<string, ToolActivity[]>();
     for (const row of visible) {
-      const dayKey = messageStamp(new Date(row.started_at || row.finished_at || "")).dateKey || "recent";
-      let bucket = map.get(dayKey);
-      if (!bucket) {
-        const isToday = dayKey === todayIso;
-        const label =
-          dayKey === "recent"
-            ? "最近"
-            : isToday
-              ? `今天 · ${dayKey.slice(5).replace("-", ".")}`
-              : `${Number(dayKey.slice(5, 7))}月${Number(dayKey.slice(8, 10))}日`;
-        bucket = { dayKey, label, isToday, items: [] };
-        map.set(dayKey, bucket);
-      }
-      bucket.items.push(row);
+      const day = messageStamp(new Date(row.started_at || row.finished_at || "")).dateKey || "recent";
+      if (!groups.has(day)) groups.set(day, []);
+      groups.get(day)!.push(row);
     }
-    return [...map.values()];
-  }, [visible, compact]);
+    return Array.from(groups, ([dayKey, items]) => ({
+      dayKey, isToday: dayKey === today,
+      label: dayKey === "recent" ? "最近" : dayKey === today
+        ? "今天 · " + dayKey.slice(5).replace("-", ".")
+        : Number(dayKey.slice(5, 7)) + "月" + Number(dayKey.slice(8, 10)) + "日",
+      items: items.map(row => ({
+        key: activityKey(row), failed: activityFailed(row), status: activityStatus(row),
+        timeText: when(row.started_at), source: row.source, tool: row.tool,
+        snippet: row.detail?.split("\n")[0]?.trim(), onClick: () => choose(row),
+      })),
+    }));
+  }
 
   const mobileTimeline = compact && mobileTab === "timeline" && (
     <div
@@ -462,18 +441,7 @@ export function AutonomousActivityView({
           <div className="text-[11px] opacity-72">
             {snapshot?.next_wake_at && `下次 ${when(snapshot.next_wake_at)}`}
           </div>
-          {canStop && (
-            <button
-              type="button"
-              disabled={task.busy}
-              onClick={() => void change("/api/stop", { scope: "all" })}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer"
-              style={{ backgroundColor: "rgba(255, 255, 255, 0.18)", color: "inherit" }}
-            >
-              <Square size={10} />
-              <span>全部停止</span>
-            </button>
-          )}
+          {stopButton}
         </div>
       </section>
 
@@ -482,37 +450,13 @@ export function AutonomousActivityView({
       </section>
 
       <div className="flex flex-wrap items-center gap-1.5 pb-0.5">
-        {FILTERS.map(([key, label]) => {
-          const active = filter === key;
-          return (
-            <button
-              type="button"
-              key={key}
-              onClick={() => setFilter(key)}
-              className="flex-1 min-w-fit px-1 h-7 rounded-full text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors"
-              style={{
-                backgroundColor: active ? "var(--veil-accent)" : "var(--veil-surface-strong)",
-                color: active ? "var(--veil-accent-ink)" : "var(--veil-ink-secondary)",
-                border: active ? "1px solid transparent" : "1px solid var(--veil-border)",
-              }}
-            >
-              {label}
-            </button>
-          );
-        })}
+        {filters}
       </div>
 
-      {!mobileGroups.length ? (
+      {!visible.length ? (
         <p className="py-14 text-center text-[13px] text-ink-muted">暂无轨迹记录</p>
       ) : (
-        <MobileActivityTimeline groups={mobileGroups.map(group => ({
-          ...group,
-          items: group.items.map(row => ({
-            key: activityKey(row), failed: activityFailed(row), status: activityStatus(row),
-            timeText: when(row.started_at), source: row.source, tool: row.tool,
-            snippet: row.detail?.split("\n")[0]?.trim(), onClick: () => choose(row),
-          })),
-        }))} />
+        <MobileActivityTimeline groups={groupByDay()} />
       )}
     </div>
   );
@@ -527,10 +471,10 @@ export function AutonomousActivityView({
     >
       <header className={`flex items-center justify-between gap-2 shrink-0 ${compact ? "pb-2.5" : "pb-5"}`}>
         <div className="flex items-center gap-1 min-w-0">
-          {compact && onBackMobile && (
+          {compact && props.onBackMobile && (
             <button
               type="button"
-              onClick={onBackMobile}
+              onClick={props.onBackMobile}
               aria-label="返回主页"
               className="w-8 h-8 -ml-1.5 rounded-full inline-flex items-center justify-center cursor-pointer veil-press text-accent"
             >
@@ -575,8 +519,8 @@ export function AutonomousActivityView({
       )}
       <PendingApprovalCards
         approvals={approvals}
-        error={approvalError}
-        onDecide={onDecideApproval}
+        error={props.approvalError}
+        onDecide={props.onDecideApproval}
       />
       {compact ? (
         mobileTab === "timeline" ? (

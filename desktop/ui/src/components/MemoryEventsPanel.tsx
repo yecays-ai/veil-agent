@@ -5,7 +5,6 @@ import {
   format,
   MemoryButton,
   MemorySplitPane,
-  surface,
   useMemoryRequest,
   useMemoryDraftGuard,
   useMemoryRead,
@@ -42,11 +41,7 @@ type Story = {
 
 const STAGE_PROMPT = "已选择未应用的阶段操作，确定放弃？";
 
-export function MemoryEventsPanel({
-  mode,
-  initialStoryId,
-  onOpenMemory,
-}: {
+export function MemoryEventsPanel(props: {
   mode: "desktop" | "mobile";
   initialStoryId?: string;
   onOpenMemory: (id: string) => void;
@@ -73,9 +68,9 @@ export function MemoryEventsPanel({
   }
 
   useEffect(() => {
-    if (initialStoryId) void openStory(initialStoryId);
+    if (props.initialStoryId) void openStory(props.initialStoryId);
     else detail.cancel();
-  }, [initialStoryId]);
+  }, [props.initialStoryId]);
 
   async function changeStages(move: boolean) {
     if (!story || busy) return;
@@ -114,7 +109,7 @@ export function MemoryEventsPanel({
     <div className="flex-1 min-h-0 flex flex-col gap-2 px-6 pb-6">
       {error && <p role="alert" className="text-xs text-ink-muted">{error}</p>}
       <MemorySplitPane
-        mobile={mode === "mobile"}
+        mobile={props.mode === "mobile"}
         selected={!!story}
         scroll
         onBack={() => { if (canLeave()) { detail.cancel(); setStory(null); setStageIds([]); setStageTarget(""); } }}
@@ -124,8 +119,7 @@ export function MemoryEventsPanel({
             {loading && <p className="text-xs text-ink-muted">读取中…</p>}
             <input
               type="search"
-              className={fieldFull + " mb-2"}
-              style={surface}
+              className={fieldFull + " mb-2" + " veil-card-strong text-ink"}
               value={eventFilter}
               onChange={(e) => setEventFilter(e.target.value)}
               placeholder="搜索经历"
@@ -154,7 +148,7 @@ export function MemoryEventsPanel({
               <div className="mt-5">
                 <h3 className="text-sm font-medium">关联记忆</h3>
                 {story.linked_memories.map((m) => (
-                  <MemoryButton key={m.memory_id} className="mt-2 mr-2" onClick={() => { if (canLeave()) onOpenMemory(m.memory_id); }}>
+                  <MemoryButton key={m.memory_id} className="mt-2 mr-2" onClick={() => { if (canLeave()) props.onOpenMemory(m.memory_id); }}>
                     {m.title}
                   </MemoryButton>
                 ))}
@@ -216,7 +210,7 @@ export function MemoryEventsPanel({
                     </span>
                   </label>
                 ))}
-                <select aria-label="目标经历" className={fieldFull} style={surface} value={stageTarget} onChange={(e) => setStageTarget(e.target.value)}>
+                <select aria-label="目标经历" className={fieldFull + " veil-card-strong text-ink"} value={stageTarget} onChange={(e) => setStageTarget(e.target.value)}>
                   <option value="">选择目标经历</option>
                   {stories.filter((x) => x.event_id !== story.event_id).map((x) => (
                     <option key={x.event_id} value={x.event_id}>{x.title}</option>

@@ -6,9 +6,7 @@ import {
   fieldFull,
   format,
   MemoryButton,
-  muted,
   normalizeLF,
-  surface,
   useMemoryDraftGuard,
   useMemoryRead,
 } from "./MemoryUi";
@@ -124,7 +122,7 @@ export function MemoryCognitionPanel() {
 
   return (
     <div className="flex-1 overflow-y-auto px-6 pb-6 space-y-3 veil-scroll">
-      {(error || message) && <p className="text-xs" role={error ? "alert" : "status"} style={muted}>{error || message}</p>}
+      {(error || message) && <p className="text-xs text-ink-muted" role={error ? "alert" : "status"}>{error || message}</p>}
       {loading && <p className="text-xs text-ink-muted">读取中…</p>}
       {!!cognition?.versions?.length && (
         <details className="rounded-[20px] p-5 veil-card-strong text-ink">
@@ -190,7 +188,7 @@ export function MemoryCognitionPanel() {
                     </div>
                     {cogEdit === key ? (
                       <div className="space-y-3">
-                        <textarea className={fieldFull + " leading-relaxed"} style={surface} rows={9} value={cogText} onChange={(e) => setCogText(e.target.value)} aria-label={label} />
+                        <textarea className={fieldFull + " leading-relaxed" + " veil-card-strong text-ink"} rows={9} value={cogText} onChange={(e) => setCogText(e.target.value)} aria-label={label} />
                         <div className="flex gap-2">
                           <MemoryButton active disabled={busy} onClick={() => void saveCognition()}>保存</MemoryButton>
                           <MemoryButton disabled={busy} onClick={() => setCogEdit(null)}>取消</MemoryButton>
@@ -257,9 +255,9 @@ export function MemoryCognitionPanel() {
                     )}
                     {itemEdit?.key === key && (
                       <form className="space-y-2" onSubmit={(e) => {e.preventDefault(); void saveItem(key, itemEdit.item, itemEdit.item.id, itemEdit.base);}}>
-                        <textarea className={fieldFull} style={surface} rows={4} aria-label={label + "正文"} value={itemEdit.item.text} onChange={(e) => setItemEdit({...itemEdit, item: {...itemEdit.item, text: e.target.value}})} />
-                        <select className={fieldFull} style={surface} aria-label="状态" value={itemEdit.item.status} onChange={(e) => setItemEdit({...itemEdit, item: {...itemEdit.item, status: e.target.value}})}>{ITEM_STATUS[key].map(([id, title]) => <option key={id} value={id}>{title}</option>)}</select>
-                        {key === "ongoing" && <input className={fieldFull} style={surface} aria-label="来源" placeholder="来源 chat:…, memory:…" defaultValue={itemEdit.item.sources?.join(", ") || ""} onChange={(e) => setItemEdit({...itemEdit, item: {...itemEdit.item, sources: e.target.value.split(",").map((v) => v.trim()).filter(Boolean)}})} />}
+                        <textarea className={fieldFull + " veil-card-strong text-ink"} rows={4} aria-label={label + "正文"} value={itemEdit.item.text} onChange={(e) => setItemEdit({...itemEdit, item: {...itemEdit.item, text: e.target.value}})} />
+                        <select className={fieldFull + " veil-card-strong text-ink"} aria-label="状态" value={itemEdit.item.status} onChange={(e) => setItemEdit({...itemEdit, item: {...itemEdit.item, status: e.target.value}})}>{ITEM_STATUS[key].map(([id, title]) => <option key={id} value={id}>{title}</option>)}</select>
+                        {key === "ongoing" && <input className={fieldFull + " veil-card-strong text-ink"} aria-label="来源" placeholder="来源 chat:…, memory:…" defaultValue={itemEdit.item.sources?.join(", ") || ""} onChange={(e) => setItemEdit({...itemEdit, item: {...itemEdit.item, sources: e.target.value.split(",").map((v) => v.trim()).filter(Boolean)}})} />}
                         <div className="flex gap-2"><MemoryButton active type="submit" disabled={busy || !itemEdit.item.text.trim()}>保存</MemoryButton><MemoryButton type="button" disabled={busy} onClick={() => setItemEdit(null)}>取消</MemoryButton></div>
                       </form>
                     )}

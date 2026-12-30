@@ -1,8 +1,8 @@
 import React, { useState } from "react";
 import { ArrowUp, Check, Plus, Repeat, Trash2 } from "lucide-react";
 import { formatChineseDate, getWeekdayLabel, MONTH_CN, parseDateKey } from "./CalendarMonth";
-import { editAllowed, followupLabel, recordTarget, recurring, todoToggleBody, type Kind, type Life, type OwnerFilter, type Row } from "./lifeRecordsModel";
-import { VEIL_ACCENT_STYLE } from "./uiPrimitives";
+import { editAllowed, followupLabel, recordTarget, recurring, todoToggleBody, type Kind } from "./lifeRecordsModel";
+import type { LifeView } from "./LifeRecordsView";
 
 const CHIPS: readonly (readonly [Kind, string])[] = [
   ["note", "待办"],
@@ -13,52 +13,9 @@ const CHIPS: readonly (readonly [Kind, string])[] = [
 ];
 
 export function LifeDailySheet({
-  isMobile,
-  selected,
-  todayKey,
-  owner,
-  userName,
-  peterName,
-  dayMood,
-  chatCount,
-  onJumpToChatDate,
-  onOpenMood,
-  daySchedules,
-  dayTodos,
-  writer,
-  busy,
-  action,
-  onOpenDetail,
-  filter,
-  toggleHistory,
-  todoDone,
-  todoToggleable,
-  data,
-  onOpenMore,
-}: {
-  isMobile: boolean;
-  selected: string;
-  todayKey: string;
-  owner: OwnerFilter;
-  userName: string;
-  peterName: string;
-  dayMood?: Record<string, { emoji: string; at: string }>;
-  chatCount: number;
-  onJumpToChatDate?: (day: string) => void;
-  onOpenMood: (day: string) => void;
-  daySchedules: Row[];
-  dayTodos: Row[];
-  writer: (actor?: string) => string;
-  busy: boolean;
-  action: (body: Record<string, unknown>) => Promise<boolean>;
-  onOpenDetail: (row: Row) => void;
-  filter: string;
-  toggleHistory: () => void;
-  todoDone: (row: Row) => boolean;
-  todoToggleable: (row: Row) => boolean;
-  data: Life | null;
-  onOpenMore: () => void;
-}) {
+  isMobile, selected, todayKey, owner, userName, peterName, dayMood, chatCount, onJumpToChatDate, openMood,
+  daySchedules, dayTodos, writer, busy, action, onOpenDetail, filter, toggleHistory, todoDone, todoToggleable, data, openForm,
+}: LifeView["sheet"]) {
   const [captureKind, setCaptureKind] = useState<Kind>("note");
   const [captureText, setCaptureText] = useState("");
   const [captureTime, setCaptureTime] = useState("");
@@ -141,7 +98,7 @@ export function LifeDailySheet({
               key={name}
               type="button"
               disabled={!interactive}
-              onClick={interactive ? () => onOpenMood(selected) : undefined}
+              onClick={interactive ? () => openMood(selected) : undefined}
               className="flex flex-col items-center gap-1 cursor-pointer group"
               title={title}
             >
@@ -188,8 +145,7 @@ export function LifeDailySheet({
                     type="button"
                     disabled={!editAllowed(sch) || busy}
                     onClick={() => { if (window.confirm("删除这条日程？")) void action({ ...recordTarget(sch), delete: true }); }}
-                    className={trashClass}
-                    style={{ color: "var(--veil-ink-faint)" }}
+                    className={trashClass + " text-ink-faint"}
                     aria-label="删除日程"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -245,8 +201,7 @@ export function LifeDailySheet({
                       type="button"
                       disabled={!editAllowed(todo) || busy}
                       onClick={() => { if (window.confirm("删除这条待办？")) void action({ ...recordTarget(todo), delete: true }); }}
-                      className={trashClass}
-                      style={{ color: "var(--veil-ink-faint)" }}
+                      className={trashClass + " text-ink-faint"}
                       aria-label="删除待办"
                     >
                       <Trash2 className="w-3 h-3" />
@@ -259,7 +214,7 @@ export function LifeDailySheet({
           {!!data?.folded && <p className="text-xs text-ink-muted">另有 {data.folded} 条已完成便签已折叠</p>}
         </div>
 
-        <button type="button" onClick={onOpenMore} className="text-[11.5px] cursor-pointer text-accent">
+        <button type="button" onClick={() => openForm()} className="text-[11.5px] cursor-pointer text-accent">
           更多记录选项
         </button>
       </div>
@@ -318,8 +273,7 @@ export function LifeDailySheet({
           <button
             type="submit"
             disabled={busy || !data || !captureText.trim()}
-            className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-transform active:scale-90 disabled:opacity-40"
-            style={VEIL_ACCENT_STYLE}
+            className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-transform active:scale-90 disabled:opacity-40 bg-accent text-accent-ink"
             aria-label="添加记录"
           >
             <ArrowUp className="w-4 h-4" />

@@ -189,7 +189,7 @@ class WindowsInteractionTools:
 
     def __init__(self, enabled, applications, *, max_result_bytes=8192, backend=None,
                  platform_enabled=None, idle_seconds=3, timeout_seconds=8, input_monitor=None,
-                 discovery=None, desktop_icons_manager=None, desktop_icons_backend=None,
+                 discovery=None, desktop_icons_backend=None,
                  store=None, character_id=None, lab=None, approved_apps_path=None, cfg=None, observer=None):
         self.enabled = enabled is True
         self.platform_enabled = (os.name == 'nt') if platform_enabled is None else bool(platform_enabled)
@@ -208,12 +208,10 @@ class WindowsInteractionTools:
         self.input_monitor = input_monitor or DesktopInputMonitor()
         self.store, self.cfg, self.character_id = store, cfg, character_id or 'default'
         self.lab = Path(lab) if lab else (Path(store.root) / self.character_id / 'lab' if store and hasattr(store, 'root') else None)
-        if desktop_icons_manager is not None:
-            self.desktop_icons_manager = desktop_icons_manager
-        else:
-            from veil.windows.desktop_icons import DesktopIconsManager, FakeDesktopIconsBackend, Win32DesktopIconsBackend
-            b = desktop_icons_backend or (Win32DesktopIconsBackend() if (self.platform_enabled and os.name == 'nt') else FakeDesktopIconsBackend())
-            self.desktop_icons_manager = DesktopIconsManager(store=self.store, character_id=self.character_id, cfg=cfg, backend=b)
+        self.desktop_icons_manager = None
+        if desktop_icons_backend is not None or (self.platform_enabled and os.name == 'nt'):
+            from veil.windows.desktop_icons import DesktopIconsManager
+            self.desktop_icons_manager = DesktopIconsManager(store, self.character_id, desktop_icons_backend, cfg=cfg)
         self.tools = list(WINDOWS_INTERACTION_TOOL_SCHEMAS) if self.enabled and self.platform_enabled else []
 
     def _load_approved_apps(self):
@@ -556,6 +554,8 @@ class WindowsInteractionTools:
             if stopped():
                 raise InteractionPaused('The autonomous activity was paused.')
             if icons:
+                if self.desktop_icons_manager is None:
+                    raise InteractionError('Windows desktop icons are unavailable.')
                 data = self.desktop_icons_manager.read_desktop()
                 page = data['icons'][offset:]
                 data.update(icons=page, offset=offset, total=data['count'], count=len(page))
@@ -574,6 +574,8 @@ class WindowsInteractionTools:
         return self._run(op, summary, should_stop, timeout=self.timeout_seconds, side_effect=False)
 
     def _desktop_icons_arrange(self, args, should_stop, summary):
+        if self.desktop_icons_manager is None:
+            return 'Windows desktop icons are unavailable.', '被拒绝', summary
         if set(args) == {'restore'} and isinstance(snapshot := args['restore'], str) and snapshot:
             return self._move_icons(self.desktop_icons_manager.restore_snapshot,
                                     {} if snapshot == 'last' else {'snapshot_id': snapshot}, should_stop, summary)

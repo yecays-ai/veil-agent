@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, MoreHorizontal, Search } from "lucide-react";
 import { FavoritesSoftIcon, CharacterAvatar, SparkFlameIcon } from "./icons/VeilIcons";
-import { formatCurrency, useDismiss, VEIL_MUTED } from "./uiPrimitives";
+import { formatCurrency, useDismiss } from "./uiPrimitives";
 import type { Together } from "./lifeRecordsModel";
 
 export interface ChatHeaderProps {
@@ -23,24 +23,8 @@ export interface ChatHeaderProps {
   onOpenChatSettings?: () => void;
 }
 
-export function ChatHeader({
-  autonomousMode,
-  onToggleAutonomous,
-  allowanceBalance,
-  onOpenLedger,
-  onOpenFavorites,
-  onOpenJournal,
-  together,
-  onBackMobile,
-  isBlocked,
-  onOpenChatSettings,
-  searchOpen,
-  onToggleSearch,
-  compactMobile,
-  peterName,
-  peterAvatarUrl,
-  onOpenPeterProfile,
-}: ChatHeaderProps) {
+export function ChatHeader(props: ChatHeaderProps) {
+  const { together } = props;
   const { streak: streakDays, lit_today: streakLitToday } = together;
   const daysTogether = together.days || 0;
   const todayMessageCount = together.activity?.[together.today] || 0;
@@ -51,35 +35,34 @@ export function ChatHeader({
   return (
     <header className="veil-floating-chat-header">
       <div className="veil-chat-header-controls">
-        {compactMobile && onBackMobile && (
-          <button type="button" aria-label="返回主页" onClick={onBackMobile} className="veil-chat-header-button">
+        {props.compactMobile && props.onBackMobile && (
+          <button type="button" aria-label="返回主页" onClick={props.onBackMobile} className="veil-chat-header-button">
             <ChevronLeft size={22} strokeWidth={2.1} />
           </button>
         )}
-        {!compactMobile && (
+        {!props.compactMobile && (
           <div className="flex flex-col gap-1.5 text-[11.5px]">
-            <button type="button" onClick={onToggleAutonomous} aria-pressed={autonomousMode}
-              style={VEIL_MUTED} className="text-left cursor-pointer hover:underline" title="切换自主活动">
-              {autonomousMode ? "自主活动已开启" : "静默模式"}
+            <button type="button" onClick={props.onToggleAutonomous} aria-pressed={props.autonomousMode} className="text-left cursor-pointer hover:underline text-ink-muted" title="切换自主活动">
+              {props.autonomousMode ? "自主活动已开启" : "静默模式"}
             </button>
             <div className="hidden lg:flex items-center gap-2 text-ink-muted">
-              <button type="button" onClick={onOpenJournal} className="cursor-pointer hover:opacity-80 text-ink-secondary" title="打开日记与生活记录">
+              <button type="button" onClick={props.onOpenJournal} className="cursor-pointer hover:opacity-80 text-ink-secondary" title="打开日记与生活记录">
                 在一起 <span className="font-mono-num">{daysTogether}</span> 天
               </button>
-              <button type="button" onClick={onOpenLedger} className="font-mono-num underline decoration-dotted underline-offset-4 cursor-pointer text-accent">
-                {formatCurrency(allowanceBalance)}
+              <button type="button" onClick={props.onOpenLedger} className="font-mono-num underline decoration-dotted underline-offset-4 cursor-pointer text-accent">
+                {formatCurrency(props.allowanceBalance)}
               </button>
             </div>
           </div>
         )}
       </div>
       <div className="veil-chat-header-portrait" ref={sparkRef}>
-        <button type="button" onClick={onOpenPeterProfile} className="veil-chat-header-avatar" title={`查看 ${peterName} 主页`}>
-          <CharacterAvatar src={peterAvatarUrl} name={peterName} className="w-full h-full rounded-full" />
+        <button type="button" onClick={props.onOpenPeterProfile} className="veil-chat-header-avatar" title={`查看 ${props.peterName} 主页`}>
+          <CharacterAvatar src={props.peterAvatarUrl} name={props.peterName} className="w-full h-full rounded-full" />
         </button>
         <div className="veil-chat-header-name">
-          <button type="button" onClick={onOpenPeterProfile} className="font-semibold cursor-pointer">{peterName}</button>
-          {isBlocked && <span className="text-[10px] text-danger">已拉黑</span>}
+          <button type="button" onClick={props.onOpenPeterProfile} className="font-semibold cursor-pointer">{props.peterName}</button>
+          {props.isBlocked && <span className="text-[10px] text-danger">已拉黑</span>}
           <button type="button" onClick={() => setSparkOpen(v => !v)}
             className="veil-streak-pill inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full font-mono-num text-[11.5px] font-semibold cursor-pointer"
             data-lit={streakLitToday ? "true" : "false"} title={`火花 · 连续 ${streakDays} 天`} aria-label={`火花 ${streakDays} 天`}>
@@ -109,10 +92,10 @@ export function ChatHeader({
                   <>今天互发消息后点亮</>
                 )}
               </p>
-              {onOpenJournal && (
+              {props.onOpenJournal && (
                 <button
                   type="button"
-                  onClick={() => { setSparkOpen(false); onOpenJournal(); }}
+                  onClick={() => { setSparkOpen(false); props.onOpenJournal?.(); }}
                   className="mt-2.5 text-[11.5px] font-medium underline decoration-dotted underline-offset-4 cursor-pointer text-accent"
                 >
                   查看日历 →
@@ -124,9 +107,9 @@ export function ChatHeader({
       </div>
       <div className="veil-chat-header-controls justify-end">
         {[
-          { action: onOpenFavorites, icon: <FavoritesSoftIcon className="w-[18px] h-[18px]" />, label: "打开收藏页面", title: "收藏" },
-          { action: onToggleSearch, icon: <Search className="w-4 h-4" />, label: "查找聊天记录", title: "查找聊天记录 (⌘K)", active: searchOpen },
-          { action: onOpenChatSettings, icon: <MoreHorizontal className="w-4 h-4" />, label: "聊天设置", title: "聊天设置" },
+          { action: props.onOpenFavorites, icon: <FavoritesSoftIcon className="w-[18px] h-[18px]" />, label: "打开收藏页面", title: "收藏" },
+          { action: props.onToggleSearch, icon: <Search className="w-4 h-4" />, label: "查找聊天记录", title: "查找聊天记录 (⌘K)", active: props.searchOpen },
+          { action: props.onOpenChatSettings, icon: <MoreHorizontal className="w-4 h-4" />, label: "聊天设置", title: "聊天设置" },
         ]
           .filter(({ action }) => action)
           .map(({ action, icon, label, title, active }) => (

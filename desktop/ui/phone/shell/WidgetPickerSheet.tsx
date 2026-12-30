@@ -15,22 +15,15 @@ interface WidgetPickerSheetProps {
   onSelectTheme: (theme: ThemeId) => void;
 }
 
-export function WidgetPickerSheet({
-  theme,
-  preset,
-  onClose,
-  onAdd,
-  missingApps,
-  onSelectPreset,
-  onSelectTheme,
-}: WidgetPickerSheetProps) {
+export function WidgetPickerSheet(props: WidgetPickerSheetProps) {
+  const { onClose } = props;
   const [full, setFull] = useState(false);
-  const add = (item: DesktopAddition) => onAdd(item) ? onClose() : setFull(true);
+  const add = (item: DesktopAddition) => props.onAdd(item) ? onClose() : setFull(true);
   return (
-    <div className="sheet-overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="sheet-panel" role="dialog" aria-modal="true" aria-label="桌面与小组件"
+    <div className="sheet-overlay absolute inset-0 z-70 flex items-end touch-none overscroll-none" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="sheet-panel w-full bg-shell-solid flex flex-col gap-3.5 overflow-y-auto overscroll-contain touch-pan-y" role="dialog" aria-modal="true" aria-label="桌面与小组件"
         onKeyDown={e => { if (e.key === "Escape") onClose(); }}>
-        <div className="sheet-handle" />
+        <div className="sheet-handle w-9.5 h-1 bg-ink-faint" />
 
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5 font-semibold text-[15px]">
@@ -43,19 +36,19 @@ export function WidgetPickerSheet({
 
         <div>
           <div className="preview-section-label">一键切换桌面风格</div>
-          <PhonePresetButtons preset={preset} onSelect={onSelectPreset} suffix="风" />
+          <PhonePresetButtons preset={props.preset} onSelect={props.onSelectPreset} suffix="风" />
         </div>
 
         <div>
           <div className="preview-section-label">同步电脑端主题色</div>
-          <PhoneThemeButtons theme={theme} onSelect={onSelectTheme} />
+          <PhoneThemeButtons theme={props.theme} onSelect={props.onSelectTheme} />
         </div>
 
-        {missingApps.length > 0 && (
+        {props.missingApps.length > 0 && (
           <div>
             <div className="preview-section-label">添加应用</div>
             <div className="preview-pill-row">
-              {missingApps.map((id) => (
+              {props.missingApps.map((id) => (
                 <button key={id} type="button" className="preview-pill" onClick={() => add(id)}>{APP_REGISTRY[id].name}</button>
               ))}
             </div>

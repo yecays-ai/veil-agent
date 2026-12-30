@@ -37,6 +37,11 @@ class ConfigOverviewRouteTests(TestCase):
         self.assertEqual('follow-chat', dream['configured']['value'])
         self.assertEqual('builtin:chat', dream['effective']['value'])
 
+    def test_unknown_role_selection_does_not_echo_unvalidated_text(self):
+        self.models.public.return_value['use']['glance'] = 'fixture-private-value'
+        response = self.request._get_config_overview(urlparse(self.request.path), {})
+        self.assertNotIn(b'fixture-private-value', response.body)
+
     def test_cannot_select_another_role(self):
         self.request.path += '?role=another'
         response = self.request._get_config_overview(urlparse(self.request.path), parse_qs(urlparse(self.request.path).query))

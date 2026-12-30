@@ -39,7 +39,7 @@ from veil.core.model_routing import ModelRouter
 from veil.core.model_settings import SettingsError
 from veil.paths import atomic_write_bytes
 from veil.persona import persona_versions
-from veil.persona.background import append_context_log, context_chars, request_kind
+from veil.persona.background import append_context_log, request_kind
 from veil.persona.voice_style import VoiceStyle
 from veil.system.ledger_recovery import Store as Store
 from veil.tools.tool_activity import visible_tool_timeline
@@ -59,7 +59,7 @@ def history_keep(total, limit):
 
 class Chat:
     def __init__(self, cfg, store, budget, model, memory=None, tools=None, approval=input, output=print,
-                 voice=None, runtime_monitor=None, *, files=None, memory_tools=None,
+                 voice=None, *, files=None, memory_tools=None,
                  windows=None, windows_interaction=None, display_tool=None, notices=None):
         from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint
         from veil.autonomy.long_tasks import LongTaskStore, PausedTasks
@@ -103,10 +103,10 @@ class Chat:
         self.tool_mode = bool((cfg.tools and cfg.tools.get('enabled', True)) or (tools and tools.tools) or self.task_tools_enabled)
         self.tool_groups = tuple((cfg.tools or {}).get('tool_groups', ()))
         self.voice_style = VoiceStyle(store, cfg.id, cfg.voice_style, cfg.name, cfg.user_name) if getattr(cfg, 'voice_style', None) else None
-        self.activity_enabled, self._active_capability_schemas = (lambda: False), None
+        self.activity_enabled = lambda: False
         for hook in (*_CHANNEL_HOOKS - {'activity_enabled', 'glance_enabled'}, 'publish_timeline', 'interaction_updated'):
             setattr(self, hook, None)
-        self.user_stop, self.runtime_monitor = threading.Event(), runtime_monitor
+        self.user_stop = threading.Event()
         self._attach_memory()
 
     def _attach_memory(self):
@@ -376,12 +376,7 @@ class Chat:
         return pending, settled
 
     def _log_context(self, kind, request_id, context):
-        window, counts = self.history_window or {}, {}
-        for m in context.messages:
-            lbl = context.labels.get(id(m), '')
-            counts[lbl] = counts.get(lbl, 0) + context_chars([m])
-        kept_ids = {id(m) for m in context.messages}
-        rt = [m for m in (*context.auxiliary_context, *context.runtime_required) if id(m) in kept_ids]
+        window = self.history_window or {}
         planned = getattr(self.memory, 'last_context_refs', None) if not context.skip_recall else None
         try:
             append_context_log(self.store, self.cfg.id, {
@@ -389,15 +384,11 @@ class Chat:
                 'autonomy_run_id': str((self.bg.run_id if self.bg else None) or '') if kind != 'chat' else '',
                 'sent': not self.tool_mode, 'usage_status': 'preflight',
                 'model': context.cfg.provider.get('model'), 'model_input_limit': context.cfg.provider.get('max_input_tokens'),
-                'persona_chars': counts.get('identity.persona', 0), 'user_persona_chars': counts.get('identity.user', 0),
-                'voice_style_chars': counts.get('voice.frame', 0),
                 'history_rounds': sum(m.get('role') == 'user' for m in context.history),
                 'history_total_rounds': window.get('total_rounds'), 'history_dropped_rounds': window.get('dropped_rounds', 0),
                 'history_dropped_since': window.get('dropped_since') or '', 'trim_note': context.trim_note or '',
                 'memory_ids': planned if isinstance(planned, list) else [], 'recall_basis': 'preflight',
-                'background': context.background_details, 'experience_chars': counts.get('memory.experience', 0),
-                'context_modules': context.diagnostic_modules(rt, counts),
-                'tool_schema_bytes': len(json.dumps(context.tool_schema or [], ensure_ascii=False).encode('utf-8')),
+                'background': context.background_details, 'context_modules': context.diagnostic_modules(),
                 'estimated_input_tokens': context.bound(),
             })
         except (OSError, UserError):
@@ -462,7 +453,7 @@ class Chat:
             try:
                 return self._send(text, visible_text, autonomy=autonomy, **kwargs)
             finally:
-                self._active_capability_schemas, self.turn.captures = None, {}
+                self.turn.captures.clear()
                 self.turn.expanded_groups.clear()
                 vars(self.model_router.turn).clear()
                 if self.turn.force_reply and self.turn.reply_later_batch and self.turn.delivered:
@@ -609,7 +600,7 @@ def prepare_chat(root, cfg, store, budget):
             if use_memory:
                 from veil.brain.memory_agent import Memory
                 from veil.brain.memory_native import NativeMemoryTools
-                memory = stack.enter_context(Memory(cfg, store, budget, runtime_monitor=options.get('runtime_monitor')))
+                memory = stack.enter_context(Memory(cfg, store, budget))
                 native = NativeMemoryTools(memory, cfg.tools['max_result_bytes'])
             tools, windows, interaction, display = open_tool_services(
                 stack, files, native, lambda path, config: WebTools(path, config, budget=budget),

@@ -197,7 +197,7 @@ class ToolTurn:
                   getattr(self.context, 'experience_entries', ()))
         self.snapshot_step_no += 1
         steered_ids = self.pending_steer[2] if self.pending_steer else self.turn.steered_message_ids
-        self.snapshots.tool_step(self.snapshot_step_no, model_messages, self.offered, cfg, message_ids=steered_ids or None)
+        self.snapshots.step(self.snapshot_step_no, model_messages, self.offered, cfg=cfg, message_ids=steered_ids or None)
         processing.mark_input_read(self.chat)
         return request_byte_size(model_messages, self.offered)
 
@@ -286,7 +286,6 @@ class ToolTurn:
                 self.chat.budget.release_not_sent(self.turn.next_reservation)
             if self.tools_enabled and not self.snapshot_step_no:
                 self.snapshots.step(1, self.context.messages, self.context.tool_schema, sent=False)
-                self.snapshots.save_relationship()
             processing.finish_steer(self.chat, failed=sys.exc_info()[0] is not None or self.turn.autonomy_interrupted)
 
     def _request_step(self, step):
@@ -301,7 +300,6 @@ class ToolTurn:
                     self.chat, self.context.cfg, self.messages, self.offered)):
             self.turn.autonomy_limit = 'cost'
             return None
-        self.chat._active_capability_schemas = self.offered or []
         try:
             hold, self.turn.next_reservation = self.turn.next_reservation, None
             response, step_cfg, sent_bytes, latency, model_messages, switched = self.chat.model_router.dispatch_step(

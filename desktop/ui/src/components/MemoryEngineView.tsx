@@ -279,7 +279,7 @@ function RecallDetails({ turn, setError }: { turn: Turn; setError: (message: str
       ) : (
         <div className="mt-2 flex flex-wrap gap-2">
           {(turn.recall_chain || []).map((s) => (
-            <span className={pill} style={surface} key={s.key}>
+            <span className={pill + " veil-card-strong text-ink"} key={s.key}>
               {s.label} · {s.state === "missing" ? "证据缺失" : s.state === "not_run" ? "未执行" : s.state === "failed" ? "执行失败" : s.state === "hit" ? "命中 " + (s.count ?? "") : "未命中"}
             </span>
           ))}
@@ -424,8 +424,7 @@ export function MemoryEngineView({
 
   return (
     <div
-      className={"flex-1 h-full min-h-0 flex flex-col w-full mx-auto overflow-hidden " + (mode === "mobile" ? "px-4 pt-3 pb-4" : "px-8 lg:px-12 pt-4 pb-6 max-w-[1320px]")}
-      style={{ color: "var(--veil-ink)" }}
+      className={"flex-1 h-full min-h-0 flex flex-col w-full mx-auto overflow-hidden " + (mode === "mobile" ? "px-4 pt-3 pb-4" : "px-8 lg:px-12 pt-4 pb-6 max-w-[1320px]") + " text-ink"}
     >
       <MemoryViewHeader
         title="记忆引擎"
@@ -637,8 +636,7 @@ export function MemoryEngineView({
                   <label className="text-[13px] flex items-center gap-2.5">
                     <span>巡检频率</span>
                     <select
-                      className={field}
-                      style={surface}
+                      className={field + " veil-card-strong text-ink"}
                       aria-label="检查频率"
                       disabled={locked}
                       value={schedule}
@@ -655,9 +653,9 @@ export function MemoryEngineView({
               <details className="rounded-[18px] p-4 text-[13px] veil-card-strong text-ink">
                 <summary className="cursor-pointer select-none font-medium">按日期范围巡检</summary>
                 <div className="flex flex-wrap gap-2 mt-3 items-center">
-                  <input type="date" className={field} style={surface} aria-label="巡检开始日期" value={from} onChange={(e) => setFrom(e.target.value)} />
+                  <input type="date" className={field + " veil-card-strong text-ink"} aria-label="巡检开始日期" value={from} onChange={(e) => setFrom(e.target.value)} />
                   <span className="text-xs text-ink-muted">至</span>
-                  <input type="date" className={field} style={surface} aria-label="巡检结束日期" value={to} onChange={(e) => setTo(e.target.value)} />
+                  <input type="date" className={field + " veil-card-strong text-ink"} aria-label="巡检结束日期" value={to} onChange={(e) => setTo(e.target.value)} />
                   <MemoryButton active disabled={locked} onClick={() => healthScan(true)}>检查日期范围</MemoryButton>
                 </div>
               </details>

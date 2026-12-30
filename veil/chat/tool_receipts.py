@@ -39,7 +39,7 @@ class TurnJournal:
         self.turn, self.cfg, self.store = chat.turn, chat.cfg, chat.store
         self.goal = goal
         self.run_id = chat.bg.run_id if self.turn.autonomy and chat.bg else None
-        self.monitor, self.publish = chat.runtime_monitor, chat.publish_timeline
+        self.publish = chat.publish_timeline
         self.output = turn_output(chat)
         self.receipt_output = chat.message_receipt_output or self.output
         self.trace_started = time.monotonic()
@@ -119,12 +119,6 @@ class TurnJournal:
                     self.publish(receipt)
                 else:
                     self.output(ChatOutput(receipt['content']))
-        if self.monitor and state != '进行中':
-            receipt = (
-                f'{"receipt" if self.turn.autonomy else "foreground"}:{self.turn.request_id}:{call_id}'
-                if call_id and not self.replay_task_id and (self.turn.autonomy or row.get('foreground_unknown')) else None
-            )
-            self.monitor.observe_tool(tool, state, receipt=receipt, **metadata)
         return row
 
 

@@ -15,12 +15,8 @@ interface Props {
   readContext?: () => Promise<LiveContext | undefined>;
 }
 
-export function SystemWorkbenchView({
-  mode,
-  scope,
-  targetInstructionId,
-  readContext,
-}: Props) {
+export function SystemWorkbenchView(props: Props) {
+  const { scope } = props;
   const initialTab: TabId = scope === "context" ? "snapshots" : scope || "instructions";
   const [selectedTab, setTab] = useState<TabId>(initialTab);
   const tab: TabId = scope === "context" ? "snapshots" : selectedTab;
@@ -37,8 +33,8 @@ export function SystemWorkbenchView({
   }, [tab]);
 
   useEffect(() => {
-    if (targetInstructionId && scope !== "context") setTab("instructions");
-  }, [scope, targetInstructionId]);
+    if (props.targetInstructionId && scope !== "context") setTab("instructions");
+  }, [scope, props.targetInstructionId]);
 
   const updateStatus = useCallback((id: TabId, next: WorkbenchPaneStatus) => {
     setPaneStatus((prev) => {
@@ -52,7 +48,7 @@ export function SystemWorkbenchView({
   const onSnapshotsStatus = useCallback((s: WorkbenchPaneStatus) => updateStatus("snapshots", s), [updateStatus]);
   const onDiagnosticsStatus = useCallback((s: WorkbenchPaneStatus) => updateStatus("diagnostics", s), [updateStatus]);
 
-  const isMobile = mode === "mobile";
+  const isMobile = props.mode === "mobile";
   const activeStatus = paneStatus[tab];
   const tabs = [
     ["instructions", "指令集", FileCode2, paneStatus.instructions.count],
@@ -78,8 +74,7 @@ export function SystemWorkbenchView({
               onClick={() => setRefreshTick((n) => n + 1)}
               disabled={activeStatus.busy}
               aria-label="刷新"
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12px] cursor-pointer hover:bg-black/[0.04]"
-              style={{ border: "1px solid var(--veil-border)", color: "var(--veil-ink-secondary)" }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12px] cursor-pointer hover:bg-black/[0.04] border border-border text-ink-secondary"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${activeStatus.busy ? "animate-spin" : ""}`} />
               <span>刷新</span>
@@ -123,7 +118,7 @@ export function SystemWorkbenchView({
           active={tab === "instructions"}
           isMobile={isMobile}
           refreshTick={refreshTick}
-          targetInstructionId={scope !== "context" ? targetInstructionId : undefined}
+          targetInstructionId={scope !== "context" ? props.targetInstructionId : undefined}
           onStatus={onInstructionsStatus}
         />
       )}
@@ -132,7 +127,7 @@ export function SystemWorkbenchView({
           active={tab === "snapshots"}
           isMobile={isMobile}
           refreshTick={refreshTick}
-          readContext={readContext}
+          readContext={props.readContext}
           readOnlyContext={!!scope}
           onStatus={onSnapshotsStatus}
         />

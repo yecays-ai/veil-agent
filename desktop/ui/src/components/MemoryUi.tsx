@@ -19,12 +19,7 @@ export function MemoryButton({ active, className = "", style, ...props }: Compon
   return <button className={pill + (className ? " " + className : "")} style={style ?? (active ? VEIL_ACCENT_STYLE : surface)} {...props} />;
 }
 
-export function VeilSelect({
-  ariaLabel,
-  value,
-  options,
-  onChange,
-}: {
+export function VeilSelect(props: {
   ariaLabel: string;
   value: string;
   options: readonly (readonly [string, string])[];
@@ -32,14 +27,14 @@ export function VeilSelect({
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
-  const activeLabel = options.find(([v]) => v === value)?.[1] ?? options[0]?.[1] ?? "";
+  const activeLabel = props.options.find(([v]) => v === props.value)?.[1] ?? props.options[0]?.[1] ?? "";
   useDismiss(open, () => setOpen(false), ref);
 
   return (
     <div ref={ref} className="relative inline-block">
       <button
         type="button"
-        aria-label={ariaLabel}
+        aria-label={props.ariaLabel}
         aria-expanded={open}
         aria-haspopup="listbox"
         onClick={() => setOpen((v) => !v)}
@@ -47,19 +42,19 @@ export function VeilSelect({
         style={{ ...surface, borderColor: open ? "var(--veil-accent)" : "var(--veil-border)" }}
       >
         <span>{activeLabel}</span>
-        <ChevronDown className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${open ? "rotate-180" : ""}`} style={muted} />
+        <ChevronDown className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${open ? "rotate-180" : ""} text-ink-muted`} />
       </button>
       {open && (
-        <div role="listbox" aria-label={ariaLabel} className="veil-pop-enter veil-glass-strong absolute left-0 top-[calc(100%+6px)] min-w-[132px] max-h-[240px] overflow-y-auto veil-scroll rounded-[16px] p-1 z-40">
-          {options.map(([optValue, optLabel]) => {
-            const selected = optValue === value;
+        <div role="listbox" aria-label={props.ariaLabel} className="veil-pop-enter veil-glass-strong absolute left-0 top-[calc(100%+6px)] min-w-[132px] max-h-[240px] overflow-y-auto veil-scroll rounded-[16px] p-1 z-40">
+          {props.options.map(([optValue, optLabel]) => {
+            const selected = optValue === props.value;
             return (
               <button
                 key={optValue}
                 type="button"
                 role="option"
                 aria-selected={selected}
-                onClick={() => { onChange(optValue); setOpen(false); }}
+                onClick={() => { props.onChange(optValue); setOpen(false); }}
                 className="w-full flex items-center justify-between gap-2.5 px-3 py-1.5 rounded-xl text-[12.5px] whitespace-nowrap cursor-pointer transition-colors hover:bg-black/[0.04]"
                 style={{
                   backgroundColor: selected ? "var(--veil-accent-soft)" : "transparent",
@@ -126,18 +121,7 @@ export function useMemoryRead<T>(url: string | null, receive: (data: T) => void,
   return { ...request, reload: () => setRevision((value) => value + 1) };
 }
 
-export function MemoryViewHeader<T extends string>({
-  title,
-  titleClassName = "text-[28px] leading-none font-semibold tracking-tight",
-  tabs,
-  activeTab,
-  onSelectTab,
-  tabDisabled,
-  rightAction,
-  error,
-  notice,
-  mb = "mb-5",
-}: {
+export function MemoryViewHeader<T extends string>(props: {
   title: string;
   titleClassName?: string;
   tabs: readonly (readonly [T, string])[];
@@ -149,38 +133,33 @@ export function MemoryViewHeader<T extends string>({
   notice?: string;
   mb?: string;
 }) {
+  const { titleClassName = "text-[28px] leading-none font-semibold tracking-tight", error, mb = "mb-5" } = props;
   return (
     <>
       <header className={`flex flex-wrap items-end justify-between gap-4 pb-4 ${mb} shrink-0 border-b border-hairline`}>
         <div className="flex flex-wrap items-baseline gap-4 sm:gap-8">
-          <h1 className={titleClassName}>{title}</h1>
+          <h1 className={titleClassName}>{props.title}</h1>
           <UnderlineTabs
-            tabs={tabs}
-            active={activeTab}
-            onSelect={onSelectTab}
-            disabled={tabDisabled}
+            tabs={props.tabs}
+            active={props.activeTab}
+            onSelect={props.onSelectTab}
+            disabled={props.tabDisabled}
             className="flex items-center gap-4 sm:gap-6"
             paddedHeader
           />
         </div>
-        {rightAction}
+        {props.rightAction}
       </header>
-      {(error || notice) && (
+      {(error || props.notice) && (
         <div role={error ? "alert" : "status"} className="mb-2 text-[12px]" style={{ color: error ? "var(--veil-danger)" : "var(--veil-ink-muted)" }}>
-          {error || notice}
+          {error || props.notice}
         </div>
       )}
     </>
   );
 }
 
-export function MemoryPagination({
-  canPrev,
-  canNext,
-  onPrev,
-  onNext,
-  label,
-}: {
+export function MemoryPagination(props: {
   canPrev: boolean;
   canNext: boolean;
   onPrev: () => void;
@@ -189,22 +168,14 @@ export function MemoryPagination({
 }) {
   return (
     <div className="flex justify-between items-center text-xs py-2 text-ink-muted">
-      <button disabled={!canPrev} onClick={onPrev}><ChevronLeft size={18} /></button>
-      <span>{label}</span>
-      <button disabled={!canNext} onClick={onNext}><ChevronRight size={18} /></button>
+      <button disabled={!props.canPrev} onClick={props.onPrev}><ChevronLeft size={18} /></button>
+      <span>{props.label}</span>
+      <button disabled={!props.canNext} onClick={props.onNext}><ChevronRight size={18} /></button>
     </div>
   );
 }
 
-export function MemoryMarkdownReport({
-  title,
-  markdown,
-  defaultOpen,
-  downloadName,
-  onNotice,
-  onError,
-  surfaceWrap = true,
-}: {
+export function MemoryMarkdownReport(props: {
   title: string;
   markdown: string;
   defaultOpen?: boolean;
@@ -213,17 +184,18 @@ export function MemoryMarkdownReport({
   onError: (msg: string) => void;
   surfaceWrap?: boolean;
 }) {
+  const { surfaceWrap = true, downloadName } = props;
   return (
-    <details open={defaultOpen} className={surfaceWrap ? "rounded-[18px] p-4 text-[13px]" : undefined} style={surfaceWrap ? surface : undefined}>
-      <summary className={surfaceWrap ? "cursor-pointer select-none font-medium" : "text-xs cursor-pointer"}>{title}</summary>
+    <details open={props.defaultOpen} className={surfaceWrap ? "rounded-[18px] p-4 text-[13px]" : undefined} style={surfaceWrap ? surface : undefined}>
+      <summary className={surfaceWrap ? "cursor-pointer select-none font-medium" : "text-xs cursor-pointer"}>{props.title}</summary>
       <div className="flex gap-2 my-3">
-        <MemoryButton onClick={() => void copyText(markdown).then(() => onNotice("已复制")).catch((e) => onError(errorText(e)))}>
+        <MemoryButton onClick={() => void copyText(props.markdown).then(() => props.onNotice("已复制")).catch((e) => props.onError(errorText(e)))}>
           复制报告
         </MemoryButton>
         {downloadName && (
           <MemoryButton
             onClick={() => {
-              const url = URL.createObjectURL(new Blob([markdown], { type: "text/markdown" }));
+              const url = URL.createObjectURL(new Blob([props.markdown], { type: "text/markdown" }));
               const a = document.createElement("a");
               a.href = url;
               a.download = downloadName;
@@ -236,7 +208,7 @@ export function MemoryMarkdownReport({
         )}
       </div>
       <pre className="whitespace-pre-wrap break-words text-xs mt-2 leading-6" style={surfaceWrap ? muted : undefined}>
-        {markdown}
+        {props.markdown}
       </pre>
     </details>
   );
@@ -265,7 +237,7 @@ export function MemorySplitPane({
   return (
     <div className={className}>
       <div className={(mobile && selected ? "hidden " : "") + "w-full sm:w-[38%] space-y-2 pr-1" + overflow}>{list}</div>
-      <article className={(mobile && !selected ? "hidden " : "") + "flex-1 min-w-0 rounded-[22px] p-5 sm:p-6" + overflow} style={surface}>
+      <article className={(mobile && !selected ? "hidden " : "") + "flex-1 min-w-0 rounded-[22px] p-5 sm:p-6" + overflow + " veil-card-strong text-ink"}>
         {selected ? (
           <>
             {mobile && onBack && (

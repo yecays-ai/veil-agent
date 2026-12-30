@@ -32,8 +32,7 @@ function CustomCssSection({ chat, value, onChange }: {
           <button
             type="button"
             onClick={() => onChange("")}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11.5px] cursor-pointer shrink-0"
-            style={{ ...VEIL_PANEL_STYLE, color: "var(--veil-ink-secondary)" }}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11.5px] cursor-pointer shrink-0 veil-card-strong text-ink-secondary"
           >
             <RotateCcw className="w-3 h-3" />
             <span>清空</span>
@@ -61,8 +60,7 @@ function CustomCssSection({ chat, value, onChange }: {
         placeholder={chat
           ? "/* 仅影响聊天室，覆盖全局样式 */\n.veil-bubble-user {\n  /* border-radius: 24px; */\n}"
           : "/* 示例：覆盖全局强调色或圆角 */\n:root {\n  /* --veil-accent: #9a7d4f; */\n}"}
-        className="w-full rounded-[14px] px-3 py-2.5 font-mono-num text-[12px] leading-relaxed focus:outline-none resize-y"
-        style={{ ...VEIL_PANEL_STYLE, color: "var(--veil-ink)" }}
+        className="w-full rounded-[14px] px-3 py-2.5 font-mono-num text-[12px] leading-relaxed focus:outline-none resize-y veil-card-strong text-ink"
       />
     </section>
   );
@@ -155,7 +153,7 @@ export function AppearanceControls({
           />
         </section>
       ) : (
-        <section className={`${VEIL_PANEL} space-y-5`} style={VEIL_PANEL_STYLE}>
+        <section className={`${VEIL_PANEL} space-y-5 veil-card-strong`}>
           <h2 className="text-[14.5px] font-semibold">通透度与阅读偏好</h2>
           <RangeSliders
             className="grid grid-cols-1 sm:grid-cols-2 gap-5"

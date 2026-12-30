@@ -7,7 +7,7 @@ import { LifeDailySheet } from "./LifeDailySheet";
 import { LifeRecordOverlays, type LifeOverlay } from "./LifeRecordOverlays";
 import { LifeRecordDetails } from "./LifeRecordDetails";
 import { SparkFlameIcon } from "./icons/VeilIcons";
-import { errorMessage, useAsyncTask } from "./uiPrimitives";
+import { errorMessage, Segments, useAsyncTask } from "./uiPrimitives";
 import {
   actorOf,
   dayDifference,
@@ -15,7 +15,6 @@ import {
   editAllowed,
   getNextMilestone,
   getPeakChatDay,
-  lifeCard,
   recordTarget,
   recurring,
   selectLifeRows,
@@ -34,7 +33,7 @@ export { selectLifeRows, type Together } from "./lifeRecordsModel";
 
 function TicketStub({ left, right }: { left: React.ReactNode; right: React.ReactNode }) {
   return (
-    <div className="relative flex items-stretch rounded-[20px] overflow-hidden" style={lifeCard}>
+    <div className="relative flex items-stretch rounded-[20px] overflow-hidden bg-surface border border-hairline">
       <div className="flex-1 min-w-0 px-4 py-3.5 flex items-center gap-3">{left}</div>
       <div className="w-px my-2.5 border-l border-dashed shrink-0 border-border-strong" aria-hidden="true" />
       <div className="w-[96px] px-2.5 py-3 flex flex-col items-center justify-center shrink-0 bg-accent-soft">
@@ -44,7 +43,7 @@ function TicketStub({ left, right }: { left: React.ReactNode; right: React.React
   );
 }
 
-function useLifeRecords({revision, epoch, targetRecord, together}: Props) {
+function useLifeRecords({revision, epoch, targetRecord, together, userName, peterName, mode, onJumpToChatDate}: Props) {
   const [data, setData] = useState<Life | null>(null);
   const { busy, error, setError, run } = useAsyncTask(true);
   const [sinceDraft, setSinceDraft] = useState("");
@@ -186,19 +185,52 @@ function useLifeRecords({revision, epoch, targetRecord, together}: Props) {
   const detail = overlay?.kind === "detail" ? overlay.id : null;
   const detailRow = records.find(row => row.id === detail) ?? (located?.id === detail ? located : undefined);
   const overlayProps = {
-    overlay, detailRow, data, selected, mood, setMood, sinceDraft, setSinceDraft, saveSince, saveForm,
+    overlay, detailRow, data, selected, mood, setMood, userName, sinceDraft, setSinceDraft, saveSince, saveForm,
     busy, error, action, todayKey,
     setOverlay(next: LifeOverlay) {
       setError("");
       setOverlay(next);
     },
   };
+  const isMobile = mode === "mobile";
+  const matches = (row: Row) => owner === "all" || actorOf(row.created_by || row.owner, userName, peterName) === owner;
+  const writer = (actor?: string) => {
+    const role = actorOf(actor, userName, peterName);
+    return role === "character" ? peterName : role === "user" ? userName : actor || "共同";
+  };
+
+  const rows = selectLifeRows(records, selected, todayKey, filter, dayChecks).filter(matches);
+  if (located && filter === "all" && owner === "all" && selected === located.date && !rows.some((r) => r.id === located.id)) rows.unshift(located);
+
+  const chatDailyCounts = together?.activity || {};
+  const periodContains = (key: string) => (data?.periods || []).some((p) => key >= p.start && key <= (p.end || todayKey));
+  const hasEventOnDate = (day: string) =>
+    records.some((r) => r.kind !== "sticky" && matches(r) && (r.date === day || (r.kind === "note" && recurring(r) && due(r, day))));
+  const filteredNotes = records.filter((r) => r.kind === "sticky" && (matches(r) || (owner === "character" && !!r.replies?.length)));
+  const filteredPlans = records.filter((r) => r.kind === "plan" && matches(r));
+  const filteredDeadlines = records.filter((r) => r.kind === "deadline" && matches(r));
+  const todoDone = (row: Row) => isTodoDone(row, selected, todayKey, dayChecks[row.id]);
+  const todoToggleable = (row: Row) => !busy && todoCanToggle(row, selected, todayKey);
+
+  const calendar = {isMobile, owner, userName, peterName, todayKey, month, setMonth,
+    selected, setSelected, openMood, moods: data?.moods || {}, chatDailyCounts, periodContains, hasEventOnDate,
+    onPeriod: () => overlayProps.setOverlay({kind: "periodList"})};
+  const details = {data, dayChecks, selected, todayKey, busy, action, filter, writer, peterName, openForm};
+  const sheet = {
+    ...details, isMobile, owner, userName, onJumpToChatDate, openMood, todoDone, todoToggleable,
+    dayMood: data?.moods[selected], chatCount: chatDailyCounts[selected] || 0,
+    daySchedules: rows.filter(row => row.kind === "event"), dayTodos: rows.filter(row => row.kind === "note"),
+    onOpenDetail: (row: Row) => overlayProps.setOverlay({kind: "detail", id: row.id}),
+    toggleHistory: () => setFilter(v => v === "completed" ? "all" : "completed"),
+  };
   return {
-    records, located, filter, setFilter, owner, setOwner, mobileTab, setMobileTab, month, setMonth,
-    setSelected, dayChecks, openForm, openMood, overlayProps, reload, loadError,
+    calendar, details, sheet, overlayProps, filteredNotes, filteredPlans, filteredDeadlines,
+    setOwner, mobileTab, setMobileTab, reload, loadError,
     message: loadError || locatedError || (!overlay && error),
   };
 }
+
+export type LifeView = ReturnType<typeof useLifeRecords>;
 
 function useNotesBoard({
   isMobile, busy, peterName, writer, openForm, action, filteredNotes, favoriteQuoteMessages = [], onJumpToChatMessage,
@@ -219,7 +251,7 @@ function useNotesBoard({
   return (
     <>
       {activeQuote && (
-        <div className="rounded-[20px] p-4.5 mb-4" style={lifeCard}>
+        <div className="rounded-[20px] p-4.5 mb-4 bg-surface border border-hairline">
           <div className="flex items-center justify-between gap-2 mb-2">
             <div className="flex items-center gap-1.5 text-[11.5px] text-ink-muted">
               <SparkFlameIcon className="w-3.5 h-3.5" active />
@@ -272,7 +304,7 @@ function useNotesBoard({
         )}
 
         {filteredNotes.map((note) => (
-          <div key={note.id} className="group relative rounded-[20px] px-4.5 pt-5 pb-4 flex flex-col justify-between" style={lifeCard}>
+          <div key={note.id} className="group relative rounded-[20px] px-4.5 pt-5 pb-4 flex flex-col justify-between bg-surface border border-hairline">
             <span className="absolute top-2.5 left-1/2 -translate-x-1/2 w-2 h-2 rounded-full" style={{ backgroundColor: "var(--veil-accent)", opacity: 0.55 }} aria-hidden="true" />
             <div>
               <div className="flex items-center justify-between gap-2 mb-1.5">
@@ -284,8 +316,7 @@ function useNotesBoard({
                   <button
                     type="button"
                     onClick={() => { if (!note.read_only && window.confirm("删除这条便签？")) void action({ ...recordTarget(note), delete: true }); }}
-                    className={`${isMobile ? "opacity-70 active:opacity-100 p-1.5" : "opacity-0 group-hover:opacity-100 focus:opacity-100 p-1"} rounded-full cursor-pointer transition-opacity`}
-                    style={{ color: "var(--veil-ink-faint)" }}
+                    className={`${isMobile ? "opacity-70 active:opacity-100 p-1.5" : "opacity-0 group-hover:opacity-100 focus:opacity-100 p-1"} rounded-full cursor-pointer transition-opacity text-ink-faint`}
                     disabled={note.read_only || busy}
                     aria-label="撕掉便签"
                   >
@@ -309,65 +340,32 @@ function useNotesBoard({
 }
 
 export function LiveLifeRecordsView(props: Props) {
-  const {mode, peterName, userName, onBackMobile, together, onJumpToChatDate, favoriteQuoteMessages, onJumpToChatMessage} = props;
+  const {onBackMobile, together, favoriteQuoteMessages, onJumpToChatMessage} = props;
   const {
-    records, located, filter, setFilter, owner, setOwner, mobileTab, setMobileTab, month, setMonth,
-    setSelected, dayChecks, openForm, openMood, overlayProps, reload, loadError, message,
+    calendar, details, sheet, overlayProps, filteredNotes, filteredPlans, filteredDeadlines,
+    setOwner, mobileTab, setMobileTab, reload, loadError, message,
   } = useLifeRecords(props);
-  const {data, selected, todayKey, busy, action, setOverlay} = overlayProps;
-  const isMobile = mode === "mobile";
-  const matches = (row: Row) => owner === "all" || actorOf(row.created_by || row.owner, userName, peterName) === owner;
-  const writer = (actor?: string) => {
-    const role = actorOf(actor, userName, peterName);
-    return role === "character" ? peterName : role === "user" ? userName : actor || "共同";
-  };
-
-  const rows = selectLifeRows(records, selected, todayKey, filter, dayChecks).filter(matches);
-  if (located && filter === "all" && owner === "all" && selected === located.date && !rows.some((r) => r.id === located.id)) rows.unshift(located);
-
-  const chatDailyCounts = together?.activity || {};
-  const periodContains = (key: string) => (data?.periods || []).some((p) => key >= p.start && key <= (p.end || todayKey));
-  const hasEventOnDate = (day: string) =>
-    records.some((r) => r.kind !== "sticky" && matches(r) && (r.date === day || (r.kind === "note" && recurring(r) && due(r, day))));
-  const filteredNotes = records.filter((r) => r.kind === "sticky" && (matches(r) || (owner === "character" && !!r.replies?.length)));
-  const filteredPlans = records.filter((r) => r.kind === "plan" && matches(r));
-  const filteredDeadlines = records.filter((r) => r.kind === "deadline" && matches(r));
-  const todoDone = (row: Row) => isTodoDone(row, selected, todayKey, dayChecks[row.id]);
-  const todoToggleable = (row: Row) => !busy && todoCanToggle(row, selected, todayKey);
-
+  const {isMobile, owner, userName, peterName, chatDailyCounts, month, setSelected} = calendar;
+  const {todayKey, busy, action, writer, openForm} = details;
+  const {onJumpToChatDate} = sheet;
+  const {setOverlay} = overlayProps;
   const daysTogether = together?.days ?? null;
   const milestone = getNextMilestone(daysTogether);
   const peak = getPeakChatDay(chatDailyCounts, todayKey);
   const quoteAndNotes = useNotesBoard({
     isMobile, busy, peterName, writer, openForm, action, filteredNotes, favoriteQuoteMessages, onJumpToChatMessage,
   });
-  const calendarProps = {isMobile, owner, userName, peterName};
-  const recordProps = {data, selected, busy, action, filter, writer, peterName};
-  const renderRow = (row: Row) => (
-    <LifeRecordDetails key={row.id} {...recordProps} row={row} dayChecks={dayChecks} editAllowed={editAllowed} open={openForm} />
-  );
-  const overlaysNode = <LifeRecordOverlays {...overlayProps} userName={userName} renderDetail={renderRow} />;
+  const renderRow = (row: Row) => <LifeRecordDetails key={row.id} {...details} row={row} />;
+  const overlaysNode = <LifeRecordOverlays {...overlayProps} renderDetail={renderRow} />;
   const calendarNode = (
     <>
       {message && <p role="alert" className="text-danger">
         {message} {loadError && <button onClick={() => void reload()}>重试</button>}
       </p>}
-      <LifeStampCalendar {...calendarProps} month={month} setMonth={setMonth}
-        selectedDate={selected} setSelectedDate={setSelected} today={todayKey}
-        moods={data?.moods || {}} chatDailyCounts={chatDailyCounts} periodContains={periodContains}
-        hasEventOnDate={hasEventOnDate} openMoodStamper={openMood} onPeriod={() => setOverlay({kind: "periodList"})} />
+      <LifeStampCalendar {...calendar} />
     </>
   );
-
-  const sheetNode = (
-    <LifeDailySheet {...calendarProps} {...recordProps} todayKey={todayKey}
-      dayMood={data?.moods[selected]} chatCount={chatDailyCounts[selected] || 0}
-      onJumpToChatDate={onJumpToChatDate} onOpenMood={openMood}
-      daySchedules={rows.filter(row => row.kind === "event")} dayTodos={rows.filter(row => row.kind === "note")}
-      onOpenDetail={row => setOverlay({kind: "detail", id: row.id})}
-      toggleHistory={() => setFilter(v => v === "completed" ? "all" : "completed")}
-      todoDone={todoDone} todoToggleable={todoToggleable} onOpenMore={() => openForm()} />
-  );
+  const sheetNode = <LifeDailySheet {...sheet} />;
 
   const plansAndTickets = (
     <div className="space-y-3">
@@ -411,15 +409,9 @@ export function LiveLifeRecordsView(props: Props) {
           }
         />
       ))}
-      {filteredPlans.map((plan) => <div key={plan.id} className="rounded-[20px] p-4" style={lifeCard}>{renderRow(plan)}</div>)}
+      {filteredPlans.map((plan) => <div key={plan.id} className="rounded-[20px] p-4 bg-surface border border-hairline">{renderRow(plan)}</div>)}
     </div>
   );
-
-  const segStyle = (active: boolean) => ({
-    backgroundColor: active ? "var(--veil-surface-strong)" : "transparent",
-    color: active ? "var(--veil-ink)" : "var(--veil-ink-muted)",
-    boxShadow: active ? "var(--veil-shadow-bubble)" : "none",
-  });
 
   if (isMobile)
     return (
@@ -466,22 +458,9 @@ export function LiveLifeRecordsView(props: Props) {
 
           {calendarNode}
 
-          <div className="grid grid-cols-3 p-1 rounded-[16px] bg-surface-muted border border-hairline">
-            {([
-              ["sheet", "当日撕页"],
-              ["board", "计划与票根"],
-              ["notes", "绒布便签"],
-            ] as const).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setMobileTab(id)}
-                className="py-2 rounded-[12px] text-[12px] font-medium cursor-pointer transition-all"
-                style={segStyle(mobileTab === id)}
-              >
-                {label}
-              </button>
-            ))}
+          <div className="grid grid-cols-3 p-1 rounded-[16px] bg-surface-muted border border-hairline" role="tablist">
+            <Segments value={mobileTab} onChange={setMobileTab} className="py-2 rounded-[12px] text-[12px]"
+              items={[["sheet", "当日撕页"], ["board", "计划与票根"], ["notes", "绒布便签"]]} />
           </div>
 
           <div className="pb-4">
@@ -504,11 +483,11 @@ export function LiveLifeRecordsView(props: Props) {
                 <span>
                   在一起第 <span className="font-editorial text-[24px] leading-none font-semibold tabular-nums text-accent">{daysTogether ?? "—"}</span> 天
                 </span>
-                <span style={{ color: "var(--veil-ink-faint)" }} aria-hidden="true">·</span>
+                <span className="text-ink-faint" aria-hidden="true">·</span>
                 <span className="text-ink-muted">
                   距{milestone.title} <span className="font-mono-num font-medium text-ink-secondary">{daysTogether === null ? "—" : milestone.daysLeft}</span> 天
                 </span>
-                <span style={{ color: "var(--veil-ink-faint)" }} aria-hidden="true">·</span>
+                <span className="text-ink-faint" aria-hidden="true">·</span>
                 <button type="button" onClick={() => setOverlay({ kind: "since" })} className="inline-flex items-center gap-1 text-[12px] underline decoration-dotted underline-offset-4 cursor-pointer hover:opacity-80 text-ink-muted">
                   <CalendarHeart className="w-3.5 h-3.5 text-accent" />
                   <span>纪念日</span>
@@ -517,24 +496,9 @@ export function LiveLifeRecordsView(props: Props) {
             </div>
 
             <div className="flex items-center gap-3">
-              <div className="inline-flex items-center p-1 rounded-full" style={lifeCard} role="tablist">
-                {([
-                  ["all", "全部"],
-                  ["user", userName],
-                  ["character", peterName],
-                ] as const).map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    role="tab"
-                    aria-selected={owner === id}
-                    onClick={() => setOwner(id)}
-                    className="px-3.5 h-7 rounded-full text-[12px] font-medium cursor-pointer transition-all"
-                    style={segStyle(owner === id)}
-                  >
-                    {label}
-                  </button>
-                ))}
+              <div className="inline-flex items-center p-1 rounded-full bg-surface border border-hairline" role="tablist">
+                <Segments value={owner} onChange={setOwner} className="px-3.5 h-7 rounded-full text-[12px]"
+                  items={[["all", "全部"], ["user", userName], ["character", peterName]]} />
               </div>
             </div>
           </header>

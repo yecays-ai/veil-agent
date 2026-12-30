@@ -16,7 +16,7 @@ from veil.paths import atomic_write_bytes
 from veil.system.diagnostic_report import (
     AUTONOMY_LOG, CONSOLIDATION_STATE, CONTEXT_LOG,
     MEMORY_DIAGNOSTICS, PROVIDER_LOG, TOOLS_LOG,
-    _guard, _json, _now, _parse_time, _state_files,
+    _guard, _json, _now, _parse_time, _unconfirmed_actions,
     _dir_size as _dir_size, _git_info as _git_info, read_observations,
     _role_dir, _rows, _text, _time_text, format_report, provider_path as provider_path,
     service_error_path, service_info, trace as trace, valid_id as valid_id,
@@ -38,21 +38,6 @@ MODULE_LABELS = {
     'tools': '工具执行', 'mcp': 'MCP 服务',
     'long_task': '长期任务', 'budget': '后台预算', 'desktop': '桌面连接',
     'runtime': '运行安全摘要',
-}
-MODULE_DEPENDENCIES = {
-    'chat': [],
-    'budget': [],
-    'model': ['budget'],
-    'memory': ['model', 'budget'],
-    'memory_tidy': ['memory'],
-    'consolidation': ['memory', 'model', 'budget'],
-    'brain_health': ['memory'],
-    'mcp': ['chat'],
-    'tools': ['chat', 'mcp'],
-    'autonomy': ['chat', 'model', 'budget', 'memory', 'tools'],
-    'glance': ['model', 'budget', 'tools'],
-    'long_task': ['tools', 'memory'],
-    'desktop': ['chat'],
 }
 GROUP_LABELS = {
     'web': '上网', 'github': 'GitHub', 'desktop_control': '操控桌面',
@@ -180,21 +165,6 @@ def _latest(rows, predicate, key='time'):
         if when and (found is None or when > found[0]):
             found = (when, row)
     return found
-
-
-def _attach_dependencies(modules):
-    by_id = {m['id']: m for m in modules}
-    for m in modules:
-        deps = MODULE_DEPENDENCIES.get(m['id'], [])
-        m['depends_on'] = deps
-        m['depends_on_labels'] = [MODULE_LABELS.get(d, d) for d in deps]
-        upstream = []
-        for d in deps:
-            target = by_id.get(d)
-            if target and target.get('state') in ('error', 'paused', 'attention'):
-                upstream.append(f"{target.get('name', d)}({target.get('state_label', target.get('state'))})")
-        m['upstream_issues'] = upstream
-    return modules
 
 
 def _brain_health_snapshot(root, role):
@@ -557,15 +527,32 @@ def _request_issues(base, history, cutoff):
                       extra={'tools': activity_actions(row)})
 
 
+def _confirmed_writes(base, operations):
+    from contextlib import closing
+    from veil.brain.storage.brain_read import connect_readonly
+    with closing(connect_readonly(base / 'brain.db', timeout=0.2)) as db:
+        rows = db.execute("SELECT json_extract(detail_json,'$.operation_id') AS op FROM write_journal "
+                          "WHERE operation!='legacy_claim' AND op IN (SELECT value FROM json_each(?))",
+                          (json.dumps(list(operations)),))
+        return {row[0] for row in rows}
+
+
 def _memory_issues(base, history, cutoff, consolidation, health):
-    for when, row in _recent(history[MEMORY_DIAGNOSTICS], cutoff):
+    recent = list(_recent(history[MEMORY_DIAGNOSTICS], cutoff))
+    operations = {r['operation_id'] for _, r in recent if isinstance(r.get('operation_id'), str)}
+    confirmed = (_guard(lambda: _confirmed_writes(base, operations)) or set()) if operations else set()
+    for when, row in recent:
         code = _text(row.get('code'))
         if code == 'retrieval_failed':
             yield _issue(when, 'memory', 'memory_retrieval', 'error',
                           f"记忆检索在 {row.get('stage')} 阶段失败", detail=row.get('error_type'))
         elif code == 'memory_tool_failed':
-            yield _issue(when, 'memory', 'memory_tool', 'error', f"记忆工具 {recorded_tool_name(row)} 失败",
-                          detail=row.get('error_type'))
+            tool, detail = recorded_tool_name(row), _text(row.get('error_type'))
+            recovered = isinstance(row.get('operation_id'), str) and row['operation_id'] in confirmed
+            if tool in ('hold', 'trace_mem'):
+                detail += ' · ' + ('写入已核实' if recovered else '未写入' if row.get('not_sent') is True else '写入结果未确认，请先核对')
+            yield _issue(when, 'memory', 'memory_tool', 'error', f"记忆工具 {tool} 失败", detail=detail,
+                         extra={'recovery': 'confirmed' if recovered else 'unknown'})
         elif code == 'provider_input_context_limit':
             yield _issue(when, 'memory', 'memory_limit', 'notice',
                           '模型输入超过上限（记忆侧记录）', detail=row.get('model'))
@@ -583,16 +570,7 @@ def _memory_issues(base, history, cutoff, consolidation, health):
                           detail=f"{sched.get('error_type') or 'Error'}: {_text(sched.get('detail'))}")
 
 
-def _runtime_issues(root, state, cutoff):
-    runtime_status, unconfirmed = state
-    if isinstance(runtime_status, dict) and runtime_status.get('state') in ('attention', 'paused'):
-        when = _parse_time(runtime_status.get('time'))
-        if when and when >= cutoff:
-            yield _issue(when, 'runtime', 'runtime_attention',
-                          'error' if runtime_status.get('state') == 'paused' else 'notice',
-                          f"运行安全摘要：{runtime_status.get('module')} {runtime_status.get('code')}",
-                          detail=runtime_status.get('action'),
-                          extra={'classification': runtime_status.get('classification')})
+def _runtime_issues(root, unconfirmed, cutoff):
     for when, item in _recent(unconfirmed, cutoff):
         yield _issue(when, 'tools', 'unknown_side_effect', 'attention', f"{recorded_tool_name(item)} 的结果没有确认",
                       detail='副作用可能已经发生；程序已阻止自动重试。',
@@ -651,10 +629,9 @@ def _mark_recovered(rows, contexts):
 
 
 def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, limit=ISSUE_LIMIT,
-                  *, history=None, health=None, now=None, state=None, consolidation=None, hub=None, failures_only=False):
+                  *, history=None, health=None, now=None, consolidation=None, hub=None, failures_only=False):
     now = now or _now()
     history = _diagnostic_history(root, role) if history is None else history
-    state = state or _state_files(root, role, history[TOOLS_LOG], include_unconfirmed=not failures_only)
     if hub is not None:
         mcp = getattr(getattr(hub, 'chat', None), 'mcp_services', None)
         mcp_errors = dict(getattr(mcp, 'errors', {}) or {})
@@ -666,7 +643,7 @@ def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, l
     issues = [
         *_request_issues(base, history, cutoff),
         *_memory_issues(base, history, cutoff, consolidation, health),
-        *_runtime_issues(root, state, cutoff),
+        *_runtime_issues(root, [] if failures_only else _unconfirmed_actions(base, history[TOOLS_LOG]), cutoff),
         *_connection_issues(mcp_errors, mcp_error_times, cutoff, now),
     ]
     if failures_only:
@@ -683,14 +660,13 @@ def overview(root, role, hub=None, hours=72, *, issue_limit=60, failures_only=Fa
     history = _diagnostic_history(root, role, overview=not failures_only)
     live = _live_module_facts(hub, connections_only=failures_only)
     health = None if failures_only else _brain_health_snapshot(root, role)
-    state = _state_files(root, role, history[TOOLS_LOG], include_unconfirmed=not failures_only)
     consolidation = _consolidation_snapshot(root, role, hub=hub) or {'available': False}
     chat = getattr(hub, 'chat', None)
     config = config_findings(getattr(chat, 'tool_inventory_snapshot', None), chat=chat,
                              mcp_errors=live.get('mcp_errors')) if hub is not None else []
     issues = recent_issues(root, role, hours=hours, mcp_errors=live.get('mcp_errors'),
                            mcp_error_times=live.get('mcp_error_times'), history=history, health=health,
-                           now=now, state=state, consolidation=consolidation, failures_only=failures_only)
+                           now=now, consolidation=consolidation, failures_only=failures_only)
     mcp = _mcp_module(_json(_role_dir(root, role) / 'mcp-services.json', {}) or {}, live.get('mcp'),
                     live.get('mcp_errors', {}), live.get('mcp_error_times', {}))
     desktop = _desktop_module(live, now)
@@ -698,7 +674,7 @@ def overview(root, role, hub=None, hours=72, *, issue_limit=60, failures_only=Fa
         modules = [desktop, mcp]
     else:
         tools = history[TOOLS_LOG][-1200:]
-        modules = _attach_dependencies([
+        modules = [
             _chat_state(live), _model_module(history[CONTEXT_LOG], history[PROVIDER_LOG]),
             _memory_module(tools, history[MEMORY_DIAGNOSTICS][-200:], live.get('memory')),
             _experience_module(live.get('experience')),
@@ -710,7 +686,7 @@ def overview(root, role, hub=None, hours=72, *, issue_limit=60, failures_only=Fa
             _long_task_module(_json(_role_dir(root, role) / 'long-task.json', None)),
             _budget_state(live.get('budget'), live.get('daily'), live.get('budget_unverified')),
             desktop,
-        ])
+        ]
     return {'generated_at': now.isoformat(timespec='seconds'), 'character': role,
             'service': service_info(root, role, hub),
             'modules': modules,

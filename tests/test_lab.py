@@ -285,30 +285,24 @@ persistent_append_file = "growth-journal.md"
 
     def test_missing_or_host_move_source_never_pauses_autonomy(self):
         from veil.core.budget import ActivityState
-        from veil.system.runtime_monitor import RuntimeMonitor
 
         activity = ActivityState(self.store.root / 'test' / 'resident-state.json')
         activity.set(True)
-        monitor = RuntimeMonitor(self.store, 'test', activity.enabled)
         with patch.object(self.tools, '_ensure_lab_parent') as mkdir, \
                 patch('veil.tools.tools_agent._rename_noreplace') as rename:
             for source in ('lab/missing.html', '@desktop/page.html', '@DESKTOP\\page.html'):
                 result, state, _ = self.move(source, 'lab/gallery/page.html')
-                monitor.observe_tool('scribble', state, autonomy=True)
                 self.assertEqual(state, '被拒绝', result)
                 self.assertIn('No file was moved.', result)
                 self.assertTrue(activity.enabled())
             mkdir.assert_not_called()
             rename.assert_not_called()
-        self.assertEqual(monitor.current['code'], 'ready')
 
     def test_unverified_result_after_move_keeps_attention_without_pausing_autonomy(self):
         from veil.core.budget import ActivityState
-        from veil.system.runtime_monitor import RuntimeMonitor
 
         activity = ActivityState(self.store.root / 'test' / 'resident-state.json')
         activity.set(True)
-        monitor = RuntimeMonitor(self.store, 'test', activity.enabled)
         source, target = self.lab / 'source.html', self.lab / 'target.html'
         source.write_bytes(b'original')
         stat = Path.stat
@@ -327,11 +321,9 @@ persistent_append_file = "growth-journal.md"
         with patch('veil.tools.tools_agent._rename_noreplace', side_effect=rename), \
                 patch.object(Path, 'stat', fail_verification):
             result, state, _ = self.move('lab/source.html', 'lab/target.html')
-            monitor.observe_tool('scribble', state, autonomy=True)
         self.assertEqual(state, '结果未知', result)
         self.assertEqual(target.read_bytes(), b'original')
         self.assertTrue(activity.enabled())
-        self.assertEqual(monitor.current['code'], 'side_effect_result_unknown')
 
     def test_move_rejects_hardlink_and_preserves_both_names(self):
         (self.lab / 'play').mkdir()

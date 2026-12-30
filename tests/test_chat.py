@@ -1188,7 +1188,7 @@ class ChatTests(unittest.TestCase):
         self.assertNotIn('future_private_tool', snapshot)
         self.assertNotIn('move_file', {item['function']['name'] for item in offered})
 
-    def test_final_tool_loop_request_and_live_panel_do_not_claim_tools_not_offered(self):
+    def test_final_tool_loop_request_does_not_claim_tools_not_offered(self):
         tools, first, final = _lab_digest_turn()
         chat = Chat(replace(self.cfg, tools={'enabled': True, 'max_steps': 2}),
                     self.store, self.budget, Mock(), tools=tools, output=lambda _: None)
@@ -1197,16 +1197,14 @@ class ChatTests(unittest.TestCase):
         def fake_model(messages, **kwargs):
             self.assertNotIn('CURRENT CAPABILITIES', str(messages))
             sent_messages.append([dict(item) for item in messages])
-            calls.append((chat_tools.current_capability_snapshot(chat), kwargs.get('tools')))
+            calls.append(kwargs.get('tools'))
             return (first if len(calls) == 1 else final), 100, 20, 0
         chat.model.side_effect = fake_model
 
         chat.send('Please calculate the fictional Lab file digest.')
 
-        self.assertIn('callable tools', calls[0][0])
-        self.assertIn('Direct use: case_the_lab', calls[0][0])
-        self.assertIn('No callable tools', calls[1][0])
-        self.assertIsNone(calls[1][1])
+        self.assertIn('case_the_lab', {s['function']['name'] for s in calls[0]})
+        self.assertIsNone(calls[1])
         stable_facts = [next(item['content'] for item in messages
                              if str(item.get('content')).startswith('SYSTEM FACTS'))
                         for messages in sent_messages]

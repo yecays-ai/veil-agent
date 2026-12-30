@@ -488,7 +488,7 @@ export function ChatStage(props: ChatStageProps) {
                     )}
                     {msg.deliveryRejected && <span className="text-[11px] mt-1 text-ink-muted">消息已发出，但被对方拒收了</span>}
                     {isLast && (
-                      <div className={`mt-1.5 flex items-center gap-1.5 text-[11px] px-1 ${isUser ? "justify-end" : "justify-start"}`} style={{ color: "var(--veil-ink-faint)" }}>
+                      <div className={`mt-1.5 flex items-center gap-1.5 text-[11px] px-1 ${isUser ? "justify-end" : "justify-start"} text-ink-faint`}>
                         <span className="font-mono-num">{receiptMessage.timestamp}</span>
                         {isUser && receiptMessage.timelineId && !receiptMessage.recalled && !receiptMessage.pending && !receiptMessage.deliveryRejected && receiptMessage.id === latestUserId && (
                           <>

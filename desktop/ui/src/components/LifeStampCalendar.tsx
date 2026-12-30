@@ -1,42 +1,13 @@
 import { useState } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Droplets } from "lucide-react";
-import type { Life, OwnerFilter } from "./lifeRecordsModel";
+import type { LifeView } from "./LifeRecordsView";
 import { buildMonthCells, chatHeatTier, formatChineseDate, HEAT_BG, MONTH_CN, parseDateKey, WEEKDAYS } from "./CalendarMonth";
 import { VEIL_MUTED } from "./uiPrimitives";
 
 export function LifeStampCalendar({
-  isMobile,
-  selectedDate,
-  month,
-  setMonth,
-  setSelectedDate,
-  owner,
-  userName,
-  peterName,
-  today: todayKey,
-  moods,
-  chatDailyCounts,
-  periodContains,
-  hasEventOnDate,
-  openMoodStamper,
-  onPeriod,
-}: {
-  isMobile: boolean;
-  selectedDate: string;
-  month: Date;
-  setMonth: (month: Date) => void;
-  setSelectedDate: (date: string) => void;
-  owner: OwnerFilter;
-  userName: string;
-  peterName: string;
-  today: string;
-  moods: Life["moods"];
-  chatDailyCounts: Record<string, number>;
-  periodContains: (date: string) => boolean;
-  hasEventOnDate: (date: string) => boolean;
-  openMoodStamper: (date: string) => void;
-  onPeriod: () => void;
-}) {
+  isMobile, selected: selectedDate, month, setMonth, setSelected: setSelectedDate, owner, userName, peterName,
+  todayKey, moods, chatDailyCounts, periodContains, hasEventOnDate, openMood: openMoodStamper, onPeriod,
+}: LifeView["calendar"]) {
   const viewYear = month.getFullYear(), viewMonth = month.getMonth();
   const [weekCompact, setWeekCompact] = useState(false);
   const [showChatHeatmap, setShowChatHeatmap] = useState(true);
@@ -69,8 +40,7 @@ export function LifeStampCalendar({
             <button
               type="button"
               onClick={() => shiftMonth(-1)}
-              className="w-7 h-7 rounded-full flex items-center justify-center cursor-pointer hover:bg-black/[0.04]"
-              style={{ color: "var(--veil-ink-secondary)" }}
+              className="w-7 h-7 rounded-full flex items-center justify-center cursor-pointer hover:bg-black/[0.04] text-ink-secondary"
               aria-label="上个月"
             >
               <ChevronLeft className="w-4 h-4" />
@@ -84,8 +54,7 @@ export function LifeStampCalendar({
             <button
               type="button"
               onClick={() => shiftMonth(1)}
-              className="w-7 h-7 rounded-full flex items-center justify-center cursor-pointer hover:bg-black/[0.04]"
-              style={{ color: "var(--veil-ink-secondary)" }}
+              className="w-7 h-7 rounded-full flex items-center justify-center cursor-pointer hover:bg-black/[0.04] text-ink-secondary"
               aria-label="下个月"
             >
               <ChevronRight className="w-4 h-4" />
@@ -184,8 +153,7 @@ export function LifeStampCalendar({
                   <div className="flex items-center gap-1 min-w-0">
                     {!isMobile && chatCount > 0 && (
                       <span
-                        className={`font-mono-num text-[9.5px] leading-none transition-opacity ${isSelected || tier >= 4 ? "opacity-75" : "opacity-0 group-hover:opacity-75"}`}
-                        style={{ color: "var(--veil-ink-secondary)" }}
+                        className={`font-mono-num text-[9.5px] leading-none transition-opacity ${isSelected || tier >= 4 ? "opacity-75" : "opacity-0 group-hover:opacity-75"} text-ink-secondary`}
                       >
                         {chatCount}
                       </span>

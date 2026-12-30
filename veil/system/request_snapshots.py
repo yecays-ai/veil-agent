@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 from veil.paths import atomic_write_bytes
-from veil.chat.request_context import estimate_message_tokens, estimate_request_tokens, is_private_heart
+from veil.chat.request_context import estimate_request_tokens, is_private_heart
 from veil.core.agent_types import identity_text, UserError, now
 from veil.system.diagnostics import redact_text
 from veil.tools.tool_activity import PRIVATE_BROWSER_RESULT, private_browser_tool
@@ -97,7 +97,7 @@ def _redact(text):
 
 
 def _tools(schemas):
-    """The tool definitions as sent, with a size ceiling. Returns (tools, complete, bytes)."""
+    """The tool definitions as sent, with a size ceiling. Returns (tools, complete)."""
     from veil import prompts
     tools = []
     overrides = prompts.tool_overrides()
@@ -112,15 +112,13 @@ def _tools(schemas):
             'instruction_id': 'tool.' + str(name), 'overridden': name in overrides}
         tools.append({'name': name, 'description': function.get('description'),
                       'parameters': function.get('parameters'), **source})
-    size = len(json.dumps(tools, ensure_ascii=False))
-    if size <= TOOLS_CHARS:
-        return tools, True, size
+    if len(json.dumps(tools, ensure_ascii=False)) <= TOOLS_CHARS:
+        return tools, True
     for item in tools:
         item['parameters'] = {'note': '参数结构过大，已省略'}
-    size = len(json.dumps(tools, ensure_ascii=False))
-    if size <= TOOLS_CHARS:
-        return tools, False, size
-    return tools[:40], False, len(json.dumps(tools[:40], ensure_ascii=False))
+    if len(json.dumps(tools, ensure_ascii=False)) <= TOOLS_CHARS:
+        return tools, False
+    return tools[:40], False
 
 
 def _source(label):
@@ -236,7 +234,7 @@ def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), 
                        'sha256': fingerprint, 'sent': bool(sent),
                        **_source(label), **((sources or {}).get(label) or {}),
                        'truncated': was_cut})
-    tool_list, tools_complete, _ = _tools(tools)
+    tool_list, tools_complete = _tools(tools)
     prefix_count = max(0, min(len(messages), int(cache_prefix or 0)))
     prefix_data = json.dumps(messages[:prefix_count], ensure_ascii=False, separators=(',', ':'), default=str)
     message_data = json.dumps(messages, ensure_ascii=False, separators=(',', ':'), default=str)
@@ -253,7 +251,6 @@ def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), 
         'autonomy_run_id': _safe(autonomy_run_id),
         'estimated_tokens': int(estimated_tokens or 0),
         'cache_prefix': int(cache_prefix or 0),
-        'cache_prefix_chars': sum(len(_text(item.get('content'))) for item in messages[:prefix_count]),
         'cache_prefix_bytes': len(prefix_data.encode('utf-8')),
         'cache_prefix_sha256': hashlib.sha256(prefix_data.encode('utf-8')).hexdigest(),
         'message_bytes': len(message_data.encode('utf-8')),
@@ -293,71 +290,6 @@ def save(root, role, record):
     except Exception:
         return ''
 
-
-def record_turn_step(chat, messages, tools, *, labels_for, request_id, step, kind, message_ids,
-                     calibration, image_tokens, cache_prefix, trim_note, sent, cfg=None):
-    """Save diagnostics for this request without changing its outcome."""
-    try:
-        attempt = getattr(getattr(chat, 'memory', None), 'recall_attempt', None)
-        refs = attempt(request_id) if callable(attempt) else None
-        sources = turn_sources(
-            chat.cfg.id, chat.cfg.persona_path, getattr(chat, 'user_persona', None),
-            getattr(chat.cfg, 'voice_style', None))
-
-        def private_browser(name):
-            return isinstance(name, str) and private_browser_tool(getattr(chat, 'mcp_services', None), name)
-
-        save(chat.store.root, chat.cfg.id, build(
-            messages, labels_for(messages), request_id=request_id, step=step,
-            kind=kind, model=(cfg or chat.cfg).provider.get('model'), message_ids=message_ids, sent=sent,
-            autonomy_run_id=chat.bg.run_id if getattr(chat, 'bg', None) else None,
-            estimated_tokens=estimate_request_tokens(messages, tools, calibration,
-                                                     image_tokens=image_tokens),
-            cache_prefix=cache_prefix, trim_note=trim_note or '',
-            memory_ids=refs if isinstance(refs, list) else (chat.turn.memory_refs if hasattr(chat, 'turn') else []), tools=tools,
-            created_at=now(), sources=sources, cfg=chat.cfg,
-            private_browser=private_browser))
-    except Exception:
-        pass
-
-
-def record_relationship_selection(chat, request_id, sent_messages, labels, relationship,
-                                  relationship_preselected_ids, memory_space, calibration, skip_recall):
-    selected = relationship.get('items', [])
-    actual_message = next((msg for msg, label in zip(sent_messages, labels)
-                           if label == 'relationship_base'), None)
-    injected = selected if actual_message is not None else []
-    injected_ids = [item['id'] for item in injected]
-    debug = (getattr(chat.memory, 'last_recall_debug', None)
-             if not skip_recall else None)
-    base_debug = {
-        'chars': relationship.get('chars', 0) if injected else 0,
-        'tokens': estimate_message_tokens([actual_message], calibration) if injected else 0,
-        'stored_count': relationship.get('stored_count', 0),
-        'active_count': relationship.get('active_count', 0),
-        'active_items': list(relationship.get('active_items') or []),
-        'preselected_items': relationship_preselected_ids,
-        'selected_items': [item['id'] for item in selected],
-        'injected_items': injected_ids,
-        'items': injected_ids,
-        'statuses': {item['id']: item['status'] for item in injected},
-        'locked_items': [item['id'] for item in injected if item.get('locked')],
-        'cross_section_conflicts': list(relationship.get('cross_section_conflicts') or []),
-        'dropped': list(relationship.get('dropped') or []),
-        'dropped_total': relationship.get('dropped_total', 0),
-        'dropped_more': relationship.get('dropped_more', 0),
-        'degraded': bool(relationship.get('degraded')),
-        'reason': relationship.get('reason') or '',
-        'space_tokens': memory_space,
-    }
-    try:
-        if isinstance(debug, dict):
-            debug['relationship_base'] = base_debug
-        elif relationship:
-            chat.store.append(f'{chat.cfg.id}/recall-diagnostics.jsonl', {
-                'time': now(), 'request_id': request_id, 'relationship_base': base_debug})
-    except (OSError, UserError):
-        pass
 
 def _request_of(path):
     return path.name.rsplit('.', 2)[0]
@@ -515,30 +447,44 @@ class TurnSnapshots:
         self.context = context
         self.request_id = request_id
         self.kind = kind
-        self.saved_relationship = False
-
-    def labels_for(self, messages):
-        context = self.context
-        system_labels = [context.labels[id(message)] for message in context.messages
-                         if message.get('role') == 'system' and context.labels.get(id(message))]
-        return turn_labels(messages, context.labels, system_labels)
 
     def step(self, step, messages, tools, sent=True, cfg=None, message_ids=None):
-        context = self.context
-        record_turn_step(
-            self.chat, messages, tools, labels_for=self.labels_for, request_id=self.request_id,
-            step=step, kind=self.kind, message_ids=context.mids if message_ids is None else message_ids, calibration=context.calibration,
-            image_tokens=context.image_tokens, cache_prefix=len(context.head), trim_note=context.trim_note, sent=sent, cfg=cfg or context.cfg)
+        chat, context = self.chat, self.context
+        try:
+            systems = [context.labels[id(m)] for m in context.messages
+                       if m.get('role') == 'system' and context.labels.get(id(m))]
+            labels = turn_labels(messages, context.labels, systems)
+            if step == 1 and context.relationship:
+                self._relationship(sent and 'relationship_base' in labels)
+            attempt = getattr(chat.memory, 'recall_attempt', None)
+            refs = attempt(self.request_id) if callable(attempt) else None
+            record = build(
+                messages, labels, request_id=self.request_id, step=step, kind=self.kind,
+                model=(cfg or context.cfg).provider.get('model'), sent=sent,
+                message_ids=context.mids if message_ids is None else message_ids,
+                autonomy_run_id=chat.bg.run_id if chat.bg else None,
+                estimated_tokens=estimate_request_tokens(messages, tools, context.calibration, image_tokens=context.image_tokens),
+                cache_prefix=len(context.head), trim_note=context.trim_note or '',
+                memory_ids=refs if isinstance(refs, list) else chat.turn.memory_refs, tools=tools,
+                created_at=now(), cfg=chat.cfg,
+                sources=turn_sources(chat.cfg.id, chat.cfg.persona_path, chat.user_persona, getattr(chat.cfg, 'voice_style', None)),
+                private_browser=lambda name: isinstance(name, str) and private_browser_tool(chat.mcp_services, name))
+            save(chat.store.root, chat.cfg.id, record)
+        except Exception:
+            pass  # Diagnostics must never stop a request.
 
-    def save_relationship(self, messages=()):
-        if self.saved_relationship:
-            return
-        self.saved_relationship = True
-        context = self.context
-        record_relationship_selection(
-            self.chat, self.request_id, messages, self.labels_for(messages), context.relationship,
-            context.relationship_preselected_ids, context.memory_space, context.calibration, context.skip_recall)
-
-    def tool_step(self, step, messages, tools, cfg, *, message_ids=None):
-        self.step(step, messages, tools, cfg=cfg, message_ids=message_ids)
-        self.save_relationship(messages)
+    def _relationship(self, sent):
+        chat, base = self.chat, self.context.relationship
+        shown = base['items'] if sent else []
+        evidence = {k: base[k] for k in ('reason', 'dropped', 'cross_section_conflicts') if base.get(k)}
+        evidence['injected_items'] = [item['id'] for item in shown]
+        evidence['statuses'] = {item['id']: item['status'] for item in shown}
+        debug = None if self.context.skip_recall else getattr(chat.memory, 'last_recall_debug', None)
+        if isinstance(debug, dict):
+            debug['relationship_base'] = evidence
+        else:
+            try:
+                chat.store.append(f'{chat.cfg.id}/recall-diagnostics.jsonl', {
+                    'time': now(), 'request_id': self.request_id, 'relationship_base': evidence})
+            except (OSError, UserError):
+                pass

@@ -6,22 +6,19 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 import tempfile
 import unittest
-from unittest.mock import patch
 
 from tests.timeline_support import historical_user_receipt
-from veil.system.runtime_monitor import RuntimeMonitor
 from veil.core.veil_agent import ActivityState, Store
 from veil.server.web_agent import Hub, start_server
-from veil.server import settings_notices
 from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint
 from veil.core.facts import tool_arguments_hash
-from veil.brain.brain_health import _save_report, _save_scheduler_status, save_health_settings
+from veil.brain.brain_health import _save_scheduler_status, save_health_settings
 from veil.core.agent_types import now
 from veil.system.ledger_recovery import marker_path
 from veil.tools.user_notices import UserNotices
 
 
-class RuntimeMonitorTests(unittest.TestCase):
+class RuntimeReceiptTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -29,7 +26,6 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.store = Store(self.root / 'data')
         self.activity = ActivityState(self.store.root / 'fixture' / 'resident-state.json')
         self.activity.set(True)
-        self.monitor = RuntimeMonitor(self.store, 'fixture', self.activity.enabled)
 
     def _start_fixture_http(self, hub, default_path=''):
         server = start_server(hub, 'fictional', 0)
@@ -45,80 +41,6 @@ class RuntimeMonitorTests(unittest.TestCase):
 
         return request
 
-    def test_verified_memory_recovery_is_visible(self):
-        self.monitor.observe_memory({'code': 'mcp_call', 'stage': 'http_session',
-                                     'error_types': ['ConnectionError']})
-        self.monitor.observe_memory({'code': 'recovery_succeeded', 'stage': 'mcp_verified',
-                                     'state': 'started'})
-        self.monitor.observe_memory({'code': 'retry_succeeded', 'stage': 'mcp_verified',
-                                     'tool': 'hold', 'attempt': 2})
-
-        status = self.monitor.snapshot()
-        self.assertEqual(status['state'], 'recovered')
-        self.assertEqual(status['classification'], 'safe_recovery')
-        self.assertIn('已安全恢复', status['message'])
-        self.assertTrue(self.activity.enabled())
-
-    def test_read_only_recovery_failure_needs_attention_without_pausing(self):
-        self.monitor.observe_memory({'code': 'mcp_call', 'tool': 'recall'})
-        self.monitor.observe_memory({'code': 'recovery_failed', 'tool': 'recall',
-                                     'stage': 'recovery'})
-        self.assertTrue(self.activity.enabled())
-        self.assertEqual((self.monitor.snapshot()['state'], self.monitor.snapshot()['classification']),
-                         ('attention', 'safe_to_retry'))
-
-    def test_read_events_cannot_clear_unknown_memory_write(self):
-        self.monitor.observe_memory({'code': 'memory_operation_failed', 'tool': 'hold',
-                                     'error_code': 'unknown'})
-        self.monitor.observe_memory({'code': 'recovery_succeeded', 'stage': 'mcp_verified'})
-        self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
-        self.monitor.observe_memory({'code': 'mcp_call', 'tool': 'recall'})
-        self.monitor.observe_memory({'code': 'retry_succeeded', 'stage': 'mcp_verified',
-                                     'tool': 'recall', 'attempt': 2})
-        self.assertEqual((self.monitor.snapshot()['state'], self.monitor.snapshot()['classification']),
-                         ('attention', 'unknown'))
-
-    def test_regular_long_task_update_cannot_verify_pending_side_effect(self):
-        self.monitor.observe_tool('scribble', '出错', autonomy=True)
-        self.monitor.observe_tool('quest_update', '成功')
-        self.assertEqual((self.monitor.snapshot()['state'], self.monitor.snapshot()['classification']),
-                         ('attention', 'unknown'))
-    def test_unknown_autonomous_side_effect_keeps_activity_and_private_values_out(self):
-        self.monitor.observe_tool('scribble', '出错', autonomy=True,
-                                  detail='FICTIONAL_PRIVATE_CHAT E:/private/file.txt')
-
-        self.assertTrue(self.activity.enabled())
-        status = self.monitor.snapshot()
-        self.assertEqual(status['state'], 'attention')
-        self.assertEqual(status['classification'], 'unknown')
-        self.assertIn('其他自主活动', status['message'])
-        saved = (self.store.root / 'fixture' / 'runtime-status.json').read_text(encoding='utf-8')
-        self.assertNotIn('FICTIONAL_PRIVATE_CHAT', saved)
-        self.assertNotIn('private/file', saved)
-
-    def test_later_success_clears_a_plain_tool_failure_only(self):
-        self.monitor.observe_tool('read_notes', '出错', autonomy=True)
-        self.assertTrue(self.activity.enabled())
-        status = self.monitor.snapshot()
-        self.assertEqual((status['state'], status['classification']), ('attention', 'safe_to_retry'))
-        self.monitor.observe_tool('case_the_lab', '成功')
-        status = self.monitor.snapshot()
-        self.assertEqual((status['state'], status['code']), ('recovered', 'tool_recovered'))
-
-        self.monitor.observe_tool('scribble', '出错')   # uncertain side effect: a success must not hide it
-        self.monitor.observe_tool('case_the_lab', '成功')
-        self.assertEqual(self.monitor.snapshot()['code'], 'side_effect_result_unknown')
-
-    def test_diagnostic_schema_rejects_payload_fields(self):
-        self.monitor.observe_memory({'code': 'mcp_call', 'stage': 'mcp_tool',
-                                     'tool': 'hold', 'content': 'FICTIONAL_MEMORY_BODY',
-                                     'api_key': 'FICTIONAL_KEY'})
-        row = json.loads((self.store.root / 'fixture' / 'runtime-status.json').read_text(
-            encoding='utf-8'))
-        self.assertEqual(set(row), {'time', 'module', 'state', 'classification', 'code', 'action'})
-        self.assertNotIn('FICTIONAL_MEMORY_BODY', json.dumps(row))
-        self.assertNotIn('FICTIONAL_KEY', json.dumps(row))
-
     def test_recent_autonomous_unknown_receipts_remain_visible(self):
         from veil.tools.tool_facts import unresolved_autonomous_actions
         for number in range(21):
@@ -131,13 +53,13 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertEqual([row['call_id'] for row in receipts],
                          [f'call-{number}' for number in range(1, 21)])
 
-    def test_maintenance_and_unknown_tool_receipts_survive_restart(self):
+    def test_direct_diagnostics_and_unknown_tool_receipts_survive_restart(self):
         def make_hub():
             hub = Hub('Fixture', self.activity, media_root=self.root / 'media', data_root=self.store.root)
             hub.chat = SimpleNamespace(
                 cfg=SimpleNamespace(id='fixture'), store=self.store,
                 user_notices=UserNotices(self.store.root, 'fixture'),
-                budget=SimpleNamespace(store=self.store), runtime_monitor=self.monitor,
+                budget=SimpleNamespace(store=self.store),
                 mcp_services=SimpleNamespace(view=lambda: mcp, recovered={}),
                 experience=SimpleNamespace(status=lambda: experience, _thread=None),
             )
@@ -176,104 +98,26 @@ class RuntimeMonitorTests(unittest.TestCase):
 
         hub = make_hub()
         request = self._start_fixture_http(hub)
-        settings_notices.publish_maintenance(hub)
         snapshot = request('/api/events?after=0')
         self.assertEqual(snapshot['events'], [])
         diagnostic = request('/api/diagnostics/overview')
         self.assertIn('unknown', {row['call_id'] for row in diagnostic['unverified_actions']})
-        self.assertNotIn('unverified_actions', {row['source'] for row in diagnostic['maintenance']})
-        texts = [row['text'] for row in diagnostic['maintenance']]
-        self.assertEqual(len(texts), 3, texts)
-        for expected in ('巡检失败', 'MCP 服务 fake', '费用账本待人工核实'):
-            self.assertTrue(any(expected in text for text in texts), texts)
+        self.assertNotIn('maintenance', diagnostic)
+        states = {m['id']: m['state'] for m in diagnostic['modules']}
+        self.assertEqual(states['budget'], 'error')
+        self.assertEqual(states['brain_health'], 'error')
         self.assertTrue(hub.input_coordinator.is_empty())
         self.assertEqual(hub.chat.user_notices.due_wake(), [])
-        self.assertNotIn('待补来源 7 条', hub.chat.user_notices.chat_context())
+        self.assertEqual(hub.chat.user_notices.chat_context(), '')
 
-        experience['recovery']['pending'] = 1
-        settings_notices.publish_maintenance(hub)
-        self.assertEqual(request('/api/events?after=0')['events'], [])
         restarted = make_hub()
         request = self._start_fixture_http(restarted)
-        settings_notices.publish_maintenance(restarted)
         self.assertEqual(restarted.events_after(0), [])
         self.assertEqual(restarted.chat.user_notices.with_history([]), [])
         after_restart = request('/api/diagnostics/overview')
-        self.assertEqual(after_restart['maintenance'], diagnostic['maintenance'])
         self.assertIn('unknown', {row['call_id'] for row in after_restart['unverified_actions']})
         self.assertTrue(guard()('append_file', different, True, 'Lab/synthetic.txt'))
         self.assertIsNone(guard()('read_notes', args, False))
-
-        mcp['services'][0]['status'] = 'connected'
-        self.assertFalse(restarted.chat.mcp_services.recovered)
-        settings_notices.publish_maintenance(restarted)
-        settings_notices.publish_maintenance(restarted)
-        recovered = [row for row in restarted.events_after(0) if '已重新连接' in row['text']]
-        self.assertEqual(recovered, [])
-        self.assertFalse(any(row['source'] == 'mcp:fake'
-                             for row in restarted.chat.user_notices.maintenance_items()))
-        mcp['services'][0]['status'] = 'error'
-        settings_notices.publish_maintenance(restarted)
-        self.assertEqual(next(row['state'] for row in restarted.chat.user_notices.maintenance_items()
-                              if row['source'] == 'mcp:fake'), 'error')
-        mcp['services'].clear()
-        _save_scheduler_status(root, 'fixture', {'status': 'ok'})
-        _save_report(root, 'fixture', {
-            'scanned_at': now(), 'summary': {'warn_count': 1, 'error_count': 0},
-            'checks': [{'id': 'H-2', 'severity': 'warn'}],
-        })
-        settings_notices.publish_maintenance(restarted)
-        items = {row['source']: row for row in restarted.chat.user_notices.maintenance_items()}
-        self.assertNotIn('mcp:fake', items)
-        self.assertEqual(items['health']['state'], 'warning')
-        self.store.append('fixture/autonomy.jsonl', {
-            'started_at': '2100-01-01T00:00:00+00:00', 'finished_at': '2100-01-01T00:01:00+00:00',
-            'result': '完成',
-        })
-        self.assertTrue(guard()('append_file', different, True, 'Lab/synthetic.txt'))
-
-    def test_maintenance_clears_only_superseded_or_empty_work(self):
-        from veil.brain.brain_health import runtime_identity
-        from veil.system.diagnostic_report import service_error_path
-
-        root = self.store.root
-        notices = UserNotices(root, 'fixture')
-        worker_state = {'enabled': True, 'available': True, 'last': {'kind': 'error'},
-                        'pending_chars': 500, 'recovery': {'pending': 1, 'needs-review': 0, 'needs-source': 0}}
-        crash = service_error_path(root)
-        crash.write_text('historical failure', encoding='utf-8')
-        hub = SimpleNamespace(started_at=crash.stat().st_mtime - 2, chat=SimpleNamespace(
-            cfg=SimpleNamespace(id='fixture'), store=self.store, user_notices=notices,
-            budget=SimpleNamespace(store=self.store), runtime_monitor=self.monitor,
-            experience=SimpleNamespace(status=lambda: worker_state),
-        ))
-        save_health_settings(root, 'fixture', {'enabled': True, 'schedule': 'every_6h'})
-        report = {'scanned_at': now(), 'summary': {'warn_count': 2, 'error_count': 0},
-                  'checks': [{'id': 'H-5', 'severity': 'warn'},
-                             {'id': 'H-8', 'severity': 'warn', 'runtime': runtime_identity(),
-                              'scope': 'current+retained-history'}]}
-        _save_report(root, 'fixture', report)
-        self.monitor.observe_tool('shell', '\u51fa\u9519', side_effect=True)
-        settings_notices.publish_maintenance(hub)
-        self.assertEqual({row['source'] for row in notices.maintenance_items()},
-                         {'service_exit', 'health', 'runtime'})
-        before = notices.path.read_bytes()
-        with (patch('veil.tools.user_notices.write_items', side_effect=OSError('fixture failure')),
-              self.assertLogs('veil.server.settings_notices', level='ERROR')):
-            hub.started_at = crash.stat().st_mtime + 2
-            settings_notices.publish_maintenance(hub)
-        self.assertEqual(before, notices.path.read_bytes())
-        hub.started_at = crash.stat().st_mtime + 2
-        report['checks'][1]['runtime'] = {'process_started_at': 'old-process'}
-        _save_report(root, 'fixture', report)
-        settings_notices.publish_maintenance(hub)
-        self.assertEqual({row['source'] for row in notices.maintenance_items()}, {'health', 'runtime'})
-        from veil.brain.brain_health import _check_background_maintenance
-        checks = []
-        _check_background_maintenance(checks, {'enabled': True, 'available': True, 'pending_chat': 0})
-        self.assertEqual('good', checks[0]['severity'])
-        self.assertEqual(crash.read_text(encoding='utf-8'), 'historical failure')
-        self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
 
     def test_late_receipt_and_replacement_refresh_wake_index(self):
         from veil.tools.tool_facts import unresolved_autonomous_actions
@@ -298,9 +142,6 @@ class RuntimeMonitorTests(unittest.TestCase):
                 'request_id': 'fixture-turn', 'call_id': call_id, 'tool': 'shell',
                 'state': '\u51fa\u9519', 'time': now(), 'side_effect': True, 'foreground_unknown': True,
             })
-        self.monitor.observe_tool('shell', '\u51fa\u9519', side_effect=True, receipt='foreground:fixture-turn:original')
-        self.monitor.observe_tool('shell', '\u6210\u529f')
-        self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
         self.assertEqual(len(list(unresolved_foreground_actions(self.store, 'fixture'))), 2)
         historical_user_receipt(self.store, 'fixture', 'fixture-turn', 'original',
                                 'not_executed', 'Historical parser rejection.')

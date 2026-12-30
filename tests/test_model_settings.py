@@ -100,7 +100,7 @@ class ModelSettingsTests(unittest.TestCase):
                                                    'base_url': PLAN_URL}], 'models': []})
             endpoint = view['endpoints'][0]
             self.assertTrue(endpoint['key_set'])
-            self.assertEqual(endpoint['key_hint'], '')
+            self.assertNotIn('key_hint', endpoint)
             view = cfg.models.save({'endpoints': [endpoint], 'models': [{'endpoint': endpoint['id'],
                                      'model': 'gpt-6.3-astra', 'label': 'Subscription Astra',
                                      'billing': 'subscription', 'max_input_tokens': 100000}]})
@@ -1143,7 +1143,7 @@ output_cny_per_million = "2"
         env = (self.root / '.env').read_text(encoding='utf-8')
         self.assertIn(key, env)
         self.assertIn('FAKE_KEY=fake', env)
-        self.assertEqual(events['models']['endpoints'][0]['key_hint'], '…1234')
+        self.assertNotIn('key_hint', events['models']['endpoints'][0])
 
     def test_fetch_models_does_not_reuse_saved_key_for_an_edited_url(self):
         import httpx

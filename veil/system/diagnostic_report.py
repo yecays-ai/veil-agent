@@ -72,10 +72,6 @@ def _module_line(module):
         parts.append('正常 ' + module['last_ok_at'].replace('T', ' ')[:19])
     if module.get('last_fail_at'):
         parts.append('失败 ' + module['last_fail_at'].replace('T', ' ')[:19])
-    if module.get('upstream_issues'):
-        parts.append('上游异常：' + '、'.join(module['upstream_issues']))
-    elif module.get('depends_on_labels'):
-        parts.append('依赖：' + '、'.join(module['depends_on_labels']))
     if module.get('reason'):
         parts.append(_text(module['reason'])[:120])
     parts.append('依据：' + _text(module.get('evidence'))[:80])
@@ -203,7 +199,6 @@ PROVIDER_LOG = 'provider-errors.jsonl'
 AUTONOMY_LOG = 'autonomy.jsonl'
 MEMORY_DIAGNOSTICS = 'memory/_agent/diagnostics.jsonl'
 CHECKPOINT = 'investigation-checkpoint.json'
-RUNTIME_STATUS = 'runtime-status.json'
 CONSOLIDATION_STATE = 'cognitive-consolidation-state.json'
 
 
@@ -215,11 +210,7 @@ def service_error_path(root):
     return Path(root) / 'web_service_error.txt'
 
 
-def _state_files(root, role, tool_rows, *, include_unconfirmed=True):
-    base = _role_dir(root, role)
-    runtime = _json(base / RUNTIME_STATUS, {}) or {}
-    if not include_unconfirmed:
-        return runtime, []
+def _unconfirmed_actions(base, tool_rows):
     checkpoint = _json(base / CHECKPOINT, {})
     evidence = checkpoint.get('evidence') if isinstance(checkpoint, dict) else None
     unconfirmed = [item for item in evidence or []
@@ -235,7 +226,7 @@ def _state_files(root, role, tool_rows, *, include_unconfirmed=True):
                        if (fact := terminal.get((item.get('request_id'), item.get('call_id')))) is None
                        or not fact[0] or fact[0] != recorded_tool_name(item) or fact[1] not in (
                            '成功', '被拒绝', '已核实执行', '已核实未执行')]
-    return runtime, unconfirmed
+    return unconfirmed
 
 
 def trace(root, role, request_id='', run_id='', call_id=''):

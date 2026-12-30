@@ -496,7 +496,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         controller = AutonomyController(hub.chat, hub)
         controller.run()
         self.assertFalse(calls)
-        self.assertEqual(controller.status()['last_activity']['model'], '')
+        self.assertEqual(controller.status()['activity_history'][-1]['model'], '')
 
     def test_changing_only_a_response_field_does_not_retry_a_paid_request(self):
         hub, ids, calls = self._priced_chat(lambda _: httpx.Response(400, json={'error': {'message': 'bad input'}}), alias=True)
@@ -521,7 +521,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         hub.activity.set_budget_limits({'autonomy': '12', 'daily_max_runs': 3})
         controller.run()
         self.assertEqual([r['model'] for r in calls], ['standard', 'large'])
-        last = controller.status()['last_activity']
+        last = controller.status()['activity_history'][-1]
         self.assertEqual((last['model'], Decimal(last['cost_cny'])), ('large', 3))
         self.assertIn('已尝试 2 条线路', last['result_reason'])
         self.assertIn('按预留上限结算', last['result_reason'])
@@ -1322,7 +1322,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertNotIn('unverified', result)
         self.assertEqual((chat.files.workspace / 'draft.txt').read_text(), 'A')
         self.assertEqual(log.read_text(), 'entry')
-        self.assertEqual(runner.status()['last_activity']['result'], '已结束')
+        self.assertEqual(runner.status()['activity_history'][-1]['result'], '已结束')
         rows = [r for r in store.read('test/tools.jsonl') if r['state'] != '进行中']
         self.assertEqual([r['state'] for r in rows], ['成功', '成功', '成功', '已存在', '成功', '成功', '已存在'])
         self.assertEqual((rows[2]['fact_status'], rows[2]['result_state']), ('succeeded', '已截断'))
@@ -1380,7 +1380,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         _, store, _, chat, _ = self._make_chat(harness, real_files=True)
         runner = self._activity_runner(chat)
         runner.run()
-        self.assertEqual(runner.status()['last_activity']['result'], '已结束')
+        self.assertEqual(runner.status()['activity_history'][-1]['result'], '已结束')
         self.assertEqual(harness.calls[-1]['model'], 'fake-backup')
         states = [r['state'] for r in store.read('test/tools.jsonl') if r['state'] != '进行中']
         self.assertEqual(states, ['被拒绝', '被拒绝', '成功', '成功', '已存在'])
@@ -1478,14 +1478,14 @@ class G202ModelRoutingTests(unittest.TestCase):
         runner = self._activity_runner(chat)
         runner.hub.input_coordinator.set_composing(True)
         runner.run()
-        self.assertEqual(runner.status()['last_activity']['result'], '搁置')
+        self.assertEqual(runner.status()['activity_history'][-1]['result'], '搁置')
         runner.hub.input_coordinator.set_composing(False)
         self.assertEqual(harness.calls[-1]['model'], 'fake-backup')
         self.assertFalse(any(r.get('role') == 'assistant' for r in store.read(chat.path)))
         chat.outbox.flush()
         sent = [r['content'] for r in store.read(chat.path) if r.get('role') == 'assistant']
         self.assertEqual(sent, ['First', 'Second'])
-        self.assertEqual(runner.status()['last_activity']['result'], '已结束')
+        self.assertEqual(runner.status()['activity_history'][-1]['result'], '已结束')
 
         self._assert_ended_after_restart()
 
@@ -1603,7 +1603,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         resume_claimed(restarted, task, runner.hub.output, runner=runner)
         self.assertEqual(len(harness.calls), 4)
         self.assertEqual(restarted.paused_tasks.paused_task(task['id'])['status'], 'cancelled')
-        self.assertEqual(runner.status()['last_activity']['result'], '被打断')
+        self.assertEqual(runner.status()['activity_history'][-1]['result'], '被打断')
         wake, = store.read('test/autonomy.jsonl')
         self.assertEqual(wake['result'], '被打断')
         self.assertNotIn('503', wake['result_reason'])
@@ -1785,7 +1785,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(queued, [r['message_id'] for r in sent])
         self.assertEqual([r['content'] for r in sent], ['A real resumed bubble.', 'Second line.'])
         self.assertEqual(tool_activity_snapshot(reopened_hub)[0][-1]['state'], '成功')
-        activity_row = reopened.status()['last_activity']
+        activity_row = reopened.status()['activity_history'][-1]
         self.assertEqual(activity_row['result'], '已结束')
         self.assertEqual([(t['tool'], t['state']) for t in activity_row['tools']], [('bubble_up', '成功')])
         self.assertTrue(any(event.get('kind') == 'assistant' and event.get('text') == 'A real resumed bubble.' for event in reopened_hub.events))

@@ -6,11 +6,8 @@ import {
   Field,
   HairlineSwitch,
   UnderlineTabs,
-  VEIL_ACCENT_STYLE,
   VEIL_BUTTON,
   VEIL_INPUT,
-  VEIL_INPUT_STYLE,
-  VEIL_PANEL_STYLE,
   draftField,
   errorMessage,
   selectField,
@@ -260,8 +257,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
           </div>
           <button
             type="button"
-            className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer transition-colors hover:bg-black/[0.04]"
-            style={{ border: "1px solid var(--veil-border)", color: "var(--veil-ink-secondary)" }}
+            className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer transition-colors hover:bg-black/[0.04] border border-border text-ink-secondary"
             disabled={loading || saveTask.busy}
             onClick={() => void load(true)}
             aria-label="刷新 MCP"
@@ -271,7 +267,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
           </button>
           {mode === "desktop" && (
             <>
-            <label className={VEIL_BUTTON} style={VEIL_PANEL_STYLE}>
+            <label className={VEIL_BUTTON + " veil-card-strong"}>
               导入 / 更新扩展
               <input type="file" className="sr-only" accept=".json,application/json" aria-label="导入扩展清单" disabled={!view || loading || saveTask.busy}
                 onChange={(e) => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (file) void importPackage(file); }} />
@@ -279,8 +275,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
             <button
               type="button"
               onClick={() => edit()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[12.5px] font-medium cursor-pointer transition-transform active:scale-95"
-              style={VEIL_ACCENT_STYLE}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[12.5px] font-medium cursor-pointer transition-transform active:scale-95 bg-accent text-accent-ink"
             >
               <Plus className="w-3.5 h-3.5" />
               添加服务
@@ -388,7 +383,6 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                   <Field label="参数（每行一个）" plain>
                     <textarea
                       className={VEIL_INPUT}
-                      style={VEIL_INPUT_STYLE}
                       rows={3}
                       value={form.args}
                       onChange={(e) => setForm({ ...form, args: e.target.value })}
@@ -405,7 +399,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                       <p className="text-xs mt-1 text-ink-muted">{statusLabel(active, view.enabled)}</p>
                     </div>
                     <div className="inline-flex gap-2.5 items-center text-sm">
-                      <span style={{ color: "var(--veil-ink-secondary)" }}>启用</span>
+                      <span className="text-ink-secondary">启用</span>
                       <HairlineSwitch checked={active.enabled} disabled={serviceSwitchDisabled(active)} ariaLabel={`启用 ${active.id}`} onChange={() => void toggle(active)} />
                     </div>
                   </div>
@@ -427,8 +421,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                   </div>
                   {active.id === "galatea_garden" && (
                     <a
-                      className={VEIL_BUTTON}
-                      style={VEIL_PANEL_STYLE}
+                      className={VEIL_BUTTON + " veil-card-strong"}
                       href={GARDEN_URL}
                       onClick={(e) => {
                         if (!window.veilDesktop.openMcpPage) return;
@@ -454,7 +447,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                         <a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noopener noreferrer">CC BY-NC 4.0</a>
                       </p>
                       {(mode === "mobile" || active.observer_url) && (
-                        <button type="button" className={VEIL_BUTTON} style={VEIL_PANEL_STYLE} onClick={() => void openJourney(active)}>
+                        <button type="button" className={VEIL_BUTTON + " veil-card-strong"} onClick={() => void openJourney(active)}>
                           查看旅程地图
                         </button>
                       )}
@@ -506,14 +499,13 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                   )}
                   {mode === "desktop" && !active.builtin && !active.managed && (
                     <div className="flex gap-2">
-                      {!active.package && <button type="button" className={`${VEIL_BUTTON} flex items-center gap-1`} style={VEIL_PANEL_STYLE} onClick={() => edit(active)}>
+                      {!active.package && <button type="button" className={`${VEIL_BUTTON} flex items-center gap-1 veil-card-strong`} onClick={() => edit(active)}>
                         <Pencil size={13} />
                         编辑
                       </button>}
                       <button
                         type="button"
-                        className={`${VEIL_BUTTON} flex items-center gap-1`}
-                        style={{ ...VEIL_PANEL_STYLE, color: "var(--veil-danger)" }}
+                        className={`${VEIL_BUTTON} flex items-center gap-1 veil-card-strong text-danger`}
                         onClick={() => void remove(active)}
                       >
                         <Trash2 size={13} />

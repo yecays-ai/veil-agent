@@ -163,22 +163,6 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
             return http_response(409, {'error': message})
         return http_response(200, {'ok': True, 'message': message})
 
-    def _post_experience_memory(self, body):
-        enabled = body.get('enabled')
-        experience = getattr(self.hub.chat, 'experience', None)
-        if experience is None:
-            return http_response(409, {'error': 'unavailable'})
-        try:
-            if isinstance(enabled, bool):
-                experience.set_enabled(enabled)
-            else:
-                return http_response(400, {'error': 'enabled required'})
-            return http_response(200, {'ok': True, 'experience': experience.status()})
-        except ValueError as exc:
-            return http_response(400, {'error': str(exc)})
-        except (OSError, UserError) as exc:
-            return http_response(500, {'error': str(exc)})
-
     def _get_brain(self, query):
         url = self.request.url
         path = url.path
@@ -437,9 +421,8 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
                         return http_response(404, {'error': '找不到这条异常记录（可能已超出当前时间窗）。'})
                     data = {'text': text, 'characters': len(text)}
                 else:
-                    data = diagnostics.overview(root, role, hub=self.hub, failures_only=failures_only)
+                    data = diagnostics.overview(root, role, hub=self.hub, hours=hours, issue_limit=120, failures_only=failures_only)
                     if not failures_only and getattr(chat, 'user_notices', None):
-                        data['maintenance'] = chat.user_notices.maintenance_items()
                         data['unverified_actions'] = list(unresolved_autonomous_actions(
                             chat.store, role, bg.run_id if (bg := getattr(chat, 'bg', None)) else None,
                             recent_limit=20))

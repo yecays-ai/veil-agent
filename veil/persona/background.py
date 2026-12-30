@@ -250,7 +250,3 @@ def request_kind(chat, autonomy):
         bg = getattr(chat, 'bg', None)
         return 'glance' if (bg and bg.is_glance) else 'autonomy'
     return 'chat'
-
-
-def context_chars(messages):
-    return sum(len(message_text(message.get('content'))) for message in messages)

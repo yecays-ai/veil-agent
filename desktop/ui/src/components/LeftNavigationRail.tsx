@@ -71,22 +71,8 @@ const revealStyle = (open: boolean, offset = -8, interactive = false): React.CSS
   ...(interactive ? { pointerEvents: open ? "auto" : "none" } : {}),
 });
 
-export function LeftNavigationRail({
-  activeNav,
-  onSelectNav,
-  onDetachNav,
-  canDetachNav,
-  expanded: pinned,
-  onToggleExpand: onTogglePin,
-  theme,
-  onSelectTheme,
-  allowanceBalance,
-  daysTogether,
-  streakDays,
-  streakLitToday,
-  peterName = "角色",
-  peterAvatarUrl = null,
-}: LeftNavigationRailProps) {
+export function LeftNavigationRail(props: LeftNavigationRailProps) {
+  const { expanded: pinned, onToggleExpand: onTogglePin, streakDays, peterName = "角色", peterAvatarUrl = null } = props;
   const [hovered, setHovered] = useState(false);
   const [menu, setMenu] = useState<{ id: NavId; x: number; y: number } | null>(null);
   const popover = useRef<HTMLDivElement>(null);
@@ -99,7 +85,7 @@ export function LeftNavigationRail({
   useEffect(() => clearTimer, []);
 
   const contextMenu = (id: NavId, event: React.MouseEvent<HTMLButtonElement>) => {
-    if (!onDetachNav || !canDetachNav?.(id) || !popover.current) return;
+    if (!props.onDetachNav || !props.canDetachNav?.(id) || !popover.current) return;
     event.preventDefault();
     const x = event.clientX || event.currentTarget.getBoundingClientRect().right;
     const y = event.clientY || event.currentTarget.getBoundingClientRect().top;
@@ -146,7 +132,7 @@ export function LeftNavigationRail({
             <div className="w-full h-10 flex items-center justify-between px-[7px]">
               <button
                 type="button"
-                onClick={() => onSelectNav("chat")}
+                onClick={() => props.onSelectNav("chat")}
                 className="flex items-center cursor-pointer group focus-visible:outline-none min-w-0"
                 title="VEIL"
               >
@@ -186,18 +172,18 @@ export function LeftNavigationRail({
             <button
               type="button"
               onClick={() => {
-                onSelectNav("profile");
+                props.onSelectNav("profile");
                 if (!pinned) setHovered(false);
               }}
               className="veil-rail-pod veil-focus-ring w-full h-[54px] p-[6px] flex items-center overflow-hidden text-left transition-[border-radius,background-color,transform] duration-300 active:scale-[0.97] cursor-pointer focus-visible:outline-none focus-visible:ring-2"
               style={{
                 borderRadius: isExpanded ? "20px" : "27px",
-                ...(activeNav === "profile"
+                ...(props.activeNav === "profile"
                   ? { backgroundColor: "var(--veil-accent-soft)", border: "1px solid var(--veil-accent)" }
                   : {}),
               }}
               onContextMenu={(event) => contextMenu("profile", event)}
-              aria-current={activeNav === "profile" ? "page" : undefined}
+              aria-current={props.activeNav === "profile" ? "page" : undefined}
               aria-label={`查看 ${peterName} 主页`}
             >
               <span className="relative w-10 h-10 shrink-0 flex items-center justify-center">
@@ -208,7 +194,7 @@ export function LeftNavigationRail({
                     style={{ backgroundColor: "var(--veil-surface-strong)", color: "var(--veil-accent)", boxShadow: "0 1px 3px rgba(0,0,0,0.12)" }}
                     title={`火花 · 连续 ${streakDays} 天`}
                   >
-                    <SparkFlameIcon className="w-2.5 h-2.5" active={streakLitToday} />
+                    <SparkFlameIcon className="w-2.5 h-2.5" active={props.streakLitToday} />
                   </span>
                 )}
               </span>
@@ -219,14 +205,14 @@ export function LeftNavigationRail({
                   </span>
                   <span
                     className="inline-flex items-center gap-0.5 font-mono-num text-[11px] font-medium shrink-0 text-accent"
-                    title={streakLitToday ? `今天的火花亮着 · 连续 ${streakDays} 天` : `火花 · ${streakDays} 天`}
+                    title={props.streakLitToday ? `今天的火花亮着 · 连续 ${streakDays} 天` : `火花 · ${streakDays} 天`}
                   >
-                    <SparkFlameIcon className="w-3 h-3" active={streakLitToday} />
+                    <SparkFlameIcon className="w-3 h-3" active={props.streakLitToday} />
                     <span>{streakDays}</span>
                   </span>
                 </div>
                 <div className="text-[11px] mt-0.5 truncate text-ink-muted">
-                  在一起第 {daysTogether} 天
+                  在一起第 {props.daysTogether} 天
                 </div>
               </div>
             </button>
@@ -248,19 +234,20 @@ export function LeftNavigationRail({
                   style={{ borderRadius: isExpanded ? "22px" : "27px" }}
                 >
                   {items.map(([id, label, hint, Icon]) => {
-                    const isActive = activeNav === id;
+                    const isActive = props.activeNav === id;
+                    const ledger = id === "ledger";
                     return (
                       <button
                         key={id}
                         type="button"
                         onClick={() => {
-                          onSelectNav(id);
+                          props.onSelectNav(id);
                           if (!pinned && id !== "chat") setHovered(false);
                         }}
-                        className="group relative w-full h-10 flex items-center overflow-hidden rounded-full transition-[background-color,color,border-radius,transform,box-shadow] duration-250 active:scale-[0.95] cursor-pointer focus-visible:outline-none focus-visible:ring-2 veil-focus-ring veil-rail-ease"
+                        className="group relative not-aria-[current=page]:hover:bg-[var(--veil-surface-hover)] w-full h-10 flex items-center overflow-hidden rounded-full transition-[background-color,color,border-radius,transform,box-shadow] duration-250 active:scale-[0.95] cursor-pointer focus-visible:outline-none focus-visible:ring-2 veil-focus-ring veil-rail-ease"
                         style={{
                           borderRadius: isExpanded ? "15px" : "999px",
-                          backgroundColor: isActive ? "var(--veil-accent)" : "transparent",
+                          backgroundColor: isActive ? "var(--veil-accent)" : undefined,
                           color: isActive ? "var(--veil-accent-ink)" : "var(--veil-ink-secondary)",
                           boxShadow: isActive ? "0 4px 12px -4px var(--veil-accent-ring)" : "none",
                         }}
@@ -268,13 +255,6 @@ export function LeftNavigationRail({
                         aria-current={isActive ? "page" : undefined}
                         aria-label={label}
                       >
-                        {!isActive && (
-                          <span
-                            className="pointer-events-none absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity duration-150"
-                            style={{ backgroundColor: "var(--veil-surface-hover)" }}
-                            aria-hidden="true"
-                          />
-                        )}
                         <span className="relative z-10 w-10 h-10 shrink-0 flex items-center justify-center transition-transform duration-200 group-hover:scale-105">
                           <Icon active={isActive} />
                         </span>
@@ -283,21 +263,13 @@ export function LeftNavigationRail({
                           style={revealStyle(isExpanded, -8, true)}
                         >
                           <span className="text-[13.5px] font-medium truncate">{label}</span>
-                          {id === "ledger" ? (
-                            <span
-                              className="font-mono-num text-[11.5px] ml-2 shrink-0"
-                              style={{ color: isActive ? "var(--veil-accent-ink)" : "var(--veil-ink-muted)", opacity: isActive ? 0.92 : 1 }}
-                            >
-                              {formatCurrency(allowanceBalance)}
-                            </span>
-                          ) : (
-                            <span
-                              className="text-[11px] ml-2 shrink-0"
-                              style={{ color: isActive ? "var(--veil-accent-ink)" : "var(--veil-ink-faint)", opacity: isActive ? 0.82 : 0.72 }}
-                            >
-                              {hint}
-                            </span>
-                          )}
+                          <span className={ledger ? "ml-2 shrink-0 font-mono-num text-[11.5px]" : "ml-2 shrink-0 text-[11px]"}
+                            style={{
+                              color: isActive ? "inherit" : ledger ? "var(--veil-ink-muted)" : "var(--veil-ink-faint)",
+                              opacity: ledger ? (isActive ? 0.92 : 1) : (isActive ? 0.82 : 0.72),
+                            }}>
+                            {ledger ? formatCurrency(props.allowanceBalance) : hint}
+                          </span>
                         </span>
                       </button>
                     );
@@ -325,7 +297,7 @@ export function LeftNavigationRail({
                     className="w-[9px] h-[9px] rounded-full"
                     style={{
                       backgroundColor: swatch.swatch,
-                      boxShadow: theme === swatch.id ? `0 0 0 1.5px ${swatch.accent}` : "inset 0 0 0 1px rgba(0,0,0,0.12)",
+                      boxShadow: props.theme === swatch.id ? `0 0 0 1.5px ${swatch.accent}` : "inset 0 0 0 1px rgba(0,0,0,0.12)",
                     }}
                   />
                 ))}
@@ -339,7 +311,7 @@ export function LeftNavigationRail({
                 </span>
                 <div className="flex items-center gap-2">
                   {THEME_OPTIONS.map((swatch) => {
-                    const active = theme === swatch.id;
+                    const active = props.theme === swatch.id;
                     return (
                       <button
                         key={swatch.id}
@@ -348,7 +320,7 @@ export function LeftNavigationRail({
                         aria-checked={active}
                         aria-label={swatch.name}
                         title={swatch.name}
-                        onClick={() => onSelectTheme(swatch.id)}
+                        onClick={() => props.onSelectTheme(swatch.id)}
                         className="w-5 h-5 rounded-full transition-transform duration-150 hover:scale-115 cursor-pointer focus-visible:outline-none"
                         style={{
                           backgroundColor: swatch.swatch,
@@ -365,7 +337,7 @@ export function LeftNavigationRail({
           </div>
         </aside>
       </div>
-      {onDetachNav && (
+      {props.onDetachNav && (
         <div
           ref={popover}
           popover="auto"
@@ -382,7 +354,7 @@ export function LeftNavigationRail({
             role="menuitem"
             className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-[var(--veil-surface-hover)] cursor-pointer text-[13px]"
             onClick={() => {
-              if (menu) onDetachNav(menu.id, { x: menu.x, y: menu.y });
+              if (menu) props.onDetachNav?.(menu.id, { x: menu.x, y: menu.y });
               popover.current?.hidePopover();
             }}
           >

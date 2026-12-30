@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Segments } from "./uiPrimitives";
 import { previewChatText } from "../liveChat";
 import type { ChatMessage, NavId } from "../types/veil";
 import { FavoritesSoftIcon } from "./icons/VeilIcons";
@@ -49,23 +50,8 @@ export function FavoritesPanelContent({
         className="grid grid-cols-2 p-1 rounded-[18px] bg-surface-muted border border-border"
         role="tablist"
       >
-        {(["me", "peter"] as const).map((owner) => (
-          <button
-            key={owner}
-            type="button"
-            role="tab"
-            aria-selected={favOwner === owner}
-            onClick={() => setFavOwner(owner)}
-            className="py-2 rounded-[14px] text-[13px] font-medium transition-all cursor-pointer"
-            style={{
-              backgroundColor: favOwner === owner ? "var(--veil-surface-strong)" : "transparent",
-              color: favOwner === owner ? "var(--veil-ink)" : "var(--veil-ink-muted)",
-              boxShadow: favOwner === owner ? "var(--veil-shadow-bubble)" : "none",
-            }}
-          >
-            {owner === "me" ? userName : peterName} 的收藏 · {favorites[owner].length}
-          </button>
-        ))}
+        <Segments value={favOwner} onChange={setFavOwner} className="py-2 rounded-[14px] text-[13px]"
+          items={[["me", `${userName} 的收藏 · ${favorites.me.length}`], ["peter", `${peterName} 的收藏 · ${favorites.peter.length}`]]} />
       </div>
 
       <div className="space-y-3 veil-stage-enter mt-3">

@@ -18,16 +18,16 @@ function ClockWidget() {
 
   return (
     <div className="widget-card-inner w-clock-minimal">
-      <div className="font-editorial w-clock-digits">{hh}</div>
-      <div className="font-editorial w-clock-digits">{mm}</div>
-      <div className="w-clock-date">{dateStr}</div>
+      <div className="font-editorial text-[62px] font-medium tracking-[-0.03em]">{hh}</div>
+      <div className="font-editorial text-[62px] font-medium tracking-[-0.03em]">{mm}</div>
+      <div className="w-clock-date mt-2 text-[11px] tracking-[0.08em] text-ink-secondary font-medium">{dateStr}</div>
     </div>
   );
 }
 
 function Equalizer({ playing }: { playing: boolean }) {
   return (
-    <div className={`wf-eq ${playing ? "playing" : ""}`} aria-hidden="true">
+    <div className={`wf-eq inline-flex items-end h-3 ${playing ? "playing" : ""}`} aria-hidden="true">
       <span /><span /><span /><span />
     </div>
   );
@@ -51,18 +51,18 @@ function RecordWidget({ vinyl }: { vinyl: boolean }) {
     );
   }
   return (
-    <button type="button" aria-label="磁带动画" aria-pressed={playing} className="widget-card-inner widget-surface wf-cassette text-left" onClick={toggle}>
-      <div className="wf-tape-body">
-        <div className="wf-tape-screws"><span className="wf-tape-screw" /><span className="wf-tape-screw" /></div>
-        <div className="wf-tape-label">
-          <div className="wf-tape-stripe" />
-          <div className="wf-tape-window">
+    <button type="button" aria-label="磁带动画" aria-pressed={playing} className="widget-card-inner widget-surface wf-cassette py-[13px] px-3.5 flex items-center gap-[13px] text-left" onClick={toggle}>
+      <div className="wf-tape-body relative w-28 h-18.5 flex flex-col justify-between shrink-0">
+        <div className="flex justify-between py-0 px-[1px]"><span className="wf-tape-screw" /><span className="wf-tape-screw" /></div>
+        <div className="wf-tape-label bg-surface-strong py-1 px-1.5 flex flex-col gap-[3px]">
+          <div className="wf-tape-stripe h-0.5" />
+          <div className="wf-tape-window h-5.5 flex items-center justify-between py-0 px-[9px] relative overflow-hidden">
             <div className={`wf-tape-spool ${playing ? "playing" : ""}`} />
-            <div className="wf-tape-bridge" />
+            <div className="wf-tape-bridge w-5.5 h-2" />
             <div className={`wf-tape-spool ${playing ? "playing" : ""}`} />
           </div>
         </div>
-        <div className="wf-tape-trapezoid" />
+        <div className="wf-tape-trapezoid h-[7px]" />
       </div>
       <div className="min-w-0 flex-1 flex flex-col gap-[5px]">
         <div className="flex justify-between items-center">
@@ -86,7 +86,7 @@ function QuoteWidget({ summary }: { summary: LivePhoneSummary }) {
   const quotes = summary.quotes;
   const index = quoteIdx % Math.max(1, quotes.length);
   return (
-    <button type="button" aria-label="下一条夜话摘录" className="widget-card-inner wf-quote-dark text-left" onClick={(e) => {
+    <button type="button" aria-label="下一条夜话摘录" className="widget-card-inner wf-quote-dark py-[13px] px-3.5 flex flex-col justify-between text-left" onClick={(e) => {
         e.stopPropagation();
         setQuoteIdx(index + 1);
       }}>
@@ -121,7 +121,7 @@ export function WidgetCard({ kind, summary }: { kind: WidgetKind; summary: LiveP
     case "couple-days":
       return (
         <div className="widget-card-inner widget-surface w-couple">
-          <div className="w-couple-avatars">
+          <div className="flex items-center">
             <div className="w-avatar-dot">{charInitial}</div>
             <div className="w-avatar-dot">{userInitial}</div>
           </div>
@@ -143,7 +143,7 @@ export function WidgetCard({ kind, summary }: { kind: WidgetKind; summary: LiveP
       );
     case "message-strip":
       return (
-        <div className="widget-card-inner widget-surface w-message-strip">
+        <div className="widget-card-inner widget-surface w-message-strip py-3 px-3.5 flex flex-col justify-between gap-2">
           <div className="flex justify-between items-center text-[10.5px]" style={{ color: "var(--veil-ink-muted)" }}>
             <span className="inline-flex items-center gap-[5px]">
               <span className="w-1.5 h-1.5 rounded-full" style={{ background: summary.connected ? "#43a047" : "var(--veil-ink-faint)" }} />
@@ -151,15 +151,15 @@ export function WidgetCard({ kind, summary }: { kind: WidgetKind; summary: LiveP
             </span>
             <span>{summary.lastMessageTime || "此刻"}</span>
           </div>
-          <div className="w-msg-bubble-row">
+          <div className="flex items-center gap-2">
             <span className="w-avatar-dot !w-7 !h-7 !text-[11px]" aria-label={summary.lastMessageAuthor}>
               {Array.from(summary.lastMessageAuthor)[0]?.toUpperCase()}
             </span>
-            <div className="w-msg-bubble line-clamp-2">{summary.lastMessageText || "暂无消息"}</div>
+            <div className="w-msg-bubble py-1.5 px-2.5 text-[11.5px] bg-surface-muted text-ink line-clamp-2">{summary.lastMessageText || "暂无消息"}</div>
           </div>
           <div className="flex justify-between items-center">
             <Equalizer playing />
-            <div className="w-msg-bubble !text-[11px]" style={{ background: "var(--veil-accent-soft)", color: "var(--veil-ink-secondary)" }}>
+            <div className="w-msg-bubble py-1.5 px-2.5 text-[11.5px] bg-surface-muted text-ink !text-[11px]" style={{ background: "var(--veil-accent-soft)", color: "var(--veil-ink-secondary)" }}>
               轻点回一句 ↗
             </div>
           </div>
@@ -170,18 +170,18 @@ export function WidgetCard({ kind, summary }: { kind: WidgetKind; summary: LiveP
         ? `¥${summary.balanceYuan.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
         : "¥ —";
       return (
-        <div className="widget-card-inner wf-receipt-shell">
-          <div className="wf-receipt-paper">
+        <div className="widget-card-inner wf-receipt-shell flex">
+          <div className="wf-receipt-paper relative size-full flex flex-col justify-between">
             <div>
               <div className="flex justify-between text-[9px] opacity-65"><span>VEIL LEDGER</span><span>LIVE</span></div>
-              <hr className="wf-receipt-dash" />
+              <hr className="wf-receipt-dash border-0" />
               <div className="text-[18px] font-bold tracking-[-0.03em] my-0.5">{formattedBalance}</div>
             </div>
             <div className="flex flex-col gap-[2.5px] text-[10px]">
               <div className="flex justify-between"><span>零花余额</span><span>{summary.balanceYuan !== null ? "已同步" : "待连接"}</span></div>
               <div className="flex justify-between opacity-65"><span>轻点查看账本</span><span>↗</span></div>
-              <hr className="wf-receipt-dash" />
-              <div className="wf-barcode" aria-hidden="true" />
+              <hr className="wf-receipt-dash border-0" />
+              <div className="wf-barcode h-4 w-full mt-1" aria-hidden="true" />
             </div>
           </div>
         </div>

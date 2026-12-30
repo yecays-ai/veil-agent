@@ -5,7 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from tests.chat_fixture import _model_script, _text_message, _tool_message, write_character
-from veil.windows.desktop_icons import DesktopIcon, DisplayMetrics, FakeDesktopIconsBackend
+from veil.windows.desktop_icons import DesktopIcon, DisplayMetrics
+from tests.test_desktop_icons import FakeDesktopIconsBackend
 from veil.tools.tool_access import READ_ONLY_TOOLS
 from veil.tools.tool_access import tool_policy
 from veil.core.veil_agent import Store

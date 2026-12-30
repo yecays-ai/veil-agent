@@ -136,8 +136,11 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     }
     else if(u.pathname==='/api/request-snapshots') data={items:[{request_id:'fixture-request',kind:'chat',model:'fictional-snapshot-model',steps:2}]};
     else if(u.pathname==='/api/request-snapshot') data={request_id:'fixture-request',steps:[{model:'snap-step-1',created_at:'2026-12-26T10:00:00Z',sent:true,estimated_tokens:100},{model:'snap-step-2',created_at:'2026-12-26T10:01:00Z',sent:true,estimated_tokens:200}]};
-    else if(u.pathname==='/api/diagnostics/overview') data={generated_at:'2026-12-26T10:02:00Z',service:{ready:true,model:'fixture-model'}};
-    else if(u.pathname==='/api/diagnostics/issues') {const h=u.searchParams.get('hours')||'72';data={items:[{id:'iss-'+h,title:'异常-'+h+'h',module_label:'chat',request_id:'tr-'+h}]};}
+    else if(u.pathname==='/api/diagnostics/overview') {
+      const hours = u.searchParams.get('hours') || '72';
+      data = {generated_at:'2026-12-26T10:02:00Z',service:{ready:true,model:'fixture-model'},
+              issues:[{id:'iss-'+hours,title:'异常-'+hours+'h',module_label:'chat',request_id:'tr-'+hours}]};
+    }
     else if(u.pathname==='/api/diagnostics/trace') data={chain:{request_id:u.searchParams.get('request_id'),note:'trace-'+u.searchParams.get('request_id')}};
     else if(u.pathname==='/api/diagnostics/memory-review') data={items:[{ref:'r1',source_key:'k1',title:'核查草稿1',draft:'草稿正文',status:'pending',reason:'测试',message_count:2,time:'2026-12-26T10:00:00Z'}]};
     else if(u.pathname==='/api/brain/health/archive'){
