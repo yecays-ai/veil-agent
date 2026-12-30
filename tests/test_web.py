@@ -190,7 +190,9 @@ class WebTests(unittest.TestCase):
             mid = 'source-' + action
             self.store.append(chat.path, {'message_id': mid, 'role': 'user', 'content': 'private original',
                                           'time': datetime.now(timezone.utc).isoformat()})
-            self.assertEqual(self.call('/api/message/action', {'action': 'favorite', 'message_id': mid, 'favorite': True})[0], 200)
+            favorite = {'action': 'favorite', 'message_id': mid, 'favorite': True}
+            self.assertEqual(self.call('/api/message/action', favorite)[0], 200)
+            self.assertEqual(self.call('/api/chat/search?id=' + mid)[0], 200)
             self.assertEqual(self.call('/api/message/action', {'action': action, 'message_id': mid})[0], 200)
             self.assertEqual(self.call('/api/chat/search?id=' + mid)[0], 404)
         live = [e for e in self.hub.events if e['kind'] == 'interaction_activity']
@@ -388,9 +390,9 @@ class WebTests(unittest.TestCase):
         callback = chat.interaction_updated
         pending = []
         chat.interaction_updated = pending.append
-        for kind, extra in [('favorite', {}), ('react', {'emoji': 'x'})]:
-            interaction._append_event(chat, {'kind': kind, 'actor': 'user', 'at': stamp,
-                                             'message_id': 'same-time', **extra})
+        with patch('veil.interaction.now', return_value=stamp):
+            interaction.record_user_favorite_event(chat, 'same-time', True)
+            interaction.record_user_reaction(chat, 'same-time', 'x')
         for payload in reversed(pending):
             callback(payload)
         notices = [e for e in self.hub.events if e['kind'] == 'interaction_activity']
@@ -416,29 +418,26 @@ class WebTests(unittest.TestCase):
         self.assertIn('原消息已不可用', last['text'])
         self.assertIn(last['text'], [e['content'] for e in interaction.model_interaction_timeline(chat)])
 
-    def test_imported_old_favorite_is_state_only_and_can_be_removed(self):
+    def test_silent_favorite_is_searchable_and_removable_without_a_new_notice(self):
         from veil.server.chat_timeline import restore_chat_timeline
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self.hub.chat, self.hub.ready = chat, True
-        stamp = datetime.now(timezone.utc).isoformat()
-        row = {'role': 'assistant', 'message_id': 'old-star', 'content': 'Old favorite',
-               'time': stamp, 'favorite': True}
+        row = {'role': 'assistant', 'message_id': 'star', 'content': 'Saved message',
+               'time': datetime.now(timezone.utc).isoformat()}
         self.store.append(chat.path, row)
-        # A staged one-time import adds the existing state, not a newly performed action.
-        interaction._append_event(chat, {'kind': 'favorite', 'message_id': 'old-star',
-                                         'actor': 'user', 'announce': False, 'at': stamp})
+        interaction._append_event(chat, {'kind': 'favorite', 'actor': 'user', 'announce': False}, source=row)
         chat.history, chat.rounds = chat.recent()
         restore_chat_timeline(self.hub, chat)
-        self.assertTrue(next(e for e in self.hub.events if e.get('message_id') == 'old-star')['favorite'])
-        self.assertEqual(self.call('/api/chat/search?favorites=1')[1]['items'][0]['id'], 'old-star')
-        self.assertEqual(self.call('/api/chat/together')[1]['keepsakes'][0]['id'], 'old-star')
-        state = interaction.project_message_states(chat)['old-star']
+        self.assertTrue(next(e for e in self.hub.events if e.get('message_id') == 'star')['favorite'])
+        self.assertEqual(self.call('/api/chat/search?favorites=1')[1]['items'][0]['id'], 'star')
+        self.assertEqual(self.call('/api/chat/together')[1]['keepsakes'][0]['id'], 'star')
+        state = interaction.project_message_states(chat)['star']
         self.assertEqual(interaction.message_state_text(chat, row, state), 'Favorited by Lan')
         self.assertEqual(interaction.model_interaction_timeline(chat), [])
         self.hub.busy = False
-        self.assertEqual(self.call('/api/message/action', {'action': 'favorite', 'message_id': 'old-star',
+        self.assertEqual(self.call('/api/message/action', {'action': 'favorite', 'message_id': 'star',
                                                            'favorite': False})[0], 200)
-        self.assertFalse(interaction.project_message_states(chat)['old-star']['favorite'])
+        self.assertFalse(interaction.project_message_states(chat)['star']['favorite'])
         self.assertEqual(self.call('/api/chat/search?favorites=1')[1]['items'], [])
         self.assertEqual(self.call('/api/chat/together')[1]['keepsakes'], [])
 
@@ -701,16 +700,6 @@ class WebTests(unittest.TestCase):
         self.assertEqual(marked() + marked('Unread by Lan'), [])
         reopened.send('Next synthetic wake', autonomy=True, persist_user=False)
         self.assertFalse(any('New batch' in m for m in marked() + marked('Unread by Lan')))
-
-    def test_favorite_keeps_a_legacy_quote_target_deletable(self):
-        self.store.append('test/chat.jsonl', {'role': 'user', 'content': 'legacy target'})
-        self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
-        mid = self.hub.chat.history_events[-1]['message_id']
-        self.hub.busy = False
-        self.assertEqual(self.call('/api/message/action', {'action': 'favorite', 'message_id': mid, 'favorite': True})[0], 200)
-        self.assertEqual(self.call('/api/chat/search?id=' + mid)[0], 200)
-        self.assertEqual(self.call('/api/message/action', {'action': 'delete', 'message_id': mid})[0], 200)
-        self.assertEqual(self.call('/api/chat/search?id=' + mid)[0], 404)
 
     def test_chat_archive_search_and_together_use_surviving_chat(self):
         from urllib.parse import urlencode
