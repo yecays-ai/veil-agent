@@ -26,7 +26,7 @@ const SETTINGS_TABS = [
   ["appearance", "外观与偏好"],
 ] as const;
 
-export function UnifiedSettingsView(appearance: AppearanceProps) {
+export function UnifiedSettingsView({ roleId, characterName, ...appearance }: AppearanceProps & { roleId?: string | null; characterName: string }) {
   const [view, setView] = useState<SettingsView | null>(null);
   const [tab, setTab] = useState<"models" | "routing" | "appearance">("models");
   const [modelsState, setModelsState] = useState<ModelsTabState>({ selected: "", form: null, fetched: [] });
@@ -94,6 +94,9 @@ export function UnifiedSettingsView(appearance: AppearanceProps) {
           <div className="flex items-baseline justify-between gap-4 pb-5">
             <div className="flex items-baseline gap-3 flex-wrap">
               <h1 className="font-editorial text-[28px] leading-none font-medium tracking-tight">统一配置</h1>
+              <span className="text-xs text-ink-muted">角色：{characterName}{roleId ? ` (${roleId})` : ""}</span>
+              {window.veilDesktop.chooseCharacter ? <button type="button" className={VEIL_BUTTON} style={VEIL_PANEL_STYLE} onClick={() => void window.veilDesktop.chooseCharacter?.()}>切换角色</button> :
+                <span className="text-xs text-ink-muted">手机连接绑定当前角色，切换后请重新打开对应角色的连接。</span>}
               {view && (
                 <span className="font-mono-num text-[12px] text-ink-faint">
                   {view.endpoints.length} 接口 · {view.models.length} 模型

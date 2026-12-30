@@ -9,6 +9,7 @@ for(const [offset,value] of [[4,silence.length-8],[16,16],[24,8000],[28,16000],[
 for(const [offset,value] of [[20,1],[22,1],[32,2],[34,16]])header.setUint16(offset,value,true);
 const voiceUrl=URL.createObjectURL(new Blob([silence],{type:'audio/wav'}));
 let petAction, avatarChanged;
+const fixtureRole=new URLSearchParams(location.search).get('role')==='peter'?'peter':'ghost';
 contextBridge.exposeInMainWorld('fixtureAvatar', enabled=>avatarChanged?.(enabled?png:null));
 contextBridge.exposeInMainWorld('fixturePetAction', action=>{petAction={action,at:Date.now()/1000}});
 const calls=[], events=[], media=new Map();let busy=false, activeModel='fixture', failVoiceSend=false;
@@ -51,7 +52,7 @@ contextBridge.exposeInMainWorld('veilDesktop',{
     const path=new URL(url,'https://fixture.invalid').pathname;
     if(body!==undefined)calls.push({path,body});
     let data={ok:true};
-    if(path==='/api/events')data={events:events.filter(e=>e.id>Number(new URL(url,'https://fixture.invalid').searchParams.get('after'))),ready:true,busy,started_at:1,pet_action:petAction,character_name:'Ghost',name:'Ghost',user_name:'Mira',models:modelView()};
+    if(path==='/api/events')data={events:events.filter(e=>e.id>Number(new URL(url,'https://fixture.invalid').searchParams.get('after'))),ready:true,busy,started_at:1,pet_action:petAction,role_id:fixtureRole,character_name:'Ghost',name:'Ghost',user_name:'Mira',models:modelView()};
     else if(path==='/api/chat/search'){const q=new URL(url,'https://fixture.invalid').searchParams;data={items:q.has('id')?oldRows.filter(row=>row.id===q.get('id')):oldRows.filter(row=>row.favorite),more:false};}
     else if(path==='/api/models/use'){activeModel=body.model;data={models:modelView()};}
     else if(path==='/api/pending-approvals')data={items:[]};

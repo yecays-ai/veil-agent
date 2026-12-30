@@ -507,6 +507,8 @@ export default function App() {
     ),
     settings: (
       <UnifiedSettingsView
+        roleId={timeline.snapshot?.role_id || document.documentElement.dataset.veilRole}
+        characterName={characterName}
         phonePush={phone ? pushState : undefined}
         onPhonePush={(enabled) => void phone?.setPushEnabled(enabled)}
         theme={theme}

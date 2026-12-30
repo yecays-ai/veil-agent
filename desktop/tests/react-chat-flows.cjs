@@ -27,6 +27,7 @@ let win;const failsafe=setTimeout(()=>app.exit(1),90000);
   await wait(()=>run('document.querySelectorAll(".cps").length===2'),'photo stack and backend album missing').catch(async error=>{console.error(await run('({text:document.body.innerText.slice(0,600),bridge:typeof window.veilDesktop,fixture:typeof window.fixtureCalls,groups:document.querySelectorAll(".cps").length})'));throw error});
   await wait(()=>run('document.querySelector(".veil-chat-header-avatar svg[aria-label=Ghost] text")?.textContent.trim()==="G"'),'no-avatar character did not get a neutral initial');
   assert.equal(await run('!!document.querySelector(".veil-chat-header-avatar #peterSuit")'),false);
+  assert.equal(await run('!!document.querySelector(".veil-chat-pet")'),false,'another role inherited Peter pet artwork');
   await run('window.fixtureAvatar(true)');
   await wait(()=>run('document.querySelector(".veil-chat-header-avatar img[alt=Ghost]")?.src.startsWith("data:image/png;base64,")'),'configured character avatar was not preserved');
   await run('window.fixtureAvatar(false)');

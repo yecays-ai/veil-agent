@@ -715,6 +715,7 @@ class Hub:
                     'message_action_busy': self.message_action_busy, 'supports_reply_to': True,
                     'transcribing_voice': self.input_coordinator.transcribing_voice, 'stopping': self.stopping and not self.stopped,
                     'stopped': self.stopped, 'started_at': self.started_at, 'pending': self.pending, 'ready': self.ready,
+                    'role_id': getattr(getattr(self.chat, 'cfg', None), 'id', None),
                     'active_background_jobs': jobs.active_count() if jobs else 0, 'active_subagents': agents.active_count() if agents else 0}
         data['events'] = project_timeline_quotes(self.chat, data['events'])
         if compact:

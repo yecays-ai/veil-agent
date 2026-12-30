@@ -3732,6 +3732,23 @@ class StartupErrorTests(unittest.TestCase):
                 hub.stop()
                 waiter.join(5)
 
+    def test_explicit_role_launcher_requires_authenticated_matching_health(self):
+        from io import BytesIO
+
+        from veil.server import web_launcher
+
+        with tempfile.TemporaryDirectory() as tmp:
+            endpoint = Path(tmp) / 'web_service.json'
+            endpoint.write_text(json.dumps({'port': 12345, 'token': TOKEN, 'role_id': 'nova'}), encoding='utf-8')
+            def health(role):
+                return BytesIO(json.dumps({'ready': True, 'stopped': False, 'role_id': role}).encode())
+            with patch.object(web_launcher, 'ENDPOINT', endpoint), patch.object(web_launcher, 'urlopen', side_effect=lambda *a, **k: health('ghost')):
+                with self.assertRaisesRegex(UserError, '当前|电脑正在运行其他角色'):
+                    web_launcher.read_endpoint(require_ready=True, character='nova')
+                self.assertIsNotNone(web_launcher.read_endpoint(require_ready=True, character='ghost'))
+            with patch.object(web_launcher, 'ENDPOINT', endpoint), patch.object(web_launcher, 'urlopen', side_effect=lambda *a, **k: health('nova')):
+                self.assertIsNotNone(web_launcher.read_endpoint(require_ready=True, character='nova'))
+
     def test_launcher_does_not_fall_back_when_health_endpoint_is_missing(self):
         from veil.server import web_launcher
 

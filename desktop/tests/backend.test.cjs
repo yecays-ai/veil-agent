@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const vm = require('node:vm');
-const { readEndpoint, connect, validRoot, launchArgs } = require('../backend.cjs');
+const { readEndpoint, connect, validRoot, launchArgs, availableRoles, waitForEndpointRemoval } = require('../backend.cjs');
 const { allowedChatRequest } = require('../api-allowlist.cjs');
 const { createScreenPopHost, screenPopURL } = require('../screen-pop-host.cjs');
 const { createVoiceWake } = require('../voice-wake.cjs');
@@ -228,7 +228,9 @@ test('reuses a ready authenticated service without launching or writing Agent da
   await fs.writeFile(history, 'fictional history bytes\n');
   let launches = 0;
   const launcher = async actualRoot => { assert.equal(actualRoot, root); launches++; ready = true; stopped = false; };
-  const endpoint = await connect(root, launcher);
+  const endpoint = await connect(root, launcher, 'other-role');
+  assert.equal(launches, 0);
+  await assert.rejects(connect(root, launcher, 'ghost'), /另一个角色/);
   assert.equal(launches, 0);
   assert.equal(endpoint.role_id, 'other-role');
   assert.equal(new URL(endpoint.url).hostname, '127.0.0.1');
@@ -245,6 +247,34 @@ test('reuses a ready authenticated service without launching or writing Agent da
   assert.equal(await readEndpoint(root), null);
   await fs.writeFile(endpointFile, '{broken');
   assert.equal(await readEndpoint(root), null);
+});
+
+test('explicit character choice persists as launch argument and a wrong role never becomes connected', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'veil-role-launch-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.mkdir(path.join(root, 'data'));
+  await fs.mkdir(path.join(root, '.venv/Scripts'), { recursive: true });
+  for (const file of ['web_launcher.py', 'web_agent.py', '.venv/Scripts/python.exe'])
+    await fs.writeFile(path.join(root, file), 'fake fixture');
+  for (const role of ['ghost', 'nova', 'ignored']) await fs.mkdir(path.join(root, 'characters', role), {recursive:true});
+  for (const role of ['ghost', 'nova']) await fs.writeFile(path.join(root, 'characters', role, 'character.toml'), 'name="fixture"');
+  assert.deepEqual(await availableRoles(root), ['ghost','nova']);
+  assert.deepEqual(await launchArgs(root, 'nova'), [path.join(root, 'web_launcher.py'), '--no-browser', '--character', 'nova']);
+  let role='ghost', running=true, launches=[];
+  const endpointFile=path.join(root,'data/web_service.json'), token='fake_role_token_123456789';
+  const server=http.createServer((req,res)=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify({ready:running,stopped:!running,role_id:role}));});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const write=()=>fs.writeFile(endpointFile,JSON.stringify({port:server.address().port,token,role_id:role}));
+  await write();
+  const old=await connect(root,()=>assert.fail('warm connection must not launch'),'ghost');
+  await assert.rejects(connect(root,()=>assert.fail('wrong warm role must not launch'),'nova'),/另一个角色/);
+  running=false;setTimeout(()=>void fs.unlink(endpointFile),20);await waitForEndpointRemoval(root,old,1000);
+  const launcher=async(actualRoot,id)=>{assert.equal(actualRoot,root);launches.push(id);role=id==='nova'?'ghost':id;running=true;await write();};
+  await assert.rejects(connect(root,launcher,'nova'),/另一个角色/); // Failed target startup returned the wrong role.
+  assert.deepEqual(launches,['nova']);
+  await fs.unlink(endpointFile);running=false;
+  const nova=await connect(root,async(_root,id)=>{role=id;running=true;await write();},'nova');
+  assert.equal(nova.role_id,'nova');
 });
 
 test('acceptance data override never falls back to a normal launcher', async t => {

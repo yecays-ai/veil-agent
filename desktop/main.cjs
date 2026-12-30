@@ -4,7 +4,7 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
-const { connect, validRoot, readEndpoint } = require('./backend.cjs');
+const { connect, validRoot, readEndpoint, availableRoles, waitForEndpointRemoval } = require('./backend.cjs');
 const { allowedChatRequest } = require('./api-allowlist.cjs');
 const { createScreenPopHost } = require('./screen-pop-host.cjs');
 const { createVoiceWake } = require('./voice-wake.cjs');
@@ -109,7 +109,7 @@ async function createDetachedWindow(view, point) {
   current.on('move', rememberBounds); current.on('resize', rememberBounds);
   current.on('closed', () => {
     if (detachedWindows.get(view) === current) detachedWindows.delete(view);
-    if (!quitting && !mergingViews.has(view)) {
+    if (!quitting && !connecting && !mergingViews.has(view)) {
       settings.detachedViews = (settings.detachedViews || []).filter(item => item !== view); saveSoon();
     }
   });
@@ -130,7 +130,54 @@ async function selectRoot() {
   const choice = await dialog.showOpenDialog({ title: '选择已有的 VEIL Agent 文件夹（包含 veil/ 和 .venv）', properties: ['openDirectory'] });
   if (choice.canceled) return null;
   if (!await validRoot(choice.filePaths[0])) throw new Error('此文件夹尚未安装 Agent。请先在原 Agent 文件夹运行 setup.bat。');
+  if (settings.root !== choice.filePaths[0]) delete settings.roleId;
   settings.root = choice.filePaths[0]; await save().catch(() => {}); return settings.root;
+}
+async function pickRole(root, currentRole) {
+  const roles = await availableRoles(root);
+  if (!roles.length) throw new Error('没有找到已配置的角色。请先创建 characters/<角色编号>/character.toml。');
+  const result = await dialog.showMessageBox({
+    type: 'question', title: 'VEIL · 选择角色', message: '选择要连接的角色',
+    detail: '切换角色会正常结束当前角色的服务，未完成的聊天、自主活动或未发送草稿可能中断。手机旧连接仍绑定原角色，需要重新连接对应角色。',
+    buttons: ['取消', ...roles.map(id => id === currentRole ? `${id}（当前）` : id)],
+    cancelId: 0, defaultId: 0, noLink: true,
+  });
+  return roles[result.response - 1] || null;
+}
+async function chooseCharacter() {
+  if (connecting || quitting) return false;
+  connecting = true;
+  let selected = null, switching = false;
+  try {
+    const root = agentRoot() || await selectRoot();
+    if (!root) return false;
+    const live = await readEndpoint(root, { requireReady: false });
+    selected = await pickRole(root, live?.role_id || settings.roleId);
+    if (!selected) return false;
+    if (live?.role_id === selected && agentEndpoint?.url === live.url && chat && !chat.isDestroyed()) return true;
+    switching = true;
+    voiceWake.stop(); screenPop.stopPolling();
+    await screenPop.flush();
+    if (live && live.role_id !== selected) {
+      await endpointRequest('/api/exit', 'POST', {}, false, live);
+      await waitForEndpointRemoval(root, live);
+    }
+    settings.roleId = selected;
+    await save();
+    for (const win of detachedWindows.values()) if (!win.isDestroyed()) win.destroy();
+    if (chat && !chat.isDestroyed()) chat.destroy();
+    agentEndpoint = null;
+  } catch (error) {
+    dialog.showErrorBox('VEIL · 无法切换角色', error.message);
+    selected = null;
+  } finally {
+    connecting = false;
+    if (switching) {
+      if (selected && !quitting) await showChat();
+      if (!quitting) screenPop.startPolling();
+    }
+  }
+  return Boolean(selected && agentEndpoint?.role_id === selected);
 }
 async function showChat() {
   if (chat && !chat.isDestroyed()) { if (chat.isMinimized()) chat.restore(); chat.show(); chat.focus(); return; }
@@ -140,7 +187,16 @@ async function showChat() {
     const adjacent = adjacentAgentRoot();
     if (!root && await validRoot(adjacent)) { root = adjacent; settings.root = root; await save().catch(() => {}); }
     if (!root) root = await selectRoot(); if (!root) return;
-    agentEndpoint = await connect(root); if (quitting) return;
+    let selected = settings.roleId;
+    if (!selected && !await readEndpoint(root, { requireReady: false })) {
+      const roles = await availableRoles(root);
+      if (roles.length && !roles.includes('peter')) selected = roles.length === 1 ? roles[0] : await pickRole(root);
+      if (roles.length && !roles.includes('peter') && !selected) return;
+    }
+    const endpoint = await connect(root, undefined, selected); if (quitting) return;
+    if (selected && endpoint.role_id !== selected) throw new Error('当前服务不是所选角色。');
+    agentEndpoint = endpoint;
+    if (endpoint.role_id) { settings.roleId = endpoint.role_id; await save(); }
     publishIdentity(); refreshTrayMenu();
     const restored = settings.chatBounds && ['x', 'y', 'width', 'height'].every(key => Number.isFinite(settings.chatBounds[key]));
     const anchor = restored ? settings.chatBounds : screen.getCursorScreenPoint();
@@ -203,12 +259,12 @@ function notifyApproval(item) {
   return true;
 }
 const showAppearance = () => showDesktopView('more', 'desktop:show-settings');
-async function endpointRequest(pathname, method = 'GET', body, voiceWake = false) {
-  if (!agentEndpoint) throw new Error('Agent 尚未连接。');
-  const token = new URL(agentEndpoint.url).searchParams.get('t');
-  const response = await fetch(`${agentEndpoint.origin}${pathname}`, { method, headers: {
+async function endpointRequest(pathname, method = 'GET', body, voiceWake = false, endpoint = agentEndpoint) {
+  if (!endpoint) throw new Error('Agent 尚未连接。');
+  const token = new URL(endpoint.url).searchParams.get('t');
+  const response = await fetch(`${endpoint.origin}${pathname}`, { method, headers: {
     'X-Token': token, ...(body ? { 'Content-Type': 'application/json' } : {}),
-    ...(voiceWake ? { 'Origin': agentEndpoint.origin, 'X-Veil-Voice-Wake': '1' } : {})
+    ...(voiceWake ? { 'Origin': endpoint.origin, 'X-Veil-Voice-Wake': '1' } : {})
   }, body: body ? JSON.stringify(body) : undefined, redirect: 'error', signal: AbortSignal.timeout(5000) });
   const data = await response.json().catch(() => ({})); if (!response.ok) { const error = new Error(data.error || '请求失败'); error.status = response.status; throw error; } return data;
 }
@@ -220,6 +276,7 @@ function adjacentAgentRoot() {
 const screenPop = createScreenPopHost({
   getEndpoint: () => agentEndpoint,
   onEndpointDiscovered: endpoint => {
+    if (connecting || (settings.roleId && endpoint.role_id !== settings.roleId)) return;
     const changed = agentEndpoint?.role_id !== endpoint.role_id;
     agentEndpoint = endpoint;
     publishIdentity();
@@ -240,6 +297,7 @@ function detachedViewFromEvent(event) {
   return null;
 }
 const fromChatPage = event => fromChat(event) || detachedViewFromEvent(event) !== null;
+ipcMain.handle('chat:choose-character', event => fromChatPage(event) ? chooseCharacter() : false);
 ipcMain.handle('chat:request', async (event, pathname, body, timeoutMs) => {
   const detachedView = detachedViewFromEvent(event);
   if (!fromChatPage(event) || typeof pathname !== 'string' || !allowedChatRequest(pathname, body ? 'POST' : 'GET', detachedView, body))
@@ -514,7 +572,8 @@ async function quitAgent() {
     await screenPop.flush();
     if (!agentEndpoint) {
       const root = agentRoot() || adjacentAgentRoot();
-      agentEndpoint = await readEndpoint(root);
+      const endpoint = await readEndpoint(root);
+      if (!settings.roleId || endpoint?.role_id === settings.roleId) agentEndpoint = endpoint;
     }
     if (agentEndpoint) await endpointRequest('/api/exit', 'POST', {});
   } catch (error) {
@@ -539,6 +598,7 @@ function refreshTrayMenu() {
   ];
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: '打开聊天', click: showChat },
+    { label: '切换角色', click: () => void chooseCharacter() },
     { label: '查看自主活动', click: showActivity },
     { label: '外观设置', click: showAppearance },
     { type: 'separator' }, ...voiceItems,
@@ -587,6 +647,6 @@ else {
     quitFlushStarted = true;
     void screenPop.flush().finally(() => app.quit());
   });
-  app.on('window-all-closed', () => app.quit());
+  app.on('window-all-closed', () => { if (!connecting) app.quit(); });
 }
 module.exports = { canRequestChatMedia, canCheckChatMedia };

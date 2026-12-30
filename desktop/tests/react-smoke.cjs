@@ -1,6 +1,6 @@
 'use strict';
 // Real Electron host/React renderer against an isolated local HTTP fixture only.
-const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell, Menu } = require('electron');
 const assert = require('node:assert/strict');
 app.on('browser-window-created', (_event, window) => window.setOpacity(0));
 const fs = require('node:fs/promises');
@@ -56,13 +56,19 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     'weekly-snoozed':{state:'unchecked',followup:'snoozed',snoozed_until:new Date(Date.now()+3600000).toISOString()},
     'weekly-expired':{state:'unchecked',followup:'snoozed',snoozed_until:new Date(Date.now()-3600000).toISOString()}
   }};
+  let activeRole='ghost', running=true, failNextRole=null, roleChoice=0, roleClick;
+  const exits=[], errors=[];
+  const endpointFile=path.join(temp,'data','web_service.json');
+  await fs.mkdir(path.dirname(endpointFile),{recursive:true});
+  for(const role of ['ghost','nova']) {const dir=path.join(temp,'characters',role);await fs.mkdir(dir,{recursive:true});await fs.writeFile(path.join(dir,'character.toml'),'');}
   const token='test-local-fixture', requests=[], events=[{id:1,kind:'assistant',text:'Fictional saved history',message_id:'history-1',history:true,time:new Date().toISOString()}];
   server=http.createServer(async (req,res)=>{
     const u=new URL(req.url,'http://127.0.0.1'); requests.push([req.method,u.pathname]);
     res.setHeader('Content-Type','application/json');
     if(req.headers['x-token']!==token){res.statusCode=403;return res.end('{}');}
     let data={ok:true};
-    if (u.pathname==='/api/events') data={events:events.filter(e=>e.id>Number(u.searchParams.get('after'))),ready:true,busy,tool_activity:[{call_id:"fixture-tool",tool:"fixture-tool",detail:"Fictional tool result",state:"\u6210\u529f",category:"tool"}],started_at:1,name:'Ghost',character_name:'Ghost',user_name:'Mira',activity_enabled:activityEnabled,glance_enabled:false,models:modelView,...(!u.searchParams.has('context')&&!u.searchParams.has('compact')?{live_context:liveContext()}: {})};
+    if (u.pathname==='/api/events'&&activeRole==='nova') data={events:Number(u.searchParams.get('after'))<1?[{id:1,kind:'assistant',text:'Nova fictional history',message_id:'nova-1',history:true,time:new Date().toISOString()}]:[],ready:true,busy:false,name:'Nova',character_name:'Nova',user_name:'Mira',role_id:'nova'};
+    else if (u.pathname==='/api/events') data={events:events.filter(e=>e.id>Number(u.searchParams.get('after'))),ready:true,busy,tool_activity:[{call_id:"fixture-tool",tool:"fixture-tool",detail:"Fictional tool result",state:"\u6210\u529f",category:"tool"}],started_at:1,role_id:'ghost',name:'Ghost',character_name:'Ghost',user_name:'Mira',activity_enabled:activityEnabled,glance_enabled:false,models:modelView,...(!u.searchParams.has('context')&&!u.searchParams.has('compact')?{live_context:liveContext()}: {})};
     else if(u.pathname==='/api/send'){
       let raw='';for await(const chunk of req)raw+=chunk;
       const body=JSON.parse(raw); assert.equal(req.headers.origin,'http://127.0.0.1:'+server.address().port);
@@ -159,14 +165,25 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     else if(u.pathname==='/api/budget/summary') data={schema_version:1,day:'2026-12-24',daily:cap,monthly:cap,pending_cny:0,ledger_unverified:false,categories:[],breakdown:[]};
     else if(u.pathname==='/api/wallet') data={pocket_cents:0,savings_cents:0,transactions:[]};
     else if(u.pathname==='/api/chat/together') data={today:fixtureDay,since:fixtureDay,days:1,streak:1,lit_today:true,activity:{[fixtureDay]:2}};
-    else if(u.pathname==='/api/health') data={ready:true};
+    else if(u.pathname==='/api/health') data={ready:running,stopped:!running,role_id:activeRole,character_name:activeRole==='ghost'?'Ghost':'Nova',user_name:'Mira'};
+    else if(u.pathname==='/api/exit') {exits.push(activeRole);running=false;await fs.unlink(endpointFile);}
     else if(req.method==='POST'&&!['/api/composing','/api/request-reply'].includes(u.pathname)){res.statusCode=400;data={error:'Unexpected fixture write'};}
     res.end(JSON.stringify(data));
   });
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
   const origin='http://127.0.0.1:'+server.address().port;
-  const backend=require('../backend.cjs');backend.validRoot=async()=>true;backend.connect=async()=>({origin,url:origin+'/?t='+token,character_name:'Ghost',user_name:'Mira',role_id:'ghost'});
-  dialog.showErrorBox=(_title,message)=>console.error("host error:",message);
+  const writeEndpoint=()=>fs.writeFile(endpointFile,JSON.stringify({port:server.address().port,token,role_id:activeRole}));
+  await writeEndpoint();
+  const backend=require('../backend.cjs');backend.validRoot=async()=>true;
+  backend.connect=async(_root,_launcher,selected)=>{
+    if(!running){if(failNextRole===selected){failNextRole=null;throw Error('Fictional startup failure');}activeRole=selected;running=true;await writeEndpoint();}
+    assert.ok(!selected||selected===activeRole);
+    return {origin,url:origin+'/?t='+token,character_name:activeRole==='ghost'?'Ghost':'Nova',user_name:'Mira',role_id:activeRole};
+  };
+  dialog.showMessageBox=async()=>({response:roleChoice});
+  dialog.showErrorBox=(_title,message)=>{errors.push(message);console.error('host error:',message);};
+  const menuBuild=Menu.buildFromTemplate.bind(Menu);
+  Menu.buildFromTemplate=template=>{roleClick=template.find(item=>item.label==='\u5207\u6362\u89d2\u8272')?.click||roleClick;return menuBuild(template);};
   const hostCalls=[];const handle=ipcMain.handle.bind(ipcMain);
   ipcMain.handle=(channel,handler)=>handle(channel,async(event,...args)=>{
     const entry=event.senderFrame?.url;const result=await handler(event,...args);
@@ -576,5 +593,16 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   assert.equal(await fs.readFile(path.join(temp,'chat-custom.css'),'utf8'),oldStyle);
   assert.deepEqual(await fs.readFile(path.join(temp,'appearance-background.png')),oldBackground);
   assert.equal(JSON.parse(await fs.readFile(path.join(temp,'desktop.json'),'utf8')).backgroundExt,'.png');
+  const currentChat=()=>BrowserWindow.getAllWindows().find(w=>/ui\/dist\/index\.html$/.test(w.webContents.getURL()));
+  const expectRole=async(role,history)=>{await wait(async()=>{const current=currentChat();if(!current)return false;win=current;return run(`document.body.textContent.includes(${JSON.stringify(history)})`);},role+' history not loaded');assert.equal(JSON.parse(await fs.readFile(path.join(temp,'desktop.json'),'utf8')).roleId,role);};
+  roleChoice=2;const oldGhost=win;void run('window.veilDesktop.chooseCharacter()').catch(()=>{});
+  await expectRole('nova','Nova fictional history');assert.equal(oldGhost.isDestroyed(),true);assert.equal(await run('document.body.textContent.includes("Fictional saved history")'),false);
+  roleChoice=1;const oldNova=win;void run('window.veilDesktop.chooseCharacter()').catch(()=>{});
+  await expectRole('ghost','Fictional saved history');assert.equal(oldNova.isDestroyed(),true);
+  roleChoice=2;failNextRole='nova';void run('window.veilDesktop.chooseCharacter()').catch(()=>{});
+  await wait(()=>errors.includes('Fictional startup failure')&&!currentChat(),'failed startup retained stale chat');
+  roleChoice=1;assert.ok(roleClick);roleClick();await expectRole('ghost','Fictional saved history');
+  assert.deepEqual(exits,['ghost','nova','ghost']);
+  console.log('ROLE SWITCH PASS: Ghost -> Nova -> Ghost, failed Nova startup, explicit recovery');
   clearTimeout(failsafe);server.close();app.exit(0);
 })().catch(e=>{console.error(e);clearTimeout(failsafe);server?.close();app.exit(1)});

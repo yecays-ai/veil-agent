@@ -132,6 +132,20 @@ class MobileLanTest(TestCase):
             self.assertEqual(calls, [])
             self.assertIn('虚构样本', query_history(Path(folder) / 'fixture', {'topic': '天气'})[0])
             self.assertEqual(query_history(Path(folder) / 'other', {'topic': '天气'})[1], '被拒绝')
+            # A page bound to the previous role cannot mutate the current role even if the same URL is reused.
+            endpoint_path.write_text(json.dumps(endpoint), encoding='utf-8')
+            conn = HTTPConnection('127.0.0.1', port, timeout=4)
+            try:
+                conn.request('POST', '/api/life', json.dumps({'kind': 'note', 'title': 'stale fixture note'}),
+                             {'X-Token': KEY, 'X-Veil-Role': 'other', 'Content-Type': 'application/json'})
+                with conn.getresponse() as response:
+                    self.assertEqual(response.status, 409)
+                    response.read()
+            finally:
+                conn.close()
+            self.assertEqual(calls, [])
+            self.assertEqual(self.request(port, '/media/fixture.png?t=' + KEY + '&role=other')[0], 409)
+            self.assertEqual(calls, [])
             # Same-role restart keeps the existing paired data and restores forwarding.
             endpoint_path.write_text(json.dumps(endpoint), encoding='utf-8')
             self.assertEqual(self.request(port, '/api/life')[0], 200)

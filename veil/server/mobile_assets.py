@@ -32,7 +32,7 @@ class MobileAssets:
                 icon += f'?v={self._mobile_icon_path().stat().st_mtime_ns}'
             except FileNotFoundError:
                 pass
-            page = path.read_text(encoding='utf-8')
+            page = path.read_text(encoding='utf-8').replace('<html', f'<html data-veil-role="{self.server.character}"', 1)
             page = re.sub(r'<link[^>]*rel="preconnect"[^>]*>', '', page)
             page = re.sub(r'(rel="apple-touch-icon" href=")[^"]+', lambda m: m[1] + icon, page)
             page = page.replace('./assets/', '/mobile/ui/dist/assets/').replace("connect-src 'none'", "connect-src 'self'")

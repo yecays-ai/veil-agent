@@ -71,6 +71,7 @@ export type Snapshot = {
   activity_enabled?: boolean;
   name?: string;
   character_name?: string;
+  role_id?: string | null;
   user_name?: string;
   models?: {
     revision?: string;
@@ -98,6 +99,7 @@ declare global {
       request: (path: string, body?: unknown, timeoutMs?: number) => Promise<{ ok: boolean; status?: number; data: any }>;
       mediaUrl: (name: string) => Promise<string>;
       stickerUrl: (name: string) => Promise<string>;
+      chooseCharacter?: () => Promise<boolean>;
       getAvatar: () => Promise<string | null>;
       getBackground?: () => Promise<string | null>;
       saveAvatar?: (data: string) => Promise<unknown>;

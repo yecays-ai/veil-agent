@@ -331,6 +331,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
           onToggleTranslation={toggleTranslation}
           disabled={!snapshot?.ready || sending}
           isBusy={replying && typing}
+          showPet={snapshot?.role_id === "peter"}
           peterName={displayName}
         />
       )}
