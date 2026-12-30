@@ -140,6 +140,8 @@ def _format_activities(journal, events):
             label, fallback = '写入未确认', '没有已保存的记忆回执'
         else:
             fallback = '已写入记忆库，向量索引待更新' if status == 'pending' else f'{label}已同步写入记忆库'
+        if status == 'pending':
+            title += ' (索引待更新)'
         activities.append({
             'time': row['time'] or '', 'title': f'{label} · {title}',
             'detail': fallback if status not in ('saved', 'ready', 'pending') else (

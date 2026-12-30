@@ -131,11 +131,15 @@ class P4P5BrainRoutesTest(TestCase):
         with closing(sqlite3.connect(self.db_path)) as conn:
             conn.execute("INSERT INTO write_journal(time,operation,memory_id,detail_json,status) VALUES(?,?,?,?,?)",
                          ('2026-12-30T12:30:00+00:00','legacy_claim',None,'{}','unconfirmed'))
+            conn.execute("INSERT INTO write_journal(time,operation,memory_id,detail_json,status) VALUES(?,?,?,?,?)",
+                         ('2026-12-30T12:31:00+00:00','hold','m1','{"reason":"real experience"}','pending'))
             conn.commit()
         before = self.db_path.read_bytes()
         overview = self.get('/api/brain/overview')
         activity = next(row for row in overview['activities'] if '写入未确认' in row['title'])
         self.assertNotIn('已同步写入', activity['detail'])
+        pending = next(row for row in overview['activities'] if '索引待更新' in row['title'])
+        self.assertEqual(pending['detail'], 'real experience')
         self.assertEqual(self.db_path.read_bytes(), before)
 
     def test_overview_skips_bodies_and_library_keeps_version_count_without_mutation(self):
