@@ -98,10 +98,11 @@ def load_state(path):
         'last_status': 'never',
         'last_reason': '',
         'skip_night': '',
-        'experience_candidates': [],
     }
     for key, default in state.items():
         value = raw.get(key)
         if type(value) is type(default):
             state[key] = value
+    if isinstance(history := raw.get('experience_candidates'), list) and history:
+        state['experience_candidates'] = history
     return state

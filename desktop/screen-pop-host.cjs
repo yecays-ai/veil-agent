@@ -22,6 +22,7 @@ function createScreenPopHost({
   const inFlight = new Set();
   let pollTimer = null;
   let polling = false;
+  let generation = 0;
   let lastEndpointRetry = 0;
 
   const getElectron = () => electron || require('electron');
@@ -64,7 +65,7 @@ function createScreenPopHost({
     else body.item = item;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        await endpointRequest('/api/screen-pop/event', 'POST', body);
+        await endpointRequest('/api/screen-pop/event', 'POST', body, false, record.endpoint);
         return true;
       } catch (error) {
         // The agent no longer knows this pop (for example after a restart): stop retrying.
@@ -119,21 +120,28 @@ function createScreenPopHost({
 
   async function launchPrepared(record, wins, command) {
     await Promise.all(wins.map(item => prepareWindow(record, item.window, command, item.index)));
+    if (record.generation !== generation || record.endpoint.url !== getEndpoint()?.url) {
+      suppressAndClose(record);
+      return;
+    }
     for (const item of record.windows) item.window.showInactive();
     if (await postEvent(record, 'shown', undefined, record.total) !== true) {
       suppressAndClose(record);
       return;
     }
+    if (record.suppress) return;
     record.acknowledged = true;
     for (const item of record.windows) item.window.webContents.send('screen-pop:start');
   }
 
   async function show(popId) {
-    if (inFlight.has(popId)) return;
+    const endpoint = getEndpoint(), requestedGeneration = generation;
+    if (!endpoint || inFlight.has(popId)) return;
     inFlight.add(popId);
     let record;
     try {
-      const claimed = await endpointRequest('/api/screen-pop/claim', 'POST', { id: popId });
+      const claimed = await endpointRequest('/api/screen-pop/claim', 'POST', { id: popId }, false, endpoint);
+      if (requestedGeneration !== generation || endpoint.url !== getEndpoint()?.url) return;
       const command = claimed?.command;
       if (!command || command.id !== popId || typeof command.text !== 'string'
         || command.text.length < 1 || command.text.length > 500 || Buffer.byteLength(command.text, 'utf8') > 2000
@@ -149,6 +157,7 @@ function createScreenPopHost({
       const { screen } = getElectron();
       record = {
         id: popId,
+        endpoint, generation: requestedGeneration,
         type: command.style,
         total: command.style === 'popup' ? command.count : 0,
         windows: [],
@@ -244,12 +253,12 @@ function createScreenPopHost({
   }
 
   async function discoverRunningAgent(replace = false) {
-    const previous = getEndpoint();
+    const previous = getEndpoint(), requestedGeneration = generation;
     if (isQuitting() || (previous && !replace)) return false;
     const root = getAgentRoot();
     if (!await backend.validRoot(root)) return false;
     const endpoint = await backend.readEndpoint(root, { requireReady: false });
-    if (!endpoint || isQuitting() || previous !== getEndpoint() || endpoint.url === previous?.url) return false;
+    if (!endpoint || endpoint.stopping || requestedGeneration !== generation || isQuitting() || previous !== getEndpoint() || endpoint.url === previous?.url) return false;
     // 服务重启后端口/token 会更新；必须重读文件，不能继续用旧地址。
     onEndpointDiscovered(endpoint);
     return true;
@@ -258,19 +267,22 @@ function createScreenPopHost({
   async function poll() {
     if (polling || isQuitting()) return;
     polling = true;
+    const requestedGeneration = generation;
     try {
       if (!getEndpoint()) {
         if (Date.now() - lastEndpointRetry < 3000) return;
         lastEndpointRetry = Date.now();
         await discoverRunningAgent();
       }
-      if (!getEndpoint()) return;
-      const result = await endpointRequest('/api/screen-pop/next');
+      const endpoint = getEndpoint();
+      if (!endpoint || requestedGeneration !== generation) return;
+      const result = await endpointRequest('/api/screen-pop/next', 'GET', undefined, false, endpoint);
+      if (requestedGeneration !== generation || endpoint.url !== getEndpoint()?.url) return;
       for (const command of Array.isArray(result.commands) ? result.commands : []) {
         if (command && typeof command.id === 'string') void show(command.id);
       }
     } catch (error) {
-      if (getEndpoint() && [undefined, 401, 403].includes(error?.status) && Date.now() - lastEndpointRetry > 3000) {
+      if (requestedGeneration === generation && getEndpoint() && [undefined, 401, 403].includes(error?.status) && Date.now() - lastEndpointRetry > 3000) {
         lastEndpointRetry = Date.now();
         await discoverRunningAgent(true);
       }
@@ -293,6 +305,7 @@ function createScreenPopHost({
   }
 
   async function flush() {
+    generation += 1;
     const records = [...windows.values()];
     await Promise.all(records.map(async record => {
       if (record.type === 'popup' && record.acknowledged) {

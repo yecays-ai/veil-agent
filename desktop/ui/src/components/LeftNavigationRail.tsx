@@ -10,7 +10,7 @@ import {
   JournalSoftIcon,
   LedgerSoftIcon,
   McpPlugSoftIcon,
-  PeterAvatar,
+  CharacterAvatar,
   ProfileSoftIcon,
   SettingsSoftIcon,
   SparkFlameIcon,
@@ -201,7 +201,7 @@ export function LeftNavigationRail({
               aria-label={`查看 ${peterName} 主页`}
             >
               <span className="relative w-10 h-10 shrink-0 flex items-center justify-center">
-                <PeterAvatar src={peterAvatarUrl} name={peterName} className="w-8 h-8 rounded-full" />
+                <CharacterAvatar src={peterAvatarUrl} name={peterName} className="w-8 h-8 rounded-full" />
                 {!isExpanded && (
                   <span
                     className="absolute right-0.5 bottom-0.5 w-3.5 h-3.5 rounded-full flex items-center justify-center"

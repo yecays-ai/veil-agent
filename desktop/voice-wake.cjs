@@ -43,6 +43,7 @@ function createVoiceWake({
     if (!isActive(activeChild)) return;
     const clientId = 'voice-wake-' + randomUUID();
     const endpoint = getEndpoint();
+    if (!endpoint) return;
     const abortedBeforeSend = () => {
       // Explicit stop, app quit, or child exit must never replay a cancelled voice turn.
       if (!isActive(activeChild)) return true;
@@ -83,7 +84,8 @@ function createVoiceWake({
   }
 
   async function start(mode) {
-    if (pending || child || isQuitting() || !getEndpoint() || env.VEIL_AGENT_DATA) return;
+    const endpoint = getEndpoint();
+    if (pending || child || isQuitting() || !endpoint || env.VEIL_AGENT_DATA) return;
     pending = true;
     onStateChange();
     try {
@@ -115,7 +117,7 @@ function createVoiceWake({
         });
         if (answer.response !== 0) return;
       }
-      if (isQuitting() || !getEndpoint()) return;
+      if (isQuitting() || getEndpoint() !== endpoint) return;
 
       const name = getCharacterName();
       const spawned = spawn(

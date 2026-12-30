@@ -432,7 +432,7 @@ window.veilDesktop = new Proxy({
         self.addCleanup(desk.shutdown)
         (root / 'web_service.json').write_text(json.dumps({
             'port': desk.server_address[1], 'token': 'fixture-token',
-            'gateway_token': desk.gateway_token,
+            'gateway_token': desk.gateway_token, 'role_id': role,
         }), encoding='utf-8')
         phone_token = 'phone-fixture-key-' * 2
         gateway = create_server('127.0.0.1', 0, '127.0.0.0/24', root, phone_token, role)
@@ -591,7 +591,7 @@ window.veilDesktop = new Proxy({
             request: async (path, body) => {
               const p = new URL(path, location.href).pathname;
               let data = {};
-              if(p==='/api/events') data={events:[],ready:true,busy:false,started_at:1,character_name:'Fixture',user_name:'Owner'};
+              if(p==='/api/events') data={events:[],ready:true,busy:false,started_at:1,role_id:'fixture',character_name:'Fixture',user_name:'Owner'};
               else if(p==='/api/peter-page') data=path.includes('view=cognition') ? {learned:{sections:{facts:{text:'Fixture cognition'},growth:{text:'Fixture growth'}}}} : {persona:{text:'Fixture persona'},background:{text:'Fixture background'}};
               else if(p==='/api/memory/library') data={items:[{memory_id:'m1',title:'Fixture memory',archived:true,body:'Original A',archived_story:'Story B'}],filtered:1};
               else if(p==='/api/memory/events') data={items:[{event_id:'e1',title:'Fixture event'}],count:1};

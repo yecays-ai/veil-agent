@@ -124,7 +124,7 @@ class ChatSendUITests(unittest.TestCase):
         token = 'fictional_phone_key_12345'
         (fixture.store.root / 'web_service.json').write_text(json.dumps({
             'port': fixture.port, 'token': web.TOKEN,
-            'gateway_token': fixture.server.gateway_token,
+            'gateway_token': fixture.server.gateway_token, 'role_id': 'test',
         }), encoding='utf8')
         return fixture, token
 

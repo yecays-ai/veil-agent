@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ChevronLeft, ChevronRight, Heart, Search, Sparkles, SquarePen } from "lucide-react";
-import { PeterAvatar } from "../../src/components/icons/VeilIcons";
+import { CharacterAvatar } from "../../src/components/icons/VeilIcons";
 import type { LivePhoneSummary } from "../model/types";
 
 interface MessagesSheetProps {
@@ -54,7 +54,7 @@ export function MessagesSheet({ summary, avatarUrl, onClose, onOpenView }: Messa
           <div className="imsg-pinned-row">
             <button type="button" className="imsg-pinned-card" onClick={openRealChat}>
               <div className="imsg-pinned-avatar !p-0 overflow-visible">
-                <PeterAvatar src={avatarUrl} name={summary.characterName} className="w-full h-full rounded-full object-cover" />
+                <CharacterAvatar src={avatarUrl} name={summary.characterName} className="w-full h-full rounded-full object-cover" />
                 {summary.connected && (
                   <span className="absolute top-0.5 right-0.5 w-[13px] h-[13px] rounded-full" style={{ background: "var(--veil-imessage-blue)", border: "2.5px solid var(--veil-shell-solid)" }} />
                 )}
@@ -86,7 +86,7 @@ export function MessagesSheet({ summary, avatarUrl, onClose, onOpenView }: Messa
               </div>
               {t.view === "chat" ? (
                 <div className="imsg-row-avatar !p-0 overflow-hidden">
-                  <PeterAvatar src={avatarUrl} name={t.name} className="w-full h-full rounded-full object-cover" />
+                  <CharacterAvatar src={avatarUrl} name={t.name} className="w-full h-full rounded-full object-cover" />
                 </div>
               ) : (
                 <div className="imsg-row-avatar" style={{ background: "var(--veil-surface-muted)", color: "var(--veil-ink-secondary)" }}>

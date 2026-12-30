@@ -1,6 +1,6 @@
 'use strict';
 // Real Electron host/React renderer against an isolated local HTTP fixture only.
-const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell, Menu, Tray, nativeImage } = require('electron');
 const assert = require('node:assert/strict');
 app.on('browser-window-created', (_event, window) => window.setOpacity(0));
 const fs = require('node:fs/promises');
@@ -18,7 +18,9 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   process.env.VEIL_DESKTOP_TEST='1'; process.env.VEIL_DESKTOP_DATA=temp;
   const oldStyle = ':root { --legacy-appearance-marker: preserved; }';
   const oldBackground = Buffer.from('archived background fixture');
-  await fs.writeFile(path.join(temp,'desktop.json'),JSON.stringify({root:temp,detachedViews:[],backgroundExt:'.png'}));
+  await fs.writeFile(path.join(temp,'desktop.json'),JSON.stringify({root:temp,detachedViews:[],backgroundExt:'.png',avatarExt:'.png'}));
+  const oldAvatar = Buffer.from('legacy default role avatar');
+  await fs.writeFile(path.join(temp,'avatar.png'),oldAvatar);
   await fs.writeFile(path.join(temp,'chat-custom.css'),oldStyle);
   await fs.writeFile(path.join(temp,'appearance-background.png'),oldBackground);
   const side={blocked:false,remark:"",signature:"",pat_text:""};const relationship={user:{...side},character:{...side}};
@@ -58,18 +60,31 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     'weekly-snoozed':{state:'unchecked',followup:'snoozed',snoozed_until:new Date(Date.now()+3600000).toISOString()},
     'weekly-expired':{state:'unchecked',followup:'snoozed',snoozed_until:new Date(Date.now()-3600000).toISOString()}
   }};
+  let activeRole='ghost', running=true, failNextRole=null, roleChoice=0, roleClick, openChatClick;
+  const exits=[], errors=[], trayTips=[], trayAssets=[];
+  let delayExit=false, dropExitReply=false, releaseExit, releaseRead, readResult, delayProfile=false, releaseProfile;
+  const tip=Tray.prototype.setToolTip;Tray.prototype.setToolTip=function(value){trayTips.push(value);return tip.call(this,value);};
+  const createImage=nativeImage.createFromPath;nativeImage.createFromPath=file=>{trayAssets.push(path.basename(file));return createImage(file);};
+  let attachmentSeen=false, releaseAttachment, attachmentResult;const openedAttachments=[];
+  shell.openPath=async file=>{openedAttachments.push(file);return "";};
+  const endpointFile=path.join(temp,'data','web_service.json');
+  await fs.mkdir(path.dirname(endpointFile),{recursive:true});
+  for(const role of ['ghost','nova','peter']) {const dir=path.join(temp,'characters',role);await fs.mkdir(dir,{recursive:true});await fs.writeFile(path.join(dir,'character.toml'),'');}
   const token='test-local-fixture', requests=[], events=[{id:1,kind:'assistant',text:'Fictional saved history',message_id:'history-1',history:true,time:new Date().toISOString()}];
   server=http.createServer(async (req,res)=>{
     const u=new URL(req.url,'http://127.0.0.1'); requests.push([req.method,u.pathname]);
     res.setHeader('Content-Type','application/json');
     if(req.headers['x-token']!==token){res.statusCode=403;return res.end('{}');}
     let data={ok:true};
-    if (u.pathname==='/api/events') data={events:events.filter(e=>e.id>Number(u.searchParams.get('after'))),ready:true,busy,tool_activity:[{call_id:"fixture-tool",tool:"fixture-tool",detail:"Fictional tool result",state:"\u6210\u529f",category:"tool"}],started_at:1,name:'Ghost',character_name:'Ghost',user_name:'Mira',activity_enabled:activityEnabled,glance_enabled:false,models:modelView,...(!u.searchParams.has('context')&&!u.searchParams.has('compact')?{live_context:liveContext()}: {})};
+    if (u.pathname==='/api/events'&&activeRole!=='ghost') data={events:Number(u.searchParams.get('after'))<1?[{id:1,kind:'assistant',text:(activeRole==='nova'?'Nova':'Peter')+' fictional history',message_id:activeRole+'-1',history:true,time:new Date().toISOString()}]:[],ready:true,busy:false,name:activeRole==='nova'?'Nova':'Peter',character_name:activeRole==='nova'?'Nova':'Peter',user_name:'Mira',role_id:activeRole};
+    else if (u.pathname==='/api/events') data={events:events.filter(e=>e.id>Number(u.searchParams.get('after'))),ready:true,busy,tool_activity:[{call_id:"fixture-tool",tool:"fixture-tool",detail:"Fictional tool result",state:"\u6210\u529f",category:"tool"}],started_at:1,role_id:'ghost',name:'Ghost',character_name:'Ghost',user_name:'Mira',activity_enabled:activityEnabled,glance_enabled:false,models:modelView,...(!u.searchParams.has('context')&&!u.searchParams.has('compact')?{live_context:liveContext()}: {})};
     else if(u.pathname==='/api/send'){
       let raw='';for await(const chunk of req)raw+=chunk;
       const body=JSON.parse(raw); assert.equal(req.headers.origin,'http://127.0.0.1:'+server.address().port);
       events.push({id:events.length+1,kind:'user',text:body.text,message_id:body.request_id,request_id:body.request_id,time:new Date().toISOString()});
-    } else if(u.pathname==='/api/chat/search') data={items:u.searchParams.get('id')==='sample'?[{id:'sample',sender:'user',text:'Archive context',time:'2026-12-30T00:00:00Z'}]:[],more:false};
+    } else if(u.pathname==='/api/attachment'){attachmentSeen=true;await new Promise(resolve=>{releaseAttachment=resolve;});data={};}
+    else if(u.pathname==='/api/chat/search'&&u.searchParams.get('id')==='pending-role'){await new Promise(resolve=>{releaseRead=resolve;});data={items:[],more:false};}
+    else if(u.pathname==='/api/chat/search') data={items:u.searchParams.get('id')==='sample'?[{id:'sample',sender:'user',text:'Archive context',time:'2026-12-30T00:00:00Z'}]:[],more:false};
     else if(u.pathname==='/api/windows-apps') {
       const app={app_id:'fixture-app',label:'Fixture application'};
       if(req.method==='POST'){
@@ -170,24 +185,46 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     else if(u.pathname==='/api/budget/summary') data={schema_version:1,day:'2026-12-24',daily:cap,monthly:cap,pending_cny:0,ledger_unverified:false,categories:[],breakdown:[]};
     else if(u.pathname==='/api/wallet') data={pocket_cents:0,savings_cents:0,transactions:[]};
     else if(u.pathname==='/api/chat/together') data={today:fixtureDay,since:fixtureDay,days:1,streak:1,lit_today:true,activity:{[fixtureDay]:2}};
-    else if(u.pathname==='/api/health') data={ready:true};
+    else if(u.pathname==='/api/health') data={ready:running,stopped:!running,role_id:activeRole,character_name:activeRole==='ghost'?'Ghost':activeRole==='nova'?'Nova':'Peter',user_name:'Mira'};
+    else if(u.pathname==='/api/exit') {exits.push(activeRole);
+      if(dropExitReply){
+        releaseExit=async()=>{running=false;await fs.unlink(endpointFile);};
+        return res.destroy();
+      }
+      if(delayExit){await new Promise(resolve=>{releaseExit=resolve;});delayExit=false;}running=false;await fs.unlink(endpointFile);}
     else if(req.method==='POST'&&!['/api/composing','/api/request-reply'].includes(u.pathname)){res.statusCode=400;data={error:'Unexpected fixture write'};}
     res.end(JSON.stringify(data));
   });
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
   const origin='http://127.0.0.1:'+server.address().port;
-  const backend=require('../backend.cjs');backend.validRoot=async()=>true;backend.connect=async()=>({origin,url:origin+'/?t='+token,character_name:'Ghost',user_name:'Mira'});
-  dialog.showErrorBox=(_title,message)=>console.error("host error:",message);
+  const writeEndpoint=()=>fs.writeFile(endpointFile,JSON.stringify({port:server.address().port,token,role_id:activeRole}));
+  await writeEndpoint();
+  const backend=require('../backend.cjs');backend.validRoot=async()=>true;
+  backend.connect=async(_root,_launcher,selected)=>{
+    if(!running){if(failNextRole===selected){failNextRole=null;throw Error('Fictional startup failure');}activeRole=selected;running=true;await writeEndpoint();}
+    assert.ok(!selected||selected===activeRole);
+    return {origin,url:origin+'/?t='+token,character_name:activeRole==='ghost'?'Ghost':activeRole==='nova'?'Nova':'Peter',user_name:'Mira',role_id:activeRole};
+  };
+  dialog.showMessageBox=async()=>({response:roleChoice});
+  dialog.showErrorBox=(_title,message)=>{errors.push(message);console.error('host error:',message);};
+  const menuBuild=Menu.buildFromTemplate.bind(Menu);
+  Menu.buildFromTemplate=template=>{roleClick=template.find(item=>item.label==='\u5207\u6362\u89d2\u8272')?.click||roleClick;openChatClick=template[0].click;return menuBuild(template);};
   const hostCalls=[];const handle=ipcMain.handle.bind(ipcMain);
   ipcMain.handle=(channel,handler)=>handle(channel,async(event,...args)=>{
-    const entry=event.senderFrame?.url;const result=await handler(event,...args);
-    if(channel==='chat:request')hostCalls.push({entry,path:args[0],method:args[1]?'POST':'GET',action:args[1]?.action,status:result.status});
+    const entry=event.senderFrame?.url;
+    if(delayProfile&&channel==='chat:request'&&args[0].startsWith('/api/events')&&/view=(peter|my-profile)&detached=1/.test(entry)){delayProfile=false;await new Promise(resolve=>{releaseProfile=resolve;});}
+    const result=await handler(event,...args);
+    if(channel==='chat:request'&&args[0]==='/api/chat/search?id=pending-role')readResult=result;
+    if(channel==='chat:open-attachment') attachmentResult=result;
+    // Discarded responses after a window closed are not delivered to that view.
+    if(channel==='chat:request'&&!event.sender.isDestroyed())hostCalls.push({entry,path:args[0],method:args[1]?'POST':'GET',action:args[1]?.action,status:result.status});
     return result;
   });
   const permissions=require('../main.cjs');
   let win; await wait(()=>{win=BrowserWindow.getAllWindows().find(w=>/ui\/dist\/index\.html$/.test(w.webContents.getURL()));return !!win},'new host failed to load');
   const run=s=>win.webContents.executeJavaScript(s);
   await wait(()=>run('document.body.textContent.includes("Fictional saved history")'),'React timeline not rendered');
+  assert.equal(await run('window.veilDesktop.getAvatar()'),null,'another role inherited the legacy default-role avatar');
   assert.equal(await run("['getCustomCss','saveCustomCss','resetCustomCss','openCustomCss','onCustomCssChanged','chooseBackground','saveBackground','getBackground','clearBackground'].some(name=>name in window.veilDesktop)"),false);
   assert.equal(await run("getComputedStyle(document.documentElement).getPropertyValue('--legacy-appearance-marker')"),'');
   const prefs=win.webContents.getLastWebPreferences();assert.equal(prefs.contextIsolation,true);assert.equal(prefs.sandbox,true);assert.equal(prefs.nodeIntegration,false);assert.notEqual(prefs.webSecurity,false);
@@ -450,11 +487,13 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   await wait(()=>profile.call('!![...document.querySelectorAll("button")].find(b=>b.textContent==="恢复默认")'),'avatar save did not update detached profile');
   const savedAvatar=await profile.call('window.veilDesktop.getAvatar()');
   assert.ok(savedAvatar?.startsWith('data:image/png;base64,'));
+  assert.deepEqual(await fs.readFile(path.join(temp,'avatar-ghost.png')),Buffer.from(savedAvatar.split(',')[1],'base64'));
   await wait(()=>run(`[...document.querySelectorAll("[data-desktop-rail] img")].some(img=>img.src===${JSON.stringify(savedAvatar)})`),'avatar did not sync to main rail');
   await profile.call('[...document.querySelectorAll("button")].find(b=>b.textContent==="恢复默认").click()');
   await wait(()=>profile.call('!Array.from(document.querySelectorAll("button")).some(b=>b.textContent==="恢复默认")'),'avatar reset did not update detached profile');
   await wait(()=>run(`![...document.querySelectorAll("[data-desktop-rail] img")].some(img=>img.src===${JSON.stringify(savedAvatar)})`),'avatar reset did not sync to main rail');
   assert.equal(await profile.call('window.veilDesktop.getAvatar()'),null);
+  assert.deepEqual(await fs.readFile(path.join(temp,'avatar.png')),oldAvatar,'another role changed the historical default-role avatar');
   assert.equal(relationship.user.remark,'Fixture remark');assert.equal(await profile.call('window.veilDesktop.request("/api/message/action",{action:"favorite",message_id:"history-1"}).then(r=>r.status)'),403);await closeView('peter',profile);
   const me=await openView('me','/api/bookkeeping');await wait(()=>me.detached.webContents.mainFrame.frames.some(f=>f.url.includes('bookkeeping/dist/index.html?view=wallet')),'me must show wallet');await closeView('me',me);
   const userProfile=await openView('my-profile','/api/peter-page','Fictional signature','我的主页');
@@ -597,5 +636,53 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   assert.equal(await fs.readFile(path.join(temp,'chat-custom.css'),'utf8'),oldStyle);
   assert.deepEqual(await fs.readFile(path.join(temp,'appearance-background.png')),oldBackground);
   assert.equal(JSON.parse(await fs.readFile(path.join(temp,'desktop.json'),'utf8')).backgroundExt,'.png');
+  const currentChat=()=>BrowserWindow.getAllWindows().find(w=>/ui\/dist\/index\.html$/.test(w.webContents.getURL()));
+  const expectRole=async(role,history)=>{await wait(async()=>{const current=currentChat();if(!current)return false;win=current;return run(`document.body.textContent.includes(${JSON.stringify(history)})`);},role+' history not loaded');await wait(async()=>{try{return JSON.parse(await fs.readFile(path.join(temp,'desktop.json'),'utf8')).roleId===role;}catch{return false;}},role+' selection not saved');};
+  // Before the first snapshot a detached profile must stay blank, not render chat controls.
+  for(const profileView of ['peter','my-profile']){
+    releaseProfile=null;delayProfile=true;assert.equal(await run(`window.veilDesktop.detachView(${JSON.stringify(profileView)},{x:0,y:0})`),true);
+    let profileWindow;await wait(()=>{profileWindow=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().endsWith('/ui/dist/index.html?view='+profileView+'&detached=1'));return !!profileWindow&&!!releaseProfile;},profileView+' snapshot not paused');
+    const profileCall=s=>profileWindow.webContents.executeJavaScript(s);
+    await wait(()=>profileCall('!!document.querySelector("main")'),'profile loading shell was not rendered');assert.equal(await profileCall('!!document.querySelector("textarea")'),false,'cold profile showed chat input');
+    releaseProfile();await wait(()=>profileCall('document.body.textContent.includes("Fictional persona") || document.body.textContent.includes("Fictional user")'),'profile did not load after snapshot');
+    await closeView(profileView,{detached:profileWindow,call:profileCall});
+  }
+  assert.ok(trayTips.at(-1).includes('Ghost'));assert.ok(trayAssets.includes('veil.png'));assert.equal(trayAssets.includes('pep.png'),false);
+  const saveCover=async (view,color)=>{
+    await view.call(`(async()=>{const c=document.createElement('canvas');c.width=16;c.height=8;const ctx=c.getContext('2d');ctx.fillStyle=${JSON.stringify(color)};ctx.fillRect(0,0,16,8);const blob=await new Promise(resolve=>c.toBlob(resolve,'image/png'));const dt=new DataTransfer();dt.items.add(new File([blob],'cover.png',{type:'image/png'}));const input=document.querySelector('input[aria-label="\u4e0a\u4f20\u5c01\u9762"]');input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await wait(()=>view.call('!!document.querySelector("dialog[open] .primary-button") && !document.querySelector("dialog[open] .primary-button").disabled'),'cover crop not ready');
+    await view.call('document.querySelector("dialog[open] .primary-button").click()');
+    await wait(()=>view.call(`!!document.querySelector('div[style*="background-image: url"]')`),'cover save not visible');
+    return view.call(`document.querySelector('div[style*="background-image: url"]').style.backgroundImage`);
+  };
+  for(let i=hostCalls.length-1;i>=0;i--)if(hostCalls[i].entry?.includes('view=peter&detached=1'))hostCalls.splice(i,1);
+  const ghostCoverPage=await openView('peter','/api/peter-page','Fictional persona');const ghostCover=await saveCover(ghostCoverPage,'#d02331');await closeView('peter',ghostCoverPage);
+  void run('window.veilDesktop.openAttachment("123456789012345678901234567890ab")').catch(()=>{});
+  await wait(()=>attachmentSeen&&!!releaseAttachment,'attachment request did not start');
+  void run('window.veilDesktop.request("/api/chat/search?id=pending-role")').catch(()=>{});await wait(()=>!!releaseRead,'pending ordinary read not started');
+  delayExit=true;roleChoice=2;const oldGhost=win;void run('window.veilDesktop.chooseCharacter()').catch(()=>{});
+  await wait(()=>!!releaseExit,'role exit was not reached');assert.equal(await run('window.veilDesktop.request("/api/health").then(r=>r.status)'),409);releaseExit();
+  await expectRole('nova','Nova fictional history');assert.equal(oldGhost.isDestroyed(),true);assert.equal(await run('document.body.textContent.includes("Fictional saved history")'),false);
+  releaseRead();await wait(()=>readResult?.status===409,'old ordinary read returned after role change');assert.equal('items' in readResult.data,false);
+  releaseAttachment();await wait(()=>attachmentResult===false,'stale attachment was not cancelled');assert.deepEqual(openedAttachments,[],'closed role opened an attachment');assert.equal(requests.some(row=>row[1].startsWith('/media/123456789012345678901234567890ab')),false);
+  const novaCoverPage=await openView('peter','/api/peter-page','Fictional persona');assert.equal(await novaCoverPage.call(`!!document.querySelector('div[style*="background-image: url"]')`),false,'Nova inherited Ghost cover');const novaCover=await saveCover(novaCoverPage,'#2164b3');assert.notEqual(novaCover,ghostCover);
+  await novaCoverPage.call(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='\u6062\u590d\u9ed8\u8ba4').click()`);await wait(()=>novaCoverPage.call(`!document.querySelector('div[style*="background-image: url"]')`),'Nova cover not cleared');await closeView('peter',novaCoverPage);
+  roleChoice=1;const oldNova=win;void run('window.veilDesktop.chooseCharacter()').catch(()=>{});
+  await expectRole('ghost','Fictional saved history');assert.equal(oldNova.isDestroyed(),true);
+  const restoredCoverPage=await openView('peter','/api/peter-page','Fictional persona');assert.equal(await restoredCoverPage.call(`document.querySelector('div[style*="background-image: url"]').style.backgroundImage`),ghostCover);await closeView('peter',restoredCoverPage);
+  roleChoice=2;failNextRole='nova';void run('window.veilDesktop.chooseCharacter()').catch(()=>{});
+  await wait(()=>errors.includes('Fictional startup failure')&&!currentChat(),'failed startup retained stale chat');
+  assert.ok(trayTips.at(-1).includes('\u672a\u8fde\u63a5'),'failed start left previous tray identity');
+  roleChoice=1;assert.ok(roleClick);roleClick();await expectRole('ghost','Fictional saved history');assert.ok(trayTips.at(-1).includes('Ghost'));
+  assert.deepEqual(exits,['ghost','nova','ghost']);
+  roleChoice=3;void run('window.veilDesktop.chooseCharacter()').catch(()=>{});await expectRole('peter','Peter fictional history');assert.ok(trayTips.at(-1).includes('Peter'));assert.equal(trayAssets.at(-1),'pep.png');
+  roleChoice=1;void run('window.veilDesktop.chooseCharacter()').catch(()=>{});await expectRole('ghost','Fictional saved history');assert.equal(trayAssets.at(-1),'veil.png');
+  dropExitReply=true;roleChoice=2;const disconnected=win;const errorCount=errors.length;
+  void run('window.veilDesktop.chooseCharacter()').catch(()=>{});
+  await wait(()=>errors.length>errorCount&&disconnected.isDestroyed(),'lost exit reply retained the old chat');
+  await releaseExit();
+  openChatClick();await expectRole('ghost','Fictional saved history');
+  assert.deepEqual(exits,['ghost','nova','ghost','ghost','peter','ghost']);
+  console.log('ROLE SWITCH PASS: Ghost -> Nova -> Ghost, failed Nova startup, lost exit reply, tray recovery');
   clearTimeout(failsafe);server.close();app.exit(0);
 })().catch(e=>{console.error(e);clearTimeout(failsafe);server?.close();app.exit(1)});

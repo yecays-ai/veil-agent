@@ -5,8 +5,8 @@ from veil.core.agent_types import UserError
 from veil.core.facts import reportable_cache_tokens
 from veil.system.diagnostic_report import read_observations
 
-_PURPOSE_LABELS = {'chat': '日常对话', 'experience': '经历整理', 'judge': '想起判官'}
-_CHAIN_STAGES = (('relationship_base', '关系底座'), ('opening', '开场记忆'), ('relevant_recall', '相关召回'), ('vector', '向量召回'))
+_PURPOSE_LABELS = {'chat': '日常对话', 'experience': '经历整理', 'judge': '想起判官（历史）'}
+_CHAIN_STAGES = (('relationship_base', '关系底座'), ('opening', '开场记忆'), ('relevant_recall', '相关召回'))
 
 
 def _cards(items):
@@ -28,6 +28,8 @@ def _stage_info(record, key, label):
     stage = {'key': key, 'label': label, 'detail': val}
     if val is None:
         return dict(stage, count=None, state='not_run' if record else 'missing')
+    if isinstance(val, dict) and val.get('failed'):
+        return dict(stage, count=None, state='failed')
     if isinstance(val, dict) and str(val.get('reason') or '').startswith('skipped'):
         return dict(stage, count=0, state='not_run')
     if isinstance(val, dict):
@@ -59,11 +61,13 @@ def _build_turn_record(row, ctx_by_rid, recall_by_rid, costs_by_rid):
     cache_hit = reportable_cache_tokens(cache_raw, act_in, prov.get('usage_status') or usage.get('usage_status'))
 
     r_dict = (row['recall'] if isinstance(row.get('recall'), dict) else None) or recall_by_rid.get(rid) or {}
-    recall_chain = [_stage_info(r_dict, k, lbl) for k, lbl in _CHAIN_STAGES]
+    stages = (*_CHAIN_STAGES, *((k, label) for k, label in (('retrieval', '检索候选'), ('vector', '向量召回（历史）')) if k in r_dict))
+    recall_chain = [_stage_info(r_dict, k, lbl) for k, lbl in stages]
     lifecycle = r_dict.get('lifecycle') or {}
     received = lifecycle.get('received')
     cands = _cards(r_dict.get('candidates') or row.get('recall_candidates') or [])
-    pool = cands or _cards(r_dict.get('ombre') or []) + _cards(r_dict.get('vector') or [])
+    retrieval = r_dict.get('retrieval') or {}
+    pool = cands or _cards(retrieval.get('ids') or r_dict.get('candidate_ids') or r_dict.get('ombre') or []) + _cards(r_dict.get('vector') or [])
     candidates = {_card_id(c): c for c in pool}
     if not cands:
         cands = list(candidates.values())
@@ -75,7 +79,7 @@ def _build_turn_record(row, ctx_by_rid, recall_by_rid, costs_by_rid):
     if lifecycle:
         hit = bool(injected) or (lifecycle.get('delivered') and recall_chain[0]['state'] == 'hit')
     else:
-        hit = bool(injected) or any(st['state'] == 'hit' for st in recall_chain)
+        hit = bool(injected) or any(st['state'] == 'hit' for st in recall_chain if st['key'] != 'retrieval')
     p_secs = row.get('prompt_sections') or row.get('sections') or []
     return {
         'request_id': rid, 'time': str(row.get('time') or row.get('created_at') or ''),
@@ -91,7 +95,8 @@ def _build_turn_record(row, ctx_by_rid, recall_by_rid, costs_by_rid):
         'recall_evidence_state': 'present' if r_dict else 'missing',
         'has_actual_hit': bool(hit),
         'recall_chain': recall_chain, 'candidates': cands,
-        'passed_candidates': r_dict.get('passed_candidates') or r_dict.get('picked') or (r_dict.get('judge') or {}).get('picked') or [],
+        **({'passed_candidates': r_dict.get('passed_candidates') or r_dict.get('picked') or (r_dict.get('judge') or {}).get('picked') or []}
+           if any(key in r_dict for key in ('passed_candidates', 'picked', 'judge')) else {}),
         'injected': injected, 'dropped_candidates': dropped, 'prompt_sections': p_secs,
         'prompt_sections_source': row.get('prompt_sections_source') or ('snapshot_estimate' if p_secs else 'missing'),
         'raw_available': bool(row),
@@ -194,7 +199,7 @@ def recall_turn_report(hub, request_id):
         if match.get('recall_evidence_state') == 'missing':
             lines.append('- 召回追踪证据缺失（该轮未记录召回链路快照）')
         else:
-            labels = {'missing': '证据缺失', 'not_run': '未执行'}
+            labels = {'missing': '证据缺失', 'not_run': '未执行', 'failed': '执行失败'}
             for st in chain:
                 st_txt = labels.get(st['state'], f"命中 {st['count']} 项" if st['state'] == 'hit' else '未命中')
                 lines.append(f"- {st['label']}: {st_txt}")

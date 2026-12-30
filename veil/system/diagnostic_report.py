@@ -291,7 +291,7 @@ def trace(root, role, request_id='', run_id='', call_id=''):
     for row in contexts:
         if not matches(row):
             continue
-        entry = {key: row.get(key) for key in context_keys}
+        entry = {key: row[key] for key in context_keys if key in row}
         entry['trim_note'] = redact_text(row.get('trim_note'))
         chain['context'].append(entry)
         if row.get('kind') in ('tool_step_context', 'chat', 'autonomy', 'glance', 'qq', 'codex'):
@@ -302,7 +302,7 @@ def trace(root, role, request_id='', run_id='', call_id=''):
                  if _text(row.get('request_id') or row.get('id')) in ids]
         if costs:
             chain['costs'] = costs
-        keep = ('ombre', 'hidden', 'judge', 'dropped', 'injected', 'budget_dropped', 'failure',
+        keep = ('candidate_ids', 'ombre', 'hidden', 'judge', 'dropped', 'injected', 'budget_dropped', 'failure',
                 'query_chars', 'retrieval', 'degraded', 'relationship_base', 'budget', 'association',
                 'opening', 'relevant_recall', 'vector', 'items', 'final_trim', 'reused', 'retrieval_mode')
         for row in _rows(base / 'recall-diagnostics.jsonl', 400):

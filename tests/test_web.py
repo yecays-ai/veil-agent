@@ -1022,8 +1022,8 @@ class WebTests(unittest.TestCase):
             self.assertEqual(attachment['name'], 'proof.html')
             self.assertEqual(self.hub.media.read_attachment(attachment['id'])[1], raw)
 
-        (root / 'web_service.json').write_text(json.dumps({'port': self.port, 'token': TOKEN}), encoding='utf-8')
-        gateway = create_server('127.0.0.1', 0, '127.0.0.0/24', root, KEY, 'fixture')
+        (root / 'web_service.json').write_text(json.dumps({'port': self.port, 'token': TOKEN, 'role_id': cfg.id}), encoding='utf-8')
+        gateway = create_server('127.0.0.1', 0, '127.0.0.0/24', root, KEY, cfg.id)
         with serve(gateway) as phone_port:
             url = f'http://127.0.0.1:{phone_port}/mobile-preview/{sent[-1]["filename"]}?t={KEY}'
             with urllib.request.urlopen(url, timeout=5) as preview:
@@ -3212,7 +3212,7 @@ class WebTests(unittest.TestCase):
         self.hub.chat = chat
         self.hub.ready = True
         save_endpoint(self.store.root / 'web_service.json', self.port, TOKEN,
-                      self.server.gateway_token)
+                      self.server.gateway_token, role_id=self.cfg.id)
         gateway = create_server('127.0.0.1', 0, '127.0.0.0/24', self.store.root, KEY, self.cfg.id)
         gateway.scheme = 'https'
 
@@ -3389,7 +3389,7 @@ class WebTests(unittest.TestCase):
         from veil.server.local_http import save_endpoint
         from veil.server.mobile_gateway import create_server
         save_endpoint(Path(folder) / 'web_service.json', self.port, TOKEN,
-                      self.server.gateway_token)
+                      self.server.gateway_token, role_id='test')
         server = create_server('127.0.0.1', 0, '127.0.0.0/24', folder, token, 'test')
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
@@ -3740,6 +3740,23 @@ class StartupErrorTests(unittest.TestCase):
                 self.assertIsNotNone(web_launcher.read_endpoint(require_ready=True))
                 hub.stop()
                 waiter.join(5)
+
+    def test_explicit_role_launcher_requires_authenticated_matching_health(self):
+        from io import BytesIO
+
+        from veil.server import web_launcher
+
+        with tempfile.TemporaryDirectory() as tmp:
+            endpoint = Path(tmp) / 'web_service.json'
+            endpoint.write_text(json.dumps({'port': 12345, 'token': TOKEN, 'role_id': 'nova'}), encoding='utf-8')
+            def health(role):
+                return BytesIO(json.dumps({'ready': True, 'stopped': False, 'role_id': role}).encode())
+            with patch.object(web_launcher, 'ENDPOINT', endpoint), patch.object(web_launcher, 'urlopen', side_effect=lambda *a, **k: health('ghost')):
+                with self.assertRaisesRegex(UserError, '当前|电脑正在运行其他角色'):
+                    web_launcher.read_endpoint(require_ready=True, character='nova')
+                self.assertIsNotNone(web_launcher.read_endpoint(require_ready=True, character='ghost'))
+            with patch.object(web_launcher, 'ENDPOINT', endpoint), patch.object(web_launcher, 'urlopen', side_effect=lambda *a, **k: health('nova')):
+                self.assertIsNotNone(web_launcher.read_endpoint(require_ready=True, character='nova'))
 
     def test_launcher_does_not_fall_back_when_health_endpoint_is_missing(self):
         from veil.server import web_launcher

@@ -32,7 +32,7 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
     def test_diagnostics_records_recall_lifecycle_without_query_or_memory_text(self):
         self.memory.context('garden roses')
         debug = self.memory.last_recall_debug
-        self.assertTrue(debug['ombre'])
+        self.assertTrue(debug['candidate_ids'])
         self.assertEqual(debug['injected'], ['rose'])
         self.memory.bind_recall_request('r1')
         self.memory.save_recall_debug('r1')

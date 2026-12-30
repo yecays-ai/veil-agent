@@ -32,10 +32,22 @@ async function validRoot(root) {
   } catch { return false; }
 }
 
+const roleIdValid = value => typeof value === 'string' && /^[a-z0-9][a-z0-9_-]*$/.test(value);
+const endpointFile = root => path.join(process.env.VEIL_AGENT_DATA || path.join(root, 'data'), 'web_service.json');
+
+async function availableRoles(root) {
+  const folder = path.join(root, 'characters');
+  const roles = [];
+  for (const entry of await fs.readdir(folder, { withFileTypes: true }).catch(() => [])) {
+    if (!entry.isDirectory() || !roleIdValid(entry.name)) continue;
+    if (await fs.stat(path.join(folder, entry.name, 'character.toml')).then(s => s.isFile()).catch(() => false)) roles.push(entry.name);
+  }
+  return roles.sort();
+}
+
 async function readEndpoint(root, { requireReady = true } = {}) {
   try {
-    const dataRoot = process.env.VEIL_AGENT_DATA || path.join(root, 'data');
-    const value = JSON.parse(await fs.readFile(path.join(dataRoot, 'web_service.json'), 'utf8'));
+    const value = JSON.parse(await fs.readFile(endpointFile(root), 'utf8'));
     if (!Number.isInteger(value.port) || value.port < 1 || value.port > 65535 ||
         typeof value.token !== 'string' || !/^[A-Za-z0-9_-]{16,256}$/.test(value.token)) return null;
     const origin = `http://127.0.0.1:${value.port}`;
@@ -44,19 +56,21 @@ async function readEndpoint(root, { requireReady = true } = {}) {
     });
     if (!response.ok) return null;
     const state = await response.json();
-    if (state.stopped !== false || (requireReady && state.ready !== true)) return null;
-    return { url: `${origin}/?t=${encodeURIComponent(value.token)}`, origin, name: state.name, character_name: state.character_name || state.name, user_name: state.user_name };
+    if (state.stopped !== false || (requireReady && (state.ready !== true || state.stopping))) return null;
+    return { url: `${origin}/?t=${encodeURIComponent(value.token)}`, origin, name: state.name, character_name: state.character_name || state.name, user_name: state.user_name, ready: state.ready, stopping: state.stopping, role_id: state.role_id || (state.ready !== true ? value.role_id : null) };
   } catch { return null; }
 }
 
-async function launchArgs(root) {
-  return (await hasPackageLayout(root))
+async function launchArgs(root, roleId) {
+  if (roleId != null && !roleIdValid(roleId)) throw new Error('角色编号无效。');
+  const args = (await hasPackageLayout(root))
     ? ['-m', 'veil.server.web_launcher', '--no-browser']
     : [path.join(root, 'web_launcher.py'), '--no-browser'];
+  return roleId == null ? args : [...args, '--character', roleId];
 }
 
-async function launch(root) {
-  const args = await launchArgs(root);
+async function launch(root, roleId) {
+  const args = await launchArgs(root, roleId);
   return new Promise((resolve, reject) => {
     const child = spawn(pythonPath(root), args, {
         cwd: root, windowsHide: true, stdio: 'ignore', shell: false,
@@ -67,19 +81,37 @@ async function launch(root) {
   });
 }
 
-async function connect(root, launcher = launch) {
+async function connect(root, launcher = launch, roleId) {
+  if (roleId != null && !roleIdValid(roleId)) throw new Error('角色编号无效。');
   if (!await validRoot(root)) throw new Error('请选择已经完成 setup.bat 安装的 VEIL Agent 文件夹。');
-  let endpoint = await readEndpoint(root);
-  if (!endpoint) {
+  let endpoint = await readEndpoint(root, { requireReady: false });
+  if (endpoint?.stopping) throw new Error('当前角色仍在退出，请稍后重新打开聊天。');
+  if (endpoint?.ready !== true) {
     if (process.env.VEIL_AGENT_DATA) {
       // An acceptance window must never fall back to a normal Agent with production data.
       throw new Error('验收实例的后端未运行；不会启动普通 Agent。');
     }
-    await launcher(root);
+    await launcher(root, roleId);
     endpoint = await readEndpoint(root);
   }
-  if (!endpoint) throw new Error('Agent 尚未就绪，请确认原网页聊天可以使用，再点击 角色 重试。');
+  if (!endpoint) throw new Error('Agent 尚未就绪，请稍后重试。');
+  if (roleId != null && endpoint.role_id !== roleId) throw new Error('电脑正在运行另一个角色，请从托盘明确切换角色。');
   return endpoint;
 }
 
-module.exports = { validRoot, readEndpoint, connect, launchArgs };
+async function waitForEndpointRemoval(root, endpoint, timeoutMs = 30000) {
+  const token = new URL(endpoint.url).searchParams.get('t');
+  const deadline = Date.now() + timeoutMs;
+  do {
+    try {
+      const saved = JSON.parse(await fs.readFile(endpointFile(root), 'utf8'));
+      if (saved.token !== token) return;
+    } catch (error) {
+      if (error.code === 'ENOENT') return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 200));
+  } while (Date.now() < deadline);
+  throw new Error('当前角色仍在退出，未启动其他角色。请稍后再试。');
+}
+
+module.exports = { validRoot, readEndpoint, connect, launchArgs, availableRoles, waitForEndpointRemoval };
