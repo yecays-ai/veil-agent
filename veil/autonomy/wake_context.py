@@ -15,7 +15,7 @@ from veil.tools.host_files import workspace_relative_path
 
 
 GARDEN_WAKE_HINT = {'source': 'garden', 'reason': 'game_turn_required',
-                    'note': 'Check current game state with Garden MCP get_my_status if you want to investigate.'}
+                    'uses_ordinary_wake_slot': False, 'cost_budget': 'shared_daily', 'stop_controls': 'unchanged', 'status_tool': 'get_my_status'}
 
 
 def _format_duration(seconds):

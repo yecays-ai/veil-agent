@@ -14,7 +14,7 @@ export type Approval = {
   target?: { screen_share?: boolean };
 };
 
-const when = (s?: string | null) => formatShortTime(s || undefined, true);
+const when = (s?: string | null) => formatShortTime(s || undefined);
 
 export function ApprovalButtons({ label, retry, disabled, onAnswer }: {
   label: string;

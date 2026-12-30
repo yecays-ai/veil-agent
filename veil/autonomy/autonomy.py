@@ -429,7 +429,8 @@ class AutonomyController:
             pending.release_unsent_budget_grant(wake_id)
         tools = interrupted_wake_tools(self.chat.store.read_incremental(f'{character}/tools.jsonl'), wake_id)
         self._append({
-            'started_at': wake_id, 'finished_at': now(), 'note': '', 'decision': '服务异常停止，本次不会自动重试。', 'reason': '',
+            'started_at': wake_id, 'finished_at': now(), 'note': '',
+            **({'wake_source': 'garden'} if active.get('wake_source') == 'garden' else {}), 'decision': '服务异常停止，本次不会自动重试。', 'reason': '',
             'tools': tools, 'lab_files_changed': lab_files_changed(tools),
             'result': '被打断',
             'result_reason': '后台任务中断。', 'current_focus': '',
@@ -511,11 +512,14 @@ class AutonomyController:
     def next_wake(self):
         return self._next_wake_details()[0]
 
-    def _wake_blocked(self, current, due_alarms):
-        if self._eligible_count() >= self.daily_max_runs:
+    def _wake_blocked(self, current, due_alarms, *, garden=False):
+        limit = self.daily_max_runs
+        if self._eligible_count() >= limit:
             if due_alarms:
                 self._transition_alarms({a['alarm_id'] for a in due_alarms}, 'missed', 'daily wake limit reached')
-            return True
+                due_alarms.clear()
+            if not garden or limit <= 0:
+                return True
         if self.in_quiet(current):
             if due_alarms:
                 self._transition_alarms({a['alarm_id'] for a in due_alarms}, 'missed', 'night quiet hours')
@@ -531,7 +535,8 @@ class AutonomyController:
 
     def queue_garden_wake(self):
         if (not self.garden_wake_enabled() or not self.activity.enabled()
-                or activity_paused(self.chat.cfg, 'autonomy') or self._wake_blocked(datetime.now().astimezone(), [])):
+                or activity_paused(self.chat.cfg, 'autonomy')
+                or self._wake_blocked(datetime.now().astimezone(), [], garden=True)):
             return None
         coalesced, self.garden_wake_pending = self.garden_wake_pending, True
         return coalesced
@@ -548,7 +553,9 @@ class AutonomyController:
             return False
         current = datetime.now().astimezone()
         alarms = [a for a in self._pending_alarms() if self._local_time(a['at']) <= current]
-        if self._wake_blocked(current, alarms):
+        if self.garden_wake_pending and not self.garden_wake_enabled():
+            self.garden_wake_pending = False
+        if self._wake_blocked(current, alarms, garden=self.garden_wake_pending):
             self.garden_wake_pending = False
             return False
         if alarms:
@@ -559,8 +566,6 @@ class AutonomyController:
                 notes = [a['reason'] for a in alarms]
                 self.claimed_wake_reason = notes[0] if len(notes) == 1 else notes
             return True
-        if self.garden_wake_pending and not self.garden_wake_enabled():
-            self.garden_wake_pending = False
         if self.garden_wake_pending:
             if claim:
                 self.claimed_alarm_ids.clear()
@@ -669,6 +674,7 @@ class AutonomyController:
 
     def run(self):
         wake_reason, self.claimed_wake_reason = self.claimed_wake_reason, None
+        garden = wake_reason == wake_context.GARDEN_WAKE_HINT
         ids, self.claimed_alarm_ids = self.claimed_alarm_ids, set()
         if activity_paused(self.chat.cfg, 'autonomy'):
             try:
@@ -681,6 +687,8 @@ class AutonomyController:
         started_at, self.active = now(), True
         record = {'started_at': started_at, 'finished_at': None, 'note': '', 'decision': '', 'reason': '', 'tools': [],
                   'lab_files_changed': [], 'result': '失败', 'result_reason': '', 'current_focus': '', 'next_step': '', 'cost_cny': '0'}
+        if garden:
+            record['wake_source'] = 'garden'
         delivery, grant, bg = ExitStack(), Decimal(0), None
         interrupted, budget_exhausted, answer = False, False, None
         try:
@@ -697,15 +705,20 @@ class AutonomyController:
                 should_yield=should_yield,
                 approval=self._capture_approval,
             ))
-            atomic_write_bytes(self.active_path, (json.dumps({'started_at': started_at}) + '\n').encode('utf-8'))
+            active = {'started_at': started_at}
+            if garden:
+                active['wake_source'] = 'garden'
+            atomic_write_bytes(self.active_path, (json.dumps(active) + '\n').encode('utf-8'))
             pending_approvals = getattr(self.chat, 'pending_approvals', None)
             if pending_approvals is not None and not self.should_yield():
                 grant = pending_approvals.take_next_budget_grant(self.should_yield, wake_id=started_at)
             if grant:
                 delivery.enter_context(self.chat.budget.granted(grant))
-            run_budget = self.activity.wake_budget(self.chat.cfg, self.chat.budget)['next_run_budget_cny'] + grant
+            limits = self.activity.wake_budget(self.chat.cfg, self.chat.budget)
+            run_budget = limits['remaining_cny' if garden else 'next_run_budget_cny'] + grant
             if bg is not None:
                 bg.run_budget = run_budget
+                bg.wake_source = record.get('wake_source')
             record['allocated_cny'] = str(run_budget)
             interrupted = should_yield()
             if interrupted:

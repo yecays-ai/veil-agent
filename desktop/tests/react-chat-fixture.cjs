@@ -30,6 +30,11 @@ const relationship={user:{blocked:false,remark:'',signature:'',pat_text:'揉了�
 contextBridge.exposeInMainWorld('fixturePat',()=>event('interaction_activity',{pat_actor:'character',pat_body:'揉了揉Mira的脑袋',text:'Ghost 揉了揉Mira的脑袋'}));
 contextBridge.exposeInMainWorld('fixtureRejected',()=>{event('user',{message_id:'rejected-u',text:'Fictional rejected user',delivery_rejected:'blocked'});event('assistant',{message_id:'rejected-c',text:'Fictional rejected character',delivery_rejected:'blocked'})});
 event('assistant',{message_id:'voice-failed',text:'[voice message]',media:{id:'voice-failed',kind:'voice',filename:'voice.wav',duration:1,transcription_error:'fixture initial error'}});
+contextBridge.exposeInMainWorld('fixtureLongBubble',()=>{
+  event('assistant',{message_id:'wrap-code',text:'```python\nself.assertEqual(signal()[0], 409) # daily wake limit reached '+ 'long_identifier_'.repeat(20)+'\n    indented_line()\n```'});
+  event('assistant',{message_id:'wrap-inline',text:'`'+ 'inline_identifier_'.repeat(20)+'`'});
+  event('user',{message_id:'wrap-plain',text:'https://example.invalid/'+ 'verylongpath'.repeat(25)});
+});
 contextBridge.exposeInMainWorld('fixtureCalls',()=>calls);
 contextBridge.exposeInMainWorld('fixtureFailVoiceSend',()=>{failVoiceSend=true});
 contextBridge.exposeInMainWorld('fixtureChatActions',()=>{
@@ -42,6 +47,17 @@ function latestReceipt(kind) {
   const latest = events.findLast(e => e.kind === 'user');
   if (latest) event(kind, {message_id: latest.message_id});
 }
+const pendingApprovals=[];
+contextBridge.exposeInMainWorld('fixturePendingApproval',()=>{
+  const base={status:'pending',kind:'action',created_at:now(),expires_at:new Date(Date.now()+600000).toISOString()};
+  pendingApprovals.push({...base,id:'inline-action',prompt:'Fixture inline authorization'},
+    {...base,id:'inline-deny',prompt:'Fixture authorization to deny'},
+    {...base,id:'orphan-action',prompt:'Fixture older authorization'},
+    {...base,id:'screen-action',prompt:'Fixture phone screen',target:{screen_share:true}});
+  event('system',{message_id:'approval:inline-action:request',text:'Fixture inline authorization request'});
+  event('system',{message_id:'approval:inline-deny:request',text:'Fixture authorization to deny'});
+  event('assistant',{message_id:'approval-after',text:'Fixture later message',history:true});
+});
 contextBridge.exposeInMainWorld('fixtureProcessing', active => {
   busy = active;
   if (active) latestReceipt('message_processing');
@@ -55,7 +71,10 @@ contextBridge.exposeInMainWorld('veilDesktop',{
     if(path==='/api/events')data={events:events.filter(e=>e.id>Number(new URL(url,'https://fixture.invalid').searchParams.get('after'))),ready:true,busy,started_at:1,pet_action:petAction,role_id:fixtureRole,character_name:'Ghost',name:'Ghost',user_name:'Mira',models:modelView()};
     else if(path==='/api/chat/search'){const q=new URL(url,'https://fixture.invalid').searchParams;data={items:q.has('id')?oldRows.filter(row=>row.id===q.get('id')):oldRows.filter(row=>row.favorite),more:false};}
     else if(path==='/api/models/use'){activeModel=body.model;data={models:modelView()};}
-    else if(path==='/api/pending-approvals')data={items:[]};
+    else if(path==='/api/pending-approvals') {
+      if(body){const row=pendingApprovals.find(item=>item.id===body.id); if(row){row.status=body.decision;event('system',{message_id:'approval:'+row.id+':decision',text:body.decision==='approved'?'Fixture approved, action not performed':'Fixture denied'})}}
+      data={items:pendingApprovals};
+    }
     else if(path==='/api/request-snapshot')data={request_id:'fixture-request',failure:'fixture request failed',steps:[
       {model:'fixture',sent:true,complete:true,estimated_tokens:12,tools:[{name:'fixture_tool',instruction_id:'tool.fixture',source:'fixture source',description:'fixture description',parameters:{type:'object'}}],blocks:[{role:'user',text:'fixture input',source:'fixture history'}]},
       {model:'fixture',sent:false,complete:false,truncated_blocks:1,redacted:2,tools_complete:false,blocks:[{role:'tool',text:'fixture partial result',truncated:true,original_chars:100}]}

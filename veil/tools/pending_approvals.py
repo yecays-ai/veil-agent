@@ -455,7 +455,7 @@ class PendingApprovals:
 
 def last_wake_slot(chat):
     controller = chat.autonomy_controller
-    return bool(controller and not (chat.bg and chat.bg.is_glance)
+    return bool(controller and not (chat.bg and (chat.bg.is_glance or getattr(chat.bg, 'wake_source', None) == 'garden'))
                 and controller._eligible_count() + int(chat.turn.autonomy) >= controller.daily_max_runs)
 
 

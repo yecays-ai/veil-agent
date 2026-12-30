@@ -9,7 +9,7 @@ import type { ModelPickerProps } from "./TopModelIsland";
 import { ChatStage } from "./ChatStage";
 import { ChatComposer } from "./ChatComposer";
 import { ChatSettingsDrawer } from "./ChatSettingsDrawer";
-import { PendingApprovalCards, type usePendingApprovals } from "./PendingApprovals";
+import type { usePendingApprovals } from "./PendingApprovals";
 import { ModalShell } from "./OverlayShells";
 import { useStoredString } from "./uiPrimitives";
 
@@ -56,7 +56,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
     intent, onNavigate, setError, fail, displayName, userName, isEditingMobileDraft } = props;
   const { messages, setMessages, snapshot, setSnapshot, together, balance, queuedReplies,
     flushReplies, relationship, setRelationship } = timeline;
-  const { approvals, approvalError, decideApproval } = pendingApprovals;
+  const { approvals, approvalError, refreshApprovals, decideApproval } = pendingApprovals;
   const [revealedWhispers, setRevealedWhispers] = useState<Set<string>>(() => new Set());
   const [searchDate, setSearchDate] = useState<string | null>(null);
   const [archiveContext, setArchiveContext] = useState<ChatMessage[] | null>(null);
@@ -72,6 +72,8 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
   const [confirmNew, setConfirmNew] = useState(false);
   const [showInteractionRaw, setShowInteractionRaw] = useStoredString("veil-show-interaction-activity");
   const showInteraction = showInteractionRaw === "true";
+  const [petRaw, setPetRaw] = useStoredString("veil.chat.pet");
+  const showPet = snapshot?.role_id === "peter" ? petRaw !== "0" : undefined;
 
   const tray = useRef(false);
   const locateSeq = useRef(0);
@@ -108,6 +110,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
     composerPresence,
   });
   signals.current = { canonical: delivery.acknowledge, error: fail, archive: (events) => {
+    if (events.some((e) => e.message_id?.startsWith("approval:"))) void refreshApprovals();
     if (events.some((e) => e.kind === "reset")) {
       ++locateSeq.current;
       setQuote(null);
@@ -267,11 +270,10 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
         arrivalReady={!!snapshot && !archiveContext}
         onOpenLifeRecord={props.onOpenLifeRecord}
         onUndoCalendar={(id) => void api("/api/life", { undo_auto: id }).catch(fail)}
-        approvalSlot={
-          !archiveContext ? (
-            <PendingApprovalCards approvals={approvals} error={approvalError} onDecide={decideApproval} target={approvalTarget} />
-          ) : undefined
-        }
+        approvals={archiveContext ? [] : approvals}
+        approvalError={archiveContext ? "" : approvalError}
+        approvalTarget={archiveContext ? null : approvalTarget}
+        onDecideApproval={decideApproval}
         jumpToMessageId={jumpTo}
         onClearJumpToMessage={() => setJumpTo(null)}
         onLocateArchive={locateMessage}
@@ -290,12 +292,8 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
         archiveRevision={timeline.archiveRevision}
         pendingApprovalId={snapshot?.pending}
         onAnswerApproval={async (id, answer) => {
-          try {
-            await api("/api/approve", { id, answer });
-            setSnapshot(old => old?.pending === id ? {...old, pending: null} : old);
-          } catch (e) {
-            fail(e);
-          }
+          await api("/api/approve", { id, answer });
+          setSnapshot(old => old?.pending === id ? {...old, pending: null} : old);
         }}
         onQuoteMessage={(message) => { ++locateSeq.current; setQuote({ ...message, selection: Symbol(), content: previewChatText(message.content) }); setArchiveContext(null); setJumpTo(null); }}
         onReactMessage={(id, emoji) => void action("react", id, emoji)}
@@ -331,7 +329,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
           onToggleTranslation={toggleTranslation}
           disabled={!snapshot?.ready || sending}
           isBusy={replying && typing}
-          showPet={snapshot?.role_id === "peter"}
+          showPet={showPet}
           peterName={displayName}
         />
       )}
@@ -362,13 +360,14 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
       <ChatSettingsDrawer
         showInteraction={showInteraction}
         onToggleInteraction={(enabled) => setShowInteractionRaw(String(enabled))}
+        showPet={showPet}
+        onTogglePet={() => setPetRaw(showPet ? "0" : "1")}
         onNewConversation={() => setConfirmNew(true)}
         newConversationDisabled={newConversationDisabled}
         open={chatSettingsOpen}
         mobile={mobile}
         onClose={() => setChatSettingsOpen(false)}
         peterName={props.characterName}
-        userName={userName}
         relationship={relationship}
         onRelationshipChange={setRelationship}
         appearance={props.appearance}
