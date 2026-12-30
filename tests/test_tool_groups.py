@@ -214,13 +214,13 @@ tool_groups = ["web", "github"]
             self.assertNotIn(write, self.names())
             self.assertEqual(chat_tools.expand_capability(self.chat, {'groups': ['github_write']})[1], '被拒绝')
 
-    def test_role_without_groups_offers_everything(self):
+    def test_role_without_groups_offers_web_without_expansion(self):
         store = Store(Path(self.tmp.name) / 'data2')
         cfg = replace(self.cfg, tools={**self.cfg.tools, 'tool_groups': ()})
         chat = Chat(cfg, store, Budget(store), Mock(), tools=self.tools, output=lambda *_: None)
         names = {schema['function']['name'] for schema in chat_tools.tool_schemas(chat)}
-        self.assertLessEqual({'rabbit_hole', 'beg_lan', 'swap_brain'}, names)
-        self.assertNotIn('expand_capability', names)
+        self.assertIn('rabbit_hole', names)
+        self.assertFalse(names & {'expand_capability', 'beg_lan', 'swap_brain'})
 
     def test_unknown_group_in_config_is_refused(self):
         root = Path(self.tmp.name)

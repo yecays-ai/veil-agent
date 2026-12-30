@@ -1,7 +1,9 @@
 import json
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -40,13 +42,39 @@ class WebToolsTests(unittest.TestCase):
 
     def test_waiting_fetch_can_stop_during_reconnect(self):
         worker = Mock()
+        worker.closing.is_set.return_value = True
         _, _, tools, factory = self.make_tools(worker=worker)
-        stopped = Mock(side_effect=[False, True, True])
-        with tools._fetch_lock:
-            _, state, _ = tools.invoke('skim_page', {'url': 'https://example.com/'}, should_stop=stopped)
-        self.assertEqual(state, '已停止')
-        worker.call.assert_not_called()
-        self.assertEqual(factory.call_count, 1)
+        started, release, waiting, stopped = Event(), Event(), Event(), Event()
+        replacement = Mock()
+
+        def reconnect(*args, **kwargs):
+            started.set()
+            release.wait(3)
+            return replacement
+
+        def stop_waiter():
+            waiting.set()
+            return stopped.is_set()
+
+        factory.side_effect = reconnect
+        args = {'url': 'https://example.com/'}
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            first = pool.submit(tools.invoke, 'skim_page', args)
+            try:
+                self.assertTrue(started.wait(2))
+                second = pool.submit(tools.invoke, 'skim_page', args, should_stop=stop_waiter)
+                self.assertTrue(waiting.wait(2))
+                stopped.set()
+                self.assertEqual(second.result(timeout=1)[1], '已停止')
+                pool.submit(tools.close).result(timeout=1)
+                self.assertFalse(first.done())
+            finally:
+                release.set()
+            self.assertEqual(first.result(timeout=2)[1], '被拒绝')
+        self.assertIsNone(tools.fetch_worker)
+        replacement.close.assert_called_once()
+        replacement.call.assert_not_called()
+        self.assertEqual(factory.call_count, 2)
 
     def test_windows_fetch_uses_consoleless_python(self):
         with tempfile.TemporaryDirectory() as temp:

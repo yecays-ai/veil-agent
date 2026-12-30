@@ -254,11 +254,11 @@ class LongTaskStore:
                 title, goal = body.get('title', task['title']), body.get('content', task['goal'])
                 if not self._valid_text(title, 120) or not self._valid_text(goal, 2000):
                     raise ValueError('invalid long task title or goal')
-                task.update(title=title.strip(), goal=goal.strip(), edit_revision=revision + 1)
+                task.update(title=title.strip(), goal=goal.strip())
             if 'state' in body:
                 self._apply_progress(task, body['state'], body.get('progress_update'))
             if body.keys() & {'title', 'content', 'state'}:
-                task.update(updated_at=now(), updated_by='user')
+                task.update(updated_at=now(), updated_by='user', edit_revision=revision + 1)
                 self._save(task)
             return task
 
@@ -330,7 +330,10 @@ class LongTaskStore:
             if not isinstance(args[key], str) or len(args[key]) > 500:
                 raise ValueError(f'{key} must be 500 characters or fewer.')
             task[key] = args[key].strip()
+        previous_status = task['status']
         self._apply_progress(task, status, progress)
+        if task['status'] != previous_status:
+            task['edit_revision'] = task.get('edit_revision', 0) + 1
         task.update(updated_at=now(), updated_by='character')
         if creating and existing:
             if existing not in self.history():

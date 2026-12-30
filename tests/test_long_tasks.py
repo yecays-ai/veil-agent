@@ -78,6 +78,19 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual(self.tasks.invoke('quest_update', update)[1], '被拒绝')
         self.assertEqual(json.loads(self.tasks.invoke('quest_check', {})[0]), current)
 
+    def test_stale_life_page_cannot_complete_a_task_paused_in_another_view(self):
+        from veil.life.life_records import edit_desktop_record
+        task_id = self.create()
+        chat = SimpleNamespace(long_tasks=self.tasks)
+        view = {'id': 'long-task:' + task_id, 'expected_revision': 0}
+        status, result = edit_desktop_record(chat, dict(view, state='paused'))
+        self.assertEqual(status, 200, result)
+        self.assertEqual(edit_desktop_record(chat, dict(view, state='completed'))[0], 400)
+        self.assertEqual(self.tasks.read()['status'], 'paused')
+        view['expected_revision'] = result['record']['revision']
+        self.assertEqual(edit_desktop_record(chat, dict(view, state='active'))[0], 200)
+        self.assertEqual(self.tasks.read()['status'], 'active')
+
     def test_create_updates_and_refuses_to_replace_unfinished_task(self):
         task_id = self.create()
         result, state, _ = self.tasks.invoke('quest_update', {

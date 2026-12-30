@@ -1257,6 +1257,9 @@ enabled = true
         stopped = Mock(side_effect=[False, True])
         self.assertEqual(self.tools.invoke('read_notes', {'path': path.name, 'tail': 1}, should_stop=stopped)[1],
                          '已停止')
+        path.write_bytes('first\u2028second\x85third\vlast'.encode('utf-8'))
+        self.assertEqual(read(head=2)[0], 'first\u2028second\x85')
+        self.assertEqual(read(tail=1)[0], 'last')
 
     def test_restore_uses_only_the_named_workspace_files_versions(self):
         def write(text):

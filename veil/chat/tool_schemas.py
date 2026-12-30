@@ -212,7 +212,7 @@ def _available_schemas(chat, configurable, *, inventory=False):
         schemas.extend([CAPABILITY_HISTORY, AUTONOMY_HISTORY_WITH_STATUS if chat.autonomy_controller else AUTONOMY_HISTORY, CHAT_SEARCH])
     if chat.autonomy_controller is not None:
         schemas.extend([AUTONOMY_SET_NEXT_WAKE, AUTONOMY_SET_WAKE_RHYTHM])
-    if not autonomous and chat.tool_mode and tools_on:
+    if not autonomous and chat.tool_mode and tools_on and (configurable or chat.tool_groups):
         schemas.append(REQUEST_APPROVAL)
     elif autonomous and approval_requests.last_wake_slot(chat):
         schemas.append(APPROVAL_EXTRA_WAKE)
@@ -245,7 +245,8 @@ def _available_schemas(chat, configurable, *, inventory=False):
     if tools_on and access['owner'] and not autonomous and getattr(chat.user_notices, 'subagents', None) is not None:
         schemas.append(subagent_schema())
     if getattr(chat.cfg, 'models', None) is not None:
-        schemas.append({'type': 'function', 'function': dict(MODEL_ROUTING_TOOL['function'])})
+        if configurable or chat.tool_groups or chat.cfg.models.data.get('authorized_models'):
+            schemas.append({'type': 'function', 'function': dict(MODEL_ROUTING_TOOL['function'])})
         if tools_on and getattr(chat, 'attachment_saver', None) is not None and chat.cfg.models.startup_choice('image_gen') is not None:
             schemas.append(GENERATE_IMAGE)
     return schemas
