@@ -10,6 +10,7 @@ from veil.prompts import instructions
 from veil.server import settings_notices
 from veil.server.http_transport import http_response
 
+
 class WorkspaceRoutes:
     def _get_config_overview(self, url, query):
         if url.query:

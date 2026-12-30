@@ -529,6 +529,7 @@ def _request_issues(base, history, cutoff):
 
 def _confirmed_writes(base, operations):
     from contextlib import closing
+
     from veil.brain.storage.brain_read import connect_readonly
     with closing(connect_readonly(base / 'brain.db', timeout=0.2)) as db:
         rows = db.execute("SELECT json_extract(detail_json,'$.operation_id') AS op FROM write_journal "
