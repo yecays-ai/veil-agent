@@ -563,9 +563,9 @@ def execute_message_interact(chat, raw_arguments):
                 return 'You had no reaction on that message.', '成功', 'nudge'
             _append_event(chat, {'kind': 'unreact', 'actor': 'character', 'message_id': mid, 'emoji': current})
             return f'Removed your {current} reaction from chat:{mid}.', '成功', 'nudge'
-        chat.turn.interaction_reply_ids.add(mid)
         if current != emoji:
             _append_event(chat, {'kind': 'react', 'actor': 'character', 'message_id': mid, 'emoji': emoji})
+        chat.turn.interaction_reply_ids.add(mid)
         return f'Reacted {emoji} to chat:{mid}.', '成功', 'nudge'
     if type(fav := args.get('favorite')) is not bool:
         return 'action="favorite" requires boolean favorite (true or false).', '被拒绝', 'nudge'
