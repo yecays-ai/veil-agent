@@ -165,10 +165,7 @@ export function ChatSettingsDrawer({
           </div>
           {phonePush && (
             <div className="flex items-center justify-between gap-3 pt-3 border-t border-hairline">
-              <div className="min-w-0">
-                <div className="text-[13px] font-medium">手机消息通知</div>
-                {phonePush.message && <p className="text-[11.5px] mt-0.5 text-ink-muted">{phonePush.message}</p>}
-              </div>
+              <span className="text-[13px] font-medium">手机消息通知</span>
               <HairlineSwitch
                 checked={phonePush.enabled}
                 disabled={phonePush.busy || !phonePush.available}
