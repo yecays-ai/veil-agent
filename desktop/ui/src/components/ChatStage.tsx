@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ChevronDown, CircleAlert, Info, Heart, Star } from "lucide-react";
+import { ChevronDown, CircleAlert, Heart, Star } from "lucide-react";
 import { ChatMessage } from "../types/veil";
 import { LiveAttachments, photoGroup, useVoiceTranscripts } from "./LiveMedia";
 import { copyText, isConversationMessage, previewChatText } from "../liveChat";
@@ -108,11 +108,10 @@ function Notice({msg, activePat, peterName, peterAvatarUrl, onOpenLifeRecord, on
   const { life } = msg;
   const undo = life?.undo;
   return (
-    <div data-message-id={msg.id} data-push-event={msg.timelineId} className="my-4 flex flex-col items-center justify-center gap-1.5 select-none">
-      <span className="font-mono-num text-[11px] text-ink-faint">{msg.timestamp}</span>
+    <div data-message-id={msg.id} data-push-event={msg.timelineId} className="my-2 flex justify-center min-w-0 select-none">
       <div
-        className="veil-card-strong inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12px]"
-        style={{ color: "var(--veil-ink-secondary)", boxShadow: "var(--veil-shadow-bubble)" }}
+        className="inline-flex max-w-[min(86%,28rem)] min-w-0 items-center gap-1.5 rounded-[15px] px-3 py-1.5 text-center text-[12px] leading-relaxed"
+        style={{ background: "color-mix(in srgb, var(--veil-ink) 9%, transparent)", color: "color-mix(in srgb, var(--veil-ink) 74%, var(--veil-ink-secondary))", backdropFilter: "blur(8px)", WebkitBackdropFilter: "blur(8px)" }}
       >
         {msg.pat ? (
           <span className={`w-6 h-6 rounded-full shrink-0 ${activePat === msg.id ? "veil-avatar-wobble" : ""}`}>
@@ -120,13 +119,12 @@ function Notice({msg, activePat, peterName, peterAvatarUrl, onOpenLifeRecord, on
               ? <CharacterAvatar src={peterAvatarUrl} name={peterName} className="w-6 h-6 rounded-full" />
               : <ProfileSoftIcon className="w-6 h-6" />}
           </span>
-        ) : (
-          <Info className="w-3.5 h-3.5 shrink-0 text-ink-muted" />
-        )}
-        <span>
-          {msg.pat ? `${msg.pat.actor === "user" ? "你" : peterName}${msg.pat.body}` : msg.content}
+        ) : null}
+        <span className="min-w-0 [overflow-wrap:anywhere]">
+          <span>{msg.pat ? `${msg.pat.actor === "user" ? "你" : peterName}${msg.pat.body}` : msg.content}</span>
           {life && <button type="button" className="ml-2 underline cursor-pointer" onClick={() => onOpenLifeRecord(life.id)}>查看</button>}
           {undo && <button type="button" className="ml-2 underline cursor-pointer" onClick={() => onUndoCalendar(undo)}>撤销</button>}
+          {msg.timestamp && <span className="ml-2 font-mono-num whitespace-nowrap text-[10px]">· {msg.timestamp}</span>}
         </span>
       </div>
     </div>
