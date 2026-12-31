@@ -19,6 +19,9 @@
     "esbuild": "0.28.2"
   },
   "overrides": {
-    "plist": "5.0.1"
+    "plist": "5.0.1",
+    "@electron/asar": {
+      "glob": "15.0.20"
+    }
   }
 }
