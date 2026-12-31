@@ -387,12 +387,12 @@ class Budget:
 
     def input_tokens(self, cfg, messages, tools=None):
         return estimate_request_tokens(messages, tools=tools, calibration=conservative_token_ratio(self.input_token_ratio(cfg)),
-                                       image_tokens=image_tokens_for_provider(cfg.provider))
+                                       image_tokens=image_tokens_for_provider(cfg.provider), provider=cfg.provider)
 
     @staticmethod
     def _reserve_input(provider, messages, tools):
         # Reserve the input margin before another request can spend it. Context fitting stays calibrated.
-        upper = estimate_request_tokens(messages, tools, calibration=1, image_tokens=image_tokens_for_provider(provider))
+        upper = estimate_request_tokens(messages, tools, calibration=1, image_tokens=image_tokens_for_provider(provider), provider=provider)
         return min(int(provider['max_input_tokens']), upper)
 
     def estimate_reserve_amount(self, cfg, *, estimated_input_tokens=None, messages=None, tools=None):

@@ -137,6 +137,14 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual(rows[0]['steps'], 1)
         self.assertEqual(rows[0]['unsent'], 1)
 
+    def test_stopped_inflight_snapshot_keeps_unknown_send_state(self):
+        self.save('r1', 1, sent=None)
+        self.assertIsNone(request_snapshots.for_request(self.root, 'role', 'r1'))
+        full = request_snapshots.for_request(self.root, 'role', 'r1', include_unsent=True)
+        self.assertIsNone(full['steps'][0]['sent'])
+        rows = request_snapshots.recent(self.root, 'role', include_unsent=True)
+        self.assertEqual((rows[0]['steps'], rows[0]['unsent'], rows[0]['unknown']), (0, 0, 1))
+
     def test_unsafe_request_id_is_refused(self):
         self.assertIsNone(request_snapshots.for_request(self.root, 'role', '../secret'))
 

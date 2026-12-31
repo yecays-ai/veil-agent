@@ -389,21 +389,22 @@ class Chat:
             self.record_incoming_state(uncertain, 'uncertain', reason='interrupted_during_processing')
         return pending, settled
 
-    def _log_context(self, kind, request_id, context):
+    def _log_context(self, kind, request_id, context, *, sent=False, estimate=None, cfg=None):
+        provider = (cfg or context.cfg).provider
         window = self.history_window or {}
         planned = getattr(self.memory, 'last_context_refs', None) if not context.skip_recall else None
         try:
             append_context_log(self.store, self.cfg.id, {
                 'time': now(), 'kind': kind, 'request_id': request_id,
                 'autonomy_run_id': str((self.bg.run_id if self.bg else None) or '') if kind != 'chat' else '',
-                'sent': not self.turn_tool_mode, 'usage_status': 'preflight',
-                'model': context.cfg.provider.get('model'), 'model_input_limit': context.cfg.provider.get('max_input_tokens'),
-                'history_rounds': sum(m.get('role') == 'user' for m in context.history),
+                'sent': sent, 'usage_status': 'preflight',
+                'model': provider.get('model'), 'model_input_limit': provider.get('max_input_tokens'),
+                'history_rounds': sum(m.get('role') == 'user' for m in context.history_slice()),
                 'history_total_rounds': window.get('total_rounds'), 'history_dropped_rounds': window.get('dropped_rounds', 0),
                 'history_dropped_since': window.get('dropped_since') or '', 'trim_note': context.trim_note or '',
                 'memory_ids': planned if isinstance(planned, list) else [], 'recall_basis': 'preflight',
                 'background': context.background_details, 'context_modules': context.diagnostic_modules(),
-                'estimated_input_tokens': context.bound(),
+                'estimated_input_tokens': context.bound() if estimate is None else estimate,
             })
         except (OSError, UserError):
             pass
@@ -528,9 +529,10 @@ class Chat:
         try:
             processing.commit_input(self, context, request_id, received, stamp, persist_user, on_input_committed)
             kind = request_kind(self, autonomy)
-            self._log_context(kind, request_id, context)
             self.last_self = facts
             turn = ToolTurn(self, context, retry_of_request_id=retry_of_request_id, kind=kind)
+            if self.turn_tool_mode:
+                self._log_context(kind, request_id, context)
             reply = turn.run()
             if self.turn_tool_mode:
                 self._capture_work_checkpoint()

@@ -151,7 +151,7 @@ class BubbleTranslationTests(TestCase):
             self.cfg.models.use('translation', self.add_model(plan=True))
         self.budget.daily = self.budget.monthly = Decimal(0)
         with patch('veil.core.chatgpt_plan.access_token', return_value='fixture'), \
-             patch('veil.core.model_client._call_plan', return_value=('晚安。', 100, 20, 0, 'stop')) as call:
+             patch('veil.core.model_client._call_responses', return_value=('晚安。', 100, 20, 0, 'stop')) as call:
             self.assertEqual(self.translate('Goodnight!'), (200, {'translation': '晚安。'}))
             self.assertEqual(call.call_args.args[1], 'quota-model')
             self.assertEqual(len(call.call_args.args[2]), 1)

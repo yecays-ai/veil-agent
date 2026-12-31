@@ -62,14 +62,13 @@ let win;const failsafe=setTimeout(()=>app.exit(1),90000);
   const verifyRead = async () => {
     await run('window.fixtureProcessing(true)');
     await wait(() => run('document.querySelector("[data-chat-scroll]").textContent.includes("已送达")'), 'delivery receipt missing');
-    assert.equal(await run('!!document.querySelector("[aria-label=正在回复]")'), false, 'unread input displayed reply dots');
-    assert.equal(await run('!!document.querySelector("[data-mode=stop]")'), false, 'queued input displayed stop');
-    await run('window.fixtureRead()');
     await wait(() => run('!!document.querySelector("[aria-label=正在回复]")'), 'reply dots missing');
     assert.ok(await run('(()=>{const p=document.querySelector("[aria-label=正在回复]");const dots=[...p.querySelectorAll(".typing-indicator i")];return !p.textContent.trim()&&dots.length===3&&new Set(dots.map(d=>getComputedStyle(d).animationDelay)).size===3})()'), 'typing indicator must be three staggered dots without text');
     const read = () => run('document.querySelector("[data-chat-scroll]").textContent.includes("已读")');
-    assert.ok(await read(), 'reply dots without a read receipt');
+    assert.equal(await read(), false, 'processing marked the input read before a response');
     assert.ok(await run('!!document.querySelector("[data-mode=stop]")'), 'active reply has no stop control');
+    await run('window.fixtureRead()');
+    await wait(read, 'confirmed read receipt missing');
     await run('window.fixtureProcessing(false)');
     await wait(() => run('!document.querySelector("[aria-label=正在回复]")'), 'reply dots did not end');
     assert.ok(await read(), 'read receipt disappeared');

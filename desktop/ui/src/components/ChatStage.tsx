@@ -473,7 +473,7 @@ export function ChatStage(props: ChatStageProps) {
                         {isUser && receiptMessage.timelineId && !receiptMessage.recalled && !receiptMessage.pending && !receiptMessage.deliveryRejected && receiptMessage.id === latestUserId && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span>{receiptMessage.read ? "已读" : "已送达"}</span>
+                            <span>{receiptMessage.receipt === "read" ? "已读" : "已送达"}</span>
                           </>
                         )}
                       </div>

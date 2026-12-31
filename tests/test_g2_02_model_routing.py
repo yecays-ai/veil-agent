@@ -850,6 +850,19 @@ class G202ModelRoutingTests(unittest.TestCase):
             self.assertTrue(any(m.get('tool_call_id') == 'first' for m in request['messages']))
         self.assertTrue(any(m.get('reasoning') == 'second-fixture' for m in harness.calls[3]['messages']))
 
+    def test_length_finish_never_executes_even_a_parseable_write(self):
+        result = _completion_json('fake-primary', tool_calls=[
+            _tool_call('cut', 'scribble', {'path': 'never.txt', 'content': 'partial'})])
+        result['choices'][0]['finish_reason'] = 'length'
+        harness = FakeProviderHarness({'fake-primary': lambda _: httpx.Response(200, json=result)})
+        tools = FakeTools()
+        _, store, _, chat, _ = self._make_chat(harness, tools=tools)
+        with self.assertRaisesRegex(RequestFailed, '本步工具没有执行'):
+            chat.send('Write a note.')
+        self.assertEqual(len(harness.calls), 1)
+        self.assertEqual(tools.invocations, [])
+        self.assertEqual(store.read('test/context-log.jsonl')[-1]['finish_reason'], 'length')
+
     def test_missing_usage_ends_only_the_tool_turn_and_does_not_dispatch_tools(self):
         def respond(req):
             if len(harness.calls) <= 2:
@@ -2497,7 +2510,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                 self.assertEqual(budget.totals()[2], Decimal(0))
 
     def test_official_openai_request_never_gets_the_relay_thinking_field(self):
-        self._primary_provider("fake-primary", "https://api.openai.com/v1", 'thinking = "enabled"')
+        self._primary_provider("fake-primary", "https://api.openai.com/v1", 'thinking = "enabled"\nprotocol = "chat_completions"')
         harness = FakeProviderHarness({
             'fake-primary': lambda _request: _fixture_reply('fake-primary', 'Ack.'),
         })
