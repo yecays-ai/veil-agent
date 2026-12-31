@@ -14,13 +14,13 @@ import {DualWalletCard} from './components/DualWalletCard';
 import {EditableHeadline} from './components/EditableHeadline';
 import {MonthlyCategorySection} from './components/MonthlyCategorySection';
 import {PeriodSummaryCard} from './components/PeriodSummaryCard';
-import { PeterReceiptEditSheet, type PeterAction } from './components/PeterWalletSheets';
+import { PeterReceiptEditSheet } from './components/PeterWalletSheets';
 import { RecordsPage } from './components/RecordsPage';
 import { ReportsPage } from './components/ReportsPage';
 import { SettingsPage } from './components/SettingsPage';
 import { TransactionDetailSheet } from './components/TransactionDetailSheet';
 import { WalletPage } from './components/WalletPage';
-import {currentMonthKey, shiftMonth, formatCurrency} from './ledger/ledger';
+import {formatCurrency, toCents} from './ledger/ledger';
 import {
   AppTab,
   CardBackgroundPreset,
@@ -98,7 +98,7 @@ export default function App() {
       {loadError ? <><p>{loadError}</p><button onClick={refresh}>重试</button></> : "正在加载账本…"}
     </div>
   );
-  const {accounts, transactions, categories, prefs: {bookName, homeHeadline, monthStartDay}} = snapshot;
+  const {period, currentRows, accounts, transactions, categories, prefs: {bookName, homeHeadline, monthStartDay}} = snapshot;
 
   const back = () => setPath(previous => previous.length > 1 ? previous.slice(0, -1) : ['home']);
   const navigate = (next: AppTab) => {
@@ -119,23 +119,18 @@ export default function App() {
     if (side === 'peter') panel?.scrollTo({top: 0});
   }
 
-  const savePrefs=(data:any)=>mutate('save_prefs',data);
-  const handleUpdateBackground=(side:MemberId,bg:CardBackgroundPreset)=>savePrefs({walletPrefs:{[side]:{background:bg.kind==='custom'?bg:{id:bg.id}}}});
-  const handleSaveBudget=(side:MemberId,monthlyBudget:number)=>savePrefs({walletPrefs:{[side]:{monthlyBudget_cents:Math.round(monthlyBudget*100)}}});
+  const handleUpdateBackground = (side: MemberId, bg: CardBackgroundPreset) => {
+    const background = bg.kind === 'custom' ? bg : {id: bg.id};
+    return mutate('save_prefs', {walletPrefs: {[side]: {background}}});
+  };
+  const handleSaveBudget = (side: MemberId, cents: number, previousCents: number) =>
+    mutate('save_prefs', {walletPrefs: {[side]: {monthlyBudget_cents: cents}}}, {expected: {[side]: previousCents}});
   const handleSaveCategory = (cat: CategoryMeta, expected: CategoryMeta | null) =>
     mutate('save_category', cat, {expected});
   const handleDeleteCategory = (cat: CategoryMeta) =>
     mutate('delete_category', undefined, {id: cat.id, expected: cat});
-  const handlePeterAction = ({mode, amount, title}: PeterAction) =>
-    walletAction({action: mode, amount_cents: Math.round(amount * 100), reason: title});
-  const handleEditPeterReceipt = (r: PeterReceiptItem) => walletAction({
-    action: 'edit', target_id: r.id, target_revision: r.revision,
-    amount_cents: Math.round(r.amount * 100), reason: r.title,
-  });
-  const handleDeletePeterReceipt = (r: PeterReceiptItem) =>
-    walletAction({action: 'delete', target_id: r.id, target_revision: r.revision});
   const handleAddAccount = ({id, name, subtitle, kind, accentColor, balance, original}: RealAccount) => {
-    const cents = Math.round(balance * 100);
+    const cents = toCents(balance);
     return mutate('save_account', {
       id, name, subtitle, kind, accentColor,
       ...(original?.balance_cents === cents ? {} : {balance_cents: cents}),
@@ -143,20 +138,15 @@ export default function App() {
   };
   const handleDeleteAccount = (account: RealAccount) =>
     mutate('delete_account', undefined, {id: account.id, expected: account.original});
-  const recordData = (t: TransactionDraft) => ({
-    id: t.id, title: t.title, category: t.category, memberId: t.memberId, type: t.type,
-    amount_cents: Math.round(t.amount * 100), dateKey: t.dateKey, timeLabel: t.timeLabel,
-    note: t.note, accountId: t.accountId, isShared: t.isShared,
-  });
   const handleAddRecord = async (t: TransactionDraft) => {
-    if (!await mutate('add_transaction', recordData(t), {success: '已记账 · ¥' + formatCurrency(t.amount)})) return false;
+    if (!await mutate('add_transaction', t, {success: '已记账 · ¥' + formatCurrency(t.amount_cents / 100)})) return false;
     setActiveCardSide(t.memberId);
     if (desktop) back();
     else setPath(['home']);
     return true;
   };
   const handleEditTransaction = async (t: TransactionDraft) => {
-    if (selectedTransaction && await mutate('edit_transaction', recordData(t), {expected: selectedTransaction.original}))
+    if (selectedTransaction && await mutate('edit_transaction', t, {expected: selectedTransaction.original}))
       setSelectedTransaction(null);
   };
   const handleDeleteTransaction = async (id: string) => {
@@ -184,9 +174,9 @@ export default function App() {
   const settingsProps = {
     bookName, homeHeadline, monthStartDay, categories, wallets,
     accountCount: accounts.length, onOpenWallet: openWallet,
-    onChangeBookName: (bookName: string) => savePrefs({bookName}),
-    onChangeHomeHeadline: (homeHeadline: string) => savePrefs({homeHeadline}),
-    onChangeMonthStartDay: (monthStartDay: number) => savePrefs({monthStartDay}),
+    onChangeBookName: (bookName: string) => mutate('save_prefs', {bookName}),
+    onChangeHomeHeadline: (homeHeadline: string) => mutate('save_prefs', {homeHeadline}),
+    onChangeMonthStartDay: (monthStartDay: number) => mutate('save_prefs', {monthStartDay}),
     onOpenCategoryManager: () => setCategoryManagerType('expense'),
     onOpenBgPicker: setBgPickerTarget,
     onOpenBudgetEditor: setBudgetEditorTarget,
@@ -195,7 +185,7 @@ export default function App() {
   };
   const walletProps = {
     lanWallet: wallets.lan, accounts, peterWalletState,
-    onPeterAction: handlePeterAction,
+    onPeterAction: walletAction,
     onSelectReceipt: setEditingReceipt,
     onAddAccount: handleAddAccount,
     onDeleteAccount: handleDeleteAccount,
@@ -225,14 +215,13 @@ export default function App() {
         key={budgetEditorTarget}
         wallet={wallets[budgetEditorTarget]}
         onClose={() => setBudgetEditorTarget(null)}
-        onSaveBudget={(amount)=>handleSaveBudget(budgetEditorTarget,amount)}
+        onSaveBudget={(cents, previous) => handleSaveBudget(budgetEditorTarget, cents, previous)}
       />}
 
       {editingReceipt && <PeterReceiptEditSheet
         receipt={editingReceipt}
         onClose={() => setEditingReceipt(null)}
-        onSave={handleEditPeterReceipt}
-        onDelete={handleDeletePeterReceipt}
+        onAction={walletAction}
       />}
       {categoryManagerType && <CategoryManagerSheet
         initialType={categoryManagerType}
@@ -265,17 +254,17 @@ export default function App() {
 
   const headline = <EditableHeadline compact={desktop} value={homeHeadline} onSave={settingsProps.onChangeHomeHeadline} />;
   const cards = <>
-    <DualWalletCard wallets={wallets} activeSide={activeCardSide} onSelectSide={setActiveCardSide}
+    <DualWalletCard daysLeft={period.daysLeft} wallets={wallets} activeSide={activeCardSide} onSelectSide={setActiveCardSide}
       onOpenBgPicker={setBgPickerTarget} onOpenBudgetEditor={setBudgetEditorTarget} onOpenWalletDetail={openWallet} />
     {!desktop && <ApiCostLink {...cost} placement="home" />}
-    <PeriodSummaryCard transactions={transactions} onSelectPeriod={openRecords} />
+    <PeriodSummaryCard year={period.key.slice(0, 4)} transactions={transactions} onSelectPeriod={openRecords} />
   </>;
   const overview = <>
-    <CoupleSpendingChart transactions={transactions} />
-    <MonthlyCategorySection transactions={transactions} categories={categories}
+    <CoupleSpendingChart period={period} transactions={transactions} />
+    <MonthlyCategorySection transactions={currentRows} categories={categories}
       onDrillDownCategory={(category, type) => openRecords(undefined, category, type)} />
   </>;
-  const historyProps = {categories, transactions, onSelectTransaction: setSelectedTransaction};
+  const historyProps = {currentMonth: period.key, categories, transactions, onSelectTransaction: setSelectedTransaction};
   const records = <RecordsPage {...historyProps} filter={recordsFilter} onChangeFilter={setRecordsFilter} />;
   const reports = <ReportsPage {...historyProps} onDrillDownCategory={openRecords} />;
   const drawer = <>
@@ -290,7 +279,7 @@ export default function App() {
     <MemberNamesContext.Provider value={memberNames}>
       {desktop ? (
         <div className="relative h-dvh w-full overflow-hidden">
-          <DesktopWorkspace bookName={bookName} headline={headline} apiLink={<ApiCostLink {...cost} placement="header" />}
+          <DesktopWorkspace monthLabel={period.label} bookName={bookName} headline={headline} apiLink={<ApiCostLink {...cost} placement="header" />}
             cards={cards} accounts={<WalletPage {...walletProps} activeMember="lan" />}
             pocket={<WalletPage {...walletProps} activeMember="peter" />}
             center={center} navigate={navigate} drawer={drawer} onClose={back}
@@ -335,7 +324,7 @@ export default function App() {
                     </button>
                   ) : exitButton || (
                     <span className="text-[11.5px] font-medium text-ledger-ink-muted tabular-nums whitespace-nowrap">
-                      {activeTab === 'home' ? shiftMonth(currentMonthKey()).label : ''}
+                      {activeTab === 'home' ? period.label : ''}
                     </span>
                   )}
                 </div>

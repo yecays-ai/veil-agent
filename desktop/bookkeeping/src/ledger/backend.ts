@@ -1,6 +1,6 @@
-import {newId, DEFAULT_BACKGROUNDS, CARD_BACKGROUND_PRESETS, configurePeriod} from './ledger';
+import {newId, DEFAULT_BACKGROUNDS, CARD_BACKGROUND_PRESETS, billingPeriod} from './ledger';
 import type {
-  CardBackgroundPreset, CategoryMeta, MemberId, PeterReceiptItem, PeterWalletState, RealAccount, TransactionItem,
+  CardBackgroundPreset, CategoryMeta, MemberId, PeterReceiptItem, PeterWalletState, RealAccount, TransactionDraft, TransactionItem,
 } from '../types/ledger';
 
 // Electron file: frames report an opaque origin, so also check the sending window.
@@ -34,6 +34,8 @@ export function request<T = unknown>(path: string, body?: unknown) {
 }
 
 type LedgerSnapshot = {
+  period: ReturnType<typeof billingPeriod>;
+  currentRows: TransactionItem[];
   accounts: Required<RealAccount>[];
   transactions: TransactionItem[];
   categories: CategoryMeta[];
@@ -57,8 +59,7 @@ export type LedgerData = {
   ledger_revision: number;
   periods: Record<string, string>;
   accounts: Array<Omit<RealAccount, 'balance' | 'original'> & {balance_cents: number; opening_cents: number}>;
-  transactions: Array<Omit<TransactionItem, 'amount' | 'monthKey' | 'dateLabel' | 'dateGroupLabel' | 'original' | 'accountId'>
-    & TransactionItem['original'] & {accountId?: string | null}>;
+  transactions: TransactionDraft[];
   categories: CategoryMeta[];
   prefs: Omit<LedgerSnapshot['prefs'], 'walletPrefs'> & {
     walletPrefs?: Partial<Record<MemberId, {
@@ -71,17 +72,12 @@ export type LedgerData = {
 };
 
 export function snapshotToView(raw: LedgerData): LedgerSnapshot {
-  configurePeriod(raw.prefs.monthStartDay, raw.periods.current);
+  const period = billingPeriod(raw.periods.current, raw.prefs.monthStartDay);
   const accounts = raw.accounts.map(a => ({...a, original: a, balance: a.balance_cents / 100}));
-  const transactions = raw.transactions.map(t => {
-    const date = new Date(t.dateKey + 'T12:00:00');
-    const day = date.toLocaleDateString('zh-CN', {month: 'long', day: 'numeric'});
-    return {
-      ...t, original: t, accountId: t.accountId ?? undefined, amount: t.amount_cents / 100, monthKey: raw.periods[t.dateKey],
-      dateLabel: day, dateGroupLabel: day + ' · ' + date.toLocaleDateString('zh-CN', {weekday: 'short'}),
-      accountName: t.accountName || accounts.find(a => a.id === t.accountId)?.name || '未指定账户',
-    };
-  });
+  const transactions = raw.transactions.map(t => ({
+    ...t, original: t, monthKey: raw.periods[t.dateKey],
+    accountName: t.accountName || accounts.find(a => a.id === t.accountId)?.name || '未指定账户',
+  }));
   const prefsFor = (id: MemberId) => {
     const pref = raw.prefs.walletPrefs?.[id];
     const saved = pref?.background;
@@ -90,8 +86,13 @@ export function snapshotToView(raw: LedgerData): LedgerSnapshot {
     return {monthlyBudget: (pref?.monthlyBudget_cents ?? 0) / 100, background};
   };
   const walletPrefs = {lan: prefsFor('lan'), peter: prefsFor('peter')};
-  return {accounts, transactions, categories: raw.categories, prefs: {...raw.prefs, walletPrefs}};
+  const currentRows = transactions.filter(tx => tx.monthKey === period.key);
+  return {period, currentRows, accounts, transactions, categories: raw.categories, prefs: {...raw.prefs, walletPrefs}};
 }
+
+const receiptTime = new Intl.DateTimeFormat('zh-CN', {
+  hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+});
 
 export function walletToView(wallet: WalletData): PeterWalletState {
   return {
@@ -100,12 +101,13 @@ export function walletToView(wallet: WalletData): PeterWalletState {
     goalTitle: wallet.goal?.name || '',
     goalAmount: (wallet.goal?.amount_cents ?? 0) / 100,
     goalRemaining: (wallet.goal_remaining_cents ?? 0) / 100,
-    receipts: wallet.transactions.slice().reverse().map(r => ({
-      id: r.id, revision: r.revision, actionType: r.action, isTransfer: !!r.is_transfer,
-      title: r.reason, actor: r.actor, amount: r.amount_cents / 100,
-      timestamp: new Date(r.at).toLocaleString('zh-CN', {
-        hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-      }),
-    })),
+    receipts: wallet.transactions.slice().reverse().map(r => {
+      const time = Date.parse(r.at);
+      return {
+        id: r.id, revision: r.revision, actionType: r.action, isTransfer: !!r.is_transfer,
+        title: r.reason, actor: r.actor, amount: r.amount_cents / 100,
+        timestamp: Number.isFinite(time) ? receiptTime.format(time) : r.at,
+      };
+    }),
   };
 }

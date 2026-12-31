@@ -5,7 +5,7 @@ import { Calendar, ChevronLeft, ChevronRight, X } from 'lucide-react';
 import {BottomSheet, sheetPanelClass} from './BottomSheet';
 import {SpendingBars} from './CoupleSpendingChart';
 import {
-  currentMonthKey, shiftMonth, periodFilter,
+  shiftMonth, periodFilter, dateLabel,
   formatCurrency,
   getCategoryMeta, categoryTotals,
 } from '../ledger/ledger';
@@ -17,6 +17,7 @@ import {
 import { WarmCategoryIcon } from './HandDrawnIcons';
 
 interface ReportsPageProps {
+  currentMonth: string;
   categories: CategoryMeta[];
   transactions: TransactionItem[];
   onDrillDownCategory: (
@@ -28,44 +29,57 @@ interface ReportsPageProps {
 }
 
 type ReportPeriod = {mode: 'month' | 'year'; year: number; month: number};
-const currentPeriod = (): ReportPeriod => {
-  const key = currentMonthKey();
-  return {mode:'month',year:Number(key.slice(0,4)),month:Number(key.slice(5))};
+const currentPeriod = (key: string): ReportPeriod => {
+  return {mode: 'month', year: Number(key.slice(0, 4)), month: Number(key.slice(5))};
 };
 
-const PICKER_YEARS=Array.from({length:20},(_,i)=>new Date().getFullYear()-15+i);
-const yearWheelItems = PICKER_YEARS.map(value=>({value,label:`${value}年`}));
-const monthWheelItems = Array.from({length:12},(_,i)=>({value:i+1,label:`${i+1}月`}));
+const PICKER_YEARS = Array.from({length: 20}, (_, i) => new Date().getFullYear() - 15 + i);
+const yearWheelItems = PICKER_YEARS.map(value => ({value, label: `${value}年`}));
+const monthWheelItems = Array.from({length: 12}, (_, i) => ({value: i + 1, label: `${i + 1}月`}));
 const WHEEL_ITEM_HEIGHT = 44;
 
 interface WheelColumnProps {
- items:{value:number,label:string}[];
- selectedValue:number;
- onChange:(value:number)=>void;
- ariaLabel:string;
+  items: {value: number; label: string}[];
+  selectedValue: number;
+  onChange: (value: number) => void;
+  ariaLabel: string;
 }
-function WheelColumn({items,selectedValue,onChange,ariaLabel}:WheelColumnProps){
- const scroll=useRef<HTMLDivElement>(null);
- const index=Math.max(0,items.findIndex(item=>item.value===selectedValue));
- const initialized=useRef(false);
- useEffect(()=>{if(!initialized.current&&scroll.current){scroll.current.scrollTop=index*WHEEL_ITEM_HEIGHT;initialized.current=true}},[index]);
- return (
-  <div ref={scroll} aria-label={ariaLabel}
-    onScroll={event=>onChange(items[Math.max(0,Math.min(items.length-1,Math.round(event.currentTarget.scrollTop/WHEEL_ITEM_HEIGHT)))].value)}
-    className="relative z-10 h-[220px] flex-1 overflow-y-auto snap-y snap-mandatory no-scrollbar overscroll-contain">
-   <div className="h-[88px]"/>
-   {items.map((item,i)=>(
-     <button type="button" key={item.value} aria-pressed={item.value===selectedValue}
-       onClick={()=>{scroll.current?.scrollTo({top:i*WHEEL_ITEM_HEIGHT,behavior:'instant'});onChange(item.value)}}
-       className={'h-[44px] w-full snap-center flex items-center justify-center tabular-nums transition-all duration-150 select-none ' +
-         (i === index ? 'text-[20px] font-semibold text-ledger-ink' : Math.abs(i - index) === 1
-           ? 'text-[16px] font-medium text-ledger-ink-secondary opacity-75' : 'text-[13.5px] text-[#A89E94] opacity-55')}>
-       {item.label}
-     </button>
-   ))}
-   <div className="h-[88px]"/>
-  </div>
- );
+
+function WheelColumn({items, selectedValue, onChange, ariaLabel}: WheelColumnProps) {
+  const scroll = useRef<HTMLDivElement>(null);
+  const index = Math.max(0, items.findIndex(item => item.value === selectedValue));
+  const initialized = useRef(false);
+  useEffect(() => {
+    if (!initialized.current && scroll.current) {
+      scroll.current.scrollTop = index * WHEEL_ITEM_HEIGHT;
+      initialized.current = true;
+    }
+  }, [index]);
+
+  return (
+    <div ref={scroll} aria-label={ariaLabel}
+      onScroll={event => {
+        const nearest = Math.round(event.currentTarget.scrollTop / WHEEL_ITEM_HEIGHT);
+        const selected = Math.max(0, Math.min(items.length - 1, nearest));
+        onChange(items[selected].value);
+      }}
+      className="relative z-10 h-[220px] flex-1 overflow-y-auto snap-y snap-mandatory no-scrollbar overscroll-contain">
+      <div className="h-[88px]" />
+      {items.map((item, i) => (
+        <button type="button" key={item.value} aria-pressed={item.value === selectedValue}
+          onClick={() => {
+            scroll.current?.scrollTo({top: i * WHEEL_ITEM_HEIGHT, behavior: 'instant'});
+            onChange(item.value);
+          }}
+          className={'h-[44px] w-full snap-center flex items-center justify-center tabular-nums transition-all duration-150 select-none ' +
+            (i === index ? 'text-[20px] font-semibold text-ledger-ink' : Math.abs(i - index) === 1
+              ? 'text-[16px] font-medium text-ledger-ink-secondary opacity-75' : 'text-[13.5px] text-[#A89E94] opacity-55')}>
+          {item.label}
+        </button>
+      ))}
+      <div className="h-[88px]" />
+    </div>
+  );
 }
 
 function PeriodPicker({period, onSelect, onClose}: {
@@ -221,7 +235,7 @@ function CategoryBreakdown({slices, reportType, onDrill}: {
 
 export const ReportsPage: React.FC<ReportsPageProps> = (props) => {
   const [selection, setSelection] = useState<ReportPeriod | null>(null);
-  const period = selection ?? currentPeriod();
+  const period = selection ?? currentPeriod(props.currentMonth);
   const names = useMemberNames();
   const {mode:periodMode,year:selectedYear,month:selectedMonth} = period;
   const [reportType, setReportType] = useState<'expense' | 'income'>('expense');
@@ -261,17 +275,17 @@ export const ReportsPage: React.FC<ReportsPageProps> = (props) => {
       const b = bucketMap.get(key) ?? {
         id: key,
         shortLabel: monthly ? `${Number(tx.dateKey.slice(8))}日` : `${month}月`,
-        fullLabel: monthly ? tx.dateGroupLabel : `${selectedYear}年${month}月`,
+        fullLabel: monthly ? dateLabel(tx.dateKey, true) : `${selectedYear}年${month}月`,
         cents: {lan: 0, peter: 0},
       };
-      b.cents[tx.memberId] += tx.original.amount_cents;
+      b.cents[tx.memberId] += tx.amount_cents;
       bucketMap.set(key, b);
     }
 
     return {
       ...categoryTotals(props.categories, list),
       barBuckets: Array.from(bucketMap.values()).sort((a, b) => a.id.localeCompare(b.id)),
-      topItems: list.sort((a, b) => b.amount - a.amount).slice(0, 3),
+      topItems: list.sort((a, b) => b.amount_cents - a.amount_cents).slice(0, 3),
     };
   }, [props.categories, props.transactions, periodMode, drillKey, selectedYear, reportType]);
 
@@ -416,7 +430,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = (props) => {
                         {tx.title}
                       </div>
                       <div className="text-[10.5px] text-ledger-ink-muted">
-                        {names[tx.memberId]} · {tx.dateLabel}
+                        {names[tx.memberId]} · {dateLabel(tx.dateKey)}
                       </div>
                     </div>
                   </div>
@@ -426,7 +440,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = (props) => {
                       reportType === 'income' ? 'text-[#4E8A74]' : 'text-ledger-ink'
                     }`}
                   >
-                    ¥{formatCurrency(tx.amount)}
+                    ¥{formatCurrency(tx.amount_cents / 100)}
                   </span>
                 </button>
               );

@@ -65,20 +65,16 @@ def transaction_order(row):
     return row['dateKey'], row['timeLabel'], row['id']
 
 
-def get_state(db, wallet, *, transactions=None, ordered=True):
+def get_state(db, wallet):
     rows = {}
     for table in TABLES:
-        if table == 'transactions' and transactions is not None:
-            rows[table] = transactions
-            continue
         order = '' if table == 'transactions' else ' ORDER BY id'
         rows[table] = [json.loads(data) for data, in db.execute(f'SELECT data FROM {table}' + order)]
     rows['prefs'] = json.loads(db.execute('SELECT data FROM prefs').fetchone()[0])
     rows['wallet'] = wallet
-    accounts = {a['id']: a for a in rows['accounts']}
-    alipay = accounts[DEFAULT_ACCOUNT['id']]
+    alipay = next(a for a in rows['accounts'] if a['id'] == DEFAULT_ACCOUNT['id'])
     # Project settled transfers once from their wallet receipts, before deriving account balances.
-    for row in wallet['transactions'] if transactions is None else ():
+    for row in wallet['transactions']:
         if row.get('is_transfer'):
             category = 'allowance' if row['action'] == 'reward' else 'allowance_return'
             stamp = datetime.fromisoformat(row['at']).astimezone()
@@ -89,6 +85,12 @@ def get_state(db, wallet, *, transactions=None, ordered=True):
                 'dateKey': stamp.date().isoformat(), 'timeLabel': stamp.strftime('%H:%M'),
                 'note': '聊天转账 · 零花钱', 'accountId': alipay['id'], 'accountName': alipay['name'], 'isShared': False,
             })
+    recalculate_balances(rows)
+    return rows
+
+
+def recalculate_balances(rows):
+    accounts = {a['id']: a for a in rows['accounts']}
     for a in accounts.values():
         a['balance_cents'] = a['opening_cents']
     totals = Counter()
@@ -99,9 +101,6 @@ def get_state(db, wallet, *, transactions=None, ordered=True):
     cents(sum(cents(a['balance_cents']) for a in accounts.values()))
     cents(totals['income'])
     cents(totals['expense'])
-    if ordered:
-        rows['transactions'].sort(key=transaction_order, reverse=True)
-    return rows
 
 
 def save(db, table, item):
@@ -168,7 +167,7 @@ def validate_entity(table, data, state, current, *, importing=False):
     return item
 
 
-def merge_prefs(existing, data):
+def merge_prefs(existing, data, *, expected):
     require(isinstance(data, dict) and not set(data) - set(DEFAULT_PREFS))
     result = {**existing}
     for key in ('bookName','homeHeadline'):
@@ -182,7 +181,11 @@ def merge_prefs(existing, data):
         result['walletPrefs'] = {**existing['walletPrefs']}
         for member, fields in data['walletPrefs'].items():
             require(isinstance(fields,dict) and not set(fields) - {'monthlyBudget_cents','background'})
-            p = {**result['walletPrefs'][member], **fields}
+            previous = existing['walletPrefs'][member]
+            if 'monthlyBudget_cents' in fields and expected is not None:
+                require(type(expected.get(member)) is int and expected[member] == previous['monthlyBudget_cents'],
+                        '本月预算已变更，请重新打开后再操作。')
+            p = {**previous, **fields}
             require(cents(p['monthlyBudget_cents']) >= 0)
             if 'background' in p:
                 bg = p['background']
@@ -238,7 +241,7 @@ def import_data(data, state):
         opening = cents(calibration - delta)
         require(restore or opening == account['opening_cents'], 'Import conflicts with existing entry.')
         account['opening_cents'] = opening
-    result['prefs'] = merge_prefs(state['prefs'], data.get('prefs', {}))
+    result['prefs'] = merge_prefs(state['prefs'], data.get('prefs', {}), expected=None)
     return result, restore
 
 
@@ -249,6 +252,7 @@ def execute(chat, body=None, *, actor='user', record_id=None):
 
     def receipt(rows):
         if actor == 'user':
+            rows['transactions'].sort(key=transaction_order, reverse=True)
             rows['ledger_revision'] = getattr(chat, 'ledger_revision', 0)
         return rows
 
@@ -266,9 +270,8 @@ def execute(chat, body=None, *, actor='user', record_id=None):
         require(body is None or isinstance(body, dict))
         action = body.get('action') if body is not None else 'view'
         require(isinstance(action, str))
-        transaction_edit = ACTION_TABLE.get(action) == 'transactions'
         try:
-            state = get_state(db, wallet, ordered=not transaction_edit and actor == 'user')
+            state = get_state(db, wallet)
         except ToolRejected as exc:
             raise UserError('Stored bookkeeping balances are invalid; keep the data folder intact.') from exc
         data = body.get('data', {}) if body else {}
@@ -277,12 +280,15 @@ def execute(chat, body=None, *, actor='user', record_id=None):
         if action == 'view':
             return receipt(state)
         if action in ('import_preview','import_commit'):
+            state['transactions'].sort(key=transaction_order, reverse=True)
             merged, restore = import_data(data, state)
             token = hashlib.sha256(dump([state,data]).encode()).hexdigest()
             if action == 'import_preview':
                 counts = {k: len({r['id'] for r in merged[k]} - {r['id'] for r in state[k]}) for k in TABLES}
                 return dict(token=token, restore=restore, counts=counts)
             require(body.get('token') == token, 'Ledger changed. Preview import again.')
+            if not restore and all(len(merged[k]) == len(state[k]) for k in TABLES):
+                return receipt(state)
             if restore:
                 db.execute('DELETE FROM categories')
             # A merge only appends rows. Never write back existing rows or wallet projections.
@@ -292,8 +298,15 @@ def execute(chat, body=None, *, actor='user', record_id=None):
                     save(db, table, {k: v for k, v in item.items() if k != 'balance_cents'})
             if restore:
                 db.execute('UPDATE prefs SET data=?', (dump(merged['prefs']),))
+            state = get_state(db, wallet)
         elif action == 'save_prefs':
-            db.execute('UPDATE prefs SET data=?',(dump(merge_prefs(state['prefs'],data)),))
+            expected = body.get('expected', {})
+            require(isinstance(expected, dict))
+            prefs = merge_prefs(state['prefs'], data, expected=expected)
+            if prefs == state['prefs']:
+                return receipt(state)
+            db.execute('UPDATE prefs SET data=?', (dump(prefs),))
+            state['prefs'] = prefs
         else:
             table = ACTION_TABLE.get(action)
             require(table is not None, 'Unknown bookkeeping action.')
@@ -312,16 +325,17 @@ def execute(chat, body=None, *, actor='user', record_id=None):
 
             if deleting:
                 require(not ident.startswith('wallet-transfer:'), 'Edit this receipt in the virtual wallet.')
+                if current is None:
+                    return receipt(state)
                 if table == 'accounts':
                     require(ident != DEFAULT_ACCOUNT['id'], 'This item is used by chat transfers.')
                     for tx in state['transactions']:
                         if tx.get('accountId') == ident:
-                            save(db, 'transactions', {**tx, 'accountId': None})
+                            tx['accountId'] = None
+                            save(db, 'transactions', tx)
                 elif table == 'categories':
                     require(ident not in TRANSFER_TYPES, 'This item is used by chat transfers.')
                     require(not any(t['category'] == ident for t in state['transactions']), 'This item is used by transactions.')
-                else:
-                    notice = current
                 db.execute(f'DELETE FROM {table} WHERE id=?', (ident,))
             else:
                 if action == 'add_transaction' and not data.get('accountId'):
@@ -330,26 +344,22 @@ def execute(chat, body=None, *, actor='user', record_id=None):
                 if action == 'edit_transaction':
                     require(current is not None, 'Transaction no longer exists.')
                 if item == current:
-                    if transaction_edit:
-                        state['transactions'].sort(key=transaction_order, reverse=True)
                     return receipt(state)
                 if action == 'add_transaction':
                     require(current is None, 'Transaction ID already exists.')
                 save(db, table, item)
-                if table == 'transactions':
-                    notice = item
-        # Transaction writes cannot change the wallet projection. Reuse validated rows.
-        transactions = None
-        if transaction_edit:
-            transactions = [row for row in state['transactions'] if row is not current]
+            if table == 'transactions':
+                notice = current if deleting else item
+            if current is not None:
+                state[table].remove(current)
             if not deleting:
-                transactions.append(item)
-        result = get_state(db, wallet, transactions=transactions, ordered=actor == 'user')
-        changed = (not deleting or current is not None) if transaction_edit else result != state
-        if changed:
-            db.commit()
-            mark_ledger_changed(chat)
-        receipt(result)
+                state[table].append(item)
+            if table != 'transactions':
+                state[table].sort(key=lambda row: row['id'])
+            recalculate_balances(state)
+        db.commit()
+        mark_ledger_changed(chat)
+        result = receipt(state)
     if notice:
         from veil.interaction import _append_event
         try:
@@ -362,7 +372,7 @@ def execute(chat, body=None, *, actor='user', record_id=None):
 
 
 BOOKKEEPING_TOOL = {'type':'function','function':{
-    'name':'ledger','description':'Shared ledger: filtered totals, balances and current budgets. Record only real transactions with known amounts (lan=user, peter=character). Exclude virtual allowance and API usage.',
+    'name':'ledger','description':'Shared ledger: filtered history/totals, balances, current budgets regardless of filter. Record known real amounts only (lan=user, peter=character). Exclude virtual allowance and API usage.',
     'parameters':{'type':'object','properties':{
         'action':{'type':'string','enum':['view','add_transaction']},
         'memberId':{'type':'string','enum':['lan','peter']},
@@ -420,21 +430,26 @@ def invoke(chat, args, record_id):
         except (TypeError, ValueError):
             raise ToolRejected('Use YYYY-MM or current for month.') from None
         require(first.isoformat()[:7] == month, 'Use YYYY-MM or current for month.')
-    matches, spent = [], Counter()
-    income = 0
+    matches = []
+    current_spent = Counter()
+    income = expense = 0
     for row in result['transactions']:
-        if (member and row['memberId'] != member) or (month and period_key(row['dateKey'], start_day) != month):
+        if member and row['memberId'] != member:
+            continue
+        row_month = period_key(row['dateKey'], start_day)
+        if row_month == current and row['type'] == 'expense':
+            current_spent[row['memberId']] += row['amount_cents']
+        if month and row_month != month:
             continue
         matches.append(row)
         if row['type'] == 'income':
             income += row['amount_cents']
         elif row['type'] == 'expense':
-            spent[row['memberId']] += row['amount_cents']
-    expense = sum(spent.values())
+            expense += row['amount_cents']
     budgets = {}
     for who in (member,) if member else ('lan', 'peter'):
-        budget = prefs['walletPrefs'][who]['monthlyBudget_cents'] if month == current else 0
-        budgets[who] = {'budget_cents': budget or None, 'remaining_cents': budget - spent[who] if budget else None}
+        budget = prefs['walletPrefs'][who]['monthlyBudget_cents']
+        budgets[who] = {'budget_cents': budget or None, 'remaining_cents': budget - current_spent[who] if budget else None}
     result['summary'] = {'memberId': member, 'month': month or None, 'current_month': current, 'month_start_day': start_day,
                          'income_cents': income, 'expense_cents': expense, 'net_cents': income-expense,
                          'real_accounts_total_balance_cents': sum(a['balance_cents'] for a in result['accounts']),

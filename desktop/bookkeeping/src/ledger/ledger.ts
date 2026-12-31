@@ -3,39 +3,46 @@ import midtownNight from '../assets/images/card_bg_midtown_night_1798053950185.j
 import crimsonSilk from '../assets/images/card_bg_crimson_silk_1798053951428.jpg';
 import { CardBackgroundPreset, CategoryMeta, TransactionCategory, TransactionItem } from '../types/ledger';
 
-export const localDate = (date = new Date()) => [String(date.getFullYear()).padStart(4,'0'), String(date.getMonth()+1).padStart(2,'0'), String(date.getDate()).padStart(2,'0')].join('-');
-let cycleStart = 1, currentPeriod = '';
-export const currentMonthKey = () => currentPeriod;
-export function daysLeftInMonth() {
+export function localDate(date = new Date()) {
+  const year = String(date.getFullYear()).padStart(4, '0');
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  return [year, month, String(date.getDate()).padStart(2, '0')].join('-');
+}
+
+export function billingPeriod(key: string, startDay: number) {
+  const [year, month] = key.split('-').map(Number);
+  const start = new Date(year, month - 1, startDay);
+  const end = new Date(year, month, startDay);
   const today = new Date();
   today.setHours(0, 0, 0, 0);
-  const [, end] = monthBounds();
-  return Math.max(1, Math.round((end.getTime() - today.getTime()) / 86400000));
+  const daysLeft = Math.max(1, Math.round((end.getTime() - today.getTime()) / 86400000));
+  return {key, start, end, daysLeft, label: shiftMonth(key).label};
 }
-export function configurePeriod(day: number, current: string) {
-  cycleStart = day;
-  currentPeriod = current;
+
+export function weekStart() {
+  const today = new Date();
+  today.setDate(today.getDate() - (today.getDay() + 6) % 7);
+  return localDate(today);
 }
-export function weekStart(){const d=new Date();d.setDate(d.getDate()-((d.getDay()+6)%7));return localDate(d);}
+
 export function periodFilter(key: string) {
   if (key === 'today' || key === 'week') {
     const end = localDate();
     const start = key === 'week' ? weekStart() : end;
     return (tx: TransactionItem) => tx.dateKey >= start && tx.dateKey <= end;
   }
-  const period = key === 'year' ? currentMonthKey().slice(0, 4) : key;
-  return (tx: TransactionItem) => period.length === 4
-    ? tx.monthKey.startsWith(period + '-')
-    : tx.monthKey === period;
+  return (tx: TransactionItem) => key.length === 4
+    ? tx.monthKey.startsWith(key + '-')
+    : tx.monthKey === key;
 }
-export function monthBounds(key=currentMonthKey()){
- const [y,m]=key.split('-').map(Number);return [new Date(y,m-1,cycleStart),new Date(y,m,cycleStart)];
+
+export function shiftMonth(key: string, offset = 0) {
+  const [year, month] = key.split('-').map(Number);
+  const date = new Date(2000, 0, 1);
+  date.setFullYear(year, month - 1 + offset);
+  return {key: localDate(date).slice(0, 7), label: date.toLocaleDateString('zh-CN', {year: 'numeric', month: 'long'})};
 }
-export function shiftMonth(key:string,offset=0){
- const [year,month]=key.split('-').map(Number),d=new Date(2000,0,1);
- d.setFullYear(year,month-1+offset);
- return {key:localDate(d).slice(0,7),label:d.toLocaleDateString('zh-CN',{year:'numeric',month:'long'})};
-}
+
 export const CATEGORY_COLOR_SWATCHES: { color: string; tintBg: string; name: string }[] = [
   { color: '#5B9A8E', tintBg: 'bg-[#EEF6F4]', name: '雾青' },
   { color: '#5B7FA3', tintBg: 'bg-[#EEF3F7]', name: '丹宁' },
@@ -109,11 +116,27 @@ export const DEFAULT_BACKGROUNDS = {
   peter: CARD_BACKGROUND_PRESETS[1],
 };
 
+const currency = new Intl.NumberFormat('zh-CN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const day = new Intl.DateTimeFormat('zh-CN', {month: 'long', day: 'numeric'});
+const weekday = new Intl.DateTimeFormat('zh-CN', {weekday: 'short'});
+
+export function dateLabel(key: string, withWeekday = false) {
+  const date = new Date(key + 'T12:00:00');
+  return withWeekday ? day.format(date) + ' · ' + weekday.format(date) : day.format(date);
+}
+
+export function amountInput(raw: string) {
+  const value = raw.trim().replace(/^[¥￥]\s*/, '');
+  if (!/^(?:\d*|\d{1,3}(?:,\d{3})+)(?:\.\d{0,2})?$/.test(value)) return null;
+  return value.replaceAll(',', '');
+}
+
+export function toCents(amount: number) {
+  return Math.round(amount * 100);
+}
+
 export function formatCurrency(value: number): string {
-  return Number.isFinite(value) ? value.toLocaleString('zh-CN', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }) : '—';
+  return Number.isFinite(value) ? currency.format(value) : '—';
 }
 
 export function formatSignedCurrency(value: number): string {
@@ -126,7 +149,7 @@ export function categoryTotals(categories: CategoryMeta[], rows: TransactionItem
   const counts = new Map<string, {count: number; lan: number; peter: number}>();
   const cents = {lan: 0, peter: 0, shared: 0};
   for (const row of rows) {
-    const amount = row.original.amount_cents;
+    const amount = row.amount_cents;
     const group = counts.get(row.category) ?? {count: 0, lan: 0, peter: 0};
     group.count++;
     group[row.memberId] += amount;
@@ -157,17 +180,21 @@ export function categoryTotals(categories: CategoryMeta[], rows: TransactionItem
 
 export function totals(rows: TransactionItem[]) {
   const cents = {income: 0, expense: 0};
-  for (const row of rows) cents[row.type] += row.original.amount_cents;
+  for (const row of rows) cents[row.type] += row.amount_cents;
   return {income: cents.income / 100, expense: cents.expense / 100};
 }
 
-export function groupRecords(rows:TransactionItem[]){
- const groups=new Map<string,TransactionItem[]>();
- for(const row of rows){const list=groups.get(row.dateKey)||[];list.push(row);groups.set(row.dateKey,list)}
- return Array.from(groups,([dateKey,items])=>{
-  const {income,expense}=totals(items);
-  return {dateKey,label:items[0].dateGroupLabel,dayIncome:income,dayExpense:expense,items};
- });
+export function groupRecords(rows: TransactionItem[]) {
+  const groups = new Map<string, TransactionItem[]>();
+  for (const row of rows) {
+    const items = groups.get(row.dateKey);
+    if (items) items.push(row);
+    else groups.set(row.dateKey, [row]);
+  }
+  return Array.from(groups, ([dateKey, items]) => {
+    const {income, expense} = totals(items);
+    return {dateKey, label: dateLabel(dateKey, true), dayIncome: income, dayExpense: expense, items};
+  });
 }
 
 export const newId=()=>crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');

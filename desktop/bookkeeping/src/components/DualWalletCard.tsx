@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, ArrowLeftRight, ChevronRight, Image as ImageIcon } from 'lucide-react';
-import { daysLeftInMonth, DEFAULT_BACKGROUNDS, formatCurrency } from '../ledger/ledger';
+import { DEFAULT_BACKGROUNDS, formatCurrency } from '../ledger/ledger';
 import { MemberId, WalletProfile } from '../types/ledger';
 import { CornerWebFiligree, MinimalSpiderMark, SilkHeartMark } from './SpiderMotifs';
 
 interface DualWalletCardProps {
+  daysLeft: number;
   wallets: Record<MemberId, WalletProfile>;
   activeSide: MemberId;
   onSelectSide: (side: MemberId) => void;
@@ -183,7 +184,7 @@ export const DualWalletCard: React.FC<DualWalletCardProps> = (props) => {
               </span>
             )}
 
-            <span className="text-[#FFF8F0]/72">月末剩 {daysLeftInMonth()} 天</span>
+            <span className="text-[#FFF8F0]/72">月末剩 {props.daysLeft} 天</span>
           </div>
 
           <div className="relative h-[5px] w-full rounded-full bg-[#FFF8F0]/20 overflow-visible">

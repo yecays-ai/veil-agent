@@ -1,7 +1,7 @@
 import { useMemberNames } from '../ledger/memberNames';
 import {BottomSheet,sheetPanelClass,SheetClose} from './BottomSheet';
 import React, {useState} from 'react';
-import { getCategoryMeta } from '../ledger/ledger';
+import { dateLabel, getCategoryMeta, toCents } from '../ledger/ledger';
 import { CategoryMeta, RealAccount, TransactionDraft, TransactionItem } from '../types/ledger';
 import { WarmCategoryIcon } from './HandDrawnIcons';
 import { MinimalSpiderMark, SilkHeartMark } from './SpiderMotifs';
@@ -22,7 +22,7 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
   onClose,onSave,onDelete,onOpenReceipt,
 }) => {
   const names = useMemberNames();
-  const [amount, setAmount] = useState(String(transaction.amount));
+  const [amount, setAmount] = useState(String(transaction.amount_cents / 100));
   const [note, setNote] = useState(transaction.note || '');
   const [title, setTitle] = useState(transaction.title || '');
   const [accountId, setAccountId] = useState(() =>
@@ -35,7 +35,7 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
   const {linkedReceiptId} = transaction;
   const save = (event: React.FormEvent) => {
     event.preventDefault();
-    if (!linkedReceiptId) onSave({...transaction, amount: Number(amount), title: title.trim(), note, accountId});
+    if (!linkedReceiptId) onSave({...transaction.original, amount_cents: toCents(Number(amount)), title: title.trim(), note, accountId});
   };
 
   return (
@@ -108,7 +108,7 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
           <div className="flex items-center justify-between">
             <span className="text-ledger-ink-muted">时间</span>
             <span className="text-ledger-ink tabular-nums">
-              {transaction.dateLabel} {transaction.timeLabel}
+              {dateLabel(transaction.dateKey)} {transaction.timeLabel}
             </span>
           </div>
 

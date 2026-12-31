@@ -14,7 +14,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import {newId, localDate, formatCurrency } from '../ledger/ledger';
+import {newId, localDate, formatCurrency, toCents } from '../ledger/ledger';
 import {
   CategoryMeta,
   MemberId,
@@ -40,9 +40,9 @@ const dateOptions=()=>Array.from({length:3},(_,i)=>{
   return {dateKey:localDate(d),shortLabel,fullLabel:dateLabel};
 });
 
-function evaluateExpression(expr: string) {
+function expressionCents(expr: string) {
   const terms = expr.match(/[+-]?[^+-]+/g) ?? [];
-  return terms.reduce((cents, term) => cents + Math.round(Number(term) * 100), 0) / 100;
+  return terms.reduce((cents, term) => cents + toCents(Number(term)), 0);
 }
 
 export const AddRecordPage: React.FC<AddRecordPageProps> = (props) => {
@@ -85,7 +85,8 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = (props) => {
     });
   };
 
-  const computedAmount = evaluateExpression(exprStr);
+  const amountCents = expressionCents(exprStr);
+  const computedAmount = amountCents / 100;
   const positive = Number.isFinite(computedAmount) && computedAmount > 0;
   const canSave = !saving && positive && !!activeCatMeta && props.accounts.some(a => a.id === accountId);
 
@@ -101,7 +102,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = (props) => {
     const trimmedNote = note.trim();
     const data = {
       title: trimmedNote || activeCatMeta.label, category: activeCatMeta.id,
-      memberId, type, amount: computedAmount, dateKey, isShared, note: trimmedNote, accountId,
+      memberId, type, amount_cents: amountCents, dateKey, isShared, note: trimmedNote, accountId,
     };
     const key = JSON.stringify(data);
     if (pending.current?.key !== key) {
