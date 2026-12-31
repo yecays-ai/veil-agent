@@ -2051,6 +2051,36 @@ daily_budget_cny = "2"
         self.assertEqual(activity_actions(shown)[0]['state'], 'succeeded')
         self.assertEqual(row['tools'][0]['state'], '待确认')
 
+    def test_foreground_checkpoint_keeps_the_request_when_two_goals_have_effects(self):
+        from veil.tools.tools_agent import FilesystemTools
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 8},
+                      provider={**self.cfg.provider, 'max_input_tokens': 60000})
+        files = FilesystemTools(self.root, cfg, self.store)
+        chat = Chat(cfg, self.store, self.budget, self.model, **file_tool_options(files))
+        steps = []
+        for title, path in [('Atlas A', 'a.txt'), ('Birch B', 'b.txt')]:
+            steps.extend([(title, 'quest_update', dict(action='create', title=title, goal=title)),
+                          (path, 'scribble', dict(path='lab/' + path, content=title))])
+        self.model.side_effect = [(_tool_message(*steps), 60, 8, 0), (_text_message('Done'), 30, 3, 0),
+                                  (_text_message('Hello'), 20, 3, 0)]
+        request = 'Prepare two independent drafts.'
+        chat.send(request)
+        self.assertEqual([(files.lab / path).read_text(encoding='utf-8') for path in ('a.txt', 'b.txt')],
+                         ['Atlas A', 'Birch B'])
+        goals = {task['title']: key for key, task in chat.long_tasks.read_all().items()}
+        facts = chat.investigation.read()['evidence']
+        self.assertEqual([row['long_task_id'] for row in facts if row['tool'] == 'scribble'],
+                         [goals['Atlas A'], goals['Birch B']])
+        chat.investigation.capture_work()
+        chat.send('Hello')
+        context = next(m['content'] for m in self.model.call_args.args[0]
+                       if 'Program-recorded work checkpoint' in str(m['content']))
+        self.assertIn('goal: ' + request + ' [your earlier request]', context)
+        self.assertIn('a.txt', context)
+        self.assertIn('b.txt', context)
+        self.assertNotIn('Birch B [long task]', context)
+
     def test_focused_goal_is_not_interrupted_by_pausing_a_different_goal(self):
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
         chat = Chat(cfg, self.store, self.budget, self.model)

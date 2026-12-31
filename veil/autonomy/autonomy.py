@@ -660,10 +660,11 @@ class AutonomyController:
 
     def send_wake(self, **send):
         context = self._context(self.chat.bg.wake_reason)
-        answer = self.chat.send(context.text, autonomy=True, memory_query=context.memory_query, **send)
-        if self.chat.bg.turn and self.chat.bg.turn.actual_model:
-            self._mark_missed_reported()
-        return answer
+        try:
+            return self.chat.send(context.text, autonomy=True, memory_query=context.memory_query, **send)
+        finally:
+            if self.chat.bg.turn and self.chat.bg.turn.model_received_input:
+                self._mark_missed_reported()
 
     def _missed_alarm_text(self):
         try:
@@ -771,10 +772,12 @@ class AutonomyController:
                 delivery.close()
                 self.active = False
             if ids:
-                if bg and bg.turn and bg.turn.actual_model:
+                turn = bg.turn if bg else None
+                if turn and turn.model_received_input:
                     self._transition_alarms(ids, 'consumed')
                 else:
-                    self._transition_alarms(ids, 'missed', 'wake stopped before model dispatch')
+                    reason = 'delivery unconfirmed' if turn and turn.actual_model else 'wake stopped before model dispatch'
+                    self._transition_alarms(ids, 'missed', reason)
             if not self.rows or self.rows[-1].get('started_at') != started_at:
                 self._append(record)
             self.active_path.unlink(missing_ok=True)

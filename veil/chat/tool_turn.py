@@ -204,6 +204,7 @@ class ToolTurn:
         chat = self.chat
         if chat.turn is not self.turn:
             return
+        self.turn.model_received_input = True
         self.accept_read_receipts(model_messages)
         if (not self.turn.autonomy and self.context.work_checkpoint and chat.investigation.pending_work_injection
                 and any(m.get('role') == 'system' and m.get('content') == self.context.work_checkpoint for m in model_messages)):
@@ -322,7 +323,8 @@ class ToolTurn:
             return None
         if switched:
             self.journal.route_changed()
-        self._confirm_delivery(model_messages)
+        if response is not None:
+            self._confirm_delivery(model_messages)
         if step_cfg.provider != self.context.cfg.provider:
             self.context.set_provider(step_cfg, self.chat.budget.input_token_ratio(step_cfg))
         else:

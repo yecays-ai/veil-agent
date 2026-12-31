@@ -249,6 +249,45 @@ class WakeControlTests(unittest.TestCase):
             self.assertIn(note['reason'], seen)
         self.assertFalse(self.controller._missed_alarm_text())
 
+    def test_provider_rejection_preserves_unconfirmed_alarm_and_old_missed_notice(self):
+        from veil.core.agent_types import RequestFailed
+        old = dict(self.past_alarm('old', 2, 'Previous note'), state='missed')
+        self.controller._save_alarms([old, self.past_alarm('due', 1, 'New note')])
+        self.assertTrue(self.controller.claim_due())
+        self.chat.model.side_effect = RequestFailed('Provider explicitly rejected this request')
+        self.controller.run()
+        self.chat.model.assert_called_once()
+        missed = self.controller._missed_alarm_text()
+        for text in ('Previous note', 'New note', 'delivery unconfirmed'):
+            self.assertIn(text, missed)
+        self.assertFalse(self.controller.claim_due(allow_periodic=False))
+        self.chat.model.side_effect = None
+        self.controller.run()
+        self.assertIn('Previous note', str(self.chat.model.call_args))
+        self.assertIn('New note', str(self.chat.model.call_args))
+        self.assertFalse(self.controller._missed_alarm_text())
+
+    def test_first_model_receipt_survives_later_tool_round_failure(self):
+        from dataclasses import replace
+        from tests.chat_fixture import _tool_message
+        from veil.core.agent_types import RequestFailed
+        cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 24000},
+                      tools={'enabled': True, 'max_steps': 4})
+        chat = Chat(cfg, self.store, self.chat.budget, self.chat.model)
+        runner = AutonomyController(chat, self.controller.hub)
+        old = dict(self.past_alarm('old', 2, 'Previous note'), state='missed')
+        runner._save_alarms([old, self.past_alarm('due', 1, 'New note')])
+        self.assertTrue(runner.claim_due())
+        chat.model.side_effect = [(_tool_message(('calendar', 'life_record', {'action': 'list', 'kind': 'note'})), 20, 5, 0),
+                                  RequestFailed('Second model call failed')]
+        runner.run()
+        self.assertEqual(chat.model.call_count, 2, runner.rows[-1])
+        self.assertEqual(runner.rows[-1]['tools'][0]['state'], '成功')
+        states = {a['alarm_id']: a for a in runner._read_alarms()}
+        self.assertEqual(states['due']['state'], 'consumed')
+        self.assertTrue(states['old']['missed_reported'])
+        self.assertFalse(runner._missed_alarm_text())
+
     def test_missed_alarms_are_reported_together_once(self):
         self.controller._save_alarms(self.controller._read_alarms() + [self.past_alarm('a1', 3, 'Check the poem.')])
         self.controller._save_alarms(self.controller._read_alarms() + [self.past_alarm('a2', 1, 'Tell Lan good morning.')])

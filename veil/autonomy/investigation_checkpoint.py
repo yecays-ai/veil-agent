@@ -193,8 +193,11 @@ class InvestigationCheckpoint:
                         'status': 'active', 'reason': '', 'evidence': [], 'updated_at': now()}
                 if isinstance(previous_work, dict):
                     task['work'] = previous_work
-            if goal_id:
+            # A request checkpoint may be titled by one goal only while all its evidence belongs to it.
+            if not task['evidence'] and goal_id:
                 task['long_task_id'] = goal_id
+            elif task.get('long_task_id') != goal_id:
+                task.pop('long_task_id', None)
             from veil.tools.tool_facts import safe_tool_activity_detail
             if side_effect is None:
                 side_effect = requires_replay_guard(name, arguments, None)
@@ -203,6 +206,8 @@ class InvestigationCheckpoint:
             item = {'time': now(), 'tool': name, 'call': _signature(name, arguments),
                     'state': state, 'read_only': not side_effect,
                     'source': str(summary)[:240], 'evidence': safe_tool_activity_detail(result, limit=600)}
+            if goal_id:
+                item['long_task_id'] = goal_id
             if call_id:
                 item.update(request_id=request_id, call_id=call_id)
             # A user-confirmed nonexecution can legitimately precede a new call. Retire

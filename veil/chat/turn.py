@@ -43,6 +43,7 @@ class TurnState:
     memory_kinds: dict = field(default_factory=dict)
     captures: dict = field(default_factory=dict)
     actual_model: Any = None
+    model_received_input: bool = False
     next_reservation: str | None = None
     transient_image_rejected: bool = False
     omit_chat_decoration: bool = False
