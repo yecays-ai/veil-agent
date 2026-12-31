@@ -3132,13 +3132,18 @@ class WebTests(unittest.TestCase):
         path = chat.life_records.path
         intact = path.read_bytes()
         path.write_text('{', encoding='utf-8')
-        action = self.hub.input_fn()
+        with patch.object(self.hub.input_coordinator, 'take',
+                          side_effect=[None, AssertionError('calendar poll did not return an action')]):
+            action = self.hub.input_fn()
         self.assertEqual(action.action, 'scheduled_notice')
         self.hub.output(action.payload)
         self.assertIn('日历提醒读取失败', self.hub.events[-1]['text'])
+        self.assertEqual(path.read_bytes(), b'{')
         path.write_bytes(intact)
         self.hub.next_calendar_poll = 0
-        action = self.hub.input_fn()
+        with patch.object(self.hub.input_coordinator, 'take',
+                          side_effect=[None, AssertionError('calendar poll did not return an action')]):
+            action = self.hub.input_fn()
         self.assertEqual(action.action, 'calendar_reminder_due')
         self.assertEqual(action.payload['id'], event['id'])
 

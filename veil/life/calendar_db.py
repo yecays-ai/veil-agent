@@ -122,6 +122,7 @@ class CalendarDB:
                 return
             self.path.parent.mkdir(parents=True, exist_ok=True)
             try:
+                existing = self.path.exists() and self.path.stat().st_size > 0
                 with closing(sqlite3.connect(self.path)) as db, db:
                     db.execute('PRAGMA foreign_keys=ON')
                     db.create_function('effective_state', 3, effective_state, deterministic=True)
@@ -131,6 +132,9 @@ class CalendarDB:
                     if version not in (0, SCHEMA_VERSION):
                         raise ValueError('Unsupported calendar database version')
                     if not version:
+                        # Some SQLite builds accept a truncated file as an empty database.
+                        if existing:
+                            raise OSError('Unrecognized calendar database; original retained')
                         create_schema(db)
                         self.migrate(self.path.parent, db)
                         db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
