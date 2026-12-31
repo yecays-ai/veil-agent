@@ -5,7 +5,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 HISTORY_LIMIT = 50
 SCHEMA = """
 CREATE TABLE checks(day TEXT, id TEXT, body TEXT NOT NULL, PRIMARY KEY(day,id));
@@ -14,7 +14,7 @@ CREATE TABLE periods(start TEXT PRIMARY KEY, end TEXT);
 CREATE TABLE moods(day TEXT PRIMARY KEY, body TEXT NOT NULL);
 CREATE TABLE reminders(id TEXT, schedule TEXT, status TEXT, missed TEXT, PRIMARY KEY(id,schedule));
 CREATE TABLE daily(day TEXT, kind TEXT, body TEXT NOT NULL, PRIMARY KEY(day,kind));
-CREATE TABLE undo(token TEXT PRIMARY KEY, expires REAL, id TEXT, revision INTEGER, previous TEXT);
+CREATE TABLE undo(token TEXT PRIMARY KEY, expires REAL, id TEXT, revision INTEGER, previous TEXT, previous_check TEXT);
 CREATE TABLE deleted(body TEXT NOT NULL);
 CREATE TABLE tracking(start TEXT NOT NULL);
 """
@@ -36,8 +36,8 @@ CREATE INDEX edit_order ON edits(id,seq);
 """
 
 
-def create_schema(db, *, records_only=False):
-    for sql in (RECORD_SCHEMA if records_only else SCHEMA + RECORD_SCHEMA).split(';'):
+def create_schema(db):
+    for sql in (SCHEMA + RECORD_SCHEMA).split(';'):
         if sql.strip():
             db.execute(sql)
 
@@ -99,11 +99,12 @@ def save_reminder(db, event):
                (event['id'], event['schedule_revision'], event['status'], missed))
 
 
-def save_undo(db, token, before, after, at):
+def save_undo(db, token, before, after, at, *, check=None):
     stamp = datetime.fromisoformat(at).timestamp()
     db.execute('DELETE FROM undo WHERE expires < ?', (stamp,))
-    db.execute('INSERT INTO undo VALUES (?,?,?,?,?)',
-               (token, stamp + 86400, after['id'], after['revision'], json.dumps(before, ensure_ascii=False)))
+    db.execute('INSERT INTO undo VALUES (?,?,?,?,?,?)',
+               (token, stamp + 86400, after['id'], after['revision'],
+                json.dumps(before, ensure_ascii=False), json.dumps(check, ensure_ascii=False)))
 
 
 class CalendarDB:
@@ -127,13 +128,12 @@ class CalendarDB:
                     ready = read and db.execute('PRAGMA user_version').fetchone()[0] == SCHEMA_VERSION
                     db.execute('BEGIN' if ready else 'BEGIN IMMEDIATE')
                     version = db.execute('PRAGMA user_version').fetchone()[0]
-                    if version > SCHEMA_VERSION or version < 0:
+                    if version not in (0, SCHEMA_VERSION):
                         raise ValueError('Unsupported calendar database version')
-                    if version < SCHEMA_VERSION:
-                        if not version:
-                            create_schema(db)
+                    if not version:
+                        create_schema(db)
                         from veil.life.calendar_import import migrate_calendar
-                        migrate_calendar(self.path.parent, db, version)
+                        migrate_calendar(self.path.parent, db)
                         db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
                     self._active = db
                     try:
@@ -145,16 +145,6 @@ class CalendarDB:
                     self.revision += 1
             except sqlite3.Error as exc:
                 raise OSError('Calendar database unavailable') from exc
-
-    def read(self):
-        with self.transaction(read=True) as db:
-            rows = {key: dict(json.loads(body), history=[]) for key, body in
-                    db.execute('SELECT id,body FROM records ORDER BY rowid')}
-            for key, body in db.execute('SELECT id,body FROM edits ORDER BY seq'):
-                rows[key]['history'].append(json.loads(body))
-            for row in rows.values():
-                row['history'] = row['history'][-HISTORY_LIMIT:]
-            return list(rows.values())
 
     def context_rows(self, today, through):
         with self.transaction(read=True) as db:
@@ -293,11 +283,11 @@ class CalendarDB:
 
     def _undo(self, undo_id, stamp):
         with self.transaction() as db:
-            entry = db.execute('SELECT id,revision,previous FROM undo WHERE token=? AND expires>=?',
+            entry = db.execute('SELECT id,revision,previous,previous_check FROM undo WHERE token=? AND expires>=?',
                                (undo_id, stamp)).fetchone()
             if not entry:
                 raise ValueError('undo expired')
-            key, revision, previous = entry
+            key, revision, previous, previous_check = entry
             current = record(db, key)
             if not current or current['revision'] != revision:
                 raise ValueError('record changed since automatic update')
@@ -309,6 +299,12 @@ class CalendarDB:
                 before['history'] = edit_history(db, key)
             else:
                 db.execute('DELETE FROM records WHERE id=?', (key,))
+            if previous_check and (check := json.loads(previous_check)):
+                day, body = check
+                if body:
+                    save_check(db, dict(day=day, id=key, **body))
+                else:
+                    db.execute('DELETE FROM checks WHERE id=? AND day=?', (key, day))
             db.execute('DELETE FROM undo WHERE token=?', (undo_id,))
             return before
 

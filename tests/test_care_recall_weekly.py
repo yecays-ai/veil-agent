@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tests.calendar_fixture import stored_records
 from veil.core.veil_agent import Store
 from veil.life.life_records import LifeRecords
 from veil.life.life_state import state_brief
@@ -45,7 +46,7 @@ class CareRecallAndWeeklyTests(unittest.TestCase):
                 {'kind': 'note', 'title': '🚚 快递发货', 'date': '2026-12-26', 'repeat': 'weekly', 'state': 'active'},
                 actor='character',
             )
-            rows = records.read()
+            rows = stored_records(records)
 
             # 1. reminded via real life_record tool invoke -> visible with [reminded once]
             res = records.invoke({'action': 'followup', 'id': ship['id'], 'occurrence_day': '2026-12-26', 'followup_status': 'reminded'})
@@ -93,7 +94,7 @@ class CareRecallAndWeeklyTests(unittest.TestCase):
             self.assertEqual(res[1], '成功', res)
             res = records.invoke({'action': 'followup', 'id': ship['id'], 'occurrence_day': '2026-12-26', 'followup_status': 'completed'})
             self.assertEqual(res[1], '成功', res)
-            rows = records.read()
+            rows = stored_records(records)
             fmap_done = records.daily_checks()
             self.assertEqual(fmap_done['days']['2026-12-25'][pack['id']]['state'], 'completed')
             self.assertEqual(fmap_done['days']['2026-12-26'][ship['id']]['state'], 'completed')
@@ -121,9 +122,9 @@ class CareRecallAndWeeklyTests(unittest.TestCase):
             self.assertEqual(records.daily_checks()['days']['2026-12-25'][pack['id']]['state'], 'unchecked')
             records.invoke({**args, 'followup_status': 'completed'})
             records.write({'id': ship['id'], 'state': 'active'}, 'user')
-            self.assertIn('Ship [today]', state_brief(life_rows=records.read(), today='2026-12-26', checks=records.daily_checks()))
+            self.assertIn('Ship [today]', state_brief(life_rows=stored_records(records), today='2026-12-26', checks=records.daily_checks()))
             clock.return_value = '2027-01-02T10:00:00+08:00'
-            self.assertIn('Ship [today]', state_brief(life_rows=records.read(), today='2027-01-02', checks=records.daily_checks()))
+            self.assertIn('Ship [today]', state_brief(life_rows=stored_records(records), today='2027-01-02', checks=records.daily_checks()))
 
     @patch('veil.life.life_records.now', return_value='2026-12-25T10:00:00+08:00')
     def test_cross_day_notice_and_legacy_undo(self, clock):
@@ -133,7 +134,7 @@ class CareRecallAndWeeklyTests(unittest.TestCase):
             records.write({'id': row['id'], 'state': 'completed'}, 'user')
             records.write({'id': row['id'], 'title': 'Pack updated'}, 'user')
             # Before the check log existed, history provided the completion evidence.
-            old = records.read()
+            old = stored_records(records)
             records = LifeRecords(records.store, 'copy')
             records.path.parent.mkdir()
             records.path.with_name('life-records.json').write_text(json.dumps({'records': old}))
@@ -149,14 +150,14 @@ class CareRecallAndWeeklyTests(unittest.TestCase):
             previous, after = records.on_lan_record_changed.call_args.args
             self.assertEqual((previous['state'], after['state'], after['date']), ('completed', 'active', '2026-12-25'))
             self.assertEqual(records.daily_checks()['days']['2026-12-25'][row['id']]['state'], 'unchecked')
-            self.assertIn('Pack updated', state_brief(life_rows=records.read(), today='2026-12-26', checks=records.daily_checks()))
+            self.assertIn('Pack updated', state_brief(life_rows=stored_records(records), today='2026-12-26', checks=records.daily_checks()))
             records.write({**args, 'state': 'completed'}, 'user')
-            brief = state_brief(life_rows=records.read(), today='2026-12-26',
+            brief = state_brief(life_rows=stored_records(records), today='2026-12-26',
                                 reference=clock.return_value, checks=records.daily_checks())
             self.assertIn('checked today by', brief)
             self.assertIn('Pack updated', brief)
             self.assertNotIn('unconfirmed from yesterday', brief)
-            self.assertEqual(records.read()[0]['date'], '2026-12-25')
+            self.assertEqual(stored_records(records)[0]['date'], '2026-12-25')
 
     @patch('veil.life.life_records.now', return_value='2026-12-25T10:00:00+08:00')
     def test_same_day_legacy_undo_is_not_reconstructed_as_done(self, clock):
@@ -164,14 +165,14 @@ class CareRecallAndWeeklyTests(unittest.TestCase):
             records = LifeRecords(Store(Path(tmp)), 'fixture')
             row = records.write({'kind': 'note', 'title': 'Pack', 'repeat': 'weekly', 'date': '2026-12-25',
                                  'state': 'completed'}, 'user')
-            old = records.read()
+            old = stored_records(records)
             records = LifeRecords(records.store, 'copy')
             records.path.parent.mkdir()
             records.path.with_name('life-records.json').write_text(json.dumps({'records': old}))
             records.write({'id': row['id'], 'state': 'active', 'occurrence_day': '2026-12-25'}, 'user')
             checks = records.daily_checks()
             self.assertEqual(checks['days']['2026-12-25'][row['id']]['state'], 'unchecked')
-            self.assertIn('Pack [today]', state_brief(life_rows=records.read(), today='2026-12-25', checks=checks))
+            self.assertIn('Pack [today]', state_brief(life_rows=stored_records(records), today='2026-12-25', checks=checks))
 
 
 if __name__ == '__main__':

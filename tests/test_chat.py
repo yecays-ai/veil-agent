@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests.calendar_fixture import stored_records
 from tests.chat_fixture import (
     _model_script,
     _text_message,
@@ -183,8 +184,8 @@ class ChatTests(unittest.TestCase):
             'action': 'create', 'kind': 'note', 'title': 'Mira only'})))
         result = chat_dispatch._execute_tool_call(chat, call, 'request', 'life', False, offered=offered)
         self.assertEqual(result.state, '成功', result.result)
-        self.assertEqual([row['title'] for row in chat.life_records.read()], ['Mira only'])
-        self.assertEqual(self.chat.life_records.read(), [])
+        self.assertEqual([row['title'] for row in stored_records(chat.life_records)], ['Mira only'])
+        self.assertEqual(stored_records(self.chat.life_records), [])
 
     def test_sealed_whisper_is_only_revealed_by_exact_chat_id(self):
         from veil.chat.chat_search import query_chat_history
@@ -1134,7 +1135,7 @@ class ChatTests(unittest.TestCase):
             undo, = [r.calendar_undo_id for r in outputs if getattr(r, 'calendar_undo_id', None)]
             records.undo_auto(undo)
             chat.send('Check again.')
-            self.assertEqual(records.read()[0]['title'], 'Owner edit')
+            self.assertEqual(stored_records(records)[0]['title'], 'Owner edit')
 
     def test_daily_wake_drops_stale_reply_when_owner_deletes_during_generation(self):
         from veil.tools.user_notices import daily_due

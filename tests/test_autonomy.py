@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests.calendar_fixture import stored_records
 from tests.chat_fixture import _text_message, _tool_message, write_character
 from tests.file_tool_fixture import file_tool_options
 from veil.autonomy.autonomy import AutonomyController, activity_command
@@ -1541,7 +1542,7 @@ daily_budget_cny = "2"
             ('set_my_alarm', {'at': '', 'cancel': alarm_id}))
         self.assertIn('Cancelled 1', receipt())
         self.assertFalse(controller._pending_alarms())
-        self.assertEqual([r['title'] for r in chat.life_records.read()], ['User note'])
+        self.assertEqual([r['title'] for r in stored_records(chat.life_records)], ['User note'])
         from veil.tools.tool_facts import side_effect_receipts
         receipts = list(side_effect_receipts(r for r in self.store.read('peter/tools.jsonl') if r.get('autonomy_run_id')))
         self.assertEqual([row['tool'] for row, _ in receipts],
@@ -1563,7 +1564,7 @@ daily_budget_cny = "2"
         self.assertEqual(receipts[-1][0]['state'], '结果未确认')
         chat, _ = wake(('life_record', create), ('life_record', {'action': 'list', 'kind': 'plan'}))
         self.assertEqual([row['title'] for row in json.loads(receipt())], [create['title']])
-        self.assertEqual(len([row for row in chat.life_records.read() if row['title'] == create['title']]), 1)
+        self.assertEqual(len([row for row in stored_records(chat.life_records) if row['title'] == create['title']]), 1)
 
 
     def test_next_wake_rejects_too_soon_without_rewriting_and_allows_long_range(self):

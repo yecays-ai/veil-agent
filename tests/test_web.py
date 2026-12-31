@@ -21,6 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests.calendar_fixture import stored_records
 from tests.chat_fixture import (
     _call,
     _text_message,
@@ -1002,7 +1003,7 @@ class WebTests(unittest.TestCase):
 
         reply_id = sticky['replies'][0]['id']
         archived = {'id': 'legacy-0', 'content': 'Old reply with a migrated ID.', 'at': '2025-12-31T12:00:00+00:00'}
-        rows = chat.life_records.read()
+        rows = stored_records(chat.life_records)
         rows[0]['replies'].insert(0, archived)
         from veil.life.calendar_db import save_record
         with chat.life_records.transaction() as db:
@@ -1030,7 +1031,7 @@ class WebTests(unittest.TestCase):
         self.assertEqual(visible['content'], 'A message on the fridge')
         self.assertEqual(visible['replies'], [archived])
         self.assertGreater(visible['revision'], sticky['revision'])
-        kept = chat.life_records.read()[0]['replies']
+        kept = stored_records(chat.life_records)[0]['replies']
         self.assertEqual(kept[1]['content'], 'I found your note.')
         self.assertTrue(kept[1]['removed_at'])
         # The old reply is addressable too, while the parent remains owner-controlled.

@@ -18,8 +18,8 @@ from veil.life.calendar_db import (
     CalendarDB,
     append_edit,
     archive_record,
-    effective_state,
     can_claim_day,
+    effective_state,
     mark_claimed,
     record,
     reminder_candidates,
@@ -269,15 +269,20 @@ class LifeRecords(CalendarDB):
                 if calendar_receipt and actor == 'character' and event_change and (
                         not prior or any(prior.get(k) != row[k] for k in RECORD_FIELDS)):
                     undo_id = secrets.token_hex(12)
-                    save_undo(db, undo_id, original, row, row['updated_at'])
                 if original:
                     append_edit(db, original)
                 save_record(db, row)
+                previous_check = None
                 if row['repeat'] in ('daily', 'weekly'):
+                    if not repeating:
+                        checks = self.daily_checks(record_id=row['id'], since=today, through=today)
                     checked = checks['days'].get(today, {}).get(row['id'], {})
                     if (checked.get('state', 'unchecked') != _check_state(row['state'])
                             or ('state' in body and checked.get('followup'))):
+                        previous_check = (today, checked)
                         self._log_check(row, row['state'], actor, row['updated_at'])
+                if undo_id:
+                    save_undo(db, undo_id, original, row, row['updated_at'], check=previous_check)
         if day == today:
             self._notify_record_change(prior, row, actor, undo_id)
         elif previous:

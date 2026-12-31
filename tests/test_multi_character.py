@@ -7,13 +7,13 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 
-from veil.life import virtual_cards
+from tests.calendar_fixture import stored_records
 from veil.brain.learned_context import LearnedContext
 from veil.brain.learned_evidence import SOURCE_RANK
-from veil.core.agent_types import identity_text
-from veil.core.agent_types import semantic_role
+from veil.core.agent_types import identity_text, semantic_role
 from veil.core.character_config import load_character
 from veil.core.veil_agent import ActivityState, Budget, Chat, Store
+from veil.life import virtual_cards
 from veil.life.life_records import LifeRecords
 from veil.life.virtual_cards import can_apply
 
@@ -58,9 +58,9 @@ class MultiCharacterTests(unittest.TestCase):
         moods = {'days': {'2026-01-01': {'Lan': {'emoji': '🙂'}, 'Peter': {'emoji': '👻'}}}}
         records.path.with_name('life-moods.json').write_text(json.dumps(moods), encoding='utf-8')
         original = records.path.with_name('life-records.json').read_bytes(), records.path.with_name('life-moods.json').read_bytes()
-        self.assertEqual(records.read()[0]['created_by'], 'user')
-        self.assertEqual(records.read()[0]['updated_by'], 'character')
-        self.assertEqual(records.read()[0]['title'], old['title'])
+        self.assertEqual(stored_records(records)[0]['created_by'], 'user')
+        self.assertEqual(stored_records(records)[0]['updated_by'], 'character')
+        self.assertEqual(stored_records(records)[0]['title'], old['title'])
         self.assertEqual(set(records.moods()['2026-01-01']), {'user', 'character'})
         self.assertEqual(original, (records.path.with_name('life-records.json').read_bytes(), records.path.with_name('life-moods.json').read_bytes()))
         with self.assertRaisesRegex(ValueError, 'Mira wrote this record'):
@@ -71,7 +71,7 @@ class MultiCharacterTests(unittest.TestCase):
         with records.transaction() as db:
             stored = json.loads(db.execute("SELECT body FROM records WHERE id='old'").fetchone()[0])
             self.assertNotIn('history', stored)
-            self.assertEqual(dict(stored, history=[]), records.read()[0])
+            self.assertEqual(dict(stored, history=[]), stored_records(records)[0])
             self.assertEqual(stored['title'], old['title'])
             self.assertEqual((stored['created_by'], stored['updated_by']), ('user', 'character'))
         records.set_mood('2026-01-02', 'character', '👻')

@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from tests.calendar_fixture import stored_records
 from veil.life import life_records
 from veil.life.calendar_db import save_record
 from veil.life.life_records import LifeRecords, valid_emoji
@@ -160,7 +161,7 @@ class DailyLogTests(CalendarFixture):
         with mock.patch.object(LifeRecords, '_log_check', side_effect=OSError('disk full')), self.assertRaises(OSError):
             self.records.write({'id': todo['id'], 'state': 'completed'}, 'character')
         reopened = LifeRecords(self.records.store, 'peter')
-        self.assertEqual(reopened.read(), [dict(todo, history=[])])
+        self.assertEqual(stored_records(reopened), [dict(todo, history=[])])
         self.assertEqual(reopened.daily_checks()['days'], {})
 
     def test_failed_untick_preserves_last_committed_day(self):
@@ -190,7 +191,7 @@ class DailyLogTests(CalendarFixture):
         with mock.patch.object(life_records, 'now', return_value='2026-11-18T08:00:00+08:00'):
             todo = self.records.write({'kind': 'note', 'title': '写日记', 'repeat': 'daily'}, 'Lan')
             self.records.write({'id': todo['id'], 'state': 'completed'}, 'Peter')
-        rows = self.records.read()
+        rows = stored_records(self.records)
         self.records = LifeRecords(self.records.store, 'copy')
         self.records.path.parent.mkdir()
         self.records.path.with_name('life-records.json').write_text(json.dumps({'records': rows}))
