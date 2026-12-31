@@ -12,8 +12,8 @@ If files.FileExists(packaged) Then
   If files.FileExists(shortcut) Then
     Set link = shell.CreateShortcut(shortcut)
     If StrComp(link.TargetPath, packaged, vbTextCompare) = 0 And link.Arguments = "" Then
-      If MsgBox("Open VEIL using your desktop shortcut and its existing permissions?" & vbCrLf & shortcut, vbOKCancel + vbQuestion, "VEIL") <> vbOK Then WScript.Quit 1
-      shell.Run Chr(34) & shortcut & Chr(34), 1, False
+      ' Use the normal Open verb. Windows owns any UAC prompt.
+      CreateObject("Shell.Application").ShellExecute shortcut, "", shell.CurrentDirectory, "open", 1
       WScript.Quit 0
     End If
   End If
