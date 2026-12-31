@@ -457,7 +457,8 @@ class Subagents(JobRecords):
                     result, state, summary = self.host_jobs.control(args, owner=False, subagent_id=sub_id, output_fits=fits)
             elif name.startswith('mcp__'):
                 result, state, summary = mcp.invoke(
-                    name, args, None, should_stop=stopped, host_task=host_access)
+                    name, args, None, should_stop=stopped, host_task=host_access,
+                    **({'expected_read_only': True} if not side_effect else {}))
             elif deps['tools'] is None:
                 result, state, summary = 'Tools are unavailable.', '被拒绝', name
             else:
