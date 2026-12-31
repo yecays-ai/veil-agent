@@ -110,7 +110,7 @@ export interface ChatMessage {
   content: string;
   timestamp: string;
   dateKey?: string; // e.g. '2026-12-24'
-  read?: boolean;
+  receipt?: "processing" | "read";
   pendingVoice?: boolean;
   voiceState?: { play_state: 'unplayed' | 'partial' | 'complete'; play_count: number; transcript_viewed: boolean };
   pending?: boolean;

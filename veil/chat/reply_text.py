@@ -87,27 +87,63 @@ def manage_thought(chat, arguments):
 
 
 def separate_heart(turn, text):
-    if not isinstance(text, str) or ('<heart' not in text.lower() and '</heart' not in text.lower()):
-        return text
-    updates, nested_at = [], None
+    return separate_heart_parts(turn, [text])[0] if isinstance(text, str) else text
 
-    def extract(m):
-        nonlocal nested_at
-        body = (m['body'] or '').strip()
+
+def separate_heart_parts(turn, parts):
+    visible, updates = split_heart_parts(parts)
+    apply_heart_updates(turn, updates)
+    return visible
+
+
+def model_reply_text(turn, message):
+    text = getattr(message, 'content', message)
+    updates = getattr(message, 'heart_updates', None)
+    if updates is None:
+        return separate_heart(turn, text)
+    apply_heart_updates(turn, updates)
+    return text or ''
+
+
+def split_heart_parts(parts):
+    """Parse across output items once, keeping each public fragment in its original phase."""
+    text = ''.join(parts)
+    if '<heart' not in text.lower() and '</heart' not in text.lower():
+        return parts, []
+    updates, kept, cursor = [], [], 0
+    for match in _HEART_RE.finditer(text):
+        kept.append((cursor, match.start()))
+        body = (match['body'] or '').strip()
         if '<heart' in body.lower():
-            nested_at = m.start()
-        updates.append('' if m['clear'] else (body if m['opening'] and m['end'] and body else None))
-        return ''
+            updates.clear()
+            break  # A nested note makes the rest of the output private.
+        updates.append('' if match['clear'] else (body if match['opening'] and match['end'] and body else None))
+        cursor = match.end()
+    else:
+        kept.append((cursor, len(text)))
+    pieces, offset = [], 0
+    for part in parts:
+        end = offset + len(part)
+        pieces.append(''.join(text[max(start, offset):min(stop, end)]
+                              for start, stop in kept if start < end and stop > offset))
+        offset = end
+    for i in range(len(pieces)):
+        pieces[i] = pieces[i].lstrip()
+        if pieces[i]:
+            break
+    for i in reversed(range(len(pieces))):
+        pieces[i] = pieces[i].rstrip()
+        if pieces[i]:
+            break
+    return pieces, updates
 
-    public = _HEART_RE.sub(extract, text).strip()
-    if nested_at is not None:
-        return _HEART_RE.sub('', text[:nested_at]).strip()
+
+def apply_heart_updates(turn, updates):
     if turn is not None and turn.heart_enabled and len(updates) == 1 and updates[0] is not None and updates[0] != turn.heart_note:
         if updates[0] and updates[0] == turn.projected_heart and turn.heart_note is None:
             turn.recorded_heart = updates[0]
-            return public
-        turn.private_note = {'heart_note': updates[0], 'time': now()}
-    return public
+        else:
+            turn.private_note = {'heart_note': updates[0], 'time': now()}
 
 
 def delivery_heart(chat):

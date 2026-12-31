@@ -1175,6 +1175,61 @@ max_result_bytes = 200
         self.assertEqual(forwarded[1], 'hash')
         self.assertEqual([r.get('result_state') for r in chat.turn.tool_summaries], ['已截断', None, None])
 
+    def test_three_large_pages_keep_independent_continuations_in_a_tight_window(self):
+        self._check_tight_batch(mixed=False)
+
+    def test_directory_hint_fits_alongside_large_pages(self):
+        self._check_tight_batch(mixed=True)
+
+    def _check_tight_batch(self, *, mixed):
+        from veil.tools.host_files import read_text_page
+
+        self.cfg.tools.update(max_steps=3, max_result_bytes=30000)
+        calls = []
+        for i in range(3):
+            path = self.root / f'large{i}.txt'
+            path.write_text(str(i) * 30000, encoding='utf-8')
+            calls.append(self.tool_call('read_notes', json.dumps({'path': path.name}), str(i)))
+        if mixed:
+            calls[-1] = self.tool_call('quest_check', '{"action":"current"}', '2')
+        seen = []
+
+        def respond(messages, **kwargs):
+            seen.append([m for m in messages if m['role'] == 'tool'])
+            reply = self.message(calls) if len(seen) == 1 else self.message(content='Done.')
+            return reply, int(request_byte_size(messages, kwargs.get('tools')) * .4), 20, 0
+
+        tools = stub_tools('read_notes')
+        tools.invoke.side_effect = lambda name, args, *a, **kw: (
+            read_text_page(self.root / args['path'], args, 28000), '成功', args['path'])
+        chat = Chat(self.cfg, self.store, self.budget, respond, tools=tools, output=lambda _: None)
+        self.assertEqual(chat.send('read it'), 'Done.')
+        self.assertEqual(tools.invoke.call_count, 2 if mixed else 3)
+        self.assertEqual(len(seen), 2)
+        self.assertEqual([m['tool_call_id'] for m in seen[1]], ['0', '1', '2'])
+        if mixed:
+            self.assertIn('Reread the same directory', seen[1][-1]['content'])
+        for i, receipt in enumerate(seen[1][:tools.invoke.call_count]):
+            text = receipt['content']
+            version, offset = text.split('version=')[1].rstrip(']').split('; continue with offset=')
+            self.assertEqual(int(offset), len(text.split('\n')[0]))
+            page = read_text_page(self.root / f'large{i}.txt', {'version': version, 'offset': int(offset)}, 500)
+            self.assertTrue(page.startswith(str(i)))
+
+    def test_closing_instruction_does_not_shorten_the_just_fitted_receipt_again(self):
+        self.cfg.tools.update(max_steps=2, max_result_bytes=30000)
+        first = self.message([self.tool_call('read_notes', '{"path":"large.txt"}', 'read')])
+        model = Mock(side_effect=[(first, 1000, 20, 0), (self.message(content='Done.'), 5900, 20, 0)])
+        tools = stub_tools('read_notes')
+        tools.invoke.return_value = ('x' * 30000, '成功', 'large.txt')
+        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
+        self.assertEqual(chat.send('read it'), 'Done.')
+        receipt, closing = model.call_args.args[0][-2:]
+        self.assertEqual(receipt['tool_call_id'], 'read')
+        self.assertIn('结果已截断', receipt['content'])
+        self.assertGreater(len(receipt['content']), 1000)
+        self.assertTrue(closing['content'].startswith('Tool steps are finished.'))
+
     def test_real_result_over_limit_is_truncated_to_fit(self):
         from veil.tools.host_files import read_text_page
         self.cfg.provider['max_input_tokens'] = 8000
@@ -1267,10 +1322,25 @@ max_result_bytes = 200
         self.assertEqual(len(masked_call_ids), 1)
         self.assertTrue(next(iter(masked_call_ids)))
 
+    def test_complete_long_reasoning_keeps_tool_and_receipt_when_it_fits(self):
+        first = self.message([self.tool_call('read_notes', '{"path":"x"}', 'read')],
+                             reasoning='r' * 12000)
+        model = Mock(side_effect=[(first, 100, 20, 0, 'tool_calls'),
+                                  (self.message(content='Done.'), 5100, 20, 0, 'stop')])
+        tools = stub_tools('read_notes')
+        tools.invoke.return_value = ('fixture result', '成功', 'x')
+        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
+        self.assertEqual(chat.send('read it'), 'Done.')
+        tools.invoke.assert_called_once()
+        self.assertEqual(model.call_count, 2)
+        messages = model.call_args.args[0]
+        self.assertEqual(messages[-2]['reasoning_content'], first.reasoning_content)
+        self.assertEqual(messages[-1], {'role': 'tool', 'tool_call_id': 'read', 'content': 'fixture result'})
+
     def test_length_stop_raises_request_failed_without_peter_reply(self):
         first = self.message([self.tool_call('read_notes', '{"path":"x"}', 'read')],
                              reasoning='r' * 12000)
-        model = Mock(return_value=(first, 100, 20, 0))
+        model = Mock(return_value=(first, 100, 20, 0, 'length'))
         tools = stub_tools('read_notes')
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=output.append)
@@ -1283,7 +1353,7 @@ max_result_bytes = 200
                               if row.get('role') == 'assistant']), 0)
         tools.invoke.assert_not_called()
 
-    def test_length_stop_returns_already_sent_message_without_raising(self):
+    def test_context_overflow_returns_already_sent_message_without_raising(self):
         first = self.message([self.tool_call('bubble_up', '{"text":"Found one source.","done":false}', 'send')])
         second = self.message([self.tool_call('read_notes', '{"path":"x"}', 'read')],
                               reasoning='r' * 30000)
@@ -1393,7 +1463,7 @@ max_result_bytes = 200
         error = self.store.read('test/provider-errors.jsonl')[-1]
         self.assertTrue(error['input_context_limit'])
 
-    def test_length_stop_still_executes_send_message_from_same_tool_batch(self):
+    def test_context_overflow_keeps_final_bubble_and_its_resume_guard(self):
         response = self.message([
             self.tool_call('read_notes', '{"path":"x"}', 'read'),
             self.tool_call('bubble_up', '{"text":"The result is ready."}', 'send')],

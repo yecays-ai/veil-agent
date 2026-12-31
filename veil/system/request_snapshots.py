@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 from veil.paths import atomic_write_bytes
-from veil.chat.request_context import estimate_request_tokens, is_private_heart
+from veil.chat.request_context import is_private_heart
 from veil.core.agent_types import identity_text, UserError, now
 from veil.system.diagnostics import redact_text
 from veil.tools.tool_activity import PRIVATE_BROWSER_RESULT, private_browser_tool
@@ -234,7 +234,7 @@ def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), 
     tool_data = serialized(tools or [])
     record = {
         'version': 5,
-        'sent': bool(sent),
+        'sent': sent,
         'request_id': str(request_id),
         'step': int(step),
         'kind': _safe(kind),
@@ -338,7 +338,7 @@ def _steps(root, role, request_id):
 
 def _sent(record):
     # Old records predate the flag and were real requests.
-    return record.get('sent', True) is not False
+    return record.get('sent', True) is True
 
 
 def for_request(root, role, request_id, *, include_unsent=False):
@@ -371,7 +371,9 @@ def recent(root, role, limit=12, *, include_unsent=False, raw=False):
         rows.append({'request_id': request_id, 'kind': latest.get('kind'),
                      'model': latest.get('model'), 'created_at': latest.get('created_at'),
                      'estimated_tokens': max(int(item.get('estimated_tokens') or 0) for item in (sent or records)),
-                     'steps': len(sent), 'unsent': len(records) - len(sent)})
+                     'steps': len(sent),
+                     'unsent': sum(item.get('sent') is False for item in records),
+                     'unknown': sum('sent' in item and item['sent'] is None for item in records)})
     return rows
 
 
@@ -415,7 +417,7 @@ class TurnSnapshots:
         self.request_id = request_id
         self.kind = kind
 
-    def step(self, step, messages, tools, sent=True, cfg=None, message_ids=None):
+    def step(self, step, messages, tools, *, estimated_tokens, sent=True, cfg=None, message_ids=None):
         chat, context = self.chat, self.context
         try:
             systems = [context.labels[id(m)] for m in context.messages
@@ -430,7 +432,7 @@ class TurnSnapshots:
                 model=(cfg or context.cfg).provider.get('model'), sent=sent,
                 message_ids=context.mids if message_ids is None else message_ids,
                 autonomy_run_id=chat.bg.run_id if chat.bg else None,
-                estimated_tokens=estimate_request_tokens(messages, tools, context.calibration, image_tokens=context.image_tokens),
+                estimated_tokens=estimated_tokens,
                 cache_prefix=len(context.head), trim_note=context.trim_note or '',
                 memory_ids=refs if isinstance(refs, list) else chat.turn.memory_refs, tools=tools,
                 created_at=now(), cfg=chat.cfg,

@@ -17,13 +17,13 @@ test('edit updates the same visible row and delete removes it permanently from t
 test('processing alone is not read; read receipt is shared by text, picture, and native voice',()=>{
   const messages=['text','image','voice'].map((kind,i)=>event(i+1,'user',{message_id:kind,text:kind,media:kind==='text'?undefined:{id:kind,kind}}));
   const pending=projectEvents([], [...messages,...messages.map((m,i)=>event(i+4,'message_processing',{message_id:m.message_id}))]);
-  assert.ok(pending.every(m=>!m.read && !('processing' in m)));
+  assert.ok(pending.every(m=>m.receipt==='processing'));
   const rows=projectEvents(pending,messages.map((m,i)=>event(i+7,'message_read',{message_id:m.message_id})));
-  assert.deepEqual(rows.map(m=>[m.id,m.read]),[['text',true],['image',true],['voice',true]]);
+  assert.deepEqual(rows.map(m=>[m.id,m.receipt]),[['text','read'],['image','read'],['voice','read']]);
 });
 test('blocked delivery is shown as rejected rather than read',()=>{
   const [m]=projectEvents([], [event(1,'user',{message_id:'blocked',text:'hi',delivery_rejected:'blocked'})]);
-  assert.equal(m.deliveryRejected,'blocked');assert.equal(m.read,false);
+  assert.equal(m.deliveryRejected,'blocked');assert.equal(m.receipt,undefined);
 });
 test('API failures reach caller, successful app actions use the actual result',async()=>{
   const {api}=require('../ui/src/liveChat.ts');let call;global.window={veilDesktop:{request:async(...args)=>{call=args;return {ok:false,data:{error:'fixture refused'}}}}};

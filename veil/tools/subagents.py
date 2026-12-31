@@ -19,7 +19,7 @@ from veil.tools.tool_facts import (
 )
 from veil.chat.request_context import assistant_tool_turn, first_exchange_end, model_tool_result, shorten_tool_results
 from veil.core.agent_types import RequestNotSent, SubagentResult, TruncatedToolResult, UserError, identity_names, now
-from veil.core.facts import decode_tool_arguments, request_byte_size
+from veil.core.facts import decode_tool_arguments, minimum_output_tokens, request_byte_size
 from veil.core.model_routing import settle_model_call
 from veil.core.model_settings import SettingsError
 from veil.tools.host_execution import truncate_utf8_middle
@@ -309,7 +309,7 @@ class Subagents(JobRecords):
                 tokens, size = budget.fit_request(
                     step_cfg, step_cfg.max_output_tokens, messages=messages, tools=step_tools,
                     context_window=deps.get('context_window'), output_budget_divisor=2, estimated_input_tokens=size)
-                if tokens < 1:
+                if tokens < minimum_output_tokens(step_cfg.provider):
                     return 'failed', '', 'Budget or context limit reached before sending.'
                 request_cfg = replace(step_cfg, max_output_tokens=tokens)
                 reservation = budget.reserve(request_cfg, estimated_input_tokens=size, accounting='subagent', category='delegate')[0]
@@ -324,7 +324,7 @@ class Subagents(JobRecords):
                 response, _ = settle_model_call(
                     budget, deps['model'], messages, request_cfg, 'delegate', reservation,
                     router=router, route_id=route, source='delegate', stopped=stopped,
-                    input_bytes=request_byte_size(messages, step_tools), accounting='subagent',
+                    input_bytes=request_byte_size(messages, step_tools, provider=step_cfg.provider), accounting='subagent',
                     unknown_accounting='subagent-usage-unknown', request_timeout=MODEL_REQUEST_TIMEOUT,
                     tools=step_tools, message_output=True, detail=True, max_tokens=tokens)
             except RequestNotSent as exc:

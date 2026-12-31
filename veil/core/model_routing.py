@@ -12,10 +12,10 @@ import time
 
 from veil.core.agent_types import BudgetExceeded, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError, format_cny, now
 from veil.core.budget import token_calibration_key
-from veil.core.facts import is_deepseek_official, requires_user_wake_after_system
+from veil.core.facts import is_deepseek_official, minimum_output_tokens, requires_user_wake_after_system, uses_official_responses
 from veil.core.model_client import SubscriptionLimit, complete_reserved_request, invalid_payload
 from veil.core.model_request import (
-    fit_attempt_output, is_image_input_rejection, messages_have_images, planning_output, prepare_request, remaining_wake_budget,
+    _portable_history, fit_attempt_output, is_image_input_rejection, messages_have_images, planning_output, prepare_request, remaining_wake_budget,
 )
 from veil.core.model_settings import BUILTIN_PREFIX, PLAN_LOGIN, PLAN_PROTOCOL, TOKEN_PRICES, SettingsError, billing_route_key
 from veil.paths import atomic_write_bytes
@@ -405,9 +405,10 @@ class ModelRouter:
                 f"({cand['provider'].get('model')}, channel {cand['name']}) for this turn. Long-term default is unchanged."), '成功', 'swap_brain'
 
     def _prepare_candidate(self, base_cfg, budget, model, candidate, role, messages, tools, *, autonomy=False, budget_preflight=False,
-                           select_only=False, switched_tool_route=False, precomputed_tokens=None, ignore_cooldown=False,
-                           media_dir=None, transcribe=None, hold=None):
-        cfg, mid = self._candidate_cfg(base_cfg, candidate, role, tools, autonomy=autonomy), candidate['id']
+                           select_only=False, precomputed_tokens=None, ignore_cooldown=False,
+                           media_dir=None, transcribe=None, hold=None, resolved_cfg=None):
+        cfg = resolved_cfg or self._candidate_cfg(base_cfg, candidate, role, tools, autonomy=autonomy)
+        mid = candidate['id']
         budget.require_verified()
         if cfg.models is not None:
             if not cfg.models.is_authorized(mid, role=role):
@@ -416,9 +417,9 @@ class ModelRouter:
                 return ('plan_login' if cfg.provider.get('protocol') == PLAN_PROTOCOL else 'missing_key'), None
         if (health := self.candidate_health(mid, cfg.provider))['in_cooldown'] and not ignore_cooldown:
             return f"in_cooldown:{health['cooldown_until']}", None
-        history = messages if select_only else self._candidate_messages(cfg.provider, messages)
+        history = self._candidate_messages(cfg.provider, messages)
         return prepare_request(cfg, budget, role, history, tools, is_default=candidate.get('is_default'),
-                               budget_preflight=budget_preflight or select_only, switched_tool_route=switched_tool_route,
+                               budget_preflight=budget_preflight or select_only,
                                precomputed_tokens=precomputed_tokens if history is messages else None,
                                media_dir=None if select_only else media_dir, transcribe=transcribe, hold=hold)
 
@@ -431,8 +432,11 @@ class ModelRouter:
                     yield prep[0], prep[3]
 
     def _candidate_messages(self, provider, messages):
+        previous = getattr(self.turn, 'route_key', None)
+        if messages and previous and billing_route_key(provider) != previous:
+            messages = _portable_history(messages)
         boundary = getattr(self.turn, 'system_notice_boundary', None)
-        if not boundary or (idx := next((i for i, r in enumerate(messages) if r is boundary[0]), None)) is None:
+        if not messages or not boundary or (idx := next((i for i, r in enumerate(messages) if r is boundary[0]), None)) is None:
             return messages
         _, wake = boundary
         following = messages[idx + 1] if idx + 1 < len(messages) else None
@@ -447,7 +451,8 @@ class ModelRouter:
         first = self._candidate_cfg(chat.cfg, candidates[0], role, tools, autonomy=chat.turn.autonomy)
         cfg = planning_output(first, role, tool_turn=tool_turn)
         try:
-            return chat.budget.reserve(cfg, messages=messages, tools=tools)[0]
+            history = self._candidate_messages(cfg.provider, messages)
+            return chat.budget.reserve(cfg, messages=history, tools=tools)[0]
         except BudgetExceeded:
             for alt_cfg, tokens in self.alternatives(chat, role, messages, tools):
                 try:
@@ -461,7 +466,8 @@ class ModelRouter:
         room = remaining_wake_budget(chat)
         if room is None:
             return True
-        minimum = chat.budget.estimate_reserve_amount(replace(active_cfg, max_output_tokens=1), messages=messages, tools=tools)
+        minimum = chat.budget.estimate_reserve_amount(replace(active_cfg, max_output_tokens=minimum_output_tokens(active_cfg.provider)),
+                                                      messages=messages, tools=tools)
         if minimum <= 0 or room >= minimum:
             return True
         for c in self._candidates_for_role(chat.cfg, 'autonomy'):
@@ -469,9 +475,10 @@ class ModelRouter:
             if not prep:
                 continue
             cfg, _, outbound, inputs, _ = prep
-            output, _ = chat.budget.fit_request(cfg, 1, messages=outbound, tools=tools,
+            min_output = minimum_output_tokens(cfg.provider)
+            output, _ = chat.budget.fit_request(cfg, min_output, messages=outbound, tools=tools,
                                                 remaining_cny=room, estimated_input_tokens=inputs)
-            if output:
+            if output >= min_output:
                 return True
         return False
 
@@ -485,7 +492,7 @@ class ModelRouter:
             raise ModelStopped('Autonomous activity yielded before retry.')
 
     def dispatch_step(self, chat, *, role, messages, tools, request_id, autonomy, tool_turn, precomputed_tokens=None,
-                      reservation=None, previous_usage=(None, None), prepare_step=None,
+                      reservation=None, previous_usage=(None, None), prepare_step=None, record_attempt=None,
                       voice_listener=None):
         attempted, failed, hold = [], [], reservation
         budget_err = prov_fail = not_sent_err = None
@@ -501,13 +508,14 @@ class ModelRouter:
                 if len(attempted) >= MAX_TOTAL_ATTEMPTS:
                     break
                 cid = cand['id']
-                route_key = billing_route_key(cand['provider'])
+                resolved = self._candidate_cfg(chat.cfg, cand, role, tools, autonomy=chat.turn.autonomy)
+                route_key = billing_route_key(resolved.provider)
                 same = route_key == previous_route if previous_route else cand['is_default']
                 if closing and not same:
                     continue
                 try:
-                    reason, prep = self._prepare_candidate(chat.cfg, chat.budget, chat.model, cand, role, messages, tools, autonomy=chat.turn.autonomy,
-                                                           switched_tool_route=tool_turn and not same, precomputed_tokens=precomputed_tokens if same else None,
+                    reason, prep = self._prepare_candidate(chat.cfg, chat.budget, chat.model, cand, role, messages, tools, resolved_cfg=resolved,
+                                                           precomputed_tokens=precomputed_tokens if same else None,
                                                            ignore_cooldown=not autonomy and cand is ordered[0],
                                                            media_dir=self.store.root / chat.cfg.id / 'media', transcribe=getattr(chat, 'voice_info', None))
                 except RequestNotSent as exc:
@@ -529,38 +537,47 @@ class ModelRouter:
                     if hold and reserved is None:
                         chat.budget.release_not_sent(hold)
                         hold = None
-                    cand_cfg, tokens = fit_attempt_output(
+                    cand_cfg, reserve_tokens = fit_attempt_output(
                         chat, cand_cfg, role, model_msgs, tools, tool_turn=tool_turn, reserved=reserved,
                         input_tokens=tokens)
-                    attempt_res, _ = chat.budget.reserve(cand_cfg, estimated_input_tokens=tokens, hold=hold)
+                    attempt_res, _ = chat.budget.reserve(cand_cfg, estimated_input_tokens=reserve_tokens, hold=hold)
                     hold = None
                 except BudgetExceeded as exc:
                     failed.append((cid, 'budget_insufficient'))
                     budget_err = exc
                     continue
                 try:
-                    sent_bytes = prepare_step(attempt_msgs, model_msgs, cand_cfg) if prepare_step else 0
+                    sent_bytes = prepare_step(attempt_msgs, model_msgs, p) if prepare_step else 0
                 except BaseException:
                     chat.budget.release_not_sent(attempt_res)
                     raise
                 chat.budget.mark_dispatched(attempt_res)
                 attempted.append(route)
                 previous_model = chat.turn.actual_model
-                chat.turn.actual_model = _model_info(cand)
+                chat.turn.actual_model = _model_info({**cand, 'provider': p})
                 opts = (dict(tools=tools, message_output=True, detail=True, max_tokens=cand_cfg.max_output_tokens)
                         if tool_turn else ({'detail': True} if chat.turn.regeneration_parent_message_id else {}))
+                if not tool_turn and (uses_official_responses(p) or p.get('protocol') == PLAN_PROTOCOL):
+                    opts['message_output'] = True
+                sent = True
                 try:
                     resp, lat, err = _run_reserved_call(
                         chat.budget, chat.model, model_msgs, cand_cfg, role, attempt_res, router=self, route_id=cid, source=source, run_id=run_id,
                         request_id=request_id, stopped=None if autonomy else chat.user_stop.is_set, input_bytes=sent_bytes or None,
                         previous_usage=previous_usage if tool_turn and same else (None, None), accept_unknown_usage=not tool_turn, **opts)
+                    if resp is None and err is None:
+                        sent = None  # Stop can return while the worker is still deciding whether to send.
                 except RequestNotSent:
+                    sent = False
                     attempted.pop()
                     chat.turn.actual_model = previous_model
                     if closing or not autonomy or not has_real or len(ordered) == 1:
                         raise
                     failed.append((cid, 'not_sent'))
                     continue
+                finally:
+                    if record_attempt:
+                        record_attempt(model_msgs, cand_cfg, sent, tokens)
                 if err:
                     exc, kind, allow = err
                     prov_fail = (kind, request_failed(chat, exc, cand_cfg.provider, kind, len(attempted)))
@@ -581,7 +598,7 @@ class ModelRouter:
                 if (override := getattr(self.turn, 'override', None)) and override['id'] != cid:
                     self.turn.override = None
                 self.turn.candidate_id, self.turn.route_key = cid, route_key
-                return resp, cand_cfg, sent_bytes, lat, model_msgs, bool(previous_route and not same)
+                return resp, cand_cfg, sent_bytes, lat, model_msgs, bool(previous_route and not same), tokens
         finally:
             if hold:
                 chat.budget.release_not_sent(hold)

@@ -2908,8 +2908,9 @@ class WebTests(unittest.TestCase):
         self.assertEqual(users, ['first', 'second', 'retry-target'])
         rows = self.store.read('test/message-processing.jsonl')
         retry = [r for r in rows if r['batch_id'] == 'retry-target']
-        self.assertEqual([r['state'] for r in retry], ['pending', 'pending', 'failed', 'replied'])
-        self.assertEqual(retry[1]['read_message_id'], 'retry-target')
+        self.assertEqual([r['state'] for r in retry], ['pending', 'failed', 'pending', 'replied'])
+        self.assertNotIn('read_message_id', retry[1])
+        self.assertEqual(retry[2]['read_message_id'], 'retry-target')
         self.assertEqual([e['message_id'] for e in self.hub.events if e['kind'] == 'message_read'].count('retry-target'), 1)
         self.assertEqual(self.hub.chat.budget.totals()[2], 0)
         charges = [r for r in self.store.read('costs.jsonl') if r['type'] == 'settle' and float(r['amount']) > 0]
