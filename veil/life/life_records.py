@@ -584,6 +584,13 @@ class LifeRecords(CalendarDB):
                         return row['revision']
         raise ValueError('Sticky note reply not found.')
 
+    def linked_record(self, key):
+        for kind in (None, 'sticky'):
+            items, _, _ = self._list_records({'kind': kind, 'id': key}, 1, 0)
+            if items:
+                fields = ('kind', 'title', 'date', 'time', 'state', 'revision', 'occurrence')
+                return {k: items[0][k] for k in fields if k in items[0]}
+
     def sticky_directory(self):
         if not self.path.is_file():
             return []

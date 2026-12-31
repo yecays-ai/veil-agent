@@ -133,6 +133,9 @@ def validate_entity(table, data, state, current, *, importing=False):
         require(not any(t.get('category') == item['id'] and t['type'] != item['type'] for t in state['transactions']),
                 'Category type is in use.')
     else:
+        # Removing a comment is independent of whether the original account still exists.
+        if not importing and current and current.get('comment') and data == {**current, 'comment': ''}:
+            return {k: v for k, v in current.items() if k != 'comment'}
         for key in ('title','category','memberId','type','dateKey','timeLabel','note'):
             item[key] = string(data.get(key, ''))
         require(item['title'].strip() and item['memberId'] in ('lan','peter') and

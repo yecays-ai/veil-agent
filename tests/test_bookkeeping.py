@@ -53,6 +53,22 @@ class BookkeepingTests(unittest.TestCase):
         self.api('save_prefs', {'allowComments': False})
         self.assertEqual(self.tool('ledger', args, 'disabled', autonomy=True).state, '被拒绝')
 
+    def test_remove_comment_after_account_deletion_preserves_the_original_bill(self):
+        self.api('save_account', dict(id='cash', name='Cash', kind='cash', balance_cents=3000))
+        self.api('add_transaction', dict(title='Lunch', category='daily', type='expense', amount_cents=900,
+                 memberId='lan', accountId='cash', dateKey='2026-12-30', timeLabel='12:00', note='keep me'))
+        before = self.api('delete_account', id='cash')
+        tx = json.loads(self.tool('ledger', {'action': 'view'}, 'read', autonomy=True).result)['transactions'][0]
+        args = dict(action='comment', id=tx['id'], comment='Soup?')
+        self.assertEqual(self.tool('ledger', args, 'write', autonomy=True).state, '成功')
+        row = self.api()['transactions'][0]
+        self.api('edit_transaction', dict(row, comment='', amount_cents=100), expected=row, status=400)
+        self.api('edit_transaction', dict(row, comment=''), expected=tx, status=400)
+        after = self.api('edit_transaction', dict(row, comment=''), expected=row)
+        self.assertEqual(after['accounts'], before['accounts'])
+        self.assertEqual(after['transactions'], before['transactions'])
+        self.assertEqual(self.api(), after)
+
     def test_comment_rechecks_the_transaction_seen_by_the_role(self):
         tx = dict(title='Tea', category='daily', type='expense', amount_cents=900, memberId='lan',
                   dateKey='2026-12-24', timeLabel='12:00')

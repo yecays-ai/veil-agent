@@ -203,9 +203,9 @@ daily_budget_cny = "2"
             deliver(endpoint, 'test', {**envelope, 'reason': reason})
         self.assertEqual(self.hub.input_fn(), AUTONOMY_WAKE)
 
-        from veil.chat import reply_cadence
+        from veil.chat import followups
         reminder = dict(minutes=10, note='check board', ref='garden:board')
-        self.assertEqual(reply_cadence.reply_later(self.chat, json.dumps(reminder))[1], '成功')
+        self.assertEqual(followups.reply_later(self.chat, json.dumps(reminder))[1], '成功')
 
         def next_turn_arrives(messages, **kwargs):
             self.assertIn('garden:board', str(messages))

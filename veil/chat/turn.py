@@ -28,7 +28,7 @@ class TurnState:
     persisted: bool = False
     delivery_rejected: bool = False
     ending: Literal["bubble", "silent"] | None = None
-    reply_later_called: str = ''
+    last_followup_id: str = ''
     sent_before_input: int = 0
     sent_messages: list = field(default_factory=list)
     pending_bubbles: list = field(default_factory=list)
@@ -124,6 +124,7 @@ class TurnState:
         return len(self.sent_messages) > self.sent_before_input
 
     def begin_supplement(self):
+        self.last_followup_id = ''
         self.sent_before_input = len(self.sent_messages)
         self.delivery_rejected = False
         self.ending = None
@@ -146,7 +147,7 @@ class TurnState:
         latest = self.input_message_ids[-1] if self.input_message_ids else None
         if self.answered:
             return 'replied', latest, ''
-        if self.reply_later_called and not self.force_reply:
+        if self.ending == 'silent' and self.last_followup_id:
             return 'reply_later', None, ''
         if self.delivery_rejected:
             return 'failed', None, '消息被对方拒收。'

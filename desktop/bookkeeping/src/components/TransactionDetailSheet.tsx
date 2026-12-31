@@ -33,10 +33,15 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
   const isIncome = transaction.type === 'income';
   const isPeter = transaction.memberId === 'peter';
   const meta = getCategoryMeta(categories, transaction.category);
-  const {linkedReceiptId} = transaction;
+  const {linkedReceiptId, original} = transaction;
+  const removingOnlyComment = !!original.comment && comment === '' && title === original.title &&
+    note === original.note && amount === String(original.amount_cents / 100) && accountId === (original.accountId ?? '');
   const save = (event: React.FormEvent) => {
     event.preventDefault();
-    if (!linkedReceiptId) onSave({...transaction.original, amount_cents: toCents(Number(amount)), title: title.trim(), note, comment, accountId});
+    if (linkedReceiptId) return;
+    onSave(removingOnlyComment
+      ? {...original, comment: ''}
+      : {...original, amount_cents: toCents(Number(amount)), title: title.trim(), note, comment, accountId});
   };
 
   return (
@@ -99,7 +104,7 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
           <div className="flex items-center justify-between">
             <span className="text-ledger-ink-muted">账户</span>
             {linkedReceiptId ? <span>{transaction.accountName}</span> : (
-              <select aria-label="支付账户" required value={accountId} onChange={e => setAccountId(e.target.value)} className="bg-transparent">
+              <select aria-label="支付账户" required={!removingOnlyComment} value={accountId} onChange={e => setAccountId(e.target.value)} className="bg-transparent">
                 {!accountId && <option value="" disabled>请选择账户</option>}
                 {accounts.map(a => <option value={a.id} key={a.id}>{a.name}</option>)}
               </select>
@@ -141,7 +146,7 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
             <button type="button" className="flex-1 p-3 rounded-[14px] bg-[#FAEEEE] text-[#C8645E]"
               onClick={() => { if (confirm('删除此账单？')) onDelete(transaction.id); }}>删除</button>
             <button type="submit" className="flex-1 p-3 rounded-[14px] bg-ledger-ink text-ledger-surface-strong"
-              disabled={!title.trim() || !accounts.some(a => a.id === accountId)}>保存</button>
+              disabled={!title.trim() || (!removingOnlyComment && !accounts.some(a => a.id === accountId))}>保存</button>
           </div>
         )}
       </form>

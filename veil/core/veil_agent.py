@@ -10,7 +10,7 @@ from pathlib import Path
 from veil import interaction, prompts
 from veil.autonomy import wake_recovery
 from veil.chat import delivery as chat_delivery
-from veil.chat import message_actions, processing
+from veil.chat import followups, message_actions, processing
 from veil.chat import reply_cadence as chat_cadence
 from veil.chat import tool_schemas as chat_tools
 from veil.chat.autonomy_messages import AutonomyOutbox
@@ -488,7 +488,7 @@ class Chat:
                 self.turn.expanded_groups.clear()
                 vars(self.model_router.turn).clear()
                 if self.turn.force_reply and self.turn.followup and self.turn.delivered:
-                    chat_cadence.cancel_reply_later(self, answered=self.turn.followup)
+                    followups.cancel(self, answered=self.turn.followup)
                 if self.memory is not None:
                     used = self.turn.delivered or (autonomy and reply.strip())
                     for name in ('confirm_delivery' if used else 'rollback_recall', 'save_recall_debug'):

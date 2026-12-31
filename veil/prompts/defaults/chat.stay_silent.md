@@ -1,1 +1,1 @@
-End the turn without replying. The user’s messages stay available to answer later.
+Leave this message unanswered. If you just set a reply_later reminder, it becomes the deferred reply.

@@ -9,6 +9,7 @@ from decimal import Decimal
 
 from veil import prompts
 from veil.autonomy import wake_context, wake_record
+from veil.chat import followup_context
 from veil.chat import tool_schemas as chat_tools
 from veil.core.agent_types import (
     AUTONOMY_WAKE,
@@ -268,9 +269,8 @@ class AutonomyController:
             return 'Autonomous activity is paused. Resume it before scheduling a wake.', '被拒绝', 'set_my_alarm'
         if not isinstance(reason, str):
             return 'The reason must be one short sentence.', '被拒绝', 'set_my_alarm'
-        from veil.chat.reply_cadence import valid_ref
         ref = args.get('ref', '')
-        if not valid_ref(ref):
+        if not followup_context.valid_ref(ref):
             return 'Use a valid follow-up ref.', '被拒绝', 'set_my_alarm'
         reason = ' '.join(reason.split())
         if not reason or len(reason) > MAX_ALARM_REASON_CHARS:
@@ -614,8 +614,7 @@ class AutonomyController:
                 for alarm in alarms:
                     note = alarm['reason']
                     if alarm.get('ref'):
-                        from veil.chat.reply_cadence import describe_followup
-                        note = describe_followup(self.chat, alarm)
+                        note = followup_context.describe_followup(self.chat, alarm)
                         if len(json.dumps(note, ensure_ascii=False).encode()) + 2 > ALARM_CONTEXT_BYTES:
                             note = alarm['reason'] + ' ' + alarm['ref']
                     remaining -= len(json.dumps(note, ensure_ascii=False).encode()) + 2

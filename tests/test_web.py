@@ -246,7 +246,7 @@ class WebTests(unittest.TestCase):
         self.model.assert_not_called()
 
     def test_blocked_request_keeps_deferred_reply_for_both_delivery_paths(self):
-        from veil.chat import reply_cadence
+        from veil.chat import followups, reply_cadence
 
         self.cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 32000}}})
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 8})
@@ -260,7 +260,7 @@ class WebTests(unittest.TestCase):
             reply_cadence.request_reply(chat, {}, self.hub.output)
             self.assertEqual(self.store.read(chat.path)[-1]['delivery_rejected'], 'blocked')
             self.assertFalse(chat.turn.delivered)
-            self.assertIn('later', reply_cadence.pending_reply_later_context(chat))
+            self.assertIn('later', followups.pending_context(chat))
         self.assertEqual([e['message_id'] for e in self.hub.events if e['kind'] == 'message_read'], ['source'])
         self.assertFalse(any(e['kind'] == 'error' for e in self.hub.events))
 

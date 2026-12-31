@@ -167,7 +167,7 @@ def requires_replay_guard(name, arguments, side_effect):
 
 
 def tool_made_progress(name, args, result, state, side_effect):
-    if state == '成功' and (side_effect or name in ('bubble_up', 'stay_silent', 'reply_later')):
+    if state == '成功' and (side_effect or name in ('bubble_up', 'stay_silent')):
         return True
     return is_live_job_poll(name, args, result)
 

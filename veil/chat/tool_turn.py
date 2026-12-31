@@ -162,7 +162,6 @@ class ToolTurn:
         else:
             self.messages.extend(self.context.pending_image_messages)
             self.context.pending_image_messages.clear()
-        self.turn.reply_later_called = ''
         self.seen_results.clear()
         self.repeats = 0
         incoming, rows = accept_steer(self.chat, steered, self.turn.request_id)
