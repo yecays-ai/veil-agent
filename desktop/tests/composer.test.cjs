@@ -18,6 +18,7 @@ test('separate media requests are reconciled without merging distinct photo iden
 test('native voice preview appears before transcription and canonical message replaces draft',()=>{
   let rows=projectEvents([], [event(1,'media_pending',{message_id:'voice-req',request_id:'voice-req',media:{id:'v1',kind:'voice',filename:'voice.webm',duration:3,transcription_pending:true}})]);
   assert.equal(rows[0].pendingVoice,true);assert.equal(rows[0].media.transcription_pending,true);
+  assert.equal(rows[0].timelineId,1); // admitted server preview is not a local draft on reconnect
   rows=projectEvents(rows,[event(2,'user',{message_id:'voice-req',request_id:'voice-req',media:{id:'v1',kind:'voice',filename:'voice.webm',duration:3,transcript:'hello'}})]);
   assert.equal(rows.length,1);assert.equal(rows[0].id,'voice-req');assert.equal(rows[0].media.transcript,'hello');assert.equal(rows[0].pending,false);assert.equal(rows[0].timelineId,2);
 });

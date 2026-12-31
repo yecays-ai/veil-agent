@@ -56,6 +56,7 @@ export type ActivityStats = { runs: number; calls: number; most: { name: string;
 export type Snapshot = {
   events: TimelineEvent[];
   started_at: number;
+  event_gap?: boolean;
   footprint_revision?: string;
   pet_action?: { action: string; at: number };
   chat_appearance?: { css: string; expires_at: number } | null;
@@ -350,7 +351,9 @@ function timelineInstant(value?: string): number {
 
 export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]): ChatMessage[] {
   let rows = new Map(previous.map((m) => [m.id, m]));
+  let hasNotices = previous.some((m) => m.kind === "interaction");
   const insertNotice = (notice: ChatMessage) => {
+    hasNotices = true;
     const entries = [...rows];
     const at = timelineInstant(notice.sentAt);
     const before = entries.findIndex(([, row]) => !row.pending && timelineInstant(row.sentAt) > at);
@@ -472,7 +475,7 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
       const preview = e.kind === "media_pending";
       // Order local drafts by admission. A media commit replaces its preview in place.
       if (old?.pending && (preview || !old.media)) rows.delete(id);
-      msg.timelineId = preview ? undefined : e.id;
+      msg.timelineId = e.id;
       msg.pending = preview && !e.media?.delivery_error;
       msg.pendingVoice = preview && e.media?.kind === "voice";
       msg.requestId = e.request_id;
@@ -516,7 +519,7 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
     if (interaction && !old) insertNotice(projected);
     else {
       rows.set(id, projected);
-      if ((fromUser || e.kind === "assistant") && (!old || old.pending) && !projected.pending) {
+      if (hasNotices && (fromUser || e.kind === "assistant") && (!old || old.pending) && !projected.pending) {
         // A saved reply can be revealed after a later interaction. Reposition only the notices;
         // preserve the existing order of ordinary bubbles, drafts and trace blocks.
         const at = timelineInstant(projected.sentAt);
@@ -529,64 +532,40 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
   return [...rows.values()];
 }
 
-type ArchiveItem = {
-  has_heart?: boolean;
-  reactions?: TimelineEvent["reactions"];
-  id: string;
-  sender: "user" | "assistant";
-  time: string;
-  text: string;
-  favorite?: boolean;
-  voice_state?: ChatMessage['voiceState'];
-  character_favorite?: boolean;
-  character_favorite_note?: string;
-  delivery_rejected?: string;
-  reply_to?: string;
-  quote_text?: string;
-  quote_role?: "assistant" | "user";
-  media?: ChatMessage["media"];
-  attachments?: ChatMessage["attachments"];
-  virtual_card?: TimelineEvent["virtual_card"];
-  virtual_card_event?: TimelineEvent["virtual_card_event"];
-};
+type ArchiveItem = Omit<TimelineEvent, "id" | "kind"> & { id: string; sender: "user" | "assistant" };
 
 function archiveMessages(items: ArchiveItem[]): ChatMessage[] {
-  return projectEvents(
-    [],
-    items.map((r, i) => ({
-      id: i + 1,
-      kind: r.sender,
-      text: r.text,
-      time: r.time,
-      message_id: r.id,
-      has_heart: r.has_heart,
-      reactions: r.reactions,
-      favorite: r.favorite,
-      voice_state: r.voice_state,
-      character_favorite: r.character_favorite,
-      character_favorite_note: r.character_favorite_note,
-      delivery_rejected: r.delivery_rejected,
-      reply_to: r.reply_to,
-      quote_text: r.quote_text,
-      quote_role: r.quote_role,
-      media: r.media,
-      attachments: r.attachments,
-      virtual_card: r.virtual_card,
-      virtual_card_event: r.virtual_card_event,
-    })),
-  ).map((m) => ({ ...m, timelineId: undefined }));
+  const events = items.map(({ id, sender, ...fields }, i) => ({
+    ...fields, id: i + 1, kind: sender, message_id: id,
+  }));
+  return projectEvents([], events).map((m) => ({ ...m, timelineId: undefined }));
 }
 
-export async function fetchArchive(query: URLSearchParams, offset = 0, count = 1) {
-  const items: ChatMessage[] = [];
-  let more = false;
-  let total: number | undefined;
-  do {
-    query.set("offset", String(offset + items.length));
-    const page = await api<{ items: ArchiveItem[]; more?: boolean; total?: number }>("/api/chat/search?" + query);
+type ArchivePage = { items: ChatMessage[]; more: boolean; total: number; revision?: string };
+
+export async function fetchArchive(
+  query: URLSearchParams, count = 1, previous?: ArchivePage, active = () => true,
+): Promise<ArchivePage> {
+  let items = previous?.items.slice() ?? [];
+  let revision = previous?.revision;
+  let more = true, total = 0, restarted = false;
+  while (active() && more && items.length < count) {
+    const size = Math.min(300, count - items.length);
+    if (size > 30) query.set("limit", String(size));
+    else query.delete("limit");
+    query.set("offset", String(items.length));
+    const page = await api<{ items: ArchiveItem[]; more?: boolean; total?: number; revision?: string }>("/api/chat/search?" + query);
+    if (items.length && revision !== page.revision) {
+      // Offsets from a different history can skip messages even after ID deduplication.
+      if (restarted) throw new Error("聊天记录持续变化，请稍后重试。");
+      restarted = true;
+      items = [];
+      continue;
+    }
+    revision = page.revision;
     items.push(...archiveMessages(page.items));
-    total = page.total;
+    total = page.total ?? items.length;
     more = !!page.more && page.items.length > 0;
-  } while (more && items.length < count);
-  return { items, more, total: total ?? items.length };
+  }
+  return { items: [...new Map(items.map((item) => [item.id, item])).values()], more, total, revision };
 }

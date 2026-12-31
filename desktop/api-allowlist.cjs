@@ -54,7 +54,7 @@ const CHAT_GET = new Map([
   ['/api/pending-approvals', [noQuery, ['activity', ...CONFIG_VIEWS]]],
   ['/api/chat/together', [noQuery, ['life', 'peter', 'my-profile']]],
   ['/api/chat/search', [
-    (p, keys) => onlyKeys('q', 'id', 'offset', 'day', 'favorites', 'favorite_owner', 'kind', 'sender')(p, keys)
+    (p, keys) => onlyKeys('q', 'id', 'offset', 'limit', 'day', 'favorites', 'kind', 'sender')(p, keys)
       && optional(p, 'kind', /^(all|media|files|links|keepsakes)$/)
       && optional(p, 'sender', /^(user|assistant)$/),
     p => p.get('id') && [...p.keys()].every(k => k === 'id' || k === 'offset') ? ['memory'] : MAIN_ONLY,

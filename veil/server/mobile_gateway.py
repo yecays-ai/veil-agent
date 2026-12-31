@@ -101,7 +101,7 @@ def _mcp_config_for_phone(current, requested):
             raise ValueError('Edit MCP permissions and programs on the desktop')
         entry = {key: existing[key] for key in (
             'id', 'builtin', 'adapter', 'managed', 'direct_grant', 'command', 'args', 'cwd',
-            'permission', 'enabled', 'package') if key in existing}
+            'permission', 'enabled', 'package', 'trusted_reads') if key in existing}
         if existing.get('package') and row['enabled'] and not existing['enabled']:
             raise ValueError('Enable imported extensions on the desktop')
         entry['enabled'] = row['enabled']

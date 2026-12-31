@@ -8,8 +8,10 @@ from typing import NamedTuple
 
 from veil.chat.processing import receipt_digest
 from veil.chat.session import is_chat_command
+from veil.core.agent_types import MESSAGE_ID_RE, external_chat_source
 
 TYPING_MAX_WAIT_SECONDS = 90.0
+FOLLOWUP_SECONDS = 1.2
 
 
 class SubmissionReceipt(NamedTuple):
@@ -44,7 +46,7 @@ class InputCoordinator:
         self.cond = threading.Condition()
         self._queue = deque()
         self._batch = []
-        self.composing_clients = {}
+        self.composing_until = {}
         self.composing_client_seqs = {}
         self.composing_owner = None
         self.transcribing_voice = False
@@ -63,6 +65,8 @@ class InputCoordinator:
         with self.cond:
             if request_id in self.submissions:
                 status = 'duplicate' if self.submissions[request_id] == digest else 'conflict'
+            elif not external_chat_source(item.source) and not MESSAGE_ID_RE.fullmatch(request_id):
+                status = 'request_id'
             elif request_id in self.retryable and self.retryable[request_id] != digest:
                 status = 'conflict'
             elif self._is_stopping():
@@ -155,15 +159,7 @@ class InputCoordinator:
             self.transcribing_voice = bool(active)
             self.cond.notify_all()
 
-    def prune_composing(self, current=None):
-        now_t = self.clock() if current is None else current
-        timeout = TYPING_MAX_WAIT_SECONDS if self._composing_timeout is None else self._composing_timeout
-        expired = [cid for cid, seen in self.composing_clients.items() if now_t - seen >= timeout]
-        for cid in expired:
-            del self.composing_clients[cid]
-        return bool(self.composing_clients)
-
-    def set_composing(self, composing, client_id=None, seq=None, *, source=None, activity=True):
+    def set_composing(self, composing, client_id=None, seq=None, *, source=None, activity=True, sent=False):
         with self.cond:
             if self._is_stopping():
                 return False
@@ -174,22 +170,23 @@ class InputCoordinator:
                 if prev is not None and seq <= prev:
                     return True
                 self.composing_client_seqs[key] = seq
-            now_t = self.clock()
-            if composing:
-                self.composing_clients[key] = now_t
+            current = self.clock()
+            self.composing_until = {k: end for k, end in self.composing_until.items() if end > current}
+            if composing or sent:
+                timeout = TYPING_MAX_WAIT_SECONDS if self._composing_timeout is None else self._composing_timeout
+                self.composing_until[key] = current + (timeout if composing else FOLLOWUP_SECONDS)
                 if activity:
                     self.composing_owner = owner
             else:
-                self.composing_clients.pop(key, None)
-            self.prune_composing(now_t)
+                self.composing_until.pop(key, None)
             self.cond.notify_all()
             return True
 
     def is_composing(self, *, include_queued=True):
         with self.cond:
-            active = self.prune_composing() and self.composing_owner is not None and any(
-                source == self.composing_owner for source, _ in self.composing_clients
-            )
+            current = self.clock()
+            active = any(source == self.composing_owner and deadline > current
+                         for (source, _), deadline in self.composing_until.items())
             return bool(active or self.transcribing_voice or self.submission_pending
                         or (include_queued and self._queue))
 

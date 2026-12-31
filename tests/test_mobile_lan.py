@@ -66,7 +66,7 @@ class FakeDesktop(BaseHTTPRequestHandler):
             elif self.path == '/api/mcp':
                 value = {'enabled': True, 'revision': 7, 'services': [
                     {'id': 'fixture', 'enabled': True, 'permission': 'ask',
-                     'status': 'connected', 'tools': ['fixture_tool'],
+                     'status': 'connected', 'tools': ['fixture_tool'], 'trusted_reads': {'fixture_tool': 'a' * 40},
                      'command': 'fixture_program', 'args': ['private_fixture'], 'cwd': None}
                 ]}
                 if self.server.observer:
@@ -844,15 +844,18 @@ class MobileLanTest(TestCase):
             self.assertEqual(row['tools'], ['fixture_tool'])
             self.assertNotIn(b'private_fixture', raw)
             self.assertNotIn('command', row)
+            self.assertNotIn('trusted_reads', row)
             switch = {'id': 'fixture', 'enabled': False, 'permission': 'ask'}
             payload = {'enabled': True, 'revision': 7, 'services': [switch]}
             self.assertEqual(self.request(port, path, payload)[0], 200)
             forwarded = calls[-1][2]['services'][0]
             self.assertEqual(forwarded['args'], ['private_fixture'])
+            self.assertEqual(forwarded['trusted_reads'], {'fixture_tool': 'a' * 40})
             self.assertFalse(forwarded['enabled'])
             self.assertEqual(self.request(port, path, {**payload, 'revision': 6})[0], 409)
             for row in ({**switch, 'command': 'not_an_installed_program'},
                         {**switch, 'permission': 'direct'}, {**switch, 'direct_grant': True},
+                        {**switch, 'trusted_reads': {'fixture_tool': 'b' * 40}},
                         {**switch, 'id': 'new'}):
                 self.assertEqual(self.request(port, path, {**payload, 'services': [row]})[0], 400)
                 self.assertEqual(calls[-1][0], 'GET')
@@ -1090,11 +1093,24 @@ class MobileLanTest(TestCase):
                                              r.post_data_json.get('composing') is False, timeout=2000):
                         page.evaluate('height=>testKeyboardHeight(height)', height)
                     expect(box).to_be_focused()
-                    with page.expect_request(lambda r: r.url.endswith('/api/composing') and
-                                             r.post_data_json.get('composing') is True, timeout=2000):
-                        box.tap()
+                    # Empty focus/keyboard is not composing. Actual text restores the wait.
+                    blank_composing = []
+                    def record_composing(request):
+                        if request.url.endswith('/api/composing'):
+                            blank_composing.append(request.post_data_json)
+                    page.on('request', record_composing)
+                    box.tap()
                     page.evaluate('height=>testKeyboardHeight(height)', height-keyboard)
                     expect(page.locator('html.phone-keyboard-open')).to_have_count(1)
+                    with page.expect_request(lambda r: r.url.endswith('/api/composing') and
+                                             r.post_data_json.get('composing') is True, timeout=2000):
+                        box.fill('typing again')
+                    self.assertTrue(blank_composing)
+                    self.assertTrue(all(r.get('composing') is True for r in blank_composing))
+                    page.remove_listener('request', record_composing)
+                    with page.expect_request(lambda r: r.url.endswith('/api/composing') and
+                                             r.post_data_json.get('composing') is False, timeout=2000):
+                        box.fill('')
                     page.evaluate('height=>testKeyboardHeight(height)', height)
                     expect(page.locator('html.phone-keyboard-open')).to_have_count(0)
                     page.get_by_role('button', name='返回主页').click()

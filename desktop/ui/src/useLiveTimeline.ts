@@ -1,13 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Relationship, ChatMessage } from "./types/veil";
 import type { Together } from "./components/lifeRecordsModel";
 import type { LiveContext } from "./components/ContextOverview";
 import { api, changesQuote, isSubmission, projectEvents, type Snapshot, type TimelineEvent } from "./liveChat";
-
-const immediates = new Set([
-  "message_processing", "message_read", "message_removed", "message_recalled",
-  "message_updated", "voice_status", "reset",
-]);
 
 export type TimelineSignals = { canonical?: (id: string) => void; error?: (e: unknown) => void; archive?: (events: TimelineEvent[]) => void };
 
@@ -29,7 +24,9 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
   });
   const togetherRequest = useRef(0);
   const [balance, setBalance] = useState<number | null>(null);
-  const [queuedReplies, setQueuedReplies] = useState(0);
+  const [hiddenFrom, setHiddenFrom] = useState<number>();
+  const visible = useMemo(() => hiddenFrom === undefined ? messages :
+    messages.filter((m) => m.timelineId === undefined || m.timelineId < hiddenFrom), [messages, hiddenFrom]);
   const flushReplies = useRef(() => {});
   const cursor = useRef(0),
     started = useRef(0), petAction = useRef(0);
@@ -41,86 +38,45 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
       polling = false,
       timer: ReturnType<typeof setTimeout>,
       nextFull = 0;
-    let revealTimer: ReturnType<typeof setTimeout> | undefined,
-      roundStartedAt = 0,
-      roundHasReply = false;
-    const revealQueue: TimelineEvent[] = [];
+    // Apply every event immediately. Only the display boundary waits for typing.
+    const reveals = new Map<number, ReturnType<typeof setTimeout>>();
+    let firstInputAt: number | undefined = 0, revealAt = 0;
+    function flush() {
+      reveals.forEach(clearTimeout);
+      reveals.clear();
+      revealAt = 0;
+      setHiddenFrom(undefined);
+    }
+    flushReplies.current = flush;
+
     function applyEvents(events: TimelineEvent[]) {
-      if (!events.length) return;
-      for (const e of events) {
-        if (isSubmission(e)) {
-          if (e.message_id) signals.current.canonical?.(e.message_id);
-          roundStartedAt = Date.parse(e.time) || Date.now();
-          roundHasReply = false;
-        } else if (e.kind === "assistant") roundHasReply = true;
+      for (const event of events) {
+        if (event.kind === "reset") {
+          flush();
+          firstInputAt = 0;
+        } else if (isSubmission(event)) {
+          if (event.message_id) signals.current.canonical?.(event.message_id);
+          if (!event.history) flush();
+          firstInputAt = Date.parse(event.time) || Date.now();
+        } else if (event.kind === "assistant") {
+          if (cursor.current && !event.history) {
+            const now = Date.now(), n = Array.from(event.text || "").length;
+            const start = firstInputAt === undefined ? Math.max(now, revealAt) : Math.min(now, firstInputAt);
+            revealAt = start + (n <= 60 ? 1200 : n <= 200 ? 2400 : 3600);
+            if (revealAt > now) {
+              const { id } = event;
+              reveals.set(id, setTimeout(() => {
+                reveals.delete(id);
+                setHiddenFrom(reveals.keys().next().value);
+              }, revealAt - now));
+            }
+          }
+          firstInputAt = undefined;
+        }
       }
+      setHiddenFrom(reveals.keys().next().value);
       setMessages((old) => projectEvents(old, events));
       signals.current.archive?.(events);
-    }
-    function flushRevealQueue() {
-      clearTimeout(revealTimer);
-      revealTimer = undefined;
-      applyEvents(revealQueue.splice(0));
-      setQueuedReplies(0);
-    }
-    flushReplies.current = flushRevealQueue;
-    function revealNext() {
-      if (revealTimer !== undefined || !revealQueue.length) return;
-      const e = revealQueue[0],
-        n = Array.from(e.text || "").length;
-      const delay =
-        e.kind === "assistant"
-          ? Math.max(
-              0,
-              (n <= 60 ? 1200 : n <= 200 ? 2400 : 3600) -
-                (roundHasReply ? 0 : Math.max(0, Date.now() - roundStartedAt)),
-            )
-          : 0;
-      const reveal = () => {
-        revealTimer = undefined;
-        const batch = [revealQueue.shift()!];
-        while (revealQueue.length && immediates.has(revealQueue[0].kind)) batch.push(revealQueue.shift()!);
-        applyEvents(batch);
-        setQueuedReplies(revealQueue.length);
-        revealNext();
-      };
-      if (delay) revealTimer = setTimeout(reveal, delay);
-      else reveal();
-    }
-    function receiveEvent(e: TimelineEvent) {
-      const fromUser = isSubmission(e);
-      if (e.kind === "reset") {
-        clearTimeout(revealTimer);
-        revealTimer = undefined;
-        revealQueue.length = 0;
-        setQueuedReplies(0);
-        roundStartedAt = 0;
-        roundHasReply = false;
-      }
-      if (!e.history && fromUser) flushRevealQueue();
-      if (immediates.has(e.kind) && e.kind !== "reset") {
-        if (e.message_id && changesQuote(e)) {
-          for (const queued of revealQueue) {
-            if (queued.reply_to === e.message_id) queued.quote_text = e.edited ? e.text : undefined;
-          }
-        }
-        const related = (queued: TimelineEvent) => (e.message_id && queued.message_id === e.message_id) ||
-          (e.kind === "voice_status" && e.media?.id && queued.media?.id === e.media.id);
-        let index = revealQueue.length - 1;
-        while (index >= 0 && !related(revealQueue[index])) index--;
-        if (index >= 0) {
-          // Apply edits/recall/removal in the same render as the still-hidden bubble.
-          revealQueue.splice(index + 1, 0, e);
-          return;
-        }
-      }
-      if (fromUser || e.history || immediates.has(e.kind)) {
-        applyEvents([e]);
-        return;
-      }
-      revealQueue.push(e);
-      setQueuedReplies(revealQueue.length);
-      revealNext();
     }
     async function poll() {
       if (polling) return;
@@ -135,15 +91,13 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
           petAction.current = data.pet_action.at;
           window.dispatchEvent(new CustomEvent("veil:pet-action", { detail: data.pet_action.action }));
         }
-        const reset = started.current !== 0 && started.current !== data.started_at;
-        if (reset) {
-          clearTimeout(revealTimer);
-          revealTimer = undefined;
-          revealQueue.length = 0;
-          setQueuedReplies(0);
+        if (data.event_gap || (started.current !== 0 && started.current !== data.started_at)) {
+          flush();
+          firstInputAt = 0;
           cursor.current = 0;
           started.current = data.started_at;
-          setMessages([]);
+          setMessages((old) => old.filter((m) => m.pending && !m.timelineId));
+          signals.current.archive?.([]);
           setLifeRevision((v) => v + 1);
           setArchiveRevision((v) => v + 1);
           setFavoritesRevision((v) => v + 1);
@@ -152,7 +106,7 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
           nextFull = 0;
           togetherDirty = true;
           nextWallet = 0;
-          return;
+          if (!data.event_gap) return;
         }
         started.current = data.started_at;
         if (data.life_revision !== lifeVersion) {
@@ -164,10 +118,7 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
           nextWallet = 0;
         }
         if (data.events.length) {
-          if (chatScope) {
-            if (!cursor.current) applyEvents(data.events);
-            else data.events.forEach(receiveEvent);
-          }
+          if (chatScope) applyEvents(data.events);
           cursor.current = data.events.at(-1)!.id;
           let archiveChanged = false, favoritesChanged = false;
           for (const event of data.events) {
@@ -236,7 +187,7 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
       stopped = true;
       document.removeEventListener("visibilitychange", onVisibility);
       clearTimeout(timer);
-      clearTimeout(revealTimer);
+      reveals.forEach(clearTimeout);
       flushReplies.current = () => {};
     };
   }, []);
@@ -251,13 +202,13 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
     (await api<{ live_context?: LiveContext }>("/api/events?after=" + cursor.current)).live_context;
   return {
     readContext,
-    messages,
+    messages: visible,
     setMessages,
     snapshot,
     setSnapshot,
     together,
     balance,
-    queuedReplies,
+    revealing: hiddenFrom !== undefined,
     flushReplies,
     archiveRevision,
     favoritesRevision,

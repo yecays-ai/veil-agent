@@ -20,7 +20,6 @@ from veil.chat.attachment_utils import (
 from veil.chat.stickers import StickerError, parse_sticker_text
 from veil.core.agent_types import UserError, whisper_payload
 from veil.core.model_settings import SettingsError
-from veil.interaction import record_typing_cancelled
 from veil.phone_activity import activity_revision
 from veil.server import chat_timeline
 from veil.server.chat_translation import translate_bubble
@@ -86,7 +85,7 @@ class ChatRoutes:
         text, request_id = body.get('text'), body.get('request_id')
         if not isinstance(text, str) or not text.strip():
             return http_response(400, {'error': 'empty'})
-        if not isinstance(request_id, str) or not request_id or len(request_id) > 100:
+        if not isinstance(request_id, str) or not 0 < len(request_id) <= 100:
             return http_response(400, {'error': 'request_id'})
         supplied_media = body.get('media')
         if supplied_media is not None and (not isinstance(supplied_media, dict) or supplied_media.get('id') is None):
@@ -101,12 +100,14 @@ class ChatRoutes:
                 and (self.hub.media.info(media_id) or {}).get('kind') == 'voice'):
             source = 'voice_wake'
         after_media = body.get('after_media')
-        if after_media is not None and (not isinstance(after_media, str) or not 0 < len(after_media) <= 100):
+        if after_media is not None and not chat_timeline._valid_id(after_media):
             return http_response(400, {'error': 'after_media'})
         reply_to = body.get('reply_to')
         if reply_to is not None and not chat_timeline._valid_id(reply_to):
             return http_response(400, {'error': 'reply_to'})
         result, message = self.hub.submit(text, request_id, media_id, source=source, after_media=after_media, reply_to=reply_to)
+        if result == 'request_id':
+            return http_response(400, {'error': result})
         if result == 'blocked':
             return http_response(200, {'ok': True, 'delivery_rejected': 'blocked'})
         if result in ('accepted', 'duplicate'):
@@ -146,19 +147,11 @@ class ChatRoutes:
         client_id = raw_client_id.strip()[:128] if isinstance(raw_client_id, str) and raw_client_id.strip() else None
         raw_seq = body.get('seq')
         seq = raw_seq if isinstance(raw_seq, int) and not isinstance(raw_seq, bool) else None
-        cancelled = body['composing'] is False and body.get('cancelled') is True
-        if cancelled or self.hub.input_coordinator.set_composing(
+        if self.hub.input_coordinator.set_composing(
                 body['composing'], client_id=client_id, seq=seq, source=self.chat_device(),
-                activity=body.get('activity') is not False):
-            if cancelled and self.hub.chat is not None:
-                try:
-                    with self.hub.cond:
-                        record_typing_cancelled(self.hub.chat)
-                except OSError:
-                    pass
+                activity=body.get('activity') is not False, sent=body.get('sent') is True):
             return http_response(200, {'ok': True})
-        else:
-            return http_response(409, {'error': 'stopping'})
+        return http_response(409, {'error': 'stopping'})
 
     def _post_request_reply(self, _body):
         if self.hub.request_reply():
@@ -256,7 +249,8 @@ class ChatRoutes:
         if chat is None:
             return http_response(503, {'error': '聊天记录还没准备好。'})
         elif self.request.url.path.endswith('/search'):
-            return http_response(*chat_timeline.archive_search(chat, query, self.hub.media.attachment_info))
+            media = self.hub.media
+            return http_response(*chat_timeline.archive_search(chat, query, media.attachment_info, voice_revision=media.voice_revision))
         else:
             return http_response(*chat_timeline.archive_together(chat))
 

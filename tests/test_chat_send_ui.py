@@ -139,10 +139,137 @@ class ChatSendUITests(unittest.TestCase):
         fixture.hub.busy = False
 
         def request(path, body=None):
-            status, data = fixture.call(path, body)
+            origin = f'http://127.0.0.1:{fixture.port}' if path == '/api/composing' else None
+            status, data = fixture.call(path, body, origin=origin)
             return {'ok': status == 200, 'status': status, 'data': data}
 
         return fixture, token, request
+
+    def test_consecutive_messages_wait_for_typing_but_not_empty_focus(self):
+        fixture, token, request = self.paired_chat()
+
+        def scenario(_):
+            self.assertTrue(fixture.wait(lambda: fixture.hub.ready and not fixture.hub.busy))
+            with chat_browser(fixture, token, mobile=False) as (browser, _, expect):
+                page = desktop_page(browser, request)
+                draft = page.locator('[data-chat-draft]')
+                draft.fill('First thought')
+                draft.press('Enter')
+                expect(page.get_by_text('First thought', exact=True)).to_be_visible()
+                # Clicking an already empty composer must not clear the sent deadline.
+                fixtures = page.evaluate("""() => {
+                    const request = window.veilDesktop.request;
+                    window.blankClickComposing = [];
+                    window.veilDesktop.request = async (path, body) => {
+                        if (path === '/api/composing') window.blankClickComposing.push(body);
+                        return request(path, body);
+                    };
+                    return true;
+                }""")
+                self.assertTrue(fixtures)
+                draft.click()
+                draft.fill('One more detail')
+                self.assertTrue(all(req['composing'] for req in page.evaluate('window.blankClickComposing')))
+                page.wait_for_timeout(1600)
+                fixture.model.assert_not_called()
+                draft.press('Enter')
+                expect(page.get_by_text('A fictional reply', exact=True)).to_be_visible(timeout=8000)
+                expect(draft).to_be_focused()
+                fixture.model.assert_called_once()
+                self.assertEqual([r['content'] for r in fixture.store.read('test/chat.jsonl') if r['role'] == 'user'],
+                                 ['First thought', 'One more detail'])
+
+        fixture.run_loop(scenario)
+
+    def test_phone_approval_executes_real_local_mcp_and_reports_outcome(self):
+        import sys
+        import time
+
+        from tests.chat_fixture import write_character
+        from veil.tools.tool_facts import unresolved_foreground_actions
+
+        fixture, token = self.chat_fixture()
+        fixture.cfg = write_character(fixture.store.root.parent, input_tokens=32000, output_tokens=1000,
+                                      config='[tools]\nenabled=true\nmax_steps=5')
+        root = fixture.store.root.parent
+        script = ROOT / 'tests/fixtures/mcp_echo_server.py'
+        cases = [('declined', '拒绝', '--write-and-return'), ('written', '同意', '--write-and-return'),
+                 ('uncertain', '同意', '--write-and-error')]
+
+        def scenario(_):
+            self.assertTrue(fixture.wait(lambda: fixture.hub.ready and not fixture.hub.busy))
+            chat = fixture.hub.chat
+            manager = chat.mcp_services
+            manager.save({'enabled': True, 'services': [
+                {'id': sid, 'command': sys.executable, 'args': [str(script), flag, str(root / sid)],
+                 'cwd': None, 'enabled': True, 'permission': 'ask'} for sid, _, flag in cases]})
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                if len(manager.schemas()) == 7:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(len(manager.schemas()), 7)
+            with chat_browser(fixture, token) as (browser, port, expect):
+                phone = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+                open_phone_chat(phone, port, token)
+                draft = phone.get_by_placeholder('和 ', exact=False)
+                for sid, answer, _flag in cases:
+                    name = f'mcp__{sid}__slow'
+                    fixture.model.side_effect = [(_tool_message((sid, name, {})), 80, 20, 0),
+                                                 (_text_message(f'Finished {sid}'), 80, 20, 0)]
+                    draft.fill(f'Run {sid} fixture')
+                    phone.get_by_role('button', name='发送', exact=True).tap()
+                    card = phone.locator('button.veil-transaction-card').filter(has_text=f'MCP 服务 {sid}')
+                    expect(card).to_be_visible(timeout=15000)
+                    self.assertFalse((root / sid).exists())
+                    card.tap()
+                    phone.get_by_role('dialog', name='授权申请').get_by_role('button', name=answer, exact=True).tap()
+                    expect(phone.get_by_text(f'Finished {sid}', exact=True)).to_be_visible(timeout=15000)
+                    if answer == '拒绝':
+                        self.assertFalse((root / sid).exists())
+                    else:
+                        self.assertEqual((root / sid).read_text(), 'once\n')
+                    self.assertTrue(fixture.wait(lambda: not fixture.hub.busy))
+                    ledger = [r for r in fixture.store.read('test/tools.jsonl') if r.get('tool') == name]
+                    self.assertEqual(ledger[-1]['state'], {'declined': '被拒绝', 'written': '成功', 'uncertain': '结果未知'}[sid])
+                self.assertEqual([r['tool'] for r in unresolved_foreground_actions(fixture.store, 'test')],
+                                 ['mcp__uncertain__slow'])
+
+        fixture.run_loop(scenario)
+
+    def test_desktop_owner_trusts_and_revokes_exact_mcp_read(self):
+        import sys
+
+        fixture, token, request = self.paired_chat()
+        chat = fixture.hub.chat
+        fixture._attach_chat(chat)
+        manager = chat.mcp_services
+        manager.save({'enabled': True, 'services': [{
+            'id': 'echo', 'command': sys.executable,
+            'args': [str(ROOT / 'tests/fixtures/mcp_echo_server.py')],
+            'enabled': True, 'permission': 'ask',
+        }]})
+        self.assertTrue(fixture.wait(lambda: bool(manager.schemas()), seconds=15))
+        name = 'mcp__echo__echo'
+        with chat_browser(fixture, token) as (browser, _port, expect):
+            page = desktop_page(browser, request, suffix='?view=mcp&detached=1')
+            grant = page.get_by_role('button', name='确认为可信只读 echo', exact=True)
+            expect(grant).to_be_visible(timeout=15000)
+            page.on('dialog', lambda dialog: dialog.accept())
+            grant.click()
+            revoke = page.get_by_role('button', name='撤销可信只读 echo', exact=True)
+            expect(revoke).to_be_visible(timeout=15000)
+            self.assertTrue(fixture.wait(lambda: manager.permission_for(name) == 'allow', seconds=15))
+            self.assertFalse(manager.needs_checkpoint(name))
+            for _ in range(2):
+                self.assertEqual(manager.invoke(name, {'text': 'hello'}, lambda _: self.fail('Unexpected approval'))[0], 'hello')
+            self.assertTrue(manager.needs_checkpoint('mcp__echo__slow'))
+            revoke.click()
+            self.assertTrue(fixture.wait(lambda: not manager.view()['services'][0].get('trusted_reads'), seconds=15))
+            self.assertTrue(fixture.wait(lambda: bool(manager.schemas()), seconds=15))
+            page.reload()
+            expect(grant).to_be_visible(timeout=15000)
+            self.assertEqual(manager.permission_for(name), 'ask')
 
     def test_phone_new_conversation_can_queue_while_replying(self):
         fixture, token, _ = self.paired_chat()
@@ -538,6 +665,48 @@ class ChatSendUITests(unittest.TestCase):
             expect(quote).to_contain_text('原消息不可用')
             page.reload()
             expect(page.locator('.veil-quote-block').filter(has_text='原消息不可用')).to_have_count(2)
+
+    def test_gap_quote_refresh_cannot_restore_edited_text(self):
+        fixture, token, request = self.paired_chat()
+        fixture._attach_chat(fixture.hub.chat)
+        with chat_browser(fixture, token, mobile=False) as (browser, _, expect):
+            page = desktop_page(browser, request)
+            self.assertTrue(request('/api/send', {'text': 'original source', 'request_id': 'source'})['ok'])
+            fixture._run_one_chat_input(fixture.hub.chat)
+            page.get_by_text('original source', exact=True).first.click(button='right')
+            page.get_by_text('引用', exact=True).first.click()
+            preview = page.get_by_label('取消引用').locator('..')
+            expect(preview).to_contain_text('original source')
+            # This server-admitted preview has disappeared from the rebuilt history.
+            fixture.hub.push('media_pending', 'old preview', message_id='server-preview',
+                             request_id='server-preview', media={'id': 'voice-preview', 'kind': 'voice'})
+            pending = page.locator('[data-message-id="server-preview"]')
+            expect(pending).to_be_visible()
+            with fixture.hub.cond:
+                fixture.hub.events[:] = [e for e in fixture.hub.events if e.get('message_id') != 'server-preview']
+            page.evaluate("""() => {
+                const request = window.veilDesktop.request;
+                let gap = true;
+                window.veilDesktop.request = async (path, body) => {
+                    if (gap && path.startsWith('/api/events?')) {
+                        gap = false;
+                        const result = await request('/api/events?after=0', body);
+                        return {...result, data: {...result.data, event_gap: true}};
+                    }
+                    const result = await request(path, body);
+                    if (path.startsWith('/api/chat/search?') && path.includes('id=source') && !window.releaseQuote)
+                        return new Promise(resolve => { window.releaseQuote = () => resolve(result); });
+                    return result;
+                };
+            }""")
+            page.wait_for_function('() => typeof window.releaseQuote === "function"')
+            expect(pending).to_have_count(0)
+            self.assertTrue(request('/api/message/action', {'action': 'edit', 'message_id': 'source',
+                                                           'content': 'changed source'})['ok'])
+            expect(preview).to_contain_text('changed source')
+            page.evaluate('window.releaseQuote()')
+            page.wait_for_timeout(150)
+            expect(preview).to_contain_text('changed source')
 
     def test_live_search_when_desktop_message_is_committed(self):
         fixture, token, request = self.paired_chat()
@@ -1130,7 +1299,7 @@ class ChatSendUITests(unittest.TestCase):
         days = [today.replace(day=n).isoformat() for n in range(1, 6) if n != today.day][:4]
         counts = dict(zip(days, [301, 401, 501, 601]))
         together = {'today': today.isoformat(), 'days': 1, 'streak': 1, 'since': '',
-                    'lit_today': True, 'activity': counts, 'keepsakes': []}
+                    'lit_today': True, 'activity': counts}
 
         def assert_shades(page):
             cells = [page.locator(f'button[title*="{count} 条消息"]') for count in counts.values()]

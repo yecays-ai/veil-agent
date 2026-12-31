@@ -64,7 +64,7 @@ def local_mcp_tool(chat, arguments, autonomy):
         return 'Local MCP file operation failed.', '出错', 'mcp_local'
 
 
-def invoke_mcp(chat, name, args, request_id, tool_call_id, autonomy):
+def invoke_mcp(chat, name, args, request_id, tool_call_id, autonomy, *, expected_read_only=False):
     if not (chat.cfg.tools or {}).get('enabled', True):
         return 'MCP tools are unavailable for this role.', '被拒绝', name
     if name == 'mcp__printer__preview_image':
@@ -92,7 +92,8 @@ def invoke_mcp(chat, name, args, request_id, tool_call_id, autonomy):
     with (ctx(chat.mcp_services, name, request_id, tool_call_id, bg.run_id if bg else None) if callable(ctx) else nullcontext()):
         return chat.mcp_services.invoke(
             name, args, approval, should_stop=should_stop,
-            host_task=not autonomy and chat.host_turn.host_access())
+            host_task=not autonomy and chat.host_turn.host_access(),
+            **({'expected_read_only': True} if expected_read_only else {}))
 
 
 def _approve_profile(chat, autonomy, op, section, preview):
@@ -281,7 +282,7 @@ def _dispatch_builtin(chat, name, args, request_id, tool_call_id, autonomy, offe
 
 
 def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_UNSET_TOOL_SCHEMAS, *,
-                       messages=None, private_browser=None, arguments=None):
+                       messages=None, private_browser=None, arguments=None, expected_read_only=False):
     from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
     name = call.function.name
     if offered is _UNSET_TOOL_SCHEMAS:
@@ -307,7 +308,8 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
         else:
             args = arguments
             if name.startswith('mcp__'):
-                result, state, summary = invoke_mcp(chat, name, args, request_id, tool_call_id, autonomy)
+                result, state, summary = invoke_mcp(chat, name, args, request_id, tool_call_id, autonomy,
+                                                     expected_read_only=expected_read_only)
                 if private_browser and isinstance(result, tool_failures.Refusal):
                     activity_detail = result.detail
             elif chat.long_tasks.handles(name):

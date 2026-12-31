@@ -45,11 +45,10 @@ export function ChatSearchModal(props: {
   const [sender, setSender] = useState<"all" | "user" | "assistant">("all");
   const [query, setQuery] = useState("");
   const [day, setDay] = useState(() => dateKey(new Date()));
-  const [rows, setRows] = useState<ChatMessage[]>([]);
+  const [page, setPage] = useState<Awaited<ReturnType<typeof fetchArchive>>>();
+  const { items: rows = [], total = 0, more = false } = page ?? {};
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [total, setTotal] = useState(0);
-  const [more, setMore] = useState(false);
   const [preview, setPreview] = useState<ChatMessage | null>(null);
   const request = useRef(0);
   const loadedKey = useRef("");
@@ -65,16 +64,13 @@ export function ChatSearchModal(props: {
     setLoading(true);
     setError("");
     try {
-      const count = !append && loadedKey.current === key ? rows.length : 1;
-      const page = await fetchArchive(new URLSearchParams(key), append ? rows.length : 0, count);
-      if (generation !== request.current) return;
+      const current = () => generation === request.current;
+      const count = append ? rows.length + 30 : loadedKey.current === key ? Math.max(1, rows.length) : 1;
+      const result = await fetchArchive(new URLSearchParams(key), count, append ? page : undefined, current);
+      if (!current()) return;
       loadedKey.current = key;
-      const merged = append ? [...rows, ...page.items] : page.items;
-      const unique = new Map(merged.map((item) => [item.id, item]));
-      setRows([...unique.values()]);
-      setPreview((old) => old ? unique.get(old.id) ?? null : null);
-      setTotal(page.total);
-      setMore(page.more);
+      setPage(result);
+      setPreview((old) => old ? result.items.find((row) => row.id === old.id) ?? null : null);
     } catch (e) {
       if (generation === request.current) setError(errorMessage(e));
     } finally {
@@ -84,9 +80,7 @@ export function ChatSearchModal(props: {
 
   useEffect(() => {
     setPreview(null);
-    setRows([]);
-    setTotal(0);
-    setMore(false);
+    setPage(undefined);
   }, [open, key]);
 
   useEffect(() => {
