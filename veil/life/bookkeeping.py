@@ -371,7 +371,7 @@ def execute(chat, body=None, *, actor='user', record_id=None):
 
 
 BOOKKEEPING_TOOL = {'type':'function','function':{
-    'name':'ledger','description':'Shared ledger: filtered totals, balances and current budgets. Record only real transactions with known amounts (lan=user, peter=character). Exclude virtual allowance and API usage.',
+    'name':'ledger','description':'Shared ledger: filtered totals, balances and current budgets (independent of the history filter). Record only real transactions with known amounts (lan=user, peter=character). Exclude virtual allowance and API usage.',
     'parameters':{'type':'object','properties':{
         'action':{'type':'string','enum':['view','add_transaction']},
         'memberId':{'type':'string','enum':['lan','peter']},
@@ -429,21 +429,26 @@ def invoke(chat, args, record_id):
         except (TypeError, ValueError):
             raise ToolRejected('Use YYYY-MM or current for month.') from None
         require(first.isoformat()[:7] == month, 'Use YYYY-MM or current for month.')
-    matches, spent = [], Counter()
-    income = 0
+    matches = []
+    current_spent = Counter()
+    income = expense = 0
     for row in result['transactions']:
-        if (member and row['memberId'] != member) or (month and period_key(row['dateKey'], start_day) != month):
+        if member and row['memberId'] != member:
+            continue
+        row_month = period_key(row['dateKey'], start_day)
+        if row_month == current and row['type'] == 'expense':
+            current_spent[row['memberId']] += row['amount_cents']
+        if month and row_month != month:
             continue
         matches.append(row)
         if row['type'] == 'income':
             income += row['amount_cents']
         elif row['type'] == 'expense':
-            spent[row['memberId']] += row['amount_cents']
-    expense = sum(spent.values())
+            expense += row['amount_cents']
     budgets = {}
     for who in (member,) if member else ('lan', 'peter'):
-        budget = prefs['walletPrefs'][who]['monthlyBudget_cents'] if month == current else 0
-        budgets[who] = {'budget_cents': budget or None, 'remaining_cents': budget - spent[who] if budget else None}
+        budget = prefs['walletPrefs'][who]['monthlyBudget_cents']
+        budgets[who] = {'budget_cents': budget or None, 'remaining_cents': budget - current_spent[who] if budget else None}
     result['summary'] = {'memberId': member, 'month': month or None, 'current_month': current, 'month_start_day': start_day,
                          'income_cents': income, 'expense_cents': expense, 'net_cents': income-expense,
                          'real_accounts_total_balance_cents': sum(a['balance_cents'] for a in result['accounts']),

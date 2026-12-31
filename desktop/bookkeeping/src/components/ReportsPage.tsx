@@ -30,42 +30,56 @@ interface ReportsPageProps {
 
 type ReportPeriod = {mode: 'month' | 'year'; year: number; month: number};
 const currentPeriod = (key: string): ReportPeriod => {
-  return {mode:'month',year:Number(key.slice(0,4)),month:Number(key.slice(5))};
+  return {mode: 'month', year: Number(key.slice(0, 4)), month: Number(key.slice(5))};
 };
 
-const PICKER_YEARS=Array.from({length:20},(_,i)=>new Date().getFullYear()-15+i);
-const yearWheelItems = PICKER_YEARS.map(value=>({value,label:`${value}年`}));
-const monthWheelItems = Array.from({length:12},(_,i)=>({value:i+1,label:`${i+1}月`}));
+const PICKER_YEARS = Array.from({length: 20}, (_, i) => new Date().getFullYear() - 15 + i);
+const yearWheelItems = PICKER_YEARS.map(value => ({value, label: `${value}年`}));
+const monthWheelItems = Array.from({length: 12}, (_, i) => ({value: i + 1, label: `${i + 1}月`}));
 const WHEEL_ITEM_HEIGHT = 44;
 
 interface WheelColumnProps {
- items:{value:number,label:string}[];
- selectedValue:number;
- onChange:(value:number)=>void;
- ariaLabel:string;
+  items: {value: number; label: string}[];
+  selectedValue: number;
+  onChange: (value: number) => void;
+  ariaLabel: string;
 }
-function WheelColumn({items,selectedValue,onChange,ariaLabel}:WheelColumnProps){
- const scroll=useRef<HTMLDivElement>(null);
- const index=Math.max(0,items.findIndex(item=>item.value===selectedValue));
- const initialized=useRef(false);
- useEffect(()=>{if(!initialized.current&&scroll.current){scroll.current.scrollTop=index*WHEEL_ITEM_HEIGHT;initialized.current=true}},[index]);
- return (
-  <div ref={scroll} aria-label={ariaLabel}
-    onScroll={event=>onChange(items[Math.max(0,Math.min(items.length-1,Math.round(event.currentTarget.scrollTop/WHEEL_ITEM_HEIGHT)))].value)}
-    className="relative z-10 h-[220px] flex-1 overflow-y-auto snap-y snap-mandatory no-scrollbar overscroll-contain">
-   <div className="h-[88px]"/>
-   {items.map((item,i)=>(
-     <button type="button" key={item.value} aria-pressed={item.value===selectedValue}
-       onClick={()=>{scroll.current?.scrollTo({top:i*WHEEL_ITEM_HEIGHT,behavior:'instant'});onChange(item.value)}}
-       className={'h-[44px] w-full snap-center flex items-center justify-center tabular-nums transition-all duration-150 select-none ' +
-         (i === index ? 'text-[20px] font-semibold text-ledger-ink' : Math.abs(i - index) === 1
-           ? 'text-[16px] font-medium text-ledger-ink-secondary opacity-75' : 'text-[13.5px] text-[#A89E94] opacity-55')}>
-       {item.label}
-     </button>
-   ))}
-   <div className="h-[88px]"/>
-  </div>
- );
+
+function WheelColumn({items, selectedValue, onChange, ariaLabel}: WheelColumnProps) {
+  const scroll = useRef<HTMLDivElement>(null);
+  const index = Math.max(0, items.findIndex(item => item.value === selectedValue));
+  const initialized = useRef(false);
+  useEffect(() => {
+    if (!initialized.current && scroll.current) {
+      scroll.current.scrollTop = index * WHEEL_ITEM_HEIGHT;
+      initialized.current = true;
+    }
+  }, [index]);
+
+  return (
+    <div ref={scroll} aria-label={ariaLabel}
+      onScroll={event => {
+        const nearest = Math.round(event.currentTarget.scrollTop / WHEEL_ITEM_HEIGHT);
+        const selected = Math.max(0, Math.min(items.length - 1, nearest));
+        onChange(items[selected].value);
+      }}
+      className="relative z-10 h-[220px] flex-1 overflow-y-auto snap-y snap-mandatory no-scrollbar overscroll-contain">
+      <div className="h-[88px]" />
+      {items.map((item, i) => (
+        <button type="button" key={item.value} aria-pressed={item.value === selectedValue}
+          onClick={() => {
+            scroll.current?.scrollTo({top: i * WHEEL_ITEM_HEIGHT, behavior: 'instant'});
+            onChange(item.value);
+          }}
+          className={'h-[44px] w-full snap-center flex items-center justify-center tabular-nums transition-all duration-150 select-none ' +
+            (i === index ? 'text-[20px] font-semibold text-ledger-ink' : Math.abs(i - index) === 1
+              ? 'text-[16px] font-medium text-ledger-ink-secondary opacity-75' : 'text-[13.5px] text-[#A89E94] opacity-55')}>
+          {item.label}
+        </button>
+      ))}
+      <div className="h-[88px]" />
+    </div>
+  );
 }
 
 function PeriodPicker({period, onSelect, onClose}: {

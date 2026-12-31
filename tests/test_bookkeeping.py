@@ -582,10 +582,15 @@ class BookkeepingTests(unittest.TestCase):
             self.assertEqual(summary['real_accounts_total_balance_cents'],7985)
             self.assertEqual(summary['current_month_budgets'],{'lan':{'budget_cents':2000,'remaining_cents':-400}})
             self.assertEqual(view(memberId='peter',month='current')['summary']['current_month_budgets']['peter'],{'budget_cents':None,'remaining_cents':None})
-            self.assertEqual(view(memberId='lan',month='2026-10')['summary']['current_month_budgets']['lan']['budget_cents'],None)
+            historical = view(memberId='lan', month='2026-10')['summary']
+            self.assertEqual(historical['expense_cents'], 50)
+            self.assertEqual(historical['current_month_budgets'], summary['current_month_budgets'])
             all_history=view()
             self.assertEqual(all_history['summary']['expense_cents'],2515)
             self.assertIsNone(all_history['summary']['month'])
+            self.assertEqual(all_history['summary']['current_month_budgets'], first['summary']['current_month_budgets'] | {
+                'peter': {'budget_cents': None, 'remaining_cents': None}})
+            self.assertEqual(view(offset=20)['summary'], all_history['summary'])
             self.assertNotIn('prefs',first)
             self.assertNotIn('wallet',first)
             clock.today.return_value = date(2027,1,14)
