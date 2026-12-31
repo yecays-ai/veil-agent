@@ -1277,7 +1277,7 @@ daily_budget_cny = "2"
         from veil.phone_activity import activity, record_wifi_lock
         directory = self.store.root / 'test'
         key = activity(directory, 'pair', device='demo')['key']
-        activity(directory, 'report', device='demo', key=key, report='打开 测试相册\n专注开启 休息')
+        activity(directory, 'report', device='demo', key=key, body={'event': '打开 测试相册\n专注开启 休息'})
         target = 'fixture-iphone'
         activity(directory, 'wifi_on', device='demo', target=target)
         record_wifi_lock(directory, target, True)

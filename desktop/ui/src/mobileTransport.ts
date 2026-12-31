@@ -86,9 +86,9 @@ export function installMobileTransport(): MobileTransport | null {
       const data = await response.json().catch(() => ({}));
       if (response.ok && polling && Number.isFinite(data.started_at)) startedAt = data.started_at;
       if (response.ok && target.pathname === "/api/mobile/activity") {
-        const action = (body as { action?: string } | undefined)?.action;
-        if (action === "pair" || action === "clear") {
-          if (action === "clear") activitySession = crypto.randomUUID();
+        const { action, paused } = (body ?? {}) as { action?: string; paused?: boolean };
+        if (action === "pair" || action === "clear" || (action === "metrics_settings" && paused === false)) {
+          activitySession = crypto.randomUUID();
           reportedView = "";
           reportActivityView();
         }

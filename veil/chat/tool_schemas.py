@@ -242,8 +242,8 @@ def _available_schemas(chat, configurable):
             if autonomous:
                 for schema in schemas:
                     if schema['function']['name'] == 'bubble_up':
-                        schema['function']['parameters']['properties']['care_ref'] = _p(
-                            'string', description='Only for the due sleep reminder shown in this wake.')
+                        schema['function']['parameters']['properties']['care_refs'] = _p(
+                            'array', items={'type': 'string'}, description='One or more care_ref values addressed by this message.')
     schemas.extend(connection_schemas(chat, configurable and host_on, start=not configurable))
     if not chat.turn_tool_mode or glance:
         return schemas

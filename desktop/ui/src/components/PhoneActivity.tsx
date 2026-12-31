@@ -7,7 +7,7 @@ import { HairlineSwitch, UnderlineTabs, useAsyncTask } from "./uiPrimitives";
 import { api, copyText } from "../liveChat";
 
 type Row = { day?:string; title: string; time: string; detail: string; kind: string };
-type Activity = { pulse?: boolean; wifi?: boolean; wifi_status?: string; key?: string; rows: Row[]; yesterday?: Row[]; damaged?: boolean };
+type Activity = { pulse?: boolean; wifi?: boolean; wifi_status?: string; key?: string; rows?: Row[]; yesterday?: Row[]; damaged?: boolean };
 const endpoint = "/api/mobile/activity";
 
 const views = [["timeline", "时间线"], ["stats", "统计"], ["care", "关心"], ["connect", "连接"]] as const;
@@ -75,7 +75,7 @@ export default function PhoneActivity({ userName, characterName, onBack, revisio
   useEffect(() => {
     const read = () => {
       if (document.hidden) return;
-      void runLatest(version, () => api<Activity>(endpoint), setState);
+      void runLatest(version, () => api<Activity>(endpoint, view === "timeline" ? undefined : {action:"list",settings_only:true}), setState);
     };
     read();
     document.addEventListener("visibilitychange", read);
@@ -83,7 +83,7 @@ export default function PhoneActivity({ userName, characterName, onBack, revisio
       ++version.current;
       document.removeEventListener("visibilitychange", read);
     };
-  }, [revision]);
+  }, [revision, view]);
 
   useEffect(() => {
     if (!settings || !state?.wifi || busy) return;

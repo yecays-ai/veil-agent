@@ -89,11 +89,13 @@ def _validate_bubble(captures, args, allowed):
 def _bubble_messages(chat, args):
     """Validate the whole call before sending the first bubble. Suffixes are durable replay keys."""
     allowed = {'text', 'done', 'reply_to'}
-    if 'care_ref' in args:
-        if (not chat.turn.autonomy or not isinstance(args['care_ref'], str) or not args['care_ref']
-                or args.keys() - {'care_ref', 'text', 'done'}):
-            raise ValueError('Use a single text bubble for a due sleep reminder.')
-        allowed.add('care_ref')
+    if 'care_refs' in args:
+        refs = args['care_refs']
+        if (not chat.turn.autonomy or args.keys() - {'care_refs', 'text', 'done'}
+                or not isinstance(refs, list) or not refs or not all(isinstance(v, str) and v for v in refs)
+                or len(set(refs)) != len(refs)):
+            raise ValueError('Use the distinct care references covered by this text bubble.')
+        allowed.add('care_refs')
     if chat.voice is not None:
         allowed.add('voice')
     if callable(chat.attachment_saver):
@@ -225,8 +227,8 @@ def _prepare_message(chat, args, request_id, capture):
     """Return the outgoing event and any refusal or voice fallback for the tool."""
     event = chat.turn.reply_event(args.get('text', ''), request_id)
     fallback = None
-    if 'care_ref' in args:
-        event['care_ref'] = args['care_ref']
+    if 'care_refs' in args:
+        event['care_refs'] = args['care_refs']
     if card := args.get('virtual_card'):
         try:
             event.update(card_fields(chat, card, event['message_id']))

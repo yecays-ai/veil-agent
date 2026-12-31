@@ -202,6 +202,13 @@ class ChatSendUITests(unittest.TestCase):
             nav = page.get_by_role('tablist', name='足迹')
             expect(nav.get_by_role('tab')).to_have_text(['时间线', '统计', '关心', '连接'])
             self.assertTrue(all(tab.bounding_box()['height'] >= 44 for tab in nav.get_by_role('tab').all()))
+            pause = page.get_by_role('switch', name='暂停手机采集')
+            pause.click()
+            expect(pause).to_be_checked()
+            with page.expect_response(lambda r: r.url.endswith('/api/mobile/activity')
+                                      and r.request.post_data_json.get('view') == 'app') as resumed:
+                pause.click()
+            self.assertTrue(resumed.value.json()['ok'])
             page.get_by_role('switch', name='长期保存睡眠').click()
             expect(page.get_by_role('switch', name='长期保存睡眠')).to_be_checked()
             nav.get_by_text('统计').click()
@@ -241,7 +248,7 @@ class ChatSendUITests(unittest.TestCase):
         fixture, token, _ = self.paired_chat()
         folder = fixture.store.root / 'test'
         key = activity(folder, 'pair', device=token)['key']
-        activity(folder, 'report', device=token, key=key, report='快照 位置天气 虚构天气 多云；虚构地点 家')
+        activity(folder, 'report', device=token, key=key, body={'event': '快照 位置天气 虚构天气 多云；虚构地点 家'})
         with chat_browser(fixture, token) as (browser, port, expect):
             page = browser.new_page(viewport={'width': 430, 'height': 932}, is_mobile=True, has_touch=True)
             with page.expect_response(lambda r: '/api/mobile/activity' in r.url and 'pwa_view' in (r.request.post_data or '')):

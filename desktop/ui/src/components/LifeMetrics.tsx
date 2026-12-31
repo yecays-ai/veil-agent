@@ -94,10 +94,14 @@ function SleepCare({ rule, settings, change, busy, onConnect }: {
         <form className="py-4 space-y-4" onSubmit={e=>{
           e.preventDefault();
           const when = new Date(String(new FormData(e.currentTarget).get("at")));
-          change("care",{op:"followup",followup_status:"scheduled",snoozed_until:when.toISOString()},"复查时间已保存");
+          const version = ((e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null)?.value;
+          change("care",{op:"followup",followup_status:version?"snoozed":"scheduled",version:version || undefined,
+            snoozed_until:when.toISOString()},version?"本次提醒已延期":"复查时间已保存");
         }}>
           <label>复查日期和时间<input {...field} required name="at" type="datetime-local"/></label>
           <button disabled={busy || !rule.enabled} className={button+" w-full" + " bg-accent text-accent-ink"}>约时间</button>
+          {rule.due_items?.map(item => <button key={item.version} value={item.version} disabled={busy}
+            className={button+" w-full veil-card-strong"}>延期{item.reason==="review"?"本次复查":"本次睡眠不足提醒"}</button>)}
         </form>
       </details>
     </section>
@@ -174,7 +178,7 @@ export default function LifeMetrics({ revision, section, onConnect }: Props) {
   useEffect(() => {
     const load = () => {
       if (document.hidden) return;
-      const query = section!=="stats" || (custom && !(from && to)) ? {action:"metrics_info"} : {
+      const query = section!=="stats" || (custom && !(from && to)) ? {action:"metrics_info", settings_only:section!=="care"} : {
         action:"metrics_query", topic:metric, offset, limit:7,
         ...(custom ? {date_from:from, date_to:to} : {period}),
       };

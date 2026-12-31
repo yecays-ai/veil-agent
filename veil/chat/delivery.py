@@ -73,7 +73,7 @@ def save_message(chat, event, output=None, *, track=True):
     with saving():
         try:
             save = append_reply if track else _append_local_reply
-            if event.get('care_ref'):
+            if event.get('care_refs'):
                 from veil.life.life_care import save_bubble
                 projected = save_bubble(chat, event, save)
             else:

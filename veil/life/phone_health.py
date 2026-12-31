@@ -4,6 +4,7 @@ import re
 from collections import Counter
 from datetime import datetime, timedelta
 
+TEXT_SOURCE = '快捷指令文本'
 STAMP = r'\d{4}年\d{1,2}月\d{1,2}日\s+\d{1,2}:\d{2}'
 DATE = '%Y年%m月%d日 %H:%M'
 STAGES = {'Core', 'Deep', 'REM', 'Awake', 'In Bed', 'Asleep'}
@@ -34,12 +35,8 @@ def number(value, *, ceiling, allow_zero=True):
     return value
 
 
-def valid_source(value, *, allow_legacy=False):
-    return (
-        isinstance(value, str)
-        and (allow_legacy or value != 'legacy')
-        and re.fullmatch(r'[A-Za-z0-9_.-]{1,48}', value) is not None
-    )
+def valid_source(value):
+    return isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,48}', value) is not None
 
 
 def sleep_totals(intervals, samples=(), *, wake_day=None):
@@ -134,7 +131,7 @@ def text_sleep(content, samples=(), *, wake_day=None):
             (datetime.strptime(a, DATE).astimezone(), datetime.strptime(b, DATE).astimezone(), ALIASES.get(k, k))
             for a, b, k in matches
         ]
-        # Legacy phone snapshots can include fragments of yesterday's night.
+        # Shortcut snapshots can include fragments of yesterday's night.
         target = wake_day or max((end.date() for _, end, k in intervals if k not in ('Awake', 'In Bed')), default=None)
         return sleep_totals(intervals, samples, wake_day=target)
     except (ValueError, OverflowError, OSError) as exc:
@@ -143,14 +140,10 @@ def text_sleep(content, samples=(), *, wake_day=None):
         return {'incomplete': '睡眠阶段时间无效'}
 
 
-def legacy_sleep(content, samples=()):
+def shortcut_sleep(content, samples=()):
     info = text_sleep(content, samples)
     if 'end' not in info and 'choices' not in info:
         return None
-    if not samples and 'choices' not in info:
-        match = re.search(r'睡眠心率：(\d+(?:\.\d+)?)–(\d+(?:\.\d+)?) 次/分（(\d+) 个睡着时样本）', content)
-        if match:
-            info['sleep_hr'] = dict(min=float(match[1]), max=float(match[2]), count=int(match[3]))
     return info.get('choices', [info])[-1]['end'][:10], info
 
 
@@ -174,13 +167,13 @@ def day_header(content):
 def snapshot_measurements(label, content, at, sleep=None):
     observed = datetime.fromtimestamp(at).astimezone()
     if label == '睡眠':
-        if parsed := sleep or legacy_sleep(content):
+        if parsed := sleep or shortcut_sleep(content):
             day, body = parsed
             if any(instant(seg[1]).timestamp() > at + 60 for seg in body['segments']):
                 raise ValueError('睡眠时间不能晚于采集时间')
-            yield 'sleep', day, 'legacy', observed, 'choices' not in body, body
+            yield 'sleep', day, TEXT_SOURCE, observed.isoformat(), 'choices' not in body, body
         return
-    source = 'legacy'
+    source = TEXT_SOURCE
     if '日结来源：' in content:
         source, observed, content = day_header(content)
         if observed.timestamp() > at + 60:
@@ -195,7 +188,7 @@ def snapshot_measurements(label, content, at, sleep=None):
 
     dates = re.search(r'步数日期：\s*(.*?)；步数：\s*(.*?)(?:；心率时间：|$)', content)
     heart = re.search(rf'心率时间：\s*({STAMP})；心率：\s*(\d+(?:\.\d+)?)(?:\s*(?:次/分|bpm))?(?:；|$)', content)
-    if dates and any(v.strip('； ') for v in dates.groups()):
+    if dates and dates[2].strip() != '暂无数据' and any(v.strip('； ') for v in dates.groups()):
         days, counts = ([x.strip() for x in field.strip('；').split('；')] for field in dates.groups())
         if len(days) != len(counts) or len(days) > 128:
             raise ValueError('步数日期和数值需要一一对应，每批最多 128 天')
@@ -211,20 +204,20 @@ def snapshot_measurements(label, content, at, sleep=None):
                 raise ValueError('步数需要非负整数')
             count = number(int(value.replace(',', '').removesuffix('步').strip()), ceiling=10000000)
             body = dict(count=count)
-            if source == 'legacy':
+            if source == TEXT_SOURCE:
                 body['unverified'] = True
             # Only the three full days inside a rolling four-day query are settled.
-            complete = source != 'legacy' and 1 <= (observed.date() - measured.date()).days <= 3
-            version = measured if source == 'legacy' and len(days) == 1 else observed
-            yield 'steps', str(measured.date()), source, version, complete, body
+            complete = source != TEXT_SOURCE and 1 <= (observed.date() - measured.date()).days <= 3
+            version = measured if source == TEXT_SOURCE and len(days) == 1 else observed
+            yield 'steps', str(measured.date()), source, version.isoformat(), complete, body
     if heart:
         measured = measurement(heart[1])
         body = dict(latest=number(float(heart[2]), ceiling=1000, allow_zero=False), measured_at=measured.isoformat())
-        yield 'heart', str(measured.date()), source, measured, False, body
+        yield 'heart', str(measured.date()), source, measured.isoformat(), False, body
 
 
 def snapshot_lines(lines, event_names):
-    """Normalize old Shortcuts text. A raw sample is never a fallback detail."""
+    """Normalize Shortcut text. A raw sample is never a fallback detail."""
     sections = []
     for line in lines:
         line = line.strip()
@@ -253,7 +246,7 @@ def snapshot_lines(lines, event_names):
                             )
                         )
                 rest = rest[:marker]
-                sleep = legacy_sleep('；'.join([title, *rest]), samples)
+                sleep = shortcut_sleep('；'.join([title, *rest]), samples)
                 hr = sleep[1].get('sleep_hr') if sleep else None
                 rest.append(
                     (
@@ -279,7 +272,7 @@ def select_period(body, start, end=None):
     return dict(selected, nap_seconds=naps + body.get('nap_seconds', 0), confirmed=True)
 
 
-def merge_sleep(previous, old_segments, current, segments, *, legacy):
+def merge_sleep(previous, old_segments, current, segments):
     # A lone same-day stage gives no evidence that this was the main sleep.
     single = len(current.get('stages', {})) == 1 and current['start'][:10] == current['end'][:10]
     if single and not previous.get('confirmed') and previous != current:
@@ -290,17 +283,6 @@ def merge_sleep(previous, old_segments, current, segments, *, legacy):
     after = current.get('choices', [current])
     if 'end' not in before[0]:
         return candidate, segments
-    if legacy and 'choices' in previous:
-        day = after[-1]['end'][:10]
-        same_day = [p for p in before if p['end'][:10] == day]
-        if len(same_day) != len(before):
-            if not same_day:
-                return candidate, segments
-            before = same_day
-            previous = before[0] if len(before) == 1 else dict(previous, choices=before)
-            old_segments = [
-                row for row in old_segments or [] if any(row[0] < p['end'] and row[1] > p['start'] for p in before)
-            ]
     if 'choices' in previous and all(period in before for period in after):
         return previous, old_segments
     # A shorter interval may be a late fragment. A new awake stage inside the same interval is a correction.
@@ -309,12 +291,11 @@ def merge_sleep(previous, old_segments, current, segments, *, legacy):
         clipped = instant(current['end']) < instant(previous['end']) or instant(current['start']) > instant(
             previous['start']
         )
-        lost_detail = (
-            previous.get('night_awake') and not current.get('night_awake') and len(current.get('stages', {})) == 1
-        )
-        # Only matching subintervals are redundant. A changed stage still requires a decision.
-        if lost_detail or (legacy and clipped):
-            return None
+        # Only a same-span coarse replay can be discarded without seeing the original stages.
+        same_span = all(current[k] == previous[k] for k in ('start', 'end'))
+        if same_span and previous.get('night_awake') and len(current['stages']) == 1:
+            if current['stages'].keys() <= previous['stages'].keys():
+                return None
         if clipped and segments and old_segments and all(
             any(k == stage and instant(left) <= instant(a) and instant(b) <= instant(right)
                 for left, right, k in old_segments)
@@ -360,17 +341,11 @@ def structured_sleep(value, day, observed):
         if any(instant(seg[1]) > observed for seg in info.get('segments', [])):
             raise ValueError('睡眠时间不能晚于采集时间')
         return info
-    if not isinstance(value, dict) or not value.keys() <= {
-        'stages',
-        'samples',
-        'nap_seconds',
-        'start',
-        'end',
-        'seconds',
-    }:
+    fields = {'stages', 'samples', 'nap_seconds', 'start', 'end', 'seconds'}
+    if not isinstance(value, dict) or not value.keys() <= fields:
         raise ValueError('睡眠格式错误')
     if 'stages' in value:
-        if 'seconds' in value or 'start' in value or 'end' in value:
+        if value.keys() & {'seconds', 'start', 'end'}:
             raise ValueError('请选择阶段或主睡眠汇总')
         stages = value['stages']
         samples = value.get('samples', [])

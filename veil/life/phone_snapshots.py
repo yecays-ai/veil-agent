@@ -4,7 +4,7 @@ import json
 from datetime import datetime, timedelta
 
 from veil.life import life_metrics as metrics
-from veil.life import phone_health
+from veil.life.phone_health import text_sleep
 
 _WEATHER_SNAPSHOTS = ('位置天气', '位置与天气')
 _WEATHER_QUERIES = (*_WEATHER_SNAPSHOTS, '位置', '天气')
@@ -33,7 +33,7 @@ def _sleep_detail(row):
     return '；'.join(parts)
 
 
-def _snapshot_summary(topic, content):
+def _snapshot_summary(topic, content, items):
     if topic in ('步数', '心率', '心率步数', *_WEATHER_SNAPSHOTS) and len(content) <= 120:
         return content
     if topic not in ('健康', '睡眠'):
@@ -43,7 +43,7 @@ def _snapshot_summary(topic, content):
         for part in content.split('；')
         if part.strip().startswith(('今日步数', '最近心率', '睡眠心率')) and len(part.strip()) <= 80
     ]
-    info = phone_health.text_sleep(content)
+    info = items[0][-1] if items and topic == '睡眠' else text_sleep(content)
     if 'seconds' in info:
         fields.insert(0, _sleep_detail(info))
     elif 'incomplete' in info:
@@ -74,21 +74,25 @@ def history(directory, events, topic, day, now, offset, limit, *, mobile=False):
     lines = []
     alternatives = []
     for stamp, kind, value in reversed(events):
-        if kind == '位置' and topic == '位置':
-            moment = datetime.fromtimestamp(stamp)
-            if index or str(moment.date()) == day:
-                lines.append(f'{moment:%Y-%m-%d %H:%M:%S} 位置 {value}')
-        if kind not in ('记录', '快照'):
+        if kind not in ('记录', '快照', '位置'):
             continue
-        label, _, content = value.partition(' ')
         moment = datetime.fromtimestamp(stamp)
-        if kind == '记录' and label == topic and (index or str(moment.date()) == day):
+        if not index and str(moment.date()) != day:
+            continue
+        if kind == '位置':
+            if topic == '位置':
+                lines.append(f'{moment:%Y-%m-%d %H:%M:%S} 位置 {value}')
+            continue
+        label, items, content = value if kind == '快照' else value.partition(' ')
+        if kind == '记录' and label == topic:
             custom = True
             lines.append(f'{moment:%Y-%m-%d %H:%M:%S} 记录 {label}（{content}）')
-        elif kind == '快照' and (index or str(moment.date()) == day):
+        elif kind == '快照':
             if label != topic and not (topic in _WEATHER_QUERIES and label in _WEATHER_SNAPSHOTS):
                 continue
-            detail = _snapshot_summary(label, content) if index else content
+            if not content:
+                content = '；'.join(f'{d} {_daily_detail(metrics.NAMES[k], body)}' for k, d, *_, body in items)
+            detail = _snapshot_summary(label, content, items) if index else content
             target = lines if label == topic or topic in _WEATHER_SNAPSHOTS else alternatives
             target.append(f'{moment:%Y-%m-%d %H:%M:%S} 快照 {detail}')
     # Exact custom names like “天气” still take precedence over the combined snapshot.
@@ -109,9 +113,10 @@ def history(directory, events, topic, day, now, offset, limit, *, mobile=False):
                 for row in rows[offset : offset + limit]:
                     if index:
                         row.pop('apps', None)
-                    lines.append(
-                        _daily_detail(name, row) + ('（未结算）' if not row['complete'] else '') if mobile else f'{name} 日记录 ' + json.dumps(row, ensure_ascii=False)
-                    )
+                    if mobile:
+                        lines.append(_daily_detail(name, row) + ('' if row['complete'] else '（未结算）'))
+                    else:
+                        lines.append(f'{name} 日记录 ' + json.dumps(row, ensure_ascii=False))
     header = f'{topic} · 最近7个自然日，按日期展开详情（day=YYYY-MM-DD）' if index else f'{topic} · {day} 的上报记录'
     if index and (custom or (not lines and topic not in metrics.TOPICS and topic not in _WEATHER_QUERIES)):
         header = f'{topic} · 自定义记录仅含今天和昨天，快照最多7天（day=YYYY-MM-DD）'

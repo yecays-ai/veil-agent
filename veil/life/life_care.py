@@ -2,6 +2,7 @@
 
 import secrets
 from datetime import datetime
+from itertools import chain
 
 from veil.core.facts import stable_hash
 from veil.life import life_metrics as m
@@ -11,27 +12,13 @@ def enabled(settings):
     return settings['care'] and 'sleep' in settings['enabled'] and not settings['paused']
 
 
-def _agreement(db):
-    rule = m.get(db, 'care') or {}
-    pending = rule.pop('pending', None)
-    # Existing agreements stored the deadline only on the current delivery.
-    if pending:
-        if pending['reason'] == 'short_sleep' and 'short_due' not in rule:
-            rule.update(episode=pending['day'], short_due=pending['due'])
-        pending['id'] = pending.get('id') or pending.get('ref') or secrets.token_hex(10)
-        rule['due_items'] = [pending]
-    return rule
-
-
 def manage(root, args, now):
-    if not m.paired(root):
-        raise ValueError('手机尚未配对')
     action = args.get('op') if args.get('action') == 'care' else args.get('action')
-    with m.database(root, write=action != 'list' or (root / m.DB_NAME).is_file()) as db:
+    with m.database(root, write=True) as db:
+        if not m.binding(db):
+            raise ValueError('手机尚未配对')
         s = m.prefs(db)
-        rule = _agreement(db)
-        if action == 'list':
-            return status(db, s, rule, now)
+        rule = m.get(db, 'care') or {}
         if action in ('create', 'update'):
             if not enabled(s):
                 raise ValueError('请先在手机足迹中允许睡眠长期统计和主动关心')
@@ -55,7 +42,7 @@ def manage(root, args, now):
                 reviews = [v for v in rule.get('due_items', []) if v['reason'] == 'review']
                 rule = {k: rule[k] for k in ('review', 'notified', 'last', 'paused') if k in rule}
                 rule.update(since=today, nights=nights, goal_minutes=goal, due_items=reviews)
-            elif clock != rule.get('time') and rule.get('short_due'):
+            elif clock != rule.get('time') and rule.get('short_due') and not rule.get('deferred'):
                 rule['short_due'] = datetime.combine(
                     now.date(), datetime.strptime(clock, '%H:%M').time(), now.tzinfo
                 ).isoformat()
@@ -68,20 +55,20 @@ def manage(root, args, now):
                     raise ValueError('需要未来复查时间和手机关心授权')
                 if not rule or rule.get('cancelled'):
                     rule = dict(since=str(now.date()))
-                # “Later” refers to this reminder, not a separately booked future review.
-                items = rule.get('due_items', [])
-                current = next(iter(items), rule.get('last', {}))
-                if state == 'snoozed' and (len(items) > 1 or args.get('care_id')):
-                    current = next((v for v in items if v.get('id') == args.get('care_id')), None)
-                    if not current:
+                if state == 'snoozed':
+                    rule, items, *_ = evaluate(db, now)
+                    target = args.get('care_id')
+                    choices = [v for v in items if (not target or v['id'] == target)
+                               and args.get('version', v['version']) == v['version']]
+                    if len(choices) != 1:
                         raise ValueError('请查看约定并用 care_id 指定要延期的 due_items.id')
-                if state == 'snoozed' and current.get('reason') == 'short_sleep' and rule.get('episode'):
-                    rule['short_due'] = until.isoformat()
-                    rule['due_items'] = [v for v in items if v['reason'] != 'short_sleep']
-                else:
+                    if choices[0]['reason'] == 'short_sleep':
+                        rule.update(short_due=until.isoformat(), deferred=True)
+                    else:
+                        state = 'scheduled'
+                if state == 'scheduled':
                     rule['review'] = until.isoformat()
                     rule.pop('notified', None)
-                    rule['due_items'] = [v for v in items if v['reason'] != 'review']
             elif not rule or rule.get('cancelled'):
                 raise ValueError('没有有效约定')
             elif state == 'cancelled':
@@ -95,23 +82,19 @@ def manage(root, args, now):
                     raise ValueError('请先查看并指定已送达提醒的 message_id')
                 rule['last']['acknowledged'] = now.isoformat()
             elif state == 'dismiss' and args.get('action') == 'care':
-                items = rule.get('due_items', [])
+                rule, items, *_ = evaluate(db, now)
                 item = next((v for v in items if v['version'] == args.get('version')), None)
-                if not item or not args.get('version'):
+                if not item:
                     raise ValueError('提醒已变化，请刷新')
-                items.remove(item)
-                if item['reason'] == 'review':
-                    rule.pop('review', None)
-                    rule.pop('notified', None)
-                else:
-                    rule.pop('short_due', None)
+                _finish(rule, item)
             elif state in ('paused', 'active'):
                 rule['paused'] = state == 'paused'
             else:
                 raise ValueError('可选 scheduled, snoozed, completed, paused, active 或 cancelled')
-        else:
+        elif action != 'list':
             raise ValueError('不支持的操作')
-        m.save(db, 'care', rule)
+        if action != 'list':
+            m.save(db, 'care', rule)
         return status(db, s, rule, now)
 
 
@@ -119,7 +102,9 @@ def status(db, s, rule, now):
     if rule and enabled(s):
         rule = evaluate(db, now)[0]
     result = dict(rule, enabled=enabled(s))
-    result.pop('acknowledged', None)  # Legacy skips had no message identity.
+    if not enabled(s) or rule.get('paused'):
+        result.pop('due_items', None)
+        result.pop('short_due', None)
     if rule.get('nights') and not rule.get('cancelled'):
         end = m.sleep_end(db, now.date())
         result['streak'] = m.streak(m.records(db, 'sleep', rule['since'], end, s), end, s)
@@ -127,38 +112,14 @@ def status(db, s, rule, now):
     return result
 
 
-def info(root, now, query=None, *, mobile=True, autonomy=False):
-    """All readers use the same facts. Only an autonomous sleep query can issue a review receipt."""
-    sleep = bool(query) and query.get('topic') in ('sleep', '睡眠')
-    show_rule = mobile and not query
-    review = autonomy and sleep
-    write = (review or show_rule) and (root / m.DB_NAME).is_file()
-    with m.database(root, write=write) as db:
-        settings = m.prefs(db)
-        result = m.report(db, settings, query, now.date(), mobile=mobile) if query else {}
-        if mobile:
-            result['settings'] = settings
-            if show_rule:
-                result['rule'] = status(db, settings, _agreement(db), now)
-        if review and db is not None:
-            rule, items, _, _ = evaluate(db, now)
-            current = result['current']
-            for item in items:
-                if item.get('latest') and current['start'] <= item['latest'] <= current['end']:
-                    if not item['ref']:
-                        item['ref'] = secrets.token_hex(10)
-                        m.save(db, 'care', rule)
-                    result['care_ref'] = item['ref']
-        return result
-
-
-def pairing_changed(db):
-    """A new phone keeps the agreement, never the authority to deliver an old draft."""
-    rule = _agreement(db)
-    for item in rule.get('due_items', []):
-        item['ref'] = None
-    if rule:
-        m.save(db, 'care', rule)
+def review_ref(db, now, current):
+    rule, items, *_ = evaluate(db, now)
+    for item in items:
+        if item.get('latest') and current['start'] <= item['latest'] <= current['end']:
+            if not item['ref']:
+                item['ref'] = secrets.token_hex(10)
+                m.save(db, 'care', rule)
+            return item['ref']
 
 
 def delete_sleep(db, settings, day):
@@ -171,26 +132,19 @@ def delete_sleep(db, settings, day):
         settings.pop('goals', None)
 
 
-def _recover(db, rule, chat, now):
-    # The existing ledger discards its cursor on rewrite. A failed receipt must remain replayable.
+def _recover(db, rule, chat):
     ledger, extra = chat.store.incremental_state(chat.path)
     if not ledger:
         return
-    pending = rule['due_items']
-    ids = tuple(item['id'] for item in pending)
+    ids = {v['id'] for v in rule['due_items']}
     previous, cursor = ledger.get('care_checked', (None, 0))
     rows = ledger['rows']
-    end = len(rows)
-    for index in range(cursor if previous == ids else 0, end + len(extra)):
-        row = rows[index] if index < end else extra[index - end]
-        if row.get('role') != 'assistant' or not row.get('care_ref') or row.get('delivery_rejected'):
-            continue
-        for item in pending:
-            if row['care_ref'] in (item['ref'], item['id']) or row.get('care_id') == item['id']:
-                _receipt(db, rule, item, row['message_id'], now, row['care_ref'])
-                break
-    if len(pending) == len(ids):
-        ledger['care_checked'] = ids, end
+    for event in chain(rows[cursor:] if previous == ids else rows, extra):
+        if (event.get('role') == 'assistant' and not event.get('delivery_rejected')
+                and ids.intersection(event.get('care_ids', ()))):
+            _receipt(db, rule, event)
+    if len(rule['due_items']) == len(ids):
+        ledger['care_checked'] = ids, len(rows)
 
 
 def evaluate(db, now, chat=None):
@@ -198,9 +152,9 @@ def evaluate(db, now, chat=None):
     settings = m.prefs(db)
     if not enabled(settings):
         return {}, [], {}, []
-    rule = _agreement(db)
+    rule = m.get(db, 'care') or {}
     if chat is not None and rule.get('due_items'):
-        _recover(db, rule, chat, now)
+        _recover(db, rule, chat)
 
     today = now.date()
     last = m.sleep_end(db, today)
@@ -233,7 +187,9 @@ def evaluate(db, now, chat=None):
         first = anchor - (nights - 1) * m.DAY
         original = rows if first >= start else list(m.records(db, 'sleep', first, anchor, settings))
         revised = m.streak(original, anchor, settings) < nights
-        recovered = m.find_complete(db, 'sleep', anchor + m.DAY, last, settings, goal=rule['goal_minutes'] * 60)
+        recovered = anchor < last and m.find_complete(
+            db, 'sleep', anchor + m.DAY, last, settings, goal=rule['goal_minutes'] * 60
+        )
         # A gap is not recovery. An acknowledgement belongs only to its own continuous run.
         if not rule.get('short_due') and anchor < start and count == (last - start).days + 1:
             count += m.streak(m.records(db, 'sleep', anchor, start - m.DAY, settings), start - m.DAY, settings)
@@ -241,7 +197,8 @@ def evaluate(db, now, chat=None):
         if 'episode' in rule and (revised or recovered or separate):
             rule.pop('episode')
             rule.pop('short_due', None)
-            if revised and rule.get('last', {}).get('reason') == 'short_sleep':
+            rule.pop('deferred', None)
+            if revised and 'short_sleep' in rule.get('last', {}).get('reasons', []):
                 rule['last'] = {**rule['last'], 'revised': True}
         if count >= nights and not rule.get('short_due'):
             if 'episode' not in rule:
@@ -297,7 +254,7 @@ def _comparison(rows, end):
 
 
 def wake_hint(root, now, chat=None):
-    if not (root / m.DB_NAME).is_file() or not m.paired(root):
+    if not m.paired(root):
         return ''
     with m.database(root, write=True) as db:
         rule, items, current, rows = evaluate(db, now, chat)
@@ -335,18 +292,25 @@ def confirm_sleep_update(root, offer, messages):
                 m.save(db, 'sleep_seen', current)
 
 
-def _receipt(db, rule, pending, event_id, now, ref):
-    rule['due_items'].remove(pending)
-    rule['last'] = dict(
-        ref=ref, reason=pending['reason'], at=now.isoformat(), message_id=event_id, via='chat'
-    )
-    if pending.get('waiting'):
-        rule['notified'] = True
-    elif pending['reason'] == 'short_sleep':
+def _finish(rule, item):
+    rule['due_items'].remove(item)
+    if item['reason'] == 'short_sleep':
         rule.pop('short_due', None)
+        rule.pop('deferred', None)
     else:
         rule.pop('review', None)
         rule.pop('notified', None)
+
+
+def _receipt(db, rule, event):
+    sent = [v for v in rule['due_items'] if v['id'] in event['care_ids']]
+    rule['last'] = dict(at=event['time'], message_id=event['message_id'], reasons=[v['reason'] for v in sent])
+    for item in sent:
+        if item.get('waiting'):
+            rule['due_items'].remove(item)
+            rule['notified'] = True
+        else:
+            _finish(rule, item)
     m.save(db, 'care', rule)
 
 
@@ -354,20 +318,16 @@ def save_bubble(chat, event, save):
     root = chat.store.root / chat.cfg.id
     now = datetime.now().astimezone()
     controller = chat.autonomy_controller
-    if (
-        controller
-        and controller.can_deliver_care(now)
-        and (root / m.DB_NAME).is_file()
-        and m.paired(root)
-    ):
+    if controller and controller.can_deliver_care(now) and m.paired(root):
         with m.database(root, write=True) as db:
-            rule, items, _, _ = evaluate(db, now, chat)
-            pending = next((v for v in items if v['ref'] == event['care_ref']), None)
-            if pending:
-                event['care_id'] = pending['id']
+            rule, items, *_ = evaluate(db, now, chat)
+            refs = event['care_refs']
+            matched = [item['id'] for item in items if item['ref'] in refs]
+            if len(matched) == len(refs):
+                event['care_ids'] = matched
                 projected = save(chat, event)
                 if not event.get('delivery_rejected'):
-                    _receipt(db, rule, pending, event['message_id'], now, event['care_ref'])
+                    _receipt(db, rule, event)
                 return projected
     event['delivery_rejected'] = 'care_no_longer_due'
     return True

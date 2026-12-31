@@ -182,7 +182,7 @@ tool_groups = [{groups}]
         self.assertNotIn('check_phone', self.names())
         self.assertNotIn('peek_phone_screen', self.names())
         key = activity(directory, 'pair', device='demo')['key']
-        activity(directory, 'report', device='demo', key=key, report='打开 相册\n电量 50\n已锁定\n开始充电')
+        activity(directory, 'report', device='demo', key=key, body={'event': '打开 相册\n电量 50\n已锁定\n开始充电'})
 
         def call(name, **args):
             offered = chat_tools.tool_schemas(self.chat)
@@ -220,7 +220,7 @@ tool_groups = [{groups}]
             read.side_effect = stop_during_scan
             self.assertIn('已停止', call('check_phone', view='live').result)
             self.chat.user_stop.clear()
-        activity(directory, 'report', device='demo', key=key, report='离开 相册')
+        activity(directory, 'report', device='demo', key=key, body={'event': '离开 相册'})
         closed = call('check_phone', limit=1).result
         self.assertIn('打开到离开间隔', closed)
         self.assertIn('🔋 50%', closed)
@@ -382,8 +382,8 @@ tool_groups = [{groups}]
         self.cfg.provider['max_input_tokens'] = 65536
         root = self.chat.store.root / self.cfg.id
         key = activity(root, 'pair', device='fixture')['key']
-        activity(root, 'report', device='fixture', key=key, report='位置 31.22220,121.23333\n打开 样例相册')
-        activity(root, 'report', device='fixture', key=key, report='快照 睡眠 synthetic_private_sleep_data')
+        activity(root, 'report', device='fixture', key=key, body={'event': '位置 31.22220,121.23333\n打开 样例相册'})
+        activity(root, 'report', device='fixture', key=key, body={'event': '快照 睡眠 synthetic_private_sleep_data'})
 
         def model(messages, **kwargs):
             tools = {item['function']['name']: item['function'] for item in kwargs['tools']}

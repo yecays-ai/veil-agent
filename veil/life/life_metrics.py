@@ -13,17 +13,16 @@ from pathlib import Path
 from statistics import mean
 
 from veil.life.phone_health import (
+    TEXT_SOURCE,
     instant,
     merge_sleep,
     number,
     select_period,
-    snapshot_measurements,
     structured_sleep,
     valid_source,
 )
 
-DB_NAME = 'life-metrics.db'
-LEGACY_PHONE = 'phone-activity.json'
+DB_NAME = 'footprints.db'
 NAMES = {'sleep': '睡眠', 'steps': '步数', 'heart': '心率', 'usage': '使用情况'}
 TOPICS = {**{v: k for k, v in NAMES.items()}, '屏幕使用时间': 'usage', 'App': 'usage', **{k: k for k in NAMES}}
 UNITS = {'sleep': 's', 'heart': 'bpm', 'steps': 'count', 'usage': 's'}
@@ -56,17 +55,16 @@ def database(root, *, write=False):
     try:
         with db:
             if write:
-                db.execute('CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)')
-                db.execute("""CREATE TABLE IF NOT EXISTS daily (
+                db.execute('PRAGMA secure_delete=ON')
+            db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
+            if write and not db.execute('PRAGMA user_version').fetchone()[0]:
+                db.execute('CREATE TABLE settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)')
+                db.execute("""CREATE TABLE daily (
                     metric TEXT, day TEXT, source TEXT, version REAL, observed TEXT, received REAL,
                     complete INTEGER, body TEXT, segments TEXT, PRIMARY KEY(metric,day,source))""")
-                db.execute('CREATE TABLE IF NOT EXISTS excluded (metric TEXT, day TEXT, PRIMARY KEY(metric,day))')
-                db.execute('CREATE INDEX IF NOT EXISTS settled_day ON daily(metric,day) WHERE complete=1')
-                db.execute("""CREATE INDEX IF NOT EXISTS sleep_duration ON daily(json_extract(body,'$.seconds'), day)
-                              WHERE metric='sleep' AND complete=1""")
-                db.execute('BEGIN IMMEDIATE')
-            else:
-                db.execute('BEGIN')
+                db.execute('CREATE TABLE excluded (metric TEXT, day TEXT, PRIMARY KEY(metric,day))')
+                db.execute('CREATE INDEX settled_day ON daily(metric,day) WHERE complete=1')
+                db.execute('PRAGMA user_version=1')
             yield db
     except sqlite3.Error as exc:
         raise OSError('生活数据读写失败') from exc
@@ -84,30 +82,18 @@ def save(db, key, value):
     db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', (key, json.dumps(value, ensure_ascii=False)))
 
 
-def phone(root):
-    # A committed null means disabled, even if interrupted before removal of the old file.
-    with database(root) as db:
-        data = get(db, 'phone', ...)
-        if data is not ...:
-            return data
-        try:
-            legacy = json.loads((root / LEGACY_PHONE).read_text(encoding='utf-8'))
-            if not isinstance(legacy, dict):
-                raise ValueError('旧手机记录损坏')
-            return legacy
-        except FileNotFoundError:
-            return None
+def binding(db):
+    phone = get(db, 'phone')
+    if phone is not None and (not isinstance(phone, dict) or not re.fullmatch('[0-9a-f]{32}', str(phone.get('nonce')))):
+        raise ValueError('手机配对记录损坏')
+    return phone or {}
 
 
 def paired(root):
     try:
         with database(root) as db:
-            if db is not None:
-                row = db.execute("SELECT value != 'null' FROM settings WHERE name='phone'").fetchone()
-                if row:
-                    return bool(row[0])
-            return (root / LEGACY_PHONE).is_file()
-    except OSError:
+            return bool(binding(db))
+    except (OSError, ValueError):
         return False
 
 
@@ -155,11 +141,8 @@ def normalize(row, now):
             raise ValueError('步数需要非负整数')
         body = {'count': value}
     else:
-        if (
-            not isinstance(value, dict)
-            or not value
-            or not value.keys() <= {'min', 'max', 'avg', 'latest', 'count', 'measured_at'}
-        ):
+        fields = {'min', 'max', 'avg', 'latest', 'count', 'measured_at'}
+        if not isinstance(value, dict) or not value or not value.keys() <= fields:
             raise ValueError('心率请传日统计或最近一次测量')
         body = {
             k: number(v, ceiling=1000 if k != 'count' else 10000000, allow_zero=False)
@@ -175,17 +158,15 @@ def normalize(row, now):
             raise ValueError('心率样本数需要整数')
         if not ('latest' in value or {'min', 'max'} <= value.keys()) or ('min' in value) != ('max' in value):
             raise ValueError('心率需要最近值或完整范围')
-        if 'min' in value and not value['min'] <= value.get('avg', value['min']) <= value['max']:
+        if 'min' in value and any(not value['min'] <= value[k] <= value['max'] for k in ('avg', 'latest') if k in value):
             raise ValueError('心率范围错误')
-        if 'min' in value and 'latest' in value and not value['min'] <= value['latest'] <= value['max']:
-            raise ValueError('最近心率不在本次上报范围内')
     if kind in ('steps', 'heart'):
         complete = complete and day < observed.date() and (kind == 'steps' or body is None or 'min' in body)
     return kind, day.isoformat(), source, observed, complete, body
 
 
 def allowed_date(settings, kind, day):
-    return day >= settings.get('from', {}).get(kind, '') or day in settings.get('restored', {}).get(kind, [])
+    return day >= settings.get('from', {}).get(kind, '') or day in settings.get('restored', {}).get(kind, {})
 
 
 def excluded(db, settings, kind, day):
@@ -193,10 +174,6 @@ def excluded(db, settings, kind, day):
         db is not None
         and db.execute('SELECT 1 FROM excluded WHERE metric=? AND day=?', (kind, day)).fetchone() is not None
     )
-
-
-def _phone_stamp(d):
-    return f'{d.year:04}年{d.month:02}月{d.day:02}日 {d.hour:02}:{d.minute:02}'
 
 
 def _heart_excluded(db, settings, period):
@@ -262,7 +239,7 @@ def upsert(db, settings, kind, day, source, observed, complete, body, now):
         return receipt('older', previous['complete'])
     if kind == 'sleep' and body and (complete or 'choices' in body):
         old_segments = json.loads(previous['segments']) if previous and previous['segments'] else None
-        merged = merge_sleep(old, old_segments, body, segments, legacy=source == 'legacy')
+        merged = merge_sleep(old, old_segments, body, segments)
         if merged is None:
             return receipt('older', True)
         body, segments = merged
@@ -273,10 +250,10 @@ def upsert(db, settings, kind, day, source, observed, complete, body, now):
     detail = json.dumps(segments) if segments else None
     if previous:
         same = content == previous['body'] and complete == previous['complete'] and detail == previous['segments']
-        if same and (source == 'legacy' or kind == 'usage' or version == previous['version']):
+        if same and (source == TEXT_SOURCE or kind == 'usage' or version == previous['version']):
             return receipt('duplicate', complete and body)
-        # The old Shortcut timestamps single samples to the minute, without a revision number.
-        provisional = source == 'legacy' and body and ('choices' in body or body.get('unverified'))
+        # Text uploads timestamp single samples to the minute, without a revision number.
+        provisional = source == TEXT_SOURCE and body and ('choices' in body or body.get('unverified'))
         if same_version and kind != 'usage' and not provisional:
             raise ValueError(f'{day} 同一采集版本内容不同')
     db.execute(
@@ -286,50 +263,42 @@ def upsert(db, settings, kind, day, source, observed, complete, body, now):
     return receipt('updated' if previous else 'added', complete and body)
 
 
-def import_snapshots(db, settings, events, now, *, parsed=None):
-    """Consume authorized measurements once. Keep other snapshots in the short-term file."""
+SNAPSHOTS = {'睡眠': ('sleep',), '步数': ('steps',), '心率': ('heart',), '心率步数': ('steps', 'heart'), '健康': NAMES}
+
+
+def import_snapshots(db, settings, events, now):
+    """Move only authorized facts out of short storage. Never reparse a display string."""
     kept, accepted = [], []
-    topics = {'睡眠': ('sleep',), '步数': ('steps',), '心率': ('heart',), '心率步数': ('steps', 'heart'), '健康': NAMES}
-    for index, (at, kind, value) in enumerate(events):
-        label, _, content = value.partition(' ')
-        if kind != '快照' or label not in topics:
-            kept.append((at, kind, value))
+    for event in events:
+        at, kind, value = event
+        if kind != '快照' or value[0] not in SNAPSHOTS:
+            kept.append(event)
             continue
-        try:
-            items = list(snapshot_measurements(label, content, at, parsed.get(index) if parsed else None))
-        except (ValueError, OverflowError):
-            if parsed is not None:
-                raise
-            # An old free-text snapshot must not prevent pairing, opt-in or deletion.
-            items = []
+        label, items, content = value
         if not items:
             day = str(datetime.fromtimestamp(at).date())
-            if not any(excluded(db, settings, k, day) for k in topics[label]):
-                kept.append((at, kind, value))
+            if not any(excluded(db, settings, k, day) for k in SNAPSHOTS[label]):
+                kept.append(event)
             continue
-        pending_steps = []
-        for metric, day, source, measured, complete, body in items:
+        pending = []
+        for item in items:
+            metric, day, source, measured, complete, body = item
             if metric in settings['enabled']:
-                accepted.append(upsert(db, settings, metric, day, source, measured, complete, body, now))
+                accepted.append(upsert(db, settings, metric, day, source, instant(measured), complete, body, now))
             elif excluded(db, settings, metric, day):
                 accepted.append(dict(metric=metric, day=day, status='excluded', complete=False))
-            elif metric == 'sleep':
-                if any(_heart_excluded(db, settings, p) for p in body.get('choices', [body])):
-                    content = '；'.join(v for v in content.split('；') if not v.strip().startswith('睡眠心率'))
-                if not any(excluded(db, settings, 'sleep', v['end'][:10]) for v in body.get('choices', [])):
-                    kept.append((at, kind, label + ' ' + content))
-            elif metric == 'heart':
-                kept.append((at, kind, f'心率 心率时间：{_phone_stamp(measured)}；心率：{body["latest"]:g}'))
             else:
-                pending_steps.append((day, source, measured, body['count']))
-        if pending_steps:
-            days, source, measured, counts = zip(*pending_steps)
-            head = '' if source[0] == 'legacy' else f'日结来源：{source[0]}；采集时间：{_phone_stamp(measured[0])}；'
-            stamps = [
-                _phone_stamp(d if str(d.date()) == day else datetime.fromisoformat(day))
-                for day, d in zip(days, measured)
-            ]
-            kept.append((at, kind, f'{label} {head}步数日期：{"；".join(stamps)}；步数：{"；".join(map(str, counts))}'))
+                if metric == 'sleep':
+                    periods = body.get('choices', [body])
+                    if any(excluded(db, settings, 'sleep', p['end'][:10]) for p in periods):
+                        continue
+                    for p in periods:
+                        if _heart_excluded(db, settings, p):
+                            p.pop('sleep_hr', None)
+                            content = '；'.join(v for v in content.split('；') if not v.strip().startswith('睡眠心率'))
+                pending.append(item)
+        if pending:
+            kept.append((at, kind, (label, pending, content if len(pending) == len(items) else '')))
     events[:] = kept
     return accepted
 
@@ -375,7 +344,7 @@ def _dates(db, settings, kind, source, today, request):
         start = day_of(settings.get('since', {}).get(kind, str(today - 29 * DAY)))
         if request['metric'] == 'daily':
             start = min(start, refresh)
-        restored.update(d for d in settings.get('restored', {}).get(kind, []) if d <= str(end))
+        restored.update(d for d in settings.get('restored', {}).get(kind, {}) if d <= str(end))
     else:
         start = day_of(request.get('date_from', str(end - 29 * DAY)))
         if start > end or end > today or (end - start).days > 365:
@@ -454,30 +423,21 @@ def records(db, kind, start, end, settings, *, detail=False, received=False):
             # A provisional reading must not hide a settled day, in either upload order.
             eligible = (
                 [r for r in candidates if r['complete']]
-                or [r for r in candidates if r['source'] != 'legacy']
+                or [r for r in candidates if r['source'] != TEXT_SOURCE]
                 or candidates
             )
-            # The automatic import may repeat the same night from the old Shortcut,
-            # with different confirmation metadata or optional heart-rate samples.
-            if kind == 'sleep' and len(eligible) == 2 and any(r['source'] == 'legacy' for r in eligible):
-                bodies = [json.loads(r['body']) for r in eligible]
-                for body in bodies:
-                    body.pop('confirmed', None)
-                    body.pop('sleep_hr', None)
-                    if body.get('nap_seconds') == 0:
-                        body.pop('nap_seconds')
+            # Text and daily uploads can describe the same night with different optional details.
+            if kind == 'sleep' and len(eligible) == 2 and any(r['source'] == TEXT_SOURCE for r in eligible):
+                bodies = [{k: v for k, v in json.loads(r['body']).items()
+                           if k not in ('confirmed', 'sleep_hr') and (k != 'nap_seconds' or v)} for r in eligible]
                 if bodies[0] == bodies[1]:
-                    eligible = [r for r in eligible if r['source'] != 'legacy']
+                    eligible = [r for r in eligible if r['source'] != TEXT_SOURCE]
         result = dict(day=day, complete=False, sources=[r['source'] for r in eligible])
         if len(eligible) == 1:
             row = eligible[0]
             result.update(json.loads(row['body']), complete=bool(row['complete']), observed_at=row['observed'])
-            if kind == 'usage':
-                if not settings['apps']:
-                    result.pop('apps', None)
-                # Old rows encoded absent foreground intervals as zero.
-                if result['veil_seconds'] == 0:
-                    result.update(veil_seconds=None, chat_seconds=None)
+            if kind == 'usage' and not settings['apps']:
+                result.pop('apps', None)
             if row['segments']:
                 parts = json.loads(row['segments'])
                 if result.get('confirmed'):
@@ -503,18 +463,11 @@ def records(db, kind, start, end, settings, *, detail=False, received=False):
 
 def find_complete(db, kind, start, end, settings, *, goal=None):
     """Find the latest complete day, or any night meeting the agreed goal. Resolve sources before accepting."""
-    if str(start) > str(end):
-        return None
-    if goal is None:
-        days = db.execute(
-            """SELECT DISTINCT day FROM daily WHERE metric=? AND complete=1 AND body IS NOT NULL AND day BETWEEN ? AND ?
-               ORDER BY day DESC""", (kind, str(start), str(end))
-        )
-    else:
-        days = db.execute(
-            """SELECT DISTINCT day FROM daily INDEXED BY sleep_duration WHERE metric='sleep' AND complete=1
-               AND json_extract(body,'$.seconds')>=? AND day BETWEEN ? AND ?""", (goal, str(start), str(end))
-        )
+    days = db.execute(
+        """SELECT DISTINCT day FROM daily WHERE metric=? AND complete=1 AND day BETWEEN ? AND ?
+           AND body IS NOT NULL AND (? IS NULL OR json_extract(body,'$.seconds')>=?) ORDER BY day DESC""",
+        (kind, str(start), str(end), goal, goal),
+    )
     for day, in days:
         row = next(records(db, kind, day, day, settings))
         if row['complete'] and (goal is None or row['seconds'] >= goal):
@@ -523,15 +476,13 @@ def find_complete(db, kind, start, end, settings, *, goal=None):
 
 
 def sleep_end(db, today):
-    # Until the morning report arrives the last recorded night is yesterday.
-    if db is not None:
-        row = db.execute(
-            "SELECT MAX(day) FROM daily WHERE metric='sleep' AND body IS NOT NULL AND day>=? AND day<=?",
-            (str(today - DAY), str(today)),
-        ).fetchone()
-        if row[0]:
-            return day_of(row[0])
-    return today
+    # Without a report today, anchor on yesterday only when it actually has evidence.
+    if db is None:
+        return today
+    yesterday = today - DAY
+    row = db.execute("SELECT MAX(day) FROM daily WHERE metric='sleep' AND body IS NOT NULL AND day BETWEEN ? AND ?",
+                     (str(yesterday), str(today))).fetchone()
+    return yesterday if row[0] == str(yesterday) else today
 
 
 def streak(rows, end, settings):
@@ -776,7 +727,7 @@ def configure(db, s, body, now):
     action = body['action']
     kind = body.get('metric')
     if action == 'metrics_settings':
-        had_details = s['apps'] and 'usage' in s['enabled']
+        previous = s['apps'] if 'usage' in s['enabled'] else None
         for key in ('care', 'paused', 'apps'):
             if key in body:
                 if type(body[key]) is not bool:
@@ -786,31 +737,25 @@ def configure(db, s, body, now):
             keys = body['enabled']
             if not isinstance(keys, list) or any(not isinstance(k, str) or k not in NAMES for k in keys):
                 raise ValueError('请选择有效指标')
-            if 'usage' in keys and 'usage' not in s['enabled']:
-                limits = s.setdefault('from', {})
-                limits['usage'] = max(limits.get('usage', ''), str(today))
             for metric in set(keys) - set(s['enabled']):
                 s.setdefault('since', {}).setdefault(metric, str(today))
             s['enabled'] = sorted(set(keys))
-        if had_details != (s['apps'] and 'usage' in s['enabled']):
-            windows = s.setdefault('app_windows', [[0, None]] if had_details else [])
+        current = s['apps'] if 'usage' in s['enabled'] else None
+        if current != previous:
+            windows = s.setdefault('usage_windows', [])
             cutoff = datetime.combine(today - DAY, datetime.min.time()).timestamp()
             windows[:] = [w for w in windows if w[1] is None or w[1] > cutoff]
-            if had_details:
+            if previous is not None:
                 windows[-1][1] = now
-            else:
-                windows.append([now, None])
+            if current is not None:
+                windows.append([now, None, current])
         if 'source' in body:
             source = body['source']
-            if not isinstance(kind, str) or kind not in NAMES or not valid_source(source, allow_legacy=True):
+            if not isinstance(kind, str) or kind not in NAMES or (source != TEXT_SOURCE and not valid_source(source)):
                 raise ValueError('数据来源无效')
             since = day_of(body.get('day', str(today)))
-            if (
-                since > today
-                or not db.execute(
-                    'SELECT 1 FROM daily WHERE metric=? AND source=? AND body IS NOT NULL LIMIT 1', (kind, source)
-                ).fetchone()
-            ):
+            known = 'SELECT 1 FROM daily WHERE metric=? AND source=? AND body IS NOT NULL LIMIT 1'
+            if since > today or not db.execute(known, (kind, source)).fetchone():
                 raise ValueError('请选择已有来源和生效日期')
             s['sources'].setdefault(kind, {})[str(since)] = source
     elif action in ('metrics_delete', 'metrics_restore'):
@@ -820,40 +765,41 @@ def configure(db, s, body, now):
         if 'day' in body:
             if day_of(day) > today:
                 raise ValueError('日期无效')
-            exceptions = s.setdefault('restored', {}).setdefault(kind, [])
+            exceptions = s.setdefault('restored', {}).setdefault(kind, {})
             if action == 'metrics_delete':
-                if day in exceptions:
-                    exceptions.remove(day)
+                exceptions.pop(day, None)
                 db.execute('DELETE FROM daily WHERE metric=? AND day=?', (kind, day))
                 db.execute('INSERT OR IGNORE INTO excluded VALUES (?,?)', (kind, day))
             else:
                 db.execute('DELETE FROM excluded WHERE metric=? AND day=?', (kind, day))
-                if day not in exceptions and day < max(s.get(k, {}).get(kind, '') for k in ('since', 'from')):
-                    exceptions.append(day)
+                cutoff = max(s.get(k, {}).get(kind, '') for k in ('since', 'from'))
+                if kind == 'usage' or day < cutoff:
+                    exceptions[day] = now
         elif action == 'metrics_delete':
             db.execute('DELETE FROM daily WHERE metric=?', (kind,))
             s.setdefault('from', {})[kind] = str(today + DAY)
             s.get('restored', {}).pop(kind, None)
             s['enabled'] = [k for k in s['enabled'] if k != kind]
             if kind == 'usage':
-                s.pop('app_windows', None)
+                s.pop('usage_windows', None)
             s['sources'].pop(kind, None)
             s.get('since', {}).pop(kind, None)
         else:
             s.setdefault('from', {}).pop(kind, None)
-        if action == 'metrics_delete':
-            save(db, 'error:' + kind, None)
-            if day is None:
-                save(db, 'sync:' + kind, None)
-                save(db, 'attempt:' + kind, None)
-        if action == 'metrics_delete' and day and kind == 'sleep':
+        if action != 'metrics_delete':
+            return
+        save(db, 'error:' + kind, None)
+        if day is None:
+            save(db, 'sync:' + kind, None)
+            save(db, 'attempt:' + kind, None)
+        if day and kind == 'sleep':
             db.execute(
                 """DELETE FROM daily WHERE metric='sleep' AND EXISTS (
                           SELECT 1 FROM json_each(body, '$.choices')
                           WHERE substr(json_extract(value,'$.end'),1,10)=?)""",
                 (day,),
             )
-        if kind == 'heart' and action == 'metrics_delete':
+        if kind == 'heart':
             for row in db.execute(
                 """SELECT rowid,body FROM daily WHERE metric='sleep' AND body LIKE '%"sleep_hr"%'
                    AND (? IS NULL OR day >= ?)""",
