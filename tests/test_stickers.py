@@ -4,11 +4,16 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.chat_fixture import TINY_GIF as GIF
+from tests.chat_fixture import TINY_PNG as PNG
 from veil.chat import stickers
-from veil.chat.stickers import StickerError, StickerLibrary, parse_sticker_text, run_tool
+from veil.chat.stickers import (
+    StickerError,
+    StickerLibrary,
+    parse_sticker_text,
+    run_tool,
+)
 
-PNG = b'\x89PNG\r\n\x1a\n' + b'0' * 30
-GIF = b'GIF89a' + b'0' * 30
 SVG = '<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4" fill="red"/></svg>'
 
 
@@ -42,10 +47,45 @@ class StickerTests(unittest.TestCase):
         sticker = self.library.add_bytes('p', 'a', PNG)
         self.assertEqual(self.library.rename_sticker(sticker['id'], 'b'), 'b')
         self.assertTrue(self.library.read_file(sticker['file']))
+        self.assertEqual(self.library.snapshot()['history']['[表情包：p/a]'], sticker['file'])
         self.library.delete_sticker(sticker['id'])
+        for old in ('a', 'b'):
+            self.assertNotEqual(self.library.add_bytes('p', old, PNG)['name'], old)
         self.assertIsNone(self.library.read_file(sticker['file']))
         self.library.delete_pack(pack['id'])
         self.assertEqual(self.library.snapshot(), {'packs': []})
+
+    def test_failed_owner_delete_keeps_the_id_for_retry_after_restart(self):
+        pack = self.library.add_pack('p')
+        for whole in (False, True):
+            item = self.library.add_bytes('p', 'cat', PNG)
+            self.library.rename_sticker(item['id'], 'dog')
+            method, key = ('delete_pack', pack['id']) if whole else ('delete_sticker', item['id'])
+            with patch.object(self.library, '_save', side_effect=OSError), self.assertRaises(OSError):
+                getattr(self.library, method)(key)
+            unlink = Path.unlink
+
+            def busy(path, **kwargs):
+                if path.name == item['file']:
+                    raise PermissionError
+                unlink(path, **kwargs)
+
+            with patch.object(Path, 'unlink', busy), self.assertRaises(StickerError):
+                getattr(self.library, method)(key)
+            self.library = StickerLibrary(self.library.root)
+            self.assertEqual(self.library.snapshot()['packs'][0]['stickers'][0]['id'], item['id'])
+            self.assertIsNotNone(self.library.read_file(item['file']))
+            getattr(self.library, method)(key)
+            getattr(self.library, method)(key)
+            self.assertIsNone(self.library.read_file(item['file']))
+
+    def test_corrupt_picture_rejected_on_import_and_after_disk_damage(self):
+        with self.assertRaises(StickerError):
+            self.library.add_bytes('cats', 'cat', PNG[:8], create_pack=True)
+        item = self.library.add_bytes('cats', 'cat', PNG, create_pack=True)
+        (self.library.files / item['file']).write_bytes(PNG[:8])
+        self.assertIsNone(self.library.read_file(item['file']))
+        self.assertEqual(run_tool(self.library, {'pack': 'cats', 'look': 'cat'})[1], '出错')
 
     def test_links_download_in_bulk_and_report_failures(self):
         self.library.add_pack('狗')
@@ -78,6 +118,11 @@ class StickerTests(unittest.TestCase):
             with self.assertRaises(StickerError):
                 stickers.check_svg(bad)
         self.assertIn(b'xmlns', stickers.check_svg(SVG))
+        with self.assertRaises(StickerError):
+            self.library.add_bytes('p', 'broken', b'<svg><circle></svg>')
+        saved = self.library.add_bytes('p', 'dot', SVG.encode())
+        (self.library.files / saved['file']).write_bytes(b'<svg>')
+        self.assertIsNone(self.library.read_file(saved['file']))
 
     def test_download_refuses_private_addresses(self):
         for url in ('http://127.0.0.1/a.png', 'http://localhost/a.png', 'ftp://a.test/a.png'):
@@ -194,6 +239,7 @@ class StickerToolTests(unittest.TestCase):
 
     def test_large_pack_lists_names_beyond_the_first_page(self):
         from unittest.mock import patch
+
         from veil.chat.stickers import MAX_NAMES_LISTED
         names = [f'贴纸{i}' for i in range(MAX_NAMES_LISTED + 1)]
         with patch.object(self.library, 'names', return_value=('丑猫', names)):
@@ -214,6 +260,7 @@ class StickerToolTests(unittest.TestCase):
         text, state = run_tool(self.library, {'pack': '丑猫', 'look': '打人'})
         self.assertEqual(state, '成功')
         self.assertTrue(text.image_data_uris[0].startswith('data:image/png;base64,'))
+        self.assertNotIn('Describe what it shows', text.image_prompt)
         _, state = run_tool(self.library, {'pack': '丑猫', 'look': '没有'})
         self.assertEqual(state, '被拒绝')
 
@@ -241,7 +288,9 @@ class StickerToolTests(unittest.TestCase):
         self.assertIn('Renamed', invoke(pack='own', rename_pack='work')[0])
         self.assertIn('Renamed', invoke(pack='work', rename_pack='own')[0])
         self.assertIn('Renamed', invoke(pack='own', rename_pack='work')[0])
+        self.assertIn('work/taken 2 (current name)', invoke(pack='own', look='dot')[0])
         self.assertIn('Removed', invoke(pack='work', delete='taken 2')[0])
+        self.assertIn('no longer sendable', invoke(pack='own', look='dot')[0])
         self.assertIn('Removed', invoke(pack='work', delete_pack=True)[0])
         self.assertEqual(self.library.names('work'), (None, []))
         reloaded = StickerLibrary(self.library.root)

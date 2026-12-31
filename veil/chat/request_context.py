@@ -745,18 +745,21 @@ class TurnContext:
             hint = f"Reread my_log(view=current, offset={args.get('offset', 0)}) with a smaller limit."
         if hint or getattr(content, 'recall_page', None) or getattr(content, 'file_page', None):
             self.retained_tool_results[id(msg)] = (hint, content)
-        image = observation_image_message(execution.result, identity_names(self.cfg))
-        if image:
-            self.pending_image_messages.append(image)
+        document = getattr(execution.result, 'document_message', None) if name == 'dig_back' else None
+        media = document or observation_image_message(execution.result, identity_names(self.cfg))
+        if media:
+            self.pending_image_messages.append(media)
         if self.fit_step(next_offered, protected=msg) is not None or self._fits_without_history(next_offered):
             return getattr(execution.result, 'result_state', None)
-        if image:
+        if media:
             self.pending_image_messages.pop()
             from veil.tools.host_files import HostImageResult
             if isinstance(execution.result, HostImageResult):
                 msg['content'] = IMAGE_OMITTED_RESULT
                 return '已截断' if self._fits_without_history(next_offered) else '结果过长'
-            execution = replace(execution, result=self._without_tool_image(str(execution.result), name))
+            raw = str(execution.result)
+            omitted = '[Attachment omitted: input limit.]\n' + raw if document else self._without_tool_image(raw, name)
+            execution = replace(execution, result=omitted)
             msg['content'] = model_tool_result(name, execution.result, execution.state, private_browser=private_browser)
             if self._fits_without_history(next_offered):
                 return '已截断'

@@ -1,4 +1,5 @@
 """Offline chat fixtures. Every character lives under the supplied test root."""
+import base64
 import copy
 import json
 import tempfile
@@ -11,6 +12,9 @@ from types import SimpleNamespace
 from veil.core.character_config import load_character
 from veil.core.model_client import _ModelMessage
 from veil.system.ledger_recovery import Store
+
+TINY_PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC')
+TINY_GIF = base64.b64decode('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7')
 
 
 def write_character(root, *, role='test', input_tokens=6000, output_tokens=50, character='', config='',

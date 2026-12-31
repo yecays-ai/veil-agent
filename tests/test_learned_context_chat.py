@@ -165,8 +165,19 @@ class LearnedContextChatTests(unittest.TestCase):
         self.store.append('test/chat.jsonl', dict(role='user', message_id='file', content=bodies[1][2],
                                                   media={'kind': 'file', 'mime': 'text/plain'},
                                                   time='2026-12-28T10:30:00+08:00'))
-        file_page, _ = read({'message_id': 'file'})
-        self.assertIsNotNone(json.loads(file_page)['next_offset'])
+        file_page, partial = read({'message_id': 'file'})
+        self.assertFalse(partial)
+        self.assertFalse(getattr(file_page, 'document_message', None))
+        page = json.loads(file_page)
+        self.assertIn('unavailable', page['attachment_status'])
+        self.assertIsNotNone(page['next_offset'])
+        parts = [page['text']]
+        while page['next_offset'] is not None:
+            end, complete = read(dict(message_id='file', offset=page['next_offset'], version=page['version']))
+            page = json.loads(end)
+            parts.append(page['text'])
+        self.assertIn(bodies[1][2], ''.join(parts))
+        self.assertEqual(set(complete), {'file'})
         chat.cfg.tools['max_result_bytes'] = 80
         text, clipped = read({'message_id': 'long'})
         self.assertIn('(cut;', text)

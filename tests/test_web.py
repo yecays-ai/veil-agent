@@ -23,6 +23,7 @@ from unittest.mock import Mock, patch
 
 from tests.calendar_fixture import stored_records
 from tests.chat_fixture import (
+    TINY_GIF,
     _call,
     _text_message,
     _tool_message,
@@ -130,11 +131,26 @@ class WebTests(unittest.TestCase):
             return exc.code, json.loads(exc.read() or b'{}')
 
 
+    def test_selected_sticker_requires_a_readable_current_file(self):
+        from veil.chat.stickers import StickerLibrary
+        library = self.hub.sticker_library = StickerLibrary(self.store.root / 'stickers')
+        sticker = library.add_bytes('birds', 'blue', TINY_GIF, create_pack=True)
+        self.hub.ready, self.hub.busy = True, False
+        path = library.files / sticker['file']
+        for data in (b'', b'broken', TINY_GIF[:6], None):
+            if data is None:
+                path.unlink()
+            else:
+                path.write_bytes(data)
+            status, error = self.call('/api/send', {'text': '[表情包：birds/blue]', 'sticker_id': sticker['id']})
+            self.assertEqual((status, error.get('error')), (409, 'sticker'))
+        self.assertFalse(self.store.read('test/chat.jsonl'))
+
     def test_sticker_pack_order_persists_without_rewriting_stickers(self):
         from veil.chat.stickers import StickerLibrary
         library = self.hub.sticker_library = StickerLibrary(self.store.root / 'stickers')
         first, second, third = [library.add_pack(name) for name in ('one', 'two', 'three')]
-        sticker = library.add_bytes('three', 'one', b'GIF89a' + b'0' * 30)
+        sticker = library.add_bytes('three', 'one', TINY_GIF)
         status, response = self.call('/api/stickers', {
             'action': 'move_pack', 'id': third['id'], 'target_id': first['id']})
         self.assertEqual(status, 200)
@@ -1790,7 +1806,7 @@ class WebTests(unittest.TestCase):
                          and any(part.get('type') == 'image_url' for part in item['content']))
         self.assertIsInstance(sent_user['content'], list)
         self.assertIn(timeline_texts(sent_user['content'])[0], (
-            '[from desktop] What do you see in this photo?',
+            '[from desktop] [图片]',
             '[from desktop] [Lan sent a photo] [chat:test-request-1]',
         ))
         self.assertEqual(sent_user['content'][-1], {
@@ -1837,6 +1853,8 @@ class WebTests(unittest.TestCase):
         self.assertNotEqual(first['id'], replacement['media']['id'])
         self.assertIsNone(self.hub.media.pending_media.get(first['id']))
         self.assertFalse((self.hub.media.root / '.uploads' / first['filename']).exists())
+        status, error = self.call('/api/send', {'text': '[图片]', 'media': {'id': first['id']}})
+        self.assertEqual((status, error['code']), (400, 'media_missing'))
 
     def test_image_request_rejects_bad_metadata_and_commands(self):
         self.hub.busy = False
@@ -2024,10 +2042,11 @@ class WebTests(unittest.TestCase):
             self.assertEqual(status, 202)
             self.assertEqual(uploaded['media']['transcript'], '')
             self.assertNotIn('transcript', uploaded)
-            self.assertTrue(started.wait(2), 'background transcription did not start')
+            self.assertFalse(started.is_set())
             mid = uploaded['media']['id']
             body = {'text': '[voice message]', 'request_id': 'voice-send-' + mid, 'media': {'id': mid}}
             self.assertEqual(self.call('/api/send', body), (200, {'ok': True, 'duplicate': False}))
+            self.assertTrue(started.wait(2), 'background transcription did not start')
             self.assertEqual(self.call('/api/send', body), (200, {'ok': True, 'duplicate': True}))
             self.assertTrue(self.wait(lambda: self.hub.snapshot(0)['transcribing_voice']))
             events = self.hub.snapshot(0)['events']
@@ -2082,9 +2101,10 @@ class WebTests(unittest.TestCase):
             status, uploaded = self.call('/api/voice', {'mime': 'audio/wav', 'data': base64.b64encode(raw).decode(), 'send_first': True})
             self.assertEqual(status, 202)
             media = uploaded['media']
-            self.assertTrue(started.wait(2))
+            self.assertFalse(started.is_set())
             self.assertEqual(self.call('/api/send', {'text': '[voice message]', 'request_id': 'voice-send-' + media['id'],
                                                     'media': {'id': media['id']}})[0], 200)
+            self.assertTrue(started.wait(2))
             self.assertTrue(self.wait(lambda: any(e['kind'] == 'assistant' for e in self.hub.snapshot(0)['events'])))
             self.assertFalse(self.hub.snapshot(0)['transcribing_voice'])
             release.set()
@@ -2129,9 +2149,12 @@ class WebTests(unittest.TestCase):
             origin = f'http://127.0.0.1:{self.port}'
             self.assertEqual(self.call('/api/composing', {'composing': True, 'client_id': 'voice-wake'}, origin=origin)[0], 200)
             status, uploaded = self.call('/api/voice', {
-                'mime': 'audio/wav', 'data': base64.b64encode(raw).decode(), 'send_first': True})
+                'mime': 'audio/wav', 'data': base64.b64encode(raw).decode(), 'send_first': True},
+                origin=origin, voice_wake=True)
             self.assertEqual(status, 202)
             mid = uploaded['media']['id']
+            self.assertNotIn(mid, self.hub.media.voice_jobs)
+            request.assert_not_called()
             status, _ = self.call('/api/send', {'text': '[voice message]', 'request_id': 'voice-send-' + mid,
                                                 'media': {'id': mid}}, voice_wake=True)
             self.assertEqual(status, 200)
@@ -2155,6 +2178,17 @@ class WebTests(unittest.TestCase):
         else:
             self.assertIn('fixture command', str(content))
             self.assertNotIn('input_audio', str(content))
+
+    def test_cancelled_wake_upload_can_be_deleted_without_transcription(self):
+        with patch.object(self.hub.media, 'start_voice_transcription') as start:
+            status, uploaded = self.call('/api/voice', {
+                'mime': 'audio/wav', 'data': base64.b64encode(self._silent_wav()).decode(), 'send_first': True},
+                origin=f'http://127.0.0.1:{self.port}', voice_wake=True)
+            self.assertEqual(status, 202)
+            mid = uploaded['media']['id']
+            self.assertEqual(self.call('/api/message/action', {'action': 'delete', 'media_id': mid})[0], 200)
+            self.assertIsNone(self.hub.media.info(mid))
+            start.assert_not_called()
 
     def test_voice_wake_source_preserves_native_audio(self):
         self._voice_wake_source_roundtrip(True)
@@ -3813,7 +3847,7 @@ class WebTests(unittest.TestCase):
         self.assertTrue(self.hub.input_coordinator.is_empty())
         parts = incoming['content']
         self.assertEqual([part['text'] for part in parts if part['type'] == 'text'],
-                         ['[from phone] What do you see in this photo?'])
+                         ['[from phone] [图片]'])
         last = self.store.read('test/chat.jsonl')[-1]
         self.assertEqual((last['request_id'], last['content'], last['source']),
                          ('current-autonomy', '[图片]', 'phone'))

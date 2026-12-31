@@ -16,7 +16,6 @@ from veil.brain.content_safety import (
 )
 from veil.chat import processing, reply_text
 from veil.chat import tool_schemas as chat_tools
-from veil.chat.attachment_utils import voice_recording
 from veil.chat.request_context import (
     OMITTED_SUCCESS,
     TurnContext,
@@ -448,19 +447,14 @@ class ToolTurn:
         return False
 
     def _append_voice_replay(self, replay):
-        try:
-            recording = voice_recording(self.chat.store.root / self.context.cfg.id / 'media', replay)
-        except UserError:
-            return
-        if recording is None:
-            return
+        recording = replay['recording']
         self.context.pending_image_messages.append({
             'role': 'user', 'content': [
                 {'type': 'text', 'text': 'Saved original recording requested via chat search.'},
                 {**recording, 'historical': True, 'transcribed': bool(replay.get('transcript')),
                  'transcript': replay.get('transcript', '')},
             ],
-            '_voice_replay_id': replay['id'], '_voice_replay_message_id': replay['message_id'],
+            '_voice_replay_id': recording['id'], '_voice_replay_message_id': replay['message_id'],
             '_voice_replay_call_id': replay['tool_call_id'],
         })
 

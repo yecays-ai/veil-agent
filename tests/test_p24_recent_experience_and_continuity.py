@@ -118,6 +118,95 @@ class P24PhotoHistoryAndBudgetTests(unittest.TestCase):
             'media': {'filename': filename, 'mime': 'image/png', 'kind': 'image'},
         })
 
+    def test_search_reopens_my_sent_picture_from_the_snapshot(self):
+        import re
+
+        from veil.chat import bubbles
+        from veil.chat.attachment_utils import MediaFiles, inspect_attachment
+
+        files = MediaFiles(self.store.root / self.cfg.id / 'media')
+        self.chat.attachment_reader = lambda _: dict(inspect_attachment('kite.png', TINY_PNG), data=TINY_PNG)
+        self.chat.attachment_saver = files.save_attachment
+        self.assertEqual(bubbles.send_message(self.chat, {'text': 'Blue kite', 'file': 'lab/kite.png'}, 'send')[1], '成功')
+
+        def model(messages, **kwargs):
+            results = [m['content'] for m in messages if m['role'] == 'tool']
+            if not results:
+                args = {'keywords': ['kite']}
+            elif len(results) == 1:
+                args = {'message_id': re.search(r'\[(chat:[^\]]+)\] Blue kite', results[0]).group(1)}
+            else:
+                self.assertIn(TINY_DATA_URI, str(messages))
+                return _text_message('Reopened the saved image.'), 100, 10, 0
+            return _tool_message((str(len(results)), 'dig_back', args)), 100, 10, 0
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4},
+                      provider={**self.cfg.provider, 'max_input_tokens': 60000})
+        reopened = Chat(cfg, Store(self.store.root), self.budget, model,
+                        tools=test_chat._tool_fixture(invoke=Mock()), output=lambda _: None)
+        reopened.send('Look at the picture you shared.')
+        self.assertEqual(self.store.read(self.chat.path)[-1]['content'], 'Reopened the saved image.')
+
+    def test_sent_photo_pages_long_caption_even_when_file_is_gone(self):
+        from veil.chat import bubbles
+        from veil.chat.attachment_utils import MediaFiles, inspect_attachment
+        from veil.chat.chat_search import query_chat_history
+
+        files = MediaFiles(self.store.root / self.cfg.id / 'media')
+        self.chat.attachment_reader = lambda _: dict(inspect_attachment('kite.png', TINY_PNG), data=TINY_PNG)
+        self.chat.attachment_saver = files.save_attachment
+        self.chat.output = lambda _: None
+        caption = '蓝风筝' * 1100 + '末尾'
+        self.assertEqual(bubbles.send_message(self.chat, {'text': caption, 'file': 'lab/kite.png'}, 'send')[1], '成功')
+        row = self.store.read(self.chat.path)[-1]
+
+        def query(**args):
+            return query_chat_history(self.chat, {'message_id': row['message_id'], **args}, None)
+
+        first, status = query()
+        self.assertEqual(status, '成功')
+        self.assertEqual(first.image_data_uris, [TINY_DATA_URI])
+        page = json.loads(first)
+        (files.root / row['attachments'][0]['filename']).unlink()
+        tail, status = query(offset=page['next_offset'], version=page['version'])
+        self.assertEqual(status, '成功')
+        self.assertFalse(hasattr(tail, 'image_data_uris'))
+        self.assertTrue((page['text'] + json.loads(tail)['text']).endswith(caption))
+        self.assertEqual(query(offset=page['next_offset'], version='stale')[1], '被拒绝')
+        missing, status = query()
+        self.assertEqual(status, '出错')
+        self.assertIn('unavailable', json.loads(missing)['photo'])
+        self.assertEqual(json.loads(missing)['version'], page['version'])
+
+    def test_exact_search_reopens_saved_text_and_projects_documents_only_when_supported(self):
+        from veil.chat.attachment_utils import (
+            MediaFiles,
+            inspect_attachment,
+            project_media,
+        )
+        from veil.chat.chat_search import query_chat_history
+
+        files = MediaFiles(self.store.root / self.cfg.id / 'media')
+        raw = b'original draft'
+        item = files.save_attachment(dict(inspect_attachment('kite.txt', raw), data=raw))
+        self.store.append(self.chat.path, dict(role='assistant', message_id='draft', content='kite', attachments=[item]))
+        self.assertIn('original draft', query_chat_history(self.chat, {'message_id': 'draft'}, None)[0])
+        for mid, kind, mime, suffix, data in (
+            ('a' * 32, 'file', 'application/pdf', '.pdf', b'%PDF-1.4'),
+            ('b' * 32, 'video', 'video/mp4', '.mp4', b'0000ftypisom'),
+        ):
+            media = dict(id=mid, kind=kind, mime=mime, filename=mid + suffix)
+            path = files.root / media['filename']
+            path.write_bytes(data)
+            self.store.append(self.chat.path, dict(role='user', message_id=mid, content='kite', media=media))
+            result, _ = query_chat_history(self.chat, {'message_id': mid}, None)
+            messages = [result.document_message]
+            self.assertIn('omitted', str(project_media(messages, files=False)))
+            parts = project_media(messages, protocol='gemini_native', video=True, media_dir=files.root)
+            self.assertIn(base64.b64encode(data).decode(), str(parts))
+            path.unlink()
+            self.assertIn('unavailable', str(project_media(messages, protocol='gemini_native', video=True, media_dir=files.root)))
+
     def test_older_photos_roll_out_and_exact_chat_search_delivers_original(self):
         # The recalled file must have different bytes from every other fixture.
         a1 = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC')

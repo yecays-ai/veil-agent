@@ -67,6 +67,7 @@ export type Snapshot = {
   message_action_busy?: boolean;
   supports_reply_to?: boolean;
   ready: boolean;
+  sticker_revision?: string;
   transcribing_voice?: boolean;
   pending?: number | null;
   stopped?: boolean;
@@ -293,7 +294,7 @@ export function decorateChatMessage(
   return {
     ...message,
     kind: "sticker",
-    sticker: { id: sticker?.id || message.id, label: match[2], url: sticker?.url, file: sticker?.url && sticker.file === stickerHistory[tag] ? undefined : stickerHistory[tag], caption },
+    sticker: { id: sticker?.id || message.id, label: match[2], file: stickerHistory[tag] || sticker?.file, caption },
   };
 }
 

@@ -477,8 +477,12 @@ class Hub:
         self.emitted_error_requests.pop(request_id, None)
         self.input_coordinator.accept(request_id, digest)
         self.input_coordinator.enqueue(item)
+        # Only accepted recordings may start background transcription.
+        if media and media.get('kind') == 'voice' and not item.stopped and not media.get('transcription_error'):
+            self.media.start_voice_transcription(self.config_root, media['id'], self.voice_transcribed)
 
-    def submit(self, text, request_id, media_id=None, *, source=None, received=None, after_media=None, reply_to=None):
+    def submit(self, text, request_id, media_id=None, *, source=None, received=None, after_media=None, reply_to=None,
+               sticker_id=None):
         media_ids = media_id if isinstance(media_id, list) else [media_id] if media_id is not None else []
         if any(not isinstance(m, str) or not MEDIA_ID_PATTERN.fullmatch(m) for m in media_ids):
             return SubmissionReceipt('media')
@@ -492,6 +496,11 @@ class Hub:
         with inputs.admission(item, digest) as rejected:
             if rejected:
                 return SubmissionReceipt(rejected)
+            if sticker_id is not None:
+                library = self.sticker_library
+                sticker = library.resolve_marker(text) if library else None
+                if not sticker or sticker['id'] != sticker_id or not library.read_file(sticker['file']):
+                    return SubmissionReceipt('sticker')
             chat, external = self.chat, external_chat_source(source)
             received = received or now()
             if reply_to and (command or not chat or not processing.quote_sources(chat, [{'reply_to': reply_to}])):
@@ -500,6 +509,8 @@ class Hub:
             try:
                 media = self.media.commit_uploads(media_id, request_id, digest)
                 if media_id is not None and not media:
+                    if isinstance(media_id, str) and not self.media.info(media_id):
+                        return SubmissionReceipt('media_missing')
                     return SubmissionReceipt('media')
                 local = item.persisted and not external
                 with chat.store.mutex if local else nullcontext():
@@ -717,6 +728,7 @@ class Hub:
             gap = 0 < after < self.trimmed_through
             data = {'events': self.events_after(0 if gap else after), 'busy': busy, 'event_gap': gap,
                     'message_action_busy': self.message_action_busy, 'supports_reply_to': True,
+                    'sticker_revision': self.sticker_library.revision if self.sticker_library else None,
                     'transcribing_voice': self.input_coordinator.transcribing_voice, 'stopping': self.stopping and not self.stopped,
                     'stopped': self.stopped, 'started_at': self.started_at, 'pending': self.pending, 'ready': self.ready,
                     'role_id': getattr(getattr(self.chat, 'cfg', None), 'id', None),
