@@ -194,7 +194,8 @@ class MetricsGatewayTests(unittest.TestCase):
         full = '2026年11月29日 23:00→2026年11月30日 02:00 Core\n2026年11月30日 02:00→2026年11月30日 08:00 Deep'
         part = '2026年11月30日 07:30→2026年11月30日 08:00 Deep'
         day = str(self.now.date())
-        for value in (full, part, part):
+        tail = full.replace('2026年11月29日 23:00', '2026年11月30日 01:00')
+        for value in (full, part, tail, part, tail):
             self.now += timedelta(minutes=1)
             upload = night(self.now, 0, value=value)
             self.report(metrics=[upload, upload])
@@ -1039,7 +1040,8 @@ class MetricsGatewayTests(unittest.TestCase):
         row = send(main + '\n2026年11月30日 12:00→2026年11月30日 13:00 Deep')
         self.admin('metrics_main', day=row['day'], start=row['choices'][0]['start'], observed_at=row['observed_at'])
         for _ in range(2):
-            row = send(main.replace('07:00', '06:00'))
+            # A changed stage is a correction. A matching subset alone is already accounted for.
+            row = send(main.replace('07:00', '06:00').replace('Core', 'Deep'))
             self.assertFalse(row['complete'])
             self.assertEqual(row['nap_seconds'], 3600)
             self.assertNotIn('due_items', self.admin('metrics_info')['rule'])
